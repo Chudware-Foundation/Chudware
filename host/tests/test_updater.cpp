@@ -1,4 +1,5 @@
 #include "security/release_keys.h"
+#include "security/release_pq_keys.h"
 #include "update/updater.h"
 #include "update/windows_update_helper.h"
 
@@ -71,6 +72,116 @@ Manifest wrongKeyManifest() {
 }
 
 #ifdef CHUDWARE_DEVELOPER_BUILD
+// ML-DSA-65 signatures by the developer key (FIPS 204 seed 00..1f), produced by
+// pyca/cryptography (OpenSSL) over the chudware-artifact-pq-v1 preimage of
+// validDomainManifest() and of innerPayloadMismatchTest()'s outer manifest.
+constexpr const char* kValidDomainPqSignature =
+    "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"
+    "AAAABxEZHiAl";
+#if defined(__linux__)
+constexpr const char* kInnerOuterPqSignature =
+    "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"
+    "AAAABg8RGCAq";
+#endif
+
 Manifest validDomainManifest() {
     Manifest value;
     value.version = "1.2.2";
@@ -80,8 +191,75 @@ Manifest validDomainManifest() {
     value.sha256 = "45ac4000573891c15d2f881d944f9c98234332693bae7c1410aa2c14ed8a209f";
     value.size = 22;
     value.signature = "v/JjOpXwWicDr8iiQL5t5H2/sLs/omo31Cej2GnWa1vpGNx8t8t9KywDJKNJjaXSArbl3xHGjq6pRFiOUbCUDg==";
+    value.pqKeyId = "dev-test-mldsa65-v1";
+    value.pqSignature = kValidDomainPqSignature;
     value.notesUrl = "https://chudware.com/releases/1.2.2";
     return value;
+}
+
+// Accept and reject cases for the hybrid Ed25519 + ML-DSA-65 signature. A build
+// that trusts an ML-DSA key (developer builds trust dev-test-mldsa65-v1) must
+// require both halves; a separate updater keeps the report counters of
+// localSecurityTests independent.
+void hybridSignatureTests(const fs::path& root) {
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const fs::path running = root / "running-app";
+    writeFile(running, "RUNNING APP MUST STAY UNTOUCHED\n");
+    const std::string original = readFile(running);
+    require(chudware::security::release::hybridRequired(),
+            "a build that trusts an ML-DSA key must require hybrid signatures");
+    Updater updater;
+    updater.configure("1.0.0", root / "data", running);
+    std::string error;
+    const fs::path download = root / "artifact.download";
+
+    auto rejects = [&](const Manifest& manifest, const char* reason, const char* what) {
+        writeFile(download, "signed artifact bytes\n");
+        error.clear();
+        require(!updater.verifyAndStageDownloaded(manifest, download, &error), what);
+        if (error.find(reason) == std::string::npos) std::cerr << "rejection: " << error << '\n';
+        require(error.find(reason) != std::string::npos, what);
+        require(!fs::exists(download), "rejected hybrid artifact must be deleted");
+        require(!fs::exists(root / "data/updates/staged.json"),
+                "rejected hybrid artifact must not create staged metadata");
+    };
+
+    Manifest badPq = validDomainManifest();
+    badPq.pqSignature[10] = badPq.pqSignature[10] == 'A' ? 'B' : 'A';
+    rejects(badPq, "ML-DSA-65 signature is invalid",
+            "valid Ed25519 with a bad ML-DSA-65 signature must be rejected");
+
+    Manifest badEd = validDomainManifest();
+    badEd.signature[10] = badEd.signature[10] == 'A' ? 'B' : 'A';
+    rejects(badEd, "Ed25519", "valid ML-DSA-65 with a bad Ed25519 signature must be rejected");
+
+    Manifest missingPq = validDomainManifest();
+    missingPq.pqSignature.clear();
+    rejects(missingPq, "ML-DSA-65 signature is missing",
+            "a missing ML-DSA-65 signature must be rejected by a hybrid client");
+
+    Manifest legacy = validDomainManifest();
+    legacy.pqKeyId.clear();
+    legacy.pqSignature.clear();
+    rejects(legacy, "ML-DSA-65 signature is missing",
+            "a legacy Ed25519-only manifest must be rejected by a hybrid client");
+
+    Manifest unknownPq = validDomainManifest();
+    unknownPq.pqKeyId = "unknown-mldsa65-key";
+    rejects(unknownPq, "ML-DSA-65 release key id is unknown",
+            "an untrusted ML-DSA-65 key id must be rejected");
+
+    writeFile(download, "signed artifact bytes\n");
+    require(updater.verifyAndStageDownloaded(validDomainManifest(), download, &error),
+            "a manifest whose Ed25519 and ML-DSA-65 signatures both verify must stage");
+    const std::string staged = readFile(root / "data/updates/staged.json");
+    require(staged.find("\"pq_key_id\":\"dev-test-mldsa65-v1\"") != std::string::npos &&
+                staged.find(kValidDomainPqSignature) != std::string::npos,
+            "staged metadata must retain the verified ML-DSA-65 signature for apply-time re-verification");
+    require(readFile(running) == original, "hybrid verification touched the running app");
+    fs::remove_all(root);
+    std::cout << "hybrid: ed25519+ml-dsa-65 accepted; bad-pq, bad-ed25519, missing-pq, legacy, unknown-pq rejected\n";
 }
 #endif
 
@@ -123,7 +301,11 @@ void releaseKeyringTests() {
 #ifndef CHUDWARE_DEVELOPER_BUILD
     require(findKey("dev-test-v1") == nullptr,
             "developer test key must not be trusted by packaged builds");
+    require(chudware::security::release::findPqKey("dev-test-mldsa65-v1") == nullptr,
+            "developer ML-DSA test key must not be trusted by packaged builds");
 #endif
+    require(chudware::security::release::findPqKey("") == nullptr,
+            "the ML-DSA ring terminator must never match");
 }
 
 void setEnv(const char* name, const char* value) {
@@ -353,6 +535,8 @@ void innerPayloadMismatchTest(const fs::path& root) {
     outer.sha256 = "ff7996098767e61f9636a82732d9df71498a7e3e4158502c2afc3f5a0934326e";
     outer.size = 465;
     outer.signature = "p10PNvDDkd9HSRzCZIfElWxtBlgvMSSxHiNQ0sG8fgii6BvLHzURsp4tqZsgzkIF0T6tMk19zvVKa+kBs74oBQ==";
+    outer.pqKeyId = "dev-test-mldsa65-v1";
+    outer.pqSignature = kInnerOuterPqSignature;
     outer.url = "fixture://signed-outer";
     Updater updater;
     updater.configure("1.0.0", root / "data", running);
@@ -532,7 +716,8 @@ void manifestMetadataTest(const std::string& kind, const std::string& endpoint,
     const std::string original = "RUNNING APP MUST STAY UNTOUCHED\n";
     writeFile(running, original);
     setEnv("CHUDWARE_UPDATE_MANIFEST_URL", endpoint.c_str());
-    const State expected = kind == "invalid-signature" ? State::Error
+    const bool pqRejected = kind == "invalid-pq-signature" || kind == "legacy";
+    const State expected = kind == "invalid-signature" || pqRejected ? State::Error
         : kind == "current" ? State::Current
         : kind == "available" ? State::Available : State::Staged;
     Updater updater;
@@ -563,9 +748,13 @@ void manifestMetadataTest(const std::string& kind, const std::string& endpoint,
         require(snap.reportSerial == 0, "valid manifest update must not report a rejection");
     } else {
         require(!fs::exists(metadata), "unstaged manifest update must not persist a transaction");
-        if (expected == State::Error) {
+        if (kind == "legacy") {
+            // Rejected while parsing the manifest: nothing is downloaded.
+            require(snap.message.find("ML-DSA-65 signature is missing") != std::string::npos,
+                    "a hybrid client must refuse a legacy Ed25519-only manifest");
+        } else if (expected == State::Error) {
             require(snap.reportSerial == 1, "invalid manifest artifact must report its rejection");
-            require(snap.message.find("Ed25519") != std::string::npos,
+            require(snap.message.find(pqRejected ? "ML-DSA-65" : "Ed25519") != std::string::npos,
                     "high minimum metadata must not bypass signature verification");
             for (const auto& entry : fs::directory_iterator(root / "data/updates"))
                 require(entry.path().filename() == "reported-rejections.txt",
@@ -700,6 +889,9 @@ int main(int argc, char** argv) {
         applyStagedOnceTest(argv[2], argv[3]);
     } else {
         localSecurityTests(fs::temp_directory_path() / "chudware-updater-test");
+#ifdef CHUDWARE_DEVELOPER_BUILD
+        hybridSignatureTests(fs::temp_directory_path() / "chudware-updater-hybrid-test");
+#endif
     }
 #if defined(__linux__) && defined(CHUDWARE_DEVELOPER_BUILD)
         if (argc == 1)

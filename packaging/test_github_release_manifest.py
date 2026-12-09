@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -88,3 +89,126 @@ def test_existing_manifest_is_never_replaced(tmp_path, signer):
     assert tool.main([str(artifact), "--platform", "linux", "--arch", "x86_64", "--version", "0.2.0",
                       "--tag", "v0.2.0"]) == 2
     assert existing.read_text(encoding="utf-8") == "{}\n"
+
+
+# --- Hybrid Ed25519 + ML-DSA-65 (contracts/update_manifest.md) ---------------
+
+from cryptography.exceptions import InvalidSignature  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.mldsa import (  # noqa: E402
+    MLDSA65PrivateKey,
+    MLDSA65PublicKey,
+)
+
+_LINUX = ["--platform", "linux", "--arch", "x86_64", "--version", "0.2.0", "--tag", "v0.2.0"]
+_LINUX_NAME = "Chudware-0.2.0-linux-x86_64.AppImage"
+
+
+def _pq_preimage(manifest: dict) -> bytes:
+    return b"\0".join(value.encode("ascii") for value in (
+        "chudware-artifact-pq-v1", manifest["key_id"], manifest["pq_key_id"], manifest["version"],
+        manifest["platform"], manifest["arch"], manifest["sha256"]))
+
+
+def _legacy_client_accepts(manifest: dict, public: bytes) -> bool:
+    """What a pre-hybrid client checks: its required fields and the Ed25519 signature."""
+    required = ("version", "platform", "arch", "key_id", "sha256", "size", "signature", "notes_url")
+    if any(field not in manifest for field in required):
+        return False
+    preimage = b"\0".join(value.encode("ascii") for value in (
+        "chudware-artifact-v1", manifest["key_id"], manifest["version"], manifest["platform"],
+        manifest["arch"], manifest["sha256"]))
+    try:
+        Ed25519PublicKey.from_public_bytes(public).verify(
+            base64.b64decode(manifest["signature"]), preimage)
+    except InvalidSignature:
+        return False
+    return True
+
+
+@pytest.fixture
+def pq_signer(monkeypatch):
+    key = MLDSA65PrivateKey.generate()
+    public = key.public_key().public_bytes_raw()
+    monkeypatch.setitem(tool.RELEASE_PQ_PUBLIC_KEYS, "release-ci-mldsa65-v1",
+                        base64.b64encode(public).decode("ascii"))
+    monkeypatch.setenv(tool.PQ_KEY_ENV, base64.b64encode(key.private_bytes_raw()).decode("ascii"))
+    return public
+
+
+def test_hybrid_manifest_carries_both_signatures(tmp_path, signer, pq_signer):
+    artifact = _artifact(tmp_path, _LINUX_NAME)
+    assert tool.main([str(artifact), *_LINUX, "--output-dir", str(tmp_path / "out")]) == 0
+    manifest = json.loads((tmp_path / "out" / "update-linux-x86_64.json").read_text(encoding="utf-8"))
+    assert manifest["pq_key_id"] == "release-ci-mldsa65-v1"
+    MLDSA65PublicKey.from_public_bytes(pq_signer).verify(
+        base64.b64decode(manifest["pq_signature"]), _pq_preimage(manifest))
+    # Installed pre-hybrid clients keep updating from the same manifest.
+    assert _legacy_client_accepts(manifest, signer)
+    # The ML-DSA signature is bound to its key pair and identity: another
+    # version or Ed25519 key id does not verify.
+    with pytest.raises(InvalidSignature):
+        MLDSA65PublicKey.from_public_bytes(pq_signer).verify(
+            base64.b64decode(manifest["pq_signature"]),
+            _pq_preimage({**manifest, "version": "0.2.1"}))
+    with pytest.raises(InvalidSignature):
+        MLDSA65PublicKey.from_public_bytes(pq_signer).verify(
+            base64.b64decode(manifest["pq_signature"]),
+            _pq_preimage({**manifest, "key_id": "release-v1"}))
+
+
+def test_empty_pq_ring_writes_a_legacy_manifest(tmp_path, signer, monkeypatch):
+    monkeypatch.setattr(tool, "RELEASE_PQ_PUBLIC_KEYS", {})
+    monkeypatch.delenv(tool.PQ_KEY_ENV, raising=False)
+    artifact = _artifact(tmp_path, _LINUX_NAME)
+    assert tool.main([str(artifact), *_LINUX, "--output-dir", str(tmp_path / "out")]) == 0
+    manifest = json.loads((tmp_path / "out" / "update-linux-x86_64.json").read_text(encoding="utf-8"))
+    assert "pq_key_id" not in manifest and "pq_signature" not in manifest
+    assert _legacy_client_accepts(manifest, signer)
+
+
+def test_trusted_pq_key_without_its_secret_writes_nothing(tmp_path, signer, pq_signer, monkeypatch, capsys):
+    monkeypatch.delenv(tool.PQ_KEY_ENV)
+    artifact = _artifact(tmp_path, _LINUX_NAME)
+    assert tool.main([str(artifact), *_LINUX]) == 2
+    assert "CHUDWARE_RELEASE_PQ_SIGNING_KEY is not set" in capsys.readouterr().err
+    assert not (tmp_path / "update-linux-x86_64.json").exists()
+
+
+def test_pq_secret_outside_the_shipped_ring_writes_nothing(tmp_path, signer, pq_signer, monkeypatch, capsys):
+    other = MLDSA65PrivateKey.generate().public_key().public_bytes_raw()
+    monkeypatch.setitem(tool.RELEASE_PQ_PUBLIC_KEYS, "release-ci-mldsa65-v1",
+                        base64.b64encode(other).decode("ascii"))
+    artifact = _artifact(tmp_path, _LINUX_NAME)
+    assert tool.main([str(artifact), *_LINUX]) == 2
+    assert "core/security/release_pq_keys.h disagree" in capsys.readouterr().err
+    assert not (tmp_path / "update-linux-x86_64.json").exists()
+
+
+@pytest.mark.parametrize("value", ["", "not base64!", base64.b64encode(bytes(31)).decode("ascii"),
+                                   "-----BEGIN PRIVATE KEY-----"])
+def test_malformed_pq_secret_is_refused(tmp_path, signer, pq_signer, monkeypatch, capsys, value):
+    monkeypatch.setenv(tool.PQ_KEY_ENV, value)
+    artifact = _artifact(tmp_path, _LINUX_NAME)
+    assert tool.main([str(artifact), *_LINUX]) == 2
+    assert tool.PQ_KEY_ENV in capsys.readouterr().err
+    assert not (tmp_path / "update-linux-x86_64.json").exists()
+
+
+def test_unknown_pq_key_id_is_refused_before_signing(tmp_path, signer, pq_signer, monkeypatch, capsys):
+    def forbidden():
+        raise AssertionError("the signing key must not be loaded for an invalid request")
+
+    monkeypatch.setattr(tool, "load_signing_key", forbidden)
+    artifact = _artifact(tmp_path, _LINUX_NAME)
+    assert tool.main([str(artifact), *_LINUX, "--pq-key-id", "dev-test-mldsa65-v1"]) == 2
+    assert "unknown ML-DSA-65 release key id" in capsys.readouterr().err
+
+
+def test_pq_ring_mirrors_the_production_keys_compiled_into_the_updater():
+    header = (Path(__file__).resolve().parents[1] / "core" / "security" / "release_pq_keys.h").read_text(
+        encoding="utf-8")
+    production = header.split("#ifdef CHUDWARE_DEVELOPER_BUILD", 1)[0]
+    compiled = dict(re.findall(r'^\s*PqKey\{"([^"]+)",\s*"([A-Za-z0-9+/=]+)"\}', production, re.M))
+    assert compiled == tool.RELEASE_PQ_PUBLIC_KEYS
+    for key in compiled.values():
+        MLDSA65PublicKey.from_public_bytes(base64.b64decode(key, validate=True))

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <initializer_list>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -22,8 +23,10 @@
 #include <nlohmann/json.hpp>
 
 #include "agent/http.h"
-#include "security/release_keys.h"
 #include "security/integrity.h"
+#include "security/mldsa65.h"
+#include "security/release_keys.h"
+#include "security/release_pq_keys.h"
 extern "C" {
 #include "util/tweetnacl.h"
 }
@@ -345,25 +348,25 @@ std::vector<unsigned char> decodeBase64(std::string_view value) {
     return out;
 }
 
+// NUL-joined, domain-separated preimage; the shape every signer and verifier
+// recomputes (contracts/update_manifest.md).
+std::string joinPreimage(std::initializer_list<std::string_view> fields) {
+    std::string preimage;
+    for (const std::string_view field : fields) {
+        if (!preimage.empty()) preimage.push_back('\0');
+        preimage.append(field.data(), field.size());
+    }
+    return preimage;
+}
+
 bool signatureValid(const Manifest& manifest) {
     const auto* key = security::release::findKey(manifest.keyId);
     const std::vector<unsigned char> signature = decodeBase64(manifest.signature);
     if (!key || signature.size() != crypto_sign_BYTES || manifest.sha256.size() != 64)
         return false;
 
-    constexpr std::string_view domain = "chudware-artifact-v1";
-    std::string preimage;
-    preimage.reserve(domain.size() + manifest.keyId.size() + manifest.version.size() +
-                     manifest.platform.size() + manifest.arch.size() + manifest.sha256.size() + 5);
-    const std::array<std::string_view, 6> fields{
-        domain, std::string_view(manifest.keyId), std::string_view(manifest.version),
-        std::string_view(manifest.platform), std::string_view(manifest.arch),
-        std::string_view(manifest.sha256)};
-    for (const std::string_view field : fields) {
-        if (!preimage.empty()) preimage.push_back('\0');
-        preimage.append(field.data(), field.size());
-    }
-
+    const std::string preimage = joinPreimage({"chudware-artifact-v1", manifest.keyId,
+        manifest.version, manifest.platform, manifest.arch, manifest.sha256});
     std::vector<unsigned char> signedMessage(signature.size() + preimage.size());
     std::copy(signature.begin(), signature.end(), signedMessage.begin());
     std::copy(preimage.begin(), preimage.end(), signedMessage.begin() + signature.size());
@@ -375,6 +378,32 @@ bool signatureValid(const Manifest& manifest) {
            openedLength == preimage.size() &&
            std::equal(opened.begin(), opened.begin() + static_cast<std::ptrdiff_t>(openedLength),
                       preimage.begin());
+}
+
+// The ML-DSA-65 preimage names both key ids, so the post-quantum signature
+// binds the exact hybrid pair as well as the artifact identity and digest.
+bool pqSignatureValid(const Manifest& manifest) {
+    const auto* key = security::release::findPqKey(manifest.pqKeyId);
+    if (!key || manifest.sha256.size() != 64) return false;
+    const std::vector<unsigned char> publicKey = decodeBase64(key->publicKeyBase64);
+    const std::vector<unsigned char> signature = decodeBase64(manifest.pqSignature);
+    const std::string preimage = joinPreimage({"chudware-artifact-pq-v1", manifest.keyId,
+        manifest.pqKeyId, manifest.version, manifest.platform, manifest.arch, manifest.sha256});
+    return security::mldsa65::verify(
+        publicKey.data(), publicKey.size(),
+        reinterpret_cast<const unsigned char*>(preimage.data()), preimage.size(),
+        signature.data(), signature.size());
+}
+
+// Empty when the hybrid half is acceptable, otherwise the rejection reason.
+std::string pqRejection(const Manifest& manifest) {
+    if (!security::release::hybridRequired()) return {};
+    if (manifest.pqKeyId.empty() || manifest.pqSignature.empty())
+        return "ML-DSA-65 signature is missing";
+    if (!security::release::findPqKey(manifest.pqKeyId))
+        return "ML-DSA-65 release key id is unknown";
+    if (!pqSignatureValid(manifest)) return "ML-DSA-65 signature is invalid";
+    return {};
 }
 
 std::string platformName() {
@@ -416,6 +445,8 @@ bool manifestFromJson(const std::string& body, Manifest& out, std::string& error
         out.sha256 = value.at("sha256").get<std::string>();
         out.size = value.at("size").get<std::uint64_t>();
         out.signature = value.at("signature").get<std::string>();
+        out.pqKeyId = value.value("pq_key_id", std::string());
+        out.pqSignature = value.value("pq_signature", std::string());
         out.notesUrl = value.at("notes_url").get<std::string>();
         out.url = value.value("url", std::string());
         if (!parseVersion(out.version) ||
@@ -428,6 +459,12 @@ bool manifestFromJson(const std::string& body, Manifest& out, std::string& error
             })) throw std::runtime_error("invalid manifest digest");
         if (!security::release::findKey(out.keyId))
             throw std::runtime_error("unknown release key id");
+        if (security::release::hybridRequired()) {
+            if (out.pqKeyId.empty() || out.pqSignature.empty())
+                throw std::runtime_error("ML-DSA-65 signature is missing");
+            if (!security::release::findPqKey(out.pqKeyId))
+                throw std::runtime_error("unknown ML-DSA-65 release key id");
+        }
         return true;
     } catch (const std::exception& exc) {
         error = std::string("invalid release manifest: ") + exc.what();
@@ -674,6 +711,8 @@ struct Updater::Impl {
                         error = "downloaded update release key id is unknown";
                     else if (!signatureValid(manifest))
                         error = "downloaded update Ed25519 identity signature is invalid";
+                    else if (const std::string pq = pqRejection(manifest); !pq.empty())
+                        error = "downloaded update " + pq;
                     else
                         return true;
                 }
@@ -716,6 +755,7 @@ struct Updater::Impl {
             {"platform", manifest.platform}, {"arch", manifest.arch},
             {"key_id", manifest.keyId}, {"sha256", manifest.sha256},
             {"size", manifest.size}, {"signature", manifest.signature},
+            {"pq_key_id", manifest.pqKeyId}, {"pq_signature", manifest.pqSignature},
             {"notes_url", manifest.notesUrl}, {"url", manifest.url},
             {"artifact", artifact.filename().string()}};
         return writeMetadataAtomic(value, error);
@@ -1083,6 +1123,8 @@ ApplyResult Updater::applyStagedBeforeWindow() {
             manifest.sha256 = metadata.at("sha256").get<std::string>();
             manifest.size = metadata.at("size").get<std::uint64_t>();
             manifest.signature = metadata.at("signature").get<std::string>();
+            manifest.pqKeyId = metadata.value("pq_key_id", std::string());
+            manifest.pqSignature = metadata.value("pq_signature", std::string());
             manifest.notesUrl = metadata.at("notes_url").get<std::string>();
             manifest.url = metadata.value("url", std::string());
             artifact = impl_->updateDir() / metadata.at("artifact").get<std::string>();

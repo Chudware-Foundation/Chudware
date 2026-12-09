@@ -3,7 +3,8 @@
 
 Release assets are served the way GitHub serves them: the asset URL answers
 with a redirect to object storage. Legacy minimum-version metadata must never
-block the app or bypass size, SHA-256, outer Ed25519 or inner payload verification.
+block the app or bypass size, SHA-256, the outer hybrid Ed25519 + ML-DSA-65
+signature or inner payload verification.
 """
 
 from __future__ import annotations
@@ -102,6 +103,24 @@ def _make_signed_update(root: Path) -> tuple[bytes, dict[str, object]]:
                  "-rawin", "-in", str(source), "-out", str(signature), cwd=root)
         return base64.b64encode(signature.read_bytes()).decode("ascii")
 
+    def sign_pq(preimage: bytes) -> str:
+        # Developer-only ML-DSA-65 key dev-test-mldsa65-v1 (FIPS 204 seed 00..1f).
+        seed = bytes(range(32))
+        try:
+            from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+        except ImportError:
+            # OpenSSL 3.5 or newer signs ML-DSA from the same seed.
+            key_pem = root / "developer-mldsa65-key.pem"
+            _openssl("genpkey", "-algorithm", "ML-DSA-65", "-pkeyopt", f"hexseed:{seed.hex()}",
+                     "-out", str(key_pem), cwd=root)
+            source = root / "artifact-pq.preimage"
+            signature = root / "artifact-pq.sig"
+            source.write_bytes(preimage)
+            _openssl("pkeyutl", "-sign", "-inkey", str(key_pem), "-rawin",
+                     "-in", str(source), "-out", str(signature), cwd=root)
+            return base64.b64encode(signature.read_bytes()).decode("ascii")
+        return base64.b64encode(MLDSA65PrivateKey.from_seed_bytes(seed).sign(preimage)).decode("ascii")
+
     target = "macos" if sys.platform == "darwin" else "linux"
     arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
     payload = b"verified updater payload\n"
@@ -151,6 +170,9 @@ def _make_signed_update(root: Path) -> tuple[bytes, dict[str, object]]:
     outer_signature = sign("artifact", b"\0".join(field.encode("ascii") for field in (
         "chudware-artifact-v1", "dev-test-v1", "1.2.2", target, arch, digest,
     )))
+    pq_signature = sign_pq(b"\0".join(field.encode("ascii") for field in (
+        "chudware-artifact-pq-v1", "dev-test-v1", "dev-test-mldsa65-v1", "1.2.2", target, arch, digest,
+    )))
     return artifact, {
         "version": "1.2.2",
         "min_supported": "999.0.0",
@@ -160,6 +182,8 @@ def _make_signed_update(root: Path) -> tuple[bytes, dict[str, object]]:
         "sha256": digest,
         "size": len(artifact),
         "signature": outer_signature,
+        "pq_key_id": "dev-test-mldsa65-v1",
+        "pq_signature": pq_signature,
         "notes_url": "https://updates.example.test/releases/1.2.2",
     }
 
@@ -226,6 +250,16 @@ def main() -> int:
                     **signed_manifest,
                     "signature": base64.b64encode(bytes(64)).decode("ascii"),
                 },
+                # Ed25519 valid, ML-DSA-65 corrupted: a hybrid client must refuse it.
+                "/metadata/invalid-pq-signature.json": {
+                    **signed_manifest,
+                    "pq_signature": base64.b64encode(bytes(3309)).decode("ascii"),
+                },
+                # The pre-hybrid manifest format, as older releases published it.
+                "/metadata/legacy.json": {
+                    key: value for key, value in signed_manifest.items()
+                    if key not in ("pq_key_id", "pq_signature")
+                },
                 "/metadata/no-minimum.json": {
                     key: value for key, value in signed_manifest.items()
                     if key != "min_supported"
@@ -274,6 +308,8 @@ def main() -> int:
                     ("current", "current"),
                     ("available", "available"),
                     ("invalid-signature", "invalid-signature"),
+                    ("invalid-pq-signature", "invalid-pq-signature"),
+                    ("legacy", "legacy"),
                 ):
                     subprocess.run(
                         [str(args.test_updater), "--manifest-metadata", kind,

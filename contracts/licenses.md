@@ -151,7 +151,7 @@ at run time are listed in the next table.
 |---|---|---|---|
 | Nuitka | AGPL-3.0-or-later with the Nuitka Runtime Library Exception 1.0 (per upstream) | compiles the Python sidecars for releases (`packaging/requirements-release.txt`) | build tool. The compiler runs only on build machines and is never shipped. Its runtime library is linked into the compiled sidecars under the runtime exception, which lets the output be distributed under Chudware's own terms. The sidecars also contain the runtime packages listed above. |
 | ordered-set | MIT | Nuitka dependency | build tool |
-| zstandard / PyYAML / cryptography | BSD-3-Clause / MIT / Apache-2.0 OR BSD-3-Clause | release-build helpers and signing | build tool |
+| zstandard / PyYAML / cryptography | BSD-3-Clause / MIT / Apache-2.0 OR BSD-3-Clause | release-build helpers and signing (Ed25519 and ML-DSA-65 release signatures; the updater verifies ML-DSA-65 with the first-party `core/security/mldsa65.cpp`, so no ML-DSA library is shipped) | build tool |
 | patchelf | GPL-3.0-or-later | rewrites ELF run paths during Linux release builds | build tool only; never shipped |
 | pytest-xdist 3.8.0 / execnet 2.1.2 | MIT / MIT | parallel pytest workers in the test container image (`tools/testbox/Containerfile`) | build tool; test-only, installed in the image's own venv, never shipped |
 | fastapi / uvicorn[standard] / websockets / httpx / python-multipart / anyio | MIT / BSD-3-Clause / BSD-3-Clause / BSD-3-Clause / Apache-2.0 / MIT | experimental self-hosted web gateway (`web/gateway/requirements.txt`) | in-process in the gateway service; not part of the desktop application |
