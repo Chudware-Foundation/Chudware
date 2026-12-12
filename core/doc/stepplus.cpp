@@ -11,6 +11,7 @@
 #if defined(_WIN32)
 #define _CRT_RAND_S
 #endif
+#include "util/exchange_init.h"
 #include "doc/stepplus.h"
 
 #include <algorithm>
@@ -1729,6 +1730,7 @@ std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob) {
 std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies) {
     if (bodies.empty()) return std::string();
     try {
+        chudware::init_exchange_translators();
         STEPControl_Writer writer;
         // One transfer per solid prints OCCT's "Statistics on Transfer" banner each time
         // (thousands per assembly save) to stdout; this writer reports nothing useful there.

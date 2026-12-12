@@ -31,6 +31,7 @@
 #else
 #include <dlfcn.h>  // dladdr: locate lib3mf.so beside this module (libchudware.so)
 #endif
+#include "util/exchange_init.h"
 #include "lib3mf_dynamic.hpp"
 #endif
 
@@ -3856,6 +3857,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
 
     try {
         if (fmt == "step") {
+            chudware::init_exchange_translators();
             STEPControl_Writer w;
             // One transfer per solid prints OCCT's "Statistics on Transfer" banner each time
             // (thousands per assembly save) to stdout; this writer reports nothing useful there.
@@ -3915,7 +3917,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             //       a real solid when it is given a TopoDS_Solid, and a boolean-result body
             //       can be a compound of loose faces. as_sewn_solid sews + promotes closed
             //       shells to solids so the writer always sees watertight geometry.
-            IGESControl_Controller::Init();
+            chudware::init_exchange_translators();
             Interface_Static::SetIVal("write.iges.brep.mode", 1);
             const TopoDS_Shape iges_shape = as_sewn_solid(bodies);
             IGESControl_Writer w("MM", /*modecr=*/1);  // unit mm, BRep write mode
@@ -4184,6 +4186,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
         throw OpError("import_failed", "import: file not found: " + path, {{"path", path}});
     try {
         if (fmt == "step") {
+            chudware::init_exchange_translators();
             STEPControl_Reader r;
             if (r.ReadFile(path.c_str()) != IFSelect_RetDone)
                 throw OpError("import_failed", "STEP reader: ReadFile failed", {{"path", path}});
@@ -4202,6 +4205,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
             return name_bodies(split_import_bodies(shape));
         }
         if (fmt == "iges") {
+            chudware::init_exchange_translators();
             IGESControl_Reader r;
             if (r.ReadFile(path.c_str()) != IFSelect_RetDone)
                 throw OpError("import_failed", "IGES reader: ReadFile failed", {{"path", path}});

@@ -1,4 +1,5 @@
 // fea_run.cpp — see fea_run.h. The combined mesh+resolve+solve glue.
+#include "util/exchange_init.h"
 #include "sim/fea_run.h"
 
 #include "prof/phases.h"
@@ -1791,6 +1792,7 @@ std::unique_ptr<ContactGapProbe> make_cad_gap_probe(const std::string& geometry_
             if (!BRepTools::Read(shape, geometry_path.c_str(), builder))
                 shape = TopoDS_Shape();
         } else {
+            chudware::init_exchange_translators();
             STEPControl_Reader reader;
             if (reader.ReadFile(geometry_path.c_str()) == IFSelect_RetDone) {
                 reader.TransferRoots();
@@ -2778,6 +2780,7 @@ json cad_contact_preflight(const json& study) {
             BRep_Builder builder;
             BRepTools::Read(shape, path.c_str(), builder);
         } else {
+            chudware::init_exchange_translators();
             STEPControl_Reader reader;
             if (reader.ReadFile(path.c_str()) == IFSelect_RetDone) {
                 reader.TransferRoots();
