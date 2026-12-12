@@ -2581,12 +2581,22 @@ def save_touched_docs(run_id=None) -> dict:
                           for did, record in touched.items()],
         })
         return out
+    # Drawings are not in doc_list. A part's .step+ holds its drawings, but editing one leaves
+    # the part itself clean, so an edited drawing is what makes its part need a save.
+    drawings = ({row.get("doc_id"): row for row in open_drawings() or []}
+                if any(did not in rows for did in touched) else {})
+    drawing_edits: dict = {}  # part doc_id -> its touched drawings with unsaved edits
+    for did in touched:
+        row = drawings.get(did)
+        if (row and row.get("dirty") and not row.get("standalone_path") and
+                row.get("source_doc_id") in rows):
+            drawing_edits.setdefault(row["source_doc_id"], []).append(did)
     recovery = None
 
     def retire(did):
         with _TOUCHED_LOCK:
             records = _TOUCHED_DOCS.get(scope, {})
-            if records.get(did, {}).get("sequence") == touched[did]["sequence"]:
+            if did in touched and records.get(did, {}).get("sequence") == touched[did]["sequence"]:
                 records.pop(did, None)
             if not records:
                 _TOUCHED_DOCS.pop(scope, None)
@@ -2645,8 +2655,32 @@ def save_touched_docs(run_id=None) -> dict:
             item["older_recovery_id"] = candidates[0]["id"]
         out["warnings"].append(item)
 
-    for did in touched:
+    for did in dict.fromkeys([*touched, *drawing_edits]):
         e = rows.get(did)
+        if e is None and did in drawings:
+            item = {"doc_id": did, "name": drawings[did].get("name")}
+            if not drawings[did].get("dirty"):
+                out["skipped"].append({**item, "reason": "already_saved"})
+                retire(did)
+            elif not any(did in edited for edited in drawing_edits.values()):
+                out["warnings"].append({**item, "reason": "drawing_unsaved"})
+            continue
+        if e is None and did.startswith("ecadcpp"):
+            # Not in doc_list either. Every circuit edit writes its KiCad file, so it is only
+            # unsaved when that write failed.
+            try:
+                circuit = cb.call("ecad_tree", {"doc_id": did}) or {}
+            except Exception:  # noqa: BLE001 — closed or unreachable: nothing proves it saved
+                circuit = None
+            if circuit is not None:
+                item = {"doc_id": did, "name": (circuit.get("tree") or {}).get("name"),
+                        "path": circuit.get("path")}
+                if item["path"] and not circuit.get("dirty"):
+                    out["skipped"].append({**item, "reason": "already_saved"})
+                    retire(did)
+                else:
+                    out["warnings"].append({**item, "reason": "circuit_unsaved"})
+                continue
         if e is None:
             resolve_missing(did)
             continue
@@ -2654,7 +2688,7 @@ def save_touched_docs(run_id=None) -> dict:
         if e.get("human_dirty"):
             out["skipped_human_edits"].append(item)
             continue
-        if not _needs_project_save(e):
+        if not _needs_project_save(e) and did not in drawing_edits:
             out["skipped"].append({**item, "reason": "already_saved"})
             retire(did)
             continue
@@ -2664,6 +2698,8 @@ def save_touched_docs(run_id=None) -> dict:
                 raise CoreError("doc_save wrote nothing", code="save_failed")
             out["saved"].append({**item, "path": written})
             retire(did)
+            for drawing in drawing_edits.get(did, ()):
+                retire(drawing)
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == "human_dirty":
                 out["skipped_human_edits"].append(item)
@@ -2727,6 +2763,14 @@ def persistence_warning(persistence: dict) -> tuple[list[str], str]:
                             (f"; affected: {names}" if names else ""))
             continue
         doc = str(item.get("doc_id") or "document")
+        if item.get("reason") == "drawing_unsaved":
+            warnings.append(f"drawing {item.get('name') or doc} has unsaved edits and its part is "
+                            "not open; save it with Export as .draw+")
+            continue
+        if item.get("reason") == "circuit_unsaved":
+            warnings.append(f"circuit {item.get('name') or doc} has edits that are not in its "
+                            f"KiCad file ({item.get('path') or 'it has none yet'})")
+            continue
         description = f"{doc}: the latest edits could not be verified after the document closed"
         if item.get("path"):
             description += f" (last native path: {item['path']})"

@@ -769,6 +769,61 @@ def test_export_step_plus_alias_is_native():
     os.unlink(r["path"])
 
 
+def test_turn_end_saves_a_drawing_edited_after_its_part(tmp_path, monkeypatch):
+    """Editing a drawing leaves its part clean, so the edit was dropped with a warning."""
+    import zipfile
+
+    from services.mcp import cad_common as C
+
+    monkeypatch.setattr(C, "_TOUCHED_DOCS", {})
+    part = _new_plate_with_hole()
+    target = tmp_path / "plate.step+"
+    try:
+        assert _call("save_part", {"doc_id": part, "path": str(target)})[0]["ok"]
+        drawing = _call("make_drawing", {"doc_id": part, "views": ["front"]})[0]["drawing_doc_id"]
+
+        def sweep():
+            swept = C.save_touched_docs()
+            assert C.persistence_warning(swept) == ([], ""), swept
+            assert C._TOUCHED_DOCS == {}
+            return [row["doc_id"] for row in swept["saved"]]
+
+        assert sweep() == [part]  # the new drawing itself
+        assert _call("set_titleblock", {"doc_id": drawing, "title": "SWEPT"})[0]["ok"]
+        assert sweep() == [part]
+        with zipfile.ZipFile(target) as saved:
+            sheets = [saved.read(n) for n in saved.namelist() if n.startswith("drawings/")]
+        assert any(b"SWEPT" in sheet for sheet in sheets)
+        assert _call("set_titleblock", {"doc_id": drawing, "title": "AGAIN"})[0]["ok"]
+        assert _call("save_part", {"doc_id": part, "path": str(target)})[0]["ok"]
+        assert sweep() == []  # the agent saved it: nothing to do, nothing to warn about
+    finally:
+        _call("close_part", {"doc_id": part, "discard": True})
+
+
+def test_turn_end_knows_a_circuit_is_saved_by_its_own_edits(tmp_path, monkeypatch):
+    from services.mcp import cad_common as C
+
+    monkeypatch.setattr(C, "_TOUCHED_DOCS", {})
+    circuit = cb.call("ecad_new", {"kind": "sch", "name": "swept",
+                                   "path": str(tmp_path / "swept.kicad_sch")})["doc_id"]
+    try:
+        C.note_touched_doc(circuit)
+        swept = C.save_touched_docs()
+        assert [row["reason"] for row in swept["skipped"]] == ["already_saved"], swept
+        assert C.persistence_warning(swept) == ([], "") and C._TOUCHED_DOCS == {}
+
+        real = cb.call
+        monkeypatch.setattr(cb, "call", lambda method, params=None: (
+            {**real(method, params), "dirty": True} if method == "ecad_tree"
+            else real(method, params)))
+        C.note_touched_doc(circuit)
+        warnings, _ = C.persistence_warning(C.save_touched_docs())
+        assert len(warnings) == 1 and "not in its KiCad file" in warnings[0], warnings
+    finally:
+        cb.call("ecad_close", {"doc_id": circuit})
+
+
 def test_save_part_refuses_drawing_and_names_native_persistence(tmp_path):
     import zipfile
 
@@ -4686,7 +4741,7 @@ def test_new_assembly_resolves_relative_sources_against_the_project(tmp_path, mo
         missing, _ = _call("add_features", {"doc_id": asm, "ops": [
             {"op": "asm_insert_component", "source": {"path": "parts/absent.step+"}}]})
         assert missing["ok"] is False, missing
-        text = json.dumps(missing)
+        text = json.dumps(missing).replace("\\\\", "\\")  # JSON doubles Windows separators
         assert str(project / "parts" / "absent.step+") in text, missing
         assert f"base folder '{project}'" in text, missing
         assert str(elsewhere) not in text, missing

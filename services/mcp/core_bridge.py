@@ -851,7 +851,11 @@ def call(method: str, params: Optional[dict] = None) -> dict:
     if method == "doc_save" and doc_id and not args.get("preserve_path"):
         from .cad_common import note_document_saved
         note_document_saved(str(doc_id), result)
-    created = (method == "doc_new" and not result.get("reused") and
+    if method == "drawing_close" and doc_id:
+        from .cad_common import forget_touched_doc
+        forget_touched_doc(str(doc_id))
+        return result
+    created = (method in ("doc_new", "drawing_make") and not result.get("reused") and
                not args.get("internal") and result.get("doc_id"))
     if created or mutating:
         target = str(created or doc_id)
