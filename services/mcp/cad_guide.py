@@ -974,6 +974,7 @@ GEOMETRY QUERY GRAMMAR (query_geometry, refs.*, at:{...}, FEA fixtures/loads, as
     {"of":"face","surf":"round","pick":"outer"}               the outer cylindrical wall
     {"of":"edge","surf":"line","parallel":"z"}                the vertical straight edges
     {"of":"face","surf":"flat","perpendicular":"z"}           the upright flat wall faces
+    {"of":"face","normal":[0,0,1],"near":[30,10,5]}           the up-facing face nearest a point
   Token phrases can express simple side/surface/orientation/pick predicates, but are
   not arbitrary natural-language queries. For "the outer cylindrical wall near x=200",
   state near:[200,y,z] explicitly in the query; prose coordinates do not narrow it.

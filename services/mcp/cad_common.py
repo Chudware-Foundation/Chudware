@@ -7974,6 +7974,8 @@ GEOM_QUERY_NARROWING_KEYS = frozenset({
     "side", "surf", "parallel", "perpendicular", "pick", "near", "index",
     "count", "body_id",
 })
+#: Readback fields that narrow too when the query names no element by sid/centroid.
+_READBACK_PREDICATES = frozenset({"normal", "axis", "radius"})
 #: The domain keys — which topology the query runs over. They pick the pool,
 #: they do not narrow it, so they never satisfy the "must select something" rule.
 GEOM_QUERY_DOMAIN_KEYS = frozenset({"of", "kind"})
@@ -8001,6 +8003,7 @@ GEOM_QUERY_VOCAB_HELP = (
     'of ("face"/"edge"), side (top/bottom/left/right/front/back or ±x/±y/±z), '
     'surf (flat/round/cylindrical/conical/spherical/toroidal; edges: '
     'straight/round/circular/elliptical), parallel/perpendicular ("x"/"y"/"z"), '
+    'normal [x,y,z] (faces facing that way), radius (mm), '
     'pick (largest/smallest/longest/shortest/inner/outer), near [x,y,z], '
     "count, index"
 )
@@ -8051,7 +8054,10 @@ def normalize_geom_query(query: dict, *, where: str, defer_sid: bool = False) ->
         # A value that is not sid-SHAPED is not a sid at all — it falls through to the
         # rejection below rather than being handed on to a resolver that will skip it.
         return out, notes
-    if readback and not (set(out) & GEOM_QUERY_NARROWING_KEYS):
+    narrowing = GEOM_QUERY_NARROWING_KEYS
+    if "sid" not in out and "centroid" not in out:
+        narrowing = narrowing | _READBACK_PREDICATES
+    if readback and not (set(out) & narrowing):
         names = ", ".join(repr(k) for k in readback)
         what = ("is a readback field, not a query predicate" if len(readback) == 1
                 else "are readback fields, not query predicates")

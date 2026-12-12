@@ -156,3 +156,17 @@ Amends section 4 for regions that share a centroid (concentric loops):
   thin wall whose bore disc has the larger area. Before this rule the larger area won, and a
   pick on a 19 x 1.6 mm tube wall swept the bore disc into a solid rod.
 - Geometry caches older than `chudware-geomcache/22` are recompiled.
+
+## 8. normal, axis and radius as query conditions (appended, 2026-12-12)
+
+A written geometry query, one without `sid` or `centroid`, may use three read-back fields as
+conditions. They AND with the others and apply before `side`/`pick`/`near`:
+
+- `normal`: `[x,y,z]` or a side word. Faces whose outward normal points that way (signed).
+  Refused on edges and for a zero or unreadable vector.
+- `axis`: the same test as `parallel`.
+- `radius`: round faces or edges of that radius, within 1e-3 mm.
+
+On an object that carries `sid` or `centroid` they stay descriptive and are ignored, as before.
+Earlier engines ignored them everywhere, so `{"normal":[0,0,1],"near":p}` picked the face
+nearest `p` whichever way it faced.

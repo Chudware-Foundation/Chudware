@@ -1080,7 +1080,38 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
     std::optional<Eigen::Vector3d> per = q.contains("perpendicular") ? parse_axis_vec(q["perpendicular"]) : std::nullopt;
     if (par) par->normalize();
     if (per) per->normalize();
+    // normal / axis / radius are also fields of a readback, which names its element by sid or
+    // centroid and keeps them as description. In a written query they are conditions: dropping
+    // one silently picked the nearest face of ANY direction and drilled a hole sideways.
+    std::optional<Eigen::Vector3d> normal, axis;
+    std::optional<double> radius;
+    if (!q.contains("sid") && !q.contains("centroid")) {
+        auto fail = [&](const std::string& what) { out.error = "geom query: " + what + kQueryGrammar; };
+        if (q.contains("normal") && !q["normal"].is_null()) {
+            const nlohmann::json& n = q["normal"];
+            if (!want_face) { fail("'normal' only applies to faces"); return out; }
+            normal = n.is_string() ? parse_side(n.get<std::string>()) : parse_axis_vec(n);
+            if (!normal || normal->norm() < 1e-9) {
+                fail("'normal' must be a nonzero [x,y,z] or a side word"); return out;
+            }
+            normal->normalize();
+        }
+        if (q.contains("axis") && !q["axis"].is_null()) {
+            axis = parse_axis_vec(q["axis"]);
+            if (!axis || axis->norm() < 1e-9) {
+                fail("'axis' must be a nonzero [x,y,z] or \"x\"|\"y\"|\"z\""); return out;
+            }
+            axis->normalize();
+        }
+        if (q.contains("radius") && !q["radius"].is_null()) {
+            if (!q["radius"].is_number()) { fail("'radius' must be a number in mm"); return out; }
+            radius = q["radius"].get<double>();
+        }
+    }
     for (const QCand& c : cands) {
+        if (normal && (!c.rep_dir || c.rep_dir->normalized().dot(*normal) < 1.0 - 1e-6)) continue;
+        if (axis && (!c.axis || std::abs(std::abs(c.axis->dot(*axis)) - 1.0) > 1e-6)) continue;
+        if (radius && (!c.radius || std::abs(*c.radius - *radius) > 1e-3)) continue;
         if (!surf_f.empty()) {
             // I1: the "round"/"curved" category matches ANY non-planar (face) / non-line
             // (edge) surface; every other token is an exact kernel-type match as before.

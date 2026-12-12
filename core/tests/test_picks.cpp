@@ -34,6 +34,9 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>  // near: flange bolt holes
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -494,6 +497,34 @@ TEST_CASE("geom query: surf cylinder and pick inner selects one tube wall") {
 //     directly (resolve_geom_query takes a TopoDS_Shape; no compile round-trip needed) and
 //     assert analytic counts PLUS the centroid ORDERING that proves "top" is really the +Z
 //     face, "front" the -Y face, etc. — matching the host's named-view convention.
+TEST_CASE("geom query: normal, axis and radius narrow a written query") {
+    using chudware::doc::resolve_geom_query;
+    // An L: up-facing faces at z=5 and z=50, and the front edge face nearest the test point.
+    const TopoDS_Shape base = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(60, 40, 5)).Shape();
+    const TopoDS_Shape wall = BRepPrimAPI_MakeBox(gp_Pnt(0, 35, 0), gp_Pnt(60, 40, 50)).Shape();
+    const TopoDS_Shape ell = BRepAlgoAPI_Fuse(base, wall).Shape();
+    const json spot = json::array({30, -2.5, 5});
+    auto up = resolve_geom_query(ell, json{{"of", "face"}, {"surf", "plane"},
+                                           {"normal", json::array({0, 0, 1})}, {"near", spot}});
+    CHECK(up.error.empty());
+    REQUIRE(up.selectors.size() == 1);
+    CHECK(up.selectors[0]["normal"][2].get<double>() == doctest::Approx(1.0));
+    CHECK(up.selectors[0]["centroid"][2].get<double>() == doctest::Approx(5.0));
+    auto down = resolve_geom_query(ell, json{{"of", "face"}, {"normal", "bottom"}, {"near", spot}});
+    REQUIRE(down.selectors.size() == 1);
+    CHECK(down.selectors[0]["centroid"][2].get<double>() == doctest::Approx(0.0));
+    CHECK(!resolve_geom_query(ell, json{{"of", "edge"}, {"normal", spot}}).error.empty());
+    CHECK(!resolve_geom_query(ell, json{{"of", "face"}, {"normal", json::array({0, 0, 0})}}).error.empty());
+
+    const TopoDS_Shape tube = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(10, 20).Shape(),
+                                              BRepPrimAPI_MakeCylinder(4, 20).Shape()).Shape();
+    auto bore = resolve_geom_query(tube, json{{"of", "face"}, {"surf", "cylinder"}, {"radius", 4}});
+    REQUIRE(bore.selectors.size() == 1);
+    CHECK(bore.selectors[0]["radius"].get<double>() == doctest::Approx(4.0));
+    CHECK(resolve_geom_query(tube, json{{"of", "face"}, {"surf", "cylinder"}, {"axis", "x"}})
+              .selectors.empty());
+}
+
 TEST_CASE("geom query: direction/surf/size WORDS resolve like the precise forms") {
     using chudware::doc::resolve_geom_query;
     using chudware::doc::QueryPicks;

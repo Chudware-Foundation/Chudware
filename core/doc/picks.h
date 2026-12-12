@@ -132,6 +132,11 @@ FacePicks resolve_face_picks(const TopoDS_Shape& shape, const nlohmann::json& se
 //   parallel      [x,y,z] OR axis word "x"|"y"|"z"|"vertical" — edge direction / face normal
 //                 parallel to this axis (|dot|~1). parallel:"z" = the vertical edges.
 //   perpendicular [x,y,z] OR axis word — |dot|~0
+//   normal        [x,y,z] OR side word — faces whose OUTWARD normal points that way (signed,
+//                 so normal:[0,0,1] is every up-facing face, never a down-facing one)
+//   axis          same test as `parallel`
+//   radius        number — round faces/edges of this radius (1e-3 mm)
+//                 normal/axis/radius are ignored on a readback object (it carries sid/centroid).
 //   side          direction WORD "top"|"bottom"|"left"|"right"|"front"|"back" (also up/down)
 //                 OR signed axis "+x"|"-x"|"+y"|"-y"|"+z"|"-z" — keep only the sub-shapes at
 //                 the EXTREME centroid along that direction. Word->axis matches the named
@@ -194,7 +199,8 @@ bool is_geom_query(const nlohmann::json& v);
 // (document validation) both emit it, and two copies would silently drift apart.
 constexpr const char* kQueryGrammar =
     " | query keys: of(face|edge, default face), side(top|bottom|left|right|front|back|"
-    "+x|-x|+y|-y|+z|-z), surf, parallel, perpendicular, pick, near, count, index. Example: "
+    "+x|-x|+y|-y|+z|-z), surf, parallel, perpendicular, normal, axis, radius, pick, near, "
+    "count, index. Example: "
     "{\"of\":\"face\",\"side\":\"top\"}. For a free-text description call describe_part / "
     "hover(sid) instead.";
 // Return every key the engine does not understand, sorted for deterministic diagnostics.

@@ -280,3 +280,10 @@ def test_sid_from_before_a_mutation_is_not_retargeted(rod):
     assert second.get("ok") is False, second
     assert sid in second.get("error", "") and "live edge sids" in second["error"].lower(), second
     assert _call("get_part", doc_id=rod)["tree"] == before
+
+
+def test_normal_and_radius_narrow_only_a_written_query():
+    for query in ({"of": "face", "normal": [0, 0, 1]}, {"of": "face", "radius": 3}):
+        assert normalize_geom_query(query, where="t")[0] == query
+        with pytest.raises(ValueError):
+            normalize_geom_query({**query, "centroid": [0, 0, 0]}, where="t")
