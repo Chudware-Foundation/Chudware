@@ -78,7 +78,7 @@ def discard_minted_documents():
 
 def _plate_with_hole() -> str:
     """A 60x40x10 plate with a single ⌀8 through bore in the top face."""
-    doc = _call("new_part", {"name": "plate"})["doc_id"]
+    doc = _call("new_part", {"name": "plate", "fresh": True})["doc_id"]
     ops = [
         cb.feat("box", "Plate", {"length": cb.dim(60), "width": cb.dim(40), "height": cb.dim(10)}),
         cb.feat("hole", "Bore", {"style": "simple", "end": "through_all",

@@ -61,8 +61,9 @@ scripts/run_mission.py --workspace <project> --sessions-dir ~/Documents/Chudware
 - Never apply `ulimit -v/-m/-d`, or `prlimit` against a process you did not spawn, inside a
   shell that shares a process tree with a long-lived host (an IDE terminal, an agent shell):
   the cap lands on the host and aborts it. Cap only the native run itself:
-  `systemd-run --user --pipe --wait -q --collect -p MemoryMax=12G bash -c 'ulimit -c 0; …'`
-  (cgroup kill instead of host abort; `ulimit -c 0` keeps the coredump pipeline out).
+  `systemd-run --user --pipe --wait -q --collect -p MemoryMax=85% bash -c 'ulimit -c 0; …'`
+  (cgroup kill instead of host abort; `ulimit -c 0` keeps the coredump pipeline out). That is
+  for a solve that may run away: never cap a build, and give it every core.
 - The simulation memory budget formula and knobs are in `core/util/resource_governor.h`. On a
   busy machine `available - CHUDWARE_HEADROOM_GB` binds, so free RAM (close builds, the GUI)
   before a fine solve instead of raising `CHUDWARE_MEM_FRAC`. A gate run may use

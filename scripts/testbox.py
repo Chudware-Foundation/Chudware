@@ -495,7 +495,7 @@ def run_box(machine: Machine, slot: Slot, tag: str, jobs: int, cpus: int,
     # Native workers need more than podman's 64 MB /dev/shm (SIGBUS otherwise), and the
     # SCAD/hostd sandboxes run bubblewrap, which must mount /proc inside the box.
     box = podman(slot, 'run', '--rm', '--init', '--userns=keep-id', '--name', name,
-                 '--shm-size=2g', '--security-opt', 'unmask=ALL', '--security-opt', 'label=disable',
+                 '--shm-size=8g', '--security-opt', 'unmask=ALL', '--security-opt', 'label=disable',
                  '-v', slot.path + '/src:/work:Z', '-w', '/work',
                  # One compiler cache per machine, shared by all slots (ccache locks).
                  '-v', slot.path.rsplit('/slots/', 1)[0] + '/ccache:/ccache:Z',
