@@ -202,6 +202,7 @@ struct Fixture {
             if (method == "shutdown") break;
             Json result{{"pid", GetCurrentProcessId()}, {"lane", env("CHUDWARE_HOSTD_WORKER_LANE")},
                         {"engine", env("CHUDWARE_ENGINE_DAEMON")},
+                        {"hostd", env("CHUDWARE_HOSTD_BIN")}, {"key", env("CHUDWARE_INSTANCE_KEY")},
                         {"cwd", hostd::nativeUtf8(std::filesystem::current_path().native())}};
             if (method == "worker_control_info") {
                 ++infoCalls;
@@ -389,8 +390,13 @@ void standardCase() {
     Json refused; std::string error;
     require(!Bridge::dispatch("plm_fixture", {}, refused, error, 1000, {}, {{"cell", true}}) &&
             refused.value("code", "") == "cell_refused", "Windows cell was not explicitly refused");
+    // The launcher's key is not the one a production daemon listens under.
+    SetEnvironmentVariableW(L"CHUDWARE_INSTANCE_KEY", L"from-the-launcher");
+    Bridge::setDaemonIdentity("C:/app/chudware-hostd.exe", "the-daemon");
     const auto general = rpc("plm_fixture");
     const auto primary = rpc("session_fixture");
+    require(primary["hostd"] == "C:/app/chudware-hostd.exe" && primary["key"] == "the-daemon",
+            "the worker was not told which daemon it belongs to");
     require(general["pid"] != primary["pid"] && general["lane"] == "general" &&
             primary["lane"] == "agent" && general["engine"] == "1", "lane/environment isolation failed");
     const std::string large(256 * 1024, 'x');

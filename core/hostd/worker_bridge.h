@@ -84,6 +84,11 @@ public:
     // then the child is terminated if it has not returned within a short grace.
     void stop();
 
+    // Name this daemon to the workers it starts. Their Python clients otherwise derive its
+    // address from inherited variables that a production daemon ignores, and miss it. Call
+    // before the first worker starts.
+    static void setDaemonIdentity(const std::string& hostdBin, const std::string& instanceKey);
+
     // Stop every lazily-created child without constructing an unused lane.
     static void shutdownIfCreated();
 

@@ -857,6 +857,7 @@ int main(int argc, char** argv) {
         }
     }
     server.children().setLogDir(state + "/logs");
+    if (!cell) hostd::WorkerBridge::setDaemonIdentity(self, key);
     server.setSelfBinary(self);  // stale-binary self-drain watches this + libchudware
     g_server = &server;
 #ifdef _WIN32

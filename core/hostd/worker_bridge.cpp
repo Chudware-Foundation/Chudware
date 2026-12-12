@@ -727,6 +727,10 @@ using nlohmann::json;
 
 namespace {
 
+// setDaemonIdentity: written once at daemon start, read when a worker is spawned.
+std::string daemonBin;
+std::string daemonKey;
+
 std::string nativeUtf8(const std::filesystem::path::string_type& value) {
 #ifdef _WIN32
     if (value.empty()) return {};
@@ -1073,6 +1077,11 @@ bool sendControlRequest(const std::string& transport, const std::string& endpoin
     return true;
 }
 }  // namespace
+
+void WorkerBridge::setDaemonIdentity(const std::string& hostdBin, const std::string& instanceKey) {
+    daemonBin = hostdBin;
+    daemonKey = instanceKey;
+}
 
 WorkerBridge::~WorkerBridge() {
     stop();
@@ -1613,6 +1622,16 @@ std::wstring workerEnvironment(const wchar_t* lane) {
     entries[L"CHUDWARE_HOSTD_WORKER_LANE"] = std::wstring(L"CHUDWARE_HOSTD_WORKER_LANE=") + lane;
     // hostd workers always reach hostd, never an independent in-process engine.
     entries[L"CHUDWARE_ENGINE_DAEMON"] = L"CHUDWARE_ENGINE_DAEMON=1";
+    if (!daemonKey.empty()) {
+        entries[L"CHUDWARE_HOSTD_BIN"] =
+            L"CHUDWARE_HOSTD_BIN=" + std::filesystem::u8path(daemonBin).wstring();
+        entries[L"CHUDWARE_INSTANCE_KEY"] =
+            L"CHUDWARE_INSTANCE_KEY=" + std::filesystem::u8path(daemonKey).wstring();
+#ifndef CHUDWARE_DEVELOPER_BUILD
+        entries.erase(L"CHUDWARE_HOSTD_PIPE");  // a production daemon never listens there
+        entries.erase(L"CHUDWARE_HOSTD_SOCKET");
+#endif
+    }
     // Python's Windows default text encoding is the ANSI code page (cp1252), which cannot
     // decode the UTF-8 role cards, docs and tool output the services read and pipe. UTF-8
     // mode makes open(), subprocess text pipes and stdio UTF-8 for the worker and every
@@ -1943,6 +1962,14 @@ bool WorkerBridge::spawn(std::string& err) {
         // desktop/standalone workers continue to start with their full lifecycle.
         if (::setenv("CHUDWARE_HOSTD_WORKER_LANE", laneName(), 1) != 0)
             _exit(127);
+        if (!daemonKey.empty()) {
+            if (::setenv("CHUDWARE_HOSTD_BIN", daemonBin.c_str(), 1) != 0 ||
+                ::setenv("CHUDWARE_INSTANCE_KEY", daemonKey.c_str(), 1) != 0)
+                _exit(127);
+#ifndef CHUDWARE_DEVELOPER_BUILD
+            ::unsetenv("CHUDWARE_HOSTD_SOCKET");  // a production daemon never listens there
+#endif
+        }
         if (compiledWorker_)
             execlp(workerBin_.c_str(), workerBin_.c_str(), "--module", "worker", (char*)nullptr);
         else
