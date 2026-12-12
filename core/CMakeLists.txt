@@ -817,7 +817,7 @@ add_library(chudware_agent STATIC
   agent/ask.cpp
   agent/pm_assist.cpp)
 target_include_directories(chudware_agent PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(chudware_agent PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(chudware_agent PUBLIC chudware_util nlohmann_json::nlohmann_json)
 if(WIN32)
   target_link_libraries(chudware_agent PUBLIC winhttp bcrypt)
 else()
