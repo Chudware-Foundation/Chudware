@@ -1762,6 +1762,35 @@ def test_hole_callout_rejects_unverified_thread_and_depth():
                    for a in _stored_annotations(dwg, view_id))
 
 
+def test_hole_callouts_follow_the_hole_when_the_model_changes():
+    doc = _plate_with_hole()
+    dwg, view_id, center = _drawing_with_circle(doc)
+    plate, bore = [f["id"] for f in cb.call("doc_tree", {"doc_id": doc})["tree"]["features"]]
+    linked = _call("add_hole_callout", {"doc_id": dwg, "view_id": view_id, "a": center,
+                                        "feature_ref": bore})
+    plain = _call("add_hole_callout", {"doc_id": dwg, "view_id": view_id, "a": center})
+    assert linked["ok"] and plain["ok"], (linked, plain)
+
+    def texts():
+        notes = {a["id"]: a for a in _view(dwg, view_id)["annotations"]}
+        found = [notes[r["annotation"]] for r in (linked, plain)]
+        assert not any(note.get("stale") for note in found), found
+        return [note["text"] for note in found]
+
+    assert texts() == ["⌀8 THRU", "⌀8"]
+    # The diameter and the plate thickness change together, so neither rim keeps its place.
+    edited = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "edit_feature", "id": plate, "params": {"height": cb.dim(16)}},
+        {"op": "edit_feature", "id": bore, "params": {"diameter": cb.dim(11)}}]})
+    assert edited["ok"], edited
+    assert texts() == ["⌀11 THRU", "⌀11"]
+    edited = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "edit_feature", "id": bore,
+         "params": {"end": "blind", "depth": cb.dim(6)}}]})
+    assert edited["ok"], edited
+    assert texts()[0] == "⌀11 ↧ 6"
+
+
 def test_dimension_tolerance_is_applied_atomically_at_creation():
     dwg, _mk = _sheet_drawing()
     bbox = _view(dwg, "v2")["bbox"]

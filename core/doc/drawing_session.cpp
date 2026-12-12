@@ -1243,6 +1243,57 @@ void move_annotation_label(json& ann, const json& before, const json& after) {
                               ann["pos"][1].get<double>() + after[1].get<double>() - before[1].get<double>()});
 }
 
+// Distinct closed circles of sheet radius `radius` in a view. A through hole's two rims share one
+// centre and count once, while a pattern of N holes counts N.
+int count_view_holes(const json& geom, double radius) {
+    std::vector<std::array<double, 2>> centers;
+    for (const json& arc : geom.value("arcs", json::array())) {
+        if (!arc.value("closed", false) || std::fabs(arc.value("radius", 0.0) - radius) >= 1e-4) continue;
+        const double x = arc["center"][0].get<double>(), y = arc["center"][1].get<double>();
+        if (std::none_of(centers.begin(), centers.end(), [&](const std::array<double, 2>& c) {
+                return std::hypot(c[0] - x, c[1] - y) < 1e-3; }))
+            centers.push_back({x, y});
+    }
+    return static_cast<int>(centers.size());
+}
+
+// The circle an annotation measures. When both the size and the depth of a hole changed, its
+// recorded edge no longer matches; the owner's circles at the same place still identify it, as
+// long as they agree on one radius.
+const json* drawing_measured_circle(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
+                                    const json& geom, const json& ann) {
+    const json anchor = ann.value("model_anchors", json::object()).value("arc", json());
+    if (!geom.contains("arcs") || !geom["arcs"].is_array()) return nullptr;
+    int body = 0, edge = 0;
+    const json* hit = nullptr;
+    if (resolve_drawing_edge(s, shapes, anchor, body, edge)) {
+        for (const json& arc : geom["arcs"]) {
+            const json src = arc.value("src", json());
+            if (!src.is_object() || src.value("body", 0) != body ||
+                src.value("edge_id", 0) != edge || !is_xy(arc.value("center", json()))) continue;
+            if (hit) return nullptr;
+            hit = &arc;
+        }
+        return hit;
+    }
+    std::string owner = ann.value("feature_ref", std::string());
+    if (anchor.is_object() && anchor.contains("selector"))
+        owner = anchor["selector"].value("owner_feature", std::string());
+    const json center = ann.value("center", json());
+    if (owner.empty() || !is_xy(center)) return nullptr;
+    for (const json& arc : geom["arcs"]) {
+        const json src = arc.value("src", json());
+        if (!arc.value("closed", false) || !src.is_object() || !is_xy(arc.value("center", json())) ||
+            std::hypot(arc["center"][0].get<double>() - center[0].get<double>(),
+                       arc["center"][1].get<double>() - center[1].get<double>()) > 1e-3 ||
+            drawing_edge_owner(s, src.value("body", 0), src.value("edge_id", 0)) != owner) continue;
+        if (hit && std::fabs(hit->value("radius", 0.0) - arc.value("radius", 0.0)) > 1e-6) return nullptr;
+        if (!hit) hit = &arc;
+    }
+    return hit;
+}
+
+void refresh_hole_callout_fields(const DrawingSession& s, json& ann);
 json drawing_chamfer_values(const DrawingSession& s, const std::string& feature);
 std::string compose_chamfer(const json& ann, const std::string& units);
 
@@ -1251,7 +1302,8 @@ void refresh_drawing_annotation(const DrawingSession& s, const std::vector<TopoD
     const std::string kind = ann.value("kind", ann.value("type", std::string()));
     const bool linear = kind == "linear_dim" || kind == "aligned_dim";
     const bool angular = kind == "angular_dim";
-    const bool radial = kind == "radial_dim" || kind == "diameter_dim";
+    const bool hole = kind == "hole_callout";
+    const bool radial = kind == "radial_dim" || kind == "diameter_dim" || hole;
     if (kind == "chamfer") {
         const json values = drawing_chamfer_values(s, ann.value("feature_ref", std::string()));
         json point;
@@ -1272,47 +1324,47 @@ void refresh_drawing_annotation(const DrawingSession& s, const std::vector<TopoD
         return;
     }
     if (!linear && !angular && !radial) return;
+    // A hole note from before notes were tied to the model, or on a body without feature history.
+    if (hole && !ann.contains("model_anchors") && !ann.contains("feature_ref")) return;
     ann["overridden"] = !ann.value("text_override", std::string()).empty();
-    if (!ann.contains("model_anchors") || !ann["model_anchors"].is_object()) {
+    if (!hole && (!ann.contains("model_anchors") || !ann["model_anchors"].is_object())) {
         ann["stale"] = true;
         ann["stale_reason"] = "dimension has no resolvable model anchors";
         return;
     }
-    const json& anchors = ann["model_anchors"];
+    const json anchors = ann.value("model_anchors", json::object());
     double value = 0.0;
     const double scale = geom.value("scale", 1.0);
     if (!(scale > 0.0)) { ann["stale"] = true; return; }
     if (radial) {
-        int body = 0, edge = 0;
-        bool found = false;
-        if (anchors.contains("arc") && resolve_drawing_edge(s, shapes, anchors["arc"], body, edge)) {
-            for (const json& arc : geom.value("arcs", json::array())) {
-                const json src = arc.value("src", json());
-                if (!src.is_object() || src.value("body", 0) != body ||
-                    src.value("edge_id", 0) != edge || !is_xy(arc.value("center", json()))) continue;
-                if (found) { found = false; break; }
-                const json previous_center = ann.value("center", json());
-                const json previous_a = ann.value("a", json());
-                const double previous_radius = ann.value("radius", 0.0);
-                const double radius = arc.value("radius", 0.0);
-                if (is_xy(previous_center) && is_xy(previous_a) && previous_radius > 1e-9) {
-                    const double ratio = radius / previous_radius;
-                    ann["a"] = json::array({
-                        arc["center"][0].get<double>() +
-                            (previous_a[0].get<double>() - previous_center[0].get<double>()) * ratio,
-                        arc["center"][1].get<double>() +
-                            (previous_a[1].get<double>() - previous_center[1].get<double>()) * ratio});
-                }
-                move_annotation_label(ann, previous_center, arc["center"]);
-                found = true;
-                ann["center"] = arc["center"];
-                ann["b"] = arc["center"];
-                ann["radius"] = arc.value("radius", 0.0);
-                ann["model_radius"] = arc.value("radius", 0.0) / scale;
-                value = ann["model_radius"].get<double>() * (kind == "diameter_dim" ? 2.0 : 1.0);
-            }
+        const json* arc = drawing_measured_circle(s, shapes, geom, ann);
+        if (!arc) { ann["stale"] = true; ann["stale_reason"] = "model arc cannot be re-resolved"; return; }
+        const json previous_center = ann.value("center", json());
+        const json previous_a = ann.value("a", json());
+        const double previous_radius = ann.value("radius", 0.0);
+        const double radius = arc->value("radius", 0.0);
+        const json center = (*arc)["center"];
+        if (is_xy(previous_center) && is_xy(previous_a) && previous_radius > 1e-9) {
+            const double ratio = radius / previous_radius;
+            ann["a"] = json::array({
+                center[0].get<double>() +
+                    (previous_a[0].get<double>() - previous_center[0].get<double>()) * ratio,
+                center[1].get<double>() +
+                    (previous_a[1].get<double>() - previous_center[1].get<double>()) * ratio});
         }
-        if (!found) { ann["stale"] = true; ann["stale_reason"] = "model arc cannot be re-resolved"; return; }
+        move_annotation_label(ann, previous_center, center);
+        ann["center"] = center;
+        ann["b"] = center;
+        ann["radius"] = radius;
+        ann["model_radius"] = radius / scale;
+        value = radius / scale * (kind == "radial_dim" ? 1.0 : 2.0);
+        if (hole) {
+            if (ann.value("count_auto", false)) {
+                const int count = count_view_holes(geom, radius);
+                ann["count"] = count > 1 ? count : 0;
+            }
+            refresh_hole_callout_fields(s, ann);
+        }
     } else {
         json a, b, c, d;
         bool ok = anchors.contains("a") && anchors.contains("b") &&
@@ -1614,6 +1666,59 @@ json drawing_chamfer_values(const DrawingSession& s, const std::string& feature)
         throw OpError("invalid_op", "chamfer feature has no valid length and angle");
     return json{{"feature_ref", hit.value("id", std::string())},
                 {"length", length}, {"angle", angle}};
+}
+
+// Re-read what a hole note says about its Hole feature (the diameter is measured from the view).
+// Fields the feature does not state keep what the note was given.
+void refresh_hole_callout_fields(const DrawingSession& s, json& ann) {
+    const std::string ref = ann.value("feature_ref", std::string());
+    if (ref.empty()) return;
+    for (const json& f : live_source_tree(s).value("features", json::array())) {
+        if (!f.is_object() || f.value("id", std::string()) != ref ||
+            f.value("type", std::string()) != "hole") continue;
+        const json p = f.value("params", json::object());
+        auto word = [&](std::initializer_list<const char*> keys) {
+            for (const char* key : keys)
+                if (p.contains(key) && p[key].is_string() && !p[key].get<std::string>().empty())
+                    return p[key].get<std::string>();
+            return std::string();
+        };
+        const std::string style = word({"style", "hole_style", "hole_type"});
+        const std::string type = style == "tap" || style == "tapped" ? "tapped"
+            : style == "cbore" || style == "counterbore" ? "counterbore"
+            : style == "csink" || style == "csk" || style == "countersink" ? "countersink" : "simple";
+        ann["hole_type"] = type;
+        const std::pair<const char*, std::vector<const char*>> fields[] = {
+            {"depth", {"depth"}},
+            {"cbore_dia", {"cbore_dia", "cbore_d", "counterbore_diameter"}},
+            {"cbore_depth", {"cbore_depth", "counterbore_depth"}},
+            {"csk_dia", {"csk_dia", "csink_d", "countersink_diameter"}},
+            {"csk_angle", {"csk_angle", "csink_angle", "countersink_angle"}}};
+        for (const auto& [field, keys] : fields)
+            for (const char* key : keys)
+                if (p.contains(key) && scalar_number(p[key]) > 0.0) {
+                    ann[field] = scalar_number(p[key]);
+                    break;
+                }
+        if (type == "tapped") {
+            const std::string thread = word({"thread", "tap", "thread_size", "standard"});
+            if (!thread.empty() && thread != "custom") ann["thread"] = thread;
+        }
+        for (const char* key : {"positions", "world_points"})
+            if (p.contains(key) && p[key].is_array() && !p[key].empty()) {
+                ann["count"] = p[key].size() > 1 ? static_cast<int>(p[key].size()) : 0;
+                break;
+            }
+        const std::string end = word({"end", "end_condition"});
+        const bool thru = end == "through" || end == "through_all" || end == "thru";
+        const std::string suffix = ann.value("suffix", std::string());
+        const std::string mark = " THRU";
+        const bool says_thru = suffix.compare(0, mark.size(), mark) == 0;
+        if (thru && type == "simple") ann.erase("depth");
+        if (thru && !says_thru) ann["suffix"] = mark + suffix;
+        else if (!thru && says_thru && !end.empty()) ann["suffix"] = suffix.substr(mark.size());
+        return;
+    }
 }
 
 void collect_hole_features(const json& node, json& rows) {
@@ -1950,7 +2055,8 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
                     if (annotation.is_object()) {
                         const std::string kind = annotation.value("kind", annotation.value("type", std::string()));
                         if (kind == "linear_dim" || kind == "aligned_dim" || kind == "radial_dim" ||
-                            kind == "diameter_dim" || kind == "angular_dim" || kind == "chamfer") {
+                            kind == "diameter_dim" || kind == "angular_dim" || kind == "chamfer" ||
+                            (kind == "hole_callout" && annotation.contains("model_anchors"))) {
                             annotation["stale"] = true;
                             annotation["stale_reason"] = "source model is unavailable";
                         }
@@ -3418,20 +3524,7 @@ json drawing_add_callout(const std::string& doc_id, const std::string& view_id,
             throw OpError("invalid_op", "hole callout diameter disagrees with the projected model circle",
                           {{"measured_diameter", 2.0 * r_model}, {"requested_diameter", o["diameter"]}});
         // Count same-diameter holes in this view -> "n× ⌀d" (SW hole-callout convention).
-        // Dedupe by center so a through hole (whose top + bottom rims project to the SAME
-        // circle) counts once, while a real pattern of N holes counts N.
-        std::vector<std::array<double, 2>> hole_centers;
-        if (geom.contains("arcs") && geom["arcs"].is_array())
-            for (const json& ar : geom["arcs"]) {
-                if (!ar.value("closed", false)) continue;
-                if (std::fabs(ar.value("radius", 0.0) - r_sheet) >= 1e-4) continue;
-                double hx = ar["center"][0].get<double>(), hy = ar["center"][1].get<double>();
-                bool dup = false;
-                for (auto& c : hole_centers)
-                    if (std::hypot(c[0] - hx, c[1] - hy) < 1e-3) { dup = true; break; }
-                if (!dup) hole_centers.push_back({hx, hy});
-            }
-        int count = (int)hole_centers.size();
+        int count = count_view_holes(geom, r_sheet);
         if (o.contains("count")) {
             if (!o["count"].is_number_integer() || o["count"].get<int>() < 1)
                 throw OpError("invalid_op", "hole callout count must be a positive integer");
@@ -3447,6 +3540,9 @@ json drawing_add_callout(const std::string& doc_id, const std::string& view_id,
             {"radius", round6(r_sheet)}, {"model_radius", round6(r_model)}, {"closed", true},
             {"value", round6(2.0 * r_model)}, {"count", count > 1 ? count : 0}, {"pos", pos},
         };
+        if (!o.contains("count")) ann["count_auto"] = true;
+        const json anchor = drawing_edge_anchor(s, shapes, arc->value("src", json()));
+        if (!anchor.is_null()) ann["model_anchors"] = json{{"arc", anchor}};
         if (o.contains("suffix") && o["suffix"].is_string()) ann["suffix"] = o["suffix"];
         if (o.contains("prefix") && o["prefix"].is_string()) ann["prefix"] = o["prefix"];
         // Optional hole-feature attributes (from the source model) drive the STANDARD stacked
