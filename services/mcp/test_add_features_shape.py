@@ -231,6 +231,12 @@ def test_an_element_with_neither_op_nor_type_teaches_both_shapes():
     assert 'ops[0] has no "op"' in msg and "bare feature" in msg
 
 
+def test_a_batch_wrapped_in_its_own_list_is_unwrapped():
+    op = {"op": "edit_feature", "id": "f1", "params": {"height": 3}}
+    assert (M._prepare_add_features_ops([[dict(op), dict(op, id="f2")]], "doc-x", False, [])[0]
+            == M._prepare_add_features_ops([dict(op), dict(op, id="f2")], "doc-x", False, [])[0])
+
+
 def test_a_positional_pair_element_is_named_as_such():
     with pytest.raises(ValueError) as ei:
         M._normalize_op_elements([["extrude", "50mm"]], [])

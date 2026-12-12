@@ -7898,6 +7898,11 @@ def _cut_warnings(cut_ids: list, rows: list, before_vol: Any, after_vol: Any,
 def _prepare_add_features_ops(ops: list, doc_id: str, auto_define: bool,
                               notes: list) -> tuple[list, dict]:
     """Prepare an existing document's batch, without applying any operations."""
+    # The agent's shell reads `--ops '[{…},{…}]'` as one value of a list, so the whole batch
+    # arrives as its own only element.
+    if len(ops) == 1 and isinstance(ops[0], list) and ops[0] and all(
+            isinstance(op, dict) for op in ops[0]):
+        ops = ops[0]
     # Expansion precedes vocabulary normalization; references are resolved only
     # after the feature and sketch dialects have been normalized.
     ops = _expand_face_pockets(ops, notes)
