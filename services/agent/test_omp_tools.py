@@ -1469,6 +1469,26 @@ class SubagentHostToolDispatchTests(unittest.TestCase):
                 # Root calls preserve the existing explicit turn-doc injection.
                 self.assertEqual(_document_args(inspect, {}, context), {"doc_id": "turn-doc"})
 
+    def test_a_document_named_another_way_is_not_shadowed_by_the_current_one(self):
+        from services.agent.agent_turn import _reconcile_kwargs
+        from services.agent.omp_tools import _document_args
+
+        def review_drawing(doc_id: str = "", audit_result: dict | None = None):
+            return doc_id
+
+        args = _document_args(review_drawing, {"drawing_doc_id": "dwg-1"}, {"doc_id": "part-1"})
+        kwargs, _notes, error = _reconcile_kwargs("review_drawing", review_drawing, args)
+        self.assertIsNone(error)
+        self.assertEqual(kwargs, {"doc_id": "dwg-1"})
+
+        def open_ended(doc_id: str = "", **fields):
+            return doc_id
+
+        self.assertEqual(
+            _document_args(open_ended, {"drawing_doc_id": "x"}, {"doc_id": "part-1"})["doc_id"],
+            "part-1",
+        )
+
     def test_agent_context_restores_after_tool_exception(self):
         from services.mcp import cad_common
 
@@ -1592,6 +1612,11 @@ _HAS_OMP_RPC = importlib.util.find_spec("omp_rpc") is not None
 
 
 @unittest.skipUnless(_HAS_OMP_RPC, "omp_rpc client not installed in this venv")
+def _in_json(path):
+    """*path* as it reads inside JSON text (Windows separators are doubled there)."""
+    return json.dumps(str(path))[1:-1]
+
+
 class HostToolImageDeliveryTests(unittest.TestCase):
     """Render tools return FastMCP ``[Image, caption]``. c205/c213/c217: the RPC
     ``host_tool_result`` frame carried only ``"<mcp.server.fastmcp.utilities.types.
@@ -1708,14 +1733,14 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         }
         captions = {
             "review_drawing": "view_id",
-            "sketch_render": png,
+            "sketch_render": _in_json(png),
         }
         for name, handler in families.items():
             with self.subTest(tool=name):
                 frame, records = self._frame(name, handler)
                 caption = captions.get(name) or handler()[1]
                 text = self._assert_image_frame(frame, caption, (64, 48))
-                self.assertIn(png, text)
+                self.assertIn(_in_json(png), text)
                 # Run records (artifact events, the GUI feed) keep the path reference.
                 recorded = records[-1]["result"]
                 refs = recorded if isinstance(recorded, list) else [recorded]
@@ -1771,7 +1796,7 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         text = self._assert_image_frame(
             frame, "original 4000x3000", (MAX_EDGE_PX, 1176)
         )
-        self.assertIn(sheet, text)
+        self.assertIn(_in_json(sheet), text)
 
     def test_image_over_the_byte_limit_is_reencoded_under_it(self):
         from mcp.server.fastmcp import Image
@@ -1796,7 +1821,7 @@ class HostToolImageDeliveryTests(unittest.TestCase):
         frame, _ = self._frame("render_part", lambda: [Image(path=gone), "iso"])
         content = frame["result"]["content"]
         self.assertEqual([block["type"] for block in content], ["text"])
-        self.assertIn(f"[image not attached: {gone} is unreadable", content[0]["text"])
+        self.assertIn(f"[image not attached: {_in_json(gone)} is unreadable", content[0]["text"])
 
     def test_eval_bridged_render_reads_as_one_mapping_and_keeps_the_image(self):
         """c250: eval code did ``r.items()`` on render_part's ``[image, caption]``."""

@@ -1553,6 +1553,16 @@ def _document_args(
     replaced = any(
         out.get(key) is not None for key in getattr(fn, "_cad_context_doc_unless", ())
     )
+    # `drawing_doc_id=` (make_drawing's own reply key) names the document too. Filling doc_id
+    # first would leave it no slot and refuse the call. A **kwargs tool reads its own keys.
+    from services.agent.arg_reconciliation import plausible_targets
+
+    if not replaced and _accepts(fn, "doc_id"):
+        params = inspect.signature(fn).parameters
+        replaced = not any(p.kind is p.VAR_KEYWORD for p in params.values()) and any(
+            value is not None and key not in params and plausible_targets(key, ("doc_id",), set())
+            for key, value in out.items()
+        )
     for name in ("doc_id", "actor", "run_id", "node_id", "parent_id", "subagent_id"):
         value = _ctx(context, name, None)
         if name == "doc_id" and agent_id is not None:
