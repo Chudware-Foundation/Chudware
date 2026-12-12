@@ -46,13 +46,27 @@ def test_child_identity_progress_and_cancellation(tmp_path):
     assert state["result"]["content"][0]["text"] == "cancelled"
 
 
+def _daemon_pair():
+    """A connection of the platform's real daemon transport, and the daemon's end of it."""
+    if os.name != "nt":
+        return socket.socketpair()
+    from services.ipc.windows_pipe import create_private_pipes
+    from services.mcp.daemon_bridge import _PipeIO
+    endpoint, (server,) = create_private_pipes(1)
+    accepted = threading.Thread(target=server.accept, args=(2.0,))
+    accepted.start()
+    client = _PipeIO(endpoint)
+    accepted.join()
+    return client, server
+
+
 def test_cancel_closes_only_own_hostd_lease():
     from services.agent.omp_bridge import _ToolContext
     from services.mcp.daemon_bridge import TurnConnections, turn_connection_scope, client
 
     pool = TurnConnections()
     contexts = [_ToolContext({}), _ToolContext({})]
-    pairs = [socket.socketpair(), socket.socketpair()]
+    pairs = [_daemon_pair(), _daemon_pair()]
     done = [threading.Event(), threading.Event()]
     results = [None, None]
 

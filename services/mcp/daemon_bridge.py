@@ -164,17 +164,55 @@ class _PipeIO:
     plain open() is the chosen transport)."""
 
     def __init__(self, path: str) -> None:
+        import msvcrt
         self._f = open(path, "r+b", buffering=0)
+        self._handle = msvcrt.get_osfhandle(self._f.fileno())
+        self._state = threading.Lock()
+        self._busy = 0
+        self._aborted = False
+
+    @contextlib.contextmanager
+    def _io(self):
+        with self._state:
+            if self._aborted:
+                raise BrokenPipeError("pipe aborted")
+            self._busy += 1
+        try:
+            yield
+        finally:
+            with self._state:
+                self._busy -= 1
+
+    def abort(self) -> None:
+        """Fail the transfer another thread is blocked in, and every later one.
+
+        close() cannot do this: on a synchronous handle it waits for that transfer to end.
+        """
+        import ctypes
+        from ctypes import wintypes
+        cancel = ctypes.WinDLL("kernel32", use_last_error=True).CancelIoEx
+        cancel.argtypes = (wintypes.HANDLE, wintypes.LPVOID)
+        with self._state:
+            self._aborted = True
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:  # a transfer may still be on its way into the kernel
+            with self._state:
+                if not self._busy:
+                    return
+                cancel(self._handle, None)
+            time.sleep(0.005)
 
     def sendall(self, data: bytes) -> None:
-        self._f.write(data)
+        with self._io():
+            self._f.write(data)
 
     def recv(self, n: int) -> bytes:
         # Raw ReadFile: blocks until at least one byte, returns up to n. A
         # server-side close raises BrokenPipeError (ERROR_BROKEN_PIPE) — map to
         # the b"" EOF convention _read_msg expects from sockets.
         try:
-            return self._f.read(n) or b""
+            with self._io():
+                return self._f.read(n) or b""
         except (BrokenPipeError, OSError):
             return b""
 
@@ -715,7 +753,7 @@ class DaemonClient:
                     if isinstance(sock, socket.socket):
                         sock.shutdown(socket.SHUT_RDWR)
                     else:
-                        sock.close()
+                        sock.abort()
                 except OSError:
                     pass
 
@@ -826,7 +864,7 @@ class DaemonClient:
         sock = self._sock
         if isinstance(sock, _PipeIO):
             receive = sock.recv_nowait
-        elif isinstance(sock, socket.socket):
+        elif isinstance(sock, socket.socket) and hasattr(socket, "MSG_DONTWAIT"):
             def receive(n: int) -> bytes:
                 return sock.recv(n, socket.MSG_DONTWAIT)
         else:
