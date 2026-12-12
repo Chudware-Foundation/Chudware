@@ -59,6 +59,12 @@ fail_fatal=0
 
 record() { SUMMARY+=("$1"); }   # arg: "STAGE  RESULT  detail"
 
+# The lines that name a build failure: warnings printed after them fill a plain tail.
+build_errors() {
+    grep -E -A3 'error:|^FAILED|undefined reference' "$1" | cut -c1-400 | head -n 40
+    tail -n 5 "$1"
+}
+
 # ---- SKIP policy -------------------------------------------------------------
 # Every SKIP in this gate goes through skip_stage, and the kind argument is
 # load-bearing:
@@ -231,7 +237,7 @@ stage_core_build() {
     fi
     if ! cmake --build "$build_dir" --config Release > ${GATE_TMP}/build.out 2>&1; then
         record "core build          FAIL    cmake build failed (see ${GATE_TMP}/build.out)"
-        echo "  FAIL: build"; tail -n 15 ${GATE_TMP}/build.out | sed 's/^/    /'
+        echo "  FAIL: build"; build_errors ${GATE_TMP}/build.out | sed 's/^/    /'
         fail_fatal=1
         return 0
     fi
@@ -265,7 +271,7 @@ stage_host_build() {
     fi
     if ! cmake --build "$host_build" > ${GATE_TMP}/host_build.out 2>&1; then
         record "host build          FAIL    ninja default targets (see ${GATE_TMP}/host_build.out)"
-        echo "  FAIL: build"; tail -n 20 ${GATE_TMP}/host_build.out | sed 's/^/    /'
+        echo "  FAIL: build"; build_errors ${GATE_TMP}/host_build.out | sed 's/^/    /'
         fail_fatal=1
         return 0
     fi
