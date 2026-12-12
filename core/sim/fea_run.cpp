@@ -1,5 +1,4 @@
 // fea_run.cpp — see fea_run.h. The combined mesh+resolve+solve glue.
-#include "util/exchange_init.h"
 #include "sim/fea_run.h"
 
 #include "prof/phases.h"
@@ -49,6 +48,7 @@
 #include <Extrema_ExtFlag.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Precision.hxx>
+#include "util/exchange_init.h"
 #include <STEPControl_Reader.hxx>
 #include <Standard_Failure.hxx>
 #include <TopAbs_State.hxx>

@@ -31,7 +31,6 @@
 #else
 #include <dlfcn.h>  // dladdr: locate lib3mf.so beside this module (libchudware.so)
 #endif
-#include "util/exchange_init.h"
 #include "lib3mf_dynamic.hpp"
 #endif
 
@@ -136,6 +135,7 @@
 #include <gp_Ax2.hxx>
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
+#include "util/exchange_init.h"
 #include <IGESControl_Controller.hxx>
 #include <IGESControl_Reader.hxx>
 #include <IGESControl_Writer.hxx>

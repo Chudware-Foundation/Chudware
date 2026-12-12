@@ -11,7 +11,6 @@
 #if defined(_WIN32)
 #define _CRT_RAND_S
 #endif
-#include "util/exchange_init.h"
 #include "doc/stepplus.h"
 
 #include <algorithm>
@@ -53,6 +52,7 @@
 #include <DESTEP_Parameters.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_StepModelType.hxx>
+#include "util/exchange_init.h"
 #include <STEPControl_Writer.hxx>
 #include <Message_Messenger.hxx>
 #include <Transfer_FinderProcess.hxx>
