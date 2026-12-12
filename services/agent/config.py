@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from services import paths
+from services import file_lock, paths
 from services.agent.request_context import in_cell
 
 from . import model_catalog
@@ -71,7 +71,9 @@ def _load_config_locked() -> dict:
     cfg: dict = {}
     if mtime_ns is not None:
         try:
-            cfg = json.loads(path.read_text(encoding="utf-8"))
+            cfg = json.loads(file_lock.read_text(path))
+        except OSError:
+            return {}  # unreadable right now: caching this would look signed out until the next save
         except Exception:  # noqa: BLE001
             cfg = {}
     _cfg_cache, _cfg_cache_path, _cfg_cache_mtime_ns = cfg, path_key, mtime_ns
@@ -99,9 +101,7 @@ def config_lock():
     in-process exclusion, so only the OUTERMOST acquisition touches the lock file. Mirrors
     the depth-aware StoreLock in core/agent/auth.cpp.
 
-    Degrades to the process lock alone where ``fcntl`` is unavailable (Windows): the GUI
-    there takes the same lock via LockFileEx, and losing cross-process exclusion is strictly
-    better than refusing to save.
+    The GUI takes the same lock (LockFileEx on Windows).
     """
     global _cfg_lock_depth
     with _cfg_write_lock:
@@ -112,29 +112,19 @@ def config_lock():
             finally:
                 _cfg_lock_depth -= 1
             return
-        try:
-            import fcntl  # noqa: PLC0415 — POSIX only
-        except ImportError:
-            fcntl = None  # type: ignore[assignment]
         paths.CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(paths.CONFIG.parent, 0o700)
         lock_p = paths.CONFIG.with_name(paths.CONFIG.name + _CFG_LOCK_SUFFIX)
         _cfg_lock_depth += 1
         try:
-            if fcntl is None:
-                yield
-                return
             with open(
                 lock_p, "a+", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)
             ) as lf:
                 with contextlib.suppress(OSError):
                     os.chmod(lock_p, 0o600)
-                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-                try:
+                with file_lock.exclusive(lf):
                     yield
-                finally:
-                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
         finally:
             _cfg_lock_depth -= 1
 
@@ -147,7 +137,7 @@ def read_config_uncached() -> dict:
     file is quiescent, so one honest read is both correct and cheap.
     """
     try:
-        return json.loads(paths.CONFIG.read_text(encoding="utf-8"))
+        return json.loads(file_lock.read_text(paths.CONFIG))
     except Exception:  # noqa: BLE001 — missing/corrupt config starts empty, as load_config does
         return {}
 
@@ -206,7 +196,7 @@ def save_config(cfg: dict, *, replace: Iterable[str] = ()) -> None:
                 os.fsync(fh.fileno())
             with contextlib.suppress(OSError):
                 os.chmod(tmp, 0o600)
-            os.replace(tmp, paths.CONFIG)
+            file_lock.replace(tmp, paths.CONFIG)
             with contextlib.suppress(OSError):
                 os.chmod(paths.CONFIG, 0o600)
         finally:

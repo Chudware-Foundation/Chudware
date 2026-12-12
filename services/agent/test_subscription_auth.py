@@ -504,6 +504,9 @@ def test_open_verification_url_fallback_does_not_raise(monkeypatch):
 
     monkeypatch.setattr(xsp.webbrowser, "open", lambda url: (_ for _ in ()).throw(RuntimeError("no display")))
     monkeypatch.setattr(xsp.shutil, "which", lambda name: None)
+    # Windows' own fallback: unpatched, this test opened the sign-in page on the developer's desktop.
+    monkeypatch.setattr(xsp.os, "startfile", lambda url: (_ for _ in ()).throw(OSError("no shell")),
+                        raising=False)
     assert xsp.open_verification_url("https://accounts.x.ai/activate") is False
 
 

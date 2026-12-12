@@ -41,6 +41,7 @@
 #endif
 
 #include "../bootstrap.h"
+#include "util/platform_paths.h"
 #include "cpp_core.h"  // in-process C++ core (libchudware) — the backend when no Python runtime
 #include "engine_backend.h"
 #include "engine_events.h"
@@ -951,7 +952,7 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
             if (!out) return false;
         }
 #endif
-        std::filesystem::rename(tmp, path, ec);
+        chudware::platform::replaceFile(tmp, path, ec);
         if (ec) {
             std::filesystem::remove(tmp, ec);  // don't leave a stray tmp behind
             return false;

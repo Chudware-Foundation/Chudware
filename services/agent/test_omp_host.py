@@ -1787,6 +1787,22 @@ def test_non_retryable_provider_rejection_fails_the_turn():
     )
 
 
+def test_a_turn_without_any_reply_reports_the_provider_error(monkeypatch):
+    # Live 2026-12-12: OMP 19 omits "text" when no reply exists and omp_rpc raises ValueError,
+    # so a spent usage limit showed as "get_last_assistant_text.text is required".
+    def refuse(_client):
+        raise ValueError("get_last_assistant_text.text is required")
+    monkeypatch.setattr(FakeClient, "get_last_assistant_text", refuse)
+    result = _scripted_turn(
+        [
+            {"type": "message_end", "message": _REJECTED},
+            {"type": "agent_end", "messages": [], "isTerminal": True},
+        ]
+    )
+    assert result["stop_reason"] == "provider_error"
+    assert "does not support this model" in result["reason"]
+
+
 def test_provider_rejection_followed_by_assistant_output_is_recovered():
     result = _scripted_turn(
         [

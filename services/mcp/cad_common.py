@@ -22,6 +22,7 @@ from weakref import WeakValueDictionary
 from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any, Optional, Sequence, Union
+from services import file_lock
 from services.agent.request_context import owner_key, root_value
 
 from mcp.server.fastmcp import FastMCP, Image
@@ -1645,7 +1646,7 @@ def _write_handoff_control(d: Path, active: Optional[str]) -> bool:
             "session": _SESSION_ID, "pid": _HANDOFF_PID, "updated_at": time.time()}
     tmp = d / f"docs-{_SESSION_ID}.json.tmp"
     tmp.write_text(json.dumps(frag), encoding="utf-8")
-    os.replace(tmp, d / f"docs-{_SESSION_ID}.json")
+    file_lock.replace(tmp, d / f"docs-{_SESSION_ID}.json")
     return _merge_handoff_fragments(d)
 
 
@@ -1711,14 +1712,14 @@ def _merge_handoff_fragments(d: Path) -> bool:
         payload = {"rev": top_rev, "active": active, "docs": merged}
         tmp = d / "docs.json.tmp"
         tmp.write_text(json.dumps(payload), encoding="utf-8")
-        os.replace(tmp, d / "docs.json")
+        file_lock.replace(tmp, d / "docs.json")
         # live.json (legacy single-doc host) — point at the active merged entry.
         act = next((e for e in merged if e["doc_id"] == active), None) or (merged[-1] if merged else None)
         if act is not None:
             tmp = d / "live.json.tmp"
             tmp.write_text(json.dumps({"rev": top_rev, "step": act["step"],
                                        "doc_id": act["doc_id"], "presented": True}), encoding="utf-8")
-            os.replace(tmp, d / "live.json")
+            file_lock.replace(tmp, d / "live.json")
         else:
             (d / "live.json").unlink(missing_ok=True)
         return True
@@ -2360,6 +2361,8 @@ def note_touched_doc(doc_id: Optional[str], *, row: Optional[dict] = None) -> No
                                saved_at_touch.get("metadata_revision")) else prior.get("saved"))
         if saved and _covers_touch(record, saved.get("revision"), saved.get("metadata_revision")):
             record["saved"] = saved
+        if prior.get("wrote_drawing_file"):
+            record["wrote_drawing_file"] = True
         records[str(doc_id)] = record
 
 
@@ -2473,6 +2476,14 @@ def open_drawings(source_doc_id: Optional[str] = None) -> Optional[list]:
     return sorted(rows, key=lambda r: str(r.get("doc_id")))
 
 
+def note_drawing_file_written(doc_id: str) -> None:
+    """This turn gave the drawing its own .draw+: later edits in the turn belong in that file."""
+    with _TOUCHED_LOCK:
+        record = _TOUCHED_DOCS.get(_touch_scope(), {}).get(doc_id)
+        if record is not None:
+            record["wrote_drawing_file"] = True
+
+
 def forget_touched_doc(doc_id: str, run_id=None) -> None:
     with _TOUCHED_LOCK:
         records = _TOUCHED_DOCS.get(_touch_scope(run_id), {})
@@ -2499,6 +2510,8 @@ def touched_rollback_warnings(run_id=None) -> list[dict]:
         docs = list(_TOUCHED_DOCS.get(_touch_scope(run_id), {}))
     warnings = []
     for did in docs:
+        if did.startswith(("dwg-", "ecadcpp")):
+            continue  # drawings and circuits have no feature history to roll back
         try:
             tree = (cb.call("doc_tree", {"doc_id": did}) or {}).get("tree") or {}
             hidden = rollback_hidden_features(tree)
@@ -2663,7 +2676,16 @@ def save_touched_docs(run_id=None) -> dict:
                 out["skipped"].append({**item, "reason": "already_saved"})
                 retire(did)
             elif not any(did in edited for edited in drawing_edits.values()):
-                out["warnings"].append({**item, "reason": "drawing_unsaved"})
+                path = drawings[did].get("standalone_path")
+                if path and touched[did].get("wrote_drawing_file"):
+                    try:
+                        cb.call("drawing_save_standalone", {"drawing_id": did, "path": path})
+                        out["saved"].append({**item, "path": path})
+                        retire(did)
+                        continue
+                    except Exception:  # noqa: BLE001 — reported as unsaved below
+                        pass
+                out["warnings"].append({**item, "reason": "drawing_unsaved", "path": path})
             continue
         if e is None and did.startswith("ecadcpp"):
             # Not in doc_list either. Every circuit edit writes its KiCad file, so it is only
@@ -2764,8 +2786,12 @@ def persistence_warning(persistence: dict) -> tuple[list[str], str]:
             continue
         doc = str(item.get("doc_id") or "document")
         if item.get("reason") == "drawing_unsaved":
-            warnings.append(f"drawing {item.get('name') or doc} has unsaved edits and its part is "
-                            "not open; save it with Export as .draw+")
+            name = item.get("name") or doc
+            warnings.append(
+                f"drawing {name} has edits that are not in its file ({item['path']}); save it"
+                if item.get("path") else
+                f"drawing {name} has unsaved edits and its part is not open; "
+                "save it with Export as .draw+")
             continue
         if item.get("reason") == "circuit_unsaved":
             warnings.append(f"circuit {item.get('name') or doc} has edits that are not in its "

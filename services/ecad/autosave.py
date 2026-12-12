@@ -15,6 +15,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from services.sim.jobs import pid_alive
+
 _STATE: dict = {"enabled": False, "session_id": None, "namespace": uuid.uuid4().hex,
                 "snapshots": {}}
 _WRITE_LOCK = threading.Lock()
@@ -121,13 +123,7 @@ def recover_ecad_autosaved(scope: str = "recent") -> list:
             continue
         pid = payload.get("pid")
         if isinstance(pid, int) and pid > 0 and pid != os.getpid():
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                pass
-            except OSError:
-                continue
-            else:
+            if pid_alive(pid):
                 continue
         try:
             ts = float(payload.get("saved_at", p.stat().st_mtime))

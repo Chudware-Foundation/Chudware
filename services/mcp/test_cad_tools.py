@@ -801,6 +801,36 @@ def test_turn_end_saves_a_drawing_edited_after_its_part(tmp_path, monkeypatch):
         _call("close_part", {"doc_id": part, "discard": True})
 
 
+def test_turn_end_updates_a_drawing_file_the_turn_wrote(tmp_path, monkeypatch):
+    """The title block was filled after the .draw+ was exported, so the file missed it."""
+    import zipfile
+
+    from services.mcp import cad_common as C
+
+    monkeypatch.setattr(C, "_TOUCHED_DOCS", {})
+    part = _new_plate_with_hole()
+    target = tmp_path / "plate.draw+"
+    try:
+        assert _call("save_part", {"doc_id": part, "path": str(tmp_path / "plate.step+")})[0]["ok"]
+        drawing = _call("make_drawing", {"doc_id": part, "views": ["front"]})[0]["drawing_doc_id"]
+        assert _call("export_part", {"fmt": "draw+", "doc_id": drawing,
+                                     "path": str(target)})[0]["ok"]
+        reply = _call("set_titleblock", {"doc_id": part, "drawing_doc_id": drawing,
+                                         "title": "LATER"})[0]
+        assert reply["ok"] and reply["fields_set"] == ["title"], reply
+        assert C.touched_rollback_warnings() == []
+        swept = C.save_touched_docs()
+        assert C.persistence_warning(swept) == ([], ""), swept
+        with zipfile.ZipFile(target) as saved:
+            assert any(b"LATER" in saved.read(name) for name in saved.namelist())
+        # A file an earlier turn (or the user) saved is not overwritten, only reported.
+        assert _call("set_titleblock", {"doc_id": drawing, "title": "NEXT"})[0]["ok"]
+        warnings, _ = C.persistence_warning(C.save_touched_docs())
+        assert len(warnings) == 1 and "not in its file" in warnings[0], warnings
+    finally:
+        _call("close_part", {"doc_id": part, "discard": True})
+
+
 def test_turn_end_knows_a_circuit_is_saved_by_its_own_edits(tmp_path, monkeypatch):
     from services.mcp import cad_common as C
 

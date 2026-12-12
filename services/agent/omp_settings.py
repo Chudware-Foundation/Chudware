@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from services import file_lock
 from services.agent import request_context as tenancy
 from services.agent.omp_bridge import BridgeError
 
@@ -212,7 +213,7 @@ def _store(path: Path, tree: Mapping[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
         # OMP's watcher follows a replaced file as well as an edited one.
-        os.replace(tmp, path)
+        file_lock.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

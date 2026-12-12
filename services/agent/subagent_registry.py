@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from services.agent import raw_log, request_context
-from services import paths
+from services import file_lock, paths
 
 SCHEMA = "aicad.subagent_session/1"
 RAW_SCHEMA = "chudware.subagent.raw/1"
@@ -67,7 +67,15 @@ UNKNOWN_OWNER_GRACE_S = 24 * 60 * 60
 
 
 def _process_start_time(pid: int) -> str | None:
-    """Linux /proc stat field 22 (clock ticks since boot), stable across PID reuse."""
+    """The process's start stamp (/proc stat field 22, or the Windows creation time), which
+    tells a reused PID apart. None when it is gone or unreadable."""
+    if os.name == "nt":
+        from services.windows_process import process_start  # noqa: PLC0415
+        try:
+            start = process_start(pid)
+        except OSError:
+            return None
+        return None if start is None else str(start)
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
         return stat[stat.rfind(")") + 2:].split()[19]
@@ -81,20 +89,15 @@ def _runner_gone(meta: dict) -> str:
         return ""
     pid = meta.get("owner_pid")
     if isinstance(pid, int) and pid > 0:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        from services.sim.jobs import pid_alive  # noqa: PLC0415
+
+        if not pid_alive(pid):
             return f"owning runner pid {pid} is gone"
-        except PermissionError:
-            return ""  # inaccessible, but still running
-        except OSError:
-            pass  # PID lookup unavailable on this platform
-        else:
-            recorded_start = str(meta.get("owner_start_time") or "")
-            actual_start = _process_start_time(pid)
-            if recorded_start and actual_start and recorded_start != actual_start:
-                return f"owning runner pid {pid} was reused"
-            return ""  # a live process is never abandoned on age alone
+        recorded_start = str(meta.get("owner_start_time") or "")
+        actual_start = _process_start_time(pid)
+        if recorded_start and actual_start and recorded_start != actual_start:
+            return f"owning runner pid {pid} was reused"
+        return ""  # a live process is never abandoned on age alone
     timestamp = (
         meta.get("runner_heartbeat_ts")
         or meta.get("created_ts")
@@ -262,7 +265,7 @@ def _write_meta(subagent_id: str, meta: dict) -> None:
     path = _meta_path(subagent_id)
     tmp = path.with_suffix(f".tmp{os.getpid()}")
     tmp.write_text(json.dumps(meta, indent=1, default=str), encoding="utf-8")
-    tmp.replace(path)
+    file_lock.replace(tmp, path)
 
 
 _META_THREAD_LOCK = threading.Lock()
@@ -747,7 +750,7 @@ def note_controller(kind: str = "gui") -> None:
         data[str(kind)] = time.time()
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
-        os.replace(tmp, path)
+        file_lock.replace(tmp, path)
     except OSError:
         pass  # a heartbeat failure must never break a list call
 

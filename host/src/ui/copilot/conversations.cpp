@@ -6,6 +6,7 @@
 
 #include "copilot_internal.h"
 #include "ui/clipboard_image.h"
+#include "util/platform_paths.h"
 #include "ui/copilot/inline_image_refs.h"
 #include "ui/copilot/activity_settlement.h"
 
@@ -92,16 +93,7 @@ static bool atomicWriteFileDurableImpl(const std::string& path, const std::strin
         }
         if (!fsyncPath(tmp, /*isDir=*/false)) return false;
         std::error_code ec;
-        fs::rename(tmp, path, ec);
-        if (ec) {
-#if defined(_WIN32)
-            // Windows sometimes needs remove-then-rename; last-resort non-atomic.
-            fs::remove(path, ec);
-            ec.clear();
-            fs::rename(tmp, path, ec);
-#endif
-            if (ec) return false;
-        }
+        if (!chudware::platform::replaceFile(tmp, path, ec)) return false;
         if (replaced) *replaced = true;
         const fs::path parent = fs::path(path).parent_path();
         if (!parent.empty() && !fsyncPath(parent.string(), /*isDir=*/true)) return false;

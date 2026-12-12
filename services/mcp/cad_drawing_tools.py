@@ -4566,7 +4566,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
     def set_titleblock(fields: Optional[dict] = None, doc_id: Optional[str] = None,
                        sheet_id: Optional[str] = None,
                        **kwargs: Annotated[Any, Field(default=None)]) -> str:
-        """Fill the drawing's title block. doc_id = drawing_doc_id. fields is a dict of any of:
+        """Fill the drawing's title block. doc_id = drawing_doc_id (either name works). fields is a dict of any of:
         title, drawn_by, date, material, finish, scale, rev, sheet, part_number, company.
 
         Aliases the drawing itself honours are folded on: revision -> rev, part_no ->
@@ -4589,11 +4589,13 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
         with a warning, so shorten it.
         """
         try:
-            d = _doc(doc_id)
             nested = kwargs.pop("kwargs", None)
             if isinstance(nested, dict):
                 for k, v in nested.items():
                     kwargs.setdefault(k, v)
+            # make_drawing replies with drawing_doc_id, so models pass that name back. A turn
+            # may have filled doc_id with its current part; the drawing named here wins.
+            d = _doc(kwargs.pop("drawing_doc_id", None) or doc_id)
             # LIVE-CRASH guard: `sorted(fields.keys())` blows up on a stringified fields dict
             # with a bare AttributeError (identical shape to run-97813015264134).
             fields = require_mapping(fields, "fields",

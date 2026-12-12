@@ -929,12 +929,13 @@ def worker_activity() -> dict:
 def _bench_pid_alive(pid: Any, cmd: Any) -> bool:
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
+    from services.sim.jobs import pid_alive
+
     try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, OverflowError, ValueError):
+        if not pid_alive(pid):
+            return False
+    except (OverflowError, ValueError):
         return False
-    except PermissionError:
-        pass
     if Path("/proc").is_dir():
         try:
             argv = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")

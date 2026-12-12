@@ -19,7 +19,7 @@ import time
 import uuid
 from urllib.parse import parse_qs, urlparse
 
-from services import paths
+from services import file_lock, paths
 
 
 # ── PKCE (96-byte verifier to match reference clients) ──────────────────────
@@ -267,7 +267,7 @@ def _load_cfg() -> dict:
     if paths.CONFIG.exists():
         _secure_perms(paths.CONFIG)
         try:
-            return json.loads(paths.CONFIG.read_text(encoding="utf-8"))
+            return json.loads(file_lock.read_text(paths.CONFIG))
         except Exception:
             return {}
     return {}
@@ -284,26 +284,7 @@ def _write_cfg(cfg: dict) -> None:
     tmp.write_text(data, encoding="utf-8")
     # OAuth tokens for every provider live in here — never world/group readable.
     _secure_perms(tmp)
-    tmp.replace(paths.CONFIG)
-
-
-def _file_lock(lf):
-    """Exclusive flock when available (POSIX); no-op fallback otherwise."""
-    try:
-        import fcntl  # noqa: PLC0415 — optional on non-POSIX
-    except ImportError:  # pragma: no cover
-        return None
-
-    class _Fl:
-        def __enter__(self_inner):
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            return lf
-
-        def __exit__(self_inner, *exc):
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-            return False
-
-    return _Fl()
+    file_lock.replace(tmp, paths.CONFIG)
 
 
 def _with_cfg_lock(fn):
@@ -313,10 +294,7 @@ def _with_cfg_lock(fn):
         lock_p = _lock_path()
         with open(lock_p, "a+", encoding="utf-8") as lf:
             _secure_perms(lock_p)
-            fl = _file_lock(lf)
-            if fl is None:
-                return fn()
-            with fl:
+            with file_lock.exclusive(lf):
                 return fn()
 
 
@@ -336,7 +314,6 @@ def account_lock(provider_id: str, account_id: str):
     submits an already-rotated-out token and gets falsely treated as
     revoked. Callers MUST re-read the credential from disk after acquiring
     this lock in case a peer process already rotated it while waiting.
-    Best-effort no-op (never blocks) on platforms without ``fcntl``.
     """
     lock_p = _account_lock_path(provider_id, account_id)
 
@@ -345,12 +322,8 @@ def account_lock(provider_id: str, account_id: str):
         paths.CONFIG.parent.mkdir(parents=True, exist_ok=True)
         with open(lock_p, "a+", encoding="utf-8") as lf:
             _secure_perms(lock_p)
-            fl = _file_lock(lf)
-            if fl is None:
+            with file_lock.exclusive(lf):
                 yield
-            else:
-                with fl:
-                    yield
 
     return _cm()
 

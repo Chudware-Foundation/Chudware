@@ -133,4 +133,17 @@ std::filesystem::path developerSourceRoot() {
 #endif
 }
 
+bool replaceFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                 std::error_code& ec) {
+    std::filesystem::rename(from, to, ec);
+#if defined(_WIN32)
+    for (int i = 0; i < 300 && (ec.value() == ERROR_ACCESS_DENIED ||
+                                ec.value() == ERROR_SHARING_VIOLATION); ++i) {
+        ::Sleep(10);
+        std::filesystem::rename(from, to, ec);
+    }
+#endif
+    return !ec;
+}
+
 }  // namespace chudware::platform

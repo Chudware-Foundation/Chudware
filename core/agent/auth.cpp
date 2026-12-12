@@ -21,6 +21,7 @@
 #include <system_error>
 
 #include "agent/paths.h"
+#include "util/platform_paths.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -168,13 +169,7 @@ void write_cfg(const json& cfg) {
         if (!fh) return;
     }
 #endif
-    fs::rename(tmp_path(), config_path(), ec);
-    if (ec) {
-        // Windows rename refuses an existing target; os.replace semantics instead.
-        std::error_code ec2;
-        fs::remove(config_path(), ec2);
-        fs::rename(tmp_path(), config_path(), ec);
-    }
+    platform::replaceFile(tmp_path(), config_path(), ec);
 #ifndef _WIN32
     if (!ec) (void)::chmod(config_path().c_str(), 0600);
 #endif

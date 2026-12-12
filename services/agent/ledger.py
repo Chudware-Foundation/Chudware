@@ -28,6 +28,7 @@ from typing import Any
 
 # Same cache_root / run_dir logic as services/agent/interaction.py so both the
 # interaction ledger and the design ledger live under <cache>/runs/<run_id>/.
+from services import file_lock
 from services.agent.interaction import cache_root
 
 SCHEMA = "aicad.ledger/1"
@@ -390,7 +391,7 @@ class Ledger:
                 f.write(json.dumps(doc, ensure_ascii=False))
                 f.flush()
                 os.fsync(f.fileno())
-            tmp.replace(self.path)
+            file_lock.replace(tmp, self.path)
             _fsync_dir(self.path.parent)
         except OSError:
             # Best-effort — a failed save must not break the run

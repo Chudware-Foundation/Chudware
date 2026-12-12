@@ -36,6 +36,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from services import file_lock
+
 API_BASE = "https://api.firecrawl.dev"
 SCRAPE_PATH = "/v1/scrape"
 SEARCH_PATH = "/v2/search"
@@ -147,14 +149,7 @@ def _update_state(mutator: Callable[[dict], None]) -> dict:
     """Locked read-modify-write of the cooldown state (best-effort cross-process)."""
     path = _state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        import fcntl  # POSIX
-    except ImportError:  # pragma: no cover — Windows: best-effort without a lock
-        fcntl = None  # type: ignore[assignment]
-
-    with open(path, "a+", encoding="utf-8") as fh:
-        if fcntl is not None:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    with open(path, "a+", encoding="utf-8") as fh, file_lock.exclusive(fh):
         try:
             fh.seek(0)
             raw = fh.read()
@@ -166,8 +161,6 @@ def _update_state(mutator: Callable[[dict], None]) -> dict:
         fh.truncate()
         fh.write(json.dumps(state))
         fh.flush()
-        if fcntl is not None:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     return state
 
 

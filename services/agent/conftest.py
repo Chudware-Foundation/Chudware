@@ -1,6 +1,6 @@
 """Suite-wide isolation guards for services/agent.
 
-Only one guard lives here so far: the MCP tool catalog is a PROCESS-GLOBAL
+Beside the browser guard: the MCP tool catalog is a PROCESS-GLOBAL
 singleton (``services.mcp.tool_registry``), and several modules in this suite
 deliberately rebuild it — ``clear_catalog()`` for a controlled clean room, then
 ``register_*_tools`` against a throwaway stub MCP (``test_roles.py``,
@@ -16,7 +16,20 @@ function of alphabetical file ordering.
 """
 from __future__ import annotations
 
+import os
+import webbrowser
+
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _never_open_a_browser(monkeypatch):
+    """Sign-in code opens the user's browser; a test that forgets to fake it must not."""
+    monkeypatch.setattr(webbrowser, "open", lambda *_args, **_kwargs: False)
+    if hasattr(os, "startfile"):
+        def refuse(path, *_args):
+            raise OSError(f"tests do not open {path}")
+        monkeypatch.setattr(os, "startfile", refuse)
 
 
 def _catalog_fingerprint() -> tuple:

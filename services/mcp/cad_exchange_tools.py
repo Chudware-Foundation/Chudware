@@ -23,6 +23,7 @@ from .cad_common import (
     _note_session_saved,
     _part_has_mesh_references,
     _publish_current,
+    note_drawing_file_written,
     _sanitize_output_path,
     placement_warnings,
     resolve_agent_path,
@@ -540,6 +541,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 r = cb.call("drawing_save_standalone",
                             {"drawing_id": d, "path": out})
                 written = r.get("path", out)
+                note_drawing_file_written(d)
                 return _dumps({"ok": os.path.exists(written), "format": "draw+",
                                "native": True, "drawing_id": d, "doc_id": d,
                                "path": written, "exists": os.path.exists(written),

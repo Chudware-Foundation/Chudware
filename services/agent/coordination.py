@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any, Callable
 from weakref import WeakValueDictionary
 
+from services import file_lock
+
 COORDINATION_SCHEMA = "aicad.coordination/2"
 DEFAULT_PROGRESS_LIMIT = 50
 
@@ -396,7 +398,7 @@ class CoordinationBoard:
             payload = self._snapshot_locked()
             tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}")
             tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            tmp.replace(path)
+            file_lock.replace(tmp, path)
         except Exception:  # noqa: BLE001 — persistence is best-effort
             pass
 

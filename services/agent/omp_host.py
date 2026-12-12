@@ -30,6 +30,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
+from services import file_lock
 from services.agent import demo_lane, omp_settings
 from services.agent.omp_bridge import BridgeError
 from services.agent.omp_questions import TurnQuestions
@@ -4495,7 +4496,7 @@ def _cad_session_overlay(memory: str, compaction: Mapping[str, Any] | None = Non
         fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".cad-session-", suffix=".yml")
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
-        os.replace(tmp, target)
+        file_lock.replace(tmp, target)
     except OSError as exc:
         if compaction or tenancy.in_cell():
             raise RuntimeError("Cannot write the selected compaction settings") from exc
@@ -5054,7 +5055,9 @@ def _safe_last_assistant_text(client: Any) -> str | None:
     try:
         value = _bounded_call(getter, _CONTROL_CALL_SECONDS)
         return value if isinstance(value, str) else None
-    except (RuntimeError, TimeoutError) as exc:
+    # ValueError: OMP omits "text" when the provider refused the turn before any reply; the
+    # provider's own error must reach the user, not omp_rpc's decoding complaint.
+    except (RuntimeError, TimeoutError, ValueError) as exc:
         _LOG.debug(
             "OMP get_last_assistant_text failed (%s)",
             type(exc).__name__,

@@ -996,7 +996,7 @@ def test_windows_legitimate_handlers_run_concurrently_with_cancel(tmp_path):
 
     def handler(action, _params):
         nonlocal waiting
-        if action == "status":
+        if action == "steer":  # status and cancel have their own two slots
             with lock:
                 waiting += 1
                 if waiting == 3:
@@ -1010,7 +1010,7 @@ def test_windows_legitimate_handlers_run_concurrently_with_cancel(tmp_path):
     info = server.info()
     try:
         with ThreadPoolExecutor(max_workers=3) as pool:
-            requests = [pool.submit(_request, info, {"token": info["token"], "action": "status"})
+            requests = [pool.submit(_request, info, {"token": info["token"], "action": "steer"})
                         for _ in range(3)]
             try:
                 assert entered.wait(1.5)
@@ -1018,7 +1018,7 @@ def test_windows_legitimate_handlers_run_concurrently_with_cancel(tmp_path):
                 assert cancelled == {"ok": True, "result": {"action": "cancel"}}
                 for request in requests:
                     assert request.result(timeout=2)[0] == {
-                        "ok": True, "result": {"action": "status"}}
+                        "ok": True, "result": {"action": "steer"}}
             finally:
                 release.set()
     finally:

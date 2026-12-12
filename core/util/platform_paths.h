@@ -6,11 +6,12 @@
 // Darwin (there is no /proc there) and three of them re-implemented the same
 // UTF-16 -> UTF-8 conversion on Windows. Route every call site through here.
 //
-// All functions are pure queries: they never throw, never log, and report
+// Nothing here throws or logs; every function reports
 // failure by value ("" / false / empty path).
 
 #include <filesystem>
 #include <string>
+#include <system_error>
 
 namespace chudware::platform {
 
@@ -35,5 +36,12 @@ bool processAlive(long pid);
 // services/worker_main.py. Empty when neither lies inside a checkout (always
 // empty in the browser).
 std::filesystem::path developerSourceRoot();
+
+// rename(from, to) over an existing file. Windows refuses while any process has `to`
+// open, so there it retries for up to three seconds; readers of these small shared
+// files (config.json, conversations) are gone within milliseconds. The old file stays
+// in place on failure.
+bool replaceFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                 std::error_code& ec);
 
 }  // namespace chudware::platform
