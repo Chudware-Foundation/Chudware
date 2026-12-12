@@ -32,6 +32,18 @@ def _never_open_a_browser(monkeypatch):
         monkeypatch.setattr(os, "startfile", refuse)
 
 
+@pytest.fixture(autouse=True)
+def _never_start_omp_for_project_memory(monkeypatch):
+    """A turn looks up project memory first, which starts (and may update) the real omp when the
+    machine has one: seconds per test, and it reads the user's memory. Tests that need a memory
+    service install their own host over this one."""
+    from services.agent import project_memory
+
+    def refuse():
+        raise RuntimeError("tests do not start omp for project memory")
+    monkeypatch.setattr(project_memory, "_default_host", refuse)
+
+
 def _catalog_fingerprint() -> tuple:
     """Names PLUS the family/risk tags role expansion depends on.
 
