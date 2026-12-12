@@ -1236,8 +1236,18 @@ static void seedChatRawSnapshots(const std::string& conversationId,
         bindChatRawOwners(conversationId, messages);
         auto& snapshots = s_chatRawMessageSnapshots[conversationId];
         snapshots.clear();
-        for (const auto& message : messages)
+        auto& rowCache = s_chatRawRows[conversationId];
+        rowCache.clear();
+        const double now = chatNowEpoch();
+        for (size_t i = 0; i < messages.size(); ++i) {
+            const auto& message = messages[i];
             snapshots.push_back(std::make_shared<const ChatMsg>(message));
+            // The timeline rows came from disk too: without their stamps the first persist
+            // appended every row of every chat to the archive again, on every launch.
+            auto& rows = rowCache[{message.ts, i}];
+            for (const auto& row : message.activity)
+                rows.push_back({activityStamp(row), now, row.detail.size()});
+        }
     } catch (...) {}
 }
 
