@@ -2260,12 +2260,11 @@ def map_rpc_frame(
         # rather than leaving an unanswerable pending request.
         method = _name(_str(data, "method"))
         interactive = method in {"select", "confirm", "input", "editor"}
+        text = _str(data, "title", "label", "prompt", "message", "request", limit=240)
+        if not interactive and not text:
+            return []  # e.g. clearing a status line: nothing to show the user
         work = dict(data)
-        work.setdefault(
-            "purpose",
-            _str(data, "title", "label", "prompt", "message", "request", limit=240)
-            or ("Extension UI request" if interactive else "Extension notice"),
-        )
+        work.setdefault("purpose", text or "Extension UI request")
         if interactive:
             work.setdefault(
                 "detail", "declined: the desktop app has no interactive prompt"

@@ -8987,6 +8987,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         why = str(f.get("error") or "").strip() or "no reason reported"
                         nm = f.get("name")
                         parts.append(f"{fid} ({nm}): {why}" if nm else f"{fid}: {why}")
+                    # The cause is often an earlier feature that built with a warning.
+                    parts += [f"{f.get('id')} ({f.get('name')}) warned: {f['warning']}"
+                              for f in feats if f.get("ok") and f.get("warning")]
                     head = ("batch rejected, nothing was kept" if reverted
                             else "batch failed; failed features were left in the tree")
                     fail_result = {

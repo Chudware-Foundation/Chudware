@@ -355,8 +355,12 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
     // providers like ZenMux); the old hardcoded 0-6 chain mislabeled newer slots "Local".
     // Endpoint-refined so the shared cloud slot names the ACTUAL service (Moonshot / DeepSeek /
     // DashScope) instead of reading "OpenRouter / Cloud API" for all of them.
-    const char* provName =
-        ui::providerLabelForEndpoint(st.settings.provider, st.settings.baseUrl);
+    // An online model is identified by its OMP provider; the slot only describes offline ones.
+    std::string provName = st.settings.ompProvider;
+    if (provName.empty())
+        provName = ui::providerLabelForEndpoint(st.settings.provider, st.settings.baseUrl);
+    else if (const std::string label = ui::categoryLabel(provName); label != "Cloud API")
+        provName = label;
     // A plan indicator appears ONLY when planning actually constrains the agent: the composer is
     // in Plan mode (read-only drafting, nothing changes) or Autonomy requires a plan before any
     // action. Advisory preferences gate nothing and are not status.
@@ -382,7 +386,7 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                 }
         }
     }
-    std::string ptxt = std::string(provName) + "  /  " + modelName + planTxt;
+    std::string ptxt = provName + "  /  " + modelName + planTxt;
     // C24: the unit-system cluster mirrors SolidWorks — it shows MMGS / IPS and clicking it
     // toggles the active document unit system, reformatting every dimension display app-wide.
     const char* unitsTxt = st.ips() ? "IPS" : "MMGS";

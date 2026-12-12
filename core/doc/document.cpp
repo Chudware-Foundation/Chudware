@@ -1169,6 +1169,33 @@ void warn_cut_line_contact(FeatureStatus& st, const std::string& what,
     st.warning = st.warning.empty() ? w : st.warning + "; " + w;
 }
 
+// A profile outline that crosses itself still extrudes: OCCT returns an invalid solid with
+// the wrong volume, and the first thing to complain is a later fillet or boolean. Say it on
+// the feature that caused it. A warning, not a refusal, so existing files keep opening.
+void warn_crossing_profile(FeatureStatus& st, const std::vector<TopoDS_Face>& faces,
+                           const std::string& sketch) {
+    for (const TopoDS_Face& face : faces) {
+        const BRepCheck_Analyzer check(face);
+        if (check.IsValid()) continue;
+        for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next()) {
+            const Handle(BRepCheck_Result)& result = check.Result(ex.Current());
+            if (result.IsNull()) continue;
+            for (result->InitContextIterator(); result->MoreShapeInContext();
+                 result->NextShapeInContext()) {
+                for (const BRepCheck_Status code : result->StatusOnShape()) {
+                    if (code != BRepCheck_SelfIntersectingWire) continue;
+                    const std::string w = "the outline of sketch " + sketch +
+                        " crosses itself, so this solid is invalid and its volume is wrong. "
+                        "Put the sketch points in order around the outline so that no two "
+                        "lines cross, before adding fillets, holes or booleans.";
+                    st.warning = st.warning.empty() ? w : st.warning + "; " + w;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 // Wrap closed shells as a solid, orienting each shell OUTWARD (positive enclosed
 // volume) first. BRepLib::OrientClosedSolid only flips the SOLID, which leaves the
 // shell's own flag — and therefore BRepCheck's shell-in-solid verdict — untouched;
@@ -5621,6 +5648,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // ring (port of extrude.py::_thin_profile_face). thin_side: one (inside,
                 // default) | two/mid (1/2 each side) | outside.
                 std::vector<TopoDS_Face> faces = resolve_profile_faces(results, feat);
+                warn_crossing_profile(st, faces, prof);
                 const bool thin = feat.value("thin", false);
                 if (thin) {
                     const double thin_thk = feat.contains("thin_thickness")

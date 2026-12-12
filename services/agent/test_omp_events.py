@@ -1073,9 +1073,9 @@ class OmpEventMapperTests(unittest.TestCase):
             "cancel",
             "",
         ):
-            kind, row = one(
-                {"type": "extension_ui_request", "id": "p", "method": method}
-            )
+            frame = {"type": "extension_ui_request", "id": "p", "method": method}
+            self.assertEqual((method, map_rpc_frame(frame, CTX)), (method, []))
+            kind, row = one({**frame, "message": "Ready"})
             self.assertEqual((method, kind, row["status"]), (method, "sub_run", "done"))
 
         for method in ("select", "confirm", "input", "editor"):

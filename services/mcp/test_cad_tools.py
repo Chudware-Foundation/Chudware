@@ -5987,3 +5987,25 @@ def test_local_thickness_samples_both_sides_of_concave_edge():
                        for sample in result["samples"])
     finally:
         _call("close_part", {"doc_id": doc})
+
+
+def test_a_failed_batch_names_the_sketch_that_crosses_itself():
+    """The fillet is what fails, but the crossing outline under it is the cause."""
+    points = [(0, 0), (40, 0), (40, -5), (5, -5), (5, 50), (0, 50)]
+    lines = [{"id": f"e{i + 1}", "type": "line", "p1": list(points[i]),
+              "p2": list(points[(i + 1) % len(points)])} for i in range(len(points))]
+    doc = _call("new_part", {"name": "crossing outline", "fresh": True})[0]["doc_id"]
+    sketch = {"op": "add_feature", "feature": {
+        "type": "sketch", "name": "Outline", "refs": {"plane": "plane.right"},
+        "params": {"entities": lines}}}
+    extrude = {"op": "add_feature", "feature": {
+        "type": "extrude", "name": "Bracket", "refs": {"profile": "$0"},
+        "params": {"depth": 60, "mode": "new"}}}
+    fillet = {"op": "add_feature", "feature": {
+        "type": "fillet", "name": "Round", "refs": {"edges": [{"of": "edge"}]},
+        "params": {"radius": 3}}}
+    bad, _ = _call("add_features", {"doc_id": doc, "ops": [sketch, extrude, fillet]})
+    assert bad["ok"] is False and "crosses itself" in bad["error"], bad
+    built, _ = _call("add_features", {"doc_id": doc, "ops": [sketch, extrude]})
+    assert built["ok"] is True, built
+    assert "crosses itself" in json.dumps(built), built
