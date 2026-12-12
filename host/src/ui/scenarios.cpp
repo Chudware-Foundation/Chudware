@@ -6126,6 +6126,124 @@ bool assemblyRefreshEndFrame(AppState& st, int dw, int dh, const char* screensho
     }
     return true;
 }
+// CHUDWARE_SHOT=agent_live: real turns with a signed-in provider, typed and sent through the
+// composer, for checking the agent in the real window before a release. CHUDWARE_LIVE_TURNS names
+// a JSON file {"provider", "model", "turns": [{"prompt", "stop_after"?}]}; stop_after presses
+// Stop that many seconds into the turn. CHUDWARE_LIVE_OUT receives a capture per turn and
+// report.json. Run it with its own home and CHUDWARE_SESSIONS_DIR.
+struct AgentLiveShot {
+    bool init = false, want = false, done = false;
+    int step = 0, settle = 0;
+    size_t turn = 0;
+    double started = 0, sent = 0, stopped = 0;
+    std::string dir, capture;
+    SceneShotInput input;
+    nlohmann::json plan, report;
+} g_agentLive;
+
+void agentLiveTick(AppState& st) {
+    auto& s = g_agentLive;
+    auto fail = [&](const std::string& why) {
+        s.report["ok"] = false;
+        s.report["failure"] = why;
+        s.capture = s.dir + "/FAILED.png";
+        s.done = true;
+    };
+    if (!s.init) {
+        s.init = true;
+        const char* mode = std::getenv("CHUDWARE_SHOT");
+        s.want = st.shot && mode && std::strcmp(mode, "agent_live") == 0;
+        if (!s.want) return;
+        st.starterTried = true;
+        s.started = pipingNow();
+        const char* turns = std::getenv("CHUDWARE_LIVE_TURNS");
+        const char* out = std::getenv("CHUDWARE_LIVE_OUT");
+        s.dir = out && *out ? out : ".";
+        s.report = {{"ok", true}, {"turns", nlohmann::json::array()}};
+        std::ifstream in(turns ? turns : "");
+        s.plan = nlohmann::json::parse(in, nullptr, false);
+        if (!s.plan.is_object() || !s.plan.contains("turns")) return fail("CHUDWARE_LIVE_TURNS is not a plan");
+    }
+    if (!s.want || s.done) return;
+    ui::audit::observedItems();
+    if (pipingNow() - std::max(s.started, s.sent) > 900) return fail("timeout");
+    if (!st.workerStarted || st.workerBootPending || !st.startupPhase.empty() ||
+        !st.daemonEverConnected || st.frame < 5 || !s.capture.empty()) return;
+    if (s.settle > 0) { --s.settle; return; }
+    auto clickItem = [&](const char* label) {
+        if (!s.input.phase) {
+            const nlohmann::json* found = nullptr;
+            for (const auto& item : ui::audit::observedItems())
+                if (item.value("label", std::string()).find(label) == 0 && item.value("visible", false))
+                    found = &item;
+            if (!found) return false;
+            s.input.point = shotPoint(*found);
+        }
+        return s.input.click(s.input.point);
+    };
+    const auto& turn = s.plan["turns"][s.turn];
+    switch (s.step) {
+    case 0:
+        st.settings.ompProvider = s.plan.value("provider", std::string());
+        std::snprintf(st.settings.model, sizeof(st.settings.model), "%s",
+                      s.plan.value("model", std::string()).c_str());
+        st.settings.composerFollowRoles = false;
+        st.settings.copilotMode = st.aiInteraction = (int)CopilotMode::Agent;
+        ui::composerSetText(st, turn.at("prompt").get<std::string>());
+        s.step = 1; s.settle = 100;
+        return;
+    case 1:
+        if (clickItem("##aiprompt")) s.step = 2;
+        return;
+    case 2:
+        if (s.input.key(ImGuiKey_Enter)) { s.sent = pipingNow(); s.stopped = 0; s.step = 3; s.settle = 30; }
+        return;
+    case 3: {
+        const double wait = turn.value("stop_after", 0.0);
+        if (wait > 0 && s.stopped == 0 && pipingNow() - s.sent > wait) {
+            if (clickItem("##cp_sendstop")) s.stopped = pipingNow();
+            return;
+        }
+        const auto job = st.activeRun();
+        if (st.chat.empty() || st.chat.back().fromUser || st.chat.back().running ||
+            job->running.load() || job->ready.load() || st.rpc.busy() || st.rebuildsInFlight) return;
+        const ChatMsg& m = st.chat.back();
+        nlohmann::json bad = nlohmann::json::array();
+        for (const auto& row : m.activity)
+            if (row.status == "fail" || row.status == "failed")
+                bad.push_back({{"title", row.title}, {"reason", row.reason}});
+        nlohmann::json features = nlohmann::json::array();
+        const auto tree = st.docMirror.hasDoc() ? st.docMirror.tree() : nlohmann::json::object();
+        for (const auto& f : tree.value("features", nlohmann::json::array()))
+            features.push_back(f.value("name", std::string()));
+        s.report["turns"].push_back({{"prompt", turn["prompt"]}, {"text", m.text},
+            {"error_kind", m.errKind}, {"error", m.errorHuman}, {"rows", m.activity.size()},
+            {"failed_rows", bad}, {"seconds", pipingNow() - s.sent},
+            {"seconds_after_stop", s.stopped > 0 ? pipingNow() - s.stopped : 0.0},
+            {"document_open", st.docMirror.hasDoc()}, {"mesh", st.hasDocMesh}, {"features", features}});
+        if (m.errKind != ERR_NONE && s.stopped == 0) s.report["ok"] = false;
+        s.capture = s.dir + "/turn" + std::to_string(s.turn + 1) + ".png";
+        s.step = 0; s.settle = 30;
+        if (++s.turn == s.plan["turns"].size()) s.done = true;
+        return;
+    }
+    }
+}
+
+bool agentLiveEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop) {
+    auto& s = g_agentLive;
+    if (!s.want) return false;
+    ++st.frame;
+    if (!s.capture.empty()) {
+        writeBackbufferPng(s.capture.c_str(), dw, dh, s.done ? screenshotPath : nullptr);
+        s.capture.clear();
+    }
+    swapScenarioFrame(st.win);
+    breakLoop = s.done;
+    if (s.done) std::ofstream(s.dir + "/report.json", std::ios::trunc) << s.report.dump(2) << '\n';
+    return true;
+}
+
 // A private local model fixture drives the actual composer, worker and native daemon. The
 // fixture validates its own tool results and retained OMP journal; this scenario observes the
 // GUI's transcript, presentation, selected tab and rendered native document.
@@ -22582,6 +22700,7 @@ void ScenarioRunner::tick(AppState& st) {
     assemblyRefreshTick(st);
     presentationTick(st);
     ompGuiTick(st);
+    agentLiveTick(st);
     featureStateTick(st);
     uxQualityTick(st);
     scadEditTick(st);
@@ -24270,6 +24389,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool ompGuiBreak = false;
     if (ompGuiEndFrame(st, dw, dh, screenshotPath, ompGuiBreak))
         return ompGuiBreak ? FrameAction::Break : FrameAction::Continue;
+    bool agentLiveBreak = false;
+    if (agentLiveEndFrame(st, dw, dh, screenshotPath, agentLiveBreak))
+        return agentLiveBreak ? FrameAction::Break : FrameAction::Continue;
 
 
     bool featureStateBreak = false;
