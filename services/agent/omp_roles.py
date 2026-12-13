@@ -375,6 +375,10 @@ def _register_category_refresh(
             if any(not isinstance(name, str) or not name or len(name) > 256 for name in values):
                 raise RuntimeError("Invalid persisted CAD tool loads")
             recorded = set(values)
+            # The chat's saved selection belongs to another workspace or account (its project
+            # folder was moved, say). It is neither adopted nor overwritten, and the journal
+            # refuses a second owner, so this session's choices are not saved.
+            persistent = result.get("found") is True or result.get("claimed") is not True
             legacy_owner = tool_context.get("legacy_tool_loads_owner")
             if result.get("found") is False and result.get("claimed") is False and callable(legacy_owner):
                 owner = legacy_owner()

@@ -6,6 +6,7 @@ channel only carries extension SDK controls and calls back into CAD's registry.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import threading
 import time
@@ -15,6 +16,8 @@ from typing import Any, Callable
 from services.mcp.core_bridge import CoreError
 
 from services.agent.omp_control import ControlServer
+
+_log = logging.getLogger(__name__)
 
 _CONTROL_LIMIT = 64 * 1024
 _FRAME_LIMIT = 16 * 1024 * 1024
@@ -309,6 +312,8 @@ class ExtensionBridge:
                             if private:
                                 message = message.replace(private, "[redacted]")
                         detail = format_error_detail(message, limit=2000)
+                    else:
+                        _log.exception("CAD tool %s failed", name)
                     with ctx._lock:
                         ctx.error = "failed"
                         ctx.error_detail = detail

@@ -778,6 +778,21 @@ def test_persisted_loads_are_revalidated_for_scope_role_policy_and_registry(
     _, allowed_again = runtime()
     assert all(active(allowed_again, name) for name in names)
 
+    # A chat whose saved choices belong to another workspace or account (a moved project
+    # folder) leaves them alone and still enables tools, for this session only.
+    saved = {scope: list(tools) for scope, tools in records.items()}
+    original = Bridge.call
+    def foreign(self, operation, args, *, timeout):
+        if operation == "cad_tool_loads_put":
+            raise RuntimeError("the journal has another owner")
+        return {"tools": [], "found": False, "claimed": True, "rebind": False}
+    with monkeypatch.context() as patch:
+        patch.setattr(Bridge, "call", foreign)
+        moved_context, moved = runtime(workspace=other_workspace)
+        assert not any(active(moved, name) for name in names)
+        assert names <= set(moved_context["enable_categories"](["fixture_category"])["added"])
+    assert Bridge.call is original and records == saved
+
     # A concrete restored name is not reinterpreted as a category token.
     runtime(session="collision", catalog={"measure", mutate})
     records[Bridge.latest_scope] = ["measure"]
