@@ -101,6 +101,7 @@ class TestMaybeCapture(unittest.TestCase):
                 )
                 self.assertTrue(out.get("ok"), out)
                 hits = pm.recall(root, "auto-learn flange", limit=5, token_budget=500)
+            pm.close_all()  # Windows cannot delete the folder while its database is open
             self.assertTrue(
                 any("[auto-learn]" in (h.get("content") or "") for h in hits),
                 hits,

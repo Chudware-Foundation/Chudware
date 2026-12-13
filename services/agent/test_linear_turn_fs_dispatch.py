@@ -59,9 +59,9 @@ def test_linear_turn_executes_real_fs_tools(tmp_path, monkeypatch):
     (tmp_path / "old_part.step").write_text("solid x\n")
     out = tmp_path / "manifest.md"
     provider = _ScriptedProvider([
-        '```json\n{"tool": "fs_list", "args": {"path": "%s"}}\n```' % tmp_path,
-        '```json\n{"tool": "fs_write", "args": {"path": "%s", "content": "# inventory\\n"}}\n```'
-        % out,
+        '```json\n{"tool": "fs_list", "args": {"path": %s}}\n```' % json.dumps(str(tmp_path)),
+        '```json\n{"tool": "fs_write", "args": {"path": %s, "content": "# inventory\\n"}}\n```'
+        % json.dumps(str(out)),
         '```json\n{"done": true, "handoff": {"status": "done", '
         '"reasoning_summary": "listed and wrote manifest"}}\n```',
     ])
