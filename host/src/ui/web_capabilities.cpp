@@ -22,7 +22,7 @@
 #include <sys/wait.h>
 #include <thread>
 
-extern char** environ;
+#include "../platform/host_tool_env.h"
 #endif
 
 namespace ui {
@@ -164,7 +164,8 @@ bool openExternalHttpUrl(const std::string& url) {
         nullptr,
     };
     pid_t child = 0;
-    if (posix_spawnp(&child, opener, nullptr, nullptr, argv, environ) != 0) return false;
+    const platform::HostToolEnv env;
+    if (posix_spawnp(&child, opener, nullptr, nullptr, argv, env.data()) != 0) return false;
     std::thread([child]() {
         int status = 0;
         while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}

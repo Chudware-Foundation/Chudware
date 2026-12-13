@@ -7808,6 +7808,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       }
     }
 
+    if (std::string dialogError = ui::takeFileDialogError(); !dialogError.empty())
+      st.toast(ui::ToastLevel::Error, std::move(dialogError));
+
     // ---- Wave 3: file request pump (open/save/recent) ----
     // Drains the one-shot flags the File menu (title_bar.cpp) and the Ctrl+O/S
     // shortcuts set. Runs once per frame on the GL thread, OUTSIDE the ImGui
@@ -7826,6 +7829,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         if (st.requestSave || st.requestSaveAs || st.requestSaveAll ||
             !st.requestExportFormat.empty())
           st.toast(ui::ToastLevel::Info, "Busy — try again in a moment");
+        // Nothing is still starting, so a held open would wait forever in silence.
+        if (!st.workerBootPending && !st.setupRunning.load() &&
+            (st.requestOpenDialog || !st.requestOpenPath.empty())) {
+          st.toast(ui::ToastLevel::Error,
+                   "Open failed: the engine did not start" +
+                       (st.werr.empty() ? std::string() : " — " + st.werr));
+          st.requestOpenDialog = false;
+          st.requestOpenPath.clear();
+        }
         st.requestSave = st.requestSaveAs = st.requestSaveAll = false;
         st.requestExportFormat.clear();
       } else {
