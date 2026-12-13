@@ -409,6 +409,19 @@ def test_terminal_reports_touched_rolled_back_parts(monkeypatch):
         host.shutdown()
 
 
+def _wait_submitted(host, client, run_id):
+    assert client.prompted.wait(1.0)
+    # `prompted` fires inside the prompt RPC; the run counts as submitted (and a Stop aborts
+    # through OMP instead of force-stopping) only once that call has returned.
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        with host._lock:
+            if any(r.run_id == run_id and r.started and not r.submitting for r in host._runs.values()):
+                return
+        time.sleep(0.001)
+    raise AssertionError(f"{run_id} was never submitted")
+
+
 def call_names(client):
     return [name for name, _payload in client.calls]
 
@@ -1946,7 +1959,7 @@ def test_spawning_another_session_does_not_block_control_or_duplicate_creators()
     first.start()
     while not factory.clients:
         time.sleep(0.001)
-    assert factory.clients[0].prompted.wait(1)
+    _wait_submitted(host, factory.clients[0], "r-first")
 
     second = threading.Thread(target=lambda: run(host, "second", "r-second"), daemon=True)
     also_second = threading.Thread(
@@ -2064,7 +2077,7 @@ def test_cancel_and_steer_are_immediate_and_idempotent_during_terminal_wait():
     while not factory.clients:
         time.sleep(0.001)
     client = factory.clients[0]
-    assert client.prompted.wait(1.0)
+    _wait_submitted(host, client, "run-race")
     assert host.status(run_id="run-race") == {
         "ok": True,
         "run_id": "run-race",
@@ -2123,7 +2136,7 @@ def test_steer_carries_attached_images_to_omp(tmp_path):
     while not factory.clients:
         time.sleep(0.001)
     client = factory.clients[0]
-    assert client.prompted.wait(1.0)
+    _wait_submitted(host, client, "run-pic")
 
     result = host.steer(
         "run-pic",
@@ -2180,7 +2193,7 @@ def test_failed_abort_is_reported_without_false_success():
     while not factory.clients:
         time.sleep(0.001)
     client = factory.clients[0]
-    assert client.prompted.wait(1)
+    _wait_submitted(host, client, "r-flaky")
 
     assert host.steer("r-flaky", "Try another approach")["ok"] is False
     assert host.steer("r-flaky", "Try another approach")["steered"] is True
@@ -3984,15 +3997,7 @@ def _start(host, factory, session_id, run_id, **extra):
     while not factory.clients:
         time.sleep(0.001)
     client = factory.clients[-1]
-    assert client.prompted.wait(1.0)
-    # `prompted` fires inside the prompt RPC; the run counts as submitted (and a Stop aborts
-    # through OMP instead of force-stopping) only once that call has returned.
-    deadline = time.monotonic() + 1.0
-    while time.monotonic() < deadline:
-        with host._lock:
-            if any(r.run_id == run_id and r.started and not r.submitting for r in host._runs.values()):
-                break
-        time.sleep(0.001)
+    _wait_submitted(host, client, run_id)
     return thread, out, client
 
 
@@ -4075,7 +4080,7 @@ def test_slow_emit_does_not_delay_attached_steer_delivery_state(tmp_path):
             time.sleep(0.001)
         assert factory.clients
         client = factory.clients[0]
-        assert client.prompted.wait(1)
+        _wait_submitted(host, client, "steer-slow-run")
         for listener in tuple(client.listeners):
             listener({"type": "agent_start"})
         assert entered.wait(1)
