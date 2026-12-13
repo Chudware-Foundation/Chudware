@@ -3760,6 +3760,66 @@ void drop_corner_join(json& sk, const std::string& h1, const std::string& h2) {
     cons = kept;
 }
 
+// A corner about to be trimmed keeps whatever was located or sized by it. Left on the trimmed
+// lines, a 50 mm side rounded at both ends still has to measure 50 mm, so the solver pushes the
+// corners apart and the rectangle grows by two radii. References to the corner move to a
+// construction point at the sharp corner, and a line's own size to a construction line that
+// still runs the full length. Call after drop_corner_join and before relating the new entity.
+void keep_sharp_corner(json& sk, IdGen& gen, const json& corner, std::string corner_id,
+                       const std::array<std::pair<std::string, std::string>, 2>& lines) {
+    json& ents = sk["params"]["entities"];
+    json& cons = sk["params"]["constraints"];
+    const std::size_t existing = cons.size();
+    auto relation = [&](const char* type, json refs) {
+        cons.push_back({{"id", gen.next("c")}, {"type", type}, {"refs", std::move(refs)}});
+    };
+    auto corner_ref = [&]() -> const std::string& {
+        if (corner_id.empty()) {
+            corner_id = gen.next("e");
+            ents.push_back({{"id", corner_id}, {"type", "point"}, {"construction", true},
+                            {"p", corner}});
+            relation("point_on", {corner_id, lines[0].first});
+            relation("point_on", {corner_id, lines[1].first});
+        }
+        return corner_id;
+    };
+    for (const auto& [line, end] : lines) {
+        const std::string trimmed = line_end_handle(line, end);
+        const std::string far_end = end == "start" ? "end" : "start";
+        std::string full;
+        for (std::size_t i = 0; i < existing; ++i) {
+            if (!cons[i].contains("refs") || !cons[i]["refs"].is_array()) continue;
+            const std::string type = cons[i].value("type", std::string());
+            const std::size_t count = cons[i]["refs"].size();
+            const bool sizes_line = type == "length" || (type == "distance" && count == 1) ||
+                                    type == "equal" || type == "midpoint" || type == "symmetric";
+            for (std::size_t k = 0; k < count; ++k) {
+                if (!cons[i]["refs"][k].is_string()) continue;
+                const std::string ref = cons[i]["refs"][k].get<std::string>();
+                std::string moved;
+                if (ref == trimmed) {
+                    moved = corner_ref();
+                } else if (ref == line + ".mid" || (ref == line && sizes_line)) {
+                    if (full.empty()) {
+                        const std::string sharp = corner_ref();
+                        full = gen.next("e");
+                        const json far_point =
+                            (*find_sketch_entity(sk, line))[far_end == "start" ? "p1" : "p2"];
+                        ents.push_back({{"id", full}, {"type", "line"}, {"construction", true},
+                                        {"p1", far_point}, {"p2", corner}});
+                        relation("coincident", {full + ".p1", line_end_handle(line, far_end)});
+                        relation("coincident", {full + ".p2", sharp});
+                    }
+                    moved = full + ref.substr(line.size());
+                } else {
+                    continue;
+                }
+                cons[i]["refs"][k] = moved;
+            }
+        }
+    }
+}
+
 void op_sketch_fillet(json& doc, const json& op, std::size_t idx, IdGen& gen, json& id_map,
                       json* op_reports) {
     json& sk = require_sketch_feature(doc, op, id_map);
@@ -3868,10 +3928,14 @@ void op_sketch_fillet(json& doc, const json& op, std::size_t idx, IdGen& gen, js
                               {{"index", idx}, {"constraint", c.value("id", std::string())}});
         }
     }
+    const json corner = (*e1)[res["end_a"] == "start" ? "p1" : "p2"];
     drop_corner_join(sk, line_end_handle(e1id, res["end_a"].get<std::string>()),
                      line_end_handle(e2id, res["end_b"].get<std::string>()));
     set_line_end(*e1, res["end_a"].get<std::string>(), res["ta"]);
     set_line_end(*e2, res["end_b"].get<std::string>(), res["tb"]);
+    keep_sharp_corner(sk, gen, corner, {},
+                      {{{e1id, res["end_a"].get<std::string>()},
+                        {e2id, res["end_b"].get<std::string>()}}});
     const std::string aid = gen.next("e");
     json arc = res["arc"];
     arc["id"] = aid;
@@ -3961,6 +4025,9 @@ void op_sketch_chamfer(json& doc, const json& op, std::size_t idx, IdGen& gen, j
     const std::string corner_id = gen.next("e");
     sk["params"]["entities"].push_back({{"id", corner_id}, {"type", "point"},
                                           {"construction", true}, {"p", corner}});
+    keep_sharp_corner(sk, gen, corner, corner_id,
+                      {{{e1id, res["end_a"].get<std::string>()},
+                        {e2id, res["end_b"].get<std::string>()}}});
     json& cons = sk["params"]["constraints"];
     cons.push_back({{"id", gen.next("c")}, {"type", "coincident"},
                     {"refs", {lid + ".p1", line_end_handle(e1id, res["end_a"].get<std::string>())}}});

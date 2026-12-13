@@ -11254,6 +11254,55 @@ TEST_CASE("dogfood: sketch fillet drives its radius and refuses fixed corner ato
     doc_close(d.doc);
 }
 
+TEST_CASE("rounding or chamfering a dimensioned rectangle keeps its size and place") {
+    using namespace chudware::doc;
+    std::string kind = "sketch_fillet", size = "radius";
+    double area = 50.0 * 30.0 - (4.0 - PI) * 16.0;
+    SUBCASE("fillet") {}
+    SUBCASE("chamfer") { kind = "sketch_chamfer"; size = "distance"; area = 50.0 * 30.0 - 32.0; }
+    json constraints = json::array({
+        rel("c1", "coincident", {"e1.p2", "e2.p1"}), rel("c2", "coincident", {"e2.p2", "e3.p1"}),
+        rel("c3", "coincident", {"e3.p2", "e4.p1"}), rel("c4", "coincident", {"e4.p2", "e1.p1"}),
+        rel("c5", "horizontal", {"e1"}), rel("c6", "vertical", {"e2"}),
+        rel("c7", "horizontal", {"e3"}), rel("c8", "vertical", {"e4"})});
+    json width = rel("c9", "distance", {"e1"}), height = rel("c10", "distance", {"e2"});
+    width["value"] = {{"value", 50.0}, {"expr", nullptr}};
+    height["value"] = {{"value", 30.0}, {"expr", nullptr}};
+    constraints.push_back(width);
+    constraints.push_back(height);
+    double x0 = 0.0, y0 = 0.0;
+    SUBCASE("a corner on the origin") { constraints.push_back(rel("c11", "coincident", {"e1.p1", "origin"})); }
+    SUBCASE("centred by its midpoints") {
+        x0 = -25.0; y0 = -15.0;
+        constraints.push_back(rel("c11", "point_on", {"e1.mid", "axis.v"}));
+        constraints.push_back(rel("c12", "point_on", {"e4.mid", "axis.h"}));
+    }
+    DogfoodSketch d = dogfood_sketch(json::array({
+        line("e1", x0, y0, x0 + 50, y0), line("e2", x0 + 50, y0, x0 + 50, y0 + 30),
+        line("e3", x0 + 50, y0 + 30, x0, y0 + 30), line("e4", x0, y0 + 30, x0, y0)}), constraints);
+    json ops = json::array();
+    for (const auto& [a, b] : std::vector<std::pair<std::string, std::string>>{
+             {"e1", "e2"}, {"e2", "e3"}, {"e3", "e4"}, {"e4", "e1"}})
+        ops.push_back({{"op", kind}, {"sketch", d.sketch}, {"e1", a}, {"e2", b}, {size, 4.0}});
+    const json result = doc_apply_ops(d.doc, -1, ops, false);
+    REQUIRE(result.at("rebuild").at("feature_status")[0].at("ok").get<bool>());
+    const json regions = doc_sketch_regions(d.doc, d.sketch);
+    REQUIRE_MESSAGE(regions.at("regions").size() == 1, regions.dump());
+    CHECK(regions.at("regions")[0].at("area").get<double>() == doctest::Approx(area).epsilon(1e-6));
+    const json overview = doc_sketch_overview(d.doc, d.sketch);
+    const json bottom = dogfood_entity(overview, "e1");
+    CHECK(bottom.at("p1")[0].get<double>() == doctest::Approx(x0 + 4.0));
+    CHECK(bottom.at("p2")[0].get<double>() == doctest::Approx(x0 + 46.0));
+    CHECK(bottom.at("p1")[1].get<double>() == doctest::Approx(y0));
+    // The dimension still drives the overall width.
+    const json wider = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "sketch_set_dim"}, {"sketch", d.sketch}, {"id", "c9"}, {"value", 60.0}}}), false);
+    REQUIRE(wider.at("rebuild").at("feature_status")[0].at("ok").get<bool>());
+    CHECK(doc_sketch_regions(d.doc, d.sketch).at("regions")[0].at("area").get<double>() ==
+          doctest::Approx(area + 300.0).epsilon(1e-6));
+    doc_close(d.doc);
+}
+
 TEST_CASE("dogfood: clockwise and counterclockwise arc-line loops report their regions") {
     using namespace chudware::doc;
     bool ccw = true;
