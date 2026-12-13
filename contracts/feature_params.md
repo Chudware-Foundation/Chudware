@@ -308,6 +308,8 @@ at `K·T` into the thickness), and bend interior angle `θ`:
   tiny radius (≈ T/2) so the return wall folds flat back against the sheet (gap ≈ thickness);
   `open` = 180° bend at the requested `radius`, leaving a visible standoff (≈ 2·radius + T);
   `teardrop` = the bend curls PAST 180° (≈ 235°) at `radius` to nearly close a round teardrop.
+- amendment (v0.3.2): a teardrop's `length` is limited to 90 % of the distance at which its return
+  wall would reach the sheet, `radius·(1 − cos 235°)/|sin 235°|`.
 - Stored bend record (one, same shape as the edge flange) with `angle` = the bend sweep
   (180° / 235°) and `BA = θ_rad·(R+K·T)`, so the flat pattern develops the hem. `resolved`:
   `{_type, angle, length, radius, k_factor, bend_allowance, neutral_radius, volume}`.

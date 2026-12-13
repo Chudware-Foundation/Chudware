@@ -11,7 +11,7 @@ FEATURE TYPES (params shown with their defaults; required ref in []):
   sm_edge_flange   params: length (20), angle (90, deg), radius (=default_bend_radius),
                    position ("material_inside" | "material_outside"), k_factor, flip (false)
                    refs.edge = the bend line. Adds a real bent wall (bend + flat) of `length`.
-  sm_hem           params: length (=5*t, clamped to >=1.5*t), hem_type ("closed"|"open"|"teardrop"),
+  sm_hem           params: length (=5*t, clamped to >=1.5*t; teardrop <=1.7*radius), hem_type ("closed"|"open"|"teardrop"),
                    radius, k_factor, flip ; refs.edge. A 180° (235° teardrop) folded-back hem that
                    stiffens an edge / removes the sharp.
   sm_jog           params: length (20), offset (10), angle (<=90), radius, position, k_factor, flip

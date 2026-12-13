@@ -126,11 +126,12 @@ def _volume(doc):
     return cb.call("eval_mass", {"doc_id": doc})["volume_mm3"]
 
 
-def _flange(doc, near, **params):
+def _flange(doc, near, kind="sm_edge_flange", **params):
     edge = cb.call("doc_query", {"doc_id": doc, "query": {
         "of": "edge", "surf": "line", "near": near, "count": 1}})["matches"][0]
     return cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
-        cb.feat("sm_edge_flange", "flange", {"length": 20, "angle": 90, **params}, {"edge": edge})]})
+        cb.feat(kind, "flange", params if kind != "sm_edge_flange" else
+                {"length": 20, "angle": 90, **params}, {"edge": edge})]})
 
 
 @pytest.mark.parametrize("position,setback", [
@@ -178,6 +179,34 @@ def test_tray_walls_fold_the_same_way_and_flatten(position, z, flip, up):
         corners = 80 * 60 - sum(spans) * setback  # what is left of the base between the bends
         arms = sum(span * (b["bend_allowance_mm"] + 15) for span, b in zip(spans, bends))
         assert _volume(doc) == pytest.approx(1.5 * (corners + arms), rel=1e-6)
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
+
+
+TEARDROP = 0.9 * 1.5 * (1 - math.cos(math.radians(235))) / -math.sin(math.radians(235))
+
+
+@pytest.mark.parametrize("z,flip", [(1.5, False), (0.0, False), (1.5, True), (0.0, True)])
+@pytest.mark.parametrize("kind,params,straight,bends", [
+    ("sm_hem", {"hem_type": "closed", "radius": 0.75}, 7.5, [(180, 0.75)]),
+    ("sm_hem", {"hem_type": "open"}, 7.5, [(180, 1.5)]),
+    ("sm_hem", {"hem_type": "teardrop"}, TEARDROP, [(235, 1.5)]),
+    # One thickness of lead-in, the riser that makes up the 10 mm step, and the end wall.
+    ("sm_jog", {}, 1.5 + (10 - 2 * 2.25) + 20, [(90, 1.5), (90, 1.5)]),
+])
+def test_hems_and_jogs_keep_thickness_and_flatten(kind, params, straight, bends, z, flip):
+    doc = cb.call("doc_new", {"kind": "part", "name": "hem_jog", "internal": True})["doc_id"]
+    try:
+        _base(doc)
+        added = _flange(doc, [0, 20, z], kind=kind, flip=flip, **params)
+        assert all(s.get("ok") for s in added["rebuild"]["feature_status"]), added
+        folded = 40 + straight + sum(math.radians(a) * (r + 0.75) for a, r in bends)
+        assert _volume(doc) == pytest.approx(60 * 1.5 * folded, rel=1e-6)
+        records = cb.call("eval_sheet_metal_bends", {"doc_id": doc})["records"]
+        flat = cb.call("doc_apply_ops", {"doc_id": doc, "ops": [cb.feat("sm_flat_pattern", "flat", {}, {})]})
+        assert all(s.get("ok") for s in flat["rebuild"]["feature_status"]), flat
+        developed = 40 + straight + sum(r["bend_allowance_mm"] for r in records)
+        assert _volume(doc) == pytest.approx(60 * 1.5 * developed, rel=1e-6)
     finally:
         cb.call("doc_close", {"doc_id": doc})
 

@@ -9505,6 +9505,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     length = std::max(length, 1.5 * thickness);
 
                     const double bend_angle = (htype == "teardrop") ? 235.0 : 180.0;
+                    // A teardrop's return wall heads back down at the sheet: stop short of it.
+                    if (htype == "teardrop") {
+                        const double a = radians(bend_angle);
+                        length = std::min(length, 0.9 * inner_radius * (1.0 - std::cos(a)) / -std::sin(a));
+                    }
                     const double Rc = inner_radius + thickness / 2.0;
                     const double start_x = -(inner_radius + thickness);
                     const double start_y = -thickness / 2.0;

@@ -924,10 +924,40 @@ FlatPattern sm_flat_pattern(const TopoDS_Shape& body, const TopoDS_Shape& base,
         if (std::abs(flat_edge.dot(n_base)) > 1e-5 ||
             std::abs(flat_along.dot(n_base)) > 1e-5)
             return fail(step + "parent frame does not map to the base plane");
-        const Eigen::Vector3d start = on_flat(rotation * (rec.p_start + along * x0) + translation);
+        const Eigen::Vector3d bend_start = rec.p_start + along * x0;
+        const Eigen::Vector3d start = on_flat(rotation * bend_start + translation);
         const Eigen::Vector3d wall_start = start + flat_along * ba;
 
         try {
+            // A jog runs on flat for one thickness past the sheet before it bends. Develop
+            // what the body has there; for other bends it is already part of the parent.
+            const Eigen::Vector3d across = edge * width, lead = along * -T;
+            const TopoDS_Shape window = make_face_from_pts(
+                {bend_start + lead, bend_start + lead + across, bend_start + across, bend_start});
+            if (window.IsNull()) return fail(step + "lead-in window construction failed");
+            gp_Trsf transform;
+            const Eigen::Vector3d shift = start - rotation * bend_start;
+            transform.SetValues(rotation(0, 0), rotation(0, 1), rotation(0, 2), shift.x(),
+                                rotation(1, 0), rotation(1, 1), rotation(1, 2), shift.y(),
+                                rotation(2, 0), rotation(2, 1), rotation(2, 2), shift.z());
+            for (TopExp_Explorer fx(body, TopAbs_FACE); fx.More(); fx.Next()) {
+                const TopoDS_Face source = TopoDS::Face(fx.Current());
+                Eigen::Vector3d normal, point;
+                if (!face_plane_normal(source, normal, point) ||
+                    std::abs(std::abs(normal.dot(fold)) - 1.0) > 1e-5 ||
+                    std::abs((point - bend_start).dot(fold)) > 1e-5)
+                    continue;
+                const TopoDS_Shape clipped = common(source, window);
+                if (clipped.IsNull()) continue;
+                for (TopExp_Explorer px(clipped, TopAbs_FACE); px.More(); px.Next()) {
+                    GProp_GProps area;
+                    BRepGProp::SurfaceProperties(px.Current(), area);
+                    if (area.Mass() <= 1e-8) continue;
+                    const TopoDS_Shape face = BRepBuilderAPI_Transform(px.Current(), transform, true).Shape();
+                    flat = fuse(flat, prism_face(face, into_dir * T));
+                    if (flat.IsNull()) return fail(step + "lead-in fuse failed");
+                }
+            }
             if (!develop_bend_faces(body, rec, fold, start, flat_edge, flat_along,
                                     into_dir, flat, fp.bend_lines))
                 return fail(step + "trimmed bend surface could not be developed safely");
