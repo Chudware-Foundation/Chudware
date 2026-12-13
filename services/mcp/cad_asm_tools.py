@@ -2258,7 +2258,9 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                     parallel, aligned means same and anti opposite. Planar distance
                     uses normal·(point_b - point_a) = sign*value, with sign +1 for
                     aligned and -1 for anti. The normal belongs to a if a is a
-                    plane, otherwise b. These are the existing saved-mate semantics.
+                    plane, otherwise b. So with two facing faces, aligned leaves a
+                    clear gap of `value` between them and anti pushes one part past
+                    the other's face.
         value     : see mate_type. For an angle-only hinge, pass
                     {"value":0, "axis":[0,1,0], "axis_point":[x,y,z]};
                     axis and axis_point are in WORLD coordinates; they are stored in

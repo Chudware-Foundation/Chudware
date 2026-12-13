@@ -134,10 +134,14 @@ public:
     // fraction of the assembly's size and rotation by a fraction of a turn.
     //
     // The limits also say how the variables compare (25 mm ~ 0.5 rad), which the damping
-    // uses as a floor. Scaled by the Jacobian alone, a direction no constraint controls
-    // is damped by almost nothing, so a hair of coupling sends it far along its freedom:
-    // a pin held only by a concentric mate slid hundreds of mm down its own axis.
-    void set_step_limits(const Eigen::VectorXd& limits) { step_limit_ = limits; }
+    // can use as a floor: `damp_free`. Scaled by the Jacobian alone, a direction no
+    // constraint controls is damped by almost nothing, so a hair of coupling sends it far
+    // along its freedom and the solve can stall there. The floor fixes that but makes long
+    // chains of parts many times slower, so it is for a retry, not the first attempt.
+    void set_step_limits(const Eigen::VectorXd& limits, bool damp_free = false) {
+        step_limit_ = limits;
+        damp_free_ = damp_free;
+    }
 
     // Levenberg-Marquardt solve with adaptive damping. x0 empty uses the
     // registered initial guess; pass the previous solution to warm-start. tol is
@@ -218,6 +222,7 @@ private:
     bool dirty_ = true;
     bool interactive_ = false;
     Eigen::VectorXd step_limit_;  // per-variable trust region; empty = unlimited
+    bool damp_free_ = false;      // see set_step_limits
 };
 
 }  // namespace chudware::solver

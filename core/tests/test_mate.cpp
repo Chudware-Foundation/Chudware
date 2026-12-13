@@ -129,6 +129,31 @@ TEST_CASE("mates leave a part where it was placed along the directions they do n
     }
 }
 
+TEST_CASE("a hinged part keeps the angle it was placed at") {
+    // Two arms in a chain, hinged off-centre about Y and placed well away from their pins.
+    json components = json::array({{{"id", "c0"}, {"transform", ident16()}, {"fixed", true}}});
+    json mates = json::array(), geometry = json::array();
+    const double placed[] = {0.0, 0.6};
+    for (int i = 1; i <= 2; ++i) {
+        const std::string id = "c" + std::to_string(i), on = "c" + std::to_string(i - 1);
+        const std::string mate = "m" + std::to_string(i);
+        components.push_back({{"id", id}, {"fixed", false},
+                              {"transform", xform({40.0 * i, 70, 50}, {0, placed[i - 1], 0})}});
+        mates.push_back({{"id", mate}, {"type", "hinge"}, {"align", "aligned"},
+                         {"refs", {{{"component", id}}, {{"component", on}}}}});
+        geometry.push_back(geom_entry(mate, 0, "axis", {0, 20, 3}, {0, 1, 0}, {0, 1, 0}, 2.9));
+        geometry.push_back(geom_entry(mate, 1, "axis", {70, 20, 18}, {0, 1, 0}, {0, 1, 0}, 3.0));
+    }
+    const json out = solve_mates_json(
+        {{"components", components}, {"mates", mates}, {"resolved_geometry", geometry}});
+    REQUIRE(out["converged"].get<bool>());
+    for (int i = 1; i <= 2; ++i) {
+        const auto M = out["transforms"]["c" + std::to_string(i)].get<std::vector<double>>();
+        CHECK(M[0] == doctest::Approx(std::cos(placed[i - 1])).epsilon(1e-6));
+        CHECK(std::abs(M[2] - std::sin(placed[i - 1])) < 1e-4);
+    }
+}
+
 TEST_CASE("redundant concentric is not over-defined") {
     json components = json::array();
     components.push_back({{"id", "k1"}, {"transform", ident16()}, {"fixed", true}});

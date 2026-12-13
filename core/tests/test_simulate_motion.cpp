@@ -262,15 +262,15 @@ TEST_CASE("doc_simulate_motion: kinematics-only result carries NO dynamics block
 }
 
 TEST_CASE("doc_simulate_motion: underconstrained dynamics reports an incomplete force path") {
-    // A plane-distance mate constrains only one translation. It can carry the gravity
-    // force component, but cannot balance the offset moment or free rotational DOFs.
+    // A plane-distance mate constrains only one translation. It can carry the load along
+    // its normal, but nothing holds the body against the sideways part of this one.
     fs::path pa = make_box_step("dyn_a", 0.0);
     fs::path pb = make_box_step("dyn_b", 40.0);
     AsmInfo ai = make_distance_mate_assembly(pa, pb);
 
     json dyn = {
         {"duration_s", 0.5},
-        {"gravity", {0.0, 0.0, -9.81}},
+        {"gravity", {1.0, 0.0, -9.81}},
         {"default_density_g_cm3", 2.7},
     };
     json result = doc::doc_simulate_motion(ai.doc_id, ai.mate_id,

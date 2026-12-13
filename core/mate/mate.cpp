@@ -1927,25 +1927,39 @@ void fill_free_motion(const std::map<std::string, CompFrame>& frames,
 // --------------------------------------------------------------------------- least travel
 //
 // A mate leaves some directions free, and satisfying it says nothing about them: a pin
-// given only a concentric mate may end up anywhere along its axis, because the solve
-// tilts and slides a part together on its way in. Slide every free component back towards
-// `t0`, where it was placed, as far as the mates let it. Rotations are held, so the
-// mates are linear here and one projection onto their null space is enough.
-VectorXd slide_back(const std::vector<Builders>& builders,
-                    const std::map<std::string, CompFrame>& frames, const VectorXd& x) {
+// given only a concentric mate may end up anywhere along its axis, and a hinged arm at any
+// angle, because the solve tilts and slides a part together on its way in. Move every
+// free component back towards where it was placed, as far as the mates let it.
+//
+// `turn` restores rotations, letting parts swing about their joints; the mates are curved
+// there, so the caller repeats it. Without it rotations are held, the mates are linear,
+// and one projection onto their null space is enough.
+VectorXd move_back(const std::vector<Builders>& builders,
+                   const std::map<std::string, CompFrame>& frames, const VectorXd& x,
+                   bool turn) {
     VectorXd travel = VectorXd::Zero(x.size());
+    // Cost of moving each variable. Swinging a part also moves its origin, so while
+    // turning, a millimetre costs next to nothing.
+    VectorXd cost = VectorXd::Ones(x.size());
+    std::vector<bool> moves(x.size(), false);
     for (const auto& [id, frame] : frames) {
         if (frame.fixed) continue;
-        for (int k = 0; k < 3; ++k) travel(frame.t_idx[k]) = x(frame.t_idx[k]) - frame.t0[k];
+        for (int k = 0; k < 3; ++k) {
+            const int t = frame.t_idx[k], w = frame.w_idx[k];
+            moves[t] = true;
+            moves[w] = turn;
+            if (turn) {
+                travel(w) = x(w) - frame.w0[k];
+                cost(t) = 1e-5;
+            } else {
+                travel(t) = x(t) - frame.t0[k];
+            }
+        }
     }
     if (travel.cwiseAbs().maxCoeff() < 1e-6) return x;
 
-    // Minimise |travel + s|^2 with J s = 0 held by a stiff penalty; s = 0 for rotations.
-    constexpr double kStiffness = 1e10;
-    std::vector<bool> slides(x.size(), false);
-    for (const auto& [id, frame] : frames)
-        if (!frame.fixed)
-            for (int k = 0; k < 3; ++k) slides[frame.t_idx[k]] = true;
+    // Minimise the remaining travel with J s = 0 held by a stiff penalty.
+    const double kStiffness = turn ? 1e7 : 1e10;
     std::vector<Eigen::Triplet<double>> entries;
     int rows = 0;
     for (const Builders& b : builders) {
@@ -1955,7 +1969,7 @@ VectorXd slide_back(const std::vector<Builders>& builders,
         for (std::size_t i = 0; i < idx.size(); ++i) local(i) = x(idx[i]);
         const MatrixXd J = b.jfunc(local);
         for (Eigen::Index c = 0; c < J.cols(); ++c)
-            if (slides[idx[c]])
+            if (moves[idx[c]])
                 for (Eigen::Index r = 0; r < J.rows(); ++r)
                     if (J(r, c) != 0.0) entries.emplace_back(rows + r, idx[c], J(r, c));
         rows += static_cast<int>(J.rows());
@@ -1963,13 +1977,27 @@ VectorXd slide_back(const std::vector<Builders>& builders,
     Eigen::SparseMatrix<double> J(rows, x.size()), A(x.size(), x.size());
     J.setFromTriplets(entries.begin(), entries.end());
     A.setIdentity();
+    A.diagonal() = cost;
     A += kStiffness * Eigen::SparseMatrix<double>(J.transpose() * J);
     const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(A);
     if (ldlt.info() != Eigen::Success) return x;
     // The penalty leaks nanometres into constrained directions; leave those untouched.
+    const double noise = turn ? 1e-8 : 1e-5;
     const VectorXd step = ldlt.solve(-travel).unaryExpr(
-        [](double s) { return std::abs(s) < 1e-5 ? 0.0 : s; });
+        [noise](double s) { return std::abs(s) < noise ? 0.0 : s; });
     return step.allFinite() ? VectorXd(x + step) : x;
+}
+
+// Sum over the free components of the squared angle (rad) each was turned from its placed
+// orientation.
+double turned(const std::map<std::string, CompFrame>& frames, const VectorXd& x) {
+    double sum = 0.0;
+    for (const auto& [id, f] : frames) {
+        if (f.fixed) continue;
+        const Vector3d w(x(f.w_idx[0]), x(f.w_idx[1]), x(f.w_idx[2]));
+        sum += mat_to_rotvec_impl(rodrigues_impl(f.w0).transpose() * rodrigues_impl(w)).squaredNorm();
+    }
+    return sum;
 }
 
 // --------------------------------------------------------------------------- exposed helpers
@@ -2240,8 +2268,8 @@ MateSolveResult solve_mates(const json& components, const json& mates,
     // is untouched — only its length is bounded — so this costs iterations, never
     // solutions, and it is what stops a near-null least-squares direction from
     // launching a component thousands of mm on a step that lowers the cost by a hair.
+    VectorXd limits = VectorXd::Zero(system.n_vars());
     if (system.n_vars() > 0) {
-        VectorXd limits = VectorXd::Zero(system.n_vars());
         const double t_cap = std::max(25.0, 0.25 * scale);
         for (const auto& cid : frame_order) {
             const CompFrame& f = frames[cid];
@@ -2266,6 +2294,18 @@ MateSolveResult solve_mates(const json& components, const json& mates,
         max_res = res.max_residual;
         bool any_free = false;
         for (auto& kv : frames) if (!kv.second.fixed) any_free = true;
+        if (!res_converged && !drag_opt && !time_budget_ms && any_free) {
+            // A part turned away from its mate can run off along a direction nothing
+            // controls. Same start again with those directions damped.
+            system.set_step_limits(limits, true);
+            const auto damped = system.solve(std::nullopt, eff_tol, max_iter);
+            system.set_step_limits(limits);
+            if (damped.converged) {
+                x = damped.x;
+                res_converged = true;
+                max_res = damped.max_residual;
+            }
+        }
         if (!res_converged && !drag_opt && !time_budget_ms && any_free) {
             // Antipodal-start escape (port of mate_solver.py): perturb the rotational DOF and
             // re-solve. The oracle draws perturbations from numpy's default_rng(12345).normal(
@@ -2308,14 +2348,20 @@ MateSolveResult solve_mates(const json& components, const json& mates,
         }
     }
     if (res_converged && !drag_opt && system.n_vars() > 0) {
-        const VectorXd slid = slide_back(builders, frames, x);
-        if (slid != x) {
-            const auto settled = system.solve(slid, eff_tol, max_iter, time_budget_ms);
-            if (settled.converged) {
-                x = settled.x;
-                max_res = settled.max_residual;
-            }
-        }
+        const auto settle = [&](const VectorXd& moved, bool turn) {
+            if (moved == x) return false;
+            // Tighter than the caller asked: this starts beside a solution, and a solve
+            // stops as soon as it is within tolerance.
+            const auto settled = system.solve(moved, 1e-3 * eff_tol, max_iter, time_budget_ms);
+            if (settled.max_residual > std::max(eff_tol, max_res)) return false;
+            if (turn && turned(frames, settled.x) > turned(frames, x) - 1e-9) return false;
+            x = settled.x;
+            max_res = settled.max_residual;
+            return true;
+        };
+        for (int i = 0; i < 8; ++i)
+            if (!settle(move_back(builders, frames, x, true), true)) break;
+        settle(move_back(builders, frames, x, false), false);
     }
     // LM can itself finish on another turn of the exponential map. Classify and
     // persist the equivalent principal rotation so rank describes physical motion,

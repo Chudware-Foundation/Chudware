@@ -39,7 +39,7 @@ double max_abs(const Eigen::VectorXd& v) {
 // Minimum-norm least squares, with numpy's rcond=None singular-value cutoff.
 // Retained for dense steps and rank-deficient sparse fallbacks.
 Eigen::VectorXd lstsq(const Eigen::MatrixXd& A, const Eigen::VectorXd& b) {
-    Eigen::JacobiSVD<Eigen::MatrixXd> svd(A, Eigen::ComputeThinU | Eigen::ComputeThinV);
+    Eigen::BDCSVD<Eigen::MatrixXd> svd(A, Eigen::ComputeThinU | Eigen::ComputeThinV);
     const Eigen::VectorXd& s = svd.singularValues();
     double smax = s.size() ? s(0) : 0.0;
     double cutoff = 2.220446049250313e-16 *
@@ -54,9 +54,18 @@ Eigen::VectorXd lstsq(const Eigen::MatrixXd& A, const Eigen::VectorXd& b) {
 // Exact-path normal solve (oracle parity): retain numpy.linalg.lstsq's min-norm
 // rule after scipy.linalg.solve(assume_a="pos") + caught LinAlgWarning.
 // A Cholesky-first diagonal-rcond estimate diverged on coupled mate chains.
-// Keep the original Jacobi path for these normal-equation solves.
+// `A` is symmetric, so its eigenvalues give the same min-norm solution and cutoff as
+// its singular values, many times faster: a 25-part assembly spent seconds in the SVD.
 Eigen::VectorXd solve_pos_exact(const Eigen::MatrixXd& A, const Eigen::VectorXd& b) {
-    return lstsq(A, b);
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(A);
+    if (eig.info() != Eigen::Success) return lstsq(A, b);
+    const Eigen::VectorXd& s = eig.eigenvalues();
+    const double cutoff = 2.220446049250313e-16 * static_cast<double>(A.rows()) *
+                          max_abs(s);
+    Eigen::VectorXd z = eig.eigenvectors().transpose() * b;
+    for (Eigen::Index i = 0; i < s.size(); ++i)
+        z(i) = (std::abs(s(i)) > cutoff) ? (z(i) / s(i)) : 0.0;
+    return eig.eigenvectors() * z;
 }
 
 // Interactive-path normal solve: LDLT-first for the common well-conditioned
@@ -420,7 +429,7 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
         sparse_rhs.setZero(bs.n_rows + n_vars());
     }
     Eigen::VectorXd damping_floor = Eigen::VectorXd::Constant(n_vars(), 1e-12);
-    if (step_limit_.size() == n_vars() && step_limit_.minCoeff() > 0.0)
+    if (damp_free_ && step_limit_.size() == n_vars() && step_limit_.minCoeff() > 0.0)
         damping_floor = (step_limit_.maxCoeff() / step_limit_.array()).square();
     for (it = 1; it <= max_iter; ++it) {
         Eigen::MatrixXd JtJ;
@@ -497,7 +506,11 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
                     // Solve the augmented system itself: forming its normal
                     // matrix squares the spectrum and discards weak constrained
                     // directions merely because another coordinate is free.
-                    step = lstsq(Eigen::MatrixXd(sparse_jacobian), sparse_rhs);
+                    Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod;
+                    cod.setThreshold(std::numeric_limits<double>::epsilon() *
+                                     sparse_jacobian.rows());
+                    cod.compute(Eigen::MatrixXd(sparse_jacobian));
+                    step = cod.solve(sparse_rhs);
                 }
             } else {
                 Eigen::MatrixXd A = JtJ;
