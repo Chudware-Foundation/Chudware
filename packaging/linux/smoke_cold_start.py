@@ -61,5 +61,7 @@ tool(3, "add_features", {"doc_id": part, "ops": [{"op": "add_feature", "feature"
 measured = json.dumps(tool(4, "measure_part", {"doc_id": part}))
 if "48000" not in measured:
     fail(f"an 80 x 60 x 10 plate is not 48000 mm3: {measured}")
+# The bundled libraries look for certificates where the build machine keeps them.
+tool(5, "research_fetch_page", {"url": "https://chudware.com/"})
 SERVER.kill()
-print("cold start OK: engine loaded, part built and measured")
+print("cold start OK: engine loaded, part built and measured, web page read over HTTPS")

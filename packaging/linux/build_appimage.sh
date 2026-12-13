@@ -651,6 +651,16 @@ for cxxrt in "$HERE"/usr/lib/cxxrt-*; do
     case "$host" in ''|*[!0-9]*) host=0 ;; esac
     [ "$host" -gt "${cxxrt##*-}" ] || export LD_LIBRARY_PATH="$cxxrt:$LD_LIBRARY_PATH"
 done
+# Every distribution keeps its certificates somewhere else, and the bundled libraries look
+# where the build machine does. Without this no download or sign-in works.
+if [ -z "${SSL_CERT_FILE:-}${SSL_CERT_DIR:-}" ]; then
+    for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
+                  /etc/ssl/ca-bundle.pem /etc/ssl/cert.pem; do
+        [ -r "$bundle" ] || continue
+        export SSL_CERT_FILE="$bundle"
+        break
+    done
+fi
 if [ -f "$HERE/usr/lib/libchudware.so" ] && [ -z "${CHUDWARE_LIBCHUDWARE:-}" ]; then
     export CHUDWARE_LIBCHUDWARE="$HERE/usr/lib/libchudware.so"
 fi

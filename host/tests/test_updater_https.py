@@ -184,7 +184,7 @@ def main() -> int:
         try:
             port = server.server_address[1]
             env = os.environ.copy()
-            env["CHUDWARE_UPDATE_CA_FILE"] = str(cert)
+            env["SSL_CERT_FILE"] = str(cert)
             for kind in ("corrupt", "wrong-key"):
                 fixture = root / kind
                 subprocess.run(
@@ -195,7 +195,7 @@ def main() -> int:
                 )
                 assert not (fixture / "data" / "updates" / "staged.json").exists()
 
-            # Even with the developer CA override, libcurl's protocol allowlist must
+            # Even with the test certificate trusted, libcurl's protocol allowlist must
             # reject plaintext HTTP before accepting response bytes, whether it is
             # the artifact URL itself or a redirect target.
             for name, url in (

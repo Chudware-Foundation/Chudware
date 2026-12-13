@@ -663,7 +663,7 @@ def command_deps(args: argparse.Namespace) -> int:
     unmapped = [soname for soname in external if soname not in DEB_PACKAGE_FOR_SONAME]
 
     floor = _glibc_floor(versions)
-    depends: list[str] = []
+    depends: list[str] = ["ca-certificates"]  # AppRun points the app at its bundle
     for soname in external:
         package = DEB_PACKAGE_FOR_SONAME.get(soname)
         if package is None:
@@ -685,7 +685,7 @@ def command_deps(args: argparse.Namespace) -> int:
         # rpm resolves sonames directly, which is both more precise than a package name
         # and portable across Fedora/RHEL/openSUSE, so the rpm needs no mapping table —
         # and so a gap in the Debian table never costs the .rpm.
-        "rpm_requires": [f"{soname}()(64bit)" for soname in external],
+        "rpm_requires": ["ca-certificates"] + [f"{soname}()(64bit)" for soname in external],
     }, sys.stdout)
     return 0
 

@@ -310,6 +310,7 @@ def test_deb_control_fields(deb: Path) -> None:
     assert "@" in fields["Maintainer"]
 
     depends = [item.strip() for item in fields["Depends"].split(",")]
+    assert "ca-certificates" in depends, "AppRun points the app at the system's certificates"
     assert f"libc6 (>= {GLIBC_FLOOR})" in depends, "the glibc floor must be a real dependency"
     assert not any(BUNDLED_SONAME in item for item in depends), (
         "a library bundled inside /opt/chudware must never become a system dependency"
@@ -500,6 +501,7 @@ def test_rpm_fills_every_field_a_package_manager_shows(built: Path) -> None:
 def test_rpm_requires_sonames_and_provides_nothing_bundled(built: Path) -> None:
     package = built / artifact_names.canonical_artifact(PRERELEASE, "linux", "x86_64", "rpm")
     requires = set(_rpm_query(package, "--requires").split())
+    assert "ca-certificates" in requires
     assert f"{HOST_SONAME}()(64bit)" in requires, "host libraries must be real requirements"
     assert f"{BUNDLED_SONAME}()(64bit)" not in requires
 

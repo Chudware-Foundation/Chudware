@@ -299,6 +299,8 @@ HttpResponse http_post_stream(const std::string& url,
 #else  // ---------------------------------------------------------------------
        // POSIX (Linux/macOS): libcurl backend.
 
+#include <cstdlib>
+
 #include <curl/curl.h>
 
 namespace chudware {
@@ -328,6 +330,13 @@ struct CurlGlobal {
 const CurlGlobal& curl_global() {
     static CurlGlobal g;
     return g;
+}
+
+// A packaged libcurl looks for certificates where its build machine kept them. The launcher
+// names this machine's bundle.
+void use_system_certificates(CURL* curl) {
+    if (const char* bundle = std::getenv("SSL_CERT_FILE"); bundle && *bundle)
+        curl_easy_setopt(curl, CURLOPT_CAINFO, bundle);
 }
 
 size_t write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
@@ -368,6 +377,7 @@ HttpResponse curl_request(const std::string& url,
     hdrs = curl_slist_append(hdrs, "Expect:");
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    use_system_certificates(curl);
     if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "chudware-agent/1.0");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
@@ -444,6 +454,7 @@ HttpResponse curl_stream_request(const std::string& url,
     hdrs = curl_slist_append(hdrs, "Expect:");
     StreamCtx ctx{&out.body, &on_chunk};
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    use_system_certificates(curl);
     if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "chudware-agent/1.0");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, stream_write_cb);

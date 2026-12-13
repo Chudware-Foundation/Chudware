@@ -825,10 +825,9 @@ struct Updater::Impl {
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
         curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-#ifdef CHUDWARE_DEVELOPER_BUILD
-        if (const char* caFile = std::getenv("CHUDWARE_UPDATE_CA_FILE"); caFile && *caFile)
-            curl_easy_setopt(curl, CURLOPT_CAINFO, caFile);
-#endif
+        // The packaged libcurl knows only its build machine's certificate path.
+        if (const char* bundle = std::getenv("SSL_CERT_FILE"); bundle && *bundle)
+            curl_easy_setopt(curl, CURLOPT_CAINFO, bundle);
         const CURLcode rc = curl_easy_perform(curl);
         long status = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
