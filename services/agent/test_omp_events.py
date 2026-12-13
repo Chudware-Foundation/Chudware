@@ -399,6 +399,19 @@ class OmpEventMapperTests(unittest.TestCase):
         self.assertEqual((second["id"], failed["status"]), (failed["id"], "fail"))
         self.assertEqual(failed["detail"], "summary request failed")
 
+    def test_a_trim_that_freed_tokens_is_not_a_failed_compaction(self):
+        more = "Auto-shake reclaimed ~75000 tokens but context is still above the threshold"
+        for flags, expected in (
+            ({"skipped": False}, "done"),
+            ({"skipped": False, "errorMessage": more}, "done"),
+            ({"skipped": True, "errorMessage": "found nothing eligible to drop"}, "skipped"),
+            ({"errorMessage": "disk full"}, "fail"),
+        ):
+            with self.subTest(flags=flags):
+                kind, row = one({"type": "auto_compaction_end", "action": "shake",
+                                 "aborted": False, "willRetry": False, **flags})
+                self.assertEqual((kind, row["status"]), ("sub_run", expected))
+
     def test_manual_compaction_outcomes_and_duplicate_end(self):
         for flags, expected in (
             ({"result": {"tokensBefore": 9000}}, "done"),
