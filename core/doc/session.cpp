@@ -16929,12 +16929,10 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     }
     if (face_normal) {
         result["face_normal"] = {(*face_normal)[0], (*face_normal)[1], (*face_normal)[2]};
-        // perp_tol: tight threshold in the face normal direction to exclude off-face nodes.
-        // 1.5mm handles gmsh mesh noise (nodes on a face are at exactly the CAD plane, but
-        // floating-point mesh positions may drift ≤ 0.1mm). The nearest off-face node for
-        // a 5mm-thick plate is 5mm away → safely excluded. Thinner plates (e.g. 2mm) would
-        // need perp_tol < 2mm — 1.5mm is conservative. For very thin (<2mm) plates the user
-        // should use a different meshing strategy.
+        // perp_tol: how far a mesh that missed the CAD plane may sit from it. It is not what
+        // keeps the sides beside the face, or the far side of a thin sheet, out of the
+        // selection: the solver requires facets that lie on the face (facet_fit in
+        // fea_run.cpp) and falls back to this reach only when there are none.
         result["perp_tol_mm"] = 1.5;
     }
     return result;

@@ -1312,9 +1312,15 @@ bool tri6_face_weights(const std::vector<double>& points, const int* el,
 
 // A compound keeps one oracle per CAD face. Facets must pass ONE complete
 // child's oracle, never a mixture of corners selected by different children.
+struct FacesetPlane {
+    bool valid = false;
+    std::array<double, 3> normal{};
+    double offset = 0.0;
+};
 struct FacesetFacetGroup {
     std::vector<int> nodes;
     FacesetSurface surface;
+    FacesetPlane plane;  // flat faces that carry their normal
 };
 using FacesetFacetGroups = std::vector<FacesetFacetGroup>;
 FacesetFacetGroups compound_faceset_groups(const json& fs,
@@ -2141,6 +2147,16 @@ bool faceset_normal_local(const nlohmann::json& fs, std::array<double, 3>& face_
     for (double& x : face_normal) x /= norm;
     return true;
 }
+bool faceset_plane(const nlohmann::json& fs, FacesetPlane& out) {
+    std::array<double, 3> normal{};
+    double perp_tol = 0.0;
+    const auto sample = faceset_sample_local(fs.value("points", nlohmann::json::array()));
+    if (sample.size() < 3 || !faceset_normal_local(fs, normal, perp_tol)) return false;
+    out.valid = true;
+    out.normal = normal;
+    out.offset = sample[0] * normal[0] + sample[1] * normal[1] + sample[2] * normal[2];
+    return true;
+}
 
 // The label a refusal can hand back to the caller. A mesh ordinal is useless to
 // act on and, worse, MISLEADING: the MCP layer expands one face query into as
@@ -2231,19 +2247,22 @@ FacesetFacetGroups compound_faceset_groups(const json& fs,
     for (const auto& child : fs["facesets"]) {
         FacesetFacetGroup group;
         group.nodes = faceset_membership(child, points);
-        faceset_surface(child, group.surface);
+        if (!faceset_surface(child, group.surface)) faceset_plane(child, group.plane);
         groups.push_back(std::move(group));
     }
     return groups;
 }
 
-bool faceset_group_facet_matches(const FacesetFacetGroup& group,
-                                 const std::vector<double>& points,
-                                 const int* element, const int* face, int corners) {
-    for (int i = 0; i < corners; ++i)
-        if (!std::binary_search(group.nodes.begin(), group.nodes.end(), element[face[i]]))
-            return false;
-    if (group.surface.kind == FacesetSurface::kNone) return true;
+// Does this exterior facet lie on the selected face, or merely near it? perp_tol_mm (1.5 mm)
+// is a generous reach for a mesh that missed the CAD surface. On its own it also takes the
+// adjoining sides' nodes beside the face, which clamps the part 1.5 mm deep, and the far
+// side of a sheet that thin. So the facet must face the way the surface does, and its
+// corners must be close to the surface relative to the facet's own size.
+enum class FacetFit { kOff, kNear, kOn };
+FacetFit facet_fit(const FacesetFacetGroup& target, const std::vector<double>& points,
+                   const int* element, const int* face, int corners) {
+    const bool curved = target.surface.kind != FacesetSurface::kNone;
+    if (!curved && !target.plane.valid) return FacetFit::kOn;
     double center[3] = {};
     for (int i = 0; i < corners; ++i)
         for (int c = 0; c < 3; ++c)
@@ -2258,13 +2277,32 @@ bool faceset_group_facet_matches(const FacesetFacetGroup& group,
                               a[0] * b[1] - a[1] * b[0]};
     const double norm = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] +
                                   normal[2] * normal[2]);
-    double analytic_normal[3];
-    if (!(norm > 1e-12) ||
-        !faceset_surface_normal(group.surface, center, analytic_normal)) return false;
-    const double alignment = std::fabs(normal[0] * analytic_normal[0] +
-                                        normal[1] * analytic_normal[1] +
-                                        normal[2] * analytic_normal[2]) / norm;
-    return alignment >= 0.5;
+    if (!(norm > 1e-12)) return FacetFit::kOff;
+    const auto& plane = target.plane;
+    double want[3] = {plane.normal[0], plane.normal[1], plane.normal[2]};
+    if (curved && !faceset_surface_normal(target.surface, center, want)) return FacetFit::kOff;
+    const double alignment = std::fabs(normal[0] * want[0] + normal[1] * want[1] +
+                                       normal[2] * want[2]) / norm;
+    if (alignment < 0.5) return FacetFit::kOff;
+    const double reach = std::max(0.1, 0.15 * std::sqrt(norm));
+    for (int i = 0; i < corners; ++i) {
+        const double* p = &points[static_cast<size_t>(element[face[i]]) * 3];
+        const double distance =
+            curved ? faceset_surface_distance(target.surface, p)
+                   : std::fabs(p[0] * want[0] + p[1] * want[1] + p[2] * want[2] -
+                               plane.offset);
+        if (distance > reach) return FacetFit::kNear;
+    }
+    return FacetFit::kOn;
+}
+
+bool faceset_group_facet_matches(const FacesetFacetGroup& group,
+                                 const std::vector<double>& points,
+                                 const int* element, const int* face, int corners) {
+    for (int i = 0; i < corners; ++i)
+        if (!std::binary_search(group.nodes.begin(), group.nodes.end(), element[face[i]]))
+            return false;
+    return facet_fit(group, points, element, face, corners) != FacetFit::kOff;
 }
 
 bool faceset_facet_matches(const FacesetFacetGroups& groups,
@@ -2305,90 +2343,50 @@ std::vector<int> boundary_faceset_membership(
             ++owners[key_for(element, table)];
         }
     }
-    FacesetSurface analytic_surface;
-    const bool has_analytic_surface = faceset_surface(fs, analytic_surface);
-    const auto owned_groups = prepared_groups.empty()
-                                  ? compound_faceset_groups(fs, points) : FacesetFacetGroups{};
-    const auto& groups = prepared_groups.empty() ? owned_groups : prepared_groups;
-    std::unordered_set<int> boundary;
+    FacesetFacetGroups targets = prepared_groups.empty() ? compound_faceset_groups(fs, points)
+                                                         : prepared_groups;
+    if (targets.empty()) {
+        targets.emplace_back();
+        targets[0].nodes = ids;
+        if (!faceset_surface(fs, targets[0].surface)) faceset_plane(fs, targets[0].plane);
+    }
+    // Per selected face: the nodes of facets that lie on it, and those the generous reach
+    // alone would take. The second set serves only a face no facet lies on, so a mesh that
+    // missed the surface still resolves.
+    std::vector<std::unordered_set<int>> on(targets.size()), nearby(targets.size());
     for (size_t e = 0; e < tets.size() / stride; ++e) {
         const int* element = &tets[e * stride];
         for (int face = 0; face < nfaces; ++face) {
             const int* table = hex ? kHexFaces[face] : kTetFaces[face].corner;
             if (owners[key_for(element, table)] != 1) continue;
-            if (!groups.empty()) {
-                for (const auto& group : groups) {
-                    if (group.surface.kind != FacesetSurface::kNone &&
-                        !faceset_group_facet_matches(group, points, element, table,
-                                                     corners_per_face)) continue;
-                    auto admit = [&](int node) {
-                        if (std::binary_search(group.nodes.begin(), group.nodes.end(), node))
-                            boundary.insert(node);
-                    };
-                    for (int i = 0; i < corners_per_face; ++i) admit(element[table[i]]);
-                    if (nodes_per_elem == 10)
-                        for (int i = 0; i < 3; ++i)
-                            admit(element[kTetFaces[face].mid[i]]);
-                }
-                continue;
-            }
-            if (has_analytic_surface) {
-                // A curved faceset owns facets, not isolated near-surface
-                // nodes. A chamfer can have a radial normal and a midside
-                // node within tolerance while one corner lies off the face.
-                // Do not let that incomplete facet admit its midside nodes.
-                bool all_corners = true;
-                for (int i = 0; i < corners_per_face; ++i) {
-                    if (!std::binary_search(ids.begin(), ids.end(), element[table[i]])) {
-                        all_corners = false;
-                        break;
-                    }
-                }
-                if (!all_corners) continue;
-                double center[3] = {0.0, 0.0, 0.0};
-                for (int i = 0; i < corners_per_face; ++i) {
-                    const double* p =
-                        &points[static_cast<size_t>(element[table[i]]) * 3];
-                    for (int c = 0; c < 3; ++c) center[c] += p[c];
-                }
-                for (double& value : center) value /= corners_per_face;
-                const double* p0 =
-                    &points[static_cast<size_t>(element[table[0]]) * 3];
-                const double* p1 =
-                    &points[static_cast<size_t>(element[table[1]]) * 3];
-                const double* p2 =
-                    &points[static_cast<size_t>(element[table[2]]) * 3];
-                const double a[3] = {p1[0] - p0[0], p1[1] - p0[1],
-                                     p1[2] - p0[2]};
-                const double b[3] = {p2[0] - p0[0], p2[1] - p0[1],
-                                     p2[2] - p0[2]};
-                const double face_normal[3] = {
-                    a[1] * b[2] - a[2] * b[1],
-                    a[2] * b[0] - a[0] * b[2],
-                    a[0] * b[1] - a[1] * b[0]};
-                const double face_norm =
-                    std::sqrt(face_normal[0] * face_normal[0] +
-                              face_normal[1] * face_normal[1] +
-                              face_normal[2] * face_normal[2]);
-                double analytic_normal[3];
-                if (!(face_norm > 1e-12) ||
-                    !faceset_surface_normal(analytic_surface, center,
-                                            analytic_normal))
-                    continue;
-                const double alignment =
-                    std::fabs(face_normal[0] * analytic_normal[0] +
-                              face_normal[1] * analytic_normal[1] +
-                              face_normal[2] * analytic_normal[2]) /
-                    face_norm;
-                if (alignment < 0.5) continue;
-            }
-            for (int i = 0; i < corners_per_face; ++i)
-                boundary.insert(element[table[i]]);
-            if (nodes_per_elem == 10) {
-                const FaceTab& ft = kTetFaces[face];
-                for (int i = 0; i < 3; ++i) boundary.insert(element[ft.mid[i]]);
+            for (size_t t = 0; t < targets.size(); ++t) {
+                const auto& target = targets[t];
+                auto selected = [&](int node) {
+                    return std::binary_search(target.nodes.begin(), target.nodes.end(), node);
+                };
+                int corners_in = 0;
+                for (int i = 0; i < corners_per_face; ++i)
+                    corners_in += selected(element[table[i]]);
+                // A curved faceset owns whole facets, not isolated near-surface nodes. A
+                // chamfer can have a radial normal and a midside node within tolerance
+                // while one corner lies off the face: do not let that facet admit it.
+                const bool curved = target.surface.kind != FacesetSurface::kNone;
+                if (curved && corners_in < corners_per_face) continue;
+                const FacetFit fit =
+                    facet_fit(target, points, element, table, corners_per_face);
+                if (curved && fit == FacetFit::kOff) continue;
+                auto& into = fit == FacetFit::kOn ? on[t] : nearby[t];
+                auto take = [&](int node) { if (selected(node)) into.insert(node); };
+                for (int i = 0; i < corners_per_face; ++i) take(element[table[i]]);
+                if (nodes_per_elem == 10)
+                    for (int i = 0; i < 3; ++i) take(element[kTetFaces[face].mid[i]]);
             }
         }
+    }
+    std::unordered_set<int> boundary;
+    for (size_t t = 0; t < targets.size(); ++t) {
+        const auto& chosen = on[t].empty() ? nearby[t] : on[t];
+        boundary.insert(chosen.begin(), chosen.end());
     }
     ids.erase(std::remove_if(ids.begin(), ids.end(),
                              [&](int id) { return !boundary.count(id); }),

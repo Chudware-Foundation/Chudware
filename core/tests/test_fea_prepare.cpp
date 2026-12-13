@@ -547,6 +547,40 @@ TEST_CASE(
   CHECK_FALSE(error.empty());
 }
 
+TEST_CASE("selection: the reach the app sends takes the face and nothing beside it") {
+  // doc_face_points always sends perp_tol_mm = 1.5. Every node of both meshes near the
+  // face is inside that: the sides beside a bar's end, the far side of a 0.5 mm sheet.
+  const Box plate = make_box(4, 3, 1, 1.0, 1.0, 0.5);
+  const Box bar = make_box(10, 2, 2, 0.6, 0.6, 0.6);
+  struct Case {
+    const Box &box;
+    int axis;
+    double value;
+  };
+  for (const Case &c : {Case{plate, 2, plate.lz}, Case{plate, 2, 0.0},
+                        Case{bar, 0, 0.0}, Case{bar, 0, bar.lx}}) {
+    INFO("axis " << c.axis << " = " << c.value);
+    const Tet10 t = to_tet10(c.box);
+    const auto mesh = prepare(inline_study(t.points, t.tets, 10));
+    const json face = plane_faceset(c.box, c.axis, c.value, 1.5);
+    BoundarySelection sel;
+    std::string error;
+    // Alone, and inside the compound a query matching several faces becomes.
+    for (const json &selector : {face, json{{"facesets", json::array({face})}}}) {
+      REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                          selector, *mesh, "face", sel, error),
+                      error);
+      std::size_t on_face = 0;
+      for (std::size_t n = 0; n < t.points.size() / 3; ++n)
+        on_face += std::abs(t.points[n * 3 + c.axis] - c.value) < 1e-9;
+      CHECK(sel.nodes.size() == on_face);
+      for (int n : sel.nodes)
+        CHECK(coord(t.points, n)[static_cast<std::size_t>(c.axis)] ==
+              doctest::Approx(c.value));
+    }
+  }
+}
+
 TEST_CASE("selection: straight tet10 faces integrate to mid-side tributaries") {
   const Box b = make_box(2, 1, 1, 1.0, 2.0, 1.5); // 2 x 2 x 1.5 mm
   const Tet10 t = to_tet10(b);
