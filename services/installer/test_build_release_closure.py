@@ -66,6 +66,7 @@ def test_windows_stage_and_manifest_own_complete_runtime_closure(
         "chudware-worker.exe",
         "chudware-mcp.exe",
         "omp_extension.ts",
+        "omp_cad_system.md",
         "chudware-uninstall-helper.exe",
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",

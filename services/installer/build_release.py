@@ -189,6 +189,8 @@ def stage_compiled_payload(
     _copy_required(mcp_bin, dst / "chudware-mcp.exe", "MCP server")
     _copy_required(REPO / "services" / "agent" / "omp_extension.ts",
                    dst / "omp_extension.ts", "trusted OMP extension")
+    _copy_required(REPO / "services" / "agent" / "prompts" / "omp_cad_system.md",
+                   dst / "omp_cad_system.md", "agent system prompt")
     stage_sldprt_reader(dst / "sldprt")
     _copy_required(
         uninstall_helper_bin, dst / "chudware-uninstall-helper.exe", "uninstall helper"
