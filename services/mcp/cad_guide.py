@@ -5,6 +5,7 @@ through the cad_tools facade."""
 from pathlib import Path, PurePosixPath
 from services.agent import protected_assets
 from .cad_common import cb  # noqa: F401
+from .gear_guide import SPUR_GEAR_GUIDE
 import os
 from inspect import cleandoc
 
@@ -1769,6 +1770,9 @@ def cad_guide_text(topic: str = "") -> str:
     topic = (topic or "").strip().lower().replace("-", "_")
     if topic == "eval_helper":
         return _EVAL_HELPER_GUIDE.strip()
+    if topic in ("spur_gear", "spur_gears", "gear", "gears", "gear_teeth", "involute",
+                 "involute_gear", "pinion"):
+        return SPUR_GEAR_GUIDE.strip()
     if topic in ("stress_risers", "stress_concentration"):
         return cleandoc("""\
             STRESS RISERS — locate, reinforce, and verify
@@ -1808,7 +1812,7 @@ def cad_guide_text(topic: str = "") -> str:
         return (
             "CAD GUIDE TOPICS — choose cad_guide(topic=...) for focused guidance.\n"
             "Modeling: edit_part, feature_history (insertion, reorder, rollback), model_history, "
-            "add_features (complete mutation reference), assembly, asm_edit_component "
+            "add_features (complete mutation reference), spur_gear (ready-made involute teeth), assembly, asm_edit_component "
             "(component pose), sketch, sketch3d, planes, regions (profile centroid picks), "
             "primitives, transform, material, rib, split, eq_set, sm_relief, scad, regen, "
             "ops (operation index; pages ops_workflow, ops_features, ops_sketch, ops_vocab).\n"
@@ -3092,11 +3096,11 @@ def cad_guide_text(topic: str = "") -> str:
             "project History checkpoints.\n\n"
             "See also: cad_guide('doc_diff') for semantic feature diffs."
         )
-    if topic in ("mechanical", "gear_check", "bearing_life", "gear", "bearing",
+    if topic in ("mechanical", "gear_check", "bearing_life", "bearing",
                  "agma", "iso281", "transmission", "power_transmission"):
         return (
             "MECHANICAL CHECKS — AGMA gear tooth stress + ISO 281 bearing L10 life\n\n"
-            "Tools: gear_check / bearing_life\n\n"
+            "Tools: gear_check / bearing_life. To model the teeth: cad_guide('spur_gear').\n\n"
             "  gear_check(Wt, module, face_width, pitch_diameter, J, I, ...)\n"
             "    AGMA 2001 bending + contact (pitting) stress for spur gears.\n"
             "    Returns sigma_bending_MPa, sigma_contact_MPa, SF_bending, SF_contact.\n"

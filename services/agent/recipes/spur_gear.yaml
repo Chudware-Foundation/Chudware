@@ -1,0 +1,21 @@
+schema: aicad.recipe/1
+id: spur_gear
+title: Involute spur gear
+domains: [cad, mechanical]
+keywords: [gear, spur gear, gear teeth, involute, pinion, gear pair, module, gear train]
+summary: Build a correct involute spur gear with bore and keyway from the ready-made code in cad_guide('spur_gear').
+steps:
+  - tool: cad_guide
+    params: {topic: spur_gear}
+    note: Run its spur_gear_ops code as is; do not re-derive the tooth shape.
+  - tool: new_part
+    note: One part per gear.
+  - tool: add_features
+    note: Pass the ops spur_gear_ops returned, in one batch.
+  - tool: render_part
+    note: Look from the top; teeth stand radially, symmetric, tapering towards the tip.
+  - tool: gear_check
+    note: Optional tooth strength, only with the J and I factors it asks for.
+verify:
+  - tip diameter equals module * (teeth + 2)
+  - the top view shows the requested number of radial, symmetric teeth

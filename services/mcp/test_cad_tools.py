@@ -854,6 +854,39 @@ def test_turn_end_knows_a_circuit_is_saved_by_its_own_edits(tmp_path, monkeypatc
         cb.call("ecad_close", {"doc_id": circuit})
 
 
+@pytest.mark.parametrize("module,teeth,bore", [(2, 20, 8), (1, 60, 0), (3, 8, 0)])
+def test_the_spur_gear_guide_code_builds_a_true_involute_gear(module, teeth, bore):
+    import math
+
+    from services.agent.design_recipe import design_recipe
+    from services.mcp.cad_guide import cad_guide_text
+
+    guide = cad_guide_text("spur_gear")
+    assert cad_guide_text("gear") == guide
+    assert design_recipe("spur gear")["recipes"][0]["id"] == "spur_gear"
+    scope = {}
+    exec(guide.split("```python\n", 1)[1].split("\n```", 1)[0], scope)  # noqa: S102 - our own text
+    part = cb.call("doc_new", {"name": "gear"})["doc_id"]
+    try:
+        built = cb.call("doc_apply_ops", {"doc_id": part, "ops": scope["spur_gear_ops"](
+            module=module, teeth=teeth, width=10, bore=bore)})["exact"]
+    finally:
+        cb.call("doc_close", {"doc_id": part, "discard": True})
+    pressure = math.radians(20)
+    pitch = module * teeth / 2
+    base, tip, root = pitch * math.cos(pressure), pitch + module, pitch - 1.25 * module
+    inv = lambda a: math.tan(a) - a
+    steps = 4000
+    dr = (tip - root) / steps
+    area = math.pi * (root ** 2 - (bore / 2) ** 2)
+    for i in range(steps):
+        r = root + (i + 0.5) * dr
+        flank = math.acos(base / r) if r > base else 0.0
+        area += 2 * teeth * r * dr * (math.pi / (2 * teeth) + inv(pressure) - inv(flank))
+    assert built["solid_count"] == 1 and not built["invalid_bodies"]
+    assert built["volume_mm3"] == pytest.approx(area * 10, rel=1e-4)
+
+
 def test_a_still_running_edit_says_it_is_not_applied_yet():
     import threading
 
