@@ -5472,6 +5472,26 @@ TEST_CASE("patterns and mirror copy every listed feature, in build order") {
     CHECK(bad.statuses.back().error.find("'s1' has no patternable geometry") != std::string::npos);
 }
 
+TEST_CASE("mirror reflects the picked body, not the latest one") {
+    auto build = [](const json& bodies) {
+        auto box = [](const char* id, double x, double size) {
+            return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},
+                        {"length", size}, {"width", size}, {"height", size}};
+        };
+        return compile_document({{"features", {box("small", 20, 10), box("large", 60, 20),
+            {{"id", "copy"}, {"type", "mirror"}, {"params", json::object()},
+             {"refs", {{"plane", "plane.right"}, {"bodies", bodies}}}}}}}, json::object());
+    };
+    const json small{{"kind", "body"}, {"owner_feature", "small"}};
+    const json large{{"kind", "body"}, {"owner_feature", "large"}};
+    const CompileResult r = build(json::array({small}));
+    for (const auto& s : r.statuses) CHECK_MESSAGE(s.ok, s.id << " " << s.error);
+    CHECK(r.volume == doctest::Approx(2 * 1000.0 + 8000.0));
+    const CompileResult both = build(json::array({small, large}));
+    REQUIRE_FALSE(both.ok);
+    CHECK(both.statuses.back().error.find("one mirror per body") != std::string::npos);
+}
+
 // N4 (normalize alignment). The mirror's `refs.features` maps to a single `seed` whether
 // given as a LIST [id] OR a bare id string — symmetric with how `profile` accepts either
 // shape. normalize_feature is the document-side seed mapping the bug asked to align; both

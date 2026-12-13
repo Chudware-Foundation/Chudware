@@ -4897,20 +4897,10 @@ def _expand_compound_boolean_ops(ops: Any, notes: list) -> Any:
     return out
 
 
-def _boolean_operand_pair(label: str, where: str, items: list) -> list:
-    """The two operand names of a boolean given as a list. Refuses more than two: the
-    engine's boolean combines exactly params.a with params.b, so a third operand would be
-    dropped without a word — a wrong solid reported ok. Chaining is the caller's call."""
-    names = [_operand_name(x) for x in items]
-    if len(names) > 2:
-        shown = ", ".join(str(n) for n in names)
-        raise ValueError(
-            f'boolean "{label}": {where} lists {len(names)} operands ({shown}) but a boolean '
-            f"combines exactly TWO bodies (params.a and params.b); the extra operands would be "
-            f"dropped. Chain them: boolean(a={names[0]}, b={names[1]}) first, then a second "
-            f'boolean whose a is that result ("$<index>" in the same batch) and whose b is '
-            f"{names[2]}, and so on. Build each input body with merge:false.")
-    return names
+def _body_selectors(items: list) -> list:
+    """Body selectors for a boolean's refs, from names or selectors."""
+    return [{"kind": "body", "owner_feature": n} if (n := _operand_name(x)) else x
+            for x in items]
 
 
 def _normalize_boolean_feature(feat: dict, notes: list) -> dict:
@@ -4948,21 +4938,39 @@ def _normalize_boolean_feature(feat: dict, notes: list) -> dict:
         for k in _BOOLEAN_OPERAND_KEYS:
             v = peek(k)
             if isinstance(v, list) and len(v) >= 2:
-                operands = _boolean_operand_pair(label, k, v)
+                if k in ("targets", "tools") and peek(
+                        "tools" if k == "targets" else "targets") is not _MISSING:
+                    break  # a target list AND a tool list: read together below
+                operands = [_operand_name(x) for x in v]
                 consume(k)
                 break
-        if not operands:
-            tv = (out.get("refs") or {}).get("targets")
+        refs_in = dict(out["refs"]) if isinstance(out.get("refs"), dict) else {}
+        if not operands and not refs_in.get("tools"):
+            tv = refs_in.get("targets")
             if isinstance(tv, list) and len(tv) >= 2:
-                operands = _boolean_operand_pair(label, "refs.targets", tv)
-                refs_in = dict(out["refs"])
-                if refs_in.get("tools"):
-                    raise ValueError(
-                        f'boolean "{label}": refs.targets already contains two operands; '
-                        'remove refs.tools or chain another boolean.')
-                refs_in["targets"] = [tv[0]]
-                refs_in["tools"] = [tv[1]]
+                operands = [_operand_name(x) for x in tv]
+                refs_in["targets"], refs_in["tools"] = [tv[0]], tv[1:]
                 out["refs"] = refs_in
+        if len(operands) > 2 and all(operands):
+            # The engine takes one target and any number of tools, through refs only.
+            refs_in["targets"] = _body_selectors(operands[:1])
+            refs_in["tools"] = _body_selectors(operands[1:])
+            out["refs"], out["params"] = refs_in, params
+            notes.append(f'{label}: interpreted the operand list as target "{operands[0]}" and '
+                         f'tools {", ".join(operands[1:])}')
+            return out
+        if not operands:
+            # Several tools for one target, in refs or params: pass the lists to the engine.
+            sides = [refs_in.get(k) or (peek(k) if peek(k) is not _MISSING else None)
+                     for k in ("targets", "tools")]
+            sides = [v if isinstance(v, list) else [v] for v in sides if v]
+            if len(sides) == 2 and max(map(len, sides)) > 1:
+                for k in ("targets", "tools"):
+                    if peek(k) is not _MISSING:
+                        consume(k)
+                refs_in["targets"], refs_in["tools"] = map(_body_selectors, sides)
+                out["refs"], out["params"] = refs_in, params
+                return out
         pair_note = None
         if not operands:
             # The pair may sit in `refs` instead of `params`: a live 2026-07-28 batch sent
@@ -4996,7 +5004,7 @@ def _normalize_boolean_feature(feat: dict, notes: list) -> dict:
             changed = True
             notes.append(pair_note or
                          f'{label}: interpreted the operand list as a="{operands[0]}", '
-                         f'b="{operands[1]}" — a boolean fuses/cuts exactly two bodies')
+                         f'b="{operands[1]}"')
         elif params.get("op") is not None:
             raise ValueError(
                 f'boolean "{label}": needs its two operands — params.a and params.b, each a '

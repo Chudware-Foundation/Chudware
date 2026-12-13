@@ -439,16 +439,24 @@ constexpr std::size_t kCompileCacheMaxFeatures = 1024;
 
 json normalize_feature(const json& raw);
 
-// True when a pattern/mirror copies several features, or a primitive.
-static bool needs_all_seeds(const json& features) {
+// True when engines before 0.3.2 built this history differently: a pattern/mirror that
+// copies several features or a primitive, a mirror of a picked body, a boolean that keeps
+// its tools.
+static bool built_differently_before_032(const json& features) {
     static const std::set<std::string> kPrimitives{"box", "cylinder", "sphere", "cone", "torus"};
     std::set<std::string> primitives;
     for (const json& f : features) {
         if (!f.is_object()) continue;
         const std::string type = f.value("type", std::string());
         if (kPrimitives.count(type)) primitives.insert(f.value("id", std::string()));
-        if (type != "mirror" && type != "linear_pattern" && type != "circular_pattern") continue;
+        if (type != "mirror" && type != "linear_pattern" && type != "circular_pattern" &&
+            type != "boolean") continue;
         const json feat = normalize_feature(f);
+        if (type == "boolean") {
+            if (feat.value("keep_tools", json()) == json(true)) return true;
+            continue;
+        }
+        if (type == "mirror" && feat.contains("bodies")) return true;
         const auto seed = feat.find("seed");
         if (feat.contains("seeds") ||
             (seed != feat.end() && seed->is_string() && primitives.count(seed->get<std::string>())))
@@ -477,9 +485,8 @@ std::vector<uint64_t> cc_chain(const json& doc, const json& features, const json
     // A display compile attributes owners anyway, so asking for the per-shape owner maps
     // too changes no checkpoint state: keep the display key and reuse saved checkpoints.
     if (with_owners && !with_display) h = cc_fnv1a("owners", h);
-    // Engines before 0.3.2 built only the first of several pattern/mirror seeds, and kept
-    // no tool body for a primitive, so their saved checkpoints are wrong for these.
-    if (needs_all_seeds(features)) h = cc_fnv1a("all-seeds", h);
+    // Never reuse a checkpoint an older engine saved for a history it built differently.
+    if (built_differently_before_032(features)) h = cc_fnv1a("built-by-0.3.2", h);
     chain.push_back(h);
     std::optional<std::string> scad_identity;
     // Only refine depends on later topology references and document-level finishes.
@@ -2067,8 +2074,14 @@ json normalize_feature(const json& raw) {
                     f[slot] = val;
             } else if (slot == "targets") {
                 if (val.is_array() && !val.empty()) f["a"] = selector_owner_id(val.front());
+                if (val.is_array())
+                    for (std::size_t i = 1; i < val.size(); ++i)
+                        f["more_targets"].push_back(selector_owner_id(val[i]));
             } else if (slot == "tools") {
                 if (val.is_array() && !val.empty()) f["b"] = selector_owner_id(val.front());
+                if (val.is_array())
+                    for (std::size_t i = 1; i < val.size(); ++i)
+                        f["more_tools"].push_back(selector_owner_id(val[i]));
             } else if (slot == "features") {
                 // pattern/mirror replicate a LIST of feature ids. Accept BOTH a list
                 // and a bare id string (Bug N4 — symmetric with how `profile` accepts
@@ -6752,30 +6765,40 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 st.ok = true;
 
             } else if (type == "boolean") {
-                // A boolean combines exactly TWO bodies (a, b). normalize_feature maps only the
-                // FIRST entry of refs.targets / refs.tools onto them, so a longer list used to be
-                // truncated silently and the extra bodies were left untouched — refuse it.
-                if (raw.contains("refs") && raw["refs"].is_object()) {
-                    for (const char* slot : {"targets", "tools"}) {
-                        const auto sit = raw["refs"].find(slot);
-                        if (sit != raw["refs"].end() && sit->is_array() && sit->size() > 1)
-                            throw std::runtime_error(
-                                std::string("boolean: refs.") + slot + " lists " +
-                                std::to_string(sit->size()) + " bodies, but a boolean combines "
-                                "exactly two (one target, one tool). Chain booleans: combine the "
-                                "first pair, then use that result as the target of the next one");
-                    }
-                }
+                // One target `a` and one or more tools, applied in turn. For fuse/common every
+                // body is equal, so extra targets join the tools; a cut makes one body, so it
+                // takes one target.
                 const std::string op = req_str(feat, "op");
                 const std::string a_id = req_str(feat, "a");
-                const std::string b_id = req_str(feat, "b");
+                std::vector<std::string> tool_ids{req_str(feat, "b")};
+                if (op == "cut" && feat.contains("more_targets"))
+                    throw std::runtime_error(
+                        "boolean: refs.targets lists " +
+                        std::to_string(feat["more_targets"].size() + 1) + " bodies, but a subtract "
+                        "cuts one target. Add one subtract per target, with keep_tools:true on "
+                        "all but the last");
+                for (const char* slot : {"more_targets", "more_tools"})
+                    if (auto more = feat.find(slot); more != feat.end())
+                        for (const json& extra : *more) {
+                            const std::string extra_id = extra.get<std::string>();
+                            if (extra_id.empty())
+                                throw std::runtime_error("boolean: a listed body is not a body "
+                                                         "selector or feature id");
+                            if (std::find(tool_ids.begin(), tool_ids.end(), extra_id) ==
+                                tool_ids.end())
+                                tool_ids.push_back(extra_id);
+                        }
+                const auto keep = feat.find("keep_tools");
+                const bool keep_tools = keep != feat.end() && keep->is_boolean() && keep->get<bool>();
+                std::vector<std::string> operands{a_id};
+                operands.insert(operands.end(), tool_ids.begin(), tool_ids.end());
                 // NO SILENT WRONG GEOMETRY: a boolean operand whose body was already CONSUMED by
                 // an earlier merge (a default-mode "boss" primitive fuses into the running body
                 // and consumes it) no longer exists as a standalone solid — results[id] now holds
                 // the MERGED body, so common/cut would quietly operate on the wrong shape (e.g.
                 // common(A, A∪B) = A). Error loudly and tell the caller to keep the operand
                 // separate with merge:false, instead of returning a plausible-but-wrong solid.
-                for (const std::string& opnd : {a_id, b_id})
+                for (const std::string& opnd : operands)
                     if (consumed.count(opnd)) {
                         // Name the feature to rebuild: the one that merged the operand away
                         // (and the body it now lives in), not just "that body".
@@ -6792,17 +6815,17 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             "boolean: operand '" + opnd + "' was already merged into another body "
                             "(a default primitive fuses with mode:\"boss\") — " + fix);
                     }
-                const TopoDS_Shape& a = require_solid(results, a_id, "a");
-                const TopoDS_Shape& b = require_solid(results, b_id, "b");
-
-                TopoDS_Shape out;
-                if (op == "fuse")        out = ::geom::fuse_unify(a, b);  // skip unify if no section edges
-                else if (op == "cut")    out = ::geom::cut_unify(a, b);
-                else if (op == "common") out = ::geom::common(a, b);
-                else throw std::runtime_error(
-                    "unknown boolean op '" + op + "'. Boolean ops: fuse, cut, common");
-                if (out.IsNull())
-                    throw std::runtime_error("boolean '" + op + "' produced an empty shape");
+                TopoDS_Shape out = require_solid(results, a_id, "a");
+                for (const std::string& tool_id : tool_ids) {
+                    const TopoDS_Shape& b = require_solid(results, tool_id, "b");
+                    if (op == "fuse")        out = ::geom::fuse_unify(out, b);  // skip unify if no section edges
+                    else if (op == "cut")    out = ::geom::cut_unify(out, b);
+                    else if (op == "common") out = ::geom::common(out, b);
+                    else throw std::runtime_error(
+                        "unknown boolean op '" + op + "'. Boolean ops: fuse, cut, common");
+                    if (out.IsNull())
+                        throw std::runtime_error("boolean '" + op + "' produced an empty shape");
+                }
 
                 if (op == "fuse") {
                     // NO SILENT DISJOINT FUSE (issue #8): the BOOLEAN contract in
@@ -6830,12 +6853,14 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             std::string("boolean: ") + (op == "cut" ? "subtract" : "intersect") +
                             " produced an empty body");
                 }
-                if (op == "fuse") record_tool(id, "add", b);
-                else if (op == "cut") record_tool(id, "cut", b);
+                if (op != "common")
+                    for (const std::string& tool_id : tool_ids)
+                        record_tool(id, op == "cut" ? "cut" : "add",
+                                    require_solid(results, tool_id, "b"));
 
-                // a and b were merged/subtracted — they no longer survive standalone.
+                // The target became the result; the tools survive only with keep_tools.
                 consumed.insert(a_id);
-                consumed.insert(b_id);
+                if (!keep_tools) consumed.insert(tool_ids.begin(), tool_ids.end());
                 source_of[id] = a_id;  // owner-map: result derives from the first target
 
                 results[id] = SolidResult{out};
@@ -7467,7 +7492,15 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // The plane comes from a FACE SELECTOR ({"kind":"face",...} resolved
                 // against the body's live topology) or an explicit plane_point/normal —
                 // the simplified id-ref port of engine/doc/features/pattern.py::compile_mirror.
-                const std::string body_id = body_ref(feat);
+                std::string body_id = body_ref(feat);
+                if (auto picked = feat.find("bodies");
+                    picked != feat.end() && picked->is_array() && !picked->empty()) {
+                    if (picked->size() > 1)
+                        throw std::runtime_error(
+                            "mirror: refs.bodies lists " + std::to_string(picked->size()) +
+                            " bodies, but a mirror takes one. Add one mirror per body");
+                    body_id = selector_owner_id(picked->front());
+                }
                 if (body_id.empty())
                     throw std::runtime_error(type + ": no body ref and no current body");
                 const TopoDS_Shape& body = require_solid(results, body_id, "body");
@@ -8005,7 +8038,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                             later.contains("body") && old_body_ref(later["body"]);
                         if (later_type == "boolean")
                             stale_target = (later.contains("a") && old_body_ref(later["a"])) ||
-                                           (later.contains("b") && old_body_ref(later["b"]));
+                                           (later.contains("b") && old_body_ref(later["b"])) ||
+                                           (later.contains("more_targets") &&
+                                            old_body_ref(later["more_targets"])) ||
+                                           (later.contains("more_tools") &&
+                                            old_body_ref(later["more_tools"]));
                         if (later_type == "surf_trim" || later_type == "surf_thicken")
                             stale_target = later.contains("surface") && old_body_ref(later["surface"]);
                         if (later_type == "surf_knit")

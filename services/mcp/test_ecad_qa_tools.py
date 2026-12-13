@@ -416,7 +416,11 @@ def test_wire_through_a_body_names_the_refdes_and_the_span(tools: dict) -> None:
 def test_wire_crossing_a_pin_lead_is_not_crossing_the_body(tools: dict) -> None:
     """Cross a real KiCad resistor's pin lead without entering its body."""
     _call(tools, "ecad_new_schematic", name="qa_lead")
-    result = _call(tools, "ecad_place_symbol", libid="Device:R", x=0, y=0, ref="R1", angle=90)
+    # KiCad's resistor stands upright and the built-in one lies flat: turn it until flat.
+    result = _call(tools, "ecad_place_symbol", libid="Device:R", x=0, y=0, ref="R1", angle=0)
+    if len({round(p["xy"][1], 3) for p in result["pins"]}) > 1:
+        _call(tools, "ecad_new_schematic", name="qa_lead_turned")
+        result = _call(tools, "ecad_place_symbol", libid="Device:R", x=0, y=0, ref="R1", angle=90)
     quad = sch_qa.symbol_body_quad(_session().doc, _session().doc["symbols"][0])
     edge = max(p[0] for p in quad)
     pin = max(p["xy"][0] for p in result["pins"])

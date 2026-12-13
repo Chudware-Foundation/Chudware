@@ -194,7 +194,9 @@ BOOLEAN — explicit fuse/cut/intersect of two named bodies (type "boolean"). Us
   Canonical form: refs.targets = [{"kind":"body","owner_feature":"f1"}],
                   refs.tools   = [{"kind":"body","owner_feature":"f3"}].
   Shorthand: params.a = "f1" (target body feature id), params.b = "f3" (tool body feature id)
-  — the engine accepts either form. Both bodies are consumed; a single new body replaces them.
+  — the engine accepts either form. List several bodies in refs.tools to apply them all at once.
+  The bodies are consumed and a single new body replaces them; params.keep_tools:true leaves the
+  tool bodies in the part.
   A fuse must produce ONE connected solid; a cut/common must also yield ONE solid piece
   (disjoint results fail — position the bodies so they actually overlap before cutting).
   e.g. subtract body f3 from body f1 (canonical):

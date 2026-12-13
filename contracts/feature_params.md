@@ -1077,3 +1077,13 @@ Amends "Patterns & mirror — tool-body semantics":
 - An id with no tool body (a sketch, fillet, chamfer, shell) is an error naming that id,
   wherever it is in the list.
 - A pattern whose seeds are all cuts is itself subtractive as a seed; otherwise it is additive.
+
+## `boolean` — several tools, `keep_tools` (append-only, 2026-12-13)
+
+Amends `boolean`:
+
+- `refs.tools` takes any number of bodies, applied in turn to the target. `combine` and
+  `intersect` also take several `refs.targets`; `subtract` takes one.
+- `keep_tools: true` leaves the tool bodies in the part. The target is always replaced by the
+  result.
+- `mirror` takes one body in `refs.bodies`; without it, the current body.

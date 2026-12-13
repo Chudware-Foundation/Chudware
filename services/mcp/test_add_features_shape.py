@@ -1139,12 +1139,20 @@ def test_live_hole_with_no_face_is_refused_with_a_teaching_error(live):
 
 
 @enginetest
-def test_live_boolean_does_not_discard_third_operand(live):
-    add_features, doc = live
-    result = json.loads(add_features(doc_id=doc, ops=[{"op": "add_feature", "feature": {
-        "type": "boolean", "params": {"op": "cut", "operands": ["f1", "f2", "f3"]}}}]))
-    assert result["ok"] is False
-    assert "exactly TWO" in result["error"]
+def test_live_boolean_does_not_discard_third_operand():
+    from services.agent.agent_turn import _bind_tool
+    add = _bind_tool("add_features")
+    doc = _cb.call("doc_new", {"name": "boolean_three_bodies"})["doc_id"]
+    def box(x, size):
+        return {"type": "box", "params": {"length": size, "width": size, "height": size},
+                "at": [x, 0, 0], "merge": False}
+    # The 10 mm cubes are each half inside the 40 mm one.
+    result = json.loads(add(doc_id=doc, ops=[
+        box(0, 40), box(-20, 10), box(20, 10),
+        {"op": "add_feature", "feature": {
+            "type": "boolean", "params": {"op": "cut", "operands": ["$0", "$1", "$2"]}}}]))
+    assert result["ok"] is True, result
+    assert result["volume_mm3"] == pytest.approx(64000 - 2 * 500)
 
 
 @enginetest
@@ -1518,23 +1526,32 @@ def test_a_boolean_with_only_a_target_still_teaches_the_two_operands():
     assert "needs its two operands" in str(ei.value)
 
 
+def _bodies(*ids: str) -> list:
+    return [{"kind": "body", "owner_feature": i} for i in ids]
+
+
 @pytest.mark.parametrize("key", ["operands", "targets", "bodies"])
-def test_a_boolean_with_more_than_two_operands_is_refused_not_truncated(key):
-    """v[:2] kept the first two operands and dropped the rest while the note said a boolean
-    "fuses exactly two bodies"; the engine combines params.a with params.b only."""
-    with pytest.raises(ValueError) as ei:
-        M._normalize_boolean_feature(
-            {"type": "boolean", "name": "B", "params": {"op": "fuse", key: ["f1", "f2", "f3"]}},
-            [])
-    msg = str(ei.value)
-    assert "3 operands" in msg and "exactly TWO" in msg and "f3" in msg
+def test_a_boolean_with_more_than_two_operands_keeps_every_tool(key):
+    out = M._normalize_boolean_feature(
+        {"type": "boolean", "name": "B", "params": {"op": "fuse", key: ["f1", "f2", "f3"]}}, [])
+    assert out["params"] == {"op": "fuse"}
+    assert out["refs"] == {"targets": _bodies("f1"), "tools": _bodies("f2", "f3")}
 
 
-def test_a_boolean_ref_list_with_more_than_two_targets_is_refused():
-    with pytest.raises(ValueError, match="exactly TWO"):
-        M._normalize_boolean_feature(
-            {"type": "boolean", "name": "B", "params": {"op": "cut"},
-             "refs": {"targets": ["f1", "f2", "f3"]}}, [])
+def test_a_boolean_ref_list_reads_the_first_as_the_target():
+    out = M._normalize_boolean_feature(
+        {"type": "boolean", "name": "B", "params": {"op": "cut"},
+         "refs": {"targets": ["f1", "f2", "f3"]}}, [])
+    assert out["refs"] == {"targets": _bodies("f1"), "tools": _bodies("f2", "f3")}
+
+
+@pytest.mark.parametrize("level", ["refs", "params"])
+def test_a_boolean_with_one_target_and_several_tools_reaches_the_engine(level):
+    feat = {"type": "boolean", "name": "B", "params": {"op": "subtract", "keep_tools": True}}
+    feat.setdefault(level, {}).update({"targets": ["f1"], "tools": ["f2", "f3"]})
+    out = M._normalize_boolean_feature(feat, [])
+    assert out["params"] == {"op": "cut", "keep_tools": True}
+    assert out["refs"] == {"targets": _bodies("f1"), "tools": _bodies("f2", "f3")}
 
 
 def test_an_unknown_boolean_kind_is_still_a_teaching_error():

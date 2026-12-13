@@ -1494,8 +1494,8 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
                     slot (refs.axis/dir1/dir2/pull) given a bare vector keeps its exact
                     numbers: a positive cardinal vector becomes axis.x/y/z, anything else
                     (negative, diagonal, or through a point) is sent as
-                    {"axis":[x,y,z],"point":[x,y,z]}. A boolean combines exactly TWO bodies;
-                    chain further operands as separate booleans. An arc needs ccw:true|false
+                    {"axis":[x,y,z],"point":[x,y,z]}. A boolean takes one target and any
+                    number of tools (refs.tools); keep_tools:true leaves the tools. An arc needs ccw:true|false
                     (or a third point): start/end alone describe the arc and its complement.
 
         OP VOCABULARY (closed — do NOT invent names): the live op list, the feature types and
