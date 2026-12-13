@@ -17,6 +17,7 @@ PARAMS:
 WCS / SETUP:
   cam_set_stock first (material + envelope)
   cam_add_setup pins WCS origin/fixture
+  stock, geometry and heights are all in part coordinates; the WCS origin only shifts cam_post
   cam_setup_sheet for shop handoff
 
 RULES:

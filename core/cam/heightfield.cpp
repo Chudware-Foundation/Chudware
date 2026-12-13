@@ -2,7 +2,9 @@
 // triangle mesh), bilinear sampling, 3-axis drop-cutter contact, and Z-level
 // (waterline) cross-section extraction.  OCCT-free.
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "cam/heightfield.h"
@@ -168,6 +170,37 @@ HeightField HeightField::from_mesh(const TriMesh& mesh, double res, double pad,
         }
     }
     return hf;
+}
+
+std::vector<float> lowest_beside(const TriMesh& mesh, Vec2 lo, double res, int nx, int ny,
+                                 const std::vector<char>& mask, double reach) {
+    const float none = -std::numeric_limits<float>::infinity();
+    const double d = reach / std::sqrt(2.0);
+    const double off[4][2] = {{-d, -d}, {d, -d}, {-d, d}, {d, d}};
+    std::vector<std::array<float, 4>> top((size_t)nx * ny, {none, none, none, none});
+    for (auto& tri : mesh.tris) {
+        const Vec3 &a = mesh.verts[tri[0]], &b = mesh.verts[tri[1]], &c = mesh.verts[tri[2]];
+        const int i0 = std::max(0, (int)std::floor((std::min({a.x, b.x, c.x}) - d - lo.x) / res));
+        const int i1 = std::min(nx - 1, (int)std::ceil((std::max({a.x, b.x, c.x}) + d - lo.x) / res));
+        const int j0 = std::max(0, (int)std::floor((std::min({a.y, b.y, c.y}) - d - lo.y) / res));
+        const int j1 = std::min(ny - 1, (int)std::ceil((std::max({a.y, b.y, c.y}) + d - lo.y) / res));
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const size_t idx = (size_t)j * nx + i;
+                if (!mask[idx]) continue;
+                for (int k = 0; k < 4; ++k) {
+                    double u, v, w;
+                    if (!bary2d(lo.x + i * res + off[k][0], lo.y + j * res + off[k][1],
+                                a.x, a.y, b.x, b.y, c.x, c.y, u, v, w)) continue;
+                    if (u < -1e-9 || v < -1e-9 || w < -1e-9) continue;
+                    top[idx][k] = std::max(top[idx][k], (float)(u * a.z + v * b.z + w * c.z));
+                }
+            }
+    }
+    std::vector<float> low((size_t)nx * ny, none);
+    for (size_t i = 0; i < low.size(); ++i)
+        low[i] = *std::min_element(top[i].begin(), top[i].end());
+    return low;
 }
 
 HeightField HeightField::empty(int nx, int ny, double res, Vec2 lo, double floor_z) {

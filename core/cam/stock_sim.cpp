@@ -499,6 +499,15 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
         long compared = 0;
         struct Agg { int cells = 0; double depth = 0, x = 0, y = 0, z = 0, pz = 0; };
         std::vector<Agg> agg(toolpaths.size());
+        // A node on a wall reads the top of it, so a tool that only touches the wall looks as if
+        // it cut that deep. The tolerance therefore applies sideways too.
+        std::vector<char> deep((size_t)nx * ny, 0);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i)
+                deep[(size_t)j * nx + i] =
+                    field.raw(i, j) < part.height_at(flo.x + i * res_mm, flo.y + j * res_mm) - opt.gouge_tol;
+        const std::vector<float> beside =
+            lowest_beside(part_mesh, flo, res_mm, nx, ny, deep, opt.gouge_tol);
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
                 double x = flo.x + i * res_mm, y = flo.y + j * res_mm;
@@ -506,7 +515,8 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
                 if (pz < bottom - 1e5) continue;  // outside the part footprint
                 ++compared;
                 double fz = field.raw(i, j);
-                if (fz < pz - opt.gouge_tol) {
+                const size_t cell = (size_t)j * nx + i;
+                if (deep[cell] && fz < beside[cell] - opt.gouge_tol) {
                     ++gouges; maxg = std::max(maxg, pz - fz);
                     int by = cut_by[(size_t)j * nx + i];
                     if (by >= 0) {
@@ -535,7 +545,16 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
                       return a.max_depth_mm > b.max_depth_mm;
                   });
         if (res.gouge_hits.size() > 20) res.gouge_hits.resize(20);
-        if (gouges > 0) res.warnings.push_back("toolpath gouges below the part surface");
+        if (gouges > 0) {
+            res.warnings.push_back("toolpath gouges below the part surface");
+            if (setup.wcs.origin.z != 0) {
+                std::ostringstream why;
+                why << "heights and geometry are in part coordinates (stock spans Z" << bottom
+                    << "..Z" << top << "), not relative to the work origin at Z"
+                    << setup.wcs.origin.z << "; the origin only shifts the posted program";
+                res.warnings.push_back(why.str());
+            }
+        }
     }
 
     double machinable = std::max(1e-9, stock_vol);

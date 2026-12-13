@@ -18,7 +18,9 @@ triggers:
    fixture and measured stock envelope. Keep `setup_id`; later stock changes use
    `cam_set_stock(setup_id, stock)`.
 4. **Tools** — `cam_add_tool` from library; never invent diameters.
-5. **Ops** — facing → rough → finish → drill/chamfer via `cam_add_operation`.
+5. **Ops** — facing → rough → finish → drill/chamfer via `cam_add_operation`. Heights are
+   absolute Z in part coordinates (part top Z20, 8 mm pocket: top 20, bottom 12); the WCS
+   origin only shifts the posted program.
 6. **Generate** — `cam_generate`.
 7. **Simulate** — `cam_simulate` must be clean (no gouges/rapid collisions).
    Holder/shank checking needs geometry and `check_holder=True`; an unchecked

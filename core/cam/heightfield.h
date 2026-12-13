@@ -11,6 +11,11 @@
 namespace chudware {
 namespace cam {
 
+// For each masked node of an nx*ny grid: the lowest top surface among four points `reach` mm
+// away diagonally (-inf beside the mesh). Tells a wall the tool ran along from material it cut.
+std::vector<float> lowest_beside(const TriMesh&, Vec2 lo, double res, int nx, int ny,
+                                 const std::vector<char>& mask, double reach);
+
 // A regular grid over [min..max] in XY storing the highest mesh Z at each node
 // (the visible top surface for a +Z tool axis). Cells with no triangle hold `floor`.
 class HeightField {

@@ -854,6 +854,23 @@ def test_turn_end_knows_a_circuit_is_saved_by_its_own_edits(tmp_path, monkeypatc
         cb.call("ecad_close", {"doc_id": circuit})
 
 
+def test_turn_end_knows_whether_a_cam_job_is_in_a_file(tmp_path, monkeypatch):
+    from services.mcp import cad_common as C
+
+    monkeypatch.setattr(C, "_TOUCHED_DOCS", {})
+    job = cb.call("cam_new", {"name": "Pocket"})["doc_id"]
+    try:
+        C.note_touched_doc(job)
+        assert C.touched_rollback_warnings() == []
+        warnings, _ = C.persistence_warning(C.save_touched_docs())
+        assert len(warnings) == 1 and "save it with cam_save" in warnings[0], warnings
+        cb.call("cam_save", {"doc_id": job, "path": str(tmp_path / "pocket.cam+")})
+        C.note_touched_doc(job)
+        assert C.persistence_warning(C.save_touched_docs()) == ([], "")
+    finally:
+        cb.call("cam_close", {"doc_id": job})
+
+
 def test_save_part_refuses_drawing_and_names_native_persistence(tmp_path):
     import zipfile
 

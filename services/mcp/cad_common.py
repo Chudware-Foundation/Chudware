@@ -2510,8 +2510,8 @@ def touched_rollback_warnings(run_id=None) -> list[dict]:
         docs = list(_TOUCHED_DOCS.get(_touch_scope(run_id), {}))
     warnings = []
     for did in docs:
-        if did.startswith(("dwg-", "ecadcpp")):
-            continue  # drawings and circuits have no feature history to roll back
+        if did.startswith(("dwg-", "ecadcpp", "cam")):
+            continue  # drawings, circuits and CAM jobs have no feature history to roll back
         try:
             tree = (cb.call("doc_tree", {"doc_id": did}) or {}).get("tree") or {}
             hidden = rollback_hidden_features(tree)
@@ -2703,6 +2703,21 @@ def save_touched_docs(run_id=None) -> dict:
                 else:
                     out["warnings"].append({**item, "reason": "circuit_unsaved"})
                 continue
+        if e is None and did.startswith("cam"):
+            # Nor are CAM jobs, and nothing saves those but cam_save.
+            try:
+                job = cb.call("cam_tree", {"doc_id": did}) or {}
+            except Exception:  # noqa: BLE001 — closed or unreachable: nothing proves it saved
+                job = None
+            if job is not None:
+                item = {"doc_id": did, "name": (job.get("tree") or {}).get("name"),
+                        "path": job.get("path")}
+                if item["path"] and not job.get("dirty"):
+                    out["skipped"].append({**item, "reason": "already_saved"})
+                    retire(did)
+                else:
+                    out["warnings"].append({**item, "reason": "cam_unsaved"})
+                continue
         if e is None:
             resolve_missing(did)
             continue
@@ -2796,6 +2811,10 @@ def persistence_warning(persistence: dict) -> tuple[list[str], str]:
         if item.get("reason") == "circuit_unsaved":
             warnings.append(f"circuit {item.get('name') or doc} has edits that are not in its "
                             f"KiCad file ({item.get('path') or 'it has none yet'})")
+            continue
+        if item.get("reason") == "cam_unsaved":
+            warnings.append(f"CAM job {item.get('name') or doc} has edits that are not in a file; "
+                            "save it with cam_save")
             continue
         description = f"{doc}: the latest edits could not be verified after the document closed"
         if item.get("path"):

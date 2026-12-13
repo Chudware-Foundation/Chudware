@@ -12,6 +12,7 @@
 #include <unordered_set>
 
 #include "cam/feeds.h"
+#include "cam/post.h"
 
 namespace chudware {
 namespace cam {
@@ -153,6 +154,19 @@ double toolpath_tool_radius(const Job& job, const std::vector<Toolpath>& tps) {
     return r;
 }
 
+// Re-express a part-coordinate box in the coordinates the program is posted in.
+void program_box(const Setup& setup, const Operation* op, Vec3& lo, Vec3& hi) {
+    const Vec3 a = lo, b = hi;
+    lo = hi = to_program(setup, op, a);
+    for (double x : {a.x, b.x})
+        for (double y : {a.y, b.y})
+            for (double z : {a.z, b.z}) {
+                const Vec3 p = to_program(setup, op, {x, y, z});
+                lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+                hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+            }
+}
+
 void toolpath_bbox(const std::vector<Toolpath>& tps, Vec3& lo, Vec3& hi, bool& any) {
     any = false;
     for (const auto& tp : tps) {
@@ -211,7 +225,10 @@ json audit_program(const Job& job,
     // Stock / envelope from first setup (multi-setup posts still share one envelope check).
     const Setup* setup = job.setups.empty() ? nullptr : &job.setups.front();
     Vec3 stock_lo{0, 0, 0}, stock_hi{0, 0, 0};
-    if (setup) stock_box(setup->stock, stock_lo, stock_hi);
+    if (setup) {
+        stock_box(setup->stock, stock_lo, stock_hi);
+        program_box(*setup, nullptr, stock_lo, stock_hi);
+    }
     double stock_top = setup ? stock_hi.z : 0;
     // Travel envelope: stock expanded by travel, and absolute travel from origin.
     Vec3 travel = profile.travel;
@@ -520,7 +537,20 @@ json audit_program(const Job& job,
     // Round-trip: cut extents vs toolpath bbox expanded by 0.01 + tool radius.
     Vec3 tp_lo, tp_hi;
     bool tp_any = false;
-    toolpath_bbox(toolpaths, tp_lo, tp_hi, tp_any);
+    for (const Toolpath& tp : toolpaths) {
+        Vec3 lo, hi;
+        bool any = false;
+        toolpath_bbox({tp}, lo, hi, any);
+        if (!any) continue;
+        for (const Setup& su : job.setups)
+            for (const Operation& op : su.operations)
+                if (op.id == tp.op_id) program_box(su, &op, lo, hi);
+        if (!tp_any) { tp_lo = lo; tp_hi = hi; tp_any = true; }
+        else {
+            tp_lo = {std::min(tp_lo.x, lo.x), std::min(tp_lo.y, lo.y), std::min(tp_lo.z, lo.z)};
+            tp_hi = {std::max(tp_hi.x, hi.x), std::max(tp_hi.y, hi.y), std::max(tp_hi.z, hi.z)};
+        }
+    }
     if (tp_any && cut_bounds.any) {
         double rad = toolpath_tool_radius(job, toolpaths);
         double pad = 0.01 + rad;

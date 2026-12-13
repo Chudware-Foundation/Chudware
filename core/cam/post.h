@@ -159,6 +159,10 @@ struct PostResult {
 };
 
 // Post one setup (its operations must already be generated into toolpaths).
+// Toolpaths, like the stock and the simulation, are in part coordinates; the posted program is
+// in the work coordinates of the operation (or setup, op == nullptr). Lathes only shift Z.
+Vec3 to_program(const Setup&, const Operation* op, const Vec3& part_point);
+
 PostResult post_setup(const Setup&, const ToolLibrary&, const std::string& dialect_id,
                       const std::vector<Toolpath>&, const PostOptions& = {});
 

@@ -829,6 +829,98 @@ TEST_CASE("post: drill points unchanged without a per-op WCS (no-op)") {
     CHECK(has(r.gcode, "X10.000 Y0.000"));   // second hole raw at (10,0)
 }
 
+// The operator touches off at the setup's work origin, so every move has to be relative to it,
+// not just the canned holes of an operation with its own offset.
+TEST_CASE("post: the setup's work origin shifts milling, arcs and drilling alike") {
+    Built b = build_mill_job();
+    const PostResult plain = post_setup(b.setup, b.tools, "fanuc", b.tps);
+    REQUIRE(plain.ok);
+    // Moving the part and the origin together must leave the program as it was.
+    const Vec3 shift{5, -7, 20};
+    Built moved = b;
+    moved.setup.wcs.origin = shift;
+    for (Toolpath& tp : moved.tps)
+        for (Move& m : tp.moves) {
+            m.to = {m.to.x + shift.x, m.to.y + shift.y, m.to.z + shift.z};
+            m.center = {m.center.x + shift.x, m.center.y + shift.y, m.center.z + shift.z};
+        }
+    for (Operation& op : moved.setup.operations) {
+        op.heights.top += shift.z;
+        op.heights.bottom += shift.z;
+        op.heights.retract += shift.z;
+        op.heights.clearance += shift.z;
+        if (op.geometry.contains("points"))
+            for (json& p : op.geometry["points"]) {
+                const Vec3 q = vec3_from_json(p);
+                p = {q.x + shift.x, q.y + shift.y, q.z + shift.z};
+            }
+    }
+    const PostResult r = post_setup(moved.setup, moved.tools, "fanuc", moved.tps);
+    REQUIRE(r.ok);
+    CHECK(r.gcode == plain.gcode);
+
+    moved.setup.wcs.z_dir = {0, 0, -1};
+    const PostResult tilted = post_setup(moved.setup, moved.tools, "fanuc", moved.tps);
+    CHECK_FALSE(tilted.ok);
+    CHECK(has(tilted.error, "tilts the tool axis"));
+}
+
+// Every wall of a clean pocket used to be reported as a full-depth gouge when it fell on the
+// simulation grid, which made a clean simulation impossible and real gouges easy to dismiss.
+TEST_CASE("simulate: a pocket finished to its walls is clean, a wider one is a gouge") {
+    double half_x = 25.0, half_y = 15.0;
+    SUBCASE("walls on the grid") {}
+    SUBCASE("walls between grid nodes") { half_x = 25.2; half_y = 15.3; }
+    TriMesh part;
+    auto quad = [&](double x0, double y0, double x1, double y1, double z) {
+        const int n = (int)part.verts.size();
+        for (const Vec3& v : {Vec3{x0, y0, z}, Vec3{x1, y0, z}, Vec3{x1, y1, z}, Vec3{x0, y1, z}})
+            part.verts.push_back(v);
+        part.tris.push_back({n, n + 1, n + 2});
+        part.tris.push_back({n, n + 2, n + 3});
+    };
+    quad(-40, -25, 40, -half_y, 20);
+    quad(-40, half_y, 40, 25, 20);
+    quad(-40, -half_y, -half_x, half_y, 20);
+    quad(half_x, -half_y, 40, half_y, 20);
+    quad(-half_x, -half_y, half_x, half_y, 12);
+
+    Setup su;
+    su.stock.type = StockType::Box;
+    su.stock.min = {-40, -25, 0};
+    su.stock.max = {40, 25, 20};
+    ToolLibrary lib;
+    Tool tool;
+    tool.number = 1;
+    tool.type = ToolType::EndmillFlat;
+    tool.diameter = 6;
+    lib.tools = {tool};
+    auto run = [&](double extra) {
+        const double x = half_x - 3 + extra, y = half_y - 3 + extra;
+        Toolpath tp;
+        tp.op_id = "op1";
+        tp.tool_number = 1;
+        auto move = [&](MoveKind kind, double px, double py, double pz) {
+            Move m;
+            m.kind = kind;
+            m.to = {px, py, pz};
+            m.feed = 500;
+            tp.moves.push_back(m);
+        };
+        move(MoveKind::Rapid, -x, -y, 25);
+        move(MoveKind::Plunge, -x, -y, 12);
+        move(MoveKind::Cut, x, -y, 12);
+        move(MoveKind::Cut, x, y, 12);
+        move(MoveKind::Cut, -x, y, 12);
+        move(MoveKind::Cut, -x, -y, 12);
+        return simulate_setup(su, lib, {tp}, part, SimOptions{});
+    };
+    const SimResult clean = run(0);
+    CHECK(clean.gouge_evaluated);
+    CHECK(clean.gouges == 0);
+    CHECK(run(0.6).gouges > 100);
+}
+
 // build a minimal lathe setup: one CSS turning op + a hand-built single-cut toolpath,
 // driven through the post via a lathe override (no dedicated lathe dialect preset).
 static Built build_lathe_job() {

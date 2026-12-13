@@ -497,6 +497,7 @@ json cam_tree(const std::string& doc_id) {
     int nops = 0;
     for (auto& su : s.job.setups) nops += (int)su.operations.size();
     return json{{"revision", s.revision}, {"tree", tree_of(s.job)},
+                {"path", s.path}, {"dirty", s.dirty},
                 {"stats", json{{"setups", s.job.setups.size()}, {"operations", nops},
                                {"tools", s.job.tools.tools.size()}}}};
 }

@@ -345,6 +345,14 @@ Vec3 to_wcs_local(const WCS& w, const Vec3& p) {
 }
 }  // namespace
 
+Vec3 to_program(const Setup& setup, const Operation* op, const Vec3& p) {
+    WCS w = op && op->wcs ? *op->wcs : setup.wcs;
+    if (setup.machine.kind == MachineKind::Lathe) return {p.x, p.y, p.z - w.origin.z};
+    const double len = std::hypot(w.x_dir.x, w.x_dir.y);
+    if (len > 1e-9) w.x_dir = {w.x_dir.x / len, w.x_dir.y / len, 0};
+    return to_wcs_local(w, p);
+}
+
 // ──────────────────────────────────────────────────────────── post_setup ──
 PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::string& dialect_id,
                       const std::vector<Toolpath>& toolpaths, const PostOptions& opt) {
@@ -402,10 +410,24 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     int last_tool = -999;
     double est = 0;
     // index operations by id for canned-cycle metadata
-    for (const Toolpath& tp : toolpaths) {
-        est += tp.cycle_time_s;
+    for (const Toolpath& part_tp : toolpaths) {
+        est += part_tp.cycle_time_s;
         const Operation* op = nullptr;
-        for (auto& o : setup.operations) if (o.id == tp.op_id) { op = &o; break; }
+        for (auto& o : setup.operations) if (o.id == part_tp.op_id) { op = &o; break; }
+        const WCS& frame = op && op->wcs ? *op->wcs : setup.wcs;
+        if (!g.lathe && (std::hypot(frame.z_dir.x, frame.z_dir.y) > 1e-9 || frame.z_dir.z <= 0 ||
+                         std::fabs(frame.x_dir.z) > 1e-9 ||
+                         std::hypot(frame.x_dir.x, frame.x_dir.y) < 1e-9)) {
+            res.ok = false;
+            res.error = "operation " + part_tp.op_id + ": the work coordinate system tilts the "
+                        "tool axis, but toolpaths cut along the part's +Z; turn the part instead";
+            return res;
+        }
+        Toolpath tp = part_tp;
+        for (Move& m : tp.moves) {
+            m.to = to_program(setup, op, m.to);
+            m.center = to_program(setup, op, m.center);
+        }
         int rpm; double cutF, plungeF;
         path_speeds(tp, rpm, cutF, plungeF);
         bool per_rev = op &&
@@ -452,11 +474,10 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         // work offset + spindle + coolant at op start
         if (op) {
             if (c.work_offset) {
-                const WCS& w = op->wcs ? *op->wcs : setup.wcs;
-                if (w.offset_sub > 0)  // extended work offset: G54.1 P<n> (D4)
-                    g.blk("G" + std::to_string(w.offset) + ".1 P" + std::to_string(w.offset_sub));
+                if (frame.offset_sub > 0)  // extended work offset: G54.1 P<n> (D4)
+                    g.blk("G" + std::to_string(frame.offset) + ".1 P" + std::to_string(frame.offset_sub));
                 else
-                    g.blk("G" + std::to_string(w.offset));
+                    g.blk("G" + std::to_string(frame.offset));
             }
         }
         if (g.lathe && op)
@@ -486,16 +507,13 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         bool drilled_canned = false;
         if (op && op->type == OpType::Drill && c.canned_drill && op->geometry.contains("points")) {
             std::string code = drill_cycle_code(c, op->cycle);
-            double Rp = op->heights.retract;
-            double Zb = op->heights.bottom - op->tip_through;
+            double Rp = op->heights.retract - frame.origin.z;
+            double Zb = op->heights.bottom - op->tip_through - frame.origin.z;
             double F = g.nc_feed(plungeF);
             g.blk(c.cycle_retract_g99);
             bool first = true;
             for (auto& pj : op->geometry["points"]) {
-                Vec3 p = vec3_from_json(pj);
-                // a per-op work offset shifts/rotates the program origin; express the
-                // hole in that frame so the canned-cycle XY land on the real hole (D2).
-                if (op->wcs) p = to_wcs_local(*op->wcs, p);
+                const Vec3 p = to_program(setup, op, vec3_from_json(pj));
                 std::ostringstream b;
                 if (first) {
                     b << code << " X" << fmt_num(p.x, c.xyz) << " Y" << fmt_num(p.y, c.xyz)
@@ -536,6 +554,7 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                         major_r = std::max(major_r, point[1].get<double>());
                 z_end = op->geometry["profile"].back()[0].get<double>();
             }
+            z_end -= frame.origin.z;
             std::ostringstream cycle;
             cycle << c.thread_cycle
                   << " P" << fmt_num(op->thread_pitch, c.feed)

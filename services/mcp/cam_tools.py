@@ -673,6 +673,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         "steel_mild") — a registry id is translated to the group whose feeds/speeds the calculator
         uses. `stock` is a stock dict (e.g. from cam_extract(kind="stock")["stock"]["box"]
         -> {"type":"box","min":[...],"max":[...]}), defaulting to a box-offset of the model bbox.
+        `wcs` {"origin":[x,y,z]} is the point, in part coordinates, that the posted program calls
+        zero; it does not move the stock, geometry or heights, which stay in part coordinates.
         `machine_profile` (optional): id from cam_machines() (e.g. "haas_vf2") — merges the full
         machine envelope (travel, rapids, rpm/feed clamps, tool_change_s, accel) into the setup
         machine payload. Returns the new setup_id (+ a material_note when the id has no dedicated
@@ -785,7 +787,9 @@ def register_cam_tools(mcp: FastMCP) -> None:
         pocket3d|adaptive_clear3d|radial3d|spiral_finish3d|turn_face|turn_rough|turn_finish|
         turn_groove|turn_thread|turn_part|turn_drill|cut2d|probe (cam_op_types lists all).
         `geometry`: {regions|contours|points|profile|mesh} (use cam_extract to get it).
-        `heights`: {clearance,retract,top,bottom}. `params`: any extra op fields (stepover,
+        `heights`: {clearance,retract,top,bottom}, absolute Z in PART coordinates, like the stock
+        and the cam_extract geometry: an 8 mm pocket in a part whose top is Z20 is top=20,
+        bottom=12, retract=25, clearance=35, wherever the WCS origin is. `params`: any extra op fields (stepover,
         stepdown, stock_to_leave, direction, lead_in/out, cycle, peck, comp_side, ...).
         `params.extra` may carry `datum` and `fixture_notes`; cam_setup_sheet prints them beside
         this operation's effective WCS. Feeds/speeds auto-resolve from material+tool unless you

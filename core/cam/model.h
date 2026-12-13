@@ -192,7 +192,8 @@ struct ToolLibrary {
 };
 
 // ───────────────────────────────────────────────────── heights / leads / ramp ──
-// Per-operation Z planes, as absolute Z in the operation's WCS (mm).
+// Per-operation Z planes (mm), in part coordinates like the stock and the geometry. The WCS
+// origin only moves the zero of the posted program.
 struct Heights {
     double clearance = 15;  // rapid (safe) plane above all clamps
     double retract = 5;     // feed-rate retract between passes
