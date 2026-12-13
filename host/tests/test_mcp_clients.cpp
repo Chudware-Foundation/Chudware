@@ -226,6 +226,23 @@ static void test_packaged_server_pins_daemon_and_engine() {
         CHECK(s.env.at("CHUDWARE_LIBCHUDWARE") == utf8(bin / names[2]));
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+// A Linux package is registered through its launcher, which sets the library path and the
+// engine identity; the bare server could neither load an engine nor find the app's.
+static void test_linux_package_registers_its_launcher() {
+    const fs::path root = freshHome("package");
+    const fs::path bin = root / "usr" / "bin";
+    fs::create_directories(bin);
+    for (const char* name : {"chudware-mcp", "chudware-hostd"}) std::ofstream(bin / name) << "x";
+    std::ofstream(root / "AppRun") << "x";
+    const ServerSpec s = resolveServer(utf8(bin), "", "");
+    CHECK(s.unavailable.empty());
+    CHECK(s.command == utf8(root / "AppRun"));
+    CHECK(s.args == std::vector<std::string>{"--mcp"});
+    CHECK(s.env.count("CHUDWARE_HOSTD_BIN") == 0);
+}
+#endif
+
 int main() {
     test_claude_code_keeps_other_keys();
     test_unparseable_file_is_left_alone();
@@ -233,6 +250,9 @@ int main() {
     test_opencode_and_antigravity_shapes();
     test_unavailable_server_refuses();
     test_packaged_server_pins_daemon_and_engine();
+#if !defined(_WIN32) && !defined(__APPLE__)
+    test_linux_package_registers_its_launcher();
+#endif
     fs::remove_all(fs::temp_directory_path() / "chudware_test_mcp_clients");
     if (g_failures) {
         std::printf("test_mcp_clients: %d failure(s)\n", g_failures);

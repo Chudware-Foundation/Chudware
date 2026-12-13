@@ -319,8 +319,6 @@ DEB_PACKAGE_FOR_SONAME = {
     "libcrypto.so.3": "libssl3t64 | libssl3",
     "libssl.so.3": "libssl3t64 | libssl3",
     "libgmp.so.10": "libgmp10",
-    # BLAS dispatcher; build_appimage.sh leaves it host-provided (LOCAL_EXCL)
-    "libflexiblas.so.3": "libflexiblas3",
     "libgpg-error.so.0": "libgpg-error0",
     "libgcrypt.so.20": "libgcrypt20",
     "libuuid.so.1": "libuuid1",

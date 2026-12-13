@@ -41,7 +41,8 @@ for profile in "$@"; do
             ;;
         release)
             packages+=("${cef_runtime[@]}" xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers
-                       patchelf rsync rpm-build dpkg desktop-file-utils gtk-update-icon-cache)
+                       patchelf openblas-openmp rsync rpm-build dpkg desktop-file-utils
+                       gtk-update-icon-cache)
             ;;
         *)
             echo "unknown profile: ${profile} (expected: gate, release)" >&2

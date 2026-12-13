@@ -59,6 +59,8 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | openNURBS (from rhino3dm 8.17.0) | commit `6c91d229ab561fe21c92ffdd97934c77ff945e0a` | LicenseRef-openNURBS AND Zlib | fetched at build and statically linked into the `libchudware_3dm` plugin | https://github.com/mcneel/opennurbs |
 | lib3mf | 2.5.0 | BSD-2-Clause | prebuilt, fetched at build; loaded at run time | https://github.com/3MFConsortium/lib3mf |
 | SuiteSparse CHOLMOD | build-host version | LGPL-2.1-or-later AND GPL-2.0-or-later (the Supernodal module used by Chudware is GPL-2.0-or-later; see `license_debt.md` item 22) | system library, optional (`CHUDWARE_WITH_CHOLMOD`); bundled in the Linux AppImage when enabled | https://github.com/DrTimothyAldenDavis/SuiteSparse |
+| OpenBLAS | build-host version | BSD-3-Clause | system library; bundled in the Linux packages | https://github.com/OpenMathLib/OpenBLAS |
+| GCC runtime libraries (libstdc++, libgcc_s, libgfortran, libquadmath, libgomp) | build-host version | GPL-3.0-or-later WITH GCC-exception-3.1; libquadmath LGPL-2.1-or-later | system libraries; bundled in the Linux packages | https://gcc.gnu.org |
 | Dear ImGui | v1.91.6-docking | MIT | fetched at build | https://github.com/ocornut/imgui |
 | GLFW | 3.4 | Zlib | fetched at build (native builds) | https://github.com/glfw/glfw |
 | stb | commit `2c980bb59875b0d32144a71867fbdebb2f77cd20` | MIT OR Unlicense | fetched at build | https://github.com/nothings/stb |

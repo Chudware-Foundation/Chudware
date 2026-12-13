@@ -331,6 +331,27 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  linux-distros:
+    name: Linux packages on clean distributions
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      - name: Download the Linux packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux
+          path: ${{ runner.temp }}/dist
+
+      - name: Install each package and build a part
+        run: packaging/linux/smoke_distros.sh "${RUNNER_TEMP}/dist"
+
   # The two Python sidecars are compiled by Nuitka. They need only the source tree,
   # so each is its own job and its artifact feeds the Windows job.
   # Windows jobs run on the owner's own Windows build machine (yakub-pc), behind the
@@ -917,11 +938,11 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [plan, linux, windows, macos]
+    needs: [plan, linux, linux-distros, windows, macos]
     # Linux and Windows are required. A failed macOS job does not hold the release
     # back: it is published without the macOS files, the notes say so, and the run
     # still ends red. docs/reference/RELEASING.md explains how to add them later.
-    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.linux-distros.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1016,6 +1037,8 @@ jobs:
           | Windows 10/11 (x86_64) | \`Chudware-Setup-${v}-x86_64.exe\` (installer), \`Chudware-${v}-x86_64.msi\` |
           | macOS (Apple silicon) | ${macos_files} |
           | Linux (x86_64) | \`Chudware-${v}-linux-x86_64.AppImage\`, \`Chudware.amd64.deb\`, \`Chudware.x86_64.rpm\` |
+
+          The Linux packages need glibc 2.43 or newer: Fedora 44, Ubuntu 26.04, or a current Arch.
 
           On Linux, \`install.sh\` downloads and verifies the right package for your distribution:
           \`curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.sh | sh\`

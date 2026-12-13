@@ -510,24 +510,13 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         # dlopen()ing a plugin at runtime therefore gets bundled WITHOUT the plugins it needs,
         # which is strictly worse than not bundling it: the host copy would have worked.
         #
-        # libflexiblas is exactly that, and shipping it naked was a hard crash. FlexiBLAS is a
-        # BLAS *dispatcher*: at init it reads the host's /etc/flexiblasrc (e.g.
-        # "default = openblas-openmp") and dlopens the matching backend from the host's plugin
-        # directory. None of those backends are link-time deps, so none were bundled, and the
-        # bundled dispatcher could not even load its fallback:
-        #
-        #   flexiblas  Failed to load the BLAS fallback library.  Abort!
-        #
-        # abort() inside a dlopen() has no recoverable failure path, so it killed the whole
-        # process. chudware-hostd dlopens libchudware.so from its loader thread AFTER binding
-        # the IPC socket, so the daemon accepted a connection, the GUI announced "Engine daemon
-        # reconnected", and then the process died — restarting every ~15s indefinitely, with
-        # every RPC failing "Connection refused" (observed 2026-08-27: 27 crashes in 7 minutes,
-        # 27 coredumps, all SIGABRT in flexiblas_init under core::CppCore::ensureLoaded).
-        #
-        # Leaving it host-provided is correct, not a workaround: locating the host's BLAS is
-        # the dispatcher's entire job, and any distro whose packages link it ships it.
+        # libflexiblas is exactly that: a BLAS dispatcher whose backends are plugins named by
+        # the host's /etc/flexiblasrc. Bundled alone it aborts in its own initializer and kills
+        # hostd on every start; left to the host, the engine does not load at all on the
+        # distributions that do not ship it (Arch, Ubuntu). So it is neither: what links it is
+        # pointed at OpenBLAS below, which carries the same BLAS/LAPACK symbols and no plugins.
         LOCAL_EXCL=(libflexiblas)
+        OPENBLAS=/usr/lib64/libopenblaso.so.0  # openblas-openmp
         is_locally_excluded() {
             local base="$1" e
             for e in "${LOCAL_EXCL[@]}"; do case "$base" in "$e"*) return 0 ;; esac; done
@@ -548,6 +537,30 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
             [ -e "$APPDIR/usr/lib/$base" ] && continue
             cp -L "$dep" "$APPDIR/usr/lib/$base"
         done < <(ldd "${SEEDS[@]}" 2>/dev/null | awk '/=> \//{print $3}' | sort -u)
+
+        for lib in "$APPDIR"/usr/lib/*.so*; do
+            readelf -d "$lib" 2>/dev/null | grep 'NEEDED.*libflexiblas' >/dev/null || continue
+            patchelf --replace-needed libflexiblas.so.3 "$(basename "$OPENBLAS")" "$lib"
+            for dep in "$OPENBLAS" $(ldd "$OPENBLAS" | awk '/=> \//{print $3}'); do
+                base="$(basename "$dep")"
+                is_excluded "$base" || [ -e "$APPDIR/usr/lib/$base" ] || cp -L "$dep" "$APPDIR/usr/lib/$base"
+            done
+            echo "==> $(basename "$lib"): FlexiBLAS replaced by the bundled $(basename "$OPENBLAS")"
+        done
+
+        # The build host's C++ runtime, in a directory of its own named after its version
+        # (libstdc++.so.6.0.N). AppRun uses it only where the host's is not newer: the engine
+        # needs symbols an older one lacks, and graphics drivers may need a newer one.
+        cxx="$(ldd "$LIBCHUDWARE" | awk '/libstdc\+\+\.so\.6 =>/{print $3}')"
+        gcc_s="$(ldd "$LIBCHUDWARE" | awk '/libgcc_s\.so\.1 =>/{print $3}')"
+        cxx_real="$(readlink -f "$cxx")"
+        CXXRT="$APPDIR/usr/lib/cxxrt-${cxx_real##*.so.6.0.}"
+        case "$CXXRT" in *cxxrt-*[!0-9]*) echo "error: unexpected C++ runtime $cxx_real" >&2; exit 1 ;; esac
+        mkdir -p "$CXXRT"
+        cp -L "$cxx" "$CXXRT/libstdc++.so.6"
+        cp -L "$gcc_s" "$CXXRT/libgcc_s.so.1"
+        echo "==> bundled C++ runtime $(basename "$cxx_real")"
+
         ntk=$(find "$APPDIR/usr/lib" -name 'libTK*.so.*' | wc -l)
         nlib=$(find "$APPDIR/usr/lib" -maxdepth 1 -name '*.so*' | wc -l)
         echo "==> usr/lib now has $nlib shared objects ($ntk OCCT libTK*)"
@@ -623,7 +636,21 @@ echo "==> writing AppRun + desktop entry + icon"
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/usr/lib:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# The bundled C++ runtime, unless the system has a newer one (which its graphics drivers
+# may need). The number is N in libstdc++.so.6.0.N.
+for cxxrt in "$HERE"/usr/lib/cxxrt-*; do
+    [ -d "$cxxrt" ] || continue
+    host=0
+    for dir in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /lib64 /usr/lib; do
+        [ -e "$dir/libstdc++.so.6" ] || continue
+        host="$(readlink -f "$dir/libstdc++.so.6")"
+        host="${host##*.so.6.0.}"
+        break
+    done
+    case "$host" in ''|*[!0-9]*) host=0 ;; esac
+    [ "$host" -gt "${cxxrt##*-}" ] || export LD_LIBRARY_PATH="$cxxrt:$LD_LIBRARY_PATH"
+done
 if [ -f "$HERE/usr/lib/libchudware.so" ] && [ -z "${CHUDWARE_LIBCHUDWARE:-}" ]; then
     export CHUDWARE_LIBCHUDWARE="$HERE/usr/lib/libchudware.so"
 fi
@@ -640,6 +667,12 @@ if [ -x "$HERE/usr/bin/chudware-hostd" ] && [ -z "${CHUDWARE_HOSTD_BIN:-}" ]; th
 fi
 if [ -z "${CHUDWARE_INSTANCE_KEY:-}" ]; then
     export CHUDWARE_INSTANCE_KEY="$(printf %s "${APPIMAGE:-$HERE}" | sha256sum | cut -c1-12)"
+fi
+# Other programs (Claude Code, Codex, ...) start the MCP server through here as well, so it
+# and an engine it starts get this environment and share the app's engine.
+if [ "${1:-}" = --mcp ]; then
+    shift
+    exec "$HERE/usr/bin/chudware-mcp" --module mcp "$@"
 fi
 exec "$HERE/usr/bin/chudware" "$@"
 EOF

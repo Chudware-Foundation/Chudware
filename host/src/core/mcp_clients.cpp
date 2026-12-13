@@ -309,6 +309,16 @@ ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
     // Capable external agents get the lite surface: every CAD and simulation tool without
     // the supervision scaffolding meant for small local models.
     spec.env["CHUDWARE_MCP_PROFILE"] = "lite";
+#ifdef __linux__
+    // A package's launcher sets up the library path and engine identity the app itself runs
+    // with; started without it, the server looks for another engine and cannot load one.
+    const fs::path launcher = bin.parent_path().parent_path() / "AppRun";
+    if (isFile(bin / mcpName) && isFile(launcher)) {
+        spec.command = toUtf8(launcher);
+        spec.args = {"--mcp"};
+        return spec;
+    }
+#endif
     // Pinning the daemon makes the client and the GUI share one engine instance.
     if (isFile(bin / hostdName)) spec.env["CHUDWARE_HOSTD_BIN"] = toUtf8(bin / hostdName);
     // The server also loads the engine in-process (the op vocabulary); it does not search

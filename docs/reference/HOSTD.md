@@ -327,9 +327,13 @@ Drains refuse independent newcomers by name: `stale_binary` (soft, above),
   and the Polyhedral-FEA advisor package beside the supplied engine,
   plus its non-system dependency closure via an `ldd` walk filtered by the
   AppImage excludelist. The build script probes the staged engine's `dlopen`;
-  this is build-time validation, not proof that every target distro runs it.
-  Excluded system libraries (including glibc/libstdc++, graphics and font libraries)
-  remain host-provided; compatibility depends on the build base and target system.
+  the release's `linux-distros` job then runs the packages on other distributions.
+  Excluded system libraries (glibc, graphics and font libraries) remain host-provided,
+  so the target needs the build base's glibc. The build host's `libstdc++`/`libgcc_s`
+  ship in `usr/lib/cxxrt-<N>`, which `AppRun` uses unless the host's are newer, and
+  CHOLMOD is pointed at a bundled OpenBLAS instead of FlexiBLAS.
+  `AppRun --mcp` starts the MCP server in the same environment; the app registers that
+  command with other programs.
 - **Windows** (`services/installer/` + `packaging/windows/chudware.iss`):
   `build_release.py` requires `chudware-hostd.exe` and rejects `.pdb` in the customer
   payload. Inno installs the verified payload and invokes the hash-checked native
