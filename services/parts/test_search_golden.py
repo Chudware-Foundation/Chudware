@@ -6,7 +6,9 @@ from services.parts.search_relevance import sort_key, unmatched_words
 
 
 def _search(query: str) -> list[dict]:
-    rows = _local_records(_compute_routing({"query": query}), 100)
+    # Without the ECAD parts, which depend on whether this machine has KiCad.
+    rows = [rec for rec in _local_records(_compute_routing({"query": query}), 100)
+            if rec.get("domain") != "ecad"]
     return sorted(rows, key=lambda rec: sort_key(rec, query))
 
 
