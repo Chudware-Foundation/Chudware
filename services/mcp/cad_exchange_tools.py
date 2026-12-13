@@ -937,7 +937,9 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 return _dumps({"ok": True, "doc_id": new_id, "imported_from": path,
                                "format": "step+", "native": True,
                                "reused": bool(r.get("reused", False)),
-                               "content": f"Opened {'independent ' if copy else ''}native document {new_id}.",
+                               "content": f"Opened {'independent ' if copy else ''}native document {new_id}. "
+                                          "It stays hidden in the app until you edit it; if it is "
+                                          "what the user asked for, call show_in_app(doc_id).",
                                **{k: r[k] for k in ("revision", "name", "body_count")
                                   if k in r},
                                **({"drawings": [{"doc_id": w.get("doc_id"),

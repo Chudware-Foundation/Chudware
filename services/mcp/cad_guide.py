@@ -877,8 +877,8 @@ PRESENTATION & SAVE DISCIPLINE
   part stays open: older AI parts close (they stay live and reachable from Artifacts),
   so build in one document at a time. The user's own parts, parts they have edited
   and a tab they closed by hand are never closed or reopened by this, and unsaved
-  user edits keep the viewport. show_in_app(doc_id) brings back a part you are not
-  editing; it does not save or take editing custody.
+  user edits keep the viewport. A part you only opened stays hidden: when it is what
+  the user asked for, call show_in_app(doc_id), which does not save or take custody.
   Documents the user opens themselves remain live and keep receiving your edits.
   Agent edits persist automatically unless human edits are pending; never ask the user
   to save AI work. AI recovery is automatic when the backing file is unchanged; conflicts

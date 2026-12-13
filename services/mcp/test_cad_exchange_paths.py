@@ -289,6 +289,7 @@ def test_import_part_resumes_an_already_open_file(exchange_with_open_file):
     assert out["ok"] is True, out
     assert out["reused"] is True, out
     assert out["doc_id"] == "doc-already"
+    assert "show_in_app" in out["content"], out     # an opened part is hidden until it is edited
     assert [p for m, p in calls if m == "doc_open"] == [
         {"path": str(part), "detach_path": False, "reuse_open": True}]
 

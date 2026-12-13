@@ -1221,7 +1221,7 @@
   "set_config_suppression": "Suppress (or un-suppress) a feature in a configuration — turn a feature ON/OFF per variant.",
   "set_material": "Set physical material identity and rendered appearance for a part or body.",
   "set_process": "Bind the manufacturing ProcessProfile to the part (persisted in the .step+).",
-  "set_titleblock": "Fill the drawing's title block. doc_id = drawing_doc_id. fields is a dict of any of: title, drawn_by, date, material, finish, scale, rev …",
+  "set_titleblock": "Fill the drawing's title block. doc_id = drawing_doc_id (either name works). fields is a dict of any of: title, drawn_by, date, material …",
   "set_view": "Move, rescale, reorient, and/or toggle hidden lines for a view.",
   "show_in_app": "Request presentation of an open document without changing the user's focus.",
   "sim_cancel": "Terminate a sim_run job's solver process (SIGTERM, then SIGKILL) and prove it died.",
@@ -1416,10 +1416,10 @@
    "prompt_note": "Record a relationship the extractor can't see (e.g. two parts sharing a bore diameter); persisted as origin='ai' in the project overlay."
   },
   "cad_guide": {
-   "prompt_note": "Omit topic for the compact topic index. Request the narrow feature topic ('hole', 'sweep', 'sketch'), 'edit_part' for existing native files, 'feature_history' for insertion/reorder/rollback, or the needed domain. 2D sketch operations such as 'sketch_fully_define' resolve to 'sketch'. Hyphens and underscores are interchangeable. 'overview' and 'ops' contain the full cheatsheet; 'add_features' is the complete mutation reference. The reply is plain text; Eval's details.xdev.inner is already decoded. A refused call returns {ok:false, error, ...}: check ok first; oversized results are at details._truncated.full_result. If tool.X fails with 'registered but not available', call enable_tools(tools=[...]) first. A truncated text reply includes its complete-result path; the JSON file decodes to the original string."
+   "prompt_note": "Omit topic for the compact topic index. Request the narrow feature topic ('hole', 'sweep', 'sketch'), 'edit_part' for existing native files, 'feature_history' for insertion/reorder/rollback, or the needed domain. 2D sketch operations such as 'sketch_fully_define' resolve to 'sketch'. Hyphens and underscores are interchangeable. 'overview' and 'ops' contain the full cheatsheet; 'add_features' is the complete mutation reference. The reply is plain text; Eval's tool.cad_guide() result has it, already decoded, in details. A refused call returns {ok:false, error, ...}: check ok first; a reply with status:'running' and a job_id is NOT applied yet: call wait_job(job_id); oversized results are at details._truncated.full_result. If tool.X fails with 'registered but not available', call enable_tools(tools=[...]) first. A truncated text reply includes its complete-result path; the JSON file decodes to the original string."
   },
   "cad_skill": {
-   "prompt_note": "Fetches a pack listed in the [SKILLS] catalog by name — the full procedure, not the one-line summary in your role card. Call it BEFORE the first tool of that workflow (cad_skill(name=\"assembly-merge\") before import_part on foreign CAD, cad_skill(name=\"simulate\") before an FEA release run). path=\"<file>\" reads a resource inside the pack. The reply is plain text; use Eval's already-decoded details.xdev.inner directly."
+   "prompt_note": "Fetches a pack listed in the [SKILLS] catalog by name — the full procedure, not the one-line summary in your role card. Call it BEFORE the first tool of that workflow (cad_skill(name=\"assembly-merge\") before import_part on foreign CAD, cad_skill(name=\"simulate\") before an FEA release run). path=\"<file>\" reads a resource inside the pack. The reply is plain text; use the already-decoded details of Eval's tool.cad_skill() result directly."
   },
   "cam_add_operation": {
    "prompt_note": "Get geometry from cam_extract first; omit rpm/feed in params to auto-resolve from material+tool. Call cam_generate after adding ops."
@@ -3033,7 +3033,7 @@
    "prompt_note": "Use review_drawing sheet mm to fix layout; x/y/scale move or resize, while show_hidden/orientation change the projection. Re-review and re-audit after."
   },
   "show_in_app": {
-   "prompt_note": "Daemon mode: the part you edit opens in the app by itself and the newest AI part replaces older ones; use this only to bring back a part you are not editing. Legacy engine: writes the handoff file."
+   "prompt_note": "Daemon mode: the part you edit opens in the app by itself and the newest AI part replaces older ones; use this to show a part you opened but are not editing. Legacy engine: writes the handoff file."
   },
   "sim_cancel": {
    "prompt_note": "job_id from sim_run. Really terminates the solver process, not a flag flip; sim_status then reports cancelled. The last partial snapshot survives, so sim_results(partial=True) may still have something."
