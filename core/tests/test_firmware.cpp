@@ -260,6 +260,12 @@ TEST_CASE("fw_sources: list / add / remove / unknown project") {
     r = call("fw_sources", {{"project_id", pid}});
     CHECK(r["src_paths"] == json::array({"src/driver.c", "src/main.c"}));
 
+    // A source may sit in a folder that does not exist yet.
+    r = call("fw_sources", {{"project_id", pid}, {"add", json::array({"drivers/led/led.c"})}});
+    INFO(r.dump());
+    REQUIRE_FALSE(r.contains("code"));
+    CHECK(fs::is_regular_file(guard.dir / pid / "drivers" / "led" / "led.c"));
+
     r = call("fw_sources", {{"project_id", "does-not-exist"}});
     CHECK(r.value("code", "") == "unknown_project");
 
@@ -1870,6 +1876,10 @@ TEST_CASE("firmware storage accepts app sandbox access on a parent folder, not o
                                                    L"3524159787-2791857073-3163583606-3692855932");
     CHECK_NOTHROW(private_directory(sandbox / "child"));
     CHECK_THROWS(private_directory(sandbox));  // the private folder itself stays the user's alone
+    // "OWNER RIGHTS", which Python puts on every folder it makes private.
+    const auto owner = folder_open_to("owner", L"S-1-3-4");
+    CHECK_NOTHROW(private_directory(owner / "child"));
+    CHECK_NOTHROW(private_directory(owner));
     const auto everyone = folder_open_to("everyone", L"S-1-1-0");
     CHECK_THROWS(private_directory(everyone / "child"));
 }

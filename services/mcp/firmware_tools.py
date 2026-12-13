@@ -202,7 +202,8 @@ def _safe_relpath(rel, root: Path) -> tuple[Optional[str], str]:
     if not text:
         return (None, "empty source path")
     p = Path(text)
-    if p.is_absolute() or (len(text) > 1 and text[1] == ":"):
+    # Windows does not call "/etc/x.c" absolute: it has no drive letter.
+    if p.is_absolute() or text.startswith("/") or (len(text) > 1 and text[1] == ":"):
         try:
             text = p.resolve(strict=False).relative_to(root.resolve(strict=False)).as_posix()
         except Exception:  # noqa: BLE001

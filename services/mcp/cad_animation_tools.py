@@ -196,6 +196,9 @@ def _font(bold: bool, px: int):
                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf") if bold else
                   ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSansMono.ttf",
                    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"))
+    if os.name == "nt":
+        fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        candidates = (os.path.join(fonts, "arialbd.ttf" if bold else "consola.ttf"),)
     for path in candidates:
         if os.path.exists(path):
             return ImageFont.truetype(path, px)

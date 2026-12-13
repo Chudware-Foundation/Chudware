@@ -100,6 +100,12 @@ inline bool trusted_system_sid(PSID sid) {
            IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
 }
 
+// "OWNER RIGHTS" names whoever owns the folder, and validate_handle checks the owner itself.
+// Python grants it on every folder it makes private, %APPDATA%\Chudware included.
+inline bool owner_rights_sid(PSID sid) {
+    return IsWellKnownSid(sid, WinCreatorOwnerRightsSid);
+}
+
 inline void validate_handle(HANDLE handle, const fs::path& path, bool directory, bool private_leaf) {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(handle, &info) ||
@@ -127,7 +133,7 @@ inline void validate_handle(HANDLE handle, const fs::path& path, bool directory,
         auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(raw);
         PSID trustee = &ace->SidStart;
         if ((ace->Mask & writable) && !EqualSid(trustee, security.sid()) &&
-            !trusted_system_sid(trustee) && (private_leaf || !app_sandbox_sid(trustee))) safe = false;
+            !trusted_system_sid(trustee) && !owner_rights_sid(trustee) && (private_leaf || !app_sandbox_sid(trustee))) safe = false;
     }
     if (descriptor) LocalFree(descriptor);
     if (!safe) refuse(path);
@@ -272,8 +278,12 @@ inline fs::path data_root() {
 
 inline bool read_file(const fs::path& path, std::string& contents,
                       std::size_t max_bytes = 64 * 1024 * 1024) {
-    auto parent = open_directory(path.parent_path(), false);
     contents.clear();
+    // A missing folder is a missing file; atomic_write checks every folder it creates.
+    std::error_code status_error;
+    if (fs::symlink_status(absolute_path(path).parent_path(), status_error).type() ==
+        fs::file_type::not_found) return false;
+    auto parent = open_directory(path.parent_path(), false);
 #ifdef _WIN32
     Handle file(CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ, nullptr,
                             OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
