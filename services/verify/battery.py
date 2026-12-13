@@ -77,6 +77,14 @@ def _doc_features(doc_id: Optional[str]) -> list[dict]:
 _SOLID_CHECKS = frozenset({"eval_check", "is_manifold", "measure_part"})
 
 
+# Checks that read a part or assembly. A schematic or board has neither, and the engine's
+# "no such document" for one scored a clean circuit as a failed design.
+_MODEL_CHECKS = _SOLID_CHECKS | {
+    "check_sketch", "measure_between", "query_geometry", "check_interference",
+    "check_feature_overlap", "check_symmetry", "wall_thickness", "draft_analysis",
+    "solve_mates", "feature_attachment", "round_trip", "unit_sanity"}
+
+
 def _study_only_kinds(doc_id: Optional[str]) -> list[str]:
     """Study types of a document that has studies and no solid geometry; else ``[]``.
 
@@ -1529,7 +1537,9 @@ def verify(doc_id: Optional[str], checks: list[str], **kwargs) -> dict:
     skipped: list[str] = []
     check_results: dict[str, dict] = {}
     informational: dict[str, dict] = {}
-    study_only = _study_only_kinds(doc_id) if _SOLID_CHECKS.intersection(checks) else []
+    is_circuit = str(doc_id or "").startswith("ecadcpp")
+    study_only = (_study_only_kinds(doc_id)
+                  if not is_circuit and _SOLID_CHECKS.intersection(checks) else [])
 
     for name in sorted(checks):  # deterministic order
 
@@ -1537,6 +1547,16 @@ def verify(doc_id: Optional[str], checks: list[str], **kwargs) -> dict:
 
         if platform_req == "posix" and not is_posix:
             skipped.append(name)
+            continue
+
+        if is_circuit and name in _MODEL_CHECKS:
+            skipped.append(name)
+            findings.append({
+                "check": name,
+                "ok": True,
+                "skipped": True,
+                "detail": "schematic or board: no part geometry to check",
+            })
             continue
 
         if study_only and name in _SOLID_CHECKS:

@@ -1,6 +1,7 @@
 """ECAD schematic authoring, edit, bus, readback, plot, and interchange MCP tools."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from .ecad_common import (
     OpError,
     _ECAD,
+    _ECAD_OPERATION_LOCK,
     _apply,
     _attach_board_ascii_readback,
     _attach_schematic_ascii_readback,
@@ -439,6 +441,19 @@ def _erc_violations(compile_field: Any) -> list[dict] | None:
     if isinstance(value, dict) and isinstance(value.get("violations"), list):
         return value["violations"]
     return []
+
+
+def _one_at_a_time(tool):
+    """Hold the ECAD lock from reading the schematic to applying the edit.
+
+    Agents send edits in parallel; each is built from the revision it read, so without this
+    the second one to arrive is refused as stale and its part or port goes missing.
+    """
+    @functools.wraps(tool)
+    def locked(*args, **kwargs):
+        with _ECAD_OPERATION_LOCK:
+            return tool(*args, **kwargs)
+    return locked
 
 
 def _apply_schematic_tool(session, op: dict, *, action: str,
@@ -1199,6 +1214,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         return payload
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_place_symbol(libid: Union[str, dict, list] = "", x: float = 0.0, y: float = 0.0,
                           ref: str = "", value: str = "",
                           angle: float = 0.0, footprint: str = "", doc_id: str = "",
@@ -1367,6 +1383,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         return payload
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_wire(from_ref: Union[str, dict, list] = "", from_pin: Union[str, int] = "",
                   to_ref: Union[str, dict] = "", to_pin: Union[str, int] = "",
                   doc_id: str = "",
@@ -1467,6 +1484,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
     # ---------------------------------------------------------------- power / label
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_add_power(net: str, x: float = 0.0, y: float = 0.0, doc_id: str = "") -> str:
         """Drop a power/ground port (e.g. net='GND', 'VCC', '+5V') at ``(x, y)``.
 
@@ -1515,6 +1533,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_label(text: str, x: float = 0.0, y: float = 0.0, scope: str = "local",
                    doc_id: str = "") -> str:
         """Place a net label ``text`` at ``(x, y)``. Two labels of the same text+scope on a sheet
@@ -1557,6 +1576,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
     # ---------------------------------------------------------------- edit / annotate / primitives
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_edit_symbol(ref_or_id: str, value: str | None = None,
                          ref: str | None = None, footprint: str | None = None,
                          dnp: bool | None = None, in_bom: bool | None = None,
@@ -1638,6 +1658,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         return _dumps(payload)
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_delete(id_or_ref: str, doc_id: str = "") -> str:
         """Delete any schematic entity by id, or delete a symbol by reference designator."""
         try:
@@ -1708,6 +1729,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         return _dumps(payload)
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_annotate(scope: str = "all", mode: str = "keep",
                       sheet: str | None = None, doc_id: str = "") -> str:
         """Assign reference designators with ``sch_annotate``.
@@ -1763,16 +1785,19 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         return _dumps(payload)
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_no_connect(x: float, y: float, doc_id: str = "") -> str:
         """Mark the pin at exact world ``(x, y)`` intentionally unconnected."""
         return _point_mutation("sch_add_no_connect", "no-connect marker", x, y, doc_id)
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_junction(x: float, y: float, doc_id: str = "") -> str:
         """Add an electrical junction at exact world ``(x, y)``."""
         return _point_mutation("sch_add_junction", "junction", x, y, doc_id)
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_bus(name: str, points: Any, doc_id: str = "") -> str:
         """Add a named bus polyline. ``points`` is ``[[x,y], ...]`` with at least two points."""
         try:
@@ -1802,6 +1827,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         return _dumps(payload)
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_bus_entry(x: float, y: float, bus: str | None = None,
                        member: str | None = None, doc_id: str = "") -> str:
         """Add a bus entry at ``(x,y)``; ``bus`` names its bus and ``member`` one expanded net."""
@@ -1831,6 +1857,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         return _dumps(payload)
 
     @mcp.tool()
+    @_one_at_a_time
     def ecad_note(x: float, y: float, text: str, size: float = 1.27,
                   doc_id: str = "") -> str:
         """Add non-electrical schematic text at ``(x,y)`` in mm."""

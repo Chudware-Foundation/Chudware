@@ -210,6 +210,33 @@ def test_concurrent_standalone_new_documents_are_distinct(tools, tmp_path, monke
     assert len(paths) == len(results) and all(Path(path).is_file() for path in paths), results
 
 
+def test_parallel_schematic_edits_all_land(tools, tmp_path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from services.mcp.ecad_common import ecad_session
+
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    doc = _call(tools, "ecad_new_schematic", name="Parallel")["doc_id"]
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        results = list(workers.map(
+            lambda i: _call(tools, "ecad_add_power", net=f"+{i}V", x=20.32 * i, y=0, doc_id=doc),
+            range(1, 13)))
+    assert all(result["ok"] for result in results), results
+    powers = ecad_session.get_session(doc).doc["power"]
+    assert {power["net"] for power in powers} == {f"+{i}V" for i in range(1, 13)}
+
+
+def test_verify_battery_passes_a_schematic_without_part_checks(tools, tmp_path, monkeypatch) -> None:
+    from services.verify.battery import verify
+
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    doc = _call(tools, "ecad_new_schematic", name="Checked")["doc_id"]
+    result = verify(doc_id=doc, checks=[])
+    # ERC itself needs KiCad; nothing else on a schematic may score a failure.
+    assert all(score == 1.0 for name, score in result["scores"].items()
+               if name != "ecad_run_erc"), result
+    assert {"unit_sanity", "check_sketch", "is_manifold"} <= set(result["skipped"])
+
+
 def test_find_part(tools: dict) -> None:
     _call(tools, "ecad_new_schematic", name="divider")
     p = _call(tools, "ecad_find_part", query="resistor")
