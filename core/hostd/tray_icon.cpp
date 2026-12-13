@@ -474,6 +474,10 @@ void trayThreadMain(std::string logoPath, std::string cacheDir) {
 
     AppIndicator* ind = app_indicator_new("chudware-hostd", "application-default-icon",
                                           APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+    // Without a tray to show it in, the library would fall back to a GtkStatusIcon, whose
+    // "image-missing" placeholder GTK aborts the process over when it cannot load it (as in
+    // the Linux packages). No icon is better than no engine.
+    APP_INDICATOR_GET_CLASS(ind)->fallback = nullptr;
     app_indicator_set_status(ind, APP_INDICATOR_STATUS_ACTIVE);
     app_indicator_set_menu(ind, GTK_MENU(menu));
     app_indicator_set_title(ind, "Chudware hostd");
