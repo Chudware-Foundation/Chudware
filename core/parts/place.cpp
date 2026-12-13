@@ -317,6 +317,13 @@ json place_section_profile(const json& gref, const json& doc_context, const json
         json make_params = json::object();
         for (const char* key : {"length_mm", "pos", "rotation"})
             if (params.contains(key)) make_params[key] = params[key];
+        // Only plate is cut to a width; every other section's width is its catalog size.
+        if (standard == "PLATE-SHEET" && params.contains("width_mm")) {
+            if (!params["width_mm"].is_number() || !std::isfinite(params["width_mm"].get<double>()) ||
+                params["width_mm"].get<double>() <= 0.0)
+                return err_env(domain, "width_mm must be a positive finite number.");
+            make_params["options"] = {{"width_mm", params["width_mm"]}};
+        }
         json out = place_core_family({{"family", "structural_section"},
                                       {"size", standard + ":" + designation}}, make_params, seams);
         out["domain"] = domain;

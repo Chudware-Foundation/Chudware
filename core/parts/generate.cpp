@@ -338,9 +338,15 @@ PartBuild build(const std::string& family, const std::string& size_in,
     if (family == "piping_fitting")
         return build_fitting_geometry(size, options);
     if (family == "structural_section") {
-        if (!options.is_object() || !options.empty())
-            bad("structural section does not accept parts options");
-        return build_section_geometry(size, length_mm);
+        double width_mm = 0.0;
+        if (!options.is_object()) bad("parts options must be an object");
+        for (auto it = options.begin(); it != options.end(); ++it) {
+            if (it.key() != "width_mm" || !it.value().is_number())
+                bad("structural section accepts only the option width_mm (plate and sheet)");
+            width_mm = it.value().get<double>();
+            if (width_mm == 0.0) bad("width_mm must be positive and finite");
+        }
+        return build_section_geometry(size, length_mm, width_mm);
     }
 
     // Resolve a fastener row (metric first, then SAE) for the screw/nut/washer set.
@@ -390,8 +396,12 @@ PartBuild build(const std::string& family, const std::string& size_in,
         if (!m) bad("unknown size for fhcs: " + size);
         const double L = need_len(10.0);
         const double hh = (m->fh_d - m->d) / 2.0;  // 90° included angle
-        ops.push_back(op_cylinder("shank", m->d / 2.0, L, 0.0, "boss"));
-        ops.push_back(op_cone("head", m->d / 2.0, m->fh_d / 2.0, hh, L, "boss"));
+        // A countersunk screw's nominal length is overall: the head sinks into the part.
+        if (L <= hh + 1e-9)
+            bad("fhcs " + size + " must be longer than its " + std::to_string(hh).substr(0, 4) +
+                " mm head: the length of a countersunk screw includes the head");
+        ops.push_back(op_cylinder("shank", m->d / 2.0, L - hh, 0.0, "boss"));
+        ops.push_back(op_cone("head", m->d / 2.0, m->fh_d / 2.0, hh, L - hh, "boss"));
         specs = {{"thread_d", m->d}, {"head_d", m->fh_d}, {"head_h", hh}, {"length", L}};
         name = "FHCS " + size + " x" + std::to_string((int)L);
     } else if (family == "hex_bolt") {
@@ -462,12 +472,16 @@ PartBuild build(const std::string& family, const std::string& size_in,
         specs = {{"thread_d", d}, {"length", L}};
         name = "Threaded Rod " + size + " x" + std::to_string((int)L);
     } else if (family == "dowel_pin") {
-        const double d = parse_complete_double(size);
+        // The catalog lists "6 mm"; a bare "6" is accepted too.
+        std::string number = size;
+        if (number.size() > 3 && number.compare(number.size() - 3, 3, " mm") == 0)
+            number.resize(number.size() - 3);
+        const double d = parse_complete_double(number);
         if (d <= 0.0) bad("unknown size for dowel_pin: " + size);
         const double L = need_len(10.0);
         ops.push_back(op_cylinder("pin", d / 2.0, L, 0.0, "boss"));
         specs = {{"diameter", d}, {"length", L}};
-        name = "Dowel Pin " + size + " x" + std::to_string((int)L);
+        name = "Dowel Pin " + number + " mm x" + std::to_string((int)L);
     } else if (family == "heat_set_insert") {
         if (!m) bad("unknown size for heat_set_insert: " + size);
         if (m->insert_od <= 0.0) bad("no heat-set insert offered for " + size);

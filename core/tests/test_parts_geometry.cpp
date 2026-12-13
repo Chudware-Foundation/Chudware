@@ -185,6 +185,58 @@ TEST_CASE("B16.9 elbow and reducer retain their actual bores") {
     rpc("doc_close", {{"doc_id", reducer_id}});
 }
 
+TEST_CASE("raw stock is built at its catalog size") {
+    constexpr double kPi = 3.14159265358979323846;
+    struct Stock { const char* standard; const char* designation; double x, y, area; };
+    const Stock rows[] = {
+        {"ROUND-BAR", "1018:ROUND-BAR:25mm", 25, 25, kPi * 12.5 * 12.5},
+        {"ROUND-BAR", "ptfe:ROUND-BAR:0.125in", 3.175, 3.175, kPi * 1.5875 * 1.5875},
+        {"HEX-BAR", "360-brass:HEX-BAR:30mm", 30, 60 / std::sqrt(3.0), 900 * std::sqrt(3.0) / 2},
+        {"FLAT-BAR", "6061-T6:FLAT-BAR:0.125inx0.5in", 12.7, 3.175, 12.7 * 3.175},
+        {"ROUND-TUBE", "6061-T6:ROUND-TUBE:25mmx2mm-wall", 25, 25, kPi * (12.5 * 12.5 - 10.5 * 10.5)},
+    };
+    for (const Stock& row : rows) {
+        CAPTURE(row.designation);
+        const std::string standard = row.standard, designation = row.designation;
+        const json rec = record(("section:" + standard).c_str(), "section",
+                                {{"kind", "section_profile"}, {"standard", standard}, {"designation", designation}});
+        const std::string id = place(rec, {{"length_mm", 120.0}});
+        const json bbox = rpc("doc_bbox", {{"doc_id", id}});
+        CHECK(extent(bbox, 0) == doctest::Approx(row.x).epsilon(1e-4));
+        CHECK(extent(bbox, 1) == doctest::Approx(row.y).epsilon(1e-4));
+        CHECK(extent(bbox, 2) == doctest::Approx(120.0).epsilon(1e-5));
+        check_solid(id, row.area * 120.0);
+        rpc("doc_close", {{"doc_id", id}});
+    }
+    const json plate = record("section:PLATE-SHEET", "section",
+                              {{"kind", "section_profile"}, {"standard", "PLATE-SHEET"},
+                               {"designation", "304:PLATE-SHEET:6mm"}});
+    const std::string id = place(plate, {{"length_mm", 200.0}, {"width_mm", 80.0}});
+    check_solid(id, 200.0 * 80.0 * 6.0);
+    rpc("doc_close", {{"doc_id", id}});
+}
+
+TEST_CASE("T-slot framing is one solid with its slots, bores and envelope") {
+    struct Series { const char* name; double x, y; };
+    for (const Series& row : {Series{"1010", 25.4, 25.4}, {"1515", 38.1, 38.1}, {"2020", 20, 20},
+                              {"2040", 20, 40}, {"3030", 30, 30}, {"3060", 30, 60},
+                              {"4040", 40, 40}, {"4080", 40, 80}}) {
+        CAPTURE(row.name);
+        const std::string id = place(record((std::string("section:T-SLOT:") + row.name).c_str(), "section",
+                                            {{"kind", "section_profile"}, {"standard", "T-SLOT"},
+                                             {"designation", row.name}}), {{"length_mm", 100.0}});
+        const json bbox = rpc("doc_bbox", {{"doc_id", id}});
+        CHECK(extent(bbox, 0) == doctest::Approx(row.x).epsilon(1e-5));
+        CHECK(extent(bbox, 1) == doctest::Approx(row.y).epsilon(1e-5));
+        const json mass = rpc("eval_mass", {{"doc_id", id}});
+        CHECK(mass["body_count"] == 1);
+        const double fill = mass["volume_mm3"].get<double>() / (row.x * row.y * 100.0);
+        CHECK(fill > 0.35);
+        CHECK(fill < 0.6);
+        rpc("doc_close", {{"doc_id", id}});
+    }
+}
+
 TEST_CASE("AISC C6x13 is an editable channel extrusion at the requested length") {
     const json rec = record("section:AISC360:C6x13", "section",
                             {{"kind", "section_profile"}, {"standard", "AISC360"},

@@ -496,6 +496,9 @@
      "id": "bearings_motion.linear_rails_slides",
      "label": "Linear Rails & Slides",
      "description": "Profile rails, round rails, carriages and drawer slides.",
+     "domains": [
+      "motion"
+     ],
      "query_terms": [
       "linear rail",
       "linear guide"
@@ -519,6 +522,9 @@
      "id": "bearings_motion.lead_ball_screws",
      "label": "Lead & Ball Screws",
      "description": "Lead screws, ball screws and matching nuts.",
+     "domains": [
+      "motion"
+     ],
      "query_terms": [
       "lead screw",
       "ball screw"
@@ -960,9 +966,13 @@
      "id": "drivetrain.belts_pulleys",
      "label": "Belts & Pulleys",
      "description": "Timing belts, V-belts and matching pulleys.",
+     "domains": [
+      "motion"
+     ],
      "query_terms": [
       "timing belt",
-      "pulley"
+      "pulley",
+      "belt"
      ],
      "facets": [
       {
@@ -1035,9 +1045,14 @@
      "id": "drivetrain.shafts_couplings",
      "label": "Shafts & Couplings",
      "description": "Keyed/plain shafts and shaft couplings.",
+     "domains": [
+      "motion"
+     ],
      "query_terms": [
       "shaft",
-      "shaft coupling"
+      "shaft coupling",
+      "shaft collar",
+      "shaft coupler"
      ],
      "facets": [
       {
@@ -1960,7 +1975,11 @@
      "description": "Threaded pipe fittings and quick couplings.",
      "query_terms": [
       "pipe fitting",
-      "coupling"
+      "coupling",
+      "pipe elbow",
+      "pipe tee",
+      "pipe flange",
+      "pipe reducer"
      ],
      "facets": [
       {
@@ -1984,6 +2003,9 @@
     {
      "id": "fluid_power.seals_orings",
      "label": "Seals & O-Rings",
+     "domains": [
+      "seal"
+     ],
      "query_terms": [
       "o-ring",
       "seal"

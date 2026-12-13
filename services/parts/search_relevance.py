@@ -5,6 +5,8 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from .query_norm import canonical_names, singular, strip_bearing_suffix
+
 _WORD = re.compile(r"[a-z0-9]+")
 _NEMA = re.compile(r"(?<![a-z0-9])nema\s*[- ]?\s*(\d+)(?![a-z0-9])", re.I)
 _CODE = re.compile(
@@ -29,7 +31,7 @@ def _query_parts(query: str) -> tuple[tuple[re.Pattern, ...], tuple[str, ...]]:
     Thread lengths may be written M3x10 or M3 x 10. Bearing shield suffixes are
     accepted, but another numeric size (6080, 1608, M30) is never a match.
     """
-    remaining = query.casefold()
+    remaining = strip_bearing_suffix(query.casefold())
     patterns = []
     for match in _NEMA.finditer(remaining):
         patterns.append(re.compile(rf"(?<![a-z0-9])nema\s*[- ]?\s*{match.group(1)}(?![a-z0-9])", re.I))
@@ -76,14 +78,135 @@ def has_identifiers(query: str) -> bool:
     return bool(_query_parts(query)[0])
 
 
+_DIM = re.compile(
+    r"(?<![\w./-])(?:(\d+)[ -]+)?(\d+/\d+|\d*\.?\d+)(?:\s*-?\s*(mm|millimet(?:er|re)s?|inch(?:es)?|in|\")"
+    r"(?![a-z0-9])|(?![\w/.-]))", re.I)
+_BORE_WORDS = {"bore", "id", "inner", "inside", "shaft"}
+_OD_WORDS = {"od", "outer", "outside"}
+_BORE_KEYS = {"bore", "bore_mm", "bore_a_mm", "bore_b_mm", "id_mm", "inner_d", "shaft_dia_mm"}
+_OD_KEYS = {"od_mm", "outer_d", "diameter_mm"}
+_SIZE_KEYS = _BORE_KEYS | _OD_KEYS | {
+    "width", "width_mm", "thickness", "thickness_mm", "wall_mm", "belt_width_mm", "length_mm",
+    "body_length_mm", "cs_mm", "across_flats_mm"}
+
+
+@lru_cache(maxsize=512)
+def _query_sizes(query: str) -> tuple[tuple[tuple[str, float], ...], str]:
+    """``((role, mm), ...)`` for each size with a unit, and the query without them.
+
+    A fraction needs no unit (``1/2 elbow`` is inches); a plain number does. The
+    role is "bore", "od" or "" from the word beside the size.
+    """
+    sizes, rest, end = [], [], 0
+    shaft_size = False
+    text = query.casefold()
+    for match in _DIM.finditer(text):
+        whole, number, unit = match.groups()
+        if unit is None and "/" not in number:
+            continue
+        if "/" in number:
+            top, bottom = number.split("/")
+            if not int(bottom):
+                continue
+            value = int(top) / int(bottom) + int(whole or 0)
+        else:
+            value = float(number)
+            if whole:  # two separate numbers, not "1 1/2"
+                rest.append(text[end:match.start()] + whole + " ")
+                end = match.end()
+        value *= 1.0 if unit and unit.startswith("m") else 25.4
+        if value <= 0:
+            continue
+        before = _WORD.findall(text[:match.start()])[-1:]
+        after = _WORD.findall(text[match.end():])[:1]
+        beside = {*before, *after}
+        shaft_size |= "shaft" in beside
+        role = "od" if _OD_WORDS & beside else "bore" if _BORE_WORDS & beside else ""
+        sizes.append((role, value))
+        rest.append(text[end:match.start()])
+        end = match.end()
+    rest.append(text[end:])
+    words = " ".join("".join(rest).split())
+    if sizes:
+        drop = (_BORE_WORDS - {"shaft"}) | _OD_WORDS | _STOP_WORDS | {"diameter", "to"}
+        kept = [word for word in words.split() if word not in drop]
+        # "bearing for 8mm shaft" asks for a bearing; "8mm shaft" asks for a shaft.
+        if shaft_size and len(kept) > 1:
+            kept = [word for word in kept if word != "shaft"]
+        words = " ".join(kept)
+    return tuple(sizes), words
+
+
+def has_sizes(query: str) -> bool:
+    return bool(_query_sizes(query)[0])
+
+
+def _size_error(rec: dict, query: str) -> float | None:
+    """Worst relative difference between the sizes asked for and the record's own.
+
+    None when the query has no sizes or the record carries none to compare.
+    """
+    sizes, _ = _query_sizes(query)
+    params = rec.get("params")
+    if not sizes or not isinstance(params, dict):
+        return None
+    worst = 0.0
+    # Bearings and O-rings are asked for by the shaft they fit.
+    by_bore = len(sizes) == 1 and ("inner_d" in params or "cs_mm" in params)
+    for role, wanted in sizes:
+        if by_bore and not role:
+            role = "bore"
+        keys = {"bore": _BORE_KEYS, "od": _OD_KEYS}.get(role, _SIZE_KEYS)
+        have = [float(params[key]) for key in keys
+                if isinstance(params.get(key), (int, float)) and params[key] > 0]
+        if isinstance(params.get("nps"), (int, float)):  # pipe fittings go by nominal size
+            have = [float(params["nps"]) * 25.4]
+        named = re.fullmatch(r"(\d+(?:\.\d+)?) mm", str(rec.get("designation") or ""))
+        if named:
+            have.append(float(named.group(1)))
+        if not have:
+            return None
+        worst = max(worst, min(abs(value - wanted) / wanted for value in have))
+    return worst
+
+
+def sort_key(rec: dict, query: str, score: int | None = None) -> tuple:
+    """Best first: score, then nearest size, then the plainest name ("Flat Washer"
+    before "Split Lock Washer" for a query that names neither)."""
+    error = _size_error(rec, query)
+    name, extra = canonical_names(query), float("inf")
+    title = str(rec.get("title") or "").casefold()
+    # A bare "M8" names no kind of part, so there is no plainest one.
+    if rec.get("source") != "live" and any(_word_matches(word, title) for word in _query_parts(name)[1]):
+        asked = set(_WORD.findall(name))
+        extra = sum(word not in asked for word in _WORD.findall(title))
+    return (-(score_record(rec, query) if score is None else score),
+            error if error is not None else float("inf"), extra)
+
+
+def unmatched_words(records: list[dict], query: str) -> list[str]:
+    """Descriptive query words missing from the best of ``records``."""
+    sizes, rest = _query_sizes(canonical_names(query))
+    words = _query_parts(rest if sizes else canonical_names(query))[1]
+    texts = [_identity_text(rec) for rec in records]
+    words = [word for word in dict.fromkeys(words) if len(word) > 1]
+    missing = [[word for word in words if not _word_matches(word, text)] for text in texts]
+    return min(missing, key=len, default=words)
+
+
 def _word_matches(word: str, text: str) -> bool:
     # Most catalog titles use the plural form of the user's component name.
+    word = singular(word)
     return bool(re.search(rf"(?<![a-z0-9]){re.escape(word)}(?:s|es)?(?![a-z0-9])", text))
 
 
 def descriptive_relevant(rec: dict, query: str) -> bool:
     """Keep neighboring local sizes only when they still describe the part."""
+    query = canonical_names(query)
+    sizes, rest = _query_sizes(query)
     identifiers, words = _query_parts(query)
+    if sizes:
+        words = _query_parts(rest)[1]
     if not identifiers or not words:
         return True
     text = _identity_text(rec)
@@ -127,6 +250,14 @@ def live_relevant(rec: dict, query: str) -> bool:
 
 def score_record(rec: dict, query: str) -> int:
     """Rank exact identities ahead of neighboring sizes, preserving GUI scoring."""
+    if rec.get("source") != "live":
+        query = canonical_names(query)
+        error = _size_error(rec, query)
+        if error is not None:
+            # Compared as numbers, so the digits must not also match as words.
+            rest = _query_sizes(query)[1]
+            score = score_record(rec, rest) if rest else 40
+            return min(95, max(50, score + 10)) if score and error <= 0.01 else min(49, score)
     terms = _WORD.findall(query.casefold())
     if not terms:
         return 0

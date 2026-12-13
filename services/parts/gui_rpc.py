@@ -484,6 +484,7 @@ def _compute_routing(p: dict) -> dict:
     query_terms: list[str] = []
     facet_defs: list[dict] = []
     category_terms: list[list[str]] = []
+    inferred = ""
 
     if category_id:
         from . import taxonomy as _tax
@@ -520,7 +521,33 @@ def _compute_routing(p: dict) -> dict:
     vendor_query = query or " ".join(t for t in query_terms if t).strip()
     return {"query": query, "category_id": category_id, "domain": domain, "site": site,
             "route_sites": route_sites, "facet_defs": facet_defs,
-            "category_terms": category_terms, "vendor_query": vendor_query}
+            "category_terms": category_terms, "vendor_query": vendor_query,
+            "inferred": bool(inferred)}
+
+
+def _local_records(rt: dict, limit: int, filters: dict | None = None) -> list[dict]:
+    """Indexed matches for a routed query.
+
+    A category inferred from the wording is a hint. When it holds nothing that
+    really matches ("spur gear module 1" reads as an electronics module), search
+    the whole library and keep whichever answer is better.
+    """
+    from services.parts import search as _search
+    options = {"limit": limit, "include_live": False}
+    if filters:
+        options["filters"] = filters
+    records = _search(rt["query"], domain=rt["domain"], **options)
+    if not rt["inferred"]:
+        return records
+
+    def best(rows: list[dict]) -> int:
+        return max((_search_score(rec, rt["query"]) for rec in rows), default=0)
+
+    top = best(records)
+    if top >= 50:
+        return records
+    everywhere = _search(rt["query"], domain=None, **options)
+    return everywhere if best(everywhere) > top else records
 
 
 def _split_notices(records: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -662,8 +689,7 @@ def _parts_search(params: dict, _emit: Callable) -> dict:
         except ValueError as exc:
             return {"ok": False, "reason": "unknown_category", "hint": str(exc)}
 
-        records = _search(rt["query"], domain=rt["domain"],
-                          limit=_SEARCH_CANDIDATE_CAP + 1, include_live=False)
+        records = _local_records(rt, _SEARCH_CANDIDATE_CAP + 1)
         total_exact = len(records) <= _SEARCH_CANDIDATE_CAP
         records = records[:_SEARCH_CANDIDATE_CAP]
         if rt["site"]:

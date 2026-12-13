@@ -179,7 +179,9 @@ def test_offline_gui_search_never_starts_live_provider(monkeypatch):
     result = gui_rpc._parts_search({"query": "bearing", "live": True, "include_live": False},
                                    lambda *_: None)
     assert result["ok"]
-    assert len(calls) == 1 and calls[0]["include_live"] is False
+    # The inferred category first, then the whole library since it held nothing.
+    assert [call["domain"] for call in calls] == [["bearing"], None]
+    assert not any(call["include_live"] for call in calls)
     started = gui_rpc._parts_search_live_start({"query": "bearing", "include_live": False},
                                                lambda *_: None)
     assert started["ok"] and started["done"] and started["sites"] == []

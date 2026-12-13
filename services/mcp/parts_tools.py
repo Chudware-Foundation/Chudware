@@ -986,8 +986,9 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
     try:
         limit = max(1, min(int(limit or 20), 200))
         category_id = str(category_id or "").strip()
-        from services.parts.gui_rpc import _compute_routing
-        from services.parts.search_relevance import descriptive_relevant, live_relevant, score_record
+        from services.parts.gui_rpc import _compute_routing, _local_records
+        from services.parts.search_relevance import (descriptive_relevant, live_relevant,
+                                                     score_record, sort_key, unmatched_words)
         try:
             routing = _compute_routing({"query": query, "category_id": category_id,
                                         "category": str(domain or "").strip(), "doc_id": doc_id})
@@ -1003,10 +1004,8 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
             facets_q or price_max or vendors or in_stock) else limit
         # One local lookup and one concurrent catalog fan-out share a single wall
         # budget. In particular, a category search must not fan out twice.
-        search_options = {"domain": dom, "limit": pool_limit, "include_live": False}
-        if doc_id:
-            search_options["filters"] = {"doc_id": doc_id}
-        records = list(_search(query, **search_options))
+        records = list(_local_records({**routing, "query": query, "domain": dom}, pool_limit,
+                                      {"doc_id": doc_id} if doc_id else None))
         if include_live and route_sites:
             try:
                 cat_records = _search(routing["vendor_query"], domain="catalog", limit=pool_limit,
@@ -1067,7 +1066,7 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
         for rec in records:
             rec["score"] = score_record(rec, query)
         if query:
-            records.sort(key=lambda rec: -rec["score"])
+            records.sort(key=lambda rec: sort_key(rec, query, rec["score"]))
 
         if facets_q:
             # Facet post-filter with param-key alias tolerance (taxonomy keys like
@@ -1119,6 +1118,7 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
                 top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
                 facet_summary[key] = [{"value": v, "count": c} for v, c in top]
 
+        missing = unmatched_words(records, query) if query and not facets_q else []
         payload = {
             "ok": True,
             "count": len(records),
@@ -1131,12 +1131,21 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
                         "vendors": wanted_vendors, "in_stock": bool(in_stock),
                         "sites": route_sites, "doc_id": doc_id},
         }
+        if missing:
+            payload["unmatched_terms"] = missing
+            payload["hint"] = (
+                ("No result mentions all of this; the closest lacks " + ", ".join(repr(word) for word in missing) +
+                 ". These are the nearest parts, not necessarily the one asked for. ")
+                if records else "The parts library has nothing matching this. ") + (
+                "Try another name, or model the part." if include_live else
+                "Try another name, search vendors with include_live=true, or model the part.")
         if notes:
             payload["interpreted"] = _interpreted_notes(notes)
             # `hint` is never budget-dropped (result_serving._NEVER_DROP), so the
             # synthesized query reaches the model even on a big result set.
-            payload["hint"] = (f"Searched for query={query!r} — refine that string "
-                               f"and pass it as query=... next time.")
+            payload["hint"] = (payload.get("hint", "") + " " +
+                               f"Searched for query={query!r} — refine that string "
+                               f"and pass it as query=... next time.").strip()
         opts = _rs.ServeOpts(
             detail=detail or "summary",
             budget_tokens=1500 if (detail or "summary").strip().lower() != "full" else None,
@@ -2273,7 +2282,9 @@ def register_parts_tools(mcp: FastMCP) -> None:
                   Mechanical parts create their own new document.
         params  : domain-specific placement overrides — a real dict OR a JSON
                   object string:
-                  - mech:        {"length_mm": 25}
+                  - mech:        {"length_mm": 25} (a countersunk screw's length includes its head)
+                  - stock:       {"length_mm": 400} for bar, tube, beam and T-slot sections (along +Z);
+                                 plate and sheet lie flat: {"length_mm": 200, "width_mm": 120}
                   - ecad:        {"pos": {"x": 10, "y": 20}, "value": "1k", "ref": "R1"}
                   - structural:  {"kind": "beam", "length_mm": 3000, "material": "steel"}
                   - piping:      {"type": "elbow", "nps": 1.0}

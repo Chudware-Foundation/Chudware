@@ -462,6 +462,14 @@ The curated AISC section table has been checked against the
 Its corrected dimensional **and analysis** properties can change results
 relative to older catalogs; rerun affected structural analyses.
 
+Raw stock (`ROUND-BAR`, `HEX-BAR`, `FLAT-BAR`, `ROUND-TUBE`, `PLATE-SHEET`) and
+`T-SLOT` framing are placed the same way, from the sizes in the designation. They
+run along +Z for `length_mm`; plate and sheet lie flat and take `length_mm` and
+`width_mm` (300 mm each by default). Corners are sharp, and T-slot profiles use
+nominal interchangeable slot dimensions rather than one maker's. The document gets
+the stock's material when the material registry has it; otherwise the omission is
+recorded in the part's metadata.
+
 Fitting geometry resolves the precise catalog ID against the native B16 table.
 Elbow, tee, reducer and flange models use the catalog dimensions and pipe
 schedule tables. When no schedule is supplied they use schedule 40, recorded

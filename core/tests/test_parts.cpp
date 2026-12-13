@@ -161,6 +161,7 @@ TEST_CASE("AS568 dimensions use the published inch data without millimetre round
 
 TEST_CASE("dowel diameter requires a complete finite number") {
     CHECK(build("dowel_pin", " 6.5 ", 10, json::object()).meta["specs"]["diameter"] == 6.5);
+    CHECK(build("dowel_pin", "2.5 mm", 10, json::object()).meta["specs"]["diameter"] == 2.5);
     for (const char* size : {"6/../../victim", "6mm", "6x", "nan", "inf", "1e999"}) {
         CHECK_THROWS_AS(build("dowel_pin", size, 10, json::object()), std::invalid_argument);
     }
@@ -383,6 +384,24 @@ TEST_CASE("flat-head cap screw uses a cone head") {
     // base radius = shank, top radius = flat head Ø / 2 (8.4/2)
     CHECK((*cone)["params"]["r1"]["value"].get<double>() == doctest::Approx(2.0));
     CHECK((*cone)["params"]["r2"]["value"].get<double>() == doctest::Approx(4.2));
+}
+
+TEST_CASE("a countersunk screw's length includes its head") {
+    const PartBuild pb = build("fhcs", "M8", 60.0, json::object());
+    const json& shank = (*find_feat(pb.ops, "cylinder"))["params"];
+    const json& head = (*find_feat(pb.ops, "cone"))["params"];
+    CHECK(head["at"][2].get<double>() + head["height"]["value"].get<double>() == doctest::Approx(60.0));
+    CHECK(shank["height"]["value"].get<double>() == doctest::Approx(head["at"][2].get<double>()));
+    CHECK_THROWS_AS(build("fhcs", "M8", 4.0, json::object()), std::invalid_argument);
+}
+
+TEST_CASE("every size the catalog lists can be built") {
+    for (const Family& family : catalog())
+        for (const std::string& size : family.sizes) {
+            CAPTURE(family.key);
+            CAPTURE(size);
+            CHECK_FALSE(build(family.key, size, family.needs_length ? 20.0 : 0.0, json::object()).ops.empty());
+        }
 }
 
 TEST_CASE("bearing 608 — outer ring 22, bore 8, width 7") {

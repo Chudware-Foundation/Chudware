@@ -138,7 +138,7 @@ def _make_record(row: dict) -> dict | None:
         "domain":       "fitting",
         "title":        title,
         "family":       family,
-        "aliases":      [f"{title} piping fitting", "piping fitting"],
+        "aliases":      [f"{title} piping fitting", "piping fitting", f"pipe {family} fitting"],
         "standard":     standard,
         "designation":  designation,
         "params":       params,

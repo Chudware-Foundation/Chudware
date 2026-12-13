@@ -30,7 +30,7 @@ from services.agent.request_context import owner_key
 
 from .registry import ProviderRegistry
 from .index import PartsIndex
-from .search_relevance import live_relevant, score_record
+from .search_relevance import has_sizes, live_relevant, sort_key
 
 log = logging.getLogger(__name__)
 
@@ -376,7 +376,10 @@ class PartsHub:
         # Two equivalent indexed providers may contribute the same native recipe.
         # Fetch enough candidates to collapse pairs without shortening the page.
         candidate_limit = max(1, limit * 2)
-        results = self._index.search(query, domain=domain, limit=candidate_limit)
+        # Sizes ("20mm bore") live in params, which the text index cannot rank, so
+        # every record of the right kind has to reach the scorer.
+        results = self._index.search(query, domain=domain,
+                                     limit=max(candidate_limit, 2000) if has_sizes(query) else candidate_limit)
         domains = ([domain] if domain else []) if isinstance(domain, str) else list(domain or [])
         # An unscoped empty browse uses the prebuilt index. A native empty search
         # can parse the entire installed KiCad corpus synchronously.
@@ -396,7 +399,7 @@ class PartsHub:
                                                ecad_only=bool(domains) and set(domains) == {"ecad"})
         if results:
             results = _dedupe_related(_merge_native_duplicates(results))
-            results.sort(key=lambda rec: score_record(rec, query), reverse=True)
+            results.sort(key=lambda rec: sort_key(rec, query))
         local_page = results[:limit]
         # Local-first phase: the caller wants only the instant FTS layer and will
         # fan out to live vendors separately (Parts Library streaming search).
@@ -609,7 +612,7 @@ class PartsHub:
                     real.append(rec)
             else:
                 notices.append(rec)
-        real.sort(key=lambda rec: score_record(rec, query), reverse=True)
+        real.sort(key=lambda rec: sort_key(rec, query))
         return real[:limit] + notices
 
     def get(self, part_id: str, *, include_live: bool = True) -> dict | None:
@@ -1078,7 +1081,7 @@ def _merge_local_live(local: list[dict], live: list[dict], limit: int,
 
     real_merged = [r for r in merged
                    if r.get("part_id") and str(r.get("title") or "").strip()]
-    real_merged.sort(key=lambda rec: score_record(rec, query), reverse=True)
+    real_merged.sort(key=lambda rec: sort_key(rec, query))
     return real_merged[:limit] + notices
 
 

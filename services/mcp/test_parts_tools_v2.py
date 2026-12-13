@@ -1254,8 +1254,9 @@ def test_agent_and_gui_share_unscoped_routes(monkeypatch, query, expected, exclu
     sites = set(out["applied"]["sites"])
     assert sites == set(_compute_routing({"query": query})["route_sites"])
     assert expected <= sites and not sites.intersection(excluded)
-    assert len(calls) == 2 and calls[0][1]["include_live"] is False
-    assert calls[1][0] == query and set(calls[1][1]["sites"]) == sites
+    *local, (live_query, live) = calls
+    assert local and not any(call["include_live"] for _, call in local)
+    assert live_query == query and set(live["sites"]) == sites
 
 
 @pytest.mark.parametrize(("query", "title", "matches"), [

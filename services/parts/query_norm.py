@@ -141,6 +141,40 @@ _PHRASE_TO_ABBREV = {
 # bare tokens instead of emitting a useless single-word group.
 _BARE_NOISE_WORDS = frozenset({"head", "cap", "countersunk", "inner", "outer", "diameter"})
 
+# Everyday names -> the catalogue's wording. Plurals fold too.
+_COMMON_NAMES = (
+    (re.compile(r"\b(?:allen(?: head)?(?: cap)?|socket(?: head| cap)?)[ -]+(?:screw|bolt)s?\b"),
+     "socket head cap screw"),
+    (re.compile(r"\b(socket|button|flat|hex) head cap screws\b"), r"\1 head cap screw"),
+    (re.compile(r"\bhex cap screws?\b"), "hex bolt"),
+    (re.compile(r"(?<!head )(?<!button )(?<!flat )\bcap screws?\b"), "socket head cap screw"),
+)
+# Seal, shield and clearance codes after a bearing number: "6205-2RS", "608 ZZ C3".
+_BEARING_SUFFIX_RE = re.compile(
+    r"(?<![a-z0-9./-])(\d{3,5})(?:[ -](?:2rs[hr12]?|rs[h1]?|zz|2z|2zr|z|llu|llb|ddu|vv|c[2-5]))+(?![a-z0-9])",
+    re.I)
+
+
+def strip_bearing_suffix(q: str) -> str:
+    """``6205-2RS`` -> ``6205``: the suffix names the seals, not the size."""
+    return _BEARING_SUFFIX_RE.sub(r"\1", q)
+
+
+def canonical_names(q: str) -> str:
+    """Lowercase ``q`` with everyday part names replaced by the catalogue's wording."""
+    q = strip_bearing_suffix(q.casefold())
+    for pattern, name in _COMMON_NAMES:
+        q = pattern.sub(name, q)
+    return q
+
+
+def singular(word: str) -> str:
+    """``bearings`` -> ``bearing``; words that are not a plain plural are unchanged."""
+    if len(word) > 3 and word.isalpha() and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
 # alpha<->digit glue split, e.g. "nema17" -> ("nema", "17"); "608zz" -> ("608", "zz").
 _GLUE_RE = re.compile(r"^([a-z]+)(\d+[a-z0-9]*)$|^(\d+)([a-z]+)$")
 
@@ -207,7 +241,8 @@ def _term_tiers(term: str) -> tuple[list[str], list[str]]:
 
     # Resolve synonyms for the term itself, its designation head, and its fragments.
     resolved: list[str] = []
-    for v in (term, head, *glued_parts):
+    single = singular(term)
+    for v in (term, single, head, *glued_parts):
         syn_group = _SYNONYM_LOOKUP.get(v) if v else None
         if syn_group:
             resolved.extend(syn_group)
@@ -219,7 +254,7 @@ def _term_tiers(term: str) -> tuple[list[str], list[str]]:
     # so it broadens instead of narrowing.
     if head and head != term and _HAS_ALPHA_RE.search(head):
         core.append(head)
-    core.extend(resolved)
+    core.extend([*resolved, single])
     core = _dedupe(core)
     core_set = set(core)
     fallback = [t for t in _dedupe([*glued_parts, head, *tail_dims])
@@ -235,7 +270,7 @@ def _group_for_term(term: str) -> list[str]:
 
 def _iter_query_tokens(q: str):
     """The meaningful tokens of ``q``, phrases already folded to their abbreviation."""
-    norm = normalize_query(q)
+    norm = canonical_names(normalize_query(q))
     if not norm:
         return []
 
