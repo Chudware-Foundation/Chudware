@@ -78,17 +78,16 @@ def bc_doc():
     return _block("bc_dialect_block")
 
 
-def _static(doc_id: str, **kw) -> dict:
-    """run_fea_static, resolving the auto-background handoff. A slow solve is handed off to
+def _solve(tool: str, result_key: str, **kw) -> dict:
+    """Run an FEA tool, resolving the auto-background handoff. A slow solve is handed off to
     a worker thread (`auto_backgrounded`) to dodge the transport timeout, so the result has
     to be polled off get_job — otherwise a loaded box turns a numeric assertion into a
     flake about a job_id."""
-    material = kw.pop("material", "steel")
-    out = json.loads(_dispatch()("run_fea_static")(doc_id=doc_id, material=material, **kw))
+    out = json.loads(_dispatch()(tool)(**kw))
     if out.get("skipped"):
         pytest.skip(f"FEA backend unavailable: {out.get('reason')}")
     jid = out.get("job_id")
-    if jid and out.get("summary") is None:
+    if jid and out.get(result_key) is None:
         get_job = _dispatch()("get_job")
         deadline = time.monotonic() + 300.0
         while time.monotonic() < deadline:
@@ -103,6 +102,11 @@ def _static(doc_id: str, **kw) -> dict:
         if out.get("skipped"):
             pytest.skip(f"FEA backend unavailable: {out.get('reason')}")
     return out
+
+
+def _static(doc_id: str, **kw) -> dict:
+    return _solve("run_fea_static", "summary", doc_id=doc_id,
+                  material=kw.pop("material", "steel"), **kw)
 
 
 def _peak(out: dict) -> float:
@@ -194,21 +198,20 @@ def test_mesh_fineness_keyword_equals_the_equivalent_number(bc_doc):
 # the wiring — each asserts a real solver NUMBER, not ok:true.
 
 def test_modal_accepts_the_fixture_wrapper_and_the_fineness_word(bc_doc):
-    out = json.loads(_dispatch()("run_fea_modal")(
-        fixtures=[{"faces": ["bottom"], "type": "fixed"}], mesh_fineness="coarse",
-        n_modes=3, doc_id=bc_doc))
+    out = _solve("run_fea_modal", "freqs_hz",
+                 fixtures=[{"faces": ["bottom"], "type": "fixed"}], mesh_fineness="coarse",
+                 n_modes=3, doc_id=bc_doc)
     assert out.get("ok") is True, out
     freqs = out.get("freqs_hz") or []
     assert len(freqs) == 3 and freqs[0] > 0.5, out       # held part, no rigid-body mode
 
 
 def test_fatigue_accepts_the_polar_plural_load(bc_doc):
-    out = json.loads(_dispatch()("run_fea_fatigue")(
-        fixtures=["bottom"],
-        loads=[{"faces": ["top"], "magnitude": 2000, "direction": [0, 0, -1]}],
-        mesh_fineness="coarse", doc_id=bc_doc, material="steel", kf=1, stress_basis="resolved"))
-    if out.get("skipped"):
-        pytest.skip(f"fatigue backend unavailable: {out.get('reason')}")
+    out = _solve("run_fea_fatigue", "fos_endurance",
+                 fixtures=["bottom"],
+                 loads=[{"faces": ["top"], "magnitude": 2000, "direction": [0, 0, -1]}],
+                 mesh_fineness="coarse", doc_id=bc_doc, material="steel", kf=1,
+                 stress_basis="resolved")
     assert out.get("ok") is True, out
     assert float(out["fos_endurance"]) > 0.0, out
 
