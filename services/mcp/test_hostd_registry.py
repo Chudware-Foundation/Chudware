@@ -26,6 +26,9 @@ HOSTD = daemon_bridge.resolve_hostd_bin()
 
 pytestmark = pytest.mark.skipif(HOSTD is None, reason="chudware-hostd not built")
 
+# os.kill ends the process at once on Windows whatever the signal.
+_KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
 # A minimal valid mutating op (verified against the engine's add_feature schema).
 BOX_OPS = [
     {
@@ -78,8 +81,8 @@ def scratch_daemon(monkeypatch):
     yield pids
     for pid in pids:
         try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+            os.kill(pid, _KILL)
+        except OSError:  # already gone
             pass
 
 
@@ -994,7 +997,7 @@ def test_crash_recovery_prompts_via_orphan_tier(scratch_daemon):
                 if row["doc_id"] == doc) == rev
     time.sleep(2.5)
 
-    os.kill(pid, signal.SIGKILL)  # hard crash: no final save, autosave is all we have
+    os.kill(pid, _KILL)  # hard crash: no final save, autosave is all we have
     time.sleep(0.3)
 
     b = DaemonClient()
@@ -1064,6 +1067,7 @@ def _assert_recovered_reference(client, entries, old_doc, ref):
 
 def test_reference_only_part_survives_daemon_crash_recovery(scratch_daemon, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "state"))  # the same folder on Windows
     monkeypatch.delenv("CHUDWARE_NATIVE_ROOT", raising=False)
     a = DaemonClient()
     a.connect()
@@ -1081,7 +1085,7 @@ def test_reference_only_part_survives_daemon_crash_recovery(scratch_daemon, monk
     else:
         pytest.fail("reference-only part was not autosaved")
 
-    os.kill(pid, signal.SIGKILL)
+    os.kill(pid, _KILL)
     time.sleep(0.3)
     b = DaemonClient()
     b.connect()
@@ -1136,7 +1140,7 @@ def test_recover_autosaved_uses_daemon_remap(scratch_daemon, monkeypatch):
     pid = daemon_bridge.client().call("daemon_status")["pid"]
     core_bridge.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
     time.sleep(2.5)
-    os.kill(pid, signal.SIGKILL)
+    os.kill(pid, _KILL)
     time.sleep(0.3)
 
     monkeypatch.setattr(daemon_bridge, "_clients", threading.local())  # fresh connection
@@ -1159,10 +1163,11 @@ def _wait_daemon_gone(pid: int, timeout: float = 20.0) -> bool:
     pytest process lingers as a zombie after exit — treat state Z as gone."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not daemon_bridge._process_running(pid):
             return True
+        if os.name == "nt":
+            time.sleep(0.1)
+            continue
         try:
             with open(f"/proc/{pid}/stat") as f:
                 if f.read().split(")")[-1].split()[0] == "Z":
@@ -1281,6 +1286,7 @@ def _recovered_daemon(scratch_daemon, old_pid: int) -> DaemonClient:
     pytest.fail("daemon recovery did not complete")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM to catch")
 def test_recovered_work_survives_sigterm_and_a_second_crash(scratch_daemon, monkeypatch):
     """Live 2026-11-01: the GPU fell off the bus, the session teardown SIGTERMed hostd,
     and the 28 parts the user had just recovered were gone. Termination from outside
@@ -1316,7 +1322,7 @@ def test_recovered_work_survives_sigterm_and_a_second_crash(scratch_daemon, monk
     assert row["native_source_path"] is None, row  # never a save destination in the tier
 
     pid_b = _pid(b)
-    os.kill(pid_b, signal.SIGKILL)  # crash immediately after Recover
+    os.kill(pid_b, _KILL)  # crash immediately after Recover
     assert _wait_daemon_gone(pid_b)
     b.close()
 
@@ -1336,7 +1342,7 @@ def test_doc_close_preserves_dirty_autosave(scratch_daemon):
     time.sleep(2.5)  # CHUDWARE_AUTOSAVE_INTERVAL_S=1 -> the autosave file exists
     assert a.call("doc_close", {"doc_id": doc}).get("_is_error") is None
 
-    os.kill(pid, signal.SIGKILL)  # crash AFTER the close
+    os.kill(pid, _KILL)  # crash AFTER the close
     time.sleep(0.3)
 
     b = DaemonClient()
@@ -1522,7 +1528,10 @@ def test_instance_key_parity_with_cpp(monkeypatch):
             pid = int(c.call("daemon_status", {})["pid"])
             assert c.server_info.get("state") in ("ready", "loading")
             sock = c._sock_path
-            assert sock and sock.startswith(runtime_dir) and os.path.exists(sock), sock
+            if os.name == "nt":
+                assert sock and sock.startswith("\\\\.\\pipe\\chudware-hostd-"), sock
+            else:
+                assert sock and sock.startswith(runtime_dir) and os.path.exists(sock), sock
         finally:
             try:
                 c.close()
@@ -1530,8 +1539,8 @@ def test_instance_key_parity_with_cpp(monkeypatch):
                 pass
             if pid is not None:
                 try:
-                    os.kill(pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
+                    os.kill(pid, _KILL)
+                except OSError:  # already gone
                     pass
 
 
@@ -1795,6 +1804,7 @@ def test_recovery_count_and_validation_follow_the_orphan_directory(
     """The daemon remembers the orphan count and which snapshots it validated; a change it
     did not make itself must still show."""
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "state"))  # the same folder on Windows
     monkeypatch.setenv("CHUDWARE_AUTOSAVE_INTERVAL_S", "600")
     a = DaemonClient()
     a.connect()
@@ -1845,6 +1855,7 @@ def test_retained_recovery_source_is_superseded_after_save_or_discard(
     scratch_daemon, monkeypatch, tmp_path, finish
 ):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "state"))  # the same folder on Windows
     monkeypatch.setenv("CHUDWARE_AUTOSAVE_INTERVAL_S", "600")
     a = DaemonClient()
     a.connect()
@@ -1915,6 +1926,7 @@ def test_ai_recovery_restores_only_matching_base_stamp(
     scratch_daemon, monkeypatch, tmp_path, changed_on_disk
 ):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "state"))  # the same folder on Windows
     a = DaemonClient()
     a.connect()
     pid = _pid(a)
@@ -1927,7 +1939,7 @@ def test_ai_recovery_restores_only_matching_base_stamp(
     root = tmp_path / "state" / "Chudware" / "hostd_autosave" / os.environ["CHUDWARE_INSTANCE_KEY"]
     meta = _wait_for_snapshot(root, doc, revision)
     assert meta["human_dirty"] is False and meta["file_stamp"]
-    os.kill(pid, signal.SIGKILL)
+    os.kill(pid, _KILL)
     assert _wait_daemon_gone(pid)
     a.close()
     if changed_on_disk:
@@ -1950,6 +1962,7 @@ def test_ai_recovery_restores_only_matching_base_stamp(
 
 def test_saved_revision_supersedes_session_snapshot(scratch_daemon, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "state"))  # the same folder on Windows
     a = DaemonClient()
     a.connect()
     pid = _pid(a)
@@ -1960,7 +1973,7 @@ def test_saved_revision_supersedes_session_snapshot(scratch_daemon, monkeypatch,
     _wait_for_snapshot(root, doc, revision)
     result = a.call("doc_save", {"doc_id": doc, "path": str(tmp_path / "saved.step+")})
     assert result["saved_revision"] == revision
-    os.kill(pid, signal.SIGKILL)
+    os.kill(pid, _KILL)
     assert _wait_daemon_gone(pid)
     a.close()
     b = _recovered_daemon(scratch_daemon, pid)
@@ -1970,6 +1983,7 @@ def test_saved_revision_supersedes_session_snapshot(scratch_daemon, monkeypatch,
 @pytest.mark.skipif(os.name == "nt", reason="test uses POSIX symlink permissions")
 def test_failed_migration_keeps_source_until_retry(scratch_daemon, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "state"))  # the same folder on Windows
     a = DaemonClient()
     a.connect()
     pid = _pid(a)
@@ -2000,7 +2014,7 @@ def test_failed_migration_keeps_source_until_retry(scratch_daemon, monkeypatch, 
     assert b.call("recovery_list", {}).get("code") == "recovery_unavailable"
     assert source.exists() and (session / "survivor.json").exists()
     pid_b = _pid(b)
-    os.kill(pid_b, signal.SIGKILL)
+    os.kill(pid_b, _KILL)
     assert _wait_daemon_gone(pid_b)
     b.close()
     orphan.unlink()
@@ -2013,6 +2027,7 @@ def test_migration_keeps_all_sessions_and_quarantines_corruption(
     scratch_daemon, monkeypatch, tmp_path
 ):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "state"))  # the same folder on Windows
     monkeypatch.setenv("CHUDWARE_ORPHAN_KEEP", "0")
     a = DaemonClient()
     a.connect()
