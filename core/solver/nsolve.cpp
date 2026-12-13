@@ -102,10 +102,12 @@ int numeric_rank(const Eigen::MatrixXd& J, double tol) {
 }
 
 // Row indices of J that are dependent on earlier-registered rows (chronological
-// attribution). Direct port of nsolve._dependent_rows — O(m) growing QRs.
-// Exact / oracle path. Interactive mode uses dependent_rows_colpiv below.
+// attribution). Exact / oracle path. Interactive mode uses dependent_rows_colpiv below.
+// What is left of a row after projecting out the basis decides it; numeric_rank only
+// settles rows near its threshold. A QR per row took most of a minute on a 280-line outline.
 std::vector<int> dependent_rows(const Eigen::MatrixXd& J, int rank, double tol) {
     const int m = static_cast<int>(J.rows());
+    const int n = static_cast<int>(J.cols());
     std::vector<int> dep;
     if (rank >= m || m == 0) return dep;
     if (rank <= 0) {
@@ -113,23 +115,39 @@ std::vector<int> dependent_rows(const Eigen::MatrixXd& J, int rank, double tol) 
         return dep;
     }
     std::vector<int> basis_rows;
-    int cur_rank = 0;
+    Eigen::MatrixXd Q(n, rank);  // orthonormal basis of the rows kept so far
+    Eigen::VectorXd col_sq = Eigen::VectorXd::Zero(n);
     for (int ri = 0; ri < m; ++ri) {
-        if (cur_rank >= rank) {
+        const int kept = static_cast<int>(basis_rows.size());
+        if (kept >= rank) {
             for (int k = ri; k < m; ++k) dep.push_back(k);
             break;
         }
-        Eigen::MatrixXd candidate(static_cast<int>(basis_rows.size()) + 1, J.cols());
-        for (size_t k = 0; k < basis_rows.size(); ++k)
-            candidate.row(static_cast<int>(k)) = J.row(basis_rows[k]);
-        candidate.row(static_cast<int>(basis_rows.size())) = J.row(ri);
-        int new_rank = numeric_rank(candidate, tol);
-        if (new_rank > cur_rank) {
-            basis_rows.push_back(ri);
-            cur_rank = new_rank;
-        } else {
-            dep.push_back(ri);
+        Eigen::VectorXd rest = J.row(ri).transpose();
+        for (int pass = 0; pass < 2 && kept > 0; ++pass) {  // twice: once loses orthogonality
+            const Eigen::VectorXd along = Q.leftCols(kept).transpose() * rest;
+            rest.noalias() -= Q.leftCols(kept) * along;
         }
+        const double left = rest.norm();
+        const Eigen::VectorXd candidate_sq = col_sq + J.row(ri).transpose().cwiseAbs2();
+        const double d0 = std::sqrt(candidate_sq.maxCoeff());  // numeric_rank's largest pivot
+        const double thresh = std::max(std::max(kept + 1, n) *
+                                           std::numeric_limits<double>::epsilon() * d0,
+                                       tol * std::max(d0, 1.0));
+        bool independent = left > 1e3 * thresh;
+        if (!independent && left > 1e-3 * thresh) {
+            Eigen::MatrixXd candidate(kept + 1, n);
+            for (int k = 0; k < kept; ++k) candidate.row(k) = J.row(basis_rows[k]);
+            candidate.row(kept) = J.row(ri);
+            independent = numeric_rank(candidate, tol) > kept;
+        }
+        if (!independent) {
+            dep.push_back(ri);
+            continue;
+        }
+        Q.col(kept) = rest / left;
+        basis_rows.push_back(ri);
+        col_sq = candidate_sq;
     }
     return dep;
 }
@@ -726,9 +744,12 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
     // Which constraints does each dependent row duplicate or contradict? Express the row in
     // the basis of independent rows (unique, since that basis has full row rank); the basis
     // rows with a non-zero coefficient are its fundamental circuit. One QR serves every
-    // dependent row. Exact path only: the interactive path runs in hot trial loops.
+    // dependent row. Partners are for the exact path's messages only.
     std::vector<std::pair<std::string, std::vector<std::string>>> dependency_partners;
-    if (!interactive_ && rank > 0 && !redundant.empty()) {
+    // Every way the rows cancel out, one column per dependent row: that row minus its basis rows.
+    Eigen::MatrixXd cancels = Eigen::MatrixXd::Zero(m_total, static_cast<int>(redundant.size()));
+    for (size_t i = 0; i < redundant.size(); ++i) cancels(redundant[i], static_cast<int>(i)) = 1.0;
+    if (rank > 0 && !redundant.empty()) {
         std::vector<char> dependent(static_cast<size_t>(m_total), 0);
         for (int ri : redundant) dependent[static_cast<size_t>(ri)] = 1;
         std::vector<int> basis;
@@ -739,9 +760,14 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
             for (size_t c = 0; c < basis.size(); ++c)
                 basis_t.col(static_cast<int>(c)) = J.row(basis[c]).transpose();
             Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(basis_t);
+            int column = 0;
             for (int ri : redundant) {
                 const std::string& tag = row_tag[ri];
                 const Eigen::VectorXd coef = qr.solve(J.row(ri).transpose());
+                for (size_t c = 0; c < basis.size(); ++c)
+                    cancels(basis[c], column) = -coef(static_cast<int>(c));
+                ++column;
+                if (interactive_) continue;
                 const double scale = coef.size() ? coef.cwiseAbs().maxCoeff() : 0.0;
                 auto entry = std::find_if(dependency_partners.begin(), dependency_partners.end(),
                     [&](const auto& p) { return p.first == tag; });
@@ -776,15 +802,17 @@ Analysis System::analyze(const Eigen::VectorXd& x, double tol) {
             }
         } else if (!seen(seen_r, tag)) {
             // A dependent row is not necessarily a redundant relation: a multi-row
-            // constraint can contribute independent rows as well. Remove every row
-            // carrying the tag and compare the rank of the whole remaining system.
-            int kept = 0;
-            for (const auto& t : row_tag) if (t != tag) ++kept;
-            Eigen::MatrixXd without(kept, n);
-            int dst = 0;
-            for (int k = 0; k < m_total; ++k)
-                if (row_tag[k] != tag) without.row(dst++) = J.row(k);
-            const int lost = rank - numeric_rank(without, tol);
+            // constraint can contribute independent rows as well. Find the rank that
+            // removing every row carrying the tag would lose.
+            std::vector<int> own;
+            for (int k = 0; k < m_total; ++k) if (row_tag[k] == tag) own.push_back(k);
+            const int kept = m_total - static_cast<int>(own.size());
+            // Each independent way the tag's own rows take part in a cancellation is a row
+            // the rest can replace (the rank identity of the dual matroid).
+            Eigen::MatrixXd part(static_cast<int>(own.size()), cancels.cols());
+            for (size_t k = 0; k < own.size(); ++k)
+                part.row(static_cast<int>(k)) = cancels.row(own[k]);
+            const int lost = static_cast<int>(own.size()) - numeric_rank(part, 1e-7);
             if (lost == 0) redundant_tags.push_back(tag);
             else if (lost > 0 && lost < m_total - kept) partial_tags.emplace_back(tag, lost);
             seen_r.push_back(tag);

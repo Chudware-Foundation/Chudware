@@ -361,3 +361,76 @@ TEST_CASE("conflicting row dependency identifies only its independent partners")
     REQUIRE(it->second.size() == 1);
     CHECK(it->second[0] == "x1");
 }
+
+// A 280-segment outline with collapsed segments, as agents draw gear profiles: every joint
+// closes x and y, and a collapsed segment repeats the joint before it.
+TEST_CASE("a long outline names exactly its repeated joints") {
+    System s;
+    const int n = 280;
+    std::vector<std::vector<int>> start, end;
+    for (int i = 0; i < n; ++i) {
+        start.push_back(s.add_vars(2, {double(i), double(i % 3)}));
+        end.push_back(s.add_vars(2, {double(i + 1), double((i + 1) % 3)}));
+    }
+    auto join = [&](const std::vector<int>& a, const std::vector<int>& b, const std::string& tag) {
+        s.add_residual([](const Eigen::VectorXd& v) {
+            return Eigen::VectorXd(Eigen::Vector2d(v(0) - v(2), v(1) - v(3)));
+        }, {a[0], a[1], b[0], b[1]}, [](const Eigen::VectorXd&) {
+            Eigen::MatrixXd j = Eigen::MatrixXd::Zero(2, 4);
+            j(0, 0) = j(1, 1) = 1.0;
+            j(0, 2) = j(1, 3) = -1.0;
+            return j;
+        }, tag);
+    };
+    std::vector<std::string> repeated;
+    for (int i = 0; i + 1 < n; ++i) {
+        join(end[i], start[i + 1], "joint" + std::to_string(i));
+        if (i % 7 == 0) {
+            repeated.push_back("again" + std::to_string(i));
+            join(start[i + 1], end[i], repeated.back());
+        }
+    }
+    const auto a = s.analyze(s.init_vector());
+    CHECK(a.rank == 2 * (n - 1));
+    CHECK(a.dof == 4 * n - 2 * (n - 1));
+    CHECK(a.conflicting_tags.empty());
+    REQUIRE(a.dependency_partners.size() == repeated.size());
+    for (size_t i = 0; i < repeated.size(); ++i) {
+        CHECK(a.dependency_partners[i].first == repeated[i]);
+        CHECK(a.dependency_partners[i].second ==
+              std::vector<std::string>{"joint" + repeated[i].substr(5)});
+    }
+}
+
+// The drag path and the exact path pick different rows to blame, but both must tell a relation
+// the rest fully replaces from one that still holds something on its own.
+TEST_CASE("a half-repeated relation is partial, and a relation that says nothing is redundant") {
+    for (bool interactive : {false, true}) {
+        CAPTURE(interactive);
+        System s;
+        const auto v = s.add_vars(3, {1.0, 2.0, 3.0});
+        s.add_residual(fix_r(1.0), {v[0]}, fix_j(), "x");
+        s.add_residual([](const Eigen::VectorXd& p) {
+            return Eigen::VectorXd(Eigen::Vector2d(p(0) - 1.0, p(1) - 2.0));
+        }, {v[0], v[1]}, [](const Eigen::VectorXd&) {
+            return Eigen::MatrixXd(Eigen::Matrix2d::Identity());
+        }, "point");
+        s.set_interactive(interactive);
+        const auto a = s.analyze(s.init_vector());
+        CHECK(a.rank == 2);
+        CHECK((a.redundant_tags.size() + a.partial_tags.size()) == 1);
+        if (!a.partial_tags.empty())
+            CHECK(a.partial_tags[0] == std::pair<std::string, int>("point", 1));
+        else
+            CHECK(a.redundant_tags[0] == "x");
+
+        System nothing;
+        const auto w = nothing.add_vars(1, {0.0});
+        nothing.add_residual([](const Eigen::VectorXd&) { return Eigen::VectorXd(Eigen::VectorXd::Zero(1)); },
+                             {w[0]}, [](const Eigen::VectorXd&) {
+                                 return Eigen::MatrixXd(Eigen::MatrixXd::Zero(1, 1));
+                             }, "empty");
+        nothing.set_interactive(interactive);
+        CHECK(nothing.analyze(nothing.init_vector()).redundant_tags == std::vector<std::string>{"empty"});
+    }
+}
