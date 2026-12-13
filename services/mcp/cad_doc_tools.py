@@ -7931,6 +7931,118 @@ def _cut_warnings(cut_ids: list, rows: list, before_vol: Any, after_vol: Any,
     }
 
 
+def _round_cut_radii(tree: dict) -> dict:
+    """{feature id: radii its tool cuts as a full circle, or None for any} for round cuts."""
+    features = [f for f in tree.get("features") or [] if isinstance(f, dict)]
+    by_id = {f.get("id"): f for f in features}
+    cuts: dict = {}
+    for f in features:
+        params = f.get("params") if isinstance(f.get("params"), dict) else {}
+        ftype = f.get("type")
+        if f.get("suppressed"):
+            continue
+        if ftype in ("hole", "bolt_circle") or (
+                ftype == "cylinder" and params.get("mode") == "cut"):
+            cuts[f.get("id")] = None
+        elif ftype == "extrude" and params.get("mode") == "cut":
+            profile = (f.get("refs") or {}).get("profile")
+            radii = set()
+            for ref in profile if isinstance(profile, list) else [profile]:
+                sketch = by_id.get(ref.get("sketch")) if isinstance(ref, dict) else None
+                for ent in ((sketch or {}).get("params") or {}).get("entities") or []:
+                    if ent.get("type") == "circle" and not ent.get("construction"):
+                        radius = ent.get("radius")
+                        radius = radius.get("value") if isinstance(radius, dict) else radius
+                        if isinstance(radius, (int, float)):
+                            radii.add(round(float(radius), 4))
+            if radii:
+                cuts[f.get("id")] = radii
+    return cuts
+
+
+def _open_bores(cuts: dict, faces: list, lines: list) -> list:
+    """Round cuts whose wall goes more than half way round but not all the way.
+
+    The hole then runs out through the side of the part: a bearing bore 40 mm up in a 55 mm
+    block has no metal over it, and the block still builds, measures and checks clean. A
+    closed wall is centred on its axis; an open one is not, and ends in two straight edges.
+    Half a circle or less is a cradle, notch or scallop, which people cut on purpose, and a
+    gap under 30 degrees is usually a keyway."""
+    walls: dict = {}
+    for face in faces:
+        fid, radius, axis = face.get("owner_feature"), face.get("radius"), face.get("axis")
+        if (fid not in cuts or face.get("concavity") != "bore" or not radius or not axis
+                or not face.get("axis_point")):
+            continue
+        if cuts[fid] is not None and round(radius, 4) not in cuts[fid]:
+            continue
+        along = sum(a * b for a, b in zip(face["axis_point"], axis))
+        foot = [p - along * a for p, a in zip(face["axis_point"], axis)]
+        key = (fid, face.get("body"), round(radius, 3), *(round(c, 2) + 0.0 for c in foot))
+        walls.setdefault(key, []).append((face, axis, foot))
+    found = []
+    for (fid, _body, radius, *_foot), parts in walls.items():
+        _face, axis, foot = parts[0]
+
+        def radial(point):
+            off = [p - f for p, f in zip(point, foot)]
+            along = sum(o * a for o, a in zip(off, axis))
+            return [o - along * a for o, a in zip(off, axis)]
+
+        area = sum(face["area_or_len"] for face, _a, _f in parts)
+        mean = [sum(radial(face["centroid"])[i] * face["area_or_len"]
+                    for face, _a, _f in parts) / area for i in range(3)]
+        size = math.hypot(*mean)
+        if size < 0.02 * radius:
+            continue
+        sides = []
+        for line in lines:
+            if not line.get("axis") or abs(sum(
+                    a * b for a, b in zip(line["axis"], axis))) < 0.9999:
+                continue
+            rim = radial(line["centroid"])
+            if abs(math.hypot(*rim) - radius) > 1e-3 * max(1.0, radius):
+                continue
+            cosine = sum(a * b for a, b in zip(rim, mean)) / (math.hypot(*rim) * size)
+            sides.append(math.degrees(math.acos(max(-1.0, min(1.0, cosine)))))
+        if len(sides) < 2:
+            continue
+        wall = 2 * max(sides)
+        if 185 < wall < 330:
+            found.append({"feature": fid, "diameter_mm": round(2 * radius, 3),
+                          "wall_deg": round(wall)})
+    return found
+
+
+def _open_bore_warning(doc_id: str, ops: list, id_map: dict, tree: dict) -> Optional[dict]:
+    """Warn when a bore this batch made, or may have uncovered, is open along its side."""
+    cuts = _round_cut_radii(tree)
+    if not any(isinstance(op, dict) and op.get("op") == "edit_feature" for op in ops):
+        made = set(id_map.values())
+        cuts = {fid: radii for fid, radii in cuts.items() if fid in made}
+    if not cuts:
+        return None
+    faces = (cb.call("doc_query", {"doc_id": doc_id, "query": {
+        "of": "face", "surf": "cylinder"}}) or {}).get("matches") or []
+    lines = (cb.call("doc_query", {"doc_id": doc_id, "query": {
+        "of": "edge", "surf": "line"}}) or {}).get("matches") or []
+    bores = _open_bores(cuts, faces, lines)
+    if not bores:
+        return None
+    names = {f.get("id"): f.get("name") for f in tree.get("features") or []}
+    return {
+        "features": list(dict.fromkeys(b["feature"] for b in bores)),
+        "open_bores": bores,
+        "summary": "; ".join(
+            f"{b['feature']} ({names.get(b['feature'])}): the {b['diameter_mm']:g} mm bore is "
+            f"OPEN along its side, its wall covers about {b['wall_deg']} of 360 degrees"
+            for b in bores),
+        "hint": ("The body is too small around this bore, so it breaks out through a face and "
+                 "cannot hold a bearing, bush or shaft all round. Unless an open channel was "
+                 "asked for, enlarge the body or move the bore, then render_part to check."),
+    }
+
+
 def _prepare_add_features_ops(ops: list, doc_id: str, auto_define: bool,
                               notes: list) -> tuple[list, dict]:
     """Prepare an existing document's batch, without applying any operations."""
@@ -8748,6 +8860,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         of listed; every touched, failed, warned or rolled-back feature is still listed. A batch with a
         mode:"cut" feature that removes ~no volume or splits the body adds a
         cut_warnings entry: the cut hit the most recent body, which may not be the one meant.
+        A round cut that breaks out through the side of the body is reported there too.
         Sketch mutations return sketch_readbacks: read them before further sketch edits.
         VERIFY AT MILESTONES: do not render after every mutation. Measure/inspect once the
         features that realize a requirement are in (render when visual judgment is needed),
@@ -9197,6 +9310,21 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                                     before_solids, physical_count)
                         if cut_warning:
                             out["cut_warnings"] = cut_warning
+                    if physical_count is not None:
+                        try:
+                            open_bores = _open_bore_warning(d, ops, r.get("id_map") or {}, tree)
+                        except Exception as exc:  # noqa: BLE001
+                            if getattr(exc, "code", None) == "engine_connection_lost":
+                                raise
+                            open_bores = None
+                        if open_bores:
+                            earlier = out.get("cut_warnings")
+                            if earlier:
+                                open_bores["features"] = list(dict.fromkeys(
+                                    earlier["features"] + open_bores["features"]))
+                                for key in ("summary", "hint"):
+                                    open_bores[key] = earlier[key] + " | " + open_bores[key]
+                            out["cut_warnings"] = open_bores
                     try:
                         out["changes"] = _write_diff(
                             before_hist if baseline_current else {}, after_hist,

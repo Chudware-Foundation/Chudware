@@ -273,3 +273,73 @@ def test_cut_that_splits_the_body_warns():
     assert ("solid count went UP" in (r.get("cut_warnings") or {}).get("summary", "")
             or any(f.get("warning") for f in r["features"])), r
     _call("close_part", {"doc_id": doc, "discard": True})
+
+
+def _round_cut(name: str, radius: float, height: float, at: list, axis) -> dict:
+    return {"op": "add_feature", "feature": {
+        "type": "cylinder", "name": name, "at": at, "axis": axis, "centered": False,
+        "params": {"radius": radius, "height": height, "mode": "cut"}}}
+
+
+def _housing(name: str, height: float) -> str:
+    doc = _call("new_part", {"name": name, "fresh": True})["doc_id"]
+    assert _call("add_features", {"doc_id": doc, "ops": [{"op": "add_feature", "feature": {
+        "type": "box", "name": "Body", "at": [0, 0, 0], "centered": False,
+        "params": {"length": 120, "width": 72, "height": height}}}]})["ok"]
+    return doc
+
+
+@live
+def test_bearing_bore_that_breaks_out_of_the_body_warns():
+    doc = _housing("open_bore", 55)
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        _round_cut("Pocket", 23.5, 14, [60, 72, 40], "-y"),
+        _round_cut("Shaft", 11, 80, [60, 80, 40], "-y")]})
+    bores = (r.get("cut_warnings") or {}).get("open_bores")
+    assert bores == [{"feature": "f2", "diameter_mm": 47.0, "wall_deg": 259}], r
+    # Raising the body over the bore closes it, and lowering it again reopens it.
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "edit_feature", "id": "f1", "params": {"height": 75}}]})
+    assert r["ok"] and "cut_warnings" not in r, r
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        {"op": "edit_feature", "id": "f1", "params": {"height": 55}}]})
+    assert [b["feature"] for b in r["cut_warnings"]["open_bores"]] == ["f2"], r
+    _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
+def test_sketched_bore_that_breaks_out_warns_and_a_rounded_slot_does_not():
+    doc = _housing("open_bore_sketch", 55)
+
+    def cut(i, entities):
+        return [{"op": "add_feature", "feature": {"type": "sketch", "name": f"S{i}",
+                                                   "plane": "top", "entities": entities}},
+                {"op": "add_feature", "feature": {
+                    "type": "extrude", "name": f"Cut{i}", "sketch": "$0",
+                    "params": {"distance": 200, "mode": "cut", "symmetric": True}}}]
+    r = _call("add_features", {"doc_id": doc, "ops": cut(1, [
+        {"type": "circle", "center": [60, 5], "radius": 8}])})
+    assert [b["diameter_mm"] for b in r["cut_warnings"]["open_bores"]] == [16.0], r
+    r = _call("add_features", {"doc_id": doc, "ops": cut(2, [
+        {"type": "slot", "p1": [20, 40], "p2": [40, 40], "width": 10}])})
+    assert r["ok"] and "cut_warnings" not in r, r
+    _call("close_part", {"doc_id": doc, "discard": True})
+
+
+@live
+@pytest.mark.parametrize("cuts", [
+    [_round_cut("Closed", 15, 80, [60, 80, 30], "-y")],
+    [_round_cut("Slanted", 8, 200, [20, 36, -40], [0.5, 0, 0.8660254])],
+    [_round_cut("Cradle", 20, 80, [60, 80, 55], "-y")],
+    [_round_cut("Corner", 20, 80, [0, 36, 0], "z")],
+    [_round_cut("Bore", 15, 80, [60, 80, 25], "-y"), {"op": "add_feature", "feature": {
+        "type": "box", "name": "Keyway", "at": [60, 36, 40],
+        "params": {"length": 6, "width": 100, "height": 8, "mode": "cut"}}}],
+    [_round_cut("Bore", 15, 80, [60, 80, 25], "-y"),
+     _round_cut("Cross", 5, 100, [60, 36, -10], "z")],
+], ids=["closed", "slanted", "cradle", "corner", "keyway", "cross-drilled"])
+def test_closed_bores_and_deliberate_notches_do_not_warn(cuts):
+    doc = _housing("closed_bore", 55)
+    r = _call("add_features", {"doc_id": doc, "ops": cuts})
+    assert r["ok"] and "cut_warnings" not in r, r
+    _call("close_part", {"doc_id": doc, "discard": True})
