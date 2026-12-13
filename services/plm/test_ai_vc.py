@@ -71,7 +71,10 @@ def _ecad(n: int = 20) -> dict:
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    # The reset replaces the process-wide store; put the old one back for later tests.
+    monkeypatch.setattr(ai_vc, "_STORE", ai_vc._STORE)
+    monkeypatch.setattr(ai_vc, "_STORE_ROOT", ai_vc._STORE_ROOT)
     return ai_vc.reset_store_for_tests(tmp_path / "ai_vc",
                                        cfg={"full_every": 4, "keep_last": 0})
 

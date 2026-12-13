@@ -360,7 +360,10 @@ def test_binary_one_side_modified():
 # branch-scoped AI-VC
 # ---------------------------------------------------------------------------
 
-def test_ai_vc_timeline_is_branch_scoped(tmp_path):
+def test_ai_vc_timeline_is_branch_scoped(tmp_path, monkeypatch):
+    # The reset below replaces the process-wide store; put the old one back for later tests.
+    monkeypatch.setattr(ai_vc, "_STORE", ai_vc._STORE)
+    monkeypatch.setattr(ai_vc, "_STORE_ROOT", ai_vc._STORE_ROOT)
     v = _open_seeded(tmp_path, _part())
     try:
         branches.create_branch(v, "ai-work")

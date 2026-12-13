@@ -296,6 +296,10 @@ def test_bom_freeze_reproduces_after_component_changes(tmp_path):
         # bom_rollup consumes the frozen rows and reproduces the SAME rollup
         # (no all-skip: the import must work in the gate venv)
         assert "rollup" in frozen_before
+        # except for the time each call computed it
+        for frozen in (frozen_before, frozen_after):
+            for entry in frozen["rollup"]["attached"].values():
+                entry.pop("ts")
         assert frozen_after["rollup"] == frozen_before["rollup"]
         assert any("rev A" in r["item"] for r in frozen_after["rows"])
     finally:
