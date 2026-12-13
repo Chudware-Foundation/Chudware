@@ -218,11 +218,11 @@ class CefDaemon:
 
     def _connect(self, spawn: bool = True, budget_s: float = SPAWN_BUDGET_S) -> socket.socket:
         cef_bin = resolve_cef_bin()
+        if sys.platform == "win32" and cef_bin:  # POSIX-only for now (see module docstring)
+            raise CefDaemonError("CEF daemon client is POSIX-only pending named-pipe parity")
         sock_path = socket_path(cef_bin)
         if not sock_path:
             raise _helper_missing(None)
-        if sys.platform == "win32":  # POSIX-only for now (see module docstring)
-            raise CefDaemonError("CEF daemon client is POSIX-only pending named-pipe parity")
         deadline = time.monotonic() + budget_s
         backoff = 0.05
         spawned = False
