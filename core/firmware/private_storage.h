@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -86,6 +87,14 @@ struct PrivateSecurity {
     PSID sid() const { return reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid; }
 };
 
+// A package or capability SID (S-1-15-...) only narrows what a sandboxed app may do: Windows
+// also requires the account itself to have access, so it lets no other user in.
+inline bool app_sandbox_sid(PSID sid) {
+    const SID_IDENTIFIER_AUTHORITY app = SECURITY_APP_PACKAGE_AUTHORITY;
+    return std::equal(std::begin(app.Value), std::end(app.Value),
+                      GetSidIdentifierAuthority(sid)->Value);
+}
+
 inline bool trusted_system_sid(PSID sid) {
     return IsWellKnownSid(sid, WinLocalSystemSid) ||
            IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
@@ -118,7 +127,7 @@ inline void validate_handle(HANDLE handle, const fs::path& path, bool directory,
         auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(raw);
         PSID trustee = &ace->SidStart;
         if ((ace->Mask & writable) && !EqualSid(trustee, security.sid()) &&
-            !trusted_system_sid(trustee)) safe = false;
+            !trusted_system_sid(trustee) && (private_leaf || !app_sandbox_sid(trustee))) safe = false;
     }
     if (descriptor) LocalFree(descriptor);
     if (!safe) refuse(path);

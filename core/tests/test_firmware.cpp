@@ -24,6 +24,9 @@
 #include "firmware/sim_sensor_bridge.h"
 #include "firmware/subprocess.h"
 #include "firmware/private_storage.h"
+#ifdef _WIN32
+#include <sddl.h>
+#endif
 #include "firmware/renode_encoding.h"
 
 #include <chrono>
@@ -1833,6 +1836,44 @@ TEST_CASE("firmware storage rejects unsafe ownership permissions and oversized r
     }
 #endif
 }
+
+#ifdef _WIN32
+// Installers of sandboxed apps add such entries to AppData; refusing them disabled firmware
+// and OpenSCAD for the whole account.
+TEST_CASE("firmware storage accepts app sandbox access on a parent folder, not other users") {
+    using namespace chudware::firmware;
+    FirmwareRootGuard guard;
+    auto folder_open_to = [&](const char* name, const wchar_t* sid_text) {
+        const auto dir = guard.dir / name;
+        fs::create_directory(dir);
+        PSID sid = nullptr;
+        REQUIRE(ConvertStringSidToSidW(sid_text, &sid));
+        PACL old_acl = nullptr, acl = nullptr;
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        REQUIRE(GetNamedSecurityInfoW(dir.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                      nullptr, nullptr, &old_acl, nullptr, &descriptor) == ERROR_SUCCESS);
+        EXPLICIT_ACCESSW entry{};
+        entry.grfAccessPermissions = GENERIC_ALL;
+        entry.grfAccessMode = GRANT_ACCESS;
+        entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(sid);
+        REQUIRE(SetEntriesInAclW(1, &entry, old_acl, &acl) == ERROR_SUCCESS);
+        REQUIRE(SetNamedSecurityInfoW(const_cast<LPWSTR>(dir.c_str()), SE_FILE_OBJECT,
+                                      DACL_SECURITY_INFORMATION, nullptr, nullptr, acl, nullptr) ==
+                ERROR_SUCCESS);
+        LocalFree(acl);
+        LocalFree(descriptor);
+        LocalFree(sid);
+        return dir;
+    };
+    const auto sandbox = folder_open_to("sandbox", L"S-1-15-3-3557520199-3666692283-3112367039-"
+                                                   L"3524159787-2791857073-3163583606-3692855932");
+    CHECK_NOTHROW(private_directory(sandbox / "child"));
+    CHECK_THROWS(private_directory(sandbox));  // the private folder itself stays the user's alone
+    const auto everyone = folder_open_to("everyone", L"S-1-1-0");
+    CHECK_THROWS(private_directory(everyone / "child"));
+}
+#endif
 
 TEST_CASE("firmware temporary reservations and persistent per-user defaults are private") {
     using namespace chudware::firmware;
