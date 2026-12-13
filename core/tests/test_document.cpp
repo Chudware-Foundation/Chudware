@@ -8477,7 +8477,7 @@ TEST_CASE("validate: a rejected selector slot teaches the whole grammar, incl. q
     auto teaches_query = [](const std::string& e) {
         CHECK(e.find("\"of\":\"edge\",\"parallel\":\"z\"") != std::string::npos);
         CHECK(e.find("query keys: of(face|edge, default face)") != std::string::npos);
-        CHECK(e.find("perpendicular, pick, near, count, index") != std::string::npos);
+        CHECK(e.find("perpendicular, normal, axis, radius, pick, near, count, index") != std::string::npos);
         CHECK(e.find("describe_part") != std::string::npos);
     };
 

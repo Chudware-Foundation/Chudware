@@ -620,11 +620,8 @@ def test_mated_film_renders_solved_poses_without_resolving_them(tools, tmp_path,
                 [min(point[a] for point in points) for a in range(3)], abs=1e-4)
             assert bounds["max"] == pytest.approx(
                 [max(point[a] for point in points) for a in range(3)], abs=1e-4)
-        # Filming never re-poses the assembly; its sweep is recorded as the Motion study.
-        after = cb.call("doc_tree", {"doc_id": doc})["tree"]
-        assert [s["type"] for s in after.pop("studies")] == ["motion"]
-        before.pop("studies", None)
-        assert after == before
+        # Filming leaves the document untouched: no new pose, no recorded study.
+        assert cb.call("doc_tree", {"doc_id": doc})["tree"] == before
     finally:
         cb.call("doc_close", {"doc_id": doc})
         cb.call("doc_close", {"doc_id": part})
