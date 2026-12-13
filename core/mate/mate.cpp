@@ -6,6 +6,8 @@
 #include "sim/numpy_rng.h"
 #include "solver/nsolve.h"
 
+#include <Eigen/Sparse>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1922,6 +1924,54 @@ void fill_free_motion(const std::map<std::string, CompFrame>& frames,
 
 }  // namespace
 
+// --------------------------------------------------------------------------- least travel
+//
+// A mate leaves some directions free, and satisfying it says nothing about them: a pin
+// given only a concentric mate may end up anywhere along its axis, because the solve
+// tilts and slides a part together on its way in. Slide every free component back towards
+// `t0`, where it was placed, as far as the mates let it. Rotations are held, so the
+// mates are linear here and one projection onto their null space is enough.
+VectorXd slide_back(const std::vector<Builders>& builders,
+                    const std::map<std::string, CompFrame>& frames, const VectorXd& x) {
+    VectorXd travel = VectorXd::Zero(x.size());
+    for (const auto& [id, frame] : frames) {
+        if (frame.fixed) continue;
+        for (int k = 0; k < 3; ++k) travel(frame.t_idx[k]) = x(frame.t_idx[k]) - frame.t0[k];
+    }
+    if (travel.cwiseAbs().maxCoeff() < 1e-6) return x;
+
+    // Minimise |travel + s|^2 with J s = 0 held by a stiff penalty; s = 0 for rotations.
+    constexpr double kStiffness = 1e10;
+    std::vector<bool> slides(x.size(), false);
+    for (const auto& [id, frame] : frames)
+        if (!frame.fixed)
+            for (int k = 0; k < 3; ++k) slides[frame.t_idx[k]] = true;
+    std::vector<Eigen::Triplet<double>> entries;
+    int rows = 0;
+    for (const Builders& b : builders) {
+        const std::vector<int>& idx = b.builder->idx();
+        if (idx.empty()) continue;
+        VectorXd local(idx.size());
+        for (std::size_t i = 0; i < idx.size(); ++i) local(i) = x(idx[i]);
+        const MatrixXd J = b.jfunc(local);
+        for (Eigen::Index c = 0; c < J.cols(); ++c)
+            if (slides[idx[c]])
+                for (Eigen::Index r = 0; r < J.rows(); ++r)
+                    if (J(r, c) != 0.0) entries.emplace_back(rows + r, idx[c], J(r, c));
+        rows += static_cast<int>(J.rows());
+    }
+    Eigen::SparseMatrix<double> J(rows, x.size()), A(x.size(), x.size());
+    J.setFromTriplets(entries.begin(), entries.end());
+    A.setIdentity();
+    A += kStiffness * Eigen::SparseMatrix<double>(J.transpose() * J);
+    const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(A);
+    if (ldlt.info() != Eigen::Success) return x;
+    // The penalty leaks nanometres into constrained directions; leave those untouched.
+    const VectorXd step = ldlt.solve(-travel).unaryExpr(
+        [](double s) { return std::abs(s) < 1e-5 ? 0.0 : s; });
+    return step.allFinite() ? VectorXd(x + step) : x;
+}
+
 // --------------------------------------------------------------------------- exposed helpers
 
 Vector3d unit(const Vector3d& v) {
@@ -2254,6 +2304,16 @@ MateSolveResult solve_mates(const json& components, const json& mates,
                 x = best.x;
                 res_converged = best.converged;
                 max_res = best.max_residual;
+            }
+        }
+    }
+    if (res_converged && !drag_opt && system.n_vars() > 0) {
+        const VectorXd slid = slide_back(builders, frames, x);
+        if (slid != x) {
+            const auto settled = system.solve(slid, eff_tol, max_iter, time_budget_ms);
+            if (settled.converged) {
+                x = settled.x;
+                max_res = settled.max_residual;
             }
         }
     }

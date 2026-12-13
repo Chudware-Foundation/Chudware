@@ -99,6 +99,36 @@ TEST_CASE("peg-in-hole leaves exactly one DOF") {
         CHECK(s["status"].get<std::string>() == "ok");
 }
 
+TEST_CASE("mates leave a part where it was placed along the directions they do not control") {
+    // A stack held by concentric mates only, moving part named first and second.
+    const double z[] = {10.0, -60.0, 180.0};
+    for (const bool moving_first : {true, false}) {
+        CAPTURE(moving_first);
+        json components = json::array({{{"id", "c0"}, {"transform", ident16()}, {"fixed", true}}});
+        json mates = json::array(), geometry = json::array();
+        for (int i = 1; i <= 3; ++i) {
+            const std::string id = "c" + std::to_string(i), on = "c" + std::to_string(i - 1);
+            const std::string mate = "m" + std::to_string(i);
+            components.push_back({{"id", id}, {"fixed", false},
+                                  {"transform", xform({120.0 * i, -90.0, z[i - 1]}, {0, 0, 0})}});
+            json refs = json::array({{{"component", id}}, {{"component", on}}});
+            if (!moving_first) std::swap(refs[0], refs[1]);
+            mates.push_back({{"id", mate}, {"type", "concentric"}, {"align", "aligned"}, {"refs", refs}});
+            for (int r = 0; r < 2; ++r)
+                geometry.push_back(geom_entry(mate, r, "axis", {0, 0, 6}, {0, 0, 1}, {0, 0, 1}, 4.0));
+        }
+        const json out = solve_mates_json(
+            {{"components", components}, {"mates", mates}, {"resolved_geometry", geometry}});
+        REQUIRE(out["converged"].get<bool>());
+        for (int i = 1; i <= 3; ++i) {
+            const auto M = out["transforms"]["c" + std::to_string(i)].get<std::vector<double>>();
+            CHECK(std::abs(M[3]) < 1e-6);
+            CHECK(std::abs(M[7]) < 1e-6);
+            CHECK(M[11] == doctest::Approx(z[i - 1]).epsilon(1e-6));
+        }
+    }
+}
+
 TEST_CASE("redundant concentric is not over-defined") {
     json components = json::array();
     components.push_back({{"id", "k1"}, {"transform", ident16()}, {"fixed", true}});

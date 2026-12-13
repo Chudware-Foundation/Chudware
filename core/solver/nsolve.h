@@ -132,6 +132,11 @@ public:
     // constraint can produce a step of thousands of mm that still lowers the cost by
     // a hair and is therefore accepted. The mate solver caps translation by a
     // fraction of the assembly's size and rotation by a fraction of a turn.
+    //
+    // The limits also say how the variables compare (25 mm ~ 0.5 rad), which the damping
+    // uses as a floor. Scaled by the Jacobian alone, a direction no constraint controls
+    // is damped by almost nothing, so a hair of coupling sends it far along its freedom:
+    // a pin held only by a concentric mate slid hundreds of mm down its own axis.
     void set_step_limits(const Eigen::VectorXd& limits) { step_limit_ = limits; }
 
     // Levenberg-Marquardt solve with adaptive damping. x0 empty uses the

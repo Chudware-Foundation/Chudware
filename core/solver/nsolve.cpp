@@ -419,6 +419,9 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
         sparse_jacobian.resize(bs.n_rows + n_vars(), n_vars());
         sparse_rhs.setZero(bs.n_rows + n_vars());
     }
+    Eigen::VectorXd damping_floor = Eigen::VectorXd::Constant(n_vars(), 1e-12);
+    if (step_limit_.size() == n_vars() && step_limit_.minCoeff() > 0.0)
+        damping_floor = (step_limit_.maxCoeff() / step_limit_.array()).square();
     for (it = 1; it <= max_iter; ++it) {
         Eigen::MatrixXd JtJ;
         Eigen::VectorXd g, diag;
@@ -455,7 +458,7 @@ Eigen::VectorXd System::lm(const Eigen::VectorXd& x_in, const BlockSet& bs,
         }
         const std::size_t jacobian_entries = entries.size();
         const double largest_diagonal = diag.maxCoeff();
-        diag = diag.cwiseMax(1e-12);  // scale-invariant damping basis
+        diag = diag.cwiseMax(damping_floor);  // scale-invariant damping basis
         // FreeCAD-planegcs-style initial damping: normalize the opening step to the
         // problem scale (tau * max(diag(JtJ)), tau = 1e-4). A fixed 1e-4 over-steps
         // when numeric-Jacobian conic/tangent blocks make the normal matrix tiny
