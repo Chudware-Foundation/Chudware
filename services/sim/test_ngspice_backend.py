@@ -93,7 +93,7 @@ def test_degrade_without_ngspice() -> None:
     try:
         assert not ng.ngspice_available()
         st = ng.ngspice_status()
-        assert st["installed"] is False and "dnf install ngspice" in st["install_hint"]
+        assert st["installed"] is False and "ngspice" in st["install_hint"]
 
         res = simulate(_divider(), {"analyses": [{"type": "op"}],
                                     "probes": ["V(OUT)"]}, backend="ngspice")

@@ -44,6 +44,8 @@ from typing import Any, Optional
 # Analyses this backend can hand to ngspice; anything else stays on MNA.
 SUPPORTED_ANALYSES = {"op", "dc", "tran", "ac", "tf"}
 
+_INSTALL = ("get it from https://ngspice.sourceforge.io/download.html and put its bin folder on PATH"
+            if os.name == "nt" else "sudo dnf install ngspice / sudo apt install ngspice")
 _TIMEOUT_S = float(os.environ.get("CHUDWARE_NGSPICE_TIMEOUT_S", "60"))
 
 # --------------------------------------------------------------------------- detection
@@ -95,7 +97,7 @@ def ngspice_status() -> dict:
         "purpose": ("optional SPICE backend for ecad_simulate/ecad_tf "
                     "(vendor .SUBCKT/.MODEL libraries the internal MNA solver can't run)"),
         "install_hint": "" if path else
-            "sudo dnf install ngspice   (or set CHUDWARE_NGSPICE=/path/to/ngspice)",
+            _INSTALL + "   (or set CHUDWARE_NGSPICE=/path/to/ngspice)",
         "fallback": "internal MNA solver (backend='mna', the default) — always available",
     }
 
@@ -126,7 +128,7 @@ def resolve_backend(requested: str, circuit: dict, study: dict) -> tuple[str, st
     if not ngspice_available():
         if req == "ngspice":
             return "mna", ("ngspice is not installed on this machine — degraded to the "
-                           "internal MNA solver. Install: sudo dnf install ngspice "
+                           f"internal MNA solver. Install: {_INSTALL} "
                            "(or set CHUDWARE_NGSPICE).")
         # auto: mna is the honest default when ngspice is absent
         note = ""
