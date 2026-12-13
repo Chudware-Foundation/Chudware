@@ -7863,6 +7863,42 @@ def _cut_batch_feature_ids(ops: list, id_map: dict) -> Optional[list]:
     return cuts or None
 
 
+def _stray_near_picks(ops: list, id_map: dict, bbox: Any) -> dict:
+    """Features whose ref is "whatever is nearest" a point well outside the part, by id.
+
+    Such a pick is a guess about where the part is, and the engine still answers it: a fillet
+    asked for the inside corner of a bracket that extends the other way landed on an outer
+    edge, with nothing said. A query with any other condition may aim from outside on purpose.
+    """
+    if not isinstance(bbox, dict) or not (bbox.get("min") and bbox.get("max")):
+        return {}
+    lo, hi = bbox["min"], bbox["max"]
+    stray: dict = {}
+    for i, op in enumerate(ops):
+        if not isinstance(op, dict) or op.get("op") not in ("add_feature", "edit_feature"):
+            continue
+        body = op["feature"] if isinstance(op.get("feature"), dict) else op
+        refs = body.get("refs")
+        fid = op.get("id") if op["op"] == "edit_feature" else id_map.get(f"${i}")
+        for ref in (refs.values() if isinstance(refs, dict) else ()):
+            for query in (ref if isinstance(ref, list) else [ref]):
+                near = query.get("near") if isinstance(query, dict) else None
+                if (not isinstance(near, list) or len(near) != 3
+                        or not all(isinstance(v, (int, float)) for v in near)
+                        or not set(query) <= {"of", "kind", "surf", "near", "count"}):
+                    continue
+                gap = math.dist(near, [min(max(v, a), b) for v, a, b in zip(near, lo, hi)])
+                if gap > 0.1 * math.dist(lo, hi):
+                    spans = ", ".join(f"{axis} {a:g}..{b:g}" for axis, a, b in zip(
+                        "xyz", (round(v, 3) + 0.0 for v in lo), (round(v, 3) + 0.0 for v in hi)))
+                    stray[fid] = (
+                        f"near {near} is {gap:.3g} mm outside the part, which spans {spans}, so "
+                        f"the nearest {query.get('of', 'face')} to it is a guess. Give a point "
+                        "on the one you mean (plane.front extrudes toward -Y), or name it with "
+                        "side / parallel / normal.")
+    return stray
+
+
 def _cut_warnings(cut_ids: list, rows: list, before_vol: Any, after_vol: Any,
                   before_solids: Any, after_solids: Any) -> Optional[dict]:
     """The Python safety net for cuts that hit the wrong body (HERC audit §5).
@@ -8934,6 +8970,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 bodies = (r.get("tess") or {}).get("bodies", [])
                 ok = (r.get("ok") is not False and "rejected_tree" not in r
                       and (all(s.get("ok") for s in fs) if fs else True))
+
+                if ok:
+                    stray = _stray_near_picks(ops, r.get("id_map") or {},
+                                              (r.get("exact") or {}).get("bbox"))
+                    for feature in feats:
+                        if feature["id"] in stray:
+                            feature.update(ok=False, error=stray[feature["id"]])
+                            ok = False
 
                 # READBACK: the engine reports an asm_edit_component pose as applied even
                 # when the mate-solve warm start (Session::asm_warm) overwrote it on the

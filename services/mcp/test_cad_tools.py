@@ -6009,3 +6009,25 @@ def test_a_failed_batch_names_the_sketch_that_crosses_itself():
     built, _ = _call("add_features", {"doc_id": doc, "ops": [sketch, extrude]})
     assert built["ok"] is True, built
     assert "crosses itself" in json.dumps(built), built
+
+
+def test_a_nearest_pick_from_outside_the_part_is_refused():
+    doc = _call("new_part", {"name": "stray_near", "fresh": True})[0]["doc_id"]
+    box = _call("add_features", {"doc_id": doc, "ops": [{"op": "add_feature", "feature": {
+        "type": "box", "name": "Block", "params": {"length": 60, "width": 40, "height": 10}}}]})[0]
+    assert box["ok"], box
+
+    def fillet(query):
+        return _call("add_features", {"doc_id": doc, "ops": [{"op": "add_feature", "feature": {
+            "type": "fillet", "name": "Round", "params": {"type": "constant", "radius": 1},
+            "refs": {"edges": query}}}]})[0]
+
+    top = box["bbox"]["max"][2]
+    refused = fillet({"of": "edge", "near": [0, 60, top], "count": 1})
+    assert not refused["ok"] and refused["rolled_back"], refused
+    assert "40 mm outside the part" in refused["error"], refused["error"]
+    tree = cb.call("doc_tree", {"doc_id": doc})["tree"]["features"]
+    assert [f["name"] for f in tree] == ["Block"]
+    # Another condition means the direction was deliberate; a point on the edge is exact.
+    assert fillet({"of": "edge", "side": "top", "near": [0, 60, top], "count": 1})["ok"]
+    assert fillet({"of": "edge", "near": [0, -20, top], "count": 1})["ok"]
