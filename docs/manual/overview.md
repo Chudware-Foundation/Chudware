@@ -1,647 +1,108 @@
 # Overview
 
 ```text
-Chudware MODELING GUIDE (C++ parametric engine — same as the desktop app).
+Chudware OPERATION INDEX (C++ parametric engine). The full compendium is paged:
+  cad_guide('ops_workflow')  workflow, render/measure/save/export discipline, primitive
+                             placement, geometry query grammar (~19 KB)
+  cad_guide('ops_features')  every add_feature family with params/refs (~25 KB)
+  cad_guide('ops_sketch')    sketch ops, edit_feature, worked examples (~12 KB)
+  cad_guide('ops_vocab')     the live engine vocabulary printed below
+  cad_guide('ops_full')      all of the above in one reply (~60 KB, may exceed a client limit)
+  cad_guide('add_features')  the complete mutation reference (batch shapes, replies)
 
-WORKFLOW
-  1. new_part(name)                         start an editable part document.
-  2. add_features([ ...ops... ])            build with standard features (vocabulary below).
-                                            Returns per-feature status + body count + volume
-                                            so you can see a dropped cut or a stray body.
-                                            A raw running reply is a job handoff: wait_job(job_id),
-                                            then inspect result. The checked helper joins auto-backgrounded jobs.
-                                            A `sketch` feature should carry geometric RELATIONS
-                                            (coincident/horizontal/parallel/tangent/...) + DRIVING
-                                            DIMENSIONS, not loose geometry; check_sketch("s1")
-                                            reports dof + conflicts so you can reach fully-defined.
-     preflight_ops(ops)                     OPTIONAL but recommended before big edits: dry-runs
-                                            the planned ops on a shadow clone — checks dangling
-                                            refs, impossible fillets, hole-through-nothing, and
-                                            downstream feature breaks — WITHOUT touching the live
-                                            doc. Returns aicad.preflight/1 with advisory_items.
-                                            A fail verdict is advisory (never blocks); add_features
-                                            runs preflight automatically on non-trivial batches.
-                                            A suppressed run (trivial batch, CHUDWARE_PREFLIGHT=0,
-                                            or a preflight error) returns verdict "skipped" with
-                                            the reason in skipped/skipped_detail.
-                                            It uses the SAME normalization and sketch
-                                            auto-definition as add_features. Pass the same
-                                            auto_define=False to both when leaving sketches free.
-                                            An invalid fillet/chamfer solid is rejected even if
-                                            OCCT reports construction success. Atomic failure keeps
-                                            the prior live tree/revision; structural_findings uses the
-                                            rejected candidate and native feature error. No model is
-                                            called on failure; regen_diagnose proposes a fix on request.
-  3. render_part()                          SEE it — ONE call returns a 2x2 grid of the four
-                                            most useful complementary shots (the planner
-                                            measures ~200 cameras in the engine and picks the
-                                            set that shows the most), faces SID-tagged, and a
-                                            caption: what each tile shows, faces NO tile sees
-                                            (by sid), tag legend. render_part(target="f2")
-                                            frames the grid on that feature (painted, rest
-                                            dimmed; a SECTION tile with ghosted outline when it
-                                            is internal). render_part(view="right" |
-                                            {"azimuth":30,"elevation":20} | "auto") = one
-                                            single shot instead. distance=0 or null auto-fits;
-                                            target="k9" selects an assembly component.
-                                            render_views() = the planner's
-                                            7-view set (views=[...] for a fixed drawing set);
-                                            contact_sheet() = the 4-view grid or named views.
-                                            inspect_feature(target): planner close-ups +
-                                            whole-part context with dims and a describe_part
-                                            excerpt; inspect_part(target) one framed close-up;
-                                            look_around(target) N planner angles. Numbers
-                                            first — do not render after every mutation.
-  4. measure_part() / query_geometry(q)     volume_mm3 is also top-level; mass properties
-                                            including mass_g remain under result["mass"].
-                                            inspect_section reports the whole plane even when
-                                            given a visual target_center hint; explore faces/edges.
-     set_material("aluminum" | {color,...})  store a named engineering material + matching
-                                            appearance (explicit colour dicts are visual-only).
-  5. run_fea_static(...) / run_cfd_flow(...) prove it (see cad_guide("simulation")).
-  6. Native .step+ persistence              Agent edits persist automatically unless human
-                                            edits are pending. save_part(path=...) chooses
-                                            an explicit editable destination when needed.
-  7. export_part(fmt) / make_drawing()      hand off an interchange/mesh file or drawing.
-     export_part(fmt="draw+", doc_id=<drawing_id>, path="sheet.draw+") saves a standalone
-     native drawing; save_part instead takes its open source part/assembly.
+LOOP: new_part(name) -> add_features([{"op":"add_feature","feature":{...}}, ...]) ->
+render_part() -> measure_part()/query_geometry() -> simulate -> export_part()/make_drawing().
+Units mm and degrees; dimensions are {"value":n,"expr":null}; "$N" names op N of the SAME call,
+"fN" a feature from get_part.
 
-Prefer structured geometry queries: {"of":"face","side":"top"} for the top face,
-{"of":"edge","parallel":"z"} for vertical edges. Simple side words and recognized
-tokens are accepted, but free prose does not preserve arbitrary conditions or
-coordinates. Inspect matches with query_geometry before editing; use explicit
-near/count/pick predicates when needed. cad_guide("review") explains the annotated render.
+FEATURE TOPICS (cad_guide(<name>)):
+  primitives (box, cylinder, sphere, cone, torus) | sketch, planes, regions |
+  extrude, revolve, loft, sweep, helix, rib, split | fillet, chamfer, shell |
+  hole, thread, pattern, mirror, transform | sheetmetal, sm_relief, weldment (weld_member),
+  surfacing | text, airfoil, hardware | material | assembly, asm_edit_component.
+  draft and standard_part are covered in cad_guide('ops_features').
 
-ASYNCHRONOUS SHARED WORK
-  Agents may edit the same or different documents without exclusive custody.
-  Explicit delegation settings govern the depth cap. Without a setting, an explicit
-  request to use subagents can enable delegation for the turn.
-  Pass doc_id explicitly in delegated/shared work; each embedded agent otherwise
-  has its own current part. A bare call never adopts another agent's AI document.
-  list_parts() plus an explicit doc_id joins existing work without changing the
-  human's viewport. Closed handles refuse rather than redirecting to another part.
-  Live turns retain opened, attached or read documents between tool calls. If a
-  doc_not_found gives an exact import_part(path=..., resume=True), use that saved
-  file; otherwise check recover_parts(all=True) before reopening an older file.
-  The engine serializes atomic edit batches in arrival order. A later valid edit
-  to the same feature wins; this is not a semantic merge. Read current geometry
-  before dependent edits, share feature ids and interfaces, and verify the combined
-  part after writers finish. Coordination-board claims are optional work notices,
-  never permission or a reason to wait for release. Save the final native revision.
+PITFALLS (details in the topics above):
+  - Primitives are CENTRED on `at`; centered:false puts a box corner / cylinder base at `at`.
+    A boss fuses into every body it touches; mode:"cut" subtracts from the CURRENT (last
+    built) body only; merge:false keeps a separate body. A boss that adds no material or a
+    cut that removes none is refused.
+  - plane.top/front/right pass through the origin; normals +Z / -Y / +X. A sketch `offset`
+    and a blind extrude run along that normal (plane.front goes toward -Y).
+  - A blind cut starts along the sketch normal; params.flip:true reverses it. Without flip,
+    the engine retries the other direction only when the first removes no material.
+  - Region centroid picks choose one closed-loop region, voids included: omit centroid for
+    tubes/washers (cad_guide('regions')).
+  - transform targets body:"fN" (or "$N" in the same call), never b1..bN ids or refs.body.
+  - STL export reports validation_stages and names the face and coordinates of a refused
+    facet; fix the model there (cad_guide('ops_workflow')).
 
-EMBEDDED PYTHON EVAL
-  Await CAD calls and check ok:false before reading success-only keys. Tool replies
-  have different shapes: inspect the returned object rather than assuming fields from
-  another tool. Forwarding helpers use a positional-only selector:
-    async def cad(tool_name, /, **args):
-  This leaves name= (and even tool_name=) available inside **args for the CAD tool.
-  The edit-part skill includes the complete checked transport helper. Its
-  details.xdev.inner is already decoded: structured results are objects or arrays,
-  while cad_guide and cad_skill results are plain text. Do not JSON-decode strings.
-  The helper joins auto_backgrounded jobs and loads structured _truncated.full_result
-  and spilled text JSON before checking ok or using fields. Recover the saved reply,
-  not a second execution.
-  Prefer summary/feature-filtered get_part reads; print only needed fields.
-  Inspect diagnostic findings even when a completed validation reports ok:false.
-  Reading or writing an inactive CAD xd:// device enables it for the conversation,
-  subject to tool policy. Discover names with list_tool_categories. If explicitly using
-  enable_tools, wait for it to succeed before using that device in another call.
 
-PRESENTATION & SAVE DISCIPLINE
-  The part you create or edit opens in the viewport by itself, and only the newest AI
-  part stays open: older AI parts close (they stay live and reachable from Artifacts),
-  so build in one document at a time. The user's own parts, parts they have edited
-  and a tab they closed by hand are never closed or reopened by this, and unsaved
-  user edits keep the viewport. show_in_app(doc_id) brings back a part you are not
-  editing; it does not save or take editing custody.
-  Documents the user opens themselves remain live and keep receiving your edits.
-  Agent edits persist automatically unless human edits are pending; never ask the user
-  to save AI work. AI recovery is automatic when the backing file is unchanged; conflicts
-  are retained for agent recovery. External file rewrites refresh open documents unless
-  human edits require conflict resolution. Use save_part for an explicit destination;
-  close_part(discard=True), also close_part(save=False), discards scratch docs.
-  Sharing edits or presenting a document never requires exclusive ownership.
-  Relative import_part/save_part/export_part paths (e.g. "parts/redesign/base.step+") use
-  the selected workspace: request-scoped CHUDWARE_PROJECT_DIR, then CHUDWARE_FS_ROOT, independent of
-  worker cwd or continuation. A selected nested workspace is not widened to a parent
-  project/repository. Without a valid project root, pass an absolute path. Absolute
-  and "~" destinations may be outside the workspace, but credential/key locations
-  are refused after resolving symlinks. Pathless saves keep an existing native file
-  in place, otherwise use CHUDWARE_PROJECT_SAVE_DIR (temp only with no project).
-  Native STL export refuses collapsed facets or a source-solid mesh that is not closed
-  and consistently oriented in the serialized output. validation_stages separates passed
-  facet checks from the explicitly skipped B-rep round-trip; it is not mesh reimport proof.
-  It does not heal geometry or weld nearby points. Inspect the source/export conditions
-  rather than deleting triangles or claiming an unchecked mesh is print-ready.
-
-PRIMITIVE PLACEMENT & ORIENTATION (box / cylinder / sphere / cone / torus)
-  A primitive is built CENTRED ON THE ORIGIN and then placed. These are the placement keys,
-  and they live at FEATURE level — beside "type"/"name"/"params", NOT inside params:
-    at         [x,y,z] absolute, OR a geometry query to sit on existing geometry:
-               {"of":"face","side":"top"} centres the primitive on that face.
-    at_offset  [dx,dy,dz] world-axis nudge applied ON TOP of `at` (boss raised 10 mm above
-               the face it sits on: at_offset:[0,0,10]).
-    axis       [x,y,z] or "+x"/"-x"/"+y"/"-y"/"+z"/"-z" — orients the primitive's local +Z.
-               Default [0,0,1] (straight up) = the historical behaviour. This is how you get
-               a SIDEWAYS cylinder/cone/box without falling back to sketch+extrude.
-    centered   false = the natural base/corner sits at `at` (box corner, cylinder/cone base
-               centre) instead of the centroid. Default true.
-    mode       "new" starts a body | "add"/"boss" fuses (default) | "cut" subtracts.
-               Primitive params.mode also accepts the existing boolean aliases:
-               new_body/newbody/none -> new; union/join/fuse/merge/weld -> boss;
-               subtract/difference/remove -> cut. Prefer canonical modes.
-    merge      false = start a NEW body instead of fusing; overrides a valid mode.
-  Transform order: build centred -> rotate local +Z onto `axis` about the origin -> apply the
-  `centered:false` base offset ALONG THE ROTATED AXIS -> translate by `at` -> add `at_offset`.
-
-  WRONG  {"type":"cylinder","name":"DrainSpout","params":{...},
-          "placement":{"origin":[200,0,40],"direction":[1,0,0]}, "boolean":"union"}
-  RIGHT  {"type":"cylinder","name":"DrainSpout","params":{...},
-          "at":[200,0,40], "axis":[1,0,0], "centered":false, "mode":"boss"}
-  A handful of dialect spellings (placement.origin/position/location/point, placement.
-  direction/axis/normal/dir, feature-level position/location/origin/direction/dir/normal/
-  orientation, boolean/operation "union"|"cut"|"new") are rewritten into the canonical keys
-  above for you — but write the canonical keys. ANY OTHER unrecognised feature-level key is a
-  HARD ERROR that names the offending key and lists the accepted ones. It is never silently
-  dropped, so a placement typo now fails loudly instead of quietly building the primitive at
-  the origin, buried inside the part ("boss added no material").
-
-  ── WORKED EXAMPLE: bucket body + SIDEWAYS drain spout ────────────────────────────────
-
-    new_part('mud_saver_bucket')
-    add_features([
-      {"op":"add_feature","feature":{"type":"cylinder","name":"Body",
-         "params":{"radius":{"value":165,"expr":null},"height":{"value":300,"expr":null}}}},
-      {"op":"add_feature","feature":{"type":"cylinder","name":"DrainSpout",
-         "params":{"radius":{"value":25,"expr":null},"height":{"value":60,"expr":null}},
-         "at":[150,0,-100], "axis":[1,0,0], "centered":false, "mode":"boss"}}])
-    render_part()                 # see the spout stick out the side
-
-  The spout's `at` must START INSIDE the wall (x=150 < the body's r=165) so the boss actually
-  intersects the body — a boss that adds no material is REJECTED, not silently ignored.
-
-GEOMETRY QUERY GRAMMAR (query_geometry, refs.*, at:{...}, FEA fixtures/loads, asm_mate)
-  Prefer a STRUCTURED OBJECT; a bare side word like "top"/"+z" also works:
-    of             "face" | "edge".  OPTIONAL — defaults to "face".
-    side           top | bottom | left | right | front | back, or "+z"/"-x"/... — which way
-                   it faces. With pick "largest"/"smallest": the largest face facing that way.
-    surf           faces "flat" | "round" (any curved), or cylindrical/conical/spherical/
-                   toroidal; edges "straight" | "round" (or exact line/circle).
-    parallel       "z" | "x" | "y" | [x,y,z] — the direction the geometry runs along.
-    perpendicular  same value forms — keep only geometry perpendicular to that direction.
-                   NOTE a face's direction is its NORMAL, an edge's is the way it RUNS. So a
-                   VERTICAL WALL FACE is perpendicular:"z" (its normal is horizontal) while a
-                   VERTICAL EDGE is parallel:"z".
-    pick           largest | smallest | longest | shortest | inner | outer — narrow a
-                   multi-match to the one you mean (also "index":[i]).
-    near           [x,y,z] (+ "count") — the face/edge nearest a point ON it (or at its
-                   centroid), measured to the actual geometry: a point on a flange rim picks
-                   the rim, not a bolt hole whose centre is closer. On a shared edge of two
-                   faces the face whose centroid is nearer wins.
-  Examples:
-    {"of":"face","side":"top"}                                the top face
-    {"of":"face","surf":"round","pick":"outer"}               the outer cylindrical wall
-    {"of":"edge","surf":"line","parallel":"z"}                the vertical straight edges
-    {"of":"face","surf":"flat","perpendicular":"z"}           the upright flat wall faces
-  Token phrases can express simple side/surface/orientation/pick predicates, but are
-  not arbitrary natural-language queries. For "the outer cylindrical wall near x=200",
-  state near:[200,y,z] explicitly in the query; prose coordinates do not narrow it.
-  EXPLORE first with describe_part() / query_geometry({"of":"face"}) / hover(sid),
-  then SELECT with a structured query built from the keys above.
-
-================================================================================
-DOC OPS CHEATSHEET. You emit a JSON array of document ops. Units mm / degrees.
-Dimension params are objects: {"value": <num>, "expr": null}. A later op refers to a feature
-created earlier IN THE SAME ARRAY as "$<index>" (0-based op position); refer to existing tree
-features by their id (e.g. "f1").
-
-NATIVE FORMAT — Chudware's native, editable file is .step+. It stores the WHOLE parametric feature
-tree plus its simulation studies (and any 2D drawings) in one container the app reopens fully
-editable. Save deliverables as .step+ so the user keeps an editable part; a plain STEP/STL is a
-flattened export (geometry only — no feature history, no studies).
-
-PICK THE RIGHT FEATURE — model like a person would, with standard editable features. Do NOT
-approximate a curved or organic body with a stack of boxes.
-  - Round/curved body that is the same all the way around an axis (bottle, vase, fuselage, nozzle,
-    knob, wheel)            -> SKETCH the half-profile + REVOLVE it about an axis.
-  - Shape that blends between different cross-sections (boat hull, wing, blended duct, turbine
-    blade, transition)      -> SKETCH each cross-section on its own plane + LOFT through them.
-  - Constant cross-section that follows a path (pipe, handle, gasket, extruded rail, spring/thread)
-                            -> SKETCH the profile + a path + SWEEP (for a spring/coil/thread: a
-                            HELIX feature as the path — no sketch needed for the coil path).
-  - Thin support web bridging two walls (gusset, rib, stiffener)
-                            -> open sketch contour (just the web outline) + RIB.
-  - Taper a wall for moulding/casting (draft angle, tapered extrusion wall)
-                            -> build the base shape first, then add a DRAFT feature on the wall faces.
-  - Combine or subtract two separately-built bodies
-                            -> BOOLEAN (fuse/cut/common) referencing the two feature ids.
-  - Slab / boss / pocket with a flat 2D outline (bracket, plate, rib, gusset) -> SKETCH + EXTRUDE.
-  - Repeated holes/bosses (bolt circle, vent grid)  -> make ONE, then LINEAR/CIRCULAR PATTERN it.
-  - Symmetric feature                                -> make one side, then MIRROR it.
-  - Folded constant-thickness metal (bracket, enclosure, chassis, tray) -> SHEET METAL: sm_base_flange
-    then sm_edge_flange / sm_hem / sm_jog bends (see cheatsheets/sheetmetal).
-  - Welded frame from stock tube/angle/channel/beam (chassis, rack, railing) -> WELDMENTS: sketch the
-    member path, then weld_member with a profile (see cheatsheets/weldment).
-  - Freeform / blended thin-wall shell or cover a solid can't make cleanly -> SURFACING: loft/sweep a
-    surface, then surf_thicken it into a wall (see cheatsheets/surfacing).
-  - Aerofoil / wing section                          -> AIRFOIL sketch entity (see cheatsheets/airfoil).
-  - A plain rectangular/cylindrical block            -> a primitive (box/cylinder) is fine.
-Use a raw `script` feature ONLY when no combination of the features below can express the geometry.
-
-READ THE RESULT — inspect `changes`, feature status and warnings before building on a mutation.
-Display-derived volume and its delta are approximate; a delta is omitted when no revision-correct
-baseline exists. `bore_faces_delta` counts cylindrical bore faces, not physical holes.
-`body_count` counts physical solids; `logical_member_count` counts compiled logical members.
-`changes.bbox_mm` is the whole part's overall size. Use measure_part for B-rep mass properties
-under `result["mass"]`, including `volume_mm3` and `mass_g`; verify critical geometry.
-Overlap warnings compare raw pre-boolean tools, not measured material removed or added.
-
------------------------------------------------------------------ ADD geometry (op "add_feature")
-
-PRIMITIVES — box/cylinder/sphere/cone/torus. Centered on the origin by default; an optional
-`at:[x,y,z]` MOVES the primitive (and `centered:false` puts its base/corner at `at`). `mode`
-"boss"|"cut" and `merge` combine it with the running body (a cylinder mode:"cut" bores a hole).
-  box {length,width,height}   cylinder {radius,height}   sphere {radius}
-  cone {r1,r2,height}         torus {major_r,minor_r}     +optional {at:[x,y,z], centered:false}
-  RELATIONAL `at` — instead of coordinates, `at` can be a face/edge QUERY: the primitive
-  centres on that geometry. `at:{"of":"face","side":"top"}` = on the top face. Add
-  `at_offset:[dx,dy,dz]` to nudge in world axes (e.g. a boss raised 10mm: at_offset:[0,0,10]).
-
-SKETCH + a 2D-profile feature — this is how you make anything that is not a bare primitive.
-  1) add_feature type "sketch", refs.plane = "plane.top" | "plane.front" | "plane.right"
-     (canonical names). plane.top = XY (+Z up), plane.front = XZ, plane.right = YZ.
-     SKETCH ON AN EXISTING FACE: set refs.plane to a face QUERY — e.g. {"of":"face","side":
-     "top"} ("sketch on the top face"). Your 2D origin (0,0) is then the CENTRE of that face,
-     so draw relative to it — no need to know its world height. Optional `offset`:<mm> lifts
-     the sketch plane along the face/datum normal (a sketch N mm above a face).
-     ⚠ For a BOSS on top of an existing part, sketch on the FACE ({"of":"face","side":"top"}),
-     NOT "plane.top": primitives are CENTRED on the origin, so plane.top cuts through the
-     MIDDLE of a box — a boss sketched there extrudes INTO the part and adds nothing.
-  2) sketch_add_entity ops (refer to the sketch as "$<its op index>"). Entity types:
-        circle {center:[x,y], radius}      line {p1:[x,y], p2:[x,y]}
-        arc {center:[x,y], radius, start:<deg>, end:<deg>, ccw:<bool>}      point {p:[x,y]}
-        rectangle {center:[x,y], width, height}  — PREFERRED way to make a rectangle (1 op,
-                expands to 4 closed lines). Also {corner1:[x1,y1], corner2:[x2,y2]}. width/height
-                accept bare numbers or {"value":N,"expr":null}. (4 separate lines still work.)
-        spline {points:[[x,y],[x,y],...]}  — a smooth curve THROUGH the points (use for organic /
-                aerofoil / cam outlines). Close a region by making the first and last point meet
-                another edge.
-        airfoil {naca:"2412" OR dat:"<path>", chord:<mm>, aoa:<deg>, points:50, closedTE:true}
-                — expands to the upper+lower aerofoil splines as one closed loop (see airfoil sheet).
-  3) Draw roughly → relations → functional driving dimensions → sketch_fully_define.
-     origin, axis.h and axis.v are valid refs. Example circle constraints:
-     {"id":"c1","type":"coincident","refs":["e1.center","origin"]},
-     {"id":"c2","type":"radius","refs":["e1"],"value":{"value":8,"expr":null}}.
-     Use unique eN/cN ids. Symmetric profiles use a construction centerline or axis.v;
-     dimension only independent half-sizes/spacing. Use real tangent arcs/lines for slots,
-     not faceted polylines/splines. Require check_sketch: dof == 0, not pinned_only,
-     no conflicts/skipped constraints. Close profiles for features that require regions, but
-     leave intentional rib and sweep paths open; revolve can auto-close a profile to its axis.
-     Never blanket-fix authored profiles or delete a partially dependent constraint wholesale.
-     add_features defaults auto_define:true after explicit intent. Staged work opts out
-     with call auto_define:false or auto_define:false on feature/params/authoring op.
-     Then explicitly define before use; initial entity coordinates are not constraints.
-  4) Turn the checked sketch into a solid with ONE of:
-     EXTRUDE  params {mode:"boss"|"cut", end:"blind"|"through_all", depth:<mm>},
-              refs.profile = [{"kind":"region","sketch":"$<idx>"|"f<id>","centroid":[x,y],"hint_index":0}]
-              (extrudes/cuts ALL the sketch's regions).
-              A blind cut starts along the sketch normal; set params.flip:true to reverse it.
-              For a simple blind cut with no explicit direction or flip, the engine tries
-              the opposite direction only when the first removes NO material. A wrong-side
-              cut that intersects material does not auto-correct. Inspect the result.
-     REVOLVE  params {mode, angle:{value:360,...}}, refs.profile = [region],
-              refs.axis = an axis datum {"kind":"datum","feature":"axis.x"|"axis.y"|"axis.z"}
-              (or a sketch line edge). The profile must lie OUTSIDE / beside the axis (offset it).
-     LOFT     params {mode}, refs.sections = [region, region, ...] (>= 2 region selectors, each
-              naming a DIFFERENT sketch on its own plane, in order). Optional params.ruled:true.
-     SWEEP    params {mode}, refs.profile = [region] (the cross-section),
-              refs.path = a selector naming the PATH sketch (an open line/arc/spline, or a `helix`).
-
-DRESS / TRANSFORM an existing body — name edges/faces with a geometry QUERY (no clicking
-needed), same vocabulary for faces AND edges. INSPECT before you ACT: when you cannot name the
-geometry with certainty, call query_geometry FIRST and build the pick from what it returns
-rather than guessing a filter. You never need a face number, an edge number, or a coordinate.
-  fillet  params {radius} refs.edges = {"of":"edge", ...}
-          VARIABLE-RADIUS: params {type:"variable", radius:r, radius2:r2} assigns the edge
-          START/END radii along OCCT's contour interpolation, not a guaranteed linear taper.
-          refs.edges accepts selectors or queries, including {"of":"edge","parallel":"z"}.
-  chamfer params {length} refs.edges = {...}
-          ASYMMETRIC: add params.length2 — leg d1=length on one incident face, d2=length2 on the
-          other (requires explicit edge picks). e.g. length=2, length2=0.5.
-  shell   {thickness} refs.remove = {"of":"face","side":"top"}   (omit remove = closed shell)
-          In add_features, shell_all:true also means a closed shell; it conflicts with selected
-          faces to remove. Omit the flag and provide refs.remove to make an open shell.
-  draft   params {angle (deg)}, refs.neutral = a planar datum OR a face query (the parting/neutral
-          plane — the hinge about which faces tilt), refs.faces = the faces to taper {"of":"face",...}
-          Optional refs.pull = an axis datum (pull direction; defaults to neutral plane normal).
-          Positive angle = narrows in the pull direction (draft inward / SolidWorks default).
-          e.g. 3° draft on all side walls of a block, neutral = bottom face:
-          {"type":"draft","name":"Draft","params":{"angle":{"value":3,"expr":null}},
-           "refs":{"neutral":{"of":"face","side":"bottom"},"faces":{"of":"face","surf":"flat"}}}
-  Query predicates (combine freely; omit all = EVERY edge/face of `of`):
-    "side": which side it's on — "top"/"bottom"/"left"/"right"/"front"/"back" (top=+Z, front=-Y;
-            signed axes "+z"/"-x"/.. also work). Keeps the faces/edges furthest that way.
-            EXCEPTION with a size pick: side+pick "largest"/"smallest" means "the largest/
-            smallest face FACING that way" — side filters to that facing, pick chooses by area
-            (so {"side":"top","pick":"largest"} finds a base's big top even when a taller
-            sliver face sits higher).
-    "surf": the shape — faces "flat"/"round" (round matches ANY curved face: cylinder/cone/sphere/
-            torus); also "cylindrical"/"conical"/"spherical"/"toroidal" for specific curved types.
-            Edges: "straight"/"round" (or exact: plane/cylinder/cone/sphere/torus, line/circle).
-    "parallel": which way it runs — "z" (="vertical"), "x", "y", or [x,y,z]. parallel:"z" = the
-            vertical corner edges of a block.
-    "pick": the size — faces "largest"/"smallest", edges "longest"/"shortest"; or
-            "inner"/"outer" to tell coaxial round geometry apart (tube inner vs outer
-            wall, bore vs rim) — e.g. {"of":"face","surf":"round","pick":"outer"}.
-    "near":[x,y,z] + "count": the N edges/faces nearest a point.  "index":[i,..]: pick by ordinal.
-  On CURVED bodies: a REVOLVE/LOFT/SWEEP body is mostly ONE freeform (B-spline) face, so
-    surf:"flat" matches it 0 times — that is correct, there are no planar faces. A `side` query on
-    such a body returns the freeform wall (the only face facing that way), not a flat cap, because
-    there is no cap. If you need selectable FLAT end faces (e.g. the rim of a tube), build the body
-    profile. Query predicates match zero or more than one? Narrow with near/count/index rather
-    than guessing which one you meant. Call query_geometry / doc_query FIRST whenever you are
-    not certain what edges/faces a part has — it returns each edge/face's shape (surf) + side so
-    you can see what will resolve before you commit a fillet/chamfer/shell/draft to it.
-
-HELIX / COIL / SPRING PATH (type "helix"). A helix is a CURVE feature — it emits no body by
-itself; use it as refs.path of a SWEEP to make a spring, coil, or thread.
-  Required: refs.base = a datum plane ("plane.top" etc., the helix base), params.pitch (mm per
-  turn), params.height (total axial height). Optional params: radius (default 10), taper (deg,
-  narrows toward top; 0 = straight), turns (overrides height = turns*pitch), start_angle (deg),
-  shape:"spiral" (flat Archimedean spiral — set turns, not height; start_radius optional).
-  VARIABLE PITCH: instead of pitch+height, give pitch_table — an array of rows
-  {turn:<float>, pitch:<mm>, dia?:<mm>} (or bare [turn, pitch, dia?] arrays) — the radius
-  and pitch interpolate piecewise-linear between rows. Needs >= 2 rows.
-  e.g. simple 3-turn compression spring: profile circle r=1.5 on plane.front at (8,0),
-  helix base=plane.top radius=8 pitch=4 height=12, sweep profile over helix.
-  Full example (spring coil, profile + helix + sweep):
-  {"type":"helix","name":"SpringPath","params":{"pitch":{"value":4,"expr":null},
-   "height":{"value":12,"expr":null},"radius":{"value":8,"expr":null}},
-   "refs":{"base":"plane.top"}}
-
-RIB — thin support web grown from an open sketch contour (type "rib"). The sketch must contain
-  an OPEN line/arc/spline that bridges the body. The engine considers both drop directions
-  against actual support; ambiguous, detached, unbounded or ineffective webs are refused.
-  refs.profile = [region selector pointing at the open contour sketch]. Optional params.thickness
-  (default 3mm). The sketch plane is typically a side face or datum plane; the rib web grows
-  perpendicular to that plane.
-  e.g. a 2mm web sketch on plane.right, bridging a bracket:
-  {"type":"rib","name":"Gusset","params":{"thickness":{"value":2,"expr":null}},
-   "refs":{"profile":[{"kind":"region","sketch":"$2","centroid":[0,10],"hint_index":0}]}}
-
-SPLIT — cut a body into pieces along a planar tool (type "split"). Each piece becomes a
-  separate body. Optional params.keep: "both" (default), "above", or "below" (relative to the
-  tool plane normal). refs.tool = a datum plane or a face selector.
-  e.g. split a body at the midplane, keep both halves:
-  {"type":"split","name":"Halves","params":{},"refs":{"tool":"plane.right"}}
-  e.g. keep only the top half:
-  {"type":"split","name":"Top","params":{"keep":"above"},"refs":{"tool":"plane.top"}}
-
-BOOLEAN — explicit fuse/cut/intersect of two named bodies (type "boolean"). Use when you have
-  built two separate bodies and want to combine them without relying on the implicit
-  mode:"boss"/"cut" merging in extrude/revolve/sweep. params.op: "fuse" (union),
-  "cut" (subtract the tool from the target), "common" (intersection). Also accepts
-  "combine"/"subtract"/"intersect" as op aliases.
-  Canonical form: refs.targets = [{"kind":"body","owner_feature":"f1"}],
-                  refs.tools   = [{"kind":"body","owner_feature":"f3"}].
-  Shorthand: params.a = "f1" (target body feature id), params.b = "f3" (tool body feature id)
-  — the engine accepts either form. Both bodies are consumed; a single new body replaces them.
-  A fuse must produce ONE connected solid; a cut/common must also yield ONE solid piece
-  (disjoint results fail — position the bodies so they actually overlap before cutting).
-  e.g. subtract body f3 from body f1 (canonical):
-  {"type":"boolean","name":"CutResult","params":{"op":"cut"},
-   "refs":{"targets":[{"kind":"body","owner_feature":"f1"}],
-           "tools":[{"kind":"body","owner_feature":"f3"}]}}
-  e.g. union two bodies (shorthand):
-  {"type":"boolean","name":"Union","params":{"op":"fuse","a":"f1","b":"f2"}}
-
-INTENT FEATURES — one op that is a whole recipe. PREFER these over hand-built sketch+cut+pattern
-for the common machining features; they take a face in plain words and need no positions math.
-  hole  — drill into a planar face. params {style:"simple"|"cbore"|"csink"|"tap", end:"through_all"
-          |"blind", diameter, depth?(blind), cbore_d?/cbore_depth?, csink_d?/csink_angle?}.
-          Size the bore by `diameter` (mm) OR by fastener standard `"standard":"M3"` (the engine
-          resolves the clearance bore — M3->3.4mm; tap-drill when style:"tap"). For an "M3 clearance
-          bore" just give {"standard":"M3"}.
-          refs.face = a face query e.g. {"of":"face","side":"top"}. Optional `positions`:[[u,v],..]
-          for several holes; omit = one at the centre.
-          POSITIONS FRAME (deterministic): origin = the centroid of the face's OUTER boundary
-          (holes already cut in the face do NOT shift it); u = world +X projected into the face
-          (world +Y if the face is perpendicular to X); v = n×u, right-handed around the outward
-          normal. So on a top face u=+X,v=+Y; on a front (−Y) face u=+X,v=+Z; on a right (+X)
-          face u=+Y,v=+Z. bolt_circle uses the same frame (start_angle measured from u).
-          WORLD placement instead: params `world_points`:[[x,y,z],..] (mm, world frame) — each
-          names a point on the bore AXIS; the engine projects it along the face normal onto
-          the face it enters (with a word query like side:"top", whichever face facing that way
-          the axis hits first — e.g. each of four boss tops; reported) and refuses one whose
-          axis enters no such face. Never both positions and world_points.
-  bolt_circle — a RING of holes in one feature (no per-hole trig). params {diameter, count, pcd
-          (bolt-circle diameter), style?, end?, depth?(blind), start_angle?:<deg>,
-          world_center?:[x,y,z]}. refs.face = a face query (defaults to the top face); the ring
-          is centred on the face centre, or on world_center (a point on the ring's axis). e.g. 6×⌀5 on a 40mm circle:
-          {"type":"bolt_circle","params":{"diameter":5,"count":6,"pcd":40},"refs":{"face":{"of":"face","side":"top"}}}
-  thread — real helical cut or raised ridge on refs.target_face (a cylindrical face). Use
-          size or both major_dia + pitch; omit length for the full run. `turns` caps swept
-          turns (default 24, including end extensions); insufficient cap or failed real
-          geometry rejects the operation, never silently shortens it or switches to cosmetic.
-          Explicit cosmetic makes no physical thread; preview/draft is provisional only.
-          Detail: cheatsheets/thread.
-  rib    — a thin web from an open sketch profile. refs.profile = [region]. (See sheet if present.)
-  standard_part — a catalog HARDWARE part expanded into normal editable tree features (same
-          generators as parts_make). PREFER over hand-modeling stock hardware. params {family
-          (required), size|thread ("M3", "1/4-20", bearing "608"), length_mm (screws/standoffs/
-          rod/dowel/insert; nuts/washers/bearings ignore it)}. Families: shcs, bhcs, fhcs,
-          hex_bolt, hex_nut, washer_flat, washer_lock, standoff_round, standoff_hex,
-          threaded_rod, dowel_pin, heat_set_insert, bearing. Invalid family → error lists keys.
-          {"type":"standard_part","name":"Standoff","params":{"family":"standoff_hex","thread":"M3","length_mm":22}}
-
-ADVANCED FEATURE FAMILIES — three families the engine fully supports (watertight geometry). Each has
-its own detailed cheatsheet; the essentials to invoke them:
-  SHEET METAL (sm_*) — a folded constant-thickness part. sm_base_flange {thickness}, refs.profile =
-    [region], makes the flat base AND marks the part as sheet metal; then bend walls off its straight
-    top-rim edges with sm_edge_flange {length,angle} / sm_hem {hem_type} / sm_jog {offset,angle}, each
-    refs.edge = ONE straight edge on a thickness face — query_geometry({"of":"edge","surf":"line",
-    "near":[x,y,z],"count":1}) FIRST and pass the RESOLVED match back (this slot rejects a bare query).
-    Model reliefs with editable through-cuts; add sm_flat_pattern before export_flat_dxf for
-    OUTLINE/BEND/CUTS layers. Detail: cad_guide("sheetmetal") and cad_guide("sm_relief").
-  WELDMENTS (weld_*) — a frame of stock members. Sketch the centerline PATH, then weld_member
-    {profile, +per-profile dims, joint:"miter"|"butt"|"cope"} -> ONE member body per path segment.
-    profiles: square_tube/rect_tube/round_tube/angle_L/flat_bar/c_channel/i_beam/t_section. ! refs.sketch
-    is a BARE STRING sketch id ("$0"), NOT a region selector. Detail: cheatsheets/weldment.
-  SURFACING (surf_*) — zero-thickness surfaces you thicken into solids. Build a surface (surf_planar/
-    surf_extrude/surf_revolve/surf_sweep/surf_loft/surf_ruled/surf_fill), then surf_thicken {thickness},
-    refs.surface = {"kind":"body","owner_feature":"$N"}, for a constant wall (or surf_knit panels
-    watertight). surf_revolve axis = {"kind":"datum","feature":"axis.z"}. Detail: cheatsheets/surfacing.
-
-REPEAT / SYMMETRY. The seed feature(s) in refs.features MUST be earlier sketch-based features
-that carry geometry to copy — an EXTRUDE boss/cut, a HOLE, a REVOLVE/SWEEP/LOFT. A bare primitive
-(box/cylinder) is NOT patternable; make the repeated thing with sketch+extrude, then pattern that.
-  linear_pattern  params {count1:<int>, spacing1:<dim>, count2?:<int>, spacing2?:<dim>},
-          refs.dir1 = {"kind":"datum","feature":"axis.x"}, refs.dir2? = a datum axis, refs.features = ["f3", ...].
-  circular_pattern params {count:<int>, angle:<dim, total, dflt 360>, equal_spacing?:<bool>},
-          refs.axis = {"kind":"datum","feature":"axis.z"}, refs.features = ["f2", ...].
-  mirror  refs.plane = {"kind":"datum","feature":"plane.right"} (or a planar face), refs.features = ["f2", ...].
-  `count*` are plain INTEGERS; spacings/angles are dim objects.
-  Reserved datums: planes "plane.top"/"plane.front"/"plane.right", axes "axis.x"/"axis.y"/"axis.z",
-  point "point.origin" (canonical; bare "origin" also accepted) — referenced as {"kind":"datum","feature":"point.origin"}.
-  The world origin is selectable in the FeatureManager and renders as a glyph in the viewport.
-  WHAT'S PATTERNABLE/MIRRORABLE: sketch-based features (extrude/revolve/sweep/loft boss or cut,
-  hole) and transforms. Primitives (box/cylinder/...) are NOT — rebuild them as sketch+extrude.
-
-MOVE / PLACE A BODY (op "add_feature", type "transform"). Translate and/or rotate ANY body — a
-lofted fuselage, an extruded wing — not just a primitive's `at`. Use it to position separate
-components into one coordinate frame for assembly (e.g. move a tail to meet the fuselage).
-  params: translate:[dx,dy,dz] (mm) and/or angle:<dim deg> with rotate:[ax,ay,az] (rotation axis),
-          pivot:[x,y,z] (point the rotation turns about, default origin), and copy:true to KEEP the
-          original and add a MOVED DUPLICATE as a new body (instancing; default false = move in place).
-  top-level: "body":"f3" targets THAT feature's body (default = the current running body). The
-          named body is honored exactly — so in a multi-body assembly you can transform any named
-          component (not just the last one), and several per-body transforms in one batch each land
-          on their own body.
-  Rotation is applied first (about pivot), then translation. e.g. move a wing +120 in X and up 8:
-  {"type":"transform","name":"PlaceWing","params":{"translate":[120,0,8]},"body":"f4"}
-  e.g. yaw a body 30° about Z through the origin:
-  {"type":"transform","name":"Yaw","params":{"angle":{"value":30,"expr":null},"rotate":[0,0,1]}}
-  e.g. two instances of a body 50 apart: a transform with params {"translate":[50,0,0],"copy":true}
-  ASSEMBLY: import_part / make_standard_part each add a body whose BASE seats at z=0, axis +Z
-          (make_standard_part also returns its bbox + datum). Position each with its own
-          transform body:"fN" — e.g. import a screw (f2), washer (f3), nut (f4), then transform
-          each by id to its seat. Build hollow CURVED bodies with a wall-profile revolve/loft, not
-          shell (shell is prismatic-only).
-
-PLANE / OFFSET CONVENTIONS (Z-up). plane.top = XY (normal +Z), plane.front = XZ (normal +Y),
-plane.right = YZ (normal +X). A sketch `offset`:<mm> shifts the sketch plane ALONG that normal
-(positive = +Z on top, +Y on front, +X on right); a negative offset goes the other way. When
-sketching ON a face, `offset` lifts along that face's outward normal.
-
------------------------------------------------------------------ SKETCH OPS (append to an existing sketch feature)
-
-sketch_add_entity   {"op":"sketch_add_entity","sketch":"$0","entity":{...}}
-                    Add a line/circle/arc/spline/polygon/rectangle/airfoil/point entity to a sketch.
-
-                    REGULAR POLYGON (hexagons, nuts, bolt-heads, prisms) — prefer this
-                    closed composite; it expands to equal joined sides. Functional size
-                    and location still need dimensions/relations or residual definition:
-                      {"op":"sketch_add_entity","sketch":"$0",
-                       "entity":{"type":"hexagon","center":[0,0],"across_flats":16}}
-                    - type: "polygon"/"ngon" (needs "sides":N) OR a named n-gon that implies its
-                      count: triangle, pentagon, hexagon, heptagon, octagon, nonagon, decagon,
-                      dodecagon (an explicit "sides" still overrides).
-                    - size — give exactly ONE: "across_flats" (wrench/spanner size, flat-to-flat =
-                      the usual way hex stock/nuts are specified), "circumradius" (centre→vertex),
-                      or "inradius"/"apothem" (centre→edge). "rotation":<deg> optional (default: a
-                      vertex on +X; use rotation:90 to put a flat on top).
-                    e.g. a hex prism 16mm across flats, 20mm tall:
-[
- {"op":"add_feature","feature":{"type":"sketch","refs":{"plane":"plane.top"}}},
- {"op":"sketch_add_entity","sketch":"$0","entity":{"type":"hexagon","center":[0,0],"across_flats":16}},
- {"op":"sketch_fully_define","sketch":"$0"},
- {"op":"add_feature","feature":{"type":"extrude","params":{"mode":"new","depth":20},"refs":{"profile":"$0"}}}
-]
-
-                    RECTANGLE — PREFERRED over 4 hand-drawn lines (1 op, always closes):
-                      {"op":"sketch_add_entity","sketch":"$0",
-                       "entity":{"type":"rectangle","center":[0,0],"width":80,"height":50}}
-                    - center-form: center:[x,y] (default [0,0]), width, height (both > 0). Dims
-                      may be bare numbers or {"value":N,"expr":null}. Optional rotation:<deg>.
-                    - two-corner form: corner1:[x1,y1], corner2:[x2,y2] (order-independent).
-                    - alias type "rect" also accepted. Expands to 4 CCW line segments.
-                    Separate line entities are valid; define sizes/location, not fix-every-edge.
-
-sketch_add_constraint {"op":"sketch_add_constraint","sketch":"f1","constraint":
-                      {"id":"c20","type":"distance","refs":["e1","e2"],"value":{"value":8,"expr":null}}}
-                    Two lines: parallel-line separation. Other dimension types: length,
-                    radius, diameter, angle, arc_length; distance also accepts point-point,
-                    point-line and one line (length). Driving value = {value,expr}.
-                    Relations: coincident, horizontal/vertical, parallel/perpendicular,
-                    collinear, tangent, equal, concentric, coradial, midpoint, point_on,
-                    intersection, smooth, symmetric, equal_curve_length; fix only for
-                    deliberate reference pins. See cad_guide('sketch') for typed ref examples.
-sketch_set_dim     {"op":"sketch_set_dim","sketch":"f1","id":"c20","value":10}
-                    RETUNES an existing dimension; create one via sketch_add_constraint.
-sketch_fully_define {"op":"sketch_fully_define","sketch":"f1","relations":true,"dimensions":true,"anchor":"origin"}
-                    Residual definition AFTER explicit intent. Optional entities:[eid,...],
-                    anchor:"none". Check DOF and pinned_only afterwards; not a blanket fix.
-
-sketch_convert      {"op":"sketch_convert","sketch":"f1","refs":[{"kind":"edge","selector":{"sid":"<measured-sid>"}}],
-                     "construction":true,"fix":true,"associative":true}
-                    Project model references as construction, then relate the profile to them.
-                    Ref alternatives: {kind:"face"|"edge"|"vertex",selector:{sid:...}},
-                    {kind:"edge",selector:{sid:...},mode:"pierce",near:[u,v]},
-                    {datum:"front"|"top"|"right"|"origin"|"axis.x"|"axis.y"|"axis.z"},
-                    {kind:"sketch_entity",sketch:"f2",entity:"e1"}.
-                    Faces project all boundary wires; pierce needs a plane crossing.
-                    Associative by default: references follow source changes. fix:true pins
-                    only converted references, not authored geometry. id_map entries:
-                    "$<convert-index>", "$<convert-index>#1",… in ref order.
-                    Then use e.g. coincident refs:["e1.p1","$<convert-index>.p"] for a vertex.
-
-sketch_fillet       {"op":"sketch_fillet","sketch":"f1","e1":"e1","e2":"e2","radius":2}
-                    Line-line corners only; trims lines, adds a tangent arc with a driving
-                    radius. Conflicting requested radii reject atomically.
-sketch_trim         {"op":"sketch_trim","sketch":"f1","entity":"e3","point":[10,4],"keep_construction":true}
-                    Remove the span under point; optionally retain it as construction.
-sketch_mirror_entities {"op":"sketch_mirror_entities","sketch":"f1","entities":["e1"],"line":"e9"}
-                    e9 must be a REAL construction line entity, not axis.v; adds symmetry.
-sketch_pattern_entities {"op":"sketch_pattern_entities","sketch":"f1","entities":["e1"],"mode":"linear",
-                        "count":3,"dir":[1,0],"spacing":12}
-                    Circular: mode:"circular", count:4, center:[0,0], angle:360, equal_spacing:true
-                    (replace dir/spacing). Count includes seed. Define copies, then check.
-
------------------------------------------------------------------ EDIT an existing feature
-  edit_feature   {"op":"edit_feature","id":"f1","params":{"length":{"value":80,"expr":null}}}
-  set_suppressed {"op":"set_suppressed","id":"f3","value":true}
-  delete_feature {"op":"delete_feature","id":"f3","cascade":true}
-  rename         {"op":"rename","id":"f1","name":"BasePlate"}
-
------------------------------------------------------------------ EXAMPLES
-
-A — 40x40x20 block, then round ALL its edges 3mm:
-[
- {"op":"add_feature","feature":{"type":"box","name":"Block","params":{"length":{"value":40,"expr":null},"width":{"value":40,"expr":null},"height":{"value":20,"expr":null}}}},
- {"op":"add_feature","feature":{"type":"fillet","name":"Round","params":{"radius":{"value":3,"expr":null}},"refs":{"edges":{"of":"edge"}}}}
-]
-
-B — a 60x40 plate 6mm thick with four 3mm corner holes (sketch circles + extrude-cut):
-[
- {"op":"add_feature","feature":{"type":"box","name":"Plate","params":{"length":{"value":60,"expr":null},"width":{"value":40,"expr":null},"height":{"value":6,"expr":null}}}},
- {"op":"add_feature","feature":{"type":"sketch","name":"Holes","refs":{"plane":"plane.top"},"params":{"entities":[{"id":"e1","type":"circle","center":[24,14],"radius":3},{"id":"e2","type":"circle","center":[-24,14],"radius":3},{"id":"e3","type":"circle","center":[24,-14],"radius":3},{"id":"e4","type":"circle","center":[-24,-14],"radius":3}],"constraints":[{"id":"c1","type":"symmetric","refs":["e1","e2","axis.v"]},{"id":"c2","type":"symmetric","refs":["e1","e3","axis.h"]},{"id":"c3","type":"symmetric","refs":["e2","e4","axis.h"]},{"id":"c4","type":"distance","refs":["e1.center","e2.center"],"value":{"value":48,"expr":null}},{"id":"c5","type":"distance","refs":["e1.center","e3.center"],"value":{"value":28,"expr":null}},{"id":"c6","type":"radius","refs":["e1"],"value":{"value":3,"expr":null}}]}}},
- {"op":"sketch_fully_define","sketch":"$1"},
- {"op":"add_feature","feature":{"type":"extrude","name":"Drill","params":{"mode":"cut","end":"through_all"},"refs":{"profile":"$1"}}}
-]
-
-C — a vase as a SOLID OF REVOLUTION. This example explicitly closes the curved outer
-wall (a spline) with a straight line down the Z axis; a suitable open profile can also
-auto-close to the axis. Revolve 360 about Z:
-[
- {"op":"add_feature","feature":{"type":"sketch","name":"Profile","refs":{"plane":"plane.front"},"params":{"entities":[{"id":"e1","type":"spline","points":[[0,0],[15,0],[18,20],[10,45],[12,60],[0,60]]},{"id":"e2","type":"line","p1":[0,60],"p2":[0,0]}],"constraints":[{"id":"c1","type":"coincident","refs":["e1.start","e2.p2"]},{"id":"c2","type":"coincident","refs":["e1.end","e2.p1"]},{"id":"c3","type":"coincident","refs":["e2.p2","origin"]},{"id":"c4","type":"vertical","refs":["e2"]},{"id":"c5","type":"length","refs":["e2"],"value":{"value":60,"expr":null}}]}}},
- {"op":"sketch_fully_define","sketch":"$0"},
- {"op":"add_feature","feature":{"type":"revolve","name":"Body","params":{"mode":"boss","angle":{"value":360,"expr":null}},"refs":{"profile":[{"kind":"region","sketch":"$0","centroid":[8,30],"hint_index":0}],"axis":{"kind":"datum","feature":"axis.z"}}}}
-]
-
-D — a blended duct by LOFTING a circle into a square (two sketches on parallel planes):
-[
- {"op":"add_feature","feature":{"type":"sketch","name":"Bottom","refs":{"plane":"plane.top"},"params":{"entities":[{"id":"e1","type":"circle","center":[0,0],"radius":20}],"constraints":[{"id":"c1","type":"coincident","refs":["e1.center","origin"]},{"id":"c2","type":"radius","refs":["e1"],"value":{"value":20,"expr":null}}]}}},
- {"op":"sketch_fully_define","sketch":"$0"},
- {"op":"add_feature","feature":{"type":"sketch","name":"Top","params":{"entities":[{"type":"rectangle","center":[0,0],"width":30,"height":30}],"offset":{"value":50,"expr":null}},"refs":{"plane":"plane.top"}}},
- {"op":"sketch_fully_define","sketch":"$2"},
- {"op":"add_feature","feature":{"type":"loft","name":"Blend","params":{"mode":"boss"},"refs":{"sections":[{"kind":"region","sketch":"$0","centroid":[0,0],"hint_index":0},{"kind":"region","sketch":"$2","centroid":[0,0],"hint_index":0}]}}}
-]
-
-E — 6 bosses evenly around the Z axis: make ONE as a sketch+extrude boss (a primitive can't be
-patterned), then circular-pattern that extrude feature about axis.z:
-[
- {"op":"add_feature","feature":{"type":"cylinder","name":"Base","params":{"radius":{"value":40,"expr":null},"height":{"value":5,"expr":null}}}},
- {"op":"add_feature","feature":{"type":"sketch","name":"BossSk","refs":{"plane":"plane.top"},"params":{"entities":[{"id":"e1","type":"circle","center":[30,0],"radius":4}],"constraints":[{"id":"c1","type":"point_on","refs":["e1.center","axis.h"]},{"id":"c2","type":"distance","refs":["origin","e1.center"],"value":{"value":30,"expr":null}},{"id":"c3","type":"radius","refs":["e1"],"value":{"value":4,"expr":null}}]}}},
- {"op":"sketch_fully_define","sketch":"$1"},
- {"op":"add_feature","feature":{"type":"extrude","name":"Boss","params":{"mode":"boss","end":"blind","depth":{"value":10,"expr":null}},"refs":{"profile":[{"kind":"region","sketch":"$1","centroid":[30,0],"hint_index":0}]}}},
- {"op":"add_feature","feature":{"type":"circular_pattern","name":"Ring","params":{"count":6,"angle":{"value":360,"expr":null},"equal_spacing":true},"refs":{"axis":{"kind":"datum","feature":"axis.z"},"features":["$3"]}}}
-]
-
------------------------------------------------------------------ TOOL SCOPE
-request_tools — meta-op (not applied to the doc). Ask for more vocabulary mid-run:
-  [{"op":"request_tools","classes":["full_ops"|"sheetmetal"|"weldments"|"surfacing"]}]
-Domain classes append cheatsheets/sheetmetal.md, weldment.md, or surfacing.md on the next turn.
-You already have the full op set on this sheet; prefer emitting real ops. A second full_ops
-request is a no-op.
+ENGINE VOCABULARY (live from the engine's doc_list_ops)
+ops (field op=…): add_feature, edit_feature, scad_convert, delete_feature, simplify_history, reorder_feature, set_suppressed, set_folder, rename, set_units, set_material, set_appearance, set_rollback, eq_set, eq_delete, sketch_add_entity, sketch_add_constraint, sketch_edit_entity, sketch_delete_entity, sketch_delete_constraint, sketch_set_dim, sketch_toggle_construction, sketch_convert, sketch_fully_define, sketch_break_external_ref, sketch_trim, sketch_extend, sketch_offset, sketch_fillet, sketch_chamfer, sketch_mirror_entities, sketch_pattern_entities, sketch_move, sketch_rotate, asm_insert_component, asm_edit_component, asm_delete_component, asm_add_mate, asm_edit_mate, asm_delete_mate, asm_set_explode, copy_feature, paste_feature, paste_feature_as_derived, sketch_paste_entities, sketch3d_add_entities, sketch3d_add_constraints, sketch3d_add_external_ref
+feature types (ONLY under op=add_feature): asm_circular_pattern, asm_linear_pattern, axis, bolt_circle, boolean, box, chamfer, circular_pattern, cone, csys, cylinder, draft, extrude, fillet, heal, helix, hole, import, linear_pattern, loft, mirror, plane, point, refine, revolve, rib, scad, script, shell, sketch, sketch3d, sm_base_flange, sm_edge_flange, sm_flat_pattern, sm_hem, sm_jog, sphere, split, standard_part, surf_boundary, surf_delete_face, surf_extrude, surf_fill, surf_knit, surf_loft, surf_offset, surf_planar, surf_replace_face, surf_revolve, surf_ruled, surf_sweep, surf_thicken, surf_trim, surf_untrim, sweep, text, thread, torus, transform, weld_end_cap, weld_gusset, weld_member
+PARAM KEYS each feature type reads — any other params key is refused with this list (a ref slot name is also accepted in params):
+  asm_circular_pattern: angle, count, equal_spacing, suppressed
+  asm_linear_pattern: count1, spacing1, suppressed
+  axis: method, suppressed
+  bolt_circle: body, bolt, bolt_circle_d, bore, bore_dia, bore_diameter, bore_radius, cbore_d, cbore_depth, count, csink_angle, csink_d, d, depth, dia, diameter, end, fastener, hole_dia, hole_diameter, pcd, r, radius, screw, size, standard, start_angle, style, suppressed, tap, thread, world_center
+  boolean: a, b, keep_tools, op, suppressed
+  box: at, at_offset, axis, axis_dir, body, centered, height, length, merge, mode, suppressed, width
+  chamfer: angle, body, dir, distance, hem_type, length, length2, suppressed, type
+  circular_pattern: angle, axis_dir, axis_pt, count, equal_spacing, seed, suppressed
+  cone: at, at_offset, axis, axis_dir, body, centered, height, merge, mode, r1, r2, suppressed
+  csys: suppressed
+  cylinder: at, at_offset, axis, axis_dir, body, centered, height, merge, mode, radius, suppressed
+  draft: angle, body, mode, plane_normal, plane_point, pull_dir, suppressed
+  extrude: body, depth, depth2, dir, draft, draft_outward, end, end2, end2_offset, end_offset, flip, merge, mid_plane, mode, offset, offset2, one_sided, start, start_offset, suppressed, thin, thin_side, thin_thickness
+  fillet: body, dir, hem_type, radius, radius2, suppressed, type
+  heal: body, fix_orientation, fix_small_edges, max_volume_change_pct, rebuild_fuzzy_mm, rebuild_solid, sew_tolerance_mm, suppressed, tolerance, unify_faces
+  helix: ccw, height, pitch, pitch_table, radius, shape, spiral, start_angle, start_radius, suppressed, taper, turns
+  hole: body, bolt, bore, bore_dia, bore_diameter, bore_radius, cbore_d, cbore_depth, csink_angle, csink_d, d, depth, dia, diameter, dx, dy, end, fastener, hole_dia, hole_diameter, nx, ny, r, radius, screw, size, standard, style, suppressed, tap, thread, tip_angle, world_points
+  import: as_solid, editable_as, embedded_bodies, embedded_body_names, embedded_brep, exclude_bodies, format, import_fidelity, keep_bodies, original_name, source_path, source_units, suppressed, vendor_part_number, vendor_product_url, vendor_supplier
+  linear_pattern: count1, count2, seed, spacing1, spacing2, suppressed
+  loft: body, merge, mode, ruled, suppressed, tangency_end, tangency_start
+  mirror: body, merge, plane_normal, plane_point, seed, suppressed
+  plane: angle, flip, fraction, method, normal, offset, origin, suppressed, t
+  point: body, coordinate, fraction, method, other, suppressed, t, uv, x, y, z
+  refine: body, suppressed
+  revolve: angle, angle2, axis_dir, axis_pt, body, dir2, end, flip, merge, mode, suppressed, thin, thin_side, thin_thickness
+  rib: body, draft, flip, side, suppressed, thickness
+  scad: files, mm_per_source_unit, native_projection, parameter_schema, parameters, source, suppressed
+  script: code, suppressed
+  shell: body, outward, suppressed, thickness
+  sketch: auto_define, constraints, entities, external_refs, offset, suppressed
+  sketch3d: constraints, entities, external_refs, suppressed
+  sm_base_flange: default_bend_radius, k_factor, suppressed, thickness
+  sm_edge_flange: angle, flip, k_factor, length, position, radius, suppressed
+  sm_flat_pattern: suppressed
+  sm_hem: flip, hem_type, k_factor, length, radius, suppressed, type
+  sm_jog: angle, flip, k_factor, length, offset, position, radius, suppressed
+  sphere: at, at_offset, axis, axis_dir, body, centered, merge, mode, radius, suppressed
+  split: keep, suppressed
+  standard_part: L, bore, designation, family, kind, length, length_mm, options, size, suppressed, thread, type
+  surf_boundary: continuity, suppressed
+  surf_delete_face: body, suppressed
+  surf_extrude: depth, end, flip, suppressed
+  surf_fill: continuity, suppressed
+  surf_knit: suppressed
+  surf_loft: ruled, suppressed
+  surf_offset: body, distance, suppressed
+  surf_planar: suppressed
+  surf_replace_face: body, suppressed
+  surf_revolve: angle, axis_dir, axis_pt, suppressed
+  surf_ruled: suppressed
+  surf_sweep: suppressed
+  surf_thicken: flip, side, suppressed, thickness
+  surf_trim: keep, suppressed
+  surf_untrim: body, suppressed
+  sweep: body, merge, mode, orientation, suppressed, twist_degrees, twist_turns
+  text: body, depth, face, font, halign, height, mode, offset, size, string, suppressed, text, valign, value
+  thread: body, custom_size, draft, face, flip, flip_direction, form, from, full_length, handedness, length, major_dia, mode, pitch, preview, profile, reverse, size, start, start_ref, starts, style, suppressed, turns
+  torus: at, at_offset, axis, axis_dir, body, centered, major_r, merge, minor_r, mode, suppressed
+  transform: angle, axis, body, copy, pivot, rotate, suppressed, translate
+  weld_end_cap: hem_type, offset, overhang, suppressed, thickness, type
+  weld_gusset: d1, d2, hem_type, location, offset, suppressed, thickness, type
+  weld_member: angle, h, joint, justify, leg, od, profile, size, suppressed, tf, thickness, trim_corners, tw, w
 ```
 

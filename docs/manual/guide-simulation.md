@@ -29,6 +29,10 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
   soderberg/asme/morrow) + Marin endurance correction + Shigley S-N line to report cycles-
   to-failure and a factor of safety. load_type "reversed"|"zero_based"|"ratio" sets the
   cyclic spectrum. regime="infinite" ⇒ runout (>1e6 cycles). Same FEA backend as run_fea_static.
+  Supply explicit kf >= 1. A kf above 1 requires stress_basis="nominal": only use it
+  when the local notch is not already resolved in the FEA field. For a resolved notch,
+  explicitly use kf=1 to avoid double-counting. Do not treat a global fatigue peak as
+  a verified value at a particular hot spot.
 
 run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on the real
   part tet mesh using the engine. Temperature faces carry {face, temperature °C}.
@@ -131,10 +135,17 @@ restart, recover_parts() reloads auto-saved docs.
 get_job/wait_job status="done" means execution finished, NOT success. A completed
 result with ok:false also sets the polling reply's ok:false; error/code/reason/detail
 are exposed at the top level and the complete result remains under result.
+Both report elapsed_s. A running add_features/simplify_part job past 5 min sets
+overdue:true: the kernel is stuck on that edit and cannot be interrupted, and later edits
+to that document queue behind it. Stop waiting and continue on another document; if
+the stuck edit blocks your work, restart_engine(force=True) ends it (and every other
+session on the engine; unsaved work returns from autosave, then call list_parts()).
+CAD calls failing with hostd_unavailable or daemon_draining mean the shared engine is
+wedged or draining: call restart_engine() yourself rather than asking the user.
 add_features can also hand off automatically with status="running", auto_backgrounded:true
 and job_id. That reply is acceptance, not completed geometry. The edit-part checked
-helper joins it and checks the completed result; without the helper, wait for the job
-and inspect its result before reading features, changes or id_map.
+helper returns it too: call wait_job as its own tool call and inspect the completed
+result before reading features, changes or id_map.
 Load _truncated.full_result before counting all features/frames
 or asserting that a requested collision/clearance pair is absent.
 

@@ -3395,7 +3395,9 @@ def _solve_sync_or_handoff(kind: str, fn, progress: Optional[dict] = None,
         if interval < 0.1:
             interval = min(0.1, interval * 1.5)
     out = {"ok": True, "job_id": jid, "status": "running", "auto_backgrounded": True,
-           "note": (f"solve still running after {budget_s:.0f}s — continued in the BACKGROUND "
+           "note": (("NOT APPLIED YET: the document is unchanged until this job is done. "
+                     if doc_id else "") +
+                    f"solve still running after {budget_s:.0f}s — continued in the BACKGROUND "
                     f"to keep the tool reply responsive. Ending the turn drops the reply, but "
                     f"engine work already running finishes first, and it is not "
                     f"restart-durable. Poll get_job('{jid}').")}

@@ -17,8 +17,9 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          equivalent of describe_part, for reviewing layout before you extrude it.
   sketch_health(id)      the narrated constraint read: WHICH free variables remain (dof in plain
                          words), open chain endpoints, per-entity under/full/over, redundant/
-                         conflicting with removal hints, and an ORDERED schedule (relations first,
-                         then driving dims). Author geometry + relations + critical dims in the
+                         conflicting rows with conflicts_with partner ids and removal hints, and
+                         `hints` (suggestions, not a plan: relations first, then driving dims).
+                         Author geometry + relations + critical dims in the
                          SAME add_features call as the sketch; auto-definition follows explicit
                          intent. Prefer symmetric about axes/centerlines, equal, midpoint and
                          point_on axis over coordinates. Dimension functional sizes/spacings,
@@ -28,24 +29,29 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          Open rib/sweep paths are intentional; revolve may close to its axis.
                          Do not delete a partially dependent relation wholesale.
                          suggest_dimension_scheme uses solver free variables and suggests
-                         geometric relations before dimensions. Apply reviewed relations and
-                         re-plan before dimensioning. Editability findings (repeated values, mirrored
+                         relations before dimensions. Editability findings (repeated values, mirrored
                          offsets, zero location dims) are advisory, not completion blockers.
                          Finish sketch_fully_define -> check_sketch: dof 0 and not pinned_only.
+  sketch_probe(sketch, add_constraint=None, set_dim=None, delete_constraint=None)
+                         dry-run ONE change on a copy (never mutates the sketch): returns
+                         dof_before/dof_after/dof_delta, converged, conflicting, redundant,
+                         skipped, conflicts_with, would_over_define. Probe before adding a
+                         driving dimension.
   sketch_auto_constrain(id)  stitch near-touching endpoints coincident (apply=True, default) or
                          just propose them (apply=False); each add is rollback-safe (skips any that
                          would conflict) and it reports which chains closed. Runs automatically after
                          edits when doc meta sketch.auto_coincident is on (default).
   sketch_fully_define(id) infer residual editable relations/dimensions (never blanket fix).
-                         relations=True, dimensions=True, anchor="origin"|"none", entities=[ids]
-                         optionally limit it. add_features runs this in the same revision after
-                         NEW sketches / sketch_add_entity batches; auto_define:false opts out.
+                         relations=True, dimensions=True, anchor="origin"|"none", entities=[ids],
+                         round=False keeps exact measured values (default snaps to clean increments).
+                         add_features runs this in the same revision after NEW sketches /
+                         sketch_add_entity batches; auto_define:false opts out.
                          In add_features ops, use sketch=<feature id>; id is also accepted.
-                         Generated constraints are soft (auto:true): driving for solve/DOF,
+                         Generated constraints are tagged auto:true: driving for solve/DOF,
                          but superseded by explicit relations/dimensions added later. Add your
                          intent dimensions without deleting auto ones first. Editing an auto
                          dimension's value/expression promotes it to explicit; moving its label
-                         does not. The sketcher dims auto annotations and labels auto relations.
+                         does not. Read authored_dimensions vs auto_dimensions.
   describe_scene(views)  the TEXT equivalent of render_part/contact_sheet for a model with no
                          vision: per requested view (default front/right/top/iso), which faces
                          face the camera (by sid/surf/side/dims) plus the part bbox — computed
@@ -57,6 +63,15 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          view="auto" is the shot planner's single best MEASURED camera (every
                          candidate is measured in the engine); for an internal target that is
                          a SECTION through it, cut face hatched and the removed half ghosted.
+                         section= (render_part / inspect_part / contact_sheet) is YOUR cut
+                         instead: "top"/"front"/"right" (XY/XZ/YZ), {"plane":name,"offset":mm}
+                         or {"origin":[x,y,z],"normal":[nx,ny,nz]}, optional "flip":true. The
+                         +normal half is removed (ghost outline), the cut face hatched; a datum
+                         plane passes through the WORLD ORIGIN unless offset moves it, so for a
+                         feature away from the origin give origin+normal through it. The
+                         caption names the plane and its area ON THAT SAME PLANE; a bad plane,
+                         or section with inspect_part's cutaway=, is an error. Any "Section
+                         numbers" in a caption describe the plane the image shows.
   inspect_feature(target) planner close-ups (hero + complementary alternates, a section for
                          anything internal) + whole-part CONTEXT with the target highlighted,
                          plus describe_part excerpt + dims. Use when the grid is ambiguous.
@@ -65,9 +80,11 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          sid/query, or world point [x,y,z] / {"point":[x,y,z],"radius":mm}.
                          A point gets a crosshair, not a selected face; highlight= separately
                          selects geometry. The caption names what each view shows.
-  look_around(target)    N close-ups of one target tiled: the planner's complementary set by
-                         default (ranked=False for an even orbit), each labelled with how much
-                         of the target it shows.
+  look_around(target)    N close-ups of one target tiled (n_views 1-8; more is an ERROR, not a
+                         clamp): the planner's complementary set by default (ranked=False for an
+                         even orbit), each labelled with how much of the target it shows. Tiles
+                         that fail to render are reported in the caption ("N of M ... failed")
+                         for every multi-tile render tool; the call errors only if all fail.
   Every emphasis render paints the target's EXACT visible faces (shading kept so curvature
                          still reads), desaturates the rest, and reports measured coverage —
                          a camera that cannot see the target SAYS so instead of showing a blank.
@@ -76,6 +93,9 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
   query_adjacency()      the face-adjacency graph: which faces touch, and whether each shared
                          edge is a CONVEX outside-corner or a CONCAVE inside/pocket edge. This is
                          how you reason about "the edge between the top and front face".
+                         Faces carry sid; edges carry between_sids. Pages use offset/page_size
+                         and next_offset; the graph covers the last body. doc_face_edges(body_id,
+                         topo_id) pages the body-local edge IDs bordering a queried face.
 
 Every query_geometry/describe_part match now also carries: `side` (top/bottom/left/right/front/
 back), `normal` (SIGNED outward dir — unlike the unsigned `axis`), `concavity` (bore vs boss),

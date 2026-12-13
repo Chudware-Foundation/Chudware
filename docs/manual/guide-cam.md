@@ -19,6 +19,9 @@ TYPICAL LOOP
         3D mill:   parallel3d, contour3d (waterline), scallop3d, pencil3d, pocket3d, adaptive_clear3d, radial3d, spiral_finish3d
         turning:   turn_face, turn_rough, turn_finish, turn_groove, turn_thread, turn_part, turn_drill
         cutting:   cut2d (laser/plasma/waterjet — kerf, pierce, lead in/out); probe
+     heights={clearance,retract,top,bottom} are absolute Z in PART coordinates, like the stock
+     and the extracted geometry (top face Z20, 8 mm pocket: top=20, bottom=12). The setup's
+     wcs={"origin":[x,y,z]} only says which part point the posted program calls zero.
      Feeds/speeds resolve automatically from the material + tool; override any of rpm/feed/
      plunge/stepover/stepdown on the op to pin it.
   6. cam_generate()    build the toolpaths (per setup / op).

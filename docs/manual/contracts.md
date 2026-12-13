@@ -1,6 +1,6 @@
 # Contracts Summary
 
-53 top-level `contracts/*.md` files; nested files and machine-readable contracts are excluded:
+54 top-level `contracts/*.md` files; nested files and machine-readable contracts are excluded:
 
 - `README.md` — contracts/ — frozen interface seams
 - `advisor.md` — contracts/advisor.md — Advisory Layer contracts (aicad.advisor/1.7)
@@ -22,6 +22,7 @@
 - `feature_params.md` — Contract: Feature Parameters — v1
 - `firmware_rpc.md` — Contract: Firmware Toolchain RPC — v1
 - `gsl_ser.md` — gsl-ser/v1 — canonical GSL text serialization
+- `harness.md` — Contract: `aicad.harness/1` — v1
 - `hydraulic_schema.md` — Contract: `aicad.hydraulic/1` — ISO 1219 Hydraulic Circuit Schema
 - `icons.md` — Contract: Icon Pipeline — v1
 - `industrial_schema.md` — Contract: industrial process sizing RPCs (`vessel_size`, `duct_size`)

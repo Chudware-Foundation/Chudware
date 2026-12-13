@@ -854,6 +854,21 @@ def test_turn_end_knows_a_circuit_is_saved_by_its_own_edits(tmp_path, monkeypatc
         cb.call("ecad_close", {"doc_id": circuit})
 
 
+def test_a_still_running_edit_says_it_is_not_applied_yet():
+    import threading
+
+    from services.mcp import cad_common as C
+
+    release = threading.Event()
+    try:
+        reply = C._solve_sync_or_handoff(
+            "add_features", lambda: release.wait(30) and {"ok": True}, budget_s=1, doc_id="slow-doc")
+        assert reply["status"] == "running" and reply["job_id"]
+        assert reply["note"].startswith("NOT APPLIED YET"), reply
+    finally:
+        release.set()
+
+
 def test_turn_end_knows_whether_a_cam_job_is_in_a_file(tmp_path, monkeypatch):
     from services.mcp import cad_common as C
 

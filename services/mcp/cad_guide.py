@@ -194,8 +194,8 @@ CAD calls failing with hostd_unavailable or daemon_draining mean the shared engi
 wedged or draining: call restart_engine() yourself rather than asking the user.
 add_features can also hand off automatically with status="running", auto_backgrounded:true
 and job_id. That reply is acceptance, not completed geometry. The edit-part checked
-helper joins it and checks the completed result; without the helper, wait for the job
-and inspect its result before reading features, changes or id_map.
+helper returns it too: call wait_job as its own tool call and inspect the completed
+result before reading features, changes or id_map.
 Load _truncated.full_result before counting all features/frames
 or asserting that a requested collision/clearance pair is absent.
 
@@ -748,7 +748,7 @@ WORKFLOW
                                             Returns per-feature status + body count + volume
                                             so you can see a dropped cut or a stray body.
                                             A raw running reply is a job handoff: wait_job(job_id),
-                                            then inspect result. The checked helper joins auto-backgrounded jobs.
+                                            then inspect result. The checked helper returns a still-running job as is.
                                             A `sketch` feature should carry geometric RELATIONS
                                             (coincident/horizontal/parallel/tangent/...) + DRIVING
                                             DIMENSIONS, not loose geometry; check_sketch("s1")
@@ -856,8 +856,9 @@ EMBEDDED PYTHON EVAL
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
   results are at details._truncated.full_result.
   tool.X failing with "registered but not available" means call enable_tools(tools=["X"]) first.
-  The helper joins auto_backgrounded jobs and loads structured _truncated.full_result
-  and spilled text JSON before checking ok or using fields. Recover the saved reply,
+  A reply with status:"running" and a job_id has NOT been applied yet, though ok is true:
+  end the cell and call wait_job(job_id) as its own tool call.
+  The helper loads structured _truncated.full_result and spilled text JSON before checking ok or using fields. Recover the saved reply,
   not a second execution.
   Prefer summary/feature-filtered get_part reads; print only needed fields.
   Inspect diagnostic findings even when a completed validation reports ok:false.
@@ -2028,7 +2029,7 @@ def cad_guide_text(topic: str = "") -> str:
             "breaks: repair the listed features and roll to end before delivering.\n"
             "For insertion, reorder and rollback examples, use cad_guide('feature_history').\n"
             "A raw status='running' add_features reply with job_id is acceptance, not final "
-            "geometry. The edit-part helper joins auto_backgrounded jobs; otherwise wait_job "
+            "geometry; the edit-part helper returns it as is. Call wait_job as its own tool call "
             "and inspect the completed result and ok. Done means finished, not necessarily "
             "successful. Recover recorded replies or current state after reporting errors; "
             "never replay successful mutations.\n"

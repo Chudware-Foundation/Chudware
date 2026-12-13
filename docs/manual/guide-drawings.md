@@ -35,6 +35,12 @@ EDITING
     angle, force a standard scale, change paper) and moves dimensions and cuts with their views.
   - Dimensions, tolerances (symmetric / deviation / limit / basic), GD&T frames, datums, surface
     finish, weld symbols, notes, balloons, tables: see the agent cheatsheet below.
+  - For angular_dim use four sheet points a,b and c,d, or two visible straight edge SIDs
+    in a,b. Linear/aligned dimensions accept one visible straight edge SID, or two parallel
+    planar face SIDs in a view where their true separation can be measured.
+    set_titleblock accepts sheet_id; omitted, it updates the active sheet.
+  - make_drawing reports auto_dimensions_added, sections_added and warnings; inspect counts.
+    For ordinate axis="both", positions is {"x":[...], "y":[...]}, one position per point.
 
 DELIVERABLES (export_drawing)
   - PDF: vector, true paper size, ISO line weights, filled arrows, searchable Helvetica text.
@@ -45,17 +51,20 @@ DELIVERABLES (export_drawing)
   - SVG: editable paths and real text. PNG review raster via review_drawing.
   - A non-release draft may be exported after review without audit; identify it as a draft.
     For release, audit_drawing against real manufacturing requirements; empty specs refuse.
-    The audit also derives bore and feature dimensions from the live model, checks every sheet
-    and flags stale anchors and text overrides that disagree with measured values.
-    Unevaluated assembly component schemes and equation-driven feature nominals are reported
-    as missing critical requirements, not release evidence.
+    It also derives bore and feature-dimension requirements from the live model, audits every
+    sheet, and reports stale dimensions or numeric text overrides that disagree with measurement.
+    Assembly component feature schemes and equation-driven feature nominals that were not
+    evaluated remain missing critical requirements; do not treat those audits as releases.
     Pair view_id with annotation_id, since IDs can repeat between views.
   - Set geometric scale with make_drawing/arrange_drawing, not only printed title text.
     review_drawing and audit_drawing report scale disagreements.
-  - add_hole_callout takes a=[x,y] sheet mm near a projected circle or its centre,
-    not model SIDs. Thread, depth and counterbore/countersink details require a matching
-    Hole feature_ref. To clear displayed tolerance use tol_type="none"; null patches refuse.
+  - add_hole_callout takes a=[x,y] sheet mm near a projected circle or its centre;
+    thread, depth, and counterbore/countersink details require a matching Hole feature_ref.
+  - add_chamfer_dimension accepts a chamfer edge SID or sheet anchor, with optional feature_ref;
+    symmetric and distance-angle sizes come from the model; other chamfer types are refused.
     Dimension planners require live authored geometry and never substitute fixture data.
+    Dimensions whose anchors cannot be re-resolved are stale and must be reattached.
+    To clear displayed tolerance use tol_type="none"; null patches refuse.
   - Relative export_drawing paths use the selected project root; absolute paths are accepted,
     except credential/key destinations, including companions.
   - Drawings save inside the open source part's .step+ via save_part. For a standalone native
@@ -93,9 +102,9 @@ VIEWS
 - `add_detail_view` magnifies a local region. Load lower-frequency drawing siblings with `enable_tools(categories=["drawing"])`.
 
 DIMENSIONS AND CALLOUTS
-- `add_dimension` places linear/aligned/radius/diameter/angular/centre/note annotations. Angular dimensions use four sheet points or two visible straight edge SIDs; linear/aligned dimensions accept one edge SID or two parallel planar face SIDs when the view exposes their true separation. Dimension anchors that cannot be re-resolved are marked stale. Supply tolerance data at creation (`tol_type` plus the live schema's upper/lower values); do not ship nominal-only functional sizes and do not hide tolerances in detached prose.
-- `add_hole_callout` uses `a=[x,y]` in sheet millimetres at or near the projected circle or its centre, not a model SID. Provide a matching Hole `feature_ref` for thread, THRU/depth, counterbore, countersink and verified count data; the diameter must agree with the selected model circle.
-- `add_chamfer_dimension` accepts a chamfer edge SID or visible sheet anchor, with optional `feature_ref`, and reads symmetric or distance-angle sizes from the model; other chamfer types are refused. `add_ordinate_dimensions` creates baseline/ordinate sets; for `axis="both"` supply positions as `{"x":[...],"y":[...]}`.
+- `add_dimension` places linear/aligned/radius/diameter/angular/centre/note annotations. Supply tolerance data at creation (`tol_type` plus the live schema's upper/lower values); do not ship nominal-only functional sizes and do not hide tolerances in detached prose.
+- `add_hole_callout` uses `a=[x,y]` in sheet millimetres at or near the projected circle or its centre, not a model SID. Specify simple/tapped/counterbore/countersink semantics, count, full thread designation where applicable, THRU or depth, and counterbore/countersink data as applicable; a projected tap-drill diameter is not a finished-thread callout.
+- `add_chamfer_dimension` creates a real chamfer callout. `add_ordinate_dimensions` creates baseline/ordinate sets where chained dimensions would accumulate error.
 - `edit_drawing_annotation` patches/deletes by `view_id` plus `annotation_id`. Use `tol_type="none"` to remove displayed tolerance; null patches are refused atomically. Re-review after any patch and re-audit before release.
 
 DATUMS, GD&T, FINISH AND WELDS

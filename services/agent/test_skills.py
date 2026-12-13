@@ -29,7 +29,7 @@ def test_edit_part_helper_recovers_spilled_text(tmp_path):
     import json
 
     code = cad_guide_text("eval-helper").split("```python\n", 1)[1].split("\n```", 1)[0]
-    saved = tmp_path / 'reply "quoted".json'
+    saved = tmp_path / "reply 'quoted' \u00e9.json"
     saved.write_text(json.dumps("complete guide"), encoding="utf-8")
     notice = ("\n\n[TRUNCATED: original text is 100 UTF-8 bytes; full_result="
               + json.dumps(str(saved)) + "; load the complete JSON string]")

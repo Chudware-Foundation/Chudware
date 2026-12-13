@@ -15,11 +15,12 @@ ISO 286 FIT CALCULATOR — call fit_calc BEFORE setting any bore or shaft diamet
                                   "dowel pin" → recommended ISO 286 classes + rationale.
                                   Call recommend_fit FIRST, then fit_calc with the class it gives.
   suggest_dimension_scheme(doc, sketch, process)
-                                  solver-aware plan with ISO 286 table-based IT tolerances for
-                                  known nominals. Specify the process; review and apply relation
-                                  rows first, then re-plan before adding dimensions. Hole
-                                  compensation applies only to explicitly tagged holes.
+                                  solver-aware plan: review and apply relation rows first,
+                                  then re-plan before adding critical sizes. Requires process;
+                                  ISO 286 IT tolerances apply only where a nominal is known.
                                   CNC/lathe → IT7, FDM → IT12, sheet/laser → IT10.
+  mfg_plan_check: a DfM row is not_evaluated unless at least one supplied helper input
+    was compared against a process minimum; resolved facts alone are not a pass.
 
 WHEN the design must incorporate a real part you have NO model/datasheet for:
   1. LOOK IT UP FIRST — list_standard_parts / make_standard_part. Only a real miss triggers photos.
@@ -41,6 +42,13 @@ WHEN the design must incorporate a real part you have NO model/datasheet for:
   Printed parts: while modelling, run wall_thickness() for the process-minimum RED heat map
   AND dfm_check(). Fix every red region at its named face/feature or explicitly justify it
   before export/slicing; re-run after edits. See cad_guide('printing') and ('evaluate').
+  dfm_check(verify_fixes=False) retains findings but skips detached-clone verification
+  and omits proposed operations; the default True returns only verified operations.
+  For FDM call dfm_reinforce(doc_id?, process?, target_wall_mm?, limit?, cursor?) to
+  preview controlling feature/sketch edits. Each verified proposal is rebuilt and
+  remeasured on an internal clone, with before/after thickness and side effects.
+  No edit is applied automatically; review fit, geometry and loading before applying.
+  For molding specify pull_dir=[x,y,z] to evaluate release in the intended direction.
   DFM evaluates available feature sizes and reports unsupported evidence as not_evaluated,
   not a pass. Open concave fillet patches are not complete holes; split cylindrical bore
   faces can represent one hole. A simple custom bore is not a thread: specify actual thread
