@@ -29,7 +29,8 @@ hostdBinHint() — keep them in sync:
            $CHUDWARE_DIST payload, then a dev host build dir) before the core dev
            trees the C++ client walks up to. Every client of one machine must name
            the SAME binary, or its key below differs and a second daemon starts.
-  key    = $CHUDWARE_INSTANCE_KEY or fnv1a64(realpath(hostd binary))
+  key    = $CHUDWARE_INSTANCE_KEY (unless a Linux package's launcher generated it, see
+           socket_path()) or fnv1a64(realpath(hostd binary))
            (Windows: fnv1a64 of the resolved path LOWERCASED — NTFS is
            case-insensitive and the C++ side lowercases before hashing)
   POSIX  = $CHUDWARE_HOSTD_SOCKET or $XDG_RUNTIME_DIR/chudware/hostd-<key>.sock
@@ -302,7 +303,9 @@ def socket_path(hostd_bin: Optional[Path]) -> Optional[str]:
     if p := os.environ.get("CHUDWARE_HOSTD_SOCKET"):
         return p
     key = os.environ.get("CHUDWARE_INSTANCE_KEY")
-    if not key:
+    # A Linux package's AppRun generates a key that only names the engine's saved state. Its
+    # release engine takes no key from the environment: it listens at the path-derived one.
+    if not key or key == os.environ.get("CHUDWARE_LAUNCHER_KEY"):
         if not hostd_bin:
             return None
         resolved = str(Path(hostd_bin).resolve())
@@ -978,7 +981,8 @@ def agent_worker_env(extra: Optional[dict] = None) -> dict:
     instance-key/binary/socket passthrough, so the child's own engine calls
     land on the SAME daemon that supervises it (never a second instance)."""
     env = {"CHUDWARE_ENGINE_DAEMON": "1"}
-    for k in ("CHUDWARE_INSTANCE_KEY", "CHUDWARE_HOSTD_BIN", "CHUDWARE_HOSTD_SOCKET"):
+    for k in ("CHUDWARE_INSTANCE_KEY", "CHUDWARE_LAUNCHER_KEY", "CHUDWARE_HOSTD_BIN",
+              "CHUDWARE_HOSTD_SOCKET"):
         v = os.environ.get(k)
         if v:
             env[k] = v

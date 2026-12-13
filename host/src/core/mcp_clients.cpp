@@ -310,8 +310,8 @@ ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
     // the supervision scaffolding meant for small local models.
     spec.env["CHUDWARE_MCP_PROFILE"] = "lite";
 #ifdef __linux__
-    // A package's launcher sets up the library path and engine identity the app itself runs
-    // with; started without it, the server looks for another engine and cannot load one.
+    // A package's launcher sets up the environment the app itself runs with; without its
+    // library path the server cannot load an engine.
     const fs::path launcher = bin.parent_path().parent_path() / "AppRun";
     if (isFile(bin / mcpName) && isFile(launcher)) {
         spec.command = toUtf8(launcher);

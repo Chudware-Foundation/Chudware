@@ -158,7 +158,8 @@ user/SYSTEM ACL, including elevated launches.
 |---|---|
 | `CHUDWARE_ENGINE_DAEMON` | Unset/`1` = default daemon routing; `0` = explicit in-process opt-out. Desktop GUI startup can also fall back if daemon connection fails, but never on a `daemon_draining` refusal. |
 | `CHUDWARE_HOSTD_BIN` | Explicit daemon binary to spawn for native developer builds and Python MCP discovery; packaged native clients resolve the manifest-owned binary instead. Developer MCP discovery tries `CHUDWARE_DIST`, then Linux full/slim build trees (Windows: `core/build/bin`). |
-| `CHUDWARE_INSTANCE_KEY` | Explicit key override for native developer builds. Otherwise the default is a 16-hex FNV-1a hash of the resolved hostd binary path (Windows: lowercased full path). Python MCP discovery honors the override independently of the native build type. |
+| `CHUDWARE_INSTANCE_KEY` | Explicit key override for native developer builds. Otherwise the default is a 16-hex FNV-1a hash of the resolved hostd binary path (Windows: lowercased full path). Python MCP discovery honors the override independently of the native build type, unless it equals `CHUDWARE_LAUNCHER_KEY`. |
+| `CHUDWARE_LAUNCHER_KEY` | Set by a Linux package's `AppRun` to the `CHUDWARE_INSTANCE_KEY` it generated. That key only names saved state (manufacturing journals, undo recovery), because a release engine takes its socket from its own path. |
 | `CHUDWARE_HOSTD_SOCKET` | Explicit socket path override (Linux native developer builds; also honored by Python MCP discovery). |
 | `CHUDWARE_HOSTD_PIPE` | Explicit pipe name override (Windows native developer builds; `CHUDWARE_HOSTD_SOCKET` also accepted). Python MCP discovery honors both. |
 | `CHUDWARE_HOSTD_LINGER_SECS` | Idle-exit linger, default 120. Tests/smokes use small values (5). |

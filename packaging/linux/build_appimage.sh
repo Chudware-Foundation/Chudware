@@ -654,22 +654,20 @@ done
 if [ -f "$HERE/usr/lib/libchudware.so" ] && [ -z "${CHUDWARE_LIBCHUDWARE:-}" ]; then
     export CHUDWARE_LIBCHUDWARE="$HERE/usr/lib/libchudware.so"
 fi
-# Engine host daemon (chudware-hostd): point clients at the bundled binary, and pin
-# the daemon instance key to the AppImage FILE path ($APPIMAGE, set by the runtime).
-# The squashfs mount point is randomized per launch, so hashing the resolved hostd
-# binary path (the default in ipc_discovery) would mint a NEW key — and daemon —
-# every run. Hashing $APPIMAGE keeps one stable daemon per installed AppImage while
-# two different AppImage versions still get different keys and coexist. Socket/lock
-# live in $XDG_RUNTIME_DIR (host fs) — nothing daemon-related inside this read-only
-# mount. Respect pre-set env so tests/dev can override.
+# Engine host daemon (chudware-hostd): point clients at the bundled binary, and name the
+# engine's saved state (manufacturing journals, undo recovery) after the AppImage FILE
+# ($APPIMAGE, set by the runtime), because its mount point changes on every launch. The key
+# does not name the engine's socket: a release engine derives that from its own path, so
+# CHUDWARE_LAUNCHER_KEY tells the MCP server not to look for this one.
 if [ -x "$HERE/usr/bin/chudware-hostd" ] && [ -z "${CHUDWARE_HOSTD_BIN:-}" ]; then
     export CHUDWARE_HOSTD_BIN="$HERE/usr/bin/chudware-hostd"
 fi
 if [ -z "${CHUDWARE_INSTANCE_KEY:-}" ]; then
     export CHUDWARE_INSTANCE_KEY="$(printf %s "${APPIMAGE:-$HERE}" | sha256sum | cut -c1-12)"
+    export CHUDWARE_LAUNCHER_KEY="$CHUDWARE_INSTANCE_KEY"
 fi
 # Other programs (Claude Code, Codex, ...) start the MCP server through here as well, so it
-# and an engine it starts get this environment and share the app's engine.
+# and an engine it starts get this environment.
 if [ "${1:-}" = --mcp ]; then
     shift
     exec "$HERE/usr/bin/chudware-mcp" --module mcp "$@"

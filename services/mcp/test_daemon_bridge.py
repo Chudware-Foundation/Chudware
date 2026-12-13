@@ -162,6 +162,23 @@ def test_core_bridge_daemon_mode_raises_coreerror(scratch_daemon, monkeypatch):
         core_bridge.call("definitely_not_a_method", {})
 
 
+def test_launcher_generated_key_does_not_name_the_socket(monkeypatch, tmp_path):
+    """A release engine ignores the key a Linux package's AppRun generates, so must we."""
+    from services.mcp import daemon_bridge as db
+
+    for name in ("CHUDWARE_HOSTD_SOCKET", "CHUDWARE_HOSTD_PIPE", "CHUDWARE_INSTANCE_KEY",
+                 "CHUDWARE_LAUNCHER_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    hostd = tmp_path / "chudware-hostd"
+    by_path = db.socket_path(hostd)
+    monkeypatch.setenv("CHUDWARE_INSTANCE_KEY", "6815e02e83c1")
+    monkeypatch.setenv("CHUDWARE_LAUNCHER_KEY", "6815e02e83c1")
+    assert db.socket_path(hostd) == by_path
+    assert db.agent_worker_env()["CHUDWARE_LAUNCHER_KEY"] == "6815e02e83c1"
+    monkeypatch.setenv("CHUDWARE_INSTANCE_KEY", "scratch")  # an explicit key still wins
+    assert "scratch" in db.socket_path(hostd)
+
+
 def test_in_process_exit_drain_uses_only_a_loaded_engine(monkeypatch, capsys):
     from services.mcp import core_bridge
 
