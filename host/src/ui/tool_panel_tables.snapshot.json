@@ -3033,7 +3033,7 @@
    "prompt_note": "Use review_drawing sheet mm to fix layout; x/y/scale move or resize, while show_hidden/orientation change the projection. Re-review and re-audit after."
   },
   "show_in_app": {
-   "prompt_note": "Daemon mode: the part you edit opens in the app by itself and the newest AI part replaces older ones; use this to show a part you opened but are not editing. Legacy engine: writes the handoff file."
+   "prompt_note": "Daemon mode: the part you edit opens in the app by itself and the newest AI part replaces older ones; use this to show a part you opened but are not editing, or an assembly after a late component edit. Legacy engine: writes the handoff file."
   },
   "sim_cancel": {
    "prompt_note": "job_id from sim_run. Really terminates the solver process, not a flag flip; sim_status then reports cancelled. The last partial snapshot survives, so sim_results(partial=True) may still have something."

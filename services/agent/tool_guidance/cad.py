@@ -983,7 +983,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "show_in_app": {
         "prompt_note": (
             "Daemon mode: the part you edit opens in the app by itself and the newest AI part "
-            "replaces older ones; use this to show a part you opened but are not editing. "
+            "replaces older ones; use this to show a part you opened but are not editing, or "
+            "an assembly after a late component edit. "
             "Legacy engine: writes the handoff file."
         ),
     },
