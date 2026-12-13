@@ -293,6 +293,21 @@ def _hole_to_bend(ctx):
                     rule=ctx.rule_source("hole_to_bend_thickness_factor"))
 
 
+def _is_corner_blend(entities, center, radius):
+    """Whether a bore-like face meets the plane in less than half a circle.
+
+    That is the rounded corner of a pocket, not a hole. Slot ends (half circles) count as holes.
+    """
+    for entity in entities:
+        if (entity.get("type") != "arc" or abs(entity["radius"] - radius) > 1e-4
+                or math.dist(entity["center"], center) > 1e-4):
+            continue
+        sweep = entity["end"] - entity["start"]
+        if (sweep if entity.get("ccw", True) else -sweep) % 360 < 179:
+            return True
+    return False
+
+
 def _hole_to_edge(ctx):
     machining = ctx.process in ("cnc_mill", "lathe")
     key = "hole_to_edge_diameter_factor" if machining else "hole_to_edge_thickness_factor"
@@ -321,9 +336,9 @@ def _hole_to_edge(ctx):
     bores = [f for f in faces if f.get("surf") == "cylinder" and f.get("concavity") == "bore"]
     if not bores:
         raise DfmEvidenceError("no cylindrical bore faces were identified")
-    measurements, incomplete = [], 0
+    measurements, incomplete, corners = [], 0, 0
     for bore in bores:
-        found = []
+        found, corner = [], False
         try:
             axis = _unit(bore.get("axis"))
             origin = _vector(bore.get("axis_point"))
@@ -347,6 +362,9 @@ def _hole_to_edge(ctx):
                     point = [_dot(delta, u), _dot(delta, v)]
                     outer = next((w for w in wires.get("wires") or [] if w.get("outer")), None)
                     entities = {e.get("id"): e for e in wires.get("entities") or []}
+                    if _is_corner_blend(entities.values(), point, radius):
+                        corner = True
+                        break
                     boundary = [entities.get(i) for i in (outer or {}).get("entity_ids", [])]
                     if not boundary or any(not e or e.get("type") != "line" for e in boundary):
                         continue
@@ -365,6 +383,9 @@ def _hole_to_edge(ctx):
         except DfmEvidenceError:
             incomplete += 1
             continue
+        if corner:
+            corners += 1
+            continue
         if not found:
             incomplete += 1
             continue
@@ -373,6 +394,8 @@ def _hole_to_edge(ctx):
         measurements.append((distance, threshold, region(faces=[bore.get("sid"), face.get("sid")],
             built_by=[bore.get("owner_feature"), face.get("owner_feature")],
             centroid=bore.get("centroid"), hole_edge_distance_mm=distance, minimum_mm=threshold)))
+    if corners == len(bores):
+        raise DfmEvidenceError("no holes were identified; the concave cylinders are rounded pocket corners")
     findings = sorted((item for item in measurements if item[0] < item[1]), key=lambda x: x[0])
     if not findings and incomplete:
         raise DfmEvidenceError(f"{incomplete} bore faces lack a measurable planar line-segment outer boundary")

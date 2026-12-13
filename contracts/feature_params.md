@@ -281,6 +281,10 @@ at `K·T` into the thickness), and bend interior angle `θ`:
   outside the original envelope); `bend_outside` = the bend's inner arc starts at the plane (bulges
   outward the most).
 - `flip` reverses which side of the parent face the wall folds toward.
+- amendment (v0.3.2): the sheet is cut back to the bend's start line before the fuse, so no square
+  edge stays outside the bend arc, and a flipped fold (edge flange, hem and jog) starts on the sheet's
+  opposite face, one thickness from the picked edge. A flipped `bend_outside` flange therefore connects. A sheet with
+  no material left behind the bend start is a `FeatureError`.
 - Stored bend record (per flange, for the future flat pattern): `{feature, angle, radius,
   thickness, k_factor, neutral_radius, bend_allowance, bend_deduction, wall_length, position, flip,
   bend_line:[[x,y,z],[x,y,z]], e_dir, length_dir, fold_dir}`. `resolved`: `{angle, length, radius,

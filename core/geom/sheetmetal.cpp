@@ -15,7 +15,6 @@
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
-#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -46,7 +45,6 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
-#include <Bnd_Box.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Cylinder.hxx>
@@ -91,16 +89,6 @@ bool is_planar(const TopoDS_Face& f) {
     return surf.GetType() == GeomAbs_Plane;
 }
 
-// Body centre = centre of the volume bounding box midpoint (build123d
-// body.bounding_box() centre). The oracle uses the BBOX centre, not mass centre.
-Eigen::Vector3d body_bbox_center(const TopoDS_Shape& body) {
-    Bnd_Box bb;
-    BRepBndLib::Add(body, bb);
-    double xmn, ymn, zmn, xmx, ymx, zmx;
-    bb.Get(xmn, ymn, zmn, xmx, ymx, zmx);
-    return Eigen::Vector3d((xmn + xmx) / 2.0, (ymn + ymx) / 2.0, (zmn + zmx) / 2.0);
-}
-
 // build123d Edge.center() = centre of the edge (linear centre of mass for a line).
 Eigen::Vector3d edge_center(const TopoDS_Edge& e) {
     GProp_GProps props;
@@ -123,18 +111,6 @@ void edge_vertices(const TopoDS_Edge& e, Eigen::Vector3d& v0, Eigen::Vector3d& v
     gp_Pnt pa = BRep_Tool::Pnt(a), pb = BRep_Tool::Pnt(b);
     v0 = Eigen::Vector3d(pa.X(), pa.Y(), pa.Z());
     v1 = Eigen::Vector3d(pb.X(), pb.Y(), pb.Z());
-}
-
-// Outward normal of a face: its geometric normal flipped to point AWAY from the
-// body's bbox centre (oracle _outward_normal).
-Eigen::Vector3d outward_normal(const TopoDS_Face& f, const TopoDS_Shape& body) {
-    Eigen::Vector3d n, c;
-    if (!face_plane_normal(f, n, c)) return Eigen::Vector3d(0, 0, 1);
-    n.normalize();
-    Eigen::Vector3d fc = face_center(f);
-    Eigen::Vector3d bc = body_bbox_center(body);
-    if (n.dot(fc - bc) < 0) n = -n;
-    return n;
 }
 
 // Extent of `f` measured perpendicular to `e_dir`, within the face plane (oracle
@@ -323,8 +299,11 @@ BendFrame sm_bend_frame(const TopoDS_Shape& body, const TopoDS_Edge& edge,
         return fr;
     }
 
-    Eigen::Vector3d n_broad = outward_normal(broad_face, body);
-    Eigen::Vector3d n_thick = outward_normal(thick_face, body);
+    // The faces' own normals: walls already bent up move the body's centre to the other
+    // side of the sheet, so a direction measured from that centre would be reversed.
+    Eigen::Vector3d n_broad, n_thick, unused;
+    face_plane_normal(broad_face, n_broad, unused);
+    face_plane_normal(thick_face, n_thick, unused);
 
     // length_dir = n_thick projected into the broad-face plane.
     Eigen::Vector3d length_dir = n_thick - n_broad * n_thick.dot(n_broad);
@@ -343,6 +322,17 @@ BendFrame sm_bend_frame(const TopoDS_Shape& body, const TopoDS_Edge& edge,
 
 // --------------------------------------------------------------------------- edge flange
 
+namespace {
+
+// Where the bend starts, along length_dir from the picked edge.
+double setback(const std::string& position, double R, double T) {
+    if (position == "material_inside") return -(R + T);
+    if (position == "material_outside") return -R;
+    return 0.0;  // bend_outside
+}
+
+}  // namespace
+
 TopoDS_Shape sm_edge_flange_solid(const Eigen::Vector3d& p_start,
                                   const Eigen::Vector3d& e_dir,
                                   const Eigen::Vector3d& length_dir,
@@ -358,10 +348,7 @@ TopoDS_Shape sm_edge_flange_solid(const Eigen::Vector3d& p_start,
         return p_start + length_dir * x + fold_dir * y;
     };
 
-    double x0;
-    if (position == "material_inside")       x0 = -(R + T);
-    else if (position == "material_outside") x0 = -R;
-    else                                     x0 = 0.0;  // bend_outside
+    const double x0 = setback(position, R, T);
 
     const double a0 = -PI / 2.0, a1 = a0 + ang;
     auto point = [&](double r, double a) {
@@ -383,6 +370,27 @@ TopoDS_Shape sm_edge_flange_solid(const Eigen::Vector3d& p_start,
         section_line(outer_end, outer_far)};
     return section_prism(inner, outer, inner_start, outer_start,
                          inner_far, outer_far, e_dir * edge_length);
+}
+
+TopoDS_Shape sm_trim_to_bend(const TopoDS_Shape& body,
+                             const Eigen::Vector3d& p_start,
+                             const Eigen::Vector3d& e_dir,
+                             const Eigen::Vector3d& length_dir,
+                             const Eigen::Vector3d& fold_dir,
+                             double edge_length, double thickness,
+                             double inner_radius, const std::string& position) {
+    const double x0 = setback(position, inner_radius, thickness);
+    if (x0 == 0.0) return body;
+    const Eigen::Vector3d a = p_start + length_dir * x0;
+    const Eigen::Vector3d across = e_dir * edge_length;
+    const TopoDS_Shape strip = make_face_from_pts(
+        {a, a + across, p_start + across, p_start});
+    if (strip.IsNull()) return TopoDS_Shape();
+    const TopoDS_Shape trimmed = cut(body, prism_face(TopoDS::Face(strip), fold_dir * -thickness));
+    if (trimmed.IsNull()) return TopoDS_Shape();
+    GProp_GProps left;
+    BRepGProp::VolumeProperties(trimmed, left);
+    return left.Mass() > 1e-9 ? trimmed : TopoDS_Shape();
 }
 
 // --------------------------------------------------------------------------- strip
@@ -444,12 +452,6 @@ TopoDS_Shape sm_strip_from_centerline(const Eigen::Vector3d& p_start,
 // --------------------------------------------------------------------------- flat pattern
 
 namespace {
-
-double setback(const std::string& position, double R, double T) {
-    if (position == "material_inside") return -(R + T);
-    if (position == "material_outside") return -R;
-    return 0.0;  // bend_outside
-}
 
 // A face strictly between the two sheet skins is a partial-depth pocket. A
 // simple extruded flat face would turn it into a through-cut or erase it.
@@ -882,16 +884,20 @@ FlatPattern sm_flat_pattern(const TopoDS_Shape& body, const TopoDS_Shape& base,
         const double theta = radians(rec.angle);
         const double x0 = setback(rec.position, R, T);
 
+        // The parent sheet is parallel to the plane the bend starts in. Position alone
+        // also matches a neighbouring wall that meets this one at a corner.
         const Panel* parent = nullptr;
         auto on_panel = [&](const Panel& panel) {
             const Eigen::Vector3d d = rec.p_start - panel.origin;
             const Eigen::Vector3d normal = panel.edge.cross(panel.along).normalized();
             const double u = d.dot(panel.edge), v = d.dot(panel.along);
-            return std::abs(d.dot(normal)) <= T + 1e-5 &&
+            return std::abs(std::abs(fold.dot(normal)) - 1.0) <= 1e-5 &&
+                std::abs(d.dot(normal)) <= T + 1e-5 &&
                 u >= -T - 1e-5 && u <= panel.width + T + 1e-5 &&
                 v >= -T - 1e-5 && v <= panel.length + T + 1e-5;
         };
-        const bool on_base = std::abs((rec.p_start - face_pt).dot(n_base)) <= T + 1e-5;
+        const bool on_base = std::abs(std::abs(fold.dot(n_base)) - 1.0) <= 1e-5 &&
+            std::abs((rec.p_start - face_pt).dot(n_base)) <= T + 1e-5;
         if (rec.parent_index >= 0) {
             if (static_cast<std::size_t>(rec.parent_index) >= panels.size() ||
                 !on_panel(panels[static_cast<std::size_t>(rec.parent_index)]))

@@ -59,6 +59,17 @@ TopoDS_Shape sm_edge_flange_solid(const Eigen::Vector3d& p_start,
                                   double inner_radius, double angle_deg,
                                   double wall_length, const std::string& position);
 
+// Cut the sheet back to the bend's start line, so the square edge it had before
+// folding does not stay behind outside the bend arc. Returns `body` unchanged for
+// "bend_outside" and a null shape when nothing of the sheet would be left.
+TopoDS_Shape sm_trim_to_bend(const TopoDS_Shape& body,
+                             const Eigen::Vector3d& p_start,
+                             const Eigen::Vector3d& e_dir,
+                             const Eigen::Vector3d& length_dir,
+                             const Eigen::Vector3d& fold_dir,
+                             double edge_length, double thickness,
+                             double inner_radius, const std::string& position);
+
 // ---- constant-thickness strip (hem / jog) ----------------------------------
 // One move applied to the centerline walker (oracle _strip_from_centerline). A
 // `run` is a straight segment of length `value`; a `bend` is an arc sweeping

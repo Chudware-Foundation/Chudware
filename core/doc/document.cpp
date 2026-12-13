@@ -9436,8 +9436,15 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 const bool flip = feat.value("flip", false);
                 Eigen::Vector3d fold_dir = fr.n_broad * (flip ? -1.0 : 1.0);
                 fold_dir.normalize();
+                // The bend grows out of the sheet on the face it folds toward. The
+                // picked edge lies on the other face when the fold is flipped.
+                if (flip) {
+                    fr.p_start += fold_dir * thickness;
+                    fr.p_end += fold_dir * thickness;
+                }
 
                 TopoDS_Shape tool;
+                TopoDS_Shape sheet = body;
                 double rec_angle = 0.0, rec_radius = 0.0, rec_wall = 0.0;
                 std::string rec_position = "material_inside";
                 // A jog appends TWO bend records (the up bend + the back bend).
@@ -9463,6 +9470,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     tool = ::geom::sm_edge_flange_solid(
                         fr.p_start, fr.e_dir, fr.length_dir, fold_dir, fr.edge_length,
                         thickness, inner_radius, angle_deg, wall, position);
+                    sheet = ::geom::sm_trim_to_bend(
+                        body, fr.p_start, fr.e_dir, fr.length_dir, fold_dir, fr.edge_length,
+                        thickness, inner_radius, position);
+                    if (sheet.IsNull())
+                        throw std::runtime_error("sm_edge_flange: the sheet is too short for this bend radius and position");
                     rec_angle = angle_deg; rec_radius = inner_radius; rec_wall = wall;
                     rec_position = position;
                     ::geom::BendRecord rec;
@@ -9600,7 +9612,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 if (gt.Mass() <= 1e-9)
                     throw std::runtime_error(type + ": produced an empty solid");
 
-                TopoDS_Shape fused = ::geom::fuse(body, tool);
+                TopoDS_Shape fused = ::geom::fuse(sheet, tool);
                 if (fused.IsNull())
                     throw std::runtime_error(type + ": fuse to sheet failed");
                 // A valid wall shares a face with the sheet -> ONE connected solid.
@@ -9609,7 +9621,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 if (nsolids > 1)
                     throw std::runtime_error(type + ": result is not connected to the sheet");
                 GProp_GProps gb, ga;
-                BRepGProp::VolumeProperties(body, gb);
+                BRepGProp::VolumeProperties(sheet, gb);
                 BRepGProp::VolumeProperties(fused, ga);
                 if (ga.Mass() <= gb.Mass() + 1e-9)
                     throw std::runtime_error(type + ": added no material (degenerate placement?)");

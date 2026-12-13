@@ -110,3 +110,120 @@ def test_hole_near_resolved_bend_is_reported():
         assert result["regions"][0]["faces"]
     finally:
         cb.call("doc_close", {"doc_id": doc})
+
+
+def _base(doc, width=60, height=40, thickness=1.5, radius=1.5):
+    done = cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        cb.feat("sketch", "profile", {"entities": [{"type": "rectangle", "center": [0, 0],
+                                                       "width": width, "height": height}]},
+                {"plane": "plane.top"}),
+        cb.feat("sm_base_flange", "base", {"thickness": thickness, "default_bend_radius": radius},
+                {"profile": "$0"})]})
+    assert all(s.get("ok") for s in done["rebuild"]["feature_status"]), done
+
+
+def _volume(doc):
+    return cb.call("eval_mass", {"doc_id": doc})["volume_mm3"]
+
+
+def _flange(doc, near, **params):
+    edge = cb.call("doc_query", {"doc_id": doc, "query": {
+        "of": "edge", "surf": "line", "near": near, "count": 1}})["matches"][0]
+    return cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        cb.feat("sm_edge_flange", "flange", {"length": 20, "angle": 90, **params}, {"edge": edge})]})
+
+
+@pytest.mark.parametrize("position,setback", [
+    ("material_inside", 3.0), ("material_outside", 1.5), ("bend_outside", 0.0)])
+@pytest.mark.parametrize("z,flip", [(1.5, False), (0.0, False), (1.5, True), (0.0, True)])
+@pytest.mark.parametrize("angle", [30, 90, 135])
+def test_edge_flange_is_one_constant_thickness_sheet(position, setback, z, flip, angle):
+    # Every bent sheet is thickness x (flat + bend at mid thickness + wall): nothing of the
+    # square edge may stay outside the bend, and a flipped wall must start on the sheet.
+    doc = cb.call("doc_new", {"kind": "part", "name": "sheet_volume", "internal": True})["doc_id"]
+    try:
+        _base(doc)
+        added = _flange(doc, [0, 20, z], position=position, flip=flip, angle=angle)
+        assert all(s.get("ok") for s in added["rebuild"]["feature_status"]), added
+        bend = math.radians(angle) * (1.5 + 0.75)
+        volume = _volume(doc)
+        assert volume == pytest.approx(60 * 1.5 * (40 - setback + bend + 20), rel=1e-6)
+
+        bends = cb.call("eval_sheet_metal_bends", {"doc_id": doc})["records"]
+        flat = cb.call("doc_apply_ops", {"doc_id": doc, "ops": [cb.feat("sm_flat_pattern", "flat", {}, {})]})
+        assert all(s.get("ok") for s in flat["rebuild"]["feature_status"]), flat
+        assert _volume(doc) == pytest.approx(
+            60 * 1.5 * (40 - setback + bends[0]["bend_allowance_mm"] + 20), rel=1e-6)
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
+
+
+@pytest.mark.parametrize("position", ["material_inside", "material_outside", "bend_outside"])
+@pytest.mark.parametrize("z,flip,up", [(1.5, False, 1), (0.0, True, 1), (0.0, False, -1), (1.5, True, -1)])
+def test_tray_walls_fold_the_same_way_and_flatten(position, z, flip, up):
+    # A wall that is already up must not reverse the next one, and a corner shared with a
+    # neighbouring wall must not be mistaken for being attached to it.
+    doc = cb.call("doc_new", {"kind": "part", "name": "tray", "internal": True})["doc_id"]
+    try:
+        _base(doc, width=80, height=60)
+        for near in ([0, 30, z], [40, 0, z], [0, -30, z], [-40, 0, z]):
+            added = _flange(doc, near, position=position, flip=flip, length=15)
+            assert all(s.get("ok") for s in added["rebuild"]["feature_status"]), added
+        bends = cb.call("eval_sheet_metal_bends", {"doc_id": doc})["records"]
+        assert [b["fold_dir"] for b in bends] == [pytest.approx([0, 0, up])] * 4
+        spans = [math.dist(b["start"], b["end"]) for b in bends]
+        setback = {"material_inside": 3.0, "material_outside": 1.5, "bend_outside": 0.0}[position]
+        flat = cb.call("doc_apply_ops", {"doc_id": doc, "ops": [cb.feat("sm_flat_pattern", "flat", {}, {})]})
+        assert all(s.get("ok") for s in flat["rebuild"]["feature_status"]), flat
+        corners = 80 * 60 - sum(spans) * setback  # what is left of the base between the bends
+        arms = sum(span * (b["bend_allowance_mm"] + 15) for span, b in zip(spans, bends))
+        assert _volume(doc) == pytest.approx(1.5 * (corners + arms), rel=1e-6)
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
+
+
+def test_edge_flange_refuses_a_sheet_shorter_than_its_bend():
+    doc = cb.call("doc_new", {"kind": "part", "name": "sheet_short", "internal": True})["doc_id"]
+    try:
+        _base(doc, height=4, radius=3)
+        added = _flange(doc, [0, 2, 1.5])
+        assert "too short" in str(added["rebuild"]["feature_status"]), added
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
+
+
+def _hole_edge_row(*features, fillet=False):
+    from services.mcp.dfm_common import DfmContext
+    from services.mcp.dfm_rows_machining import rows
+
+    doc = cb.call("doc_new", {"kind": "part", "name": "pocket", "internal": True})["doc_id"]
+    try:
+        def apply(*ops):
+            done = cb.call("doc_apply_ops", {"doc_id": doc, "ops": list(ops)})
+            assert all(s.get("ok") for s in done["rebuild"]["feature_status"]), done
+        apply(cb.feat("box", "block", {"length": 80, "width": 50, "height": 20}, {}), *features)
+        if fillet:
+            edges = [e for e in cb.call("doc_query", {"doc_id": doc, "query": {
+                "of": "edge", "parallel": "z"}})["matches"] if abs(e["centroid"][0]) < 30]
+            assert len(edges) == 4
+            apply(cb.feat("fillet", "corners", {"radius": 4}, {"edges": edges}))
+        profile = {"params": {"rules": {"hole_to_edge_diameter_factor": 1.5},
+                              "rule_sources": {"hole_to_edge_diameter_factor": "test rule"}}}
+        ctx = DfmContext(doc, "cnc_mill", profile, [0, 0, 1], "caller",
+                         options={"verify_fixes": False})
+        return rows(ctx, ["hole_edge_distance"])[0]
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
+
+
+def test_rounded_pocket_corners_are_not_holes():
+    pocket = cb.feat("box", "pocket", {"length": 40, "width": 30, "height": 8,
+                                       "at": [0, 0, 6], "mode": "cut"}, {})
+    row = _hole_edge_row(pocket, fillet=True)
+    assert row["status"] == "not_evaluated" and "pocket corners" in str(row), row
+
+    drilled = cb.feat("cylinder", "drilled", {"radius": 2, "height": 20, "at": [36, 0, 0],
+                                              "mode": "cut"}, {})
+    row = _hole_edge_row(pocket, drilled, fillet=True)
+    assert row["status"] == "warn" and row["metrics"]["holes_checked"] == 1, row
+    assert row["regions"][0]["hole_edge_distance_mm"] == pytest.approx(2)
