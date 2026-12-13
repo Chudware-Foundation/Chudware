@@ -467,6 +467,14 @@ jobs:
             Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $name) -Recurse -Force -ErrorAction SilentlyContinue
           }
 
+      - name: Check the free disk space
+        # The build, its tests and the packages take about 25 GB, and the disk used to run
+        # out hours in, at the last copy.
+        run: |
+          $free = [math]::Round((Get-PSDrive (Get-Location).Drive.Name).Free / 1GB, 1)
+          Write-Output "${free} GB free"
+          if ($free -lt 25) { throw "The release build needs 25 GB free on this drive; it has ${free} GB." }
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

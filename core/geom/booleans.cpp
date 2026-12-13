@@ -25,6 +25,7 @@
 #include <cmath>
 
 #include "geom/op_history.h"
+#include "util/thread_pool.h"
 
 namespace geom {
 
@@ -67,11 +68,13 @@ int face_count_for_parallel(const TopoDS_Shape& s) {
 // 16 faces ≈ a box (6) + a modest tool. Bolt-circle tool unions and dense fillet
 // bodies are well above this; pure box×box / single-hole cuts stay serial.
 bool want_run_parallel(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-    return face_count_for_parallel(a) + face_count_for_parallel(b) >= 16;
+    return !chudware::pool::in_forked_child() &&
+           face_count_for_parallel(a) + face_count_for_parallel(b) >= 16;
 }
 
 bool want_run_parallel_list(const TopTools_ListOfShape& args,
                             const TopTools_ListOfShape& tls) {
+    if (chudware::pool::in_forked_child()) return false;
     // Multi-tool ops (fuse_many/cut_many with ≥4 tools) almost always benefit.
     if (tls.Extent() >= 4) return true;
     int n = 0;

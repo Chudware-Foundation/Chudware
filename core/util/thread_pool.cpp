@@ -20,7 +20,12 @@ thread_local int tls_worker_depth = 0;
 // Which pool (if any) this thread belongs to — nested check is per-pool.
 thread_local ThreadPool* tls_pool = nullptr;
 
+bool g_forked_child = false;
+
 }  // namespace
+
+bool in_forked_child() { return g_forked_child; }
+void mark_forked_child() { g_forked_child = true; }
 
 ThreadPool::ThreadPool(int max_workers) {
     if (max_workers <= 0) max_workers = chudware::governor::solver_threads();
@@ -115,7 +120,7 @@ void ThreadPool::worker_loop(int /*id*/) {
 void ThreadPool::parallel_for(int n, const std::function<void(int)>& body) {
     if (n <= 0) return;
     // Serial path: tiny work, single worker, or nested inside this pool.
-    if (n == 1 || max_workers() <= 1 || in_worker()) {
+    if (n == 1 || g_forked_child || max_workers() <= 1 || in_worker()) {
         for (int i = 0; i < n; ++i) body(i);
         return;
     }
@@ -159,7 +164,7 @@ void ThreadPool::parallel_for(int n, const std::function<void(int)>& body) {
 std::future<void> ThreadPool::submit(std::function<void()> task) {
     // Nested: run inline so we never enqueue work that only this same worker
     // could drain (deadlock) and never exceed max_workers concurrent bodies.
-    if (in_worker() || max_workers() <= 1) {
+    if (g_forked_child || in_worker() || max_workers() <= 1) {
         std::promise<void> p;
         try {
             task();
@@ -182,7 +187,7 @@ std::future<void> ThreadPool::submit(std::function<void()> task) {
 }
 
 void ThreadPool::wait() {
-    if (in_worker()) return;  // would deadlock waiting on ourselves
+    if (g_forked_child || in_worker()) return;  // would deadlock waiting on ourselves
     std::unique_lock<std::mutex> lk(mu_);
     cv_idle_.wait(lk, [this] { return jobs_.empty() && active_ == 0; });
 }

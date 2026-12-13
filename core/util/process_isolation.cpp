@@ -6,6 +6,7 @@
 #include "util/process_isolation.h"
 #include "util/parent_death.h"
 #include "util/platform_paths.h"
+#include "util/thread_pool.h"
 #include "security/integrity.h"
 
 #include <algorithm>
@@ -200,6 +201,7 @@ IsolatedShapeResult isolate_shape_build(const std::function<TopoDS_Shape()>& bui
         return {};
     }
     if (pid == 0) {
+        chudware::pool::mark_forked_child();
         // The child inherits every signal disposition of the host process, so a crash in
         // OCCT would run the HOST's fatal handler inside the child: doctest prints "test
         // case CRASHED" and mangles the harness (this test passed unoptimized and crashed
@@ -996,6 +998,7 @@ IsolatedTaskResult isolate_task(const std::function<std::string()>& run,
         return {};
     }
     if (pid == 0) {
+        chudware::pool::mark_forked_child();
         // Never retain a daemon listener, worker control socket, or GUI stream.
         // fd 3 is the sole result channel; normal native diagnostics go to null.
         if (::setpgid(0, 0) != 0) ::_exit(1);

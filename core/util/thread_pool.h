@@ -19,6 +19,12 @@
 
 namespace chudware::pool {
 
+// True in a copy of the engine made with fork(). The copy has the parent's thread-pool
+// state (this one's and TBB's) but none of its worker threads, so handing them work waits
+// forever. Everything that would go parallel asks this first and runs on the caller.
+bool in_forked_child();
+void mark_forked_child();
+
 class ThreadPool {
 public:
     // max_workers <= 0 -> governor::solver_threads() at construction time.

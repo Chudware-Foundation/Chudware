@@ -57,6 +57,7 @@
 #include <gp_Trsf.hxx>
 
 #include "../../extern/mapbox/earcut.hpp"
+#include "util/thread_pool.h"
 
 namespace geom {
 
@@ -580,7 +581,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, const IMeshTools_Parameters& 
         } catch (...) {
             ready[at] = 0;
         }
-    }, heavy.size() < 2);
+    }, heavy.size() < 2 || chudware::pool::in_forked_child());
     std::vector<TopoDS_Face> declined;
     for (std::size_t i = 0; i < heavy.size(); ++i) {
         if (ready[i]) {
@@ -666,7 +667,7 @@ DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection, d
     IMeshTools_Parameters params;
     params.Deflection = eff_lin;
     params.Angle = eff_ang;
-    params.InParallel = Standard_True;
+    params.InParallel = !chudware::pool::in_forked_child();
     const double min_size = spline_mesh_min_size(shape, eff_lin, eff_ang);
     if (min_size > 0.0) {
         params.MinSize = min_size;

@@ -5,6 +5,7 @@
 #include "geom/op_history.h"
 #include "geom/shell_sections.h"
 #include "util/process_isolation.h"
+#include "util/thread_pool.h"
 
 #include <algorithm>
 #include <atomic>
@@ -142,6 +143,7 @@ std::vector<EdgeBoundaryUses> edge_boundary_uses(const TopoDS_Shape& shape,
 }
 
 bool self_check_parallel(const TopoDS_Shape& shape) {
+    if (chudware::pool::in_forked_child()) return false;
     constexpr int kParallelMinFaces = 128;
     constexpr int kParallelMinFreeformFaces = 2;
     int faces = 0, freeform = 0;

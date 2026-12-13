@@ -2,6 +2,7 @@
 
 #include "geom/curves.h"
 #include "geom/features.h"  // sweep_profile
+#include "util/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -175,7 +176,7 @@ void build_thread_boolean(Operation& op, const TopoDS_Shape& body,
     op.SetArguments(args);
     op.SetTools(tools);
     op.SetNonDestructive(Standard_True);
-    op.SetRunParallel(Standard_True);
+    op.SetRunParallel(!chudware::pool::in_forked_child());
     if (fuzzy > 0.0) op.SetFuzzyValue(fuzzy);
     op.Build();
 }

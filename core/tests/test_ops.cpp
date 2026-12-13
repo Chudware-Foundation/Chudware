@@ -69,6 +69,7 @@ extern char** environ;
 #include <BRepGProp.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <GProp_GProps.hxx>
@@ -107,6 +108,7 @@ extern char** environ;
 #include "geom/tessellate.h"
 #include "util/process_isolation.h"
 #include "util/platform_paths.h"
+#include "util/thread_pool.h"
 #include "aicm_loader.h"  // host loader (host/src/render on the include path)
 
 namespace {
@@ -1969,6 +1971,35 @@ TEST_CASE("advisory isolation kills cumulative slow probes without a parent fall
                                                      std::chrono::steady_clock::now() + 2s);
     CHECK(healthy.status == chudware::util::IsolatedTaskStatus::completed);
     CHECK(healthy.payload == "ok");
+#endif
+}
+
+TEST_CASE("advisory isolation never waits for threads the copy does not have") {
+#if defined(__unix__) || defined(__APPLE__)
+    using namespace std::chrono_literals;
+    // Start both sets of worker threads, so the copies inherit pools with no threads.
+    chudware::pool::shared().set_max_workers(4);
+    std::atomic<int> warmed{0};
+    chudware::pool::shared().parallel_for(64, [&](int) { warmed.fetch_add(1); });
+    CHECK(warmed.load() == 64);
+    const auto mesh = [](double size) {
+        const TopoDS_Shape box = BRepPrimAPI_MakeBox(size, 20.0, 10.0).Shape();
+        geom::mesh_body(box, 0.1, 0.2);
+        TopLoc_Location loc;
+        TopExp_Explorer face(box, TopAbs_FACE);
+        return !BRep_Tool::Triangulation(TopoDS::Face(face.Current()), loc).IsNull();
+    };
+    for (int i = 0; i < 100; ++i) {
+        REQUIRE(mesh(30.0 + i));  // TBB's lock state at the fork decides whether it hangs
+        const auto result = chudware::util::isolate_task([&] {
+            std::atomic<int> ran{0};
+            chudware::pool::shared().parallel_for(64, [&](int) { ran.fetch_add(1); });
+            chudware::pool::shared().submit([&] { ran.fetch_add(1); }).get();
+            return ran.load() == 65 && mesh(40.0 + i) ? std::string("ok") : std::string("bad");
+        }, std::chrono::steady_clock::now() + 5s);
+        REQUIRE(result.status == chudware::util::IsolatedTaskStatus::completed);
+        REQUIRE(result.payload == "ok");
+    }
 #endif
 }
 
