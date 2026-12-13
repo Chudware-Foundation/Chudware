@@ -1131,6 +1131,26 @@ def check_board(board: dict) -> list[dict]:
         if net not in named_nets:
             named_nets.append(net)
 
+    # A live board carries the engine's own list of missing connections, which knows about
+    # pours, T junctions and pad shapes. The walk below is for a board passed in as JSON.
+    airwires = board.get("ratsnest")
+    if isinstance(airwires, list):
+        missing: dict[str, int] = {}
+        for wire in airwires:
+            missing[str(wire.get("net"))] = missing.get(str(wire.get("net")), 0) + 1
+        for net, count in sorted(missing.items()):
+            pads = pad_pos.get(net) or []
+            findings.append({
+                "code": "unconnected_net",
+                "severity": "error",
+                "net": net,
+                "pads": [n for n, _ in pads],
+                "components": count + 1,
+                "message": (f"Named net {net!r} has {len(pads)} pads in "
+                            f"{count + 1} disconnected copper islands"),
+            })
+        named_nets = []
+
     for net in sorted(named_nets):
         pads = pad_pos.get(net) or []
         if len(pads) < 2:
@@ -4064,6 +4084,18 @@ def plan_ascii_edits(kind: str, edits: Sequence[dict], *,
 
         errors.append(f"edit[{i}]: unsupported op {eop!r} for kind={kind}")
 
+    # Two cells of one track both name it; deleting it twice would refuse the whole batch.
+    deleted: set[tuple] = set()
+    unique: list[dict] = []
+    for op in ops:
+        if "_delete_" in op["op"]:
+            key = (op["op"], op.get("sketch"), str(op.get("id")))
+            if key in deleted:
+                continue
+            deleted.add(key)
+        unique.append(op)
+    ops = unique
+
     return {
         "ok": not errors,
         "kind": kind,
@@ -4182,7 +4214,7 @@ def apply_ascii_edits(kind: str, edits: Sequence[dict], *,
             if kind_n == "schematic":
                 attach_schematic_readback(plan, session.doc)
             else:
-                attach_board_readback(plan, session.doc, layer=layer or "")
+                attach_board_readback(plan, _board_of(session), layer=layer or "")
             plan["ok"] = True
             return plan
         if kind_n == "sketch":
@@ -4542,9 +4574,15 @@ def _load_schematic(doc_id: str = "") -> dict:
     return _resolve_ecad_session(doc_id or None, kind="sch").doc
 
 
+def _board_of(session) -> dict:
+    """The session's board plus the engine's list of connections still missing."""
+    airwires = (session.last_compile or {}).get("ratsnest")
+    return session.doc if airwires is None else {**session.doc, "ratsnest": airwires}
+
+
 def _load_board(doc_id: str = "") -> dict:
     from services.mcp.ecad_common import _resolve_ecad_session  # noqa: PLC0415
-    return _resolve_ecad_session(doc_id or None, kind="pcb").doc
+    return _board_of(_resolve_ecad_session(doc_id or None, kind="pcb"))
 
 
 def _load_sketch(sketch: str, doc_id: Optional[str]) -> tuple[dict, Optional[dict]]:

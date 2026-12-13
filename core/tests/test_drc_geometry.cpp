@@ -181,50 +181,45 @@ TEST_CASE("final zone fill survives response compilation and session state") {
     ecad_close(id);
 }
 
-TEST_CASE("zone clearance preserves strict cell boundaries for circles boxes and segments") {
+TEST_CASE("a pour keeps its clearance to circles boxes and segments and no more than it must") {
     json b = board();
     b["rules"]["clearance"] = 0.5;
     b["net_classes"]["default"]["clearance"] = 0.5;
-    json z = zone("z1", "GND", -4.0, -4.0, 4.0, 4.0);
+    const json z = zone("z1", "GND", -4.0, -4.0, 4.0, 4.0);
 
-    SUBCASE("circle at a negative-origin cell centre") {
-        add_pad(b, pad("p1", "VCC", -0.5, -0.5, 1.0));
-        check_fill_cells(fill_zone(b, z, 1.0),
-                         {"########", "########", "########", "###.####",
-                          "########", "########", "########", "########"});
-    }
-    SUBCASE("box includes its full unequal half extents") {
+    SUBCASE("circle") { add_pad(b, pad("p1", "VCC", -0.5, -0.5, 1.0)); }
+    SUBCASE("box with unequal half extents") {
         json p = pad("p1", "VCC", -0.5, -0.5);
         p["shape"] = "rect";
         p["size"] = json::array({1.0, 3.0});
         add_pad(b, p);
-        check_fill_cells(fill_zone(b, z, 1.0),
-                         {"########", "########", "###.####", "###.####",
-                          "###.####", "########", "########", "########"});
     }
-    SUBCASE("diagonal capsule includes endpoint and off-centreline cells") {
+    SUBCASE("diagonal track") {
         b["tracks"].push_back(json{{"id", "t1"}, {"net", "VCC"}, {"layer", "F.Cu"},
                                    {"kind", "segment"}, {"width", 0.5},
                                    {"p1", json::array({-2.5, -1.5})},
                                    {"p2", json::array({0.5, 1.5})}});
-        check_fill_cells(fill_zone(b, z, 1.0),
-                         {"########", "########", "#..#####", "#...####",
-                          "##...###", "###..###", "########", "########"});
     }
-    SUBCASE("an obstacle outside the zone still clears boundary cells") {
+    SUBCASE("pad outside the zone that still reaches into it") {
         add_pad(b, pad("p1", "VCC", -4.5, -0.5, 1.5));
-        check_fill_cells(fill_zone(b, z, 1.0),
-                         {"########", "########", "########", ".#######",
-                          "########", "########", "########", "########"});
     }
-    SUBCASE("a degenerate segment uses its first endpoint") {
+    SUBCASE("track of no length") {
         b["tracks"].push_back(json{{"id", "t1"}, {"net", "VCC"}, {"layer", "F.Cu"},
                                    {"kind", "segment"}, {"width", 1.0},
                                    {"p1", json::array({-0.5, -0.5})},
                                    {"p2", json::array({-0.5, -0.5})}});
-        check_fill_cells(fill_zone(b, z, 1.0),
-                         {"########", "########", "########", "###.####",
-                          "########", "########", "########", "########"});
+    }
+    for (const double res : {0.1, 0.25}) {
+        CAPTURE(res);
+        json poured = b;
+        poured["zones"].push_back(z);
+        poured["zones"][0]["filled_polys"] = fill_zone(b, z, res);
+        REQUIRE(!poured["zones"][0]["filled_polys"].empty());
+        CHECK(!has_rule(run_drc(poured), "zone_clearance"));
+        // Asking for one more cell of room must fail, or the pour gave away copper.
+        poured["rules"]["clearance"] = 0.5 + 2.0 * res;
+        poured["net_classes"]["default"]["clearance"] = 0.5 + 2.0 * res;
+        CHECK(has_rule(run_drc(poured), "zone_clearance"));
     }
 }
 
@@ -562,7 +557,8 @@ json reference_ratsnest(const std::string& net, std::vector<RefComponent> comps)
 // plus a track chain per multi-pad component whose endpoints sit exactly on those
 // pads, which is what fuses them into a single ratsnest component. Every pad sits
 // on its own grid cell, so nothing else can merge; if the grouping came out
-// different the differential comparison fails.
+// different the differential comparison fails. The links are arcs because only a
+// straight track can be joined part-way along, and random chains do cross.
 json board_from_components(const std::string& net, const std::vector<RefComponent>& comps) {
     json b = board();
     json pads = json::array();
@@ -575,7 +571,7 @@ json board_from_components(const std::string& net, const std::vector<RefComponen
                                   {"net", net},
                                   {"layer", "F.Cu"},
                                   {"width", 0.2},
-                                  {"kind", "segment"},
+                                  {"kind", "arc"},
                                   {"p1", json::array({c[i - 1].x, c[i - 1].y})},
                                   {"p2", json::array({c[i].x, c[i].y})}});
     }
@@ -731,4 +727,108 @@ TEST_CASE("KiCad pad layer sets resolve in validation, DRC, ratsnest, and DFM") 
 
     b["footprints"][0]["pads"][0]["layers"] = json::array({"*.NotALayer"});
     CHECK_FALSE(schema::validate_board(b).empty());
+}
+
+namespace {
+json track(const std::string& id, const std::string& net, double x1, double y1, double x2,
+           double y2, const std::string& layer = "F.Cu") {
+    return json{{"id", id}, {"net", net}, {"kind", "segment"}, {"layer", layer}, {"width", 0.2},
+                {"p1", json::array({x1, y1})}, {"p2", json::array({x2, y2})}};
+}
+}  // namespace
+
+TEST_CASE("a track that ends on a pad off its centre connects to it") {
+    json b = board();
+    add_pad(b, pad("p1", "A", 0.0, 0.0, 1.0), "fp1");
+    add_pad(b, pad("p1", "A", 10.0, 0.0, 1.0), "fp2");
+    b["tracks"].push_back(track("t1", "A", 0.3, 0.1, 9.8, -0.2));
+    CHECK(ratsnest(b).empty());
+    b["tracks"][0]["p2"] = json::array({9.0, 0.0});  // stops short of the pad
+    CHECK(ratsnest(b).size() == 1);
+}
+
+TEST_CASE("a track that joins part-way along another connects to it") {
+    json b = board();
+    add_pad(b, pad("p1", "A", 0.0, 0.0), "fp1");
+    add_pad(b, pad("p1", "A", 10.0, 0.0), "fp2");
+    add_pad(b, pad("p1", "A", 5.0, 5.0), "fp3");
+    b["tracks"].push_back(track("t1", "A", 0.0, 0.0, 10.0, 0.0));
+    b["tracks"].push_back(track("t2", "A", 5.0, 5.0, 5.0, 0.0));
+    CHECK(ratsnest(b).empty());
+    b["tracks"][1]["layer"] = "B.Cu";  // passes over it on the other side
+    CHECK(ratsnest(b).size() == 1);
+}
+
+TEST_CASE("a filled pour connects the pads, vias and tracks it touches") {
+    json b = board();
+    add_pad(b, pad("p1", "GND", 2.0, 2.0, 1.0), "fp1");
+    add_pad(b, pad("p1", "GND", 8.0, 8.0, 1.0), "fp2");
+    add_pad(b, pad("p1", "GND", 14.0, 5.0, 1.0), "fp3");
+    b["zones"].push_back(json{{"id", "z1"}, {"net", "GND"}, {"layer", "F.Cu"},
+                              {"polygon", json::array({json::array({0.0, 0.0}), json::array({10.0, 0.0}),
+                                                       json::array({10.0, 10.0}), json::array({0.0, 10.0})})},
+                              {"filled_polys", json::array()}});
+    CHECK(ratsnest(b).size() == 2);  // not poured yet: the outline alone joins nothing
+    b = fill_zones(b, 0.1);
+    CHECK(ratsnest(b).size() == 1);  // fp3 sits outside it
+    b["tracks"].push_back(track("t1", "GND", 14.0, 5.0, 9.0, 5.0));
+    CHECK(ratsnest(b).empty());
+    // A track of another net right across the pour cuts it in two.
+    b["tracks"].push_back(track("t2", "B", -1.0, 5.0, 11.0, 5.0));
+    b["tracks"].erase(0);
+    CHECK(ratsnest(fill_zones(b, 0.1)).size() == 2);
+    // A pour on the far side does not reach a surface pad without a via.
+    b["tracks"] = json::array();
+    b["zones"][0]["layer"] = "B.Cu";
+    CHECK(ratsnest(fill_zones(b, 0.1)).size() == 2);
+}
+
+TEST_CASE("an unplated hole has no annular ring to check") {
+    json b = board();
+    json hole = pad("p1", "", 0.0, 0.0, 3.2);
+    hole["net"] = nullptr;
+    hole["drill"] = json{{"diameter", 3.2}};
+    hole["type"] = "np_tht";
+    add_pad(b, hole);
+    CHECK(!has_rule(run_drc(b), "annular_ring"));
+    b["footprints"][0]["pads"][0]["type"] = "tht";
+    CHECK(has_rule(run_drc(b), "annular_ring"));
+}
+
+TEST_CASE("a via that overlaps a pad off its centre connects to it") {
+    json b = board();
+    add_pad(b, pad("p1", "A", 0.0, 0.0, 1.0), "fp1");
+    b["vias"].push_back(json{{"id", "v1"}, {"net", "A"}, {"at", json::array({0.1, 0.05})},
+                             {"diameter", 0.6}, {"drill", 0.3}});
+    CHECK(ratsnest(b).empty());
+    b["vias"][0]["at"] = json::array({1.0, 0.0});  // clear of it
+    CHECK(ratsnest(b).size() == 1);
+}
+
+TEST_CASE("a pour as big as the board stays back from the board edge") {
+    json b = board();
+    b["rules"]["edge_clearance"] = 0.3;
+    const std::vector<json> corners{json::array({-5.0, -5.0}), json::array({5.0, -5.0}),
+                                    json::array({5.0, 5.0}), json::array({-5.0, 5.0})};
+    b["outline"] = json{{"shapes", json::array()}};
+    for (int i = 0; i < 4; ++i)
+        b["outline"]["shapes"].push_back(
+            json{{"type", "line"}, {"p1", corners[i]}, {"p2", corners[(i + 1) % 4]}});
+    const json polys = fill_zone(b, zone("z1", "GND", -5.0, -5.0, 5.0, 5.0), 0.1);
+    CHECK(filled_at(polys, 0.0, 0.0));
+    CHECK(filled_at(polys, 4.5, 0.0));
+    CHECK_FALSE(filled_at(polys, 4.75, 0.0));
+    CHECK_FALSE(filled_at(polys, 0.0, -4.75));
+}
+
+TEST_CASE("an oval pad is as wide as it is, not as wide as it is long") {
+    json b = board();
+    json slot = pad("p1", "A", 0.0, 0.0);
+    slot["shape"] = "oval";
+    slot["size"] = json::array({1.0, 3.0});
+    add_pad(b, slot, "fp1");
+    add_pad(b, pad("p2", "B", 1.5, 0.0, 1.0), "fp2");  // 0.5 mm from its side
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    b["footprints"][0]["pads"][0]["angle"] = 90.0;  // now end-on, and overlapping
+    CHECK(has_rule(run_drc(b), "clearance"));
 }

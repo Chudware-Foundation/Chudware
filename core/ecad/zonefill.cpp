@@ -207,9 +207,15 @@ double pair_clearance(const json& board, const json& net_a, const json& net_b) {
 
 struct ThermalPad {
     double cx, cy, r_copper, r_gap, spoke_half;
+    Point a, b;  // centre line of an oval pad; both the centre for any other
+    double reach() const { return r_gap + std::hypot(b.first - a.first, b.second - a.second) / 2.0; }
     bool voids(double px, double py) const {
         double dx = px - cx, dy = py - cy;
-        double d = std::hypot(dx, dy);
+        Shape line;
+        line.kind = "seg";
+        line.p1 = a;
+        line.p2 = b;
+        double d = point_to_shape_dist(px, py, line);
         if (d >= r_gap || d <= r_copper) return false;
         bool in_spoke = (std::abs(dy) <= spoke_half) || (std::abs(dx) <= spoke_half);
         return !in_spoke;
@@ -248,6 +254,11 @@ std::vector<ThermalPad> thermal_pads(const json& board, const json& zone, const 
                 ThermalPad tp;
                 tp.cx = wx;
                 tp.cy = wy;
+                tp.a = tp.b = {wx, wy};
+                if (w != h && pad.value("shape", std::string()) == "oval") {
+                    std::tie(tp.a, tp.b) = schema::oval_pad_axis(fp, pad);
+                    r_copper = std::min(w, h) / 2.0;
+                }
                 tp.r_copper = r_copper;
                 tp.r_gap = r_copper + std::max(gap, 0.0);
                 tp.spoke_half = std::max(spoke_w, 0.0) / 2.0;
@@ -642,11 +653,35 @@ json fill_zone(const json& board, const json& zone, double resolution) {
     std::vector<Shape> shapes = layer_shapes(board, layer);
     for (const auto& s : shapes) {
         if (same_net(s.net, net)) continue;
+        // The mask is tested at cell centres but the copper is the whole cell, whose corner
+        // is half a diagonal nearer; without that the pour breaks the rule it is poured to.
         double req = std::max(base_clear, pair_clearance(board, net, s.net));
+        if (req > 0) req += res * 0.70711;
         const CellRect cells = clearance_cells(s, req, cx, cy, res);
         for (int r = cells.rows.begin; r < cells.rows.end; ++r)
             for (int c = cells.cols.begin; c < cells.cols.end; ++c)
                 if (mask[r][c] && point_to_shape_dist(cx[c], cy[r], s) < req) mask[r][c] = false;
+    }
+
+    // ...and the gap a fab needs to the edge of the board
+    double edge_clear = 0.0;
+    if (board.contains("rules") && board["rules"].is_object() &&
+        board["rules"].contains("edge_clearance"))
+        edge_clear = getf(board["rules"]["edge_clearance"]);
+    if (edge_clear > 0) {
+        for (const auto& loop : outline_polys)
+            for (size_t i = 0; i < loop.size(); ++i) {
+                Shape edge;
+                edge.kind = "seg";
+                edge.p1 = loop[i];
+                edge.p2 = loop[(i + 1) % loop.size()];
+                const double req = edge_clear + res * 0.70711;
+                const CellRect cells = clearance_cells(edge, req, cx, cy, res);
+                for (int r = cells.rows.begin; r < cells.rows.end; ++r)
+                    for (int c = cells.cols.begin; c < cells.cols.end; ++c)
+                        if (mask[r][c] && point_to_shape_dist(cx[c], cy[r], edge) < req)
+                            mask[r][c] = false;
+            }
     }
 
     // 4) thermal relief
@@ -657,8 +692,8 @@ json fill_zone(const json& board, const json& zone, double resolution) {
         // not reject points outside r_gap. Preserve that predicate's behavior.
         if (std::isfinite(tp.cx) && std::isfinite(tp.cy) && std::isfinite(tp.r_copper) &&
             std::isfinite(tp.r_gap) && std::isfinite(tp.spoke_half)) {
-            cells = {cell_range(cy, tp.cy - tp.r_gap, tp.cy + tp.r_gap, res),
-                     cell_range(cx, tp.cx - tp.r_gap, tp.cx + tp.r_gap, res)};
+            cells = {cell_range(cy, tp.cy - tp.reach(), tp.cy + tp.reach(), res),
+                     cell_range(cx, tp.cx - tp.reach(), tp.cx + tp.reach(), res)};
         }
         for (int r = cells.rows.begin; r < cells.rows.end; ++r)
             for (int c = cells.cols.begin; c < cells.cols.end; ++c)

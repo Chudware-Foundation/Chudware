@@ -189,6 +189,17 @@ def pad_world(footprint: dict, pad: dict) -> tuple[float, float]:
     return local_to_world(pad["pos"], footprint["pos"], footprint.get("angle", 0.0), mirror)
 
 
+def oval_pad_axis(footprint: dict, pad: dict) -> tuple[tuple[float, float], tuple[float, float]]:
+    """World ends of an oval pad's centre line; its copper is within half the short side of it."""
+    w, h = (float(v) for v in pad["size"][:2])
+    reach = abs(w - h) / 2.0
+    turn = math.radians(float(pad.get("angle", 0.0)) + (90.0 if h > w else 0.0))
+    dx, dy = reach * math.cos(turn), reach * math.sin(turn)
+    x, y = pad["pos"]
+    return (pad_world(footprint, {"pos": [x - dx, y - dy]}),
+            pad_world(footprint, {"pos": [x + dx, y + dy]}))
+
+
 def symbol_def(doc: dict, libid: str) -> dict | None:
     """Resolve a symbol definition from the doc's embedded lib_cache."""
     return doc.get("lib_cache", {}).get(libid)

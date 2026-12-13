@@ -644,6 +644,8 @@ json parse_pad(const json& node, int index) {
             if (const json* off = find(*drill_node, "offset"); off && off->size() >= 3)
                 offset = json::array({f64((*off)[1]), flip_y(f64((*off)[2]))});
             drill = json{{"diameter", diameter}, {"shape", d_shape}, {"offset", offset}};
+            if (d_shape == "oval" && drill_node->size() > 3 && (*drill_node)[3].is_number())
+                drill["width"] = f64((*drill_node)[3]);  // the slot's other dimension
         }
     }
 

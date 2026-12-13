@@ -210,8 +210,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Needs a ratsnest — ecad_update_from_sch first; run ecad_run_erc before "
             "routing. Failed nets are named; check net classes and placement "
-            "density, give them room or route by hand. ecad_optimize_traces "
-            "polishes after."
+            "density, give them room or route by hand. After moving parts on a "
+            "routed board pass clear_existing=True: old tracks stay put and "
+            "block the new ones. ecad_optimize_traces polishes after."
         ),
         "timeout_s": 180,
     },

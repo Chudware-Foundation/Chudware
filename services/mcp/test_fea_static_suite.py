@@ -458,6 +458,9 @@ def test_convergence_legs_write_one_field_each_and_the_reply_names_the_released_
         assert entry["ratio"] == pytest.approx(
             entry["delivered_mm"] / entry["requested_mm"], rel=1e-3), entry
 
+    # An evidence packet of this study pins the solver that produced the released number.
+    assert out["provenance"] == rows[-1]["provenance"]
+    assert out["provenance"]["engine_build_id"]
     released = out.get("released_leg")
     assert released, out
     assert released["index"] == 1, released

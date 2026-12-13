@@ -1068,3 +1068,23 @@ def test_registered_tools_expose_highlight_and_round_trip():
         bbox_json=json.dumps({"min": [0, 0, 0], "max": [10, 4, 6]}),
         view="front", pitch=1.0, highlight="p1"))
     assert out["ok"] and "A -> p1 ->" in out["ascii_annotated"]
+
+
+
+def test_deleting_one_track_by_two_of_its_cells_is_one_delete():
+    plan = plan_ascii_edits("pcb", [{"op": "delete", "cell": [col, 1]} for col in (1, 2, 3)],
+                            index={"1,1": [{"kind": "track", "id": "t1"}],
+                                   "2,1": [{"kind": "track", "id": "t1"}],
+                                   "3,1": [{"kind": "track", "id": "t2"}]})
+    assert plan["ok"], plan
+    assert [op["id"] for op in plan["ops"]] == ["t1", "t2"]
+
+
+def test_board_check_believes_the_engine_about_missing_connections():
+    board = {"nets": [{"name": "GND"}], "tracks": [], "vias": [], "footprints": [
+        {"id": f"fp{i}", "ref": f"R{i}", "pos": [i * 5.0, 0.0], "angle": 0, "side": "top",
+         "pads": [{"id": f"p{i}", "number": "1", "pos": [0, 0], "net": "GND"}]} for i in (1, 2)]}
+    codes = lambda b: [f["code"] for f in check_board(b)]  # noqa: E731
+    assert "unconnected_net" in codes(board)
+    assert "unconnected_net" not in codes({**board, "ratsnest": []})  # joined by a pour
+    assert "unconnected_net" in codes({**board, "ratsnest": [{"net": "GND"}]})

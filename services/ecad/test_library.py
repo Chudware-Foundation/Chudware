@@ -679,5 +679,29 @@ def main() -> None:
         sys.exit(1)
 
 
+def test_standard_kicad_names_find_the_bundled_package():
+    from services.ecad.library.starter import kicad_equivalent
+    for name, pads in (("Resistor_SMD:R_0805_2012Metric", 2),
+                       ("LED_SMD:LED_0805_2012Metric_Pad1.15x1.40mm_HandSolder", 2),
+                       ("Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical", 2),
+                       ("Connector_PinHeader_2.54mm:PinHeader_2x05_P2.54mm_Vertical", 10)):
+        found = kicad_equivalent(name)
+        assert found and found["fpid"] == name and len(found["pads"]) == pads, name
+    tab = kicad_equivalent("Package_TO_SOT_SMD:SOT-223-3_TabPin2")
+    assert sorted(p["number"] for p in tab["pads"]) == ["1", "2", "2", "3"]
+    assert kicad_equivalent("Resistor_SMD:R_0201_0603Metric") is None
+
+
+def test_usb_c_is_a_connector_you_can_buy():
+    """Symbol and pads name the same contacts, and the shield tabs are slots."""
+    from services.ecad.library import starter
+    symbol = starter.SYMBOLS["Connector:USB_C"]
+    pads = starter.FOOTPRINTS["Connector_USB:USB_C"]["pads"]
+    assert {p["number"] for p in symbol["pins"]} == {p["number"] for p in pads if p["number"]}
+    tabs = [p for p in pads if p["number"] == "SH"]
+    assert len(tabs) == 4
+    assert {(p["drill"]["diameter"], p["drill"]["width"]) for p in tabs} == {(0.6, 1.7), (0.6, 1.2)}
+
+
 if __name__ == "__main__":
     main()

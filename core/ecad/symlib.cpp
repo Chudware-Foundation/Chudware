@@ -490,7 +490,9 @@ std::map<std::string, json> make_catalog() {
         json pins = json::array({pin("1", "GND", 0.0, -kGrid, 270.0, "power_in"),
                                  pin("2", "OUT", kGrid, 0.0, 0.0, "power_out"),
                                  pin("3", "IN", -kGrid, 0.0, 180.0, "power_in")});
-        if (tab) pins.push_back(pin("4", "OUT", kGrid, -1.27, 0.0, "power_out"));
+        // The tab is the same node as OUT. Passive, as in KiCad: two power outputs on one net
+        // read as two supplies fighting.
+        if (tab) pins.push_back(pin("4", "OUT", kGrid, -1.27, 0.0, "passive"));
         defs[libid] = symbol(libid, name, name + " linear voltage regulator",
                              {"regulator", "linear", "ldo", name}, "U", std::move(pins),
                              json::array({rect(-kGrid, -kGrid, kGrid, kGrid), text(0.0, 0.0, name, 0.65)}));

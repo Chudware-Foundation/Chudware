@@ -159,6 +159,9 @@ bool bare_argument(const std::string& tag, const std::string& parent, std::size_
     if (tag == "layer" && index > 1 && (s == "knockout" || s == "addsublayer")) return true;
     if (tag == "data" && s.size() >= 2 && s.front() == '|' && s.back() == '|') return true;
     if (tag == "alternate") return index > 1;
+    if (tag == "property" && index == 1)  // a quoted keyword here would be read as a field's name
+        return s == "private" || (parent == "pad" && s.rfind("pad_prop_", 0) == 0);
+    if (tag == "mode" || tag == "ecc_level") return true;
     if (literal_tags.count(tag)) {
         if (tag == "exclude_from_sim") return s == "yes" || s == "no";
         return false;
@@ -180,7 +183,8 @@ bool bare_argument(const std::string& tag, const std::string& parent, std::size_
         s == "board_only" || s == "dnp" || s == "demorgan" || s == "top_left" ||
         s == "top_right" || s == "bottom_left" || s == "bottom_right" ||
         s == "allowed" || s == "not_allowed" || s == "global" || s == "round" ||
-        s == "fillet") return true;
+        s == "fillet" || s == "thru_hole_only" || s == "convexhull" || s == "buried" ||
+        s == "bevelled" || s == "hatch_thickness") return true;
     return s.size() > 2 && s[0] == '0' && s[1] == 'x';
 }
 void render(std::ostringstream& out, const json& n, int depth, const std::string& parent = "") {
@@ -727,8 +731,17 @@ json board_object(const json& object, const std::string& category, const NetCode
         }
         if (fresh || changed(object, "layer")) replace_child(n, json::array({"layer", string_at(object, "layer", "F.Cu")}));
         if (fresh) n.push_back(json::array({"hatch", "edge", 0.5}));
-        if (fresh || changed(object, "clearance"))
-            replace_child(n, json::array({"connect_pads", json::array({"clearance", number_at(object, "clearance", 0.3)})}));
+        if (fresh || changed(object, "clearance")) {
+            // Our pour gives through-hole pads thermal relief and runs solid over surface pads.
+            // A zone read from a file keeps the pad setting it came with.
+            json connect = json::array({"connect_pads"});
+            if (fresh) connect.push_back("thru_hole_only");
+            for (const auto& child : n)
+                if (child.is_array() && child.size() > 1 && child[0] == "connect_pads" && child[1].is_string())
+                    connect.push_back(child[1]);
+            connect.push_back(json::array({"clearance", number_at(object, "clearance", 0.3)}));
+            replace_child(n, std::move(connect));
+        }
         if (fresh || changed(object, "min_width")) replace_child(n, json::array({"min_thickness", number_at(object, "min_width", 0.25)}));
         if (fresh || changed(object, "fill") || changed(object, "thermal")) {
             const json thermal = object.value("thermal", json::object());

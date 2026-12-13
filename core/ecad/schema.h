@@ -62,6 +62,9 @@ std::pair<double, double> pin_world(const nlohmann::json& symbol, const nlohmann
 
 // geometry: world position of a footprint pad (bottom-side footprints mirror across x)
 std::pair<double, double> pad_world(const nlohmann::json& footprint, const nlohmann::json& pad);
+// World ends of an oval pad's centre line; the copper is everything within half the short side.
+std::pair<std::pair<double, double>, std::pair<double, double>> oval_pad_axis(
+    const nlohmann::json& footprint, const nlohmann::json& pad);
 
 // validation — returns a list of locator-prefixed error strings (empty = valid).
 std::vector<std::string> validate_schematic(const nlohmann::json& doc);

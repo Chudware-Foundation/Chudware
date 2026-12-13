@@ -214,6 +214,12 @@ bool pad_shape(const json& fp, const json& pad, int n_cu, Shape& out) {
     out.layers = layers;
     out.item_id = pid;
     out.loc = {wx, wy};
+    if (shp == "oval" && w != h) {
+        out.kind = "seg";
+        std::tie(out.p1, out.p2) = schema::oval_pad_axis(fp, pad);
+        out.margin = std::min(w, h) / 2.0;
+        return true;
+    }
     if (shp == "circle" || shp == "oval") {
         out.kind = "circle";
         out.center = {wx, wy};
@@ -714,6 +720,7 @@ json ratsnest(const json& board) {
         std::string id;
         Point at;
         std::set<std::string> layers;
+        Shape shape;  // its copper; an empty kind means it has no size to land on
     };
     std::map<std::string, std::vector<Terminal>> terminals;  // sorted by net name
     auto net_ok = [](const json& net) {
@@ -736,8 +743,12 @@ json ratsnest(const json& board) {
                     auto [wx, wy] = schema::pad_world(fp, pad);
                     std::string pad_key = pad.value("id", std::string());
                     if (pad_key.empty()) pad_key = "pad" + std::to_string(pad_index);
-                    terminals[net.get<std::string>()].push_back(
-                        {"pad:" + fp_key + ":" + pad_key, {wx, wy}, pad_layers(pad, n_cu)});
+                    Shape shape;
+                    if (!pad_shape(fp, pad, n_cu, shape)) shape.kind.clear();
+                    terminals[net.get<std::string>()].push_back({"pad:" + fp_key + ":" + pad_key,
+                                                                 {wx, wy},
+                                                                 pad_layers(pad, n_cu),
+                                                                 std::move(shape)});
                 }
                 ++pad_index;
             }
@@ -769,7 +780,10 @@ json ratsnest(const json& board) {
                     if (first < copper.size())
                         for (std::size_t i = first; i <= last; ++i) layers.insert(copper[i]);
                 }
-                terminals[net.get<std::string>()].push_back({"via:" + via_key, at, std::move(layers)});
+                Shape shape;
+                via_shape(v, shape);
+                terminals[net.get<std::string>()].push_back(
+                    {"via:" + via_key, at, std::move(layers), std::move(shape)});
             }
             ++via_index;
         }
@@ -780,7 +794,7 @@ json ratsnest(const json& board) {
 
     // Tracks grouped by net. An arc is electrically continuous between its declared
     // endpoints; its tessellation is needed for geometry, not for endpoint connectivity.
-    struct TrackEdge { Point p1, p2; std::string layer; };
+    struct TrackEdge { Point p1, p2; std::string layer; double half_width; bool straight; };
     std::map<std::string, std::vector<TrackEdge>> tracks_by_net;
     if (board.contains("tracks") && board["tracks"].is_array()) {
         for (const auto& t : board["tracks"]) {
@@ -793,11 +807,19 @@ json ratsnest(const json& board) {
                 p1 = {getf(t["p1"][0]), getf(t["p1"][1])};
             if (t.contains("p2") && t["p2"].is_array())
                 p2 = {getf(t["p2"][0]), getf(t["p2"][1])};
-            tracks_by_net[net.get<std::string>()].push_back({p1, p2, t.value("layer", std::string("F.Cu"))});
+            tracks_by_net[net.get<std::string>()].push_back(
+                {p1, p2, t.value("layer", std::string("F.Cu")),
+                 getf(t.contains("width") ? t["width"] : json(0.0)) / 2.0, kind == "segment"});
         }
     }
 
-    // union-find over string keys ("T:id" and "P:x,y").
+    // Filled pours grouped by net: a pour joins everything of its net that it touches.
+    std::map<std::string, std::vector<FilledZonePolygon>> pours_by_net;
+    for (auto& polygon : filled_zone_polygons(board))
+        if (net_ok(polygon.net))
+            pours_by_net[polygon.net.get<std::string>()].push_back(std::move(polygon));
+
+    // union-find over string keys ("T:id", "P:x,y" and "Z:n").
     struct UF {
         std::map<std::string, std::string> p;
         void add(const std::string& k) {
@@ -839,23 +861,62 @@ json ratsnest(const json& board) {
         const auto& segs = found == tracks_by_net.end() ? empty : found->second;
         for (const auto& seg : segs)
             uf.uni(ep_key(seg.p1, seg.layer), ep_key(seg.p2, seg.layer));
+        // A track end anywhere on a pad or via's copper is connected to it, not only one
+        // that lands on the exact centre.
         for (const auto& r : terms) {
             for (const auto& seg : segs) {
-                if (r.layers.count(seg.layer) &&
-                    (dist(r.at, seg.p1) <= kTouch || dist(r.at, seg.p2) <= kTouch)) {
-                    uf.uni("T:" + r.id, ep_key(seg.p1, seg.layer));
-                    uf.uni("T:" + r.id, ep_key(seg.p2, seg.layer));
+                if (!r.layers.count(seg.layer)) continue;
+                for (const Point& end : {seg.p1, seg.p2})
+                    if (dist(r.at, end) <= kTouch ||
+                        (!r.shape.kind.empty() && point_in_shape(end, r.shape)))
+                        uf.uni("T:" + r.id, ep_key(end, seg.layer));
+            }
+        }
+        // A track that ends part-way along another one (a T junction) is connected to it.
+        for (const auto& seg : segs) {
+            for (const auto& other : segs) {
+                if (&seg == &other || !other.straight || seg.layer != other.layer) continue;
+                for (const Point& end : {seg.p1, seg.p2}) {
+                    const double reach = other.half_width + kEps;
+                    if (end.first < std::min(other.p1.first, other.p2.first) - reach ||
+                        end.first > std::max(other.p1.first, other.p2.first) + reach ||
+                        end.second < std::min(other.p1.second, other.p2.second) - reach ||
+                        end.second > std::max(other.p1.second, other.p2.second) + reach ||
+                        point_seg_dist(end, other.p1, other.p2) > reach)
+                        continue;
+                    uf.uni(ep_key(end, seg.layer), ep_key(other.p1, other.layer));
+                }
+            }
+        }
+        const auto pours = pours_by_net.find(net);
+        if (pours != pours_by_net.end()) {
+            for (size_t i = 0; i < pours->second.size(); ++i) {
+                const FilledZonePolygon& pour = pours->second[i];
+                const std::string key = "Z:" + std::to_string(i);
+                for (const auto& r : terms)
+                    if (r.layers.count(pour.layer) && !r.shape.kind.empty() &&
+                        polygon_shape_distance(pour, r.shape) <= kTouch)
+                        uf.uni("T:" + r.id, key);
+                for (const auto& seg : segs) {
+                    if (seg.layer != pour.layer) continue;
+                    const std::string end = ep_key(seg.p1, seg.layer);
+                    if (uf.find(end) != uf.find(key) &&
+                        (point_in_polygon(seg.p1, pour) || point_in_polygon(seg.p2, pour)))
+                        uf.uni(end, key);
                 }
             }
         }
         for (size_t i = 0; i < terms.size(); ++i)
-            for (size_t j = i + 1; j < terms.size(); ++j)
-                if (dist(terms[i].at, terms[j].at) <= kTouch) {
+            for (size_t j = i + 1; j < terms.size(); ++j) {
+                const Shape &a = terms[i].shape, &c = terms[j].shape;
+                if (dist(terms[i].at, terms[j].at) <= kTouch ||
+                    (!a.kind.empty() && !c.kind.empty() && edge_distance(a, c) < -kEps)) {
                     bool common = false;
                     for (const auto& layer : terms[i].layers)
                         if (terms[j].layers.count(layer)) { common = true; break; }
                     if (common) uf.uni("T:" + terms[i].id, "T:" + terms[j].id);
                 }
+            }
 
         // components of terminals keyed by UF root.
         std::map<std::string, std::vector<Terminal>> comp;
@@ -1167,6 +1228,8 @@ json run_drc(const json& board) {
             if (!fp.contains("pads") || !fp["pads"].is_array()) continue;
             for (const auto& pad : fp["pads"]) {
                 if (!pad.contains("drill") || pad["drill"].is_null()) continue;
+                // An unplated hole has no copper ring to be too thin.
+                if (pad.value("type", std::string()) == "np_tht") continue;
                 const json& drill = pad["drill"];
                 json dia;
                 if (drill.is_object()) {

@@ -272,8 +272,10 @@ def _pad_shape(fp: dict, pad: dict, n_cu: int) -> _Shape | None:
     net = pad.get("net")
     pid = pad.get("id", "")
     shape = pad.get("shape", "rect")
+    if shape == "oval" and w != h:
+        return _Shape("seg", net, layers, pid, pts=schema.oval_pad_axis(fp, pad),
+                      margin=min(w, h) / 2.0, loc=(wx, wy))
     if shape in ("circle", "oval"):
-        # circle of half the larger dimension (conservative for an oval)
         radius = max(w, h) / 2.0
         return _Shape("circle", net, layers, pid, center=(wx, wy), margin=radius, loc=(wx, wy))
     # rect / roundrect / trapezoid / custom -> bounding box, folding pad+footprint rotation in.
@@ -676,7 +678,7 @@ def run_drc(board: dict) -> list[dict]:
     for fp in board.get("footprints", []):
         for pad in fp.get("pads", []):
             drill = pad.get("drill")
-            if not drill:
+            if not drill or pad.get("type") == "np_tht":  # unplated: no copper ring
                 continue
             dia = drill.get("diameter") if isinstance(drill, dict) else drill
             if dia is None:

@@ -268,7 +268,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             result = _rpc("ecad_kicad_check", {"doc_id": session.doc_id})
         except OpError as e:
             return _err(e.message, code=e.code, detail=e.detail,
-                        hint="KiCad DRC did not complete; check the KiCad installation and board.")
+                        hint="KiCad DRC did not complete; check the KiCad installation and board. "
+                             "Without KiCad 10, ecad_status(detail='full') runs Chudware's own checks on it.")
         violations = result.get("violations") or []
         all_findings = violations + (result.get("unconnected") or []) + (result.get("parity") or [])
         formatted = [
@@ -450,7 +451,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        diff_pairs: Optional[Union[list, str]] = None,
                        ripup_passes: int = 2,
                        min_clearance: float = 0.0,
-                       doc_id: str = "") -> str:
+                       doc_id: str = "",
+                       clear_existing: bool = False) -> str:
         """Auto-route the active board's ratsnest with a basic 2-layer grid (Lee/A*) router.
 
         Connects the unrouted airwires with orthogonal tracks + through-vias, respecting clearance.
@@ -458,6 +460,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
         ``pitch`` (mm) overrides the grid resolution (default 0.25); finer threads tighter gaps
         but is slower. Run ecad_update_from_sch first so there is a ratsnest to route.
+
+        ``clear_existing=True`` removes every unlocked track and via first and routes from
+        scratch. Use it after moving parts: the old tracks stay where they were and block the
+        new ones. Pours, footprints and the outline are kept.
 
         ``diff_pairs`` controls differential-pair routing:
           - omit (default): auto-detect pairs by *_P/*_N, *+/*- naming
@@ -497,6 +503,16 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         # The Lee/A* router over a fine grid is one of the heaviest ECAD ops — budget-guard so an
         # overrun never times out the transport and kills the server (Gap (b)).
         _autosave_all_open_ecad()
+        if clear_existing:
+            removal = [{"op": f"pcb_delete_{kind}", "id": item["id"]}
+                       for kind in ("track", "via")
+                       for item in session.doc.get(f"{kind}s") or [] if not item.get("locked")]
+            if removal:
+                try:
+                    ecad_session.apply_ops(session, session.revision, removal)
+                except OpError as e:
+                    return _err(f"could not clear the old routing: {e.message}", code=e.code,
+                                detail=e.detail, next_actions=["ecad_status()"])
         status, resp = _run_with_budget(lambda: ecad_session.mutate_rpc(
             session, "ecad_autoroute", {"opts": opts}))
         if status == "timeout":

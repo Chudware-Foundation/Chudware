@@ -268,6 +268,19 @@ std::pair<double, double> pad_world(const json& footprint, const json& pad) {
     return local_to_world(px, py, require_pos(footprint, "footprint"), angle, mirror);
 }
 
+std::pair<std::pair<double, double>, std::pair<double, double>> oval_pad_axis(
+    const json& footprint, const json& pad) {
+    const double w = pad["size"][0].get<double>(), h = pad["size"][1].get<double>();
+    const double reach = (std::max(w, h) - std::min(w, h)) / 2.0;
+    const double turn = pad.value("angle", 0.0) + (h > w ? 90.0 : 0.0);
+    const double dx = reach * std::cos(turn * std::acos(-1.0) / 180.0);
+    const double dy = reach * std::sin(turn * std::acos(-1.0) / 180.0);
+    const json& pos = require_pos(pad, "pad");
+    const double x = pos[0].get<double>(), y = pos[1].get<double>();
+    return {pad_world(footprint, json{{"pos", {x - dx, y - dy}}}),
+            pad_world(footprint, json{{"pos", {x + dx, y + dy}}})};
+}
+
 // ----------------------------------------------------------------- validation
 namespace {
 

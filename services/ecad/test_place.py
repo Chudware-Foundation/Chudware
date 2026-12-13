@@ -192,12 +192,11 @@ def build_mcu_board() -> dict:
     ))
 
     # Connectors
-    usbc_nets = {str(i): None for i in range(1, 17)}
-    usbc_nets["1"] = "GND"
-    usbc_nets["4"] = "3V3"   # VBUS → 3V3 rail for this fixture
-    usbc_nets["6"] = "D+"
-    usbc_nets["7"] = "D-"
-    usbc_nets["12"] = "GND"
+    usbc_nets = {
+        "A1B12": "GND", "B1A12": "GND", "SH": "GND",
+        "A4B9": "3V3", "B4A9": "3V3",   # VBUS → 3V3 rail for this fixture
+        "A6": "D+", "B6": "D+", "A7": "D-", "B7": "D-",
+    }
     fps.append(_fp_from_lib(
         "Connector_USB:USB_C", "J1", "USB_C", "Connector:USB_C",
         usbc_nets, pos=[0.0, 0.0],

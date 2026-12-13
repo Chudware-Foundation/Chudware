@@ -28,7 +28,7 @@ import os
 import re
 from typing import Any
 
-from .starter import SYMBOLS, FOOTPRINTS, get_symbol, get_footprint
+from .starter import SYMBOLS, FOOTPRINTS, get_symbol, get_footprint, kicad_equivalent
 
 def _core_library(method: str, query: str, *, resolve: bool = False,
                   strict: bool = False) -> list[dict]:
@@ -192,7 +192,8 @@ class Library:
                 except Exception:
                     pass
 
-        return None
+        # 4. no library has this name, but we may ship the package under a shorter one
+        return kicad_equivalent(fpid)
 
     # ─── search ─────────────────────────────────────────────────────────────
 

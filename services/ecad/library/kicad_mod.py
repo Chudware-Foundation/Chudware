@@ -136,6 +136,8 @@ def _parse_pad(node: list, index: int) -> dict:
             if offset_node and len(offset_node) >= 3:
                 offset = [float(offset_node[1]), _flip_y(float(offset_node[2]))]
             drill = {"diameter": diameter, "shape": d_shape, "offset": offset}
+            if d_shape == "oval" and len(drill_children) > 2 and not isinstance(drill_children[2], list):
+                drill["width"] = float(drill_children[2])  # the slot's other dimension
 
     pad_id = f"p{index}"
     pad: dict = {

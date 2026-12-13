@@ -598,3 +598,39 @@ TEST_CASE("KiCad 10 named board nets remain editable and connected") {
     CHECK(reopened["vias"][0]["net"] == "VCC");
     CHECK(reopened["zones"][0]["net"] == "VCC");
 }
+
+TEST_CASE("KiCad keywords stay bare when a board or pour is written") {
+    // KiCad 10 refuses the whole file over a quoted connect_pads mode, and drops a quoted pad property.
+    const std::string text = R"((kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness 1.6)) (paper "A4")
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (setup) (net 0 "") (net 1 "GND")
+      (footprint "T:P" (layer "F.Cu") (uuid "11111111-1111-1111-1111-111111111111") (at 5 5)
+        (property "Reference" "U1" (at 0 0 0) (layer "F.SilkS"))
+        (pad "1" smd rect (at 0 0) (size 1 1) (property pad_prop_heatsink) (layers "F.Cu") (net 1 "GND")
+          (uuid "22222222-2222-2222-2222-222222222222")))
+      (zone (net 1) (net_name "GND") (layer "F.Cu") (uuid "33333333-3333-3333-3333-333333333333") (hatch edge 0.5)
+        (connect_pads thru_hole_only (clearance 0.3)) (min_thickness 0.25) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+        (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9) (xy 0 9))))))";
+    json board = ki::import_kicad_pcb(text);
+    CHECK(ki::write_kicad_pcb(board).find("(property pad_prop_heatsink)") != std::string::npos);
+    REQUIRE(board["zones"].size() == 1);
+    board["zones"][0]["clearance"] = 0.4;
+    const std::string edited = ki::write_kicad_pcb(board);
+    CHECK(edited.find("(connect_pads thru_hole_only") != std::string::npos);
+    CHECK(edited.find("(clearance 0.4)") != std::string::npos);
+}
+
+TEST_CASE("a slotted hole keeps both sizes from a library footprint to a new board") {
+    const json library = ki::import_kicad_pcb(R"((kicad_pcb (version 20260206) (generator "pcbnew")
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (footprint "T:T" (layer "F.Cu") (at 5 5)
+      (pad "SH" thru_hole oval (at -4.32 -3.13) (size 1 2.1) (drill oval 0.6 1.7) (layers "*.Cu" "*.Mask")))))");
+    json fp = library["footprints"][0];
+    REQUIRE(fp["pads"].size() == 1);
+    fp["pads"][0].erase("uuid");
+    fp["pads"][0].erase("kicad_extra");
+    CHECK(fp["pads"][0]["drill"]["width"] == 1.7);
+    json board = schema::new_board("Slot");
+    board = chudware::ecad::apply_ops(board, json::array({{{"op", "pcb_add_footprint"}, {"fpid", "T:T"},
+        {"ref", "J1"}, {"pos", {5, 5}}, {"pads", fp["pads"]}}}))["doc"];
+    ki::assign_uuids(board);
+    CHECK(ki::write_kicad_pcb(board).find("(drill oval 0.6 1.7") != std::string::npos);
+}

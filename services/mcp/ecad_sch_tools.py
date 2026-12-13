@@ -2456,7 +2456,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             result = _rpc("ecad_kicad_check", {"doc_id": session.doc_id})
         except OpError as e:
             return _err(e.message, reason=e.code, detail=e.detail,
-                        hint="Open a schematic and ensure KiCad is installed.")
+                        hint="Open a schematic and ensure KiCad is installed. "
+                             "Without KiCad 10, ecad_status(detail='full') runs Chudware's own checks on it.")
         counts = result.get("counts") or {}
         errors = int(counts.get("error", 0))
         warnings = int(counts.get("warning", 0))

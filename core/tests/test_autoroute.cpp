@@ -149,3 +149,22 @@ TEST_CASE("autoroute: segment pairs keep edge gap >= min_clearance (E28 spacing)
     json routed = apply_route(board, res);
     CHECK(clearance_errors(routed) == 0);
 }
+
+TEST_CASE("autoroute: a finer grid that misses the pad centres still gets out of a fine-pitch part") {
+    // 0.5 mm pitch pads centred 0.05 mm off every 0.1 mm grid line counted from the board edge.
+    json b = chudware::ecad::schema::new_board("offgrid");
+    b["outline"] = rect_outline(20.0, 12.0);
+    json near_pads = json::array(), far_pads = json::array();
+    for (int i = 0; i < 5; ++i) {
+        const std::string net = "N" + std::to_string(i);
+        b["nets"].push_back(json{{"name", net}, {"class", "default"}});
+        near_pads.push_back(smd_pad("a" + std::to_string(i), i * 0.5, 0.0, net));
+        far_pads.push_back(smd_pad("b" + std::to_string(i), i * 2.0, 0.0, net, 1.0, 1.0));
+    }
+    b["footprints"] = json::array({fp("U1", 9.05, 3.05, near_pads), fp("J1", 6.0, 9.0, far_pads)});
+    const json res = autoroute(b, json{{"pitch", 0.1}});
+    INFO(res["report"].dump());
+    CHECK(res["report"]["routed"].size() == 5);
+    const json checks = run_drc(apply_route(b, res));
+    CHECK_MESSAGE(checks.empty(), checks.dump());
+}

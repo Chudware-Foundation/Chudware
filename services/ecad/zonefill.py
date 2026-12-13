@@ -149,9 +149,10 @@ class _ThermalPad:
     pour; the pad's own copper provides the connection).
     """
 
-    __slots__ = ("cx", "cy", "r_copper", "r_gap", "spoke_half")
+    __slots__ = ("cx", "cy", "r_copper", "r_gap", "spoke_half", "axis")
 
-    def __init__(self, cx, cy, r_copper, gap, spoke_width):
+    def __init__(self, cx, cy, r_copper, gap, spoke_width, axis=None):
+        self.axis = axis or ((cx, cy), (cx, cy))  # centre line of an oval pad
         self.cx = cx
         self.cy = cy
         self.r_copper = r_copper
@@ -162,7 +163,7 @@ class _ThermalPad:
         """True if (px,py) is in the relief gap ring and NOT in a spoke corridor → no copper."""
         dx = px - self.cx
         dy = py - self.cy
-        d = math.hypot(dx, dy)
+        d = drc._point_seg_dist((px, py), *self.axis)
         if d >= self.r_gap or d <= self.r_copper:
             return False  # outside the ring, or inside the pad copper itself
         # inside the ring: kept only if within a ±x or ±y spoke corridor
@@ -193,6 +194,11 @@ def _thermal_pads(board: dict, zone: dict, layer: str, net: Any) -> list:
             if layer not in drc._pad_layers(pad, n_cu):
                 continue
             wx, wy = schema.pad_world(fp, pad)
+            size = pad.get("size") or [0.0, 0.0]
+            if pad.get("shape") == "oval" and len(size) > 1 and size[0] != size[1]:
+                out.append(_ThermalPad(wx, wy, min(size) / 2.0, gap, spoke_w,
+                                       schema.oval_pad_axis(fp, pad)))
+                continue
             out.append(_ThermalPad(wx, wy, _pad_copper_radius(fp, pad), gap, spoke_w))
     out.sort(key=lambda t: (t.cx, t.cy))
     return out
@@ -472,6 +478,9 @@ def fill_zone(board: dict, zone: dict, resolution: float = DEFAULT_RESOLUTION) -
             # required clearance: the larger of the zone-level base and the DRC pair clearance
             # (so a shared net-class between pour-net and obstacle-net is honoured consistently).
             req = max(base_clear, _pair_clearance(board, net, s.net))
+            # Cell centres are tested but whole cells are copper, so allow for the corner.
+            if req > 0:
+                req += res * 0.70711
             still = cand[flat_mask[cand]]
             if still.size == 0:
                 break
@@ -481,6 +490,16 @@ def fill_zone(board: dict, zone: dict, resolution: float = DEFAULT_RESOLUTION) -
             )
             flat_mask[still[kill]] = False
     mask = flat_mask.reshape(mask.shape)
+
+    # ...and the gap a fab needs to the edge of the board
+    edge_clear = float(rules.get("edge_clearance", 0.0))
+    if edge_clear > 0:
+        for op in outline_polys:
+            for (ax, ay), (bx, by) in zip(op, op[1:] + op[:1]):
+                dx, dy = bx - ax, by - ay
+                length2 = dx * dx + dy * dy
+                t = np.clip(((gx - ax) * dx + (gy - ay) * dy) / length2, 0.0, 1.0) if length2 else 0.0
+                mask &= np.hypot(gx - ax - t * dx, gy - ay - t * dy) >= edge_clear + res * 0.70711
 
     # 4) thermal relief: void the gap ring of same-net THT/connector pads (keep spoke corridors)
     tpads = _thermal_pads(board, zone, layer, net)

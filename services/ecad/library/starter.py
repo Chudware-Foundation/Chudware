@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 
 # ─── small helpers ────────────────────────────────────────────────────────────
 
@@ -747,28 +748,27 @@ def _make_symbols() -> dict:
     syms["Connector:Header_2x03"] = _header_2xn(3)
     syms["Connector:Header_2x05"] = _header_2xn(5)
 
-    # ── USB-C receptacle (simplified 16-pin mid-mount class) ────────────────
-    # Clean-room simplified USB-C pin subset for host/device boards. Numbers are
-    # sequential 1..16 matching the footprint pads (not a full CC/SBU map).
-    usb_pins = []
-    usb_names = [
-        "GND", "TX1+", "TX1-", "VBUS", "CC1", "D+", "D-", "SBU1",
-        "VBUS", "RX2-", "RX2+", "GND", "SBU2", "VBUS", "CC2", "SHIELD",
+    # ── USB-C receptacle, USB 2.0 ───────────────────────────────────────────
+    # Public USB Type-C pinout without the SuperSpeed pairs. Each power contact is
+    # soldered to its twin in the other row, so the two share one pad and one pin.
+    usb_pins = [
+        _pin(num, nm, [-7.62, (6 - i) * 2.54], 180.0, ptype)
+        for i, (num, nm, ptype) in enumerate((
+            ("A4B9", "VBUS", "passive"), ("B4A9", "VBUS", "passive"),
+            ("A5", "CC1", "bidirectional"), ("B5", "CC2", "bidirectional"),
+            ("A6", "D+", "bidirectional"), ("B6", "D+", "bidirectional"),
+            ("A7", "D-", "bidirectional"), ("B7", "D-", "bidirectional"),
+            ("A8", "SBU1", "bidirectional"), ("B8", "SBU2", "bidirectional"),
+            ("A1B12", "GND", "passive"), ("B1A12", "GND", "passive"),
+            ("SH", "SHIELD", "passive"),
+        ))
     ]
-    for i, nm in enumerate(usb_names, start=1):
-        y = (8 - i) * 1.27
-        ptype = "power_in" if nm in ("VBUS", "GND", "SHIELD") else "bidirectional"
-        if nm in ("VBUS",):
-            ptype = "power_in"
-        if nm == "GND" or nm == "SHIELD":
-            ptype = "power_in"
-        usb_pins.append(_pin(str(i), nm, [-7.62, y], 180.0, ptype))
     syms["Connector:USB_C"] = _sym(
         "Connector:USB_C", "USB_C", "J", "USB_C",
-        "USB Type-C receptacle (simplified 16-pin)",
+        "USB Type-C receptacle, USB 2.0 (16 contacts). A power sink needs 5.1k from each of CC1 and CC2 to GND",
         "usb usb-c type-c connector receptacle",
         pins=usb_pins,
-        graphics=[_rect(-5.08, -12.0, 5.08, 12.0), _circle(-3.0, 10.0, 0.4)],
+        graphics=[_rect(-5.08, -17.78, 5.08, 17.78)],
         footprint_filters=["USB_C*", "Connector_USB*"],
     )
 
@@ -798,7 +798,7 @@ def _make_symbols() -> dict:
             _pin("1", "GND", [-7.62, -2.54], 180.0, "power_in"),
             _pin("2", "VOUT", [7.62, 0.0], 0.0, "power_out"),
             _pin("3", "VIN", [-7.62, 2.54], 180.0, "power_in"),
-            _pin("4", "VOUT", [0.0, 5.08], 90.0, "power_out"),
+            _pin("4", "VOUT", [0.0, 5.08], 90.0, "passive"),  # tab: same node as pin 2
         ],
         graphics=[_rect(-5.08, -3.81, 5.08, 3.81)],
         footprint_filters=["SOT-223*"],
@@ -1943,13 +1943,13 @@ def _make_footprints() -> dict:
         description="Diode SMB",
     )
 
-    # ── MountingHole_3.2mm_M3 (clean-room; IPC-7251 annular ring 0.5 mm) ─────
+    # ── MountingHole_3.2mm_M3 (clean-room) ───────────────────────────────────
     # M3 screw clears a 3.2 mm hole; NPTH (no copper — mechanical only).
     # Courtyard 4.0 mm radius; silkscreen circle 3.4 mm radius.
     fps["MountingHole:MountingHole_3.2mm_M3"] = _fp(
         "MountingHole:MountingHole_3.2mm_M3",
         pads=[
-            _tht_pad("p1", "1", 0.0, 0.0, 3.2, 3.2, 3.2),
+            {**_tht_pad("p1", "", 0.0, 0.0, 3.2, 3.2, 3.2), "type": "np_tht"},
         ],
         graphics=[
             {"type": "circle", "layer": "F.SilkS", "center": [0.0, 0.0], "radius": 3.4,
@@ -2094,20 +2094,31 @@ def _make_footprints() -> dict:
         description="USB Type-B receptacle 4-pin",
     )
 
-    # ── USB-C receptacle (simplified 16 SMD pads) ──────────────────────────
-    usbc_pads = []
-    for i in range(16):
-        # two rows of 8, pitch 0.5 mm
-        row = 0 if i < 8 else 1
-        col = i if i < 8 else i - 8
-        x = (col - 3.5) * 0.5
-        y = -1.6 if row == 0 else 1.6
-        usbc_pads.append(_smd_pad(f"p{i+1}", str(i + 1), x, y, 0.3, 1.0, 0.25))
+    # ── USB-C receptacle, USB 2.0, 16 contacts, top mount ──────────────────
+    # Land pattern of the HRO TYPE-C-31-M-12 and the many parts that copy it. The
+    # mating face points to -y and belongs on (or just past) the board edge.
+    usbc_pads = [
+        _smd_pad(f"p{i}", num, x, 4.045, w, 1.45, 0.25)
+        for i, (num, x, w) in enumerate((
+            ("A1B12", -3.25, 0.6), ("A4B9", -2.45, 0.6), ("B8", -1.75, 0.3), ("A5", -1.25, 0.3),
+            ("B7", -0.75, 0.3), ("A6", -0.25, 0.3), ("A7", 0.25, 0.3), ("B6", 0.75, 0.3),
+            ("A8", 1.25, 0.3), ("B5", 1.75, 0.3), ("B4A9", 2.45, 0.6), ("B1A12", 3.25, 0.6),
+        ), start=1)
+    ]
+    for x in (-4.32, 4.32):  # slotted shield tabs
+        for y, pad_h in ((3.13, 2.1), (-1.05, 1.6)):
+            tab = _tht_pad(f"p{len(usbc_pads) + 1}", "SH", x, y, 0.6, 1.0, pad_h, "oval")
+            tab["drill"].update(shape="oval", width=round(pad_h - 0.4, 3))
+            usbc_pads.append(tab)
+    for x in (-2.89, 2.89):  # locating pegs
+        usbc_pads.append({**_tht_pad(f"p{len(usbc_pads) + 1}", "", x, 2.6, 0.65, 0.65, 0.65),
+                          "type": "np_tht"})
     fps["Connector_USB:USB_C"] = _fp(
         "Connector_USB:USB_C",
         pads=usbc_pads,
-        graphics=_silk_box(-4.5, -3.5, 4.5, 3.5) + _crtyd_box(-5.0, -4.0, 5.0, 4.0),
-        description="USB Type-C receptacle simplified 16-pad",
+        # no silk along the mating face: it lies on the board edge
+        graphics=_silk_box(-5.05, -3.3, 5.05, 5.0)[1:] + _crtyd_box(-5.32, -4.15, 5.32, 5.27),
+        description="USB Type-C receptacle, USB 2.0, 16 contacts (HRO TYPE-C-31-M-12 pattern)",
     )
 
     # ── LQFP-48 7x7 mm 0.5 mm pitch (generic MCU) ──────────────────────────
@@ -2369,7 +2380,7 @@ _FOOTPRINT_ENG: dict[str, dict] = {
     "Connector_PinHeader_2.54mm:Header_2x05":
         _box(12.7, 5.08, 8.5, source=_JEDEC_SRC + " Header height incl. pins (nominal)."),
     "Connector_USB:USB_B": _box(12.0, 11.0, 10.0),
-    "Connector_USB:USB_C": _box(8.9, 7.3, 3.2),
+    "Connector_USB:USB_C": _box(8.94, 7.3, 3.26),
     "Package_QFP:LQFP-48_7x7mm_P0.5mm": _box(7.0, 7.0, 1.4, theta_ja=45.0),
     # Flight-computer / charger pack packages
     "Package_DFN_QFN:QFN-24-1EP_4x4mm_P0.5mm": _box(4.0, 4.0, 0.9, theta_ja=35.0),
@@ -2421,3 +2432,39 @@ def get_symbol(libid: str) -> dict | None:
 def get_footprint(fpid: str) -> dict | None:
     """Return a starter footprint def by fpid, or None."""
     return FOOTPRINTS.get(fpid)
+
+
+#: KiCad's name for a package -> ours, where the two differ by more than a suffix.
+_KICAD_FOOTPRINT_NAMES = {
+    "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12": "Connector_USB:USB_C",
+    "Package_DIP:DIP-14_W7.62mm": "Package_DIP:DIP-14",
+    "Package_SO:SOIC-14_3.9x8.7mm_P1.27mm": "Package_SO:SOIC-14",
+    "Package_TO_SOT_SMD:SOT-223-3_TabPin2": "Package_TO_SOT_SMD:SOT-223",
+}
+
+
+def kicad_equivalent(fpid: str) -> dict | None:
+    """The starter footprint for a package called by its KiCad library name, or None.
+
+    Everyone, and every model, writes ``Resistor_SMD:R_0805_2012Metric``. Without KiCad
+    installed that name resolved to nothing and the part was left off the board."""
+    ours = _KICAD_FOOTPRINT_NAMES.get(fpid, "")
+    if not ours:
+        chip = re.fullmatch(r"(\w+:(?:R|C|L|FB|LED)_\d{4})_\d{4}Metric(?:_Pad.*)?", fpid)
+        header = re.fullmatch(
+            r"Connector_PinHeader_2\.54mm:PinHeader_([12])x(\d\d)_P2\.54mm_Vertical", fpid)
+        if chip:
+            ours = chip.group(1)
+        elif header:
+            rows, cols = header.groups()
+            ours = ("Connector_PinHeader_2.54mm:Header_"
+                    + (f"1x{int(cols)}" if rows == "1" else f"2x{cols}"))
+    found = FOOTPRINTS.get(ours)
+    if found is None:
+        return None
+    found = {**copy.deepcopy(found), "fpid": fpid}
+    if fpid.endswith("_TabPin2"):
+        for pad in found["pads"]:
+            if pad["number"] == "4":
+                pad["number"] = pad["pin"] = "2"
+    return found

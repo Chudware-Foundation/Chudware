@@ -231,6 +231,10 @@ def _chart_target_radius(sides):
 def _verify(doc, proposal, revision):
     try:
         dry = cb.call("doc_dry_run_ops", {"doc_id": doc, "ops": proposal["ops"], "budget_ms": 5000})
+        if isinstance(dry, dict) and dry.get("skipped") == "isolation_unavailable":
+            # Windows has no copy of the engine to try it in, so try it on a scratch copy of
+            # the part: one fillet, no riskier than applying it.
+            dry = cb.call("doc_dry_run_ops", {"doc_id": doc, "ops": proposal["ops"]})
         if not isinstance(dry, dict):
             raise ValueError("doc_dry_run_ops returned no result object")
         if revision is None or dry.get("source_revision") != revision:

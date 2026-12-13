@@ -157,7 +157,7 @@ _RULES: tuple[tuple[str, str, str, str], ...] = (
 
     # -- Connectors. --
     (r"(usb-?c\b|type-?c\b|usb\s+c\b)", "Connector:USB_C", "USB-C receptacle",
-     "Simplified 16-pin USB-C symbol (no SS pairs broken out individually)."),
+     "16-contact USB 2.0 receptacle (HRO TYPE-C-31-M-12 pattern); no SuperSpeed pairs."),
     (r"(usb-?b\b|usb\s*micro|usb\s*mini|\busb\b)",
      "Connector:USB_B", "USB Type-B receptacle",
      "4-pin USB 2.0 receptacle (VBUS/D-/D+/GND); shield pins are not modelled."),

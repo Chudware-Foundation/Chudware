@@ -19,6 +19,7 @@
 
 #include "ecad/drc.h"
 #include "ecad/schema.h"
+#include "ecad/zonefill.h"
 
 namespace chudware::ecad {
 
@@ -28,7 +29,7 @@ namespace {
 
 // ── tunables (mirror autoroute.py) ─────────────────────────────────────────────
 constexpr double DEFAULT_PITCH = 0.25;
-constexpr long MAX_GRID_CELLS = 240000;
+constexpr long MAX_GRID_CELLS = 600000;  // 45 x 30 mm at 0.05 mm
 constexpr double VIA_COST = 12.0;
 constexpr double BEND_COST = 0.6;
 constexpr double HV_BIAS = 0.35;
@@ -388,6 +389,8 @@ struct Grid {
         miny = c;
         maxx = e;
         maxy = f;
+        minx = align_to_pads(minx, 0);
+        miny = align_to_pads(miny, 1);
         nx = std::max(1, (int)py_round((maxx - minx) / pitch) + 1);
         ny = std::max(1, (int)py_round((maxy - miny) / pitch) + 1);
         edges = outline_segments(board);
@@ -397,6 +400,38 @@ struct Grid {
             edge_clear = getf(board["rules"]["edge_clearance"]);
         index_shapes();
         build_outline_mask();
+    }
+
+    // Start the grid where its lines run through the centres of the finest pads. Beside a pad
+    // of a fine-pitch part only the centre line keeps the clearance, so a grid that misses it
+    // finds every way out blocked; a larger pad has room for any line.
+    double align_to_pads(double origin, int axis) const {
+        if (!(pitch > 0) || !board.contains("footprints") || !board["footprints"].is_array())
+            return origin;
+        std::vector<std::pair<double, double>> pads;  // narrow side, centre in cells
+        double finest = std::numeric_limits<double>::infinity();
+        for (const auto& fp : board["footprints"]) {
+            if (!fp.contains("pads") || !fp["pads"].is_array()) continue;
+            for (const auto& pad : fp["pads"]) {
+                if (!pad.contains("net") || !pad["net"].is_string() || !pad.contains("size") ||
+                    !pad["size"].is_array() || pad["size"].size() < 2)
+                    continue;
+                const auto [wx, wy] = schema::pad_world(fp, pad);
+                const double cells = ((axis == 0 ? wx : wy) - origin) / pitch;
+                const double narrow = std::min(getf(pad["size"][0]), getf(pad["size"][1]));
+                if (!std::isfinite(cells) || !(narrow > 0)) continue;
+                pads.push_back({narrow, cells});
+                finest = std::min(finest, narrow);
+            }
+        }
+        std::map<long, int> votes;  // thousandths of a cell -> fine pads centred there
+        for (const auto& [narrow, cells] : pads)
+            if (narrow <= 1.25 * finest)
+                ++votes[std::lround((cells - std::floor(cells)) * 1000.0) % 1000];
+        long best = 0;
+        for (const auto& [offset, count] : votes)
+            if (count > votes[best]) best = offset;
+        return origin + best / 1000.0 * pitch;
     }
 
     Point cell_xy(int ix, int iy) const {
@@ -1659,6 +1694,9 @@ json autoroute(const json& board, const json& opts_in) {
     json vlist = routed_board.contains("vias") ? routed_board["vias"] : json::array();
     for (const auto& v : out_vias) vlist.push_back(v);
     routed_board["vias"] = vlist;
+    // The new tracks may have cut a pour in two, so measure with it poured around them.
+    if (routed_board.contains("zones") && !routed_board["zones"].empty())
+        routed_board = fill_zones(routed_board);
     json after = ratsnest(routed_board);
     out["report"]["airwires_after"] = (int)after.size();
 

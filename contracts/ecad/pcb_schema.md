@@ -140,3 +140,6 @@ then native definitions. Unedited KiCad content must round-trip losslessly.
 The writer emits KiCad board version `20260206`, generator `chudware` and
 generator version `10.0`. KiCad CLI load and import/write/import fidelity are
 the acceptance oracles; repeated writes are byte-stable.
+
+A pad drill with `"shape":"oval"` is a slot: `diameter` is its x size and the optional `width`
+its y size (mm, pad-local), as in KiCad's `(drill oval x y)`.

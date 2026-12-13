@@ -130,7 +130,7 @@ def _drc_residuals(session) -> list[dict]:
                  + (result.get("parity") or []))
     except Exception as exc:  # noqa: BLE001 — report failed checks, never claim a clean board
         return [{"rule": "drc_unavailable", "severity": "error",
-                 "message": f"{type(exc).__name__}: {exc}", "items": []}]
+                 "message": f"{type(exc).__name__}: {exc} Without KiCad 10, ecad_status(detail='full') runs Chudware's own checks on it.", "items": []}]
     out: list[dict] = []
     for v in viols:
         if not isinstance(v, dict):

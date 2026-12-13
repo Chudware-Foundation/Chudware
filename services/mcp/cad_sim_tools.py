@@ -3785,6 +3785,11 @@ def _convergence_envelope(
     released = _released_leg(rows)
     if released:
         out["released_leg"] = released
+        # The evidence packet pins the solver and mesh of the result it files, and looks for
+        # them where a single solve puts them.
+        for key in ("provenance", "mesh_quality"):
+            if rows[released["index"]].get(key):
+                out[key] = rows[released["index"]][key]
     if degenerate:
         out["degenerate_legs"] = degenerate
         governor = {

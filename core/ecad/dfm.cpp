@@ -811,6 +811,7 @@ void check_annular_min(const json& board, const json& rules, json& out) {
             if (!fp.contains("pads") || !fp["pads"].is_array()) continue;
             for (const auto& pad : fp["pads"]) {
                 if (!pad.contains("drill") || pad["drill"].is_null()) continue;
+                if (pad.value("type", std::string()) == "np_tht") continue;  // no copper ring
                 const json& drill_info = pad["drill"];
                 json dia_d;
                 if (drill_info.is_object())
