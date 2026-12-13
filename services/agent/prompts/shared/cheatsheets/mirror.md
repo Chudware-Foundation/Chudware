@@ -4,9 +4,9 @@ Op shape: one `add_feature` of type `mirror`. refs.plane = a datum plane
 {"kind":"datum","feature":"plane.front"|"plane.top"|"plane.right"} (or a planar model face).
 refs.features = the feature ids to reflect (e.g. ["f3"]).
 
-The mirrored feature(s) MUST be earlier sketch-based features with geometry — an extrude boss/cut, a
-hole, a revolve. A bare primitive box/cylinder is NOT mirrorable; build the thing to mirror with
-sketch+extrude first.
+The mirrored feature(s) MUST be earlier features that add or remove a solid — an extrude, hole,
+revolve, sweep, loft or primitive, boss or cut. List every one to copy: ["f3","f4"] copies a boss
+and the hole through it. Fillets, chamfers and shells cannot be copied; apply them after.
 
 Example - mirror an extruded boss f3 across the right datum plane:
 [
@@ -14,6 +14,6 @@ Example - mirror an extruded boss f3 across the right datum plane:
 ]
 
 3 common mistakes:
-1. `features` lists EARLIER extrude/cut/hole feature ids, not a primitive and not new geometry.
+1. `features` lists EARLIER extrude/cut/hole feature ids, not a sketch and not new geometry.
 2. The plane is a datum {"kind":"datum","feature":"plane.right"} (NOT "ref"), or a planar face selector.
 3. A mirrored CUT reflects the cut; a mirrored BOSS reflects the boss — mirror the feature, not the body.

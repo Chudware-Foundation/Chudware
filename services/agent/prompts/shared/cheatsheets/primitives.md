@@ -31,8 +31,8 @@ BODY RULES (mode / merge):
   (a boss already fused them, so the boolean has nothing left to combine).
   After a cut or boss, check body_count and volume_mm3 in the add_features reply.
 
-Primitives are NOT patternable or mirrorable seeds; use sketch + extrude for repeated
-features. plane.top passes through the origin, so a box with no `at` is cut in half by it:
+A primitive, boss or cut, can be patterned or mirrored like any other solid feature
+(cad_guide("pattern")). plane.top passes through the origin, so a box with no `at` is cut in half by it:
 sketch a boss on the face ({"of":"face","side":"top"}), not on plane.top (cad_guide("planes")).
 
 Example - 60x40x10 plate with its base on z=0, then a separate r=5 h=30 pin beside it:

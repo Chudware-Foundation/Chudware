@@ -2,7 +2,7 @@ PATTERNS - repeat earlier feature(s). linear_pattern (grid along directions) or 
 
 linear_pattern params: `count1` (int), `spacing1` (dim), `count2` (int, default 1), `spacing2` (dim). refs.dir1 = axis datum, refs.dir2? = axis datum, refs.features = [feature id, ...].
 circular_pattern params: `count` (int), `angle` (dim, total, default 360), `equal_spacing` (bool). refs.axis = axis datum, refs.features = [feature id, ...].
-A datum axis selector is {"kind":"datum","feature":"axis.x"|"axis.y"|"axis.z"} (NOT "ref"). The seed in `features` must be a sketch-based feature with geometry to copy (an extrude/cut/hole/revolve) - a bare primitive box/cylinder is NOT patternable.
+A datum axis selector is {"kind":"datum","feature":"axis.x"|"axis.y"|"axis.z"} (NOT "ref"). Each entry in `features` must be a feature that adds or removes a solid (an extrude, hole, revolve, sweep, loft or primitive, boss or cut); list several to repeat them together, e.g. a boss and the hole through it.
 
 Example A - 2x2 grid of hole feature f3, 30mm x 20mm pitch along X and Y datum axes:
 [
@@ -15,6 +15,6 @@ Example B - 6 copies of extruded boss f2 evenly around the Z axis:
 ]
 
 3 common mistakes:
-1. `features` lists the feature IDs to repeat (extrude/cut/hole/revolve that exist earlier) - NOT a primitive, and not new geometry.
+1. `features` lists the feature IDs to repeat (solids or cuts that exist earlier) - not a sketch, fillet or new geometry.
 2. `count1`/`count` are plain INTEGERS; spacings/angle are dim objects.
 3. A pattern transforms the seed feature's tool body - a CUT seed repeats the cut, a BOSS seed repeats the boss.

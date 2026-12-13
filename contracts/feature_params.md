@@ -1066,3 +1066,14 @@ Amends the native feature provenance above:
   into an `import` feature (`embedded_brep` of that body) and a `transform` of 90° about +X
   (SolidWorks Y-up to engine Z-up). A body still whole in the part is taken from the exact
   import only when no other feature builds geometry.
+
+## Patterns & mirror — several seeds, primitives (append-only, 2026-12-13)
+
+Amends "Patterns & mirror — tool-body semantics":
+
+- Every id in `refs.features` is copied, in build order whatever the listed order, so a hole
+  listed before the boss it goes through still cuts the copied boss. Duplicates count once.
+- A primitive (`box`, `cylinder`, `sphere`, `cone`, `torus`), boss or cut, is a valid seed.
+- An id with no tool body (a sketch, fillet, chamfer, shell) is an error naming that id,
+  wherever it is in the list.
+- A pattern whose seeds are all cuts is itself subtractive as a seed; otherwise it is additive.

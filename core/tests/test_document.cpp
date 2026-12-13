@@ -5430,6 +5430,48 @@ TEST_CASE("N4: a feature mirror resolves its same-batch seed and bores both side
     CHECK(r.volume == doctest::Approx(W * H * D - 2.0 * bore).epsilon(0.02));
 }
 
+TEST_CASE("patterns and mirror copy every listed feature, in build order") {
+    // A plate, a boss on it and a bore through both. Copying boss + bore must leave every
+    // copied boss bored, whichever of the two is listed first.
+    const double plate = 200.0 * 200.0 * 10.0, boss = PI * 64.0 * 12.0, bore = PI * 9.0 * 22.0;
+    auto build = [&](const char* type, const json& params, json refs, const json& listed) {
+        refs["features"] = listed;
+        json doc;
+        doc["features"] = json::array({
+            json{{"id", "plate"}, {"type", "box"}, {"params", {{"length", 200}, {"width", 200},
+                 {"height", 10}, {"centered", false}, {"at", {-100, -100, 0}}}}},
+            json{{"id", "s1"}, {"type", "sketch"}, {"params", {{"offset", 10}, {"entities",
+                 {{{"id", "e1"}, {"type", "circle"}, {"center", {40, 0}}, {"radius", 8}}}}}},
+                 {"refs", {{"plane", "plane.top"}}}},
+            json{{"id", "boss"}, {"type", "extrude"}, {"params", {{"mode", "boss"},
+                 {"end", "blind"}, {"depth", 12}}}, {"refs", {{"profile", {"s1"}}}}},
+            json{{"id", "bore"}, {"type", "cylinder"}, {"params", {{"radius", 3}, {"height", 22},
+                 {"centered", false}, {"at", {40, 0, 0}}, {"mode", "cut"}}}},
+            json{{"id", "copy"}, {"type", type}, {"params", params}, {"refs", refs}},
+        });
+        return compile_document(doc, json::object());
+    };
+    for (const json& listed : {json{"boss", "bore"}, json{"bore", "boss"},
+                               json{"boss", "bore", "boss"}}) {
+        CAPTURE(listed.dump());
+        const auto check = [&](const CompileResult& r, int copies) {
+            for (const auto& s : r.statuses) CHECK_MESSAGE(s.ok, s.id << " " << s.error);
+            // The compile summary rounds to five figures; one copy changes it by 0.4%.
+            CHECK(r.volume == doctest::Approx(plate + copies * (boss - bore)).epsilon(2e-5));
+        };
+        check(build("mirror", json::object(), {{"plane", "plane.right"}}, listed), 2);
+        check(build("linear_pattern", {{"count1", 3}, {"spacing1", -25}},
+                    {{"dir1", "axis.x"}}, listed), 3);
+        check(build("circular_pattern", {{"count", 4}, {"angle", 360}},
+                    {{"axis", "axis.z"}}, listed), 4);
+    }
+    // A listed feature with nothing to copy is an error, wherever it is in the list.
+    const CompileResult bad =
+        build("mirror", json::object(), {{"plane", "plane.right"}}, {"boss", "s1"});
+    REQUIRE_FALSE(bad.ok);
+    CHECK(bad.statuses.back().error.find("'s1' has no patternable geometry") != std::string::npos);
+}
+
 // N4 (normalize alignment). The mirror's `refs.features` maps to a single `seed` whether
 // given as a LIST [id] OR a bare id string — symmetric with how `profile` accepts either
 // shape. normalize_feature is the document-side seed mapping the bug asked to align; both

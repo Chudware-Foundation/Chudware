@@ -261,9 +261,9 @@ its own detailed cheatsheet; the essentials to invoke them:
     refs.surface = {"kind":"body","owner_feature":"$N"}, for a constant wall (or surf_knit panels
     watertight). surf_revolve axis = {"kind":"datum","feature":"axis.z"}. Detail: cheatsheets/surfacing.
 
-REPEAT / SYMMETRY. The seed feature(s) in refs.features MUST be earlier sketch-based features
-that carry geometry to copy — an EXTRUDE boss/cut, a HOLE, a REVOLVE/SWEEP/LOFT. A bare primitive
-(box/cylinder) is NOT patternable; make the repeated thing with sketch+extrude, then pattern that.
+REPEAT / SYMMETRY. The seed feature(s) in refs.features MUST be earlier features that add or
+remove a solid — an EXTRUDE, HOLE, REVOLVE/SWEEP/LOFT or primitive, boss or cut. List every one to
+copy; a boss and the hole through it go together as ["f3","f4"].
   linear_pattern  params {count1:<int>, spacing1:<dim>, count2?:<int>, spacing2?:<dim>},
           refs.dir1 = {"kind":"datum","feature":"axis.x"}, refs.dir2? = a datum axis, refs.features = ["f3", ...].
   circular_pattern params {count:<int>, angle:<dim, total, dflt 360>, equal_spacing?:<bool>},
@@ -273,8 +273,8 @@ that carry geometry to copy — an EXTRUDE boss/cut, a HOLE, a REVOLVE/SWEEP/LOF
   Reserved datums: planes "plane.top"/"plane.front"/"plane.right", axes "axis.x"/"axis.y"/"axis.z",
   point "point.origin" (canonical; bare "origin" also accepted) — referenced as {"kind":"datum","feature":"point.origin"}.
   The world origin is selectable in the FeatureManager and renders as a glyph in the viewport.
-  WHAT'S PATTERNABLE/MIRRORABLE: sketch-based features (extrude/revolve/sweep/loft boss or cut,
-  hole) and transforms. Primitives (box/cylinder/...) are NOT — rebuild them as sketch+extrude.
+  WHAT'S PATTERNABLE/MIRRORABLE: extrude/revolve/sweep/loft/primitive boss or cut, hole, another
+  pattern, and transforms. Fillets, chamfers, shells and sketches are NOT — apply dress-ups after.
 
 MOVE / PLACE A BODY (op "add_feature", type "transform"). Translate and/or rotate ANY body — a
 lofted fuselage, an extruded wing — not just a primitive's `at`. Use it to position separate

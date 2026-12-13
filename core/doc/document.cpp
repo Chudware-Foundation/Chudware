@@ -437,6 +437,26 @@ uint64_t cc_hash_feature(const json& feature, uint64_t seed) {
 // far outside every real workload — the cache degrades to the old full rebuild).
 constexpr std::size_t kCompileCacheMaxFeatures = 1024;
 
+json normalize_feature(const json& raw);
+
+// True when a pattern/mirror copies several features, or a primitive.
+static bool needs_all_seeds(const json& features) {
+    static const std::set<std::string> kPrimitives{"box", "cylinder", "sphere", "cone", "torus"};
+    std::set<std::string> primitives;
+    for (const json& f : features) {
+        if (!f.is_object()) continue;
+        const std::string type = f.value("type", std::string());
+        if (kPrimitives.count(type)) primitives.insert(f.value("id", std::string()));
+        if (type != "mirror" && type != "linear_pattern" && type != "circular_pattern") continue;
+        const json feat = normalize_feature(f);
+        const auto seed = feat.find("seed");
+        if (feat.contains("seeds") ||
+            (seed != feat.end() && seed->is_string() && primitives.count(seed->get<std::string>())))
+            return true;
+    }
+    return false;
+}
+
 // The compile-input chain (see CompileCache): h0 folds env, active configuration,
 // display tier and compile mode; h[i+1] folds feature i's json into h[i]. Shared by
 // compile_document and the persisted-cache codec so both key checkpoints identically.
@@ -457,6 +477,9 @@ std::vector<uint64_t> cc_chain(const json& doc, const json& features, const json
     // A display compile attributes owners anyway, so asking for the per-shape owner maps
     // too changes no checkpoint state: keep the display key and reuse saved checkpoints.
     if (with_owners && !with_display) h = cc_fnv1a("owners", h);
+    // Engines before 0.3.2 built only the first of several pattern/mirror seeds, and kept
+    // no tool body for a primitive, so their saved checkpoints are wrong for these.
+    if (needs_all_seeds(features)) h = cc_fnv1a("all-seeds", h);
     chain.push_back(h);
     std::optional<std::string> scad_identity;
     // Only refine depends on later topology references and document-level finishes.
@@ -2047,14 +2070,18 @@ json normalize_feature(const json& raw) {
             } else if (slot == "tools") {
                 if (val.is_array() && !val.empty()) f["b"] = selector_owner_id(val.front());
             } else if (slot == "features") {
-                // pattern/mirror replicate a LIST of feature ids; the simplified C++
-                // model patterns a single seed -> take the first. Accept BOTH a list
+                // pattern/mirror replicate a LIST of feature ids. Accept BOTH a list
                 // and a bare id string (Bug N4 — symmetric with how `profile` accepts
                 // either shape). By this point session.cpp has already rewritten any
                 // same-batch "$<index>" placeholder to its "fN" id, so this only needs
-                // to map the (already-resolved) reference onto `seed`.
+                // to map the (already-resolved) reference onto `seed` (the first) and,
+                // for more than one, `seeds` (all of them).
                 if (val.is_array() && !val.empty()) f["seed"] = selector_owner_id(val.front());
                 else if (val.is_string()) f["seed"] = val;
+                if (val.is_array() && val.size() > 1) {
+                    f["seeds"] = json::array();
+                    for (const json& item : val) f["seeds"].push_back(selector_owner_id(item));
+                }
             } else if (slot == "plane") {
                 if (type == "sketch" && val.is_string()) {
                     // sketch plane datum "plane.top" -> the plane NAME "top".
@@ -3033,22 +3060,109 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         return {consumer, owner};
     };
-    // Resolve a pattern/mirror SEED feature to its (tool body, op). Mirrors the oracle's
-    // pattern._gather_seeds: a seed must be an earlier feature that contributed
+    // Resolve the SEED features of a pattern/mirror to their (tool body, op). Mirrors the
+    // oracle's pattern._gather_seeds: a seed must be an earlier feature that contributed
     // patternable geometry (boss/cut/hole/revolve, or another pattern/mirror). Raises a
     // dangling-style error otherwise, so the per-feature try/catch fails the pattern the
     // SAME way the oracle does (e.g. when the seed id points at a sketch).
-    auto seed_tool_op = [&](const json& feat, const char* what)
-        -> std::pair<TopoDS_Shape, std::string> {
-        const std::string seed_id = req_str(feat, "seed");
-        auto it = tool_body_of.find(seed_id);
-        if (it == tool_body_of.end() || it->second.IsNull())
-            throw std::runtime_error(
-                std::string(what) + ": feature '" + seed_id + "' has no patternable "
-                "geometry (must be an earlier boss/cut/hole, and listed before this feature)");
-        const std::string op =
-            feature_op_of.count(seed_id) ? feature_op_of[seed_id] : std::string("add");
-        return {it->second, op};
+    // In build order, whatever order they were picked in: the copy of a hole must be cut
+    // after the copy of the boss it goes through.
+    using SeedTool = std::pair<TopoDS_Shape, std::string>;
+    auto seed_tool_ops = [&](const json& feat, const char* what) -> std::vector<SeedTool> {
+        std::vector<std::pair<std::ptrdiff_t, std::string>> ids;
+        const json listed = feat.contains("seeds") ? feat.at("seeds")
+                                                   : json::array({req_str(feat, "seed")});
+        for (const json& item : listed) {
+            const std::string seed_id = item.get<std::string>();
+            auto it = tool_body_of.find(seed_id);
+            if (it == tool_body_of.end() || it->second.IsNull())
+                throw std::runtime_error(
+                    std::string(what) + ": feature '" + seed_id + "' has no patternable "
+                    "geometry (must be an earlier boss/cut/hole, and listed before this feature)");
+            ids.emplace_back(std::find(solid_order.begin(), solid_order.end(), seed_id) -
+                                 solid_order.begin(), seed_id);
+        }
+        std::stable_sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        std::vector<SeedTool> seeds;
+        for (const auto& [order, seed_id] : ids)
+            seeds.emplace_back(tool_body_of.at(seed_id),
+                               feature_op_of.count(seed_id) ? feature_op_of[seed_id]
+                                                            : std::string("add"));
+        return seeds;
+    };
+    // Re-apply every seed's boolean to the running body `tgt_id` at the poses `copies_of`
+    // gives for its tool (the pose the seed itself occupies excluded), as feature `id`.
+    auto apply_pattern = [&](const std::string& id, const char* what,
+                             const std::vector<SeedTool>& seeds, const std::string& tgt_id,
+                             const std::function<std::vector<TopoDS_Shape>(const TopoDS_Shape&)>&
+                                 copies_of) {
+        TopoDS_Shape res = require_solid(results, tgt_id, "target");
+        // The union of every cut, the seed's own pose included. An OUTER pattern of a
+        // subtractive pattern re-subtracts it per cell (Bug J1) instead of fusing the
+        // grown body, which would ADD material and leave one ring.
+        std::vector<TopoDS_Shape> cut_tools;
+        bool adds = false;
+        for (const auto& [seed_tool, seed_op] : seeds) {
+            const bool cut = seed_op == "cut";
+            // Lay down every copy, then ONE multi-argument boolean for the whole field
+            // (a single BOPDS pass) instead of N pairwise booleans over the growing body.
+            std::vector<TopoDS_Shape> copies = copies_of(seed_tool);
+            res = cut ? ::geom::cut_many(res, copies) : ::geom::fuse_many(res, copies);
+            if (res.IsNull())
+                throw std::runtime_error(std::string(what) + " instance " +
+                                         (cut ? "cut" : "fuse") + " failed");
+            if (cut) {
+                const TopoDS_Shape field = ::geom::fuse_many(seed_tool, copies);
+                cut_tools.push_back(field.IsNull() ? seed_tool : field);
+            } else {
+                // build123d's `+` runs .clean() (UnifySameDomain), so abutting instances
+                // that fuse flush merge their coplanar seam faces; the cut path leaves
+                // seams, like build123d's `-`.
+                adds = true;
+                const TopoDS_Shape unified = ::geom::unify_same_domain(res);
+                if (!unified.IsNull()) res = unified;
+            }
+            if (!copies.empty()) {
+                // The seed is already a feature of its own. Record only new
+                // instances, without subtracting any real overlap with the seed.
+                TopoDS_Shape overlap_tool = copies.front();
+                copies.erase(copies.begin());
+                if (!copies.empty()) {
+                    try {
+                        overlap_tool = ::geom::fuse_many(overlap_tool, copies);
+                    } catch (const Standard_Failure&) {
+                        overlap_tool.Nullify();
+                    }
+                }
+                if (overlap_tool.IsNull())
+                    result.tool_recs.push_back(
+                        ToolRec{id, "unavailable_pattern_" + seed_op, TopoDS_Shape()});
+                else
+                    record_tool(id, cut ? "cut" : "add", overlap_tool);
+            }
+        }
+        // The running body is consumed; the pattern result is its new state. A pattern that
+        // adds anything exposes its whole grown body as op "add" (matches the oracle, so a
+        // pattern of a boss-pattern replicates the full body).
+        consumed.insert(tgt_id);
+        source_of[id] = tgt_id;  // owner-map: pattern derives from the running body
+        tool_body_of[id] = res;
+        feature_op_of[id] = "add";
+        if (!adds) {
+            TopoDS_Shape field = cut_tools.front();
+            cut_tools.erase(cut_tools.begin());
+            if (!cut_tools.empty()) {
+                const TopoDS_Shape all = ::geom::fuse_many(field, cut_tools);
+                if (all.IsNull())
+                    throw std::runtime_error(std::string(what) + ": combining the cuts failed");
+                field = all;
+            }
+            tool_body_of[id] = field;
+            feature_op_of[id] = "cut";
+        }
+        results[id] = SolidResult{res};
+        solid_order.push_back(id);
     };
 
     // --- surfacing helpers (engine/doc/features/surf_*.py) -----------------------
@@ -5243,6 +5357,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     source_of[id] = ptgt;  // owner-map: result derives from the target body
                     results[id] = SolidResult{out};
                 }
+                tool_body_of[id] = solid;
+                feature_op_of[id] = pmode == "cut" ? "cut" : "add";
                 solid_order.push_back(id);
                 st.ok = true;
 
@@ -7224,15 +7340,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // running body, so we only place the additional cells. Port of
                 // engine/doc/features/pattern.py's geometry strategy in the id-ref model
                 // (no skip / vary / bidirectional).
-                std::pair<TopoDS_Shape, std::string> so =
-                    seed_tool_op(feat, "linear pattern");
-                const TopoDS_Shape seed_tool = so.first;
-                const std::string seed_op = so.second;
+                const std::vector<SeedTool> seeds = seed_tool_ops(feat, "linear pattern");
                 // The running body that already contains instance (0,0) (= bodies[-1]).
                 const std::string tgt_id = current_solid_id();
                 if (tgt_id.empty())
                     throw std::runtime_error("linear pattern: no body to pattern");
-                TopoDS_Shape res = require_solid(results, tgt_id, "target");
 
                 const int count1 =
                     static_cast<int>(std::lround(num_or_expr(feat.at("count1"), env)));
@@ -7289,86 +7401,20 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             std::to_string(kPatternInstanceLimit) + "); reduce the count");
                 }
 
-                // Lay copies of the seed TOOL at i*spacing1*dir1 (+ j*spacing2*dir2),
-                // re-applying the seed's boolean. Instance (0,0) is the seed, already in
-                // the running body. We ALSO accumulate the union of every seed tool
-                // instance (instance (0,0) at its base pose included) into pattern_tool —
-                // this is the nesting tool an OUTER pattern of THIS pattern replicates when
-                // the seed is subtractive (Bug J1): a linear_pattern of a circular_pattern
-                // of CUTS must re-SUBTRACT the whole ring at each outer cell, not fuse the
-                // grown body (which would ADD material and leave one ring).
-                // Lay down every copy first, then apply ONE multi-argument boolean for the
-                // whole field (a single BOPDS pass) instead of N pairwise booleans that each
-                // re-traverse the growing body (~O(N²)). pattern_tool — the nesting tool an
-                // outer pattern replicates for a subtractive seed — is the union of instance
-                // (0,0) + every copy, built the same batched way.
-                std::vector<TopoDS_Shape> copies;
-                copies.reserve((size_t)count1 * count2);
-                for (int i = 0; i < count1; ++i) {
-                    for (int j = 0; j < count2; ++j) {
-                        if (i == 0 && j == 0) continue;  // the seed instance
-                        Eigen::Vector3d offset = dir1 * (i * spacing1);
-                        if (has_dir2) offset += dir2 * (j * spacing2);
-                        copies.push_back(::geom::translate_copy(seed_tool, offset));
-                    }
-                }
-                res = (seed_op == "cut") ? ::geom::cut_many(res, copies)
-                                         : ::geom::fuse_many(res, copies);
-                if (res.IsNull())
-                    throw std::runtime_error("linear pattern instance "
-                                             + std::string(seed_op == "cut" ? "cut" : "fuse")
-                                             + " failed");
-                TopoDS_Shape pattern_tool = seed_tool;  // instance (0,0)
-                if (seed_op == "cut") {
-                    TopoDS_Shape pu = ::geom::fuse_many(seed_tool, copies);
-                    if (!pu.IsNull()) pattern_tool = pu;
-                }
-
-                // build123d's `+` runs .clean() (UnifySameDomain), so abutting instances
-                // that fuse flush merge their coplanar seam faces — match it on the
-                // additive path so the face count agrees (the cut path leaves seams, like
-                // build123d's `-`). A disjoint compound has no shared domain -> a no-op.
-                if (seed_op != "cut") {
-                    TopoDS_Shape u = ::geom::unify_same_domain(res);
-                    if (!u.IsNull()) res = u;
-                }
-
-                // The running body is consumed; the pattern result is its new state. The
-                // pattern's nesting tool/op honour the seed's op (Bug J1): a SUBTRACTIVE
-                // pattern exposes the UNION of its cut tools as op "cut", so an outer
-                // pattern of it re-subtracts the whole field per cell; an ADDITIVE pattern
-                // exposes its whole grown result as op "add" (matches the oracle, so a
-                // pattern of a boss-pattern replicates the full body).
-                consumed.insert(tgt_id);
-                source_of[id] = tgt_id;  // owner-map: pattern derives from the running body
-                if (seed_op == "cut") {
-                    tool_body_of[id] = pattern_tool;
-                    feature_op_of[id] = "cut";
-                } else {
-                    tool_body_of[id] = res;
-                    feature_op_of[id] = "add";
-                }
-                if (!copies.empty()) {
-                    // The seed is already a feature of its own. Record only new
-                    // instances, without subtracting any real overlap with the seed.
-                    TopoDS_Shape overlap_tool = copies.front();
-                    copies.erase(copies.begin());
-                    if (!copies.empty()) {
-                        try {
-                            overlap_tool = ::geom::fuse_many(overlap_tool, copies);
-                        } catch (const Standard_Failure&) {
-                            overlap_tool.Nullify();
+                // Lay copies of each seed TOOL at i*spacing1*dir1 (+ j*spacing2*dir2).
+                apply_pattern(id, "linear pattern", seeds, tgt_id, [&](const TopoDS_Shape& tool) {
+                    std::vector<TopoDS_Shape> copies;
+                    copies.reserve((size_t)count1 * count2);
+                    for (int i = 0; i < count1; ++i) {
+                        for (int j = 0; j < count2; ++j) {
+                            if (i == 0 && j == 0) continue;  // the seed instance
+                            Eigen::Vector3d offset = dir1 * (i * spacing1);
+                            if (has_dir2) offset += dir2 * (j * spacing2);
+                            copies.push_back(::geom::translate_copy(tool, offset));
                         }
                     }
-                    if (overlap_tool.IsNull())
-                        result.tool_recs.push_back(
-                            ToolRec{id, "unavailable_pattern_" + seed_op, TopoDS_Shape()});
-                    else
-                        record_tool(id, seed_op == "cut" ? "cut" : "add", overlap_tool);
-                }
-
-                results[id] = SolidResult{res};
-                solid_order.push_back(id);
+                    return copies;
+                });
                 st.ok = true;
 
             } else if (type == "circular_pattern") {
@@ -7376,14 +7422,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // boolean. k=0 is the seed (already in the running body); copies
                 // k=1..count-1 are rotated by step_deg*k. A patterned cut/hole bores N
                 // radial holes; a patterned boss fuses N copies. Mirrors pattern.py.
-                std::pair<TopoDS_Shape, std::string> so =
-                    seed_tool_op(feat, "circular pattern");
-                const TopoDS_Shape seed_tool = so.first;
-                const std::string seed_op = so.second;
+                const std::vector<SeedTool> seeds = seed_tool_ops(feat, "circular pattern");
                 const std::string tgt_id = current_solid_id();
                 if (tgt_id.empty())
                     throw std::runtime_error("circular pattern: no body to pattern");
-                TopoDS_Shape res = require_solid(results, tgt_id, "target");
 
                 const int count =
                     static_cast<int>(std::lround(num_or_expr(feat.at("count"), env)));
@@ -7408,70 +7450,14 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 const Eigen::Vector3d axis_pt = req_vec3(feat, "axis_pt");
                 const Eigen::Vector3d axis_dir = req_vec3(feat, "axis_dir");
 
-                // Accumulate every instance's tool (k=0 at base pose included) into a
-                // pattern_tool — the nesting tool an outer pattern of THIS pattern
-                // replicates when the seed is subtractive (Bug J1).
-                // Lay down every rotated copy, then ONE multi-argument boolean for the whole
-                // ring (single BOPDS pass) instead of N pairwise booleans over the growing
-                // body (~O(N²)). pattern_tool (nesting tool for a subtractive seed) is the
-                // union of k=0 + every copy, built the same batched way.
-                std::vector<TopoDS_Shape> copies;
-                copies.reserve((size_t)(count > 1 ? count - 1 : 0));
-                for (int k = 1; k < count; ++k)
-                    copies.push_back(::geom::rotate_copy(
-                        seed_tool, axis_pt, axis_dir, radians(step_deg * k)));
-                res = (seed_op == "cut") ? ::geom::cut_many(res, copies)
-                                         : ::geom::fuse_many(res, copies);
-                if (res.IsNull())
-                    throw std::runtime_error("circular pattern instance "
-                                             + std::string(seed_op == "cut" ? "cut" : "fuse")
-                                             + " failed");
-                TopoDS_Shape pattern_tool = seed_tool;  // k = 0
-                if (seed_op == "cut") {
-                    TopoDS_Shape pu = ::geom::fuse_many(seed_tool, copies);
-                    if (!pu.IsNull()) pattern_tool = pu;
-                }
-
-                // Match build123d's `+` .clean() on the additive path (merge coplanar
-                // seams from abutting instances); the cut path leaves seams (like `-`).
-                if (seed_op != "cut") {
-                    TopoDS_Shape u = ::geom::unify_same_domain(res);
-                    if (!u.IsNull()) res = u;
-                }
-
-                // The running body is consumed; the pattern result is its new state. The
-                // nesting tool/op honour the seed's op (Bug J1): a SUBTRACTIVE pattern
-                // exposes the union of its cut tools as op "cut" so an outer pattern of it
-                // re-subtracts the whole ring per cell; an additive pattern exposes its
-                // grown body as op "add".
-                consumed.insert(tgt_id);
-                source_of[id] = tgt_id;  // owner-map: pattern derives from the running body
-                if (seed_op == "cut") {
-                    tool_body_of[id] = pattern_tool;
-                    feature_op_of[id] = "cut";
-                } else {
-                    tool_body_of[id] = res;
-                    feature_op_of[id] = "add";
-                }
-                {
-                    TopoDS_Shape overlap_tool = copies.front();
-                    copies.erase(copies.begin());
-                    if (!copies.empty()) {
-                        try {
-                            overlap_tool = ::geom::fuse_many(overlap_tool, copies);
-                        } catch (const Standard_Failure&) {
-                            overlap_tool.Nullify();
-                        }
-                    }
-                    if (overlap_tool.IsNull())
-                        result.tool_recs.push_back(
-                            ToolRec{id, "unavailable_pattern_" + seed_op, TopoDS_Shape()});
-                    else
-                        record_tool(id, seed_op == "cut" ? "cut" : "add", overlap_tool);
-                }
-
-                results[id] = SolidResult{res};
-                solid_order.push_back(id);
+                apply_pattern(id, "circular pattern", seeds, tgt_id, [&](const TopoDS_Shape& tool) {
+                    std::vector<TopoDS_Shape> copies;
+                    copies.reserve((size_t)(count - 1));
+                    for (int k = 1; k < count; ++k)
+                        copies.push_back(::geom::rotate_copy(
+                            tool, axis_pt, axis_dir, radians(step_deg * k)));
+                    return copies;
+                });
                 st.ok = true;
 
             } else if (type == "mirror") {
@@ -7524,27 +7510,27 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
 
                 if (feat.contains("seed")) {
                     // FEATURE MIRROR (SolidWorks "Features to Mirror", the oracle's
-                    // refs.features path): reflect the SEED feature's TOOL body across the
+                    // refs.features path): reflect each SEED feature's TOOL body across the
                     // plane and re-apply its boolean to the running body — a mirrored cut
                     // bores the reflected hole, a mirrored boss fuses the reflected boss.
                     // (A whole-body reflect+fuse would be wrong for a subtractive seed.)
-                    std::pair<TopoDS_Shape, std::string> so = seed_tool_op(feat, "mirror");
-                    TopoDS_Shape rtool = ::geom::mirror_copy(so.first, point, normal);
-                    if (rtool.IsNull())
-                        throw std::runtime_error("mirror: reflecting the seed feature produced "
-                                                 "an empty shape");
-                    TopoDS_Shape out = (so.second == "cut")
-                        ? ::geom::cut_unify(body, rtool)
-                        : ::geom::fuse_unify(body, rtool);
-                    if (out.IsNull())
-                        throw std::runtime_error("mirror: feature mirror "
-                            + std::string(so.second == "cut" ? "cut" : "fuse")
-                            + " produced an empty shape");
+                    TopoDS_Shape out = body;
+                    for (const auto& [seed_tool, seed_op] : seed_tool_ops(feat, "mirror")) {
+                        const bool cut = seed_op == "cut";
+                        TopoDS_Shape rtool = ::geom::mirror_copy(seed_tool, point, normal);
+                        if (rtool.IsNull())
+                            throw std::runtime_error("mirror: reflecting the seed feature "
+                                                     "produced an empty shape");
+                        out = cut ? ::geom::cut_unify(out, rtool) : ::geom::fuse_unify(out, rtool);
+                        if (out.IsNull())
+                            throw std::runtime_error(std::string("mirror: feature mirror ") +
+                                (cut ? "cut" : "fuse") + " produced an empty shape");
+                        record_tool(id, cut ? "cut" : "add", rtool);
+                    }
                     consumed.insert(body_id);
                     source_of[id] = body_id;
                     tool_body_of[id] = out;
                     feature_op_of[id] = "add";
-                    record_tool(id, so.second == "cut" ? "cut" : "add", rtool);
                     results[id] = SolidResult{out};
                     solid_order.push_back(id);
                     st.ok = true;
