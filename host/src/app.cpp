@@ -6580,6 +6580,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             assistant = "A required module is missing from the runtime — "
                         "repairing now (may take a minute). Try again once the "
                         "console shows setup complete.";
+          } else if (full.find("session_asset_error") != std::string::npos) {
+            // The chat's files moved without the pictures OMP keeps in the user's home.
+            assistant = "A picture this chat needs is missing from this computer, so the "
+                        "chat cannot continue. Your design and the chat's history are "
+                        "safe: start a new chat to keep working.";
           } else {
             assistant = "Something went wrong on the app side (your design is "
                         "fine):\n" +
