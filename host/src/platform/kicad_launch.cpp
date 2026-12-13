@@ -11,7 +11,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <thread>
-extern char** environ;
+#include "host_tool_env.h"
 #endif
 
 namespace platform {
@@ -86,7 +86,8 @@ bool launchKicad(const std::string& executable, const std::string& document) {
         return false;
     }
     pid_t child = 0;
-    const int result = posix_spawnp(&child, executable.c_str(), nullptr, &attrs, argv, environ);
+    const HostToolEnv env;
+    const int result = posix_spawnp(&child, executable.c_str(), nullptr, &attrs, argv, env.data());
     posix_spawnattr_destroy(&attrs);
     if (result != 0) return false;
     std::thread([child]() {

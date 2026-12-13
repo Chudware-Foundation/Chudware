@@ -442,15 +442,16 @@ void revealInFileManager(const std::string& path) {
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
-
-extern char** environ;
+#include <utility>
 
 #include "file_dialog.h"
+#include "../platform/host_tool_env.h"
 
 namespace ui {
 namespace {
 
 std::string s_lastDir;  // remembered across dialogs so re-saves prefill
+std::string s_dialogError;  // why the last dialog could not open (takeFileDialogError)
 
 bool haveCmd(const char* command) {
     const char* path = std::getenv("PATH");
@@ -488,6 +489,7 @@ pid_t spawnArgs(const std::vector<std::string>& args, int outputFd = -1,
         argv.push_back(const_cast<char*>(arg.c_str()));
     }
     argv.push_back(nullptr);
+    platform::HostToolEnv env;
     posix_spawn_file_actions_t actions;
     if (posix_spawn_file_actions_init(&actions) != 0) return -1;
     int error = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
@@ -506,7 +508,7 @@ pid_t spawnArgs(const std::vector<std::string>& args, int outputFd = -1,
         error = posix_spawn_file_actions_addclose(&actions, readFd);
     pid_t child = -1;
     if (!error)
-        error = posix_spawnp(&child, argv[0], &actions, nullptr, argv.data(), environ);
+        error = posix_spawnp(&child, argv[0], &actions, nullptr, argv.data(), env.data());
     posix_spawn_file_actions_destroy(&actions);
     return error ? -1 : child;
 }
@@ -548,10 +550,19 @@ int runArgs(const std::vector<std::string>& args, std::string* output = nullptr)
 
 std::string runCapture(const std::vector<std::string>& args) {
     std::string out;
-    if (runArgs(args, &out) != 0) return {};
+    const int code = runArgs(args, &out);
+    // kdialog and zenity both exit 1 on Cancel; anything else never got an answer.
+    if (code != 0 && code != 1)
+        s_dialogError = "The file dialog (" + args.front() + ") could not open";
+    if (code != 0) return {};
     // Remove the dialog's single record terminator, not newlines in the filename.
     if (!out.empty() && out.back() == '\n') out.pop_back();
     return out;
+}
+
+std::string noDialogTool() {
+    s_dialogError = "No file dialog available \xe2\x80\x94 install kdialog or zenity";
+    return {};
 }
 
 std::string absoluteLocalPath(const std::string& path) {
@@ -656,6 +667,8 @@ void appendZenityFilters(std::vector<std::string>& args,
 
 }  // namespace
 
+std::string takeFileDialogError() { return std::exchange(s_dialogError, {}); }
+
 std::string saveFileDialog(const char* filter, const char* defExt, const char* suggestedName) {
     auto entries = parseFilter(filter ? filter : "All files (*.*)\0*.*\0");
     std::string suggested = (suggestedName && *suggestedName) ? suggestedName : "";
@@ -673,7 +686,7 @@ std::string saveFileDialog(const char* filter, const char* defExt, const char* s
         appendZenityFilters(args, entries);
         res = runCapture(args);
     } else {
-        return {};
+        return noDialogTool();
     }
     if (res.empty()) return {};
     rememberDir(res);
@@ -696,7 +709,7 @@ std::string openFileDialog(const char* filter) {
         appendZenityFilters(args, entries);
         res = runCapture(args);
     } else {
-        return {};
+        return noDialogTool();
     }
     if (res.empty()) return {};
     rememberDir(res);
@@ -713,7 +726,7 @@ std::string openFolderDialog() {
         res = runCapture({"zenity", "--file-selection", "--directory",
                           "--filename=" + startPath + "/"});
     } else {
-        return {};
+        return noDialogTool();
     }
     if (res.empty()) return {};
     // a directory path won't round-trip through rememberDir's dirname split cleanly;

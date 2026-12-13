@@ -28,6 +28,16 @@ std::string openFileDialog(const char* filter);
 
 // "Choose folder" dialog. Returns the chosen directory as UTF-8, or "" on cancel/error.
 std::string openFolderDialog();
+
+// Why the last dialog returned "" when the user did not cancel it (Linux/macOS: no
+// kdialog/zenity, or the tool failed to start). Cleared by the call; the frame loop
+// shows it, so call sites can keep treating "" as a cancel.
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+inline std::string takeFileDialogError() { return {}; }
+#else
+std::string takeFileDialogError();
+#endif
+
 // Modal Yes/No/Cancel prompt asking whether to import a mesh file as a solid body (vs. keep it as a
 // graphics mesh). Only meaningful for mesh formats. Returns 1 (yes/solid), 0 (no/mesh), -1 (cancel).
 int promptImportMeshAsSolid();

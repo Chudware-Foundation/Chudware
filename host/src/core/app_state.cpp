@@ -2062,6 +2062,7 @@ bool AppState::pollWorkerStartup() {
             return true;
         }
         addLog("[..] libchudware not loaded: " + result.coreError);
+        werr = result.coreError;  // the engine is what documents need; say why it is missing
     }
     if (!autoSetupTried && !setupRunning.load()) {
         autoSetupTried = true;

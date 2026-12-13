@@ -36,6 +36,9 @@ static int recorder(int argc, char** argv) {
     }
     const fs::path log = fs::path(value("CHUDWARE_EXTERNAL_TEST_LOG")) /
                          (tool + "-" + std::to_string(::getpid()) + ".args");
+    // Host tools must not inherit the bundled library directory.
+    if (value("LD_LIBRARY_PATH") != value("CHUDWARE_EXTERNAL_TEST_LIBPATH"))
+        std::ofstream(fs::path(value("CHUDWARE_EXTERNAL_TEST_ROOT")) / "LIBPATH") << value("LD_LIBRARY_PATH");
     const fs::path staging = log.string() + ".tmp";
     std::ofstream out(staging, std::ios::binary);
     for (int i = 0; i < argc; ++i) {
@@ -129,6 +132,11 @@ int main(int argc, char** argv) {
         set("CHUDWARE_EXTERNAL_TEST_ROOT", root.string());
         set("CHUDWARE_EXTERNAL_TEST_REVEAL_STATUS", "0");
         set("CHUDWARE_EXTERNAL_TEST_DIALOG_STATUS", "0");
+#ifndef __APPLE__
+        const std::string bundled = (fs::canonical(executable).parent_path().parent_path() / "lib").string();
+        set("LD_LIBRARY_PATH", bundled + "/cxxrt-34:" + bundled + ":/opt/kept");
+        set("CHUDWARE_EXTERNAL_TEST_LIBPATH", "/opt/kept");
+#endif
         fs::current_path(root);
         size_t seq = 0;
         auto logs = [&] {
@@ -197,6 +205,11 @@ int main(int argc, char** argv) {
         require(args.size() == 4 && args[2] == (root / names[2]).string(), "kdialog exact suggested filename argv");
         set("CHUDWARE_EXTERNAL_TEST_DIALOG_STATUS", "1"); logs();
         require(ui::openFileDialog("All\0*.*\0").empty(), "cancelled dialog output refused");
+        require(ui::takeFileDialogError().empty(), "a cancel is not an error");
+        set("CHUDWARE_EXTERNAL_TEST_DIALOG_STATUS", "127"); logs();
+        require(ui::openFileDialog("All\0*.*\0").empty() && !ui::takeFileDialogError().empty(),
+                "a dialog that cannot start is reported");
+        require(ui::takeFileDialogError().empty(), "dialog error is reported once");
         set("CHUDWARE_EXTERNAL_TEST_DIALOG_STATUS", "0");
         set("CHUDWARE_EXTERNAL_TEST_FLOOD", "1"); logs();
         require(ui::openFileDialog("All\0*.*\0").empty(), "oversized dialog output refused");
@@ -207,7 +220,10 @@ int main(int argc, char** argv) {
         require(args.size() == 4 && args[2] == "--filename=" + root.string() + "/",
                 "zenity exact path argv");
         require(!fs::exists(root / "SENTINEL"), "dialog filename cannot execute shell substitution");
+        require(!fs::exists(root / "LIBPATH"), "host tools run without the bundled library path");
         set("PATH", (root / "empty").string());
+        require(ui::openFileDialog("All\0*.*\0").empty() && !ui::takeFileDialogError().empty(),
+                "missing dialog tool is reported");
         require(!ui::openExternalFile(names.front()) && !ui::openExternalHttpUrl("https://example.invalid"),
                 "missing opener returns launch failure");
         std::cout << "external file/URL argv and dialog regressions passed\n";
