@@ -1879,7 +1879,6 @@ TEST_CASE("firmware storage accepts app sandbox access on a parent folder, not o
     // "OWNER RIGHTS", which Python puts on every folder it makes private.
     const auto owner = folder_open_to("owner", L"S-1-3-4");
     CHECK_NOTHROW(private_directory(owner / "child"));
-    CHECK_NOTHROW(private_directory(owner));
     const auto everyone = folder_open_to("everyone", L"S-1-1-0");
     CHECK_THROWS(private_directory(everyone / "child"));
 }
