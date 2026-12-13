@@ -654,7 +654,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                         fmt: str = "dxf") -> str:
         """Export a sheet-metal flat pattern, not a 3D interchange model.
 
-        First add an sm_flat_pattern feature. DXF/DWG output separates the
+        First add an sm_flat_pattern feature; afterwards suppress it (set_suppressed) so
+        the part is folded again. DXF/DWG output separates the
         blank boundary, bend lines and internal cutouts onto OUTLINE, BEND and
         CUTS layers respectively; PDF displays the same geometry without layers.
         Paths follow the same destination rules as export_part.

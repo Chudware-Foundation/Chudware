@@ -731,7 +731,7 @@ mcp = FastMCP(
         "BOM components are bought with saved catalog part_id as part_ref; vendor, MPN "
         "and price remain unknown unless separately available. "
         "For flat sheet metal add sm_flat_pattern before export_flat_dxf (DXF/DWG layers "
-        "OUTLINE, BEND, CUTS). For static/contact FEA fill-guard failures use smaller "
+        "OUTLINE, BEND, CUTS), then suppress it to leave the part folded. For static/contact FEA fill-guard failures use smaller "
         "mesh_size_mm and, if needed, min_size_mm, then check mesh quality/convergence; "
         "CLI -h is metres, MCP sizes are millimetres. "
         "STRENGTH: use find_stress_risers and wall_thickness to inspect load paths, "

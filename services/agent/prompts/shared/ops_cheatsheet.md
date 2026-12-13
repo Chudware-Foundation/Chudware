@@ -251,7 +251,7 @@ its own detailed cheatsheet; the essentials to invoke them:
     refs.edge = ONE straight edge on a thickness face — query_geometry({"of":"edge","surf":"line",
     "near":[x,y,z],"count":1}) FIRST and pass the RESOLVED match back (this slot rejects a bare query).
     Model reliefs with editable through-cuts; add sm_flat_pattern before export_flat_dxf for
-    OUTLINE/BEND/CUTS layers. Detail: cad_guide("sheetmetal") and cad_guide("sm_relief").
+    OUTLINE/BEND/CUTS layers, then suppress it to leave the part folded. Detail: cad_guide("sheetmetal") and cad_guide("sm_relief").
   WELDMENTS (weld_*) — a frame of stock members. Sketch the centerline PATH, then weld_member
     {profile, +per-profile dims, joint:"miter"|"butt"|"cope"} -> ONE member body per path segment.
     profiles: square_tube/rect_tube/round_tube/angle_L/flat_bar/c_channel/i_beam/t_section. ! refs.sketch

@@ -1952,7 +1952,7 @@
    "prompt_note": "Review before export. A requested non-release draft may be exported without audit; label it as a draft. For release, audit_drawing against actual requirements must return release_ready with missing_critical empty; empty specs refuse. PDF supports companions=['dxf','svg']; sheet='all' exports the package. Relative paths use the selected project root; absolute paths are accepted except credential/key destinations, including companions."
   },
   "export_flat_dxf": {
-   "prompt_note": "Add sm_flat_pattern first, then export DXF/DWG with OUTLINE, BEND and CUTS layers (PDF is unlayered). Model reliefs as editable through-cuts; legacy display-only caches without flat metadata are refused."
+   "prompt_note": "Add sm_flat_pattern first, then export DXF/DWG with OUTLINE, BEND and CUTS layers (PDF is unlayered), then suppress the flat pattern so the part is left folded. Model reliefs as editable through-cuts; legacy display-only caches without flat metadata are refused."
   },
   "export_part": {
    "prompt_note": "To save a standalone native drawing use fmt='draw+', doc_id=<drawing_id>, path='sheet.draw+'; save_part takes its open source part/assembly instead. fmt='step' is machine-shop exchange; fmt='step+' is the editable native ZIP. Assembly exports resolve nested children or refuse missing paths. STL validation_stages reports facet checks and a skipped B-rep round-trip, not an independent mesh reimport."

@@ -63,7 +63,8 @@ RELIEF AND FLAT EXPORT
   Add sm_flat_pattern, then call export_flat_dxf(doc_id=..., path="blank.dxf", fmt="dxf")
   or fmt="dwg"; OUTLINE, BEND and CUTS are separate layers. PDF is also supported without
   layers. A missing flat pattern or a legacy display-only cache lacking flat metadata is
-  refused rather than silently rebuilt. Reopen the saved folded part to retain both states.
+  refused rather than silently rebuilt. Then suppress the flat pattern
+  ({"op":"set_suppressed","id":"f6","value":true}) so the part is left folded.
 
 3 common mistakes:
 1. sm_base_flange must come FIRST — every other sm_* op errors with "part is not sheet metal" until

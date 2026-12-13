@@ -522,7 +522,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "export_flat_dxf": {
         "prompt_note": (
             "Add sm_flat_pattern first, then export DXF/DWG with OUTLINE, BEND and CUTS "
-            "layers (PDF is unlayered). Model reliefs as editable through-cuts; legacy "
+            "layers (PDF is unlayered), then suppress the flat pattern so the part is left folded. Model reliefs as editable through-cuts; legacy "
             "display-only caches without flat metadata are refused."
         ),
     },
