@@ -405,7 +405,7 @@ class OmpEventMapperTests(unittest.TestCase):
             ({"skipped": False}, "done"),
             ({"skipped": False, "errorMessage": more}, "done"),
             ({"skipped": True, "errorMessage": "found nothing eligible to drop"}, "skipped"),
-            ({"errorMessage": "disk full"}, "fail"),
+            ({"skipped": False, "errorMessage": "shake failed"}, "fail"),
         ):
             with self.subTest(flags=flags):
                 kind, row = one({"type": "auto_compaction_end", "action": "shake",

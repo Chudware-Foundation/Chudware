@@ -1334,9 +1334,11 @@ def _compaction(
     2026-10-04 the feed showed a "threshold" row that never closed beside a
     separate "context-full" row, and nothing said the agent was compacting.
     """
-    # A trim (shake/spotlight) returns no ``result``: ``skipped: false`` says it freed
-    # tokens, and its message then only says a further method follows.
-    trimmed = data.get("action") in {"shake", "spotlight"} and data.get("skipped") is False
+    # A trim (shake/spotlight) returns no ``result``. It worked when it carries no error, or
+    # one that only says the tokens it reclaimed were not enough and another method follows.
+    message = str(data.get("errorMessage") or "")
+    trimmed = (data.get("action") in {"shake", "spotlight"} and data.get("skipped") is False
+               and (not message or " reclaimed ~" in message))
     if event.endswith(("start", "started")):
         phase, status = "start", "running"
     elif event.endswith(("update", "progress")):
