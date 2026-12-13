@@ -5,8 +5,9 @@ Left to derive the flank themselves, agents shipped slanted slots and called the
 
 SPUR_GEAR_CODE = '''
 def spur_gear_ops(module, teeth, width, bore=0, key_width=0, key_depth=0,
-                  pressure_angle=20, backlash=0):
+                  hub_diameter=0, hub_length=0, pressure_angle=20, backlash=0):
     """add_features ops: gear axis = Z, faces at z=0 and z=width, one tooth GAP centred on +X.
+    A hub stands on the z=width face; bore and keyway run through it.
     key_depth is measured from the bore wall; backlash is the gap widening at the pitch circle."""
     from math import acos, cos, degrees, pi, radians, sin, tan
     if teeth < 6:
@@ -56,14 +57,19 @@ def spur_gear_ops(module, teeth, width, bore=0, key_width=0, key_depth=0,
         feature(type="circular_pattern", name="Teeth", params={"count": teeth, "angle": 360},
                 refs={"features": ["$2"], "axis": {"kind": "datum", "feature": "axis.z"}}),
     ]
+    through = width + (hub_length if hub_diameter else 0)
+    if hub_diameter:
+        ops.append(feature(type="cylinder", name="Hub", mode="boss", at=[0, 0, width],
+                           centered=False,
+                           params={"radius": hub_diameter / 2, "height": hub_length}))
     if bore:
         ops.append(feature(type="cylinder", name="Bore", mode="cut", at=[0, 0, 0], centered=False,
-                           params={"radius": bore / 2, "height": width}))
+                           params={"radius": bore / 2, "height": through}))
     if key_width:
         reach = bore / 2 + key_depth
         ops.append(feature(type="box", name="Keyway", mode="cut", at=[0, -key_width / 2, 0],
                            centered=False,
-                           params={"length": reach, "width": key_width, "height": width}))
+                           params={"length": reach, "width": key_width, "height": through}))
     return ops
 '''
 
@@ -84,8 +90,9 @@ radially, are symmetric and taper towards the tip. A wrong profile still passes 
 
 Keyway depth for common DIN 6885 bores (hub side, from the bore wall): 6-8 mm bore 2 wide/1.0
 deep, 8-10 mm 3/1.4, 10-12 mm 4/1.8, 12-17 mm 5/2.3, 17-22 mm 6/2.8, 22-30 mm 8/3.3.
-Hub: add a cylinder on a face, and lengthen the bore and keyway through it. A hub wider than the
-root diameter module*(teeth-2.5) runs into the teeth.
+Hub: pass hub_diameter and hub_length, also when adding one later (insert it with reorder_feature before Bore, and lengthen both cuts): it must come
+before Bore and Keyway in the history or they will not cut through it. A hub wider than the root
+diameter module*(teeth-2.5) runs into the teeth.
 A meshing pair has the same module and pressure angle and centres module*(z1+z2)/2 apart along X.
 This gear has a gap on +X; its partner there needs a tooth on -X, so turn the partner by 180/z2
 degrees when z2 is even, and not at all when it is odd. Give printed pairs backlash of 0.1-0.2 mm.

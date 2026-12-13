@@ -869,7 +869,7 @@ def test_the_spur_gear_guide_code_builds_a_true_involute_gear(module, teeth, bor
     part = cb.call("doc_new", {"name": "gear"})["doc_id"]
     try:
         built = cb.call("doc_apply_ops", {"doc_id": part, "ops": scope["spur_gear_ops"](
-            module=module, teeth=teeth, width=10, bore=bore)})["exact"]
+            module=module, teeth=teeth, width=10, bore=bore, hub_diameter=12, hub_length=5)})["exact"]
     finally:
         cb.call("doc_close", {"doc_id": part, "discard": True})
     pressure = math.radians(20)
@@ -884,7 +884,8 @@ def test_the_spur_gear_guide_code_builds_a_true_involute_gear(module, teeth, bor
         flank = math.acos(base / r) if r > base else 0.0
         area += 2 * teeth * r * dr * (math.pi / (2 * teeth) + inv(pressure) - inv(flank))
     assert built["solid_count"] == 1 and not built["invalid_bodies"]
-    assert built["volume_mm3"] == pytest.approx(area * 10, rel=1e-4)
+    hub = math.pi * (6 ** 2 - (bore / 2) ** 2) * 5
+    assert built["volume_mm3"] == pytest.approx(area * 10 + hub, rel=1e-4)
 
 
 def test_a_still_running_edit_says_it_is_not_applied_yet():
