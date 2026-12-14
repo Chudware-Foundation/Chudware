@@ -390,9 +390,12 @@ def _run_version(path: str) -> str:
 
 
 def update(path: str) -> tuple[bool, str]:
-    """Run omp's own updater on *path*: ``omp update`` handles every install method."""
+    """Run omp's own updater on *path*: ``omp update`` handles every install method.
+
+    It replaces the ``omp`` it finds on PATH, where the one Chudware installed may not be."""
+    env = {**os.environ, "PATH": os.pathsep.join([os.path.dirname(path), os.environ.get("PATH", "")])}
     try:
-        completed = subprocess.run([path, "update"], capture_output=True, text=True,
+        completed = subprocess.run([path, "update"], capture_output=True, text=True, env=env,
                                    timeout=_UPDATE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
                                    **_no_window())
     except (OSError, subprocess.SubprocessError) as exc:

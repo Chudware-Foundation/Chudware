@@ -575,6 +575,15 @@ TEST_CASE("geom query: direction/surf/size WORDS resolve like the precise forms"
     CHECK(q(json{{"of", "edge"}, {"side", "top"}}).edges.size() == 4);
     CHECK(q(json{{"of", "edge"}, {"parallel", "z"}}).edges.size() == 4);
 
+    // A rim runs around its axis: the hole's are level edges, never vertical ones.
+    const TopoDS_Shape drilled = BRepAlgoAPI_Cut(
+        box, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20, 15, -50), gp_Dir(0, 0, 1)), 4.0, 100.0).Shape());
+    auto d = [&](const json& query) { return chudware::doc::resolve_geom_query(drilled, query); };
+    CHECK(d(json{{"of", "edge"}, {"parallel", "z"}}).edges.size() == 5);       // 4 corners + seam
+    CHECK(d(json{{"of", "edge"}, {"perpendicular", "z"}}).edges.size() == 10);  // 8 + both rims
+    CHECK(d(json{{"of", "edge"}, {"perpendicular", "x"}}).edges.size() == 9);   // straight ones only
+    CHECK(d(json{{"of", "edge"}, {"surf", "circle"}, {"axis", "z"}}).edges.size() == 2);
+
     // Size superlatives. Longest edges run along X (len 40) -> 4; shortest along Z (20) -> 4.
     CHECK(q(json{{"of", "edge"}, {"pick", "longest"}}).edges.size() == 4);
     CHECK(q(json{{"of", "edge"}, {"pick", "shortest"}}).edges.size() == 4);

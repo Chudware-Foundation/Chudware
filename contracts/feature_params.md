@@ -1101,3 +1101,19 @@ Amends `fillet`:
 - `exact: bool` (false). When true the correction search never runs: the fillet is built at the
   requested radius on every selected edge, including the run-off and swept builds, or the
   feature fails with the reason at that radius. For callers that would reject a smaller radius.
+
+## Edge queries — direction (append-only, 2026-12-14)
+
+`parallel` and `perpendicular` on `{"of": "edge"}` read the way the edge runs. A circle is parallel
+to no direction and perpendicular to its own axis only. Before, its axis was read as its direction,
+so "the vertical edges" of a drilled block included the rims of its holes. `axis` still selects
+circles by their axis.
+
+## `fillet` — queries and seams (append-only, 2026-12-14)
+
+Amends "Explicit queries and selectors":
+
+- A query (`{"of": "edge", …}`) that matches seam or degenerate edges along with edges that can
+  be rounded selects the latter; `data.fillet.seams_left_out` counts the others. So "the vertical
+  edges" of a drilled block are its corners, not the seams of its holes. A query that matches only
+  seams, and a selector naming one, still fail.

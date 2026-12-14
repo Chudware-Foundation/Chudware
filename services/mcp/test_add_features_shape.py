@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import locale
 import math
 import sys
 import uuid
@@ -5376,8 +5377,10 @@ def test_live_part_exported_by_file_name_opens_again(suffix, tmp_path):
         {"type": "cylinder", "params": {"radius": 4, "height": 60, "mode": "cut"}}])
     assert built["ok"] is True, built
     target = tmp_path / f"part.{suffix}"
+    before = locale.setlocale(locale.LC_ALL, None)
     written = call("export_part", path=str(target), doc_id=built["doc_id"])
     assert written["ok"] is True, written
+    assert locale.setlocale(locale.LC_ALL, None) == before
     opened = call("import_part", path=str(target))
     assert opened["ok"] is True, opened
     volume = call("measure_part", doc_id=opened["doc_id"])["volume_mm3"]

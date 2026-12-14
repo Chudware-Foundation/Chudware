@@ -67,6 +67,8 @@ std::string canonical_point_handle(const std::string& ref, const json& coords) {
     const auto dot = ref.find('.');
     if (dot == std::string::npos) return ref;
     const auto id = ref.substr(0, dot), sub = ref.substr(dot + 1);
+    if (id == "origin") return id;
+    if (!coords.contains(id)) return ref;
     const auto& e = coords.at(id);
     const auto type = e.value("type", std::string());
     if (type == "spline" || type == "style_spline") {
@@ -74,6 +76,13 @@ std::string canonical_point_handle(const std::string& ref, const json& coords) {
         if (sub == "end") return id + ".p" + std::to_string(e.at("points").size() - 1);
     }
     return ref;
+}
+
+// Whether a constraint makes two points one. A point coincident with an axis only lies on it.
+bool joins_points(const json& c) {
+    if (c.value("type", "") != "coincident") return false;
+    const auto refs = c.value("refs", json::array());
+    return refs.size() == 2 && entity_of(refs[0]) != "axis" && entity_of(refs[1]) != "axis";
 }
 
 // Constraint components exclude the fixed virtual datums: two circles dimensioned
@@ -586,7 +595,7 @@ class Definer {
         candidates.clear();
         Groups coincident;
         for (const auto& c : sketch_["constraints"])
-            if (c.value("type", "") == "coincident" && c.value("refs", json::array()).size() == 2)
+            if (joins_points(c))
                 coincident.join(c["refs"][0], c["refs"][1]);
         for (std::size_t i = 0; i < endpoints.size(); ++i) {
             const auto& a = endpoints[i];
@@ -613,8 +622,7 @@ class Definer {
         if (opt_.anchor_origin) {
             coincident = {};
             for (const auto& c : sketch_["constraints"])
-                if (!c.value("driven", false) && c.value("type", "") == "coincident" &&
-                    c.value("refs", json::array()).size() == 2)
+                if (!c.value("driven", false) && joins_points(c))
                     coincident.join(c["refs"][0], c["refs"][1]);
             auto mirrored = [&](const Endpoint& a, const Endpoint& b, bool vertical) {
                 Point p = handle_point(a.handle, solved_.entities);
@@ -906,8 +914,7 @@ class Definer {
         }
         Groups coincident;
         for (const auto& c : sketch_["constraints"])
-            if (!c.value("driven", false) && c.value("type", "") == "coincident" &&
-                c.value("refs", json::array()).size() == 2)
+            if (!c.value("driven", false) && joins_points(c))
                 coincident.join(canonical_point_handle(c["refs"][0], solved_.entities),
                                 canonical_point_handle(c["refs"][1], solved_.entities));
         std::map<std::string, std::string> horizontal_partner, vertical_partner;

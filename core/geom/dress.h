@@ -171,6 +171,10 @@ FilletResult fillet_edges(const TopoDS_Shape& shape, double radius,
                           std::optional<double> radius2 = std::nullopt,
                           const FilletValidation& validate = {}, bool exact = false);
 
+// The edges of `edges` that can be rounded: none that is a seam or degenerate edge of `shape`.
+std::vector<TopoDS_Edge> blendable_only(const TopoDS_Shape& shape,
+                                        const std::vector<TopoDS_Edge>& edges);
+
 // Entry point for the dedicated executable, not a public geometry operation.
 int fillet_worker_main(int argc, char** argv, FilletValidationFn document_validate);
 

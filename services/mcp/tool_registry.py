@@ -192,17 +192,25 @@ def model_selectors(*names: str):
     return declare
 
 
-def context_doc_unless(*names: str):
+def context_doc_unless(*names: str, when=None):
     """Declare arguments that replace the run-context document.
 
-    Apply below ``@mcp.tool()``. If the caller gives one of these arguments, the harness
-    does not inject the run-context ``doc_id``. No wrapper is introduced, and the shared
+    Apply below ``@mcp.tool()``. If the caller gives one of these arguments, or ``when``
+    says so of all of them, the harness does not inject the run-context ``doc_id``. No wrapper is introduced, and the shared
     registry guard preserves this metadata through ``functools.wraps``.
     """
     def declare(fn):
         fn._cad_context_doc_unless = frozenset(names)
+        fn._cad_context_doc_when = when
         return fn
     return declare
+
+
+def replaces_context_doc(fn, args) -> bool:
+    """Whether this call to *fn* names its document another way than ``doc_id``."""
+    when = getattr(fn, "_cad_context_doc_when", None)
+    return (any(args.get(key) is not None for key in getattr(fn, "_cad_context_doc_unless", ()))
+            or (when is not None and bool(when(args))))
 
 
 def result_contract(text: str):

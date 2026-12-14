@@ -2806,7 +2806,10 @@ void add_constraint(System& sys, const json& c, const EntMap& entities,
         need(2);
         known_entity(refs[0]);
         known_entity(refs[1]);
-        add_two_point(sys, cid, refs[0], refs[1], 0, entities, var_map);
+        // An axis is not a point: a point coincident with one lies on it.
+        if (is_axis(refs[1])) add_point_axis(sys, cid, refs[0], refs[1], 0, false, entities, var_map);
+        else if (is_axis(refs[0])) add_point_axis(sys, cid, refs[1], refs[0], 0, false, entities, var_map);
+        else add_two_point(sys, cid, refs[0], refs[1], 0, entities, var_map);
     } else if (ctype == "horizontal" || ctype == "vertical") {
         need(1);
         bool horiz = ctype == "horizontal";

@@ -93,6 +93,7 @@ extern char** environ;
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Dir.hxx>
@@ -105,6 +106,7 @@ extern char** environ;
 #include "geom/booleans.h"
 #include "geom/dress.h"
 #include "geom/self_check.h"
+#include "geom/curves.h"
 #include "geom/features.h"
 #include "geom/thread.h"
 #include "geom/tessellate.h"
@@ -2905,6 +2907,31 @@ TEST_CASE("self-intersection check clears a corner patch against the round it ru
     CHECK_FALSE(out.errors);
     CHECK(out.face_self == 0);
     CHECK(out.other == 0);
+}
+
+// A wire of radius 1 wound two turns: at pitch 6 the turns stand apart, at pitch 1.5 each runs
+// through the next. The tube is one face of many spans, walked against itself.
+TEST_CASE("self-intersection check tells a coil whose turns overlap from one whose turns do not") {
+    for (const double pitch : {6.0, 1.5}) {
+        CAPTURE(pitch);
+        const TopoDS_Wire spine = geom::make_helix(pitch, 2 * pitch, 10.0, 0.0, 0.0, false);
+        const gp_Circ section(gp_Ax2(gp_Pnt(10, 0, 0), gp_Dir(0, 1, 0)), 1.0);
+        const TopoDS_Face profile = BRepBuilderAPI_MakeFace(
+            BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(section).Edge()).Wire(), Standard_True);
+        const TopoDS_Shape coil = geom::sweep_profile(profile, spine);
+        REQUIRE_FALSE(coil.IsNull());
+        const auto start = std::chrono::steady_clock::now();
+        const SelfCheckOutcome ours =
+            self_check<geom::SelfIntersectionChecker>(coil, std::chrono::seconds(120));
+        const double ours_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const SelfCheckOutcome stock = self_check<BOPAlgo_CheckerSI>(coil, std::chrono::seconds(120));
+        MESSAGE("pitch " << pitch << ": " << ours_s << " s");
+        CHECK_FALSE(ours.broke);
+        CHECK_FALSE(ours.errors);
+        CHECK(ours.face_self == (pitch < 2.0 ? 1 : 0));
+        CHECK(ours.face_self == stock.face_self);
+        CHECK(ours.other == stock.other);
+    }
 }
 
 TEST_CASE("self-intersection check still reports a face crossing a collapsed-row patch") {

@@ -130,11 +130,13 @@ FacePicks resolve_face_picks(const TopoDS_Shape& shape, const nlohmann::json& se
 //                 "round"/"curved" (= ANY non-line edge: circle|ellipse|bspline) |
 //                 line|circle|ellipse|bspline.
 //   parallel      [x,y,z] OR axis word "x"|"y"|"z"|"vertical" — edge direction / face normal
-//                 parallel to this axis (|dot|~1). parallel:"z" = the vertical edges.
-//   perpendicular [x,y,z] OR axis word — |dot|~0
+//                 parallel to this axis (|dot|~1). parallel:"z" = the vertical edges. An
+//                 edge's direction is the way it RUNS, so a circle is parallel to nothing.
+//   perpendicular [x,y,z] OR axis word — |dot|~0; a circle is perpendicular to its own axis
+//                 only (perpendicular:"z" = the level edges, rims of upright holes included)
 //   normal        [x,y,z] OR side word — faces whose OUTWARD normal points that way (signed,
 //                 so normal:[0,0,1] is every up-facing face, never a down-facing one)
-//   axis          same test as `parallel`
+//   axis          the same direction test on the surface/circle axis (circles included)
 //   radius        number — round faces/edges of this radius (1e-3 mm)
 //                 normal/axis/radius are ignored on a readback object (it carries sid/centroid).
 //   side          direction WORD "top"|"bottom"|"left"|"right"|"front"|"back" (also up/down)

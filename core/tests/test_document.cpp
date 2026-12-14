@@ -2603,6 +2603,29 @@ TEST_CASE("legacy zero or equal second radius retains constant fillet semantics"
           doctest::Approx(removed).epsilon(1e-5));
 }
 
+TEST_CASE("a fillet query for the vertical edges leaves out the seams of holes") {
+    const auto rounded = [](const json& edges) {
+        return compile_document(json{{"features", json::array({
+            json{{"id", "b"}, {"type", "box"}, {"length", 40.0}, {"width", 30.0}, {"height", 20.0}},
+            json{{"id", "h"}, {"type", "cylinder"}, {"radius", 4.0}, {"height", 40.0}, {"mode", "cut"}},
+            json{{"id", "f"}, {"type", "fillet"}, {"radius", 2.0}, {"edges", edges}}
+        })}}, json::object());
+    };
+    const json vertical{{"of", "edge"}, {"parallel", "z"}};
+    for (const json& edges : {vertical, json::array({vertical})}) {
+        CAPTURE(edges.dump());
+        const auto result = rounded(edges);
+        REQUIRE(status_of(result, "f") != nullptr);
+        REQUIRE_MESSAGE(status_of(result, "f")->ok, status_of(result, "f")->error);
+        const json& report = status_of(result, "f")->data.at("fillet");
+        CHECK(report.at("selected_edges") == 4);
+        CHECK(report.at("seams_left_out") == 1);
+    }
+    const auto seam_only = rounded(json{{"of", "edge"}, {"near", {4, 0, 0}}, {"count", 1}});
+    CHECK_FALSE(status_of(seam_only, "f")->ok);
+    CHECK(status_of(seam_only, "f")->error.find("seam") != std::string::npos);
+}
+
 TEST_CASE("an exact fillet builds at its radius or fails without a smaller one") {
     const auto rounded = [](double radius, bool exact) {
         return compile_document(json{{"features", json::array({

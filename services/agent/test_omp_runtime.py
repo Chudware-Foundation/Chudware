@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import time
 
@@ -112,6 +113,21 @@ def test_an_old_pin_is_refused_with_the_fix_and_never_updated(runtime, monkeypat
     with pytest.raises(omp_runtime.OmpRuntimeError, match="Unset CHUDWARE_OMP_BIN"):
         omp_runtime.ensure()
     assert omp_runtime.status()["state"] == "outdated"
+
+
+def test_the_updater_finds_the_install_it_is_to_replace(monkeypatch, tmp_path):
+    binary = tmp_path / "omp-home" / omp_runtime.executable_name()
+    monkeypatch.setenv("PATH", str(tmp_path / "elsewhere"))
+    seen = {}
+
+    def run(command, **kwargs):
+        seen.update(command=command, path=kwargs["env"]["PATH"].split(os.pathsep))
+        return subprocess.CompletedProcess(command, 0, "Already up to date", "")
+
+    monkeypatch.setattr(omp_runtime.subprocess, "run", run)
+    assert omp_runtime.update(str(binary)) == (True, "Already up to date")
+    assert seen["command"] == [str(binary), "update"]
+    assert seen["path"] == [str(binary.parent), str(tmp_path / "elsewhere")]
 
 
 def test_an_old_official_install_is_updated_with_omps_own_updater(runtime, monkeypatch):

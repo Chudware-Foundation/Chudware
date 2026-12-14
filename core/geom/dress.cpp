@@ -2997,8 +2997,8 @@ TopoDS_Shape chamfer_edges(const TopoDS_Shape& shape, double d,
 // Explicit chamfer picks retain their historical blendable-edge filter.
 
 // Filter a pick list to the blendable edges (drop seams/degenerates that slipped in).
-static std::vector<TopoDS_Edge> blendable_only(const TopoDS_Shape& shape,
-                                               const std::vector<TopoDS_Edge>& edges) {
+std::vector<TopoDS_Edge> blendable_only(const TopoDS_Shape& shape,
+                                        const std::vector<TopoDS_Edge>& edges) {
     TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
     TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
     std::vector<TopoDS_Edge> good;

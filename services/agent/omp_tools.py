@@ -1550,9 +1550,9 @@ def _document_args(
     selectors = getattr(fn, "_cad_model_selectors", ())
     # A tool that takes its documents from another argument (slice_part's parts=[...])
     # declares it; the run's doc_id would read as a second, conflicting target.
-    replaced = any(
-        out.get(key) is not None for key in getattr(fn, "_cad_context_doc_unless", ())
-    )
+    from services.mcp.tool_registry import replaces_context_doc
+
+    replaced = replaces_context_doc(fn, out)
     # `drawing_doc_id=` (make_drawing's own reply key) names the document too. Filling doc_id
     # first would leave it no slot and refuse the call. A **kwargs tool reads its own keys.
     from services.agent.arg_reconciliation import plausible_targets
@@ -2017,6 +2017,7 @@ def _dispatch_host_tool(
         if recovery is not None and isinstance(binding.metadata, dict):
             binding.metadata.setdefault("tool_call_recovery", recovery)
         from services.mcp.cad_common import current_doc_id
+        from services.mcp.tool_registry import replaces_context_doc
 
         recovery_scope = {
             name: _ctx(binding.context, name, None)
@@ -2028,10 +2029,7 @@ def _dispatch_host_tool(
         document_target = call_args.get("doc_id")
         if (
             not document_target and callable(target) and _accepts(target, "doc_id")
-            and not any(
-                call_args.get(name) is not None
-                for name in getattr(target, "_cad_context_doc_unless", ())
-            )
+            and not replaces_context_doc(target, call_args)
         ):
             document_target = current_doc_id() or _ctx(binding.context, "doc_id", None)
         recovery_scope.update(

@@ -1001,6 +1001,28 @@ class HostToolDispatchTests(unittest.TestCase):
         self.assertFalse(mixed["ok"])
         self.assertIn("top-level doc_id or path", json.dumps(mixed))
 
+    def test_a_batch_that_opens_with_new_part_is_not_sent_to_the_open_part(self):
+        """An enclosure's lid batch, {"op":"new_part"} first and no doc_id, was built into the
+        enclosure's base: the run's current document was injected and the create dropped."""
+        from services.mcp.cad_doc_tools import _opens_new_part
+        from services.mcp.tool_registry import context_doc_unless
+
+        seen = []
+
+        @context_doc_unless(when=_opens_new_part)
+        def add_features(ops=None, doc_id=None):
+            seen.append(doc_id)
+            return {"ok": True}
+
+        binding = self._binding(name="add_features", handler=add_features, doc_id="doc-run")
+        box = {"op": "add_feature", "feature": {"type": "box"}}
+        head = {"op": "new_part", "name": "lid"}
+        for args in ({"ops": [head, box]}, {"ops": json.dumps([head, box])},
+                     {"ops": [{"type": "new_part"}, box]}, {"ops": [box]},
+                     {"ops": [head, box], "doc_id": "doc-named"}):
+            dispatch_host_tool(binding, args, None, None)
+        self.assertEqual(seen, [None, None, None, "doc-run", "doc-named"])
+
     def test_context_doc_unless_keeps_the_run_document_when_the_argument_is_absent(self):
         from services.mcp.tool_registry import context_doc_unless
 

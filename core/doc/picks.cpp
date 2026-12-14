@@ -1121,13 +1121,18 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
                 continue;
             }
         }
+        // An edge's direction is the way it runs. A circle runs around its axis, never along a
+        // direction, so a hole's rims are not among "the vertical edges" of a drilled block;
+        // it stays perpendicular to one direction only, its axis.
+        const bool round_edge = !want_face && c.surf != "line";
         if (par) {
-            if (!c.axis) continue;
+            if (!c.axis || round_edge) continue;
             if (std::abs(std::abs(c.axis->dot(*par)) - 1.0) > 1e-6) continue;
         }
         if (per) {
             if (!c.axis) continue;
-            if (std::abs(c.axis->dot(*per)) > 1e-6) continue;
+            const double along = std::abs(c.axis->dot(*per));
+            if ((round_edge ? 1.0 - along : along) > 1e-6) continue;
         }
         keep.push_back(&c);
     }

@@ -17,7 +17,7 @@ import time
 import zipfile
 from pathlib import Path
 from uuid import uuid4
-from .tool_registry import result_contract
+from .tool_registry import context_doc_unless, result_contract
 
 from .cad_common import (
     _CUR,
@@ -3365,6 +3365,25 @@ def _doc_op_vocab() -> frozenset:
 
 def _slug(word: Any) -> str:
     return str(word or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _is_new_part_op(op: Any) -> bool:
+    if not isinstance(op, dict):
+        return False
+    return _slug(op.get("op") if op.get("op") is not None else op.get("type")) == "new_part"
+
+
+def _opens_new_part(args: Any) -> bool:
+    """Whether an ``add_features`` batch starts by creating the part it builds in."""
+    ops = args.get("ops")
+    if isinstance(ops, str):
+        try:
+            ops = json.loads(ops)
+        except ValueError:
+            return False
+    if isinstance(ops, dict):
+        ops = ops.get("ops")
+    return isinstance(ops, list) and bool(ops) and _is_new_part_op(ops[0])
 
 
 def _canon_feature_type(word: Any, vocab: frozenset) -> Optional[str]:
@@ -8795,6 +8814,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     @result_contract("Running with job_id means acceptance, not completion; inspect the job result.")
+    @context_doc_unless(when=_opens_new_part)
     def add_features(ops: Optional[list] = None, doc_id: Optional[str] = None,
                      background: bool = False, auto_define: bool = True,
                      expect_revision: Optional[int] = None,
@@ -8913,19 +8933,18 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             created: Optional[str] = None
             mint_requested_name: Optional[str] = None
             mint_actual_name: Optional[str] = None
-            def _is_new_part_head(el: Any) -> bool:
-                if not isinstance(el, dict):
-                    return False
-                word = el.get("op") if el.get("op") is not None else el.get("type")
-                return _slug(word) == "new_part"
-            while ops and _is_new_part_head(ops[0]):
+            while ops and _is_new_part_op(ops[0]):
                 head = ops.pop(0)
                 if head.get("op") is None:
                     interpreted.append(
                         'read bare {"type":"new_part",…} as the leading {"op":"new_part"} '
                         "create — new_part is a tool/doc op, never a feature type")
                 if doc_id or created:
-                    continue  # a target doc already exists; the extra create is a no-op
+                    interpreted.append(
+                        f"created no part for the leading new_part: this batch builds in "
+                        f"{doc_id or created}, the document it already names. Leave out doc_id "
+                        "to build in a new part")
+                    continue
                 # Same resume-or-mint contract as the `new_part` TOOL (see its docstring
                 # and core/doc/session.cpp doc_new): a batch head naming a part that is
                 # ALREADY OPEN must resume it, not breed a numbered twin. This path used

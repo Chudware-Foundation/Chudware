@@ -615,7 +615,16 @@ void write_3mf_meshes(const std::vector<NamedMesh>& meshes, const std::string& p
     if (added == 0)
         throw OpError("export_failed", "3MF export: no mesh geometry to write",
                       {{"format", "3mf"}, {"path", path}});
-    model->QueryWriter("3mf")->WriteToFile(path);
+    // Not WriteToFile: it sets the process's locale to "C" and leaves it so, after which Python
+    // reads every text file as ASCII.
+    std::vector<Lib3MF_uint8> bytes;
+    model->QueryWriter("3mf")->WriteToBuffer(bytes);
+    std::ofstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    file.close();
+    if (!file)
+        throw OpError("export_failed", "3MF export: could not write the file",
+                      {{"format", "3mf"}, {"path", path}});
 }
 #endif  // CHUDWARE_WITH_LIB3MF
 

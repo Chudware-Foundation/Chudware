@@ -969,7 +969,8 @@ GEOMETRY QUERY GRAMMAR (query_geometry, refs.*, at:{...}, FEA fixtures/loads, as
     perpendicular  same value forms — keep only geometry perpendicular to that direction.
                    NOTE a face's direction is its NORMAL, an edge's is the way it RUNS. So a
                    VERTICAL WALL FACE is perpendicular:"z" (its normal is horizontal) while a
-                   VERTICAL EDGE is parallel:"z".
+                   VERTICAL EDGE is parallel:"z". A round rim runs around its axis: it is
+                   never parallel to anything, and perpendicular:"z" when it lies level.
     pick           largest | smallest | longest | shortest | inner | outer — narrow a
                    multi-match to the one you mean (also "index":[i]).
     near           [x,y,z] (+ "count") — the face/edge nearest a point ON it (or at its

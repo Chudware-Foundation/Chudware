@@ -28,6 +28,7 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <Geom2d_Curve.hxx>
+#include <GeomAdaptor_Surface.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <IntTools_FaceFace.hxx>
 #include <Message_ProgressIndicator.hxx>
@@ -214,6 +215,62 @@ TopoDS_Shape with_turned_patches(const TopoDS_Shape& shape, std::vector<PatchTur
 }
 
 // One face-against-itself intersection, as BOPAlgo_CheckerSI runs it.
+// A surface adaptor that keeps the evaluation cache of several spans at once.
+//
+// OCCT's adaptor caches the one span it evaluated last. A face checked against itself walks two
+// points at once on one adaptor, so on a surface of many spans each point throws away the
+// other's cache and nearly every evaluation rebuilds it: five sixths of the 8 s (30 s on
+// Windows) a four-turn coil took to check. Every span here goes to its own OCCT adaptor, which
+// computes the same values.
+class ManySpanSurface : public GeomAdaptor_Surface {
+public:
+    void D0(Standard_Real u, Standard_Real v, gp_Pnt& p) const override { at(u, v).D0(u, v, p); }
+    gp_Pnt Value(Standard_Real u, Standard_Real v) const override { return at(u, v).Value(u, v); }
+    void D1(Standard_Real u, Standard_Real v, gp_Pnt& p, gp_Vec& du, gp_Vec& dv) const override {
+        at(u, v).D1(u, v, p, du, dv);
+    }
+    void D2(Standard_Real u, Standard_Real v, gp_Pnt& p, gp_Vec& du, gp_Vec& dv, gp_Vec& duu,
+            gp_Vec& dvv, gp_Vec& duv) const override {
+        at(u, v).D2(u, v, p, du, dv, duu, dvv, duv);
+    }
+
+private:
+    static constexpr std::size_t kSlots = 64;
+
+    const GeomAdaptor_Surface& at(double u, double v) const {
+        if (surface_ != Surface()) {  // loaded since the last evaluation
+            surface_ = Surface();
+            for (Handle(GeomAdaptor_Surface)& slot : slots_) slot.Nullify();
+            u_knots_.clear();
+            v_knots_.clear();
+            const Handle(Geom_BSplineSurface) spline = Handle(Geom_BSplineSurface)::DownCast(surface_);
+            if (!spline.IsNull()) {
+                u_knots_.assign(spline->UKnots().begin(), spline->UKnots().end());
+                v_knots_.assign(spline->VKnots().begin(), spline->VKnots().end());
+            }
+        }
+        const auto span = [](const std::vector<double>& knots, double t) {
+            return static_cast<std::size_t>(std::upper_bound(knots.begin(), knots.end(), t) -
+                                            knots.begin());
+        };
+        Handle(GeomAdaptor_Surface)& slot = slots_[(span(u_knots_, u) * 7 + span(v_knots_, v)) % kSlots];
+        if (slot.IsNull()) slot = Handle(GeomAdaptor_Surface)::DownCast(ShallowCopy());
+        return *slot;
+    }
+
+    mutable Handle(Geom_Surface) surface_;
+    mutable std::vector<double> u_knots_, v_knots_;
+    mutable std::array<Handle(GeomAdaptor_Surface), kSlots> slots_;
+};
+
+// OCCT's face intersector on adaptors that keep their caches.
+struct SelfFaceIntersector : IntTools_FaceFace {
+    SelfFaceIntersector() {
+        myHS1 = new ManySpanSurface();
+        myHS2 = new ManySpanSurface();
+    }
+};
+
 struct FaceSelfCheck {
     int index = -1;
     TopoDS_Face face;
@@ -224,7 +281,7 @@ struct FaceSelfCheck {
     void run() {
         Message_ProgressScope scope(range, nullptr, 1);
         if (scope.UserBreak()) return;
-        IntTools_FaceFace intersect;
+        SelfFaceIntersector intersect;
         intersect.Perform(face, face, parallel ? Standard_True : Standard_False);
         done = intersect.IsDone();
         found = done && (intersect.Lines().Length() > 0 || intersect.Points().Length() > 0);

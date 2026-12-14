@@ -1083,6 +1083,35 @@ TEST_CASE("fully define op: missing or invalid sketch returns invalid_op") {
     chudware::doc::doc_close(doc);
 }
 
+TEST_CASE("a point coincident with an axis lies on it, and the sketch still defines") {
+    for (const json& refs : {json{"e1.p1", "axis.h"}, json{"axis.h", "e1.p1"}}) {
+        CAPTURE(refs.dump());
+        const std::string doc = doc_new("part", "CoincidentAxis").at("doc_id");
+        const json added = doc_apply_ops(doc, -1, json::array({
+            json{{"op", "add_feature"}, {"feature", {{"type", "sketch"},
+                {"params", {{"entities", json::array({json{{"id", "e1"}, {"type", "line"},
+                    {"p1", {20, 1.5}}, {"p2", {20, 30}}}})},
+                    {"constraints", json::array({json{{"id", "c1"}, {"type", "coincident"},
+                        {"refs", refs}}})}}},
+                {"refs", {{"plane", "plane.top"}}}}}},
+            json{{"op", "sketch_fully_define"}, {"sketch", "$0"}}}), false);
+        const std::string sketch = added.at("id_map").at("$0");
+        const json health = chudware::doc::doc_sketch_health(doc, sketch);
+        CHECK_MESSAGE(health.at("skipped_constraints").empty(), health.dump());
+        CHECK_MESSAGE(health.at("dof") == 0, health.dump());
+        const json overview = chudware::doc::doc_sketch_overview(doc, sketch);
+        bool found = false;
+        for (const json& e : overview.at("entities")) {
+            if (e.value("id", std::string()) != "e1") continue;
+            found = true;
+            CHECK(std::abs(e.at("p1").at(1).get<double>()) < 1e-6);
+            CHECK(e.at("p1").at(0).get<double>() == doctest::Approx(20.0));
+        }
+        CHECK(found);
+        chudware::doc::doc_close(doc);
+    }
+}
+
 TEST_CASE("fully define op: same-batch rectangle receives design-intent constraints and DOF zero") {
     const std::string doc = doc_new("part", "FullyDefineRectangle").at("doc_id");
     const json result = doc_apply_ops(doc, -1, json::array({

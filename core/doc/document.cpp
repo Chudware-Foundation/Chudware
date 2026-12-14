@@ -6854,6 +6854,20 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 if (has_edge_sel) validate_selector_refs(*edges_it, type.c_str());
 
                 std::optional<std::vector<TopoDS_Edge>> picked;
+                // "The vertical edges" of a drilled part also matches the seams of its holes,
+                // which no one sees or means. A query that matches real edges too leaves
+                // them out; one that matches only seams still fails with that reason.
+                int n_seams = 0;
+                auto query_edges = [&](const json& query) {
+                    chudware::doc::QueryPicks qp = chudware::doc::resolve_geom_query(body, query);
+                    if (type != "fillet" || !qp.error.empty()) return qp;
+                    auto real = ::geom::blendable_only(body, qp.edges);
+                    if (!real.empty() && real.size() < qp.edges.size()) {
+                        n_seams += static_cast<int>(qp.edges.size() - real.size());
+                        qp.edges = std::move(real);
+                    }
+                    return qp;
+                };
                 int n_dangling = 0;   // chamfer retains its existing partial-pick behavior
                 auto reject_dangling_fillet = [&](const chudware::doc::EdgePicks& picks) {
                     if (type != "fillet" || picks.dangling.empty()) return;
@@ -6917,7 +6931,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     std::any_of(edges_it->begin(), edges_it->end(),
                                 [](const json& e) { return chudware::doc::is_geom_query(e); });
                 if (has_edge_sel && chudware::doc::is_geom_query(*edges_it)) {
-                    chudware::doc::QueryPicks qp = chudware::doc::resolve_geom_query(body, *edges_it);
+                    chudware::doc::QueryPicks qp = query_edges(*edges_it);
                     if (!qp.error.empty())
                         throw std::runtime_error(type + ": " + qp.error);
                     if (qp.edges.empty())
@@ -6931,7 +6945,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     for (std::size_t edge_index = 0; edge_index < edges_it->size(); ++edge_index) {
                         const json& el = (*edges_it)[edge_index];
                         if (chudware::doc::is_geom_query(el)) {
-                            chudware::doc::QueryPicks qp = chudware::doc::resolve_geom_query(body, el);
+                            chudware::doc::QueryPicks qp = query_edges(el);
                             if (!qp.error.empty())
                                 throw std::runtime_error(type + ": " +
                                     (type == "fillet" ? "edges[" + std::to_string(edge_index) + "]: " : "") +
@@ -7272,6 +7286,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         {"tolerance_mm", result.tolerance_mm},
                         {"probes", result.probes}
                     }}};
+                    if (n_seams) st.data["fillet"]["seams_left_out"] = n_seams;
                     if (lower || upper) {
                         char buf[256];
                         if (result.requested_radius2) {
