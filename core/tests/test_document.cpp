@@ -5472,6 +5472,41 @@ TEST_CASE("patterns and mirror copy every listed feature, in build order") {
     CHECK(bad.statuses.back().error.find("'s1' has no patternable geometry") != std::string::npos);
 }
 
+TEST_CASE("boolean takes several tool bodies and can keep them") {
+    auto cube = [](const char* id, double x, double size) {
+        return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},
+                    {"length", size}, {"width", size}, {"height", size}};
+    };
+    auto body = [](const char* id) { return json{{"kind", "body"}, {"owner_feature", id}}; };
+    // A 40 cube, with 10 cubes centred on two opposite faces: each is half inside.
+    auto build = [&](const char* op, const json& targets, const json& tools, bool keep) {
+        return compile_document({{"features", {cube("main", 0, 40), cube("left", -20, 10),
+            cube("right", 20, 10),
+            {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", op}, {"keep_tools", keep}}},
+             {"refs", {{"targets", targets}, {"tools", tools}}}}}}}, json::object());
+    };
+    const json main = json::array({body("main")});
+    const json both = json::array({body("left"), body("right")});
+
+    const CompileResult cut = build("subtract", main, both, false);
+    REQUIRE(cut.ok);
+    CHECK(cut.volume == doctest::Approx(63000.0));
+    const CompileResult kept = build("subtract", main, both, true);
+    REQUIRE(kept.ok);
+    CHECK(kept.volume == doctest::Approx(65000.0));
+    const CompileResult joined = build("combine", main, both, false);
+    REQUIRE(joined.ok);
+    CHECK(joined.volume == doctest::Approx(65000.0));
+    const CompileResult listed = build("combine", json::array({body("main"), body("left")}),
+                                       json::array({body("right")}), false);
+    REQUIRE(listed.ok);
+    CHECK(listed.volume == doctest::Approx(65000.0));
+
+    const CompileResult two = build("subtract", both, main, false);
+    REQUIRE_FALSE(two.ok);
+    CHECK(two.statuses.back().error.find("one subtract per target") != std::string::npos);
+}
+
 TEST_CASE("mirror reflects the picked body, not the latest one") {
     auto build = [](const json& bodies) {
         auto box = [](const char* id, double x, double size) {
