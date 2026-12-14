@@ -45,7 +45,7 @@
 - `research_tools.md` — Contract: Research tools — look-it-up instead of recall (`research_*`)
 - `reveng.md` — Contract: Reverse Engineering — `aicad.reveng_*` — v1
 - `selectors.md` — Contract: Selectors — stable references into B-rep topology
-- `shape_build_worker.md` — Shape-build worker contract (v1)
+- `shape_build_worker.md` — Shape-build worker contract (v6)
 - `sim_handoff.md` — Contract: `aicad.simhandoff/1` — cross-sim handoff & verify envelopes
 - `sketch3d_gui_contract.md` — Contract: 3D Sketch (`sketch3d`) — GUI / RPC surface — v1
 - `skills.md` — Contract: Copilot Skills — v2

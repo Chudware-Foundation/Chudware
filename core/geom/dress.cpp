@@ -3,6 +3,7 @@
 #include "geom/booleans.h"
 #include "geom/fillet_runoff.h"
 #include "geom/op_history.h"
+#include "geom/self_check.h"
 #include "geom/shell_sections.h"
 #include "util/process_isolation.h"
 #include "util/thread_pool.h"
@@ -25,11 +26,6 @@
 #include <vector>
 
 #include <Bnd_Box.hxx>
-#include <BOPAlgo_Alerts.hxx>
-#include <BOPAlgo_CheckerSI.hxx>
-#include <BOPDS_DS.hxx>
-#include <BOPDS_MapOfPair.hxx>
-#include <BOPDS_Pair.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
@@ -39,13 +35,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_FindPlane.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
-#include <BRepTools.hxx>
 #include <BRepTools_History.hxx>
-#include <gp_Trsf2d.hxx>
-#include <gp_Ax2d.hxx>
-#include <TopoDS_Iterator.hxx>
-#include <Geom2d_Curve.hxx>
-#include <BRepTools_ReShape.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
@@ -86,16 +76,10 @@
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomLProp_SLProps.hxx>
 #include <Geom_BSplineCurve.hxx>
-#include <Geom_BSplineSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_Surface.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
-#include <IntTools_FaceFace.hxx>
-#include <Message_ProgressIndicator.hxx>
-#include <Message_ProgressScope.hxx>
-#include <OSD_Parallel.hxx>
 #include <Precision.hxx>
-#include <Standard_ErrorHandler.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
@@ -140,274 +124,6 @@ std::vector<EdgeBoundaryUses> edge_boundary_uses(const TopoDS_Shape& shape,
         }
     }
     return uses;
-}
-
-bool self_check_parallel(const TopoDS_Shape& shape) {
-    if (chudware::pool::in_forked_child()) return false;
-    constexpr int kParallelMinFaces = 128;
-    constexpr int kParallelMinFreeformFaces = 2;
-    int faces = 0, freeform = 0;
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-        if (++faces >= kParallelMinFaces) return true;
-        switch (BRepAdaptor_Surface(TopoDS::Face(ex.Current()), Standard_False).GetType()) {
-            case GeomAbs_Plane:
-            case GeomAbs_Cylinder:
-            case GeomAbs_Cone:
-            case GeomAbs_Sphere:
-            case GeomAbs_Torus:
-                break;
-            default:
-                if (++freeform >= kParallelMinFreeformFaces) return true;
-        }
-    }
-    return false;
-}
-
-namespace {
-
-bool pole_row_collapsed(const Handle(Geom_BSplineSurface)& surface, bool along_u, int index) {
-    const int count = along_u ? surface->NbUPoles() : surface->NbVPoles();
-    const gp_Pnt first = along_u ? surface->Pole(1, index) : surface->Pole(index, 1);
-    for (int k = 2; k <= count; ++k) {
-        const gp_Pnt pole = along_u ? surface->Pole(k, index) : surface->Pole(index, k);
-        if (pole.Distance(first) > Precision::Confusion()) return false;
-    }
-    return true;
-}
-
-bool has_collapsed_boundary_row(const Handle(Geom_BSplineSurface)& surface) {
-    return pole_row_collapsed(surface, true, 1) ||
-           pole_row_collapsed(surface, true, surface->NbVPoles()) ||
-           pole_row_collapsed(surface, false, 1) ||
-           pole_row_collapsed(surface, false, surface->NbUPoles());
-}
-
-// The face's parameter box on `surface` with one direction reversed, at the face's tolerance
-// (which sets the intersector's tolerances). Null if the face cannot be made.
-TopoDS_Face reversed_parameter_face(const TopoDS_Face& face,
-                                    const Handle(Geom_BSplineSurface)& surface, bool reverse_u) {
-    double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
-    BRepTools::UVBounds(face, u0, u1, v0, v1);
-    Handle(Geom_BSplineSurface) reversed = Handle(Geom_BSplineSurface)::DownCast(surface->Copy());
-    if (reverse_u) {
-        const double first = surface->UReversedParameter(u1), last = surface->UReversedParameter(u0);
-        reversed->UReverse();
-        u0 = first;
-        u1 = last;
-    } else {
-        const double first = surface->VReversedParameter(v1), last = surface->VReversedParameter(v0);
-        reversed->VReverse();
-        v0 = first;
-        v1 = last;
-    }
-    BRepBuilderAPI_MakeFace make(reversed, u0, u1, v0, v1, Precision::Confusion());
-    if (!make.IsDone()) return {};
-    TopoDS_Face out = make.Face();
-    BRep_Builder().UpdateFace(out, BRep_Tool::Tolerance(face));
-    return out;
-}
-
-// A non-periodic B-spline face with a collapsed boundary row and no closed edge: the
-// corner patches the checker re-parameterizes.
-Handle(Geom_BSplineSurface) collapsed_row_spline(const TopoDS_Face& face) {
-    const Handle(Geom_BSplineSurface) spline =
-        Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
-    if (spline.IsNull() || spline->IsUPeriodic() || spline->IsVPeriodic() ||
-        !has_collapsed_boundary_row(spline))
-        return {};
-    for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next())
-        if (BRep_Tool::IsClosed(TopoDS::Edge(e.Current()), face)) return {};
-    return spline;
-}
-
-// `face` (of a private copy, whose edges take the new pcurves) on its U-reversed surface.
-// U -> K - U mirrors the parameter plane, which turns the wires' sense, so the wires go
-// in reversed and the face's orientation flips: each edge keeps its use in the shell.
-TopoDS_Face u_reversed_copy_face(const TopoDS_Face& face) {
-    const TopLoc_Location placed = face.Location();
-    const TopoDS_Face local = TopoDS::Face(face.Located(TopLoc_Location()).Oriented(TopAbs_FORWARD));
-    TopLoc_Location surface_location;
-    const Handle(Geom_BSplineSurface) surface =
-        Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(local, surface_location));
-    Handle(Geom_BSplineSurface) reversed = Handle(Geom_BSplineSurface)::DownCast(surface->Copy());
-    const double sum = surface->UReversedParameter(0.0);
-    reversed->UReverse();
-    gp_Trsf2d mirror;
-    mirror.SetMirror(gp_Ax2d(gp_Pnt2d(sum / 2.0, 0.0), gp_Dir2d(0.0, 1.0)));
-    BRep_Builder builder;
-    TopoDS_Face out;
-    builder.MakeFace(out, reversed, surface_location, BRep_Tool::Tolerance(local));
-    builder.NaturalRestriction(out, BRep_Tool::NaturalRestriction(local));
-    TopTools_IndexedMapOfShape edges;
-    TopExp::MapShapes(local, TopAbs_EDGE, edges);
-    for (int i = 1; i <= edges.Extent(); ++i) {
-        const TopoDS_Edge& edge = TopoDS::Edge(edges(i));
-        double first = 0.0, last = 0.0;
-        const Handle(Geom2d_Curve) pcurve = BRep_Tool::CurveOnSurface(edge, local, first, last);
-        if (pcurve.IsNull()) return {};
-        builder.UpdateEdge(edge, Handle(Geom2d_Curve)::DownCast(pcurve->Transformed(mirror)), out,
-                           BRep_Tool::Tolerance(edge));
-        builder.Range(edge, out, first, last);
-    }
-    for (TopoDS_Iterator wire(local); wire.More(); wire.Next())
-        builder.Add(out, wire.Value().Reversed());
-    out.Orientation(TopAbs::Reverse(face.Orientation()));
-    out.Location(placed);
-    return out;
-}
-
-// `shape` with its corner patches on U-reversed surfaces, or `shape` itself when it has
-// none. `originals` maps each substituted face to the face of `shape` it stands for.
-TopoDS_Shape with_u_reversed_corner_patches(const TopoDS_Shape& shape,
-                                            TopTools_DataMapOfShapeShape& originals) {
-    TopTools_IndexedMapOfShape faces;
-    TopExp::MapShapes(shape, TopAbs_FACE, faces);
-    std::vector<int> patches;
-    for (int i = 1; i <= faces.Extent(); ++i)
-        if (!collapsed_row_spline(TopoDS::Face(faces(i))).IsNull()) patches.push_back(i);
-    if (patches.empty()) return shape;
-    BRepBuilderAPI_Copy copy(shape, Standard_False);
-    Handle(BRepTools_ReShape) reshape = new BRepTools_ReShape;
-    std::vector<std::pair<TopoDS_Face, TopoDS_Shape>> substituted;
-    for (int i : patches) {
-        const TopoDS_Face copied = TopoDS::Face(copy.Modified(faces(i)).First());
-        const TopoDS_Face replacement = u_reversed_copy_face(copied);
-        if (replacement.IsNull()) return shape;
-        reshape->Replace(copied, replacement);
-        substituted.emplace_back(replacement, faces(i));
-    }
-    const TopoDS_Shape out = reshape->Apply(copy.Shape());
-    for (const auto& [replacement, original] : substituted) originals.Bind(replacement, original);
-    return out;
-}
-
-// One face-against-itself intersection, as BOPAlgo_CheckerSI runs it.
-struct FaceSelfCheck {
-    int index = -1;
-    TopoDS_Face face;
-    Message_ProgressRange range;
-    bool parallel = false;
-    bool done = false;
-    bool found = false;
-    void run() {
-        Message_ProgressScope scope(range, nullptr, 1);
-        if (scope.UserBreak()) return;
-        IntTools_FaceFace intersect;
-        intersect.Perform(face, face, parallel ? Standard_True : Standard_False);
-        done = intersect.IsDone();
-        found = done && (intersect.Lines().Length() > 0 || intersect.Points().Length() > 0);
-    }
-};
-
-}  // namespace
-
-// BOPAlgo_CheckerSI::Perform (unchanged from OCCT 7.9.1 through 7.9.3) with the face pass replaced.
-void SelfIntersectionChecker::Perform(const Message_ProgressRange& range) {
-    try {
-        OCC_CATCH_SIGNALS
-        if (myArguments.Extent() != 1) {
-            AddError(new BOPAlgo_AlertMultipleArguments);
-            return;
-        }
-        TopTools_DataMapOfShapeShape originals;
-        const TopoDS_Shape argument = myArguments.First();
-        const TopoDS_Shape checked = with_u_reversed_corner_patches(argument, originals);
-        if (!checked.IsSame(argument)) {
-            myArguments.Clear();
-            myArguments.Append(checked);
-        }
-        Message_ProgressScope scope(range, "Checking shape on self-intersection", 10);
-        BOPAlgo_PaveFiller::Perform(scope.Next(8));
-        if (UserBreak(scope)) return;
-        check_face_self_intersection(scope.Next(), originals);
-        Message_ProgressScope solids(scope.Next(), nullptr, 4);
-        if (!HasErrors()) PerformVZ(solids.Next());
-        if (!HasErrors()) PerformEZ(solids.Next());
-        if (!HasErrors()) PerformFZ(solids.Next());
-        if (!HasErrors()) PerformZZ(solids.Next());
-        if (HasErrors()) return;
-        PostTreat();
-    } catch (const Standard_Failure&) {
-        AddError(new BOPAlgo_AlertIntersectionFailed);
-    }
-}
-
-// BOPAlgo_CheckerSI::CheckFaceSelfIntersection, except for faces with a collapsed pole row
-// (see the class comment), which are checked from the argument's own face.
-void SelfIntersectionChecker::check_face_self_intersection(
-    const Message_ProgressRange& range, const TopTools_DataMapOfShapeShape& originals) {
-    if (myLevelOfCheck < 5) return;
-    BOPDS_MapOfPair& pairs = *const_cast<BOPDS_MapOfPair*>(&myDS->Interferences());
-    pairs.Clear();
-    const int count = myDS->NbSourceShapes();
-    std::vector<FaceSelfCheck> checks;
-    for (int i = 0; i < count; ++i) {
-        const BOPDS_ShapeInfo& info = myDS->ShapeInfo(i);
-        if (info.ShapeType() != TopAbs_FACE) continue;
-        const TopoDS_Face face = TopoDS::Face(originals.IsBound(info.Shape())
-                                                  ? originals.Find(info.Shape())
-                                                  : info.Shape());
-        BRepAdaptor_Surface adaptor(face, Standard_False);
-        const GeomAbs_SurfaceType type = adaptor.GetType();
-        if (type == GeomAbs_Plane || type == GeomAbs_Cylinder || type == GeomAbs_Cone ||
-            type == GeomAbs_Sphere)
-            continue;
-        if (type == GeomAbs_Torus) {
-            const gp_Torus torus = adaptor.Torus();
-            if (torus.MajorRadius() > torus.MinorRadius() + Precision::Confusion()) continue;
-        }
-        const Handle(Geom_BSplineSurface) spline =
-            Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
-        if (!spline.IsNull() && !spline->IsUPeriodic() && !spline->IsVPeriodic() &&
-            has_collapsed_boundary_row(spline)) {
-            const TopoDS_Face u = reversed_parameter_face(face, spline, true);
-            const TopoDS_Face v = reversed_parameter_face(face, spline, false);
-            if (!u.IsNull() && !v.IsNull()) {
-                checks.push_back({i, u});
-                checks.push_back({i, v});
-                continue;
-            }
-        }
-        checks.push_back({i, face});
-    }
-    Message_ProgressScope outer(range, nullptr, 1);
-    Message_ProgressScope each(outer.Next(), "Checking surface on self-intersection",
-                               static_cast<int>(checks.size()));
-    for (FaceSelfCheck& check : checks) {
-        check.range = each.Next();
-        check.parallel = myRunParallel;
-    }
-    OSD_Parallel::For(0, static_cast<int>(checks.size()),
-                      [&](int k) { checks[static_cast<std::size_t>(k)].run(); },
-                      !myRunParallel);
-    if (UserBreak(outer)) return;
-    std::vector<char> interfering(static_cast<std::size_t>(count), 0);
-    std::vector<char> unfinished(static_cast<std::size_t>(count), 0);
-    for (const FaceSelfCheck& check : checks) {
-        if (check.found) interfering[check.index] = 1;
-        else if (!check.done) unfinished[check.index] = 1;
-    }
-    for (int i = 0; i < count; ++i) {
-        if (!unfinished[i] || interfering[i]) continue;
-        const TopoDS_Face face = TopoDS::Face(originals.IsBound(myDS->Shape(i))
-                                                  ? originals.Find(myDS->Shape(i))
-                                                  : myDS->Shape(i));
-        // An unfinished stock check stays unfinished, as in OCCT.
-        if (std::any_of(checks.begin(), checks.end(), [&](const FaceSelfCheck& check) {
-                return check.index == i && check.face.IsSame(face);
-            }))
-            continue;
-        FaceSelfCheck stock{i, face};
-        stock.parallel = myRunParallel;
-        stock.run();
-        if (stock.found) interfering[i] = 1;
-    }
-    for (int i = 0; i < count; ++i) {
-        if (!interfering[i]) continue;
-        BOPDS_Pair pair;
-        pair.SetIndices(i, i);
-        pairs.Add(pair);
-    }
 }
 
 // An OCCT blend can report IsDone despite leaving an open B-rep, so every blend result is
@@ -1219,23 +935,6 @@ ContactJoin join_contact_edges(const TopoDS_Shape& shape, double r,
 
 // The public geometry API is also used without the document compiler's more
 // detailed validator. In that case perform the same essential solid checks here.
-class FilletValidityBudget : public Message_ProgressIndicator {
-public:
-    explicit FilletValidityBudget(std::chrono::steady_clock::time_point deadline)
-        : deadline_(deadline) {}
-    bool interrupted() const { return interrupted_.load(std::memory_order_relaxed); }
-protected:
-    Standard_Boolean UserBreak() override {
-        if (std::chrono::steady_clock::now() < deadline_) return Standard_False;
-        interrupted_.store(true, std::memory_order_relaxed);
-        return Standard_True;
-    }
-    void Show(const Message_ProgressScope&, const Standard_Boolean) override {}
-private:
-    std::chrono::steady_clock::time_point deadline_;
-    std::atomic<bool> interrupted_{false};  // UserBreak runs on the checker's worker threads
-};
-
 std::string fillet_solid_rejection(const TopoDS_Shape& shape,
                                     std::chrono::steady_clock::time_point deadline) {
     if (shape.IsNull() || !is_watertight(shape) || !BRepCheck_Analyzer(shape).IsValid())
@@ -1250,31 +949,14 @@ std::string fillet_solid_rejection(const TopoDS_Shape& shape,
         if (!std::isfinite(area.Mass()) || area.Mass() <= Precision::SquareConfusion())
             return "fillet result contains a zero-area face";
     }
-    Handle(FilletValidityBudget) budget = new FilletValidityBudget(deadline);
     for (int i = 1; i <= solids.Extent(); ++i) {
-        SelfIntersectionChecker checker;
-        TopTools_ListOfShape args;
-        args.Append(solids(i));
-        checker.SetArguments(args);
-        checker.SetLevelOfCheck(9);
-        checker.SetNonDestructive(Standard_True);
-        checker.SetRunParallel(self_check_parallel(solids(i)) ? Standard_True : Standard_False);
-        checker.Perform(budget->Start());
-        if (budget->interrupted()) return "fillet self-intersection validation timed out";
-        if (checker.HasErrors()) {
-            std::ostringstream errors;
-            checker.DumpErrors(errors);
-            return "fillet self-intersection validation failed: " + errors.str();
-        }
-        if (checker.PDS() == nullptr)
-            return "fillet self-intersection validation returned no data structure";
-        const BOPDS_DS& ds = *checker.PDS();
-        for (BOPDS_MapOfPair::Iterator it(ds.Interferences()); it.More(); it.Next()) {
-            Standard_Integer a = 0, b = 0;
-            it.Value().Indices(a, b);
-            if (!ds.IsNewShape(a) && !ds.IsNewShape(b))
-                return "fillet result has self-intersecting sub-shapes";
-        }
+        const SelfCheckResult check = check_self_intersection(solids(i), deadline);
+        if (check.status == SelfCheckStatus::incomplete)
+            return "fillet self-intersection validation timed out";
+        if (check.status == SelfCheckStatus::failed)
+            return "fillet self-intersection validation failed: " + check.error;
+        if (check.status == SelfCheckStatus::interfering)
+            return "fillet result has self-intersecting sub-shapes";
     }
     return {};
 }
@@ -2558,7 +2240,8 @@ constexpr double kFilletMinCorrected = 0.05;
 
 FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
                              const std::vector<TopoDS_Edge>& edges,
-                             std::optional<double> requested2, const FilletValidation& validate) {
+                             std::optional<double> requested2, const FilletValidation& validate,
+                             bool exact) {
     FilletResult result;
     result.requested_radius = result.effective_radius = requested;
     result.requested_radius2 = result.effective_radius2 = requested2;
@@ -2838,6 +2521,13 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
             if (terminal) return result;
         }
         if (!sweep_reason.empty()) requested_reason += "; swept blend: " + sweep_reason;
+    }
+    if (exact) {
+        result.failure = request_attempted ? last_failure : FilletFailure::invalid_input;
+        result.reason = request_attempted
+            ? "the requested " + mm(requested) + " mm did not build: " + requested_reason
+            : "an exact fillet needs a radius above zero";
+        return result;
     }
 
     double scale = 0.0, thinnest = 0.0, floor = Precision::Confusion() * 2.0;
@@ -3196,10 +2886,16 @@ int fillet_worker_main(int argc, char** argv, FilletValidationFn document_valida
     using chudware::util::IsolatedShapeResult;
     using chudware::util::ShapeBuildFailure;
     using chudware::util::ShapeWorkerEdge;
+    allow_abandoned_self_checks();
     return chudware::util::shape_build_worker_main(argc, argv,
         [document_validate](const TopoDS_Shape& source, const std::vector<ShapeWorkerEdge>& refs,
                             const FilletWorkerParameters& parameters,
                             std::string& sidecar) -> IsolatedShapeResult {
+            if (parameters.self_check) {
+                if (!refs.empty()) return {};
+                sidecar = encode_self_check(check_self_intersection(source, parameters.deadline));
+                return {false, {}, ShapeBuildFailure::construction};
+            }
             if (parameters.document_validation && !document_validate) return {};
             FilletSelection selection;
             TopTools_IndexedMapOfShape& body_edges = selection.body_edges;
@@ -3250,7 +2946,8 @@ int fillet_worker_main(int argc, char** argv, FilletValidationFn document_valida
 
 FilletResult fillet_edges(const TopoDS_Shape& shape, double radius,
                           std::optional<Eigen::Vector3d> dir,
-                          std::optional<double> radius2, const FilletValidation& validate) {
+                          std::optional<double> radius2, const FilletValidation& validate,
+                          bool exact) {
     if (dir && (!dir->allFinite() || dir->norm() < 1e-12)) {
         FilletResult result;
         result.requested_radius = result.effective_radius = radius;
@@ -3262,7 +2959,7 @@ FilletResult fillet_edges(const TopoDS_Shape& shape, double radius,
     try {
         return fillet_selected(shape, radius, shape.IsNull() ? std::vector<TopoDS_Edge>()
                                                             : select_blendable(shape, dir),
-                               radius2, validate);
+                               radius2, validate, exact);
     } catch (const Standard_Failure&) {
         FilletResult result;
         result.requested_radius = result.effective_radius = radius;
@@ -3313,8 +3010,9 @@ static std::vector<TopoDS_Edge> blendable_only(const TopoDS_Shape& shape,
 
 FilletResult fillet_edges(const TopoDS_Shape& shape, double radius,
                           const std::vector<TopoDS_Edge>& edges,
-                          std::optional<double> radius2, const FilletValidation& validate) {
-    return fillet_selected(shape, radius, edges, radius2, validate);
+                          std::optional<double> radius2, const FilletValidation& validate,
+                          bool exact) {
+    return fillet_selected(shape, radius, edges, radius2, validate, exact);
 }
 
 TopoDS_Shape chamfer_edges(const TopoDS_Shape& shape, double d,

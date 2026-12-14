@@ -80,6 +80,8 @@ def test_windows_stage_and_manifest_own_complete_runtime_closure(
     assert {row["path"] for row in manifest["files"]} == expected
     by_path = {row["path"]: row for row in manifest["files"]}
     assert by_path["omp_extension.ts"]["kind"] == "resource"
+    # The engine runs the geometry helper only from a manifest row of this kind.
+    assert by_path["chudware-shape-build-worker.exe"]["kind"] == "worker"
     (dst / "omp_extension.ts").write_bytes(b"tampered extension")
     with pytest.raises(payload_manifest.PayloadManifestError, match="do not match"):
         payload_manifest.verify_manifest_payload(dst, canonical)
@@ -101,7 +103,8 @@ def test_only_signed_payload_extension_paths_allow_typescript(tmp_path: Path, ex
 
 
 @pytest.mark.parametrize(
-    "missing", ["libcef.dll", "chudware_cef_helper.exe", "assets", "locales"]
+    "missing", ["libcef.dll", "chudware_cef_helper.exe", "chudware-shape-build-worker.exe",
+                "assets", "locales"]
 )
 def test_windows_stage_fails_closed_on_missing_runtime_closure(
     tmp_path: Path, missing: str

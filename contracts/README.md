@@ -70,7 +70,7 @@ Core document, wire, and event seams:
 - `model_history.md` — advisory history rules, reference-safe cleanup eligibility and atomic simplification.
 - `selectors.md` — selector normative algorithm (weights, thresholds, tiebreak).
 - `mesh_format.md` — AICM v1 mesh byte-level format.
-- `shape_build_worker.md` — private POSIX fillet exec boundary, named validation policies,
+- `shape_build_worker.md` — private process boundary for fillets and self-intersection checks, named validation policies,
   verified helper discovery, descriptor transport, deadlines and native bundle requirements.
 - `stepplus.md` — STEP+ persistence format (required entries, load order, save);
   latest amendment: [§25, real Thread cache epoch](stepplus.md#25-real-thread-geometry-cache-epoch).

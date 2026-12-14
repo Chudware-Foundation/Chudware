@@ -177,7 +177,7 @@ if /i not "%MODE%"=="app" (
   rem CORE_BIN_STAGE is resolved ABOVE this block: %VAR% inside ( ... ) expands at parse time.
   if defined CORE_BIN_STAGE (
     echo [build] staging C++ core DLLs from %CORE_BIN_STAGE% ...
-    %STAGE% -Source "%CORE_BIN_STAGE%" -Dest "%DIST%" -Include *.dll,chudware-hostd.exe,chudware-hostd.pdb || goto :fail
+    %STAGE% -Source "%CORE_BIN_STAGE%" -Dest "%DIST%" -Include *.dll,chudware-hostd.exe,chudware-hostd.pdb,chudware-shape-build-worker.exe || goto :fail
     if not exist "%CORE_BIN_STAGE%\chudware-hostd.exe" (
       echo [build] WARNING: chudware-hostd.exe not found in %CORE_BIN_STAGE% -- engine daemon NOT staged.
       echo [build]          Build it:  build.bat core

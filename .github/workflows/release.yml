@@ -571,9 +571,10 @@ jobs:
           cmake -S host -B $env:HOST_BUILD_DIR -G Ninja -DCMAKE_BUILD_TYPE=Release @releaseFlags "-DCEF_ROOT=$cefRoot"
           cmake --build $env:HOST_BUILD_DIR
           # The installer ships the whole host bin directory, so the engine, its
-          # OCCT DLLs and the daemon must sit beside chudware.exe.
+          # OCCT DLLs, the daemon and the geometry helper must sit beside chudware.exe.
           Get-ChildItem -LiteralPath "build/$env:CORE_PRESET/bin" -File |
-            Where-Object { $_.Extension -eq '.dll' -or $_.Name -eq 'chudware-hostd.exe' } |
+            Where-Object { $_.Extension -eq '.dll' -or
+                           $_.Name -in 'chudware-hostd.exe', 'chudware-shape-build-worker.exe' } |
             Copy-Item -Destination "$env:HOST_BUILD_DIR/bin" -Force
 
           # A clean Windows has no Visual C++ runtime, so it installs beside the programs.
@@ -619,6 +620,7 @@ jobs:
           $unsigned = Join-Path $env:RUNNER_TEMP 'unsigned-programs'
           New-Item -ItemType Directory -Force -Path $unsigned | Out-Null
           foreach ($name in 'chudware.exe', 'chudware-hostd.exe', 'chudware_cef_helper.exe',
+                            'chudware-shape-build-worker.exe',
                             'chudware-update-helper.exe', 'chudware-uninstall-helper.exe',
                             'libchudware.dll', 'libchudware_3dm.dll') {
             Copy-Item -LiteralPath "$env:HOST_BUILD_DIR/bin/$name" -Destination $unsigned

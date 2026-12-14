@@ -79,6 +79,8 @@ FORBIDDEN_RUNTIME_DIRS = {
 REQUIRED_WINDOWS_RUNTIME = (
     "chudware.exe",
     "chudware_cef_helper.exe",
+    # Runs fillets and self-intersection checks outside the engine's process.
+    "chudware-shape-build-worker.exe",
     "libcef.dll",
     "chrome_elf.dll",
     "icudtl.dat",

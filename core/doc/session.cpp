@@ -142,10 +142,6 @@
 #include <BOPAlgo_Alerts.hxx>
 // eval_solid_health self-intersection: the kernel's single-body self-interference algorithm
 // plus the progress-indicator seam that is OCCT's only way to hand it a time budget.
-#include <BOPAlgo_CheckerSI.hxx>
-#include <BOPDS_DS.hxx>
-#include <BOPDS_MapOfPair.hxx>
-#include <BOPDS_Pair.hxx>
 #include <Message_ProgressIndicator.hxx>
 #include <Message_ProgressRange.hxx>
 #include <Message_ProgressScope.hxx>
@@ -174,6 +170,7 @@
 #include "parts/parts.h"
 #include "geom/aicm.h"
 #include "geom/booleans.h"  // fuse_many — doc_eval_compare's default whole-doc shape
+#include "geom/self_check.h"
 #include "geom/dress.h"     // is_watertight / edge_boundary_uses — the shared free-edge rule
 #include "geom/fit.h"       // least-squares cylinder fit (doc_fit_cylinder_axis)
 #include "geom/wall_thickness.h"  // inscribed-sphere wall thickness (eval_thickness)
@@ -18669,18 +18666,12 @@ static const char* health_status_text(BRepCheck_Status st) {
     }
 }
 
-// ── eval_solid_health: the self-intersection time budget ─────────────────────────────────
-// BOPAlgo_CheckerSI pave-fills a body against ITSELF at full level, which is quadratic in
-// sub-shape count: on a pathological import it can grind for minutes, and a health check
-// that hangs is worse than one that declines. OCCT's only cancellation seam is a
-// Message_ProgressIndicator whose UserBreak() goes true, so that is what the budget is.
-//
+// ── a time limit for OCCT booleans and intersection passes ───────────────────────────────
+// OCCT's only cancellation seam is a Message_ProgressIndicator whose UserBreak() goes true.
 // MEASURED on OCCT 7.9.1: a break neither raises nor sets HasErrors() — Perform() just
-// returns with a TRUNCATED interference table (a figure-eight prism that reports 3
-// interferences reports 0 when broken). So the flag below is the ONLY evidence the run was
-// cut short, and without it a timeout would read back as "zero interferences": a fabricated
-// clean bill of health, which is precisely what this op exists to never emit. UserBreak may
-// be called concurrently by design, hence the atomic.
+// returns with TRUNCATED results. So broke() is the ONLY evidence the run was cut short, and
+// a caller that skips it reads a timeout as a clean answer. UserBreak may be called
+// concurrently by design, hence the atomic.
 class SelfIntersectBudget : public Message_ProgressIndicator {
 public:
     explicit SelfIntersectBudget(double secs)
@@ -19316,7 +19307,9 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
         bool si_self_intersecting = false;
         {
             const auto si_t0 = std::chrono::steady_clock::now();
-            Handle(SelfIntersectBudget) si_budget = new SelfIntersectBudget(SI_BUDGET_S);
+            const auto si_deadline =
+                si_t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(SI_BUDGET_S));
             std::string si_reason;
             int si_count = 0;
             int si_completed = 0;
@@ -19324,8 +19317,6 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
             std::set<std::string> si_kinds;
             try {
                 for (int unit = 1; unit <= si_units; ++unit) {
-                    ::geom::SelfIntersectionChecker ck;
-                    TopTools_ListOfShape one;
                     const TopoDS_Shape& constituent = has_solid ? somap.FindKey(unit) : shape;
                     // Self-intersection is invariant under a proper rigid motion of the
                     // whole constituent. Check it in the authoring frame of its first face
@@ -19346,40 +19337,24 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                         break;
                     }
                     const gp_Trsf& placement = frame.Transformation();
-                    one.Append(placement.ScaleFactor() == 1.0 && !placement.IsNegative()
-                                   ? constituent.Moved(frame.Inverted())
-                                   : constituent);
-                    ck.SetArguments(one);
-                    ck.SetLevelOfCheck(9);
-                    ck.SetNonDestructive(Standard_True);
-                    ck.SetRunParallel(::geom::self_check_parallel(constituent) ? Standard_True
-                                                                               : Standard_False);
-                    ck.Perform(si_budget->Start());
-                    if (si_budget->broke()) {
+                    const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                        placement.ScaleFactor() == 1.0 && !placement.IsNegative()
+                            ? constituent.Moved(frame.Inverted())
+                            : constituent,
+                        si_deadline);
+                    if (check.status == ::geom::SelfCheckStatus::incomplete) {
                         si_reason = "not checked — the self-intersection check hit its " +
                                     std::to_string(static_cast<int>(SI_BUDGET_S)) +
                                     " s per-body budget; not every constituent was checked";
                         break;
                     }
-                    if (ck.HasErrors()) {
-                        std::ostringstream es;
-                        ck.DumpErrors(es);
+                    if (check.status == ::geom::SelfCheckStatus::failed) {
                         si_reason = "not checked — BOPAlgo_CheckerSI failed: " +
-                                    si_one_line(es.str());
+                                    si_one_line(check.error);
                         break;
                     }
-                    if (ck.PDS() == nullptr) {
-                        si_reason = "not checked — BOPAlgo_CheckerSI returned no data structure";
-                        break;
-                    }
-                    const BOPDS_DS& ds = *ck.PDS();
-                    for (BOPDS_MapOfPair::Iterator it(ds.Interferences()); it.More();
-                         it.Next()) {
-                        Standard_Integer n1 = 0, n2 = 0;
-                        it.Value().Indices(n1, n2);
-                        if (ds.IsNewShape(n1) || ds.IsNewShape(n2)) continue;
-                        TopAbs_ShapeEnum t1 = ds.Shape(n1).ShapeType();
-                        TopAbs_ShapeEnum t2 = ds.Shape(n2).ShapeType();
+                    for (const ::geom::SelfInterference& pair : check.found) {
+                        TopAbs_ShapeEnum t1 = pair.first, t2 = pair.second;
                         if (t1 < t2) std::swap(t1, t2);
                         si_kinds.insert(std::string(si_shape_kind(t1)) + "_" +
                                         si_shape_kind(t2));

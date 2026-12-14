@@ -792,7 +792,8 @@ def register_intake_tools(mcp: FastMCP) -> None:
         evaluation gaps/errors are ``not_evaluated`` with ``dfm_pass:null`` and the error.
         For molding, pass pull_dir=[x,y,z]; otherwise build_dir or +Z is assumed.
         By default, proposed operations are verified on internal detached clones and the
-        source is not edited. Set ``verify_fixes=False`` to skip clone verification and
+        source is not edited. Trying fixes stops after 60 s; a finding whose fix was not tried
+        says so (name that check alone in ``checks`` to try it). Set ``verify_fixes=False`` to skip clone verification and
         omit proposed operations, including FDM reinforcement, while retaining findings.
         For FDM, use dfm_reinforce for paging and detailed side effects.
         """
@@ -878,7 +879,9 @@ def register_intake_tools(mcp: FastMCP) -> None:
                 if wall and wall.get("status") in ("fail", "warn"):
                     try:
                         from services.mcp.dfm_fix_tools import reinforce
-                        wall["reinforcement"] = reinforce(d, process=proc, target_wall_mm=target_wall_mm, limit=5)
+                        wall["reinforcement"] = reinforce(
+                            d, process=proc, target_wall_mm=target_wall_mm, limit=5,
+                            trials=ctx.fix_trials())
                         wall["fix_ops"] = [fix for region in wall["reinforcement"].get("regions", [])
                                            for fix in region.get("verified_fixes", [])]
                     except Exception as exc:  # noqa: BLE001

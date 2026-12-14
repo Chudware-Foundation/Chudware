@@ -1362,7 +1362,8 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         build fails, or a finite requested radius is nonpositive, a bounded search can adjust
         radii, but only a fully validated blend covering every selected edge is accepted,
         and a constant-radius reduction never goes below min(0.05 mm, 0.1% of the body's
-        thinnest extent, a tenth of the request).
+        thinnest extent, a tenth of the request). params.exact:true turns the search off:
+        the fillet builds at the requested radius or fails with the reason.
         An inside-corner constant fillet wider than the planar face it rolls on (a boss near a
         plate edge) is built at the requested radius and ends flush with that face's open
         perpendicular edge, before any radius reduction is tried.

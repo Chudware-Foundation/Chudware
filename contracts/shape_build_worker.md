@@ -1,4 +1,4 @@
-# Shape-build worker contract (v1)
+# Shape-build worker contract (v6)
 
 This internal POSIX process boundary contains native fillet construction and its named
 validation policy. It is not an agent tool, public RPC endpoint, interchange format,
@@ -146,3 +146,31 @@ a diagnostic like any other probe. A swept scope combined with a run-off mode, a
 or a contact join is refused. Flags above 255 fail unavailable.
 [`blend_sweep.cpp`](../core/geom/blend_sweep.cpp) owns the construction; `dress.cpp` owns the
 ladder (unchanged request, run-off, swept blends, then the radius search).
+
+## Windows transport and self-intersection checks (v6, append-only)
+
+Supersedes "Windows retains its existing in-process geometry policy" above and the flag limit of
+v5.
+
+**Windows.** `chudware-shape-build-worker.exe` sits beside the loaded `libchudware.dll` and runs
+the same protocol. The request is the worker's standard input and the answer its standard output,
+both delete-on-close temporary files; anything the kernel prints goes to standard error instead.
+The parent opens the helper once per search, denying writes and deletion while it holds it, and
+authenticates that handle against the signed manifest row of kind `worker`. Each worker starts
+suspended, inherits only its three standard handles, and joins a kill-on-close job before it runs,
+so a deadline or the parent's death ends it and everything it started. An exit code above 255 is a
+crash; a helper the loader refuses is unavailable. Where no helper sits beside the engine (a
+partial developer build), Windows builds in process as before; release packaging requires the
+helper, and a helper that is present but fails authentication is unavailable, never bypassed.
+
+**Self-intersection checks.** Flag 256, alone, asks for the document self-intersection check of
+the request's shape instead of a fillet. The selected-edge list is empty. The worker answers with
+exit 101 and the encoded `geom::SelfCheckResult` as its sidecar: clear, interfering (with every
+interfering pair), incomplete at the deadline, or failed. Flags above 511 fail unavailable. Bodies
+with a collapsed-edge B-spline patch are checked there; others are checked in process.
+
+OCCT's surface intersector can grind on one pair of faces depending only on the direction a
+patch's parameters run. The check therefore races the body as built against a copy whose patches
+run the other way where a timed trial of each pair says that helps, and takes the first answer;
+both are the same point set. The threads of the loser cannot be cancelled, so the worker ends
+without waiting for them. [`self_check.h`](../core/geom/self_check.h) owns the check.

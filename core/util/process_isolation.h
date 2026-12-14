@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -54,12 +55,16 @@ struct FilletWorkerParameters {
     bool document_validation = false;
     unsigned runoff = 0;  // 0 none, else a FilletRunoffMode
     unsigned sweep = 0;   // 0 none, else a geom::SweepBlendScope
+    // No fillet: check the input body against itself (geom::check_self_intersection). The
+    // answer is the sidecar of a `construction` result; every other option must be unset.
+    bool self_check = false;
     std::chrono::steady_clock::time_point deadline;
 };
 
 // One immutable serialized input and verified worker are reused for all probes
 // in one search. Linux executes the held verified inode; other POSIX platforms
-// execute the verified canonical path with its descriptor held.
+// execute the verified canonical path with its descriptor held; on Windows the held
+// handle keeps the verified file from being replaced.
 class ShapeBuildExecSession {
 public:
     ShapeBuildExecSession(const TopoDS_Shape& input, const std::vector<ShapeWorkerEdge>& edges);
@@ -70,18 +75,19 @@ public:
     IsolatedShapeResult run(const FilletWorkerParameters& parameters, std::string& sidecar);
 
 private:
-    std::string worker_path_;
+    std::filesystem::path worker_path_;
     int worker_fd_ = -1;
     int input_fd_ = -1;
 };
 
 // Configured strict policy; unlike legacy blend isolation, a prior timeout never
-// retires it. False only on unsupported platforms, explicit opt-out, or within
-// an already bounded advisory child.
+// retires it. False only on explicit opt-out, within an already bounded advisory
+// child, or on Windows when no worker is installed beside the engine.
 bool strict_shape_isolation_enabled();
 
 // Called only by the dedicated executable after exec. The callback runs in that
-// fresh process and may safely construct/validate shapes using ordinary C++.
+// fresh process and may safely construct/validate shapes using ordinary C++. It may
+// also leave threads running, so the caller must end the process without waiting.
 using ShapeWorkerBuild = std::function<IsolatedShapeResult(
     const TopoDS_Shape&, const std::vector<ShapeWorkerEdge>&,
     const FilletWorkerParameters&, std::string&)>;

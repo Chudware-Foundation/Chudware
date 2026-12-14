@@ -238,6 +238,7 @@ def default_kind(relative: str) -> str:
         "chudware-worker",
         "chudware-worker.exe",
         "chudware-shape-build-worker",
+        "chudware-shape-build-worker.exe",
         "chudware-mcp",
         "chudware-mcp.exe",
     }:

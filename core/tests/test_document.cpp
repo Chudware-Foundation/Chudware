@@ -2603,6 +2603,28 @@ TEST_CASE("legacy zero or equal second radius retains constant fillet semantics"
           doctest::Approx(removed).epsilon(1e-5));
 }
 
+TEST_CASE("an exact fillet builds at its radius or fails without a smaller one") {
+    const auto rounded = [](double radius, bool exact) {
+        return compile_document(json{{"features", json::array({
+            json{{"id", "b"}, {"type", "box"}, {"length", 40.0}, {"width", 30.0}, {"height", 20.0}},
+            json{{"id", "f"}, {"type", "fillet"}, {"radius", radius}, {"exact", exact},
+                 {"edges", {{"of", "edge"}, {"parallel", "z"}}}}
+        })}}, json::object());
+    };
+    const auto fits = rounded(2.0, true);
+    REQUIRE(status_of(fits, "f") != nullptr);
+    REQUIRE_MESSAGE(status_of(fits, "f")->ok, status_of(fits, "f")->error);
+    CHECK(status_of(fits, "f")->data.at("fillet").at("effective").at("radius") == 2.0);
+
+    const auto corrected = rounded(60.0, false);
+    REQUIRE_MESSAGE(status_of(corrected, "f")->ok, status_of(corrected, "f")->error);
+    CHECK(status_of(corrected, "f")->data.at("fillet").at("effective").at("radius") < 60.0);
+
+    const auto refused = rounded(60.0, true);
+    CHECK_FALSE(status_of(refused, "f")->ok);
+    CHECK(status_of(refused, "f")->error.find("60 mm did not build") != std::string::npos);
+}
+
 TEST_CASE("fillet expressions remain authored while evaluated requests drive geometry") {
     const json expression{{"value", 1.0}, {"expr", "R"}};
     const json doc{{"features", json::array({

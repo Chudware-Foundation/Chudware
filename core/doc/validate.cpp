@@ -1709,6 +1709,8 @@ vector<string> validate_feature(const json& f, const string& where,
             } else if (ftype == "fillet") {
                 if (!params.contains("radius"))
                     errs.push_back(where + ".params.radius: required for fillet");
+                if (params.contains("exact") && !params.at("exact").is_boolean())
+                    errs.push_back(where + ".params.exact: must be true or false");
                 if (subtype == "variable" && !params.contains("radius2"))
                     errs.push_back(where + ".params.radius2: required for variable fillet");
                 if (!subtype.empty() && !truthy(get(refs, "edges")))
@@ -2587,7 +2589,7 @@ const std::map<string, KeySet> FEATURE_PARAM_KEYS = {
     {"text", {"text", "string", "value", "height", "size", "depth", "mode", "font", "halign",
               "valign", "offset", "face", "body"}},
     // --- dress-up
-    {"fillet", {"radius", "radius2", "type", "hem_type", "dir", "body"}},
+    {"fillet", {"radius", "radius2", "exact", "type", "hem_type", "dir", "body"}},
     {"chamfer", {"length", "distance", "length2", "angle", "type", "hem_type", "dir", "body"}},
     {"shell", {"thickness", "outward", "body"}},
     {"draft", {"angle", "mode", "pull_dir", "plane_point", "plane_normal", "body"}},

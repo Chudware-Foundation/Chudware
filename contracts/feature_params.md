@@ -1093,3 +1093,11 @@ Amends `boolean`:
 - `helix` needs `pitch` with `height` or `turns`; `turns` alone for a spiral; or a `pitch_table`.
 - `sm_jog` `position` places the riser as `sm_edge_flange` places its wall: the sheet is cut back
   to where the first bend starts. Before, all three values built the same shape.
+
+## `fillet` — `exact` (append-only, 2026-12-14)
+
+Amends `fillet`:
+
+- `exact: bool` (false). When true the correction search never runs: the fillet is built at the
+  requested radius on every selected edge, including the run-off and swept builds, or the
+  feature fails with the reason at that radius. For callers that would reject a smaller radius.

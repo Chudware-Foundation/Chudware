@@ -184,6 +184,7 @@ def test_build_stops_every_native_failure(native_scripts, failure):
 
 def _stage_inputs(repo):
     for relative in ("build/windows-occt/bin/libchudware.dll", "build/windows-occt/bin/chudware-hostd.exe",
+                     "build/windows-occt/bin/chudware-shape-build-worker.exe",
                      "host/build-win/bin/chudware.exe", "engine/runtime.py", "services/__init__.py", "services/agent/runtime.py",
                      "services/ipc/runtime.py", "requirements.txt", "vendor/python/RUNTIME_WHEELS.lock",
                      "wheelhouse/fixture.whl", "assets/fixture.dat"):
@@ -212,12 +213,15 @@ def test_stage_accepts_all_robocopy_success_codes_and_literal_paths(native_scrip
     assert [call[0] for call in calls] == ["core-copy", "host-copy", "engine", "agent", "ipc", "wheelhouse", "assets"]
     for source, destination in (("build/windows-occt/bin/libchudware.dll", "dist/Chudware/libchudware.dll"),
                                 ("build/windows-occt/bin/chudware-hostd.exe", "dist/Chudware/chudware-hostd.exe"),
+                                ("build/windows-occt/bin/chudware-shape-build-worker.exe",
+                                 "dist/Chudware/chudware-shape-build-worker.exe"),
                                 ("host/build-win/bin/chudware.exe", "dist/Chudware/chudware.exe"),
                                 ("services/ipc/runtime.py", "dist/Chudware/app/services/ipc/runtime.py")):
         assert (repo / source).read_bytes() == (repo / destination).read_bytes()
 
 
 @pytest.mark.parametrize("missing", ["build/windows-occt/bin/libchudware.dll", "build/windows-occt/bin/chudware-hostd.exe",
+                                     "build/windows-occt/bin/chudware-shape-build-worker.exe",
                                      "host/build-win/bin/chudware.exe", "requirements.txt", "vendor/python/RUNTIME_WHEELS.lock",
                                      "wheelhouse"])
 def test_stage_missing_prerequisite_never_mutates_retained_dist(native_scripts, missing):

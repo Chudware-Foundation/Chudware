@@ -41,8 +41,7 @@ WINDOWS = os.name == 'nt'
 # Windows runs suites against the windows-occt preset tree and the CI host tree.
 CORE_TREES = ('build/windows-occt',) if WINDOWS else ('core/build-occt-linux', 'core/build-linux')
 HOST_TREE = 'host/build-windows' if WINDOWS else 'host/build-linux'
-RUNTIME_TARGETS = (('chudware', 'chudware-hostd') if WINDOWS else
-                   ('chudware', 'chudware-hostd', 'chudware-shape-build-worker'))
+RUNTIME_TARGETS = ('chudware', 'chudware-hostd', 'chudware-shape-build-worker')
 
 
 def ctest_dir(build_dir: str) -> str:

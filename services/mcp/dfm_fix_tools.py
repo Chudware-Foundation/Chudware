@@ -12,7 +12,7 @@ from typing import Optional
 from services.mcp import core_bridge as cb
 from services.mcp.cad_tools import _doc, _dumps, _err
 from services.mcp.dfm_common import num, op_edit_param, op_fillet, op_sketch_dim
-from services.mcp.dfm_fix_verify import verify_fix_ops
+from services.mcp.dfm_fix_verify import FixTrials
 
 
 def wall_target(params: dict, requested: Optional[float] = None) -> tuple[float, dict]:
@@ -339,7 +339,7 @@ def _rib_candidates(region, fields, edges, faces, target, radius_ratio=None):
     return result
 
 def reinforce(doc_id: str, process: Optional[str] = None, target_wall_mm: Optional[float] = None,
-              limit: int = 5, cursor: int = 0) -> dict:
+              limit: int = 5, cursor: int = 0, trials: Optional[FixTrials] = None) -> dict:
     """Build and remeasure candidate edits in isolated internal shadow documents."""
     from services.mcp.intake_tools import _canon_process, _dfm, _process_id, _dfm_features, _get, _K_PROCESS
     from services.mcp.cad_eval_tools import _wall_thickness_result, _eval_thickness_all_bodies
@@ -373,6 +373,26 @@ def reinforce(doc_id: str, process: Optional[str] = None, target_wall_mm: Option
             rib_faces = context.faces()
         except Exception as exc:  # noqa: BLE001 -- parameter candidates can still be checked
             rib_evidence_error = str(exc)
+    trials = trials or FixTrials(doc_id)
+    source_part: dict = {}
+
+    def whole_part(which_doc):
+        """The part-wide measurements, taken once for the source whatever the region."""
+        if which_doc == doc_id and source_part:
+            return source_part
+        study, fields = _eval_thickness_all_bodies(which_doc, target)
+        interference = cb.call("eval_interference", {"doc_id": which_doc,
+                                                     "include_overlap_mesh": False})
+        if not isinstance(interference, dict) or not interference.get("complete"):
+            raise ValueError("Body interference evaluation incomplete")
+        pairs = sorted(tuple(sorted((str(p.get("a")), str(p.get("b")))))
+                       for p in interference.get("interferences") or [])
+        found = {"study": study, "fields": fields, "pairs": pairs,
+                 "fit": _fit_geometry(which_doc, features)}
+        if which_doc == doc_id:
+            source_part.update(found)
+        return found
+
     for original in page:
         item = {**original, "target_wall_mm": target, "before_mm": original.get("min_thickness_mm"),
                 "verified_fixes": [], "rejected_candidates": []}
@@ -394,16 +414,11 @@ def reinforce(doc_id: str, process: Optional[str] = None, target_wall_mm: Option
             item["note"] = ("No controlling literal parameter or driving sketch dimension could be identified. "
                             "Inspect the wall faces and source sketch; add a constrained rib or gusset if appropriate.")
         def measure(which_doc):
-            study, fields = _eval_thickness_all_bodies(which_doc, target)
+            whole = whole_part(which_doc)
+            study, fields = whole["study"], whole["fields"]
             spacing = num((study.get("measurement_basis") or {}).get("spacing_mm")) or 0
             padding = max(2 * spacing, target - float(item["before_mm"]) + 0.1)
             value, samples = _local_field_min(fields, original, padding)
-            interference = cb.call("eval_interference", {"doc_id": which_doc,
-                                                         "include_overlap_mesh": False})
-            if not isinstance(interference, dict) or not interference.get("complete"):
-                raise ValueError("Body interference evaluation incomplete")
-            pairs = sorted(tuple(sorted((str(p.get("a")), str(p.get("b")))))
-                           for p in interference.get("interferences") or [])
             section = None
             if candidate.get("kind") == "reinforce":
                 section = cb.call("eval_section_props", {"doc_id": which_doc, "plane": {
@@ -414,10 +429,10 @@ def reinforce(doc_id: str, process: Optional[str] = None, target_wall_mm: Option
             return {"thickness_mm": value, "samples": samples,
                     "thin_region_count": study.get("n_thin_regions"),
                     "thin_regions": (study.get("thin_regions") or [])[:20],
-                    "fit_geometry": _fit_geometry(which_doc, features),
-                    "interference_pairs": pairs, "section": section}
-        for candidate in candidates:
-            verification = verify_fix_ops(doc_id, candidate["ops"], measure)
+                    "fit_geometry": whole["fit"],
+                    "interference_pairs": whole["pairs"], "section": section}
+        for index, candidate in enumerate(candidates):
+            verification = trials.verify(candidate["ops"], measure, (cursor, len(output), index))
             after = verification.get("after") or {}
             measured = after.get("thickness_mm")
             delta = verification["side_effects"].get("volume_delta_mm3")

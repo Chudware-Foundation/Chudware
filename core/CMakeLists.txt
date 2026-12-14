@@ -1248,6 +1248,7 @@ if(CHUDWARE_WITH_OCCT)
     util/process_isolation.cpp
     geom/blend_sweep.cpp
     geom/dress.cpp
+    geom/self_check.cpp
     geom/fillet_runoff.cpp
     geom/shell_sections.cpp
     geom/transform.cpp
@@ -1764,11 +1765,12 @@ if(CHUDWARE_WITH_OCCT)
     add_dependencies(chudware_doc chudware_3dm)
   endif()
 
-  if(UNIX)
+  if(UNIX OR WIN32)
     add_executable(chudware-shape-build-worker util/shape_build_worker.cpp)
     target_link_libraries(chudware-shape-build-worker PRIVATE chudware_doc)
     set_target_properties(chudware-shape-build-worker PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    chudware_version_resource(chudware-shape-build-worker chudware-shape-build-worker.exe "Chudware geometry helper")
     if(APPLE)
       target_link_options(chudware-shape-build-worker PRIVATE -Wl,-dead_strip)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")

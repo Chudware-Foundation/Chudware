@@ -11,7 +11,6 @@ CHECKS = ("sharp_internal_corners", "layer_anisotropy", "min_pin")
 
 def _sharp(ctx):
     from services.mcp.cad_eval_tools import _eval_thickness_all_bodies
-    from services.mcp.dfm_fix_verify import verify_fix_ops
     from services.mcp.dfm_fix_tools import _local_field_min
 
     data = ctx.edge_analysis(kinds=("concave",))
@@ -49,7 +48,7 @@ def _sharp(ctx):
             continue
         radius = max(ratio * local, 0.5 * local)
         op = op_fillet("Internal strength fillet", radius, [at])
-        verified = verify_fix_ops(ctx.doc_id, [op])
+        verified = ctx.fix_trials().verify([op])
         status = (verified["side_effects"].get("feature_status") or [{}])[-1]
         report = (status.get("data") or {}).get("fillet") or {}
         effective = num((report.get("effective") or {}).get("radius"))

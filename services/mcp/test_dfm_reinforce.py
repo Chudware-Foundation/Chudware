@@ -84,7 +84,7 @@ def test_row_fixes_require_build_and_same_check_remeasurement(monkeypatch, build
         assert fresh.options["verify_fixes"] is False
         assert fresh._cache == {}
         return {"check": "wall", "status": "fail" if fresh.doc_id == "original" else after_status}
-    def verify(doc, ops, measure):
+    def verify(doc, ops, measure, source):
         assert doc == "original"
         assert ops == [{"op": "edit_feature", "id": "f1"}]
         return {"builds": builds, "before": measure("original"), "after": measure("clone"),
@@ -97,6 +97,34 @@ def test_row_fixes_require_build_and_same_check_remeasurement(monkeypatch, build
         assert result["fix_ops"][0]["verification"]["after"] == "pass"
     else:
         assert result["fix_verification_rejected"]
+
+def test_fix_trials_measure_the_source_once_and_stop_at_their_time_limit(monkeypatch):
+    revision = [4]
+    answers = {"eval_mass": {"volume_mm3": 10.0},
+               "doc_open": {"doc_id": "clone"},
+               "doc_apply_ops": {"rebuild": {"feature_status": [{"id": "f1", "ok": True}]}}}
+    monkeypatch.setattr(dfm_fix_verify.cb, "call", lambda method, params=None: (
+        {"revision": revision[0]} if method == "doc_tree" else answers.get(method, {})))
+    measured = []
+    def measure(doc):
+        measured.append(doc)
+        return len(measured)
+    trials = dfm_fix_verify.FixTrials("original")
+    first = trials.verify([{"op": "x"}], measure, "wall")
+    second = trials.verify([{"op": "y"}], measure, "wall")
+    assert first["builds"] is second["builds"] is True
+    assert measured == ["original", "clone", "clone"]
+    assert second["before"] == first["before"] == 1
+    revision[0] = 5
+    trials.verify([{"op": "z"}], measure, "wall")
+    assert measured[-2:] == ["original", "clone"]
+
+    spent = dfm_fix_verify.FixTrials("original", seconds=0.0)
+    late = spent.verify([{"op": "x"}], measure, "wall")
+    assert late["builds"] is None
+    assert late["error"].startswith("Not tried")
+    assert len(measured) == 5
+
 
 def test_row_verification_disabled_drops_raw_operations(monkeypatch):
     ctx = DfmContext("original", "fdm", {"params": {}}, [0, 0, 1], "caller",

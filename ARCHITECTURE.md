@@ -14,8 +14,9 @@ For subsystem conventions see [developer documentation](docs/dev/README.md).
   and [`chudware-hostd`](core/hostd/), the shared engine-host daemon. C++17 is the
   baseline; mesh, manufacturing, twin and print layers require C++20. OCCT is enabled
   with `CHUDWARE_WITH_OCCT=ON`; CUDA LBM is optional (`CHUDWARE_WITH_CUDA=ON`).
-  Strict POSIX fillet probes run in the fresh [`shape-build worker`](contracts/shape_build_worker.md),
-  which contains construction and validation without inheriting a threaded host's locks.
+  Fillet probes and the self-intersection checks of freeform bodies run in the
+  [`shape-build worker`](contracts/shape_build_worker.md), a fresh process per job, so a kernel
+  crash or stall ends that job and not the engine.
 - [`host/`](host/) is the sole GUI source tree: the native desktop executable and the
   Emscripten/WASM client share the ribbon, PropertyManager, viewport and Copilot UI.
   [`services/worker/`](services/worker/) and [`services/ipc/`](services/ipc/) provide

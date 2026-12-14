@@ -179,11 +179,11 @@ def op_sketch_dim(sketch_id: str, constraint_id: str, value: float) -> dict:
 
 def op_fillet(name: str, radius_mm: float, edge_points: list) -> dict:
     """Constant-radius fillet on the edges nearest each model-frame point (one selector per
-    point, ``count:1``). The engine clamps an out-of-range radius to the nearest valid
-    one and reports it in ``features[i].data.fillet``."""
+    point, ``count:1``). ``exact``: a fix is only worth proposing at the radius the rule
+    asks for, so one that does not build there fails at once instead of being reduced."""
     return {"op": "add_feature", "feature": {
         "type": "fillet", "name": name,
-        "params": {"type": "constant", "radius": dim(radius_mm)},
+        "params": {"type": "constant", "radius": dim(radius_mm), "exact": True},
         "refs": {"edges": [{"of": "edge", "near": r3([float(c) for c in p]), "count": 1}
                            for p in edge_points]}}}
 
@@ -271,6 +271,11 @@ class DfmContext:
     @property
     def limit(self) -> int:
         return 50 if self.detail else 5
+
+    def fix_trials(self):
+        """The ``FixTrials`` every row of this check shares."""
+        from services.mcp.dfm_fix_verify import FixTrials  # noqa: PLC0415
+        return self._memo("fix_trials", lambda: FixTrials(self.doc_id))
 
     # -- document geometry ------------------------------------------------------------
     def _memo(self, key: str, make: Callable[[], Any]) -> Any:

@@ -29,6 +29,7 @@
 #include <thread>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -103,6 +104,7 @@ extern char** environ;
 #include "geom/aicm.h"
 #include "geom/booleans.h"
 #include "geom/dress.h"
+#include "geom/self_check.h"
 #include "geom/features.h"
 #include "geom/thread.h"
 #include "geom/tessellate.h"
@@ -169,25 +171,28 @@ double solid_volume(const TopoDS_Shape& s) {
     return p.Mass();
 }
 
-#if defined(__unix__) || defined(__APPLE__)
+// Sets an environment variable of this process, or removes it when `value` is null.
+void set_environment(const char* name, const char* value) {
+#if defined(_WIN32)
+    const bool set = ::_putenv_s(name, value ? value : "") == 0;
+#else
+    const bool set = (value ? ::setenv(name, value, 1) : ::unsetenv(name)) == 0;
+#endif
+    if (!set) throw std::runtime_error(std::string("could not set ") + name);
+}
+
 class ScopedInProcessBlend {
 public:
     ScopedInProcessBlend() {
-        const char* previous = std::getenv("CHUDWARE_BLEND_ISOLATION");
-        had_value_ = previous != nullptr;
-        if (previous) value_ = previous;
-        if (::setenv("CHUDWARE_BLEND_ISOLATION", "0", 1) != 0)
-            throw std::runtime_error("could not select in-process blend policy");
+        if (const char* previous = std::getenv("CHUDWARE_BLEND_ISOLATION")) value_ = previous;
+        set_environment("CHUDWARE_BLEND_ISOLATION", "0");
     }
     ~ScopedInProcessBlend() {
-        if (had_value_) ::setenv("CHUDWARE_BLEND_ISOLATION", value_.c_str(), 1);
-        else ::unsetenv("CHUDWARE_BLEND_ISOLATION");
+        set_environment("CHUDWARE_BLEND_ISOLATION", value_ ? value_->c_str() : nullptr);
     }
 private:
-    bool had_value_ = false;
-    std::string value_;
+    std::optional<std::string> value_;
 };
-#endif
 
 geom::FilletValidationResult validate_generated_cap(const TopoDS_Shape& candidate,
                                                    double z, double limit,
@@ -646,28 +651,19 @@ TEST_CASE("fillet: 3-way corner (3 edges at one vertex) all round") {
 }
 
 TEST_CASE("fillet: isolated OCCT fault is a failed feature and process survives") {
-#if defined(__unix__) || defined(__APPLE__)
     TopoDS_Shape box = geom::make_box(40.0, 30.0, 20.0);
     TopTools_IndexedMapOfShape emap;
     TopExp::MapShapes(box, TopAbs_EDGE, emap);
     std::vector<TopoDS_Edge> one{TopoDS::Edge(emap(1))};
-    // The injected fault only exists inside the forked child, and isolation retires
-    // itself for the whole process the first time a fork times out (a loaded CI runner
-    // does hit that: this case took 10 s there against 0.9 s here). Once retired, the
-    // build runs in-process, no child is forked, and the fault is never armed — so the
-    // containment assertions are only meaningful while isolation is still active.
-    const bool isolated = chudware::util::shape_isolation_active();
-    setenv("CHUDWARE_TEST_BLEND_SIGSEGV", "1", 1);
+    // The injected fault only exists inside the worker process.
+    REQUIRE(chudware::util::strict_shape_isolation_enabled());
+    set_environment("CHUDWARE_TEST_BLEND_SIGSEGV", "1");
     const auto failed = geom::fillet_edges(box, 4.0, one);
-    unsetenv("CHUDWARE_TEST_BLEND_SIGSEGV");
-    if (isolated) {
-        CHECK(failed.shape.IsNull());
-        CHECK(failed.failure == geom::FilletFailure::isolation_failed);
-        CHECK(failed.covered_edges == 0);
-        CHECK(failed.probes == 1);
-    } else {
-        MESSAGE("blend isolation already retired in this process; fault not armed");
-    }
+    set_environment("CHUDWARE_TEST_BLEND_SIGSEGV", nullptr);
+    CHECK(failed.shape.IsNull());
+    CHECK(failed.failure == geom::FilletFailure::isolation_failed);
+    CHECK(failed.covered_edges == 0);
+    CHECK(failed.probes == 1);
     // The same process remains usable after the isolated child dies.
     const auto healthy = geom::fillet_edges(box, 4.0, one);
     CHECK_FALSE(healthy.shape.IsNull());
@@ -675,21 +671,15 @@ TEST_CASE("fillet: isolated OCCT fault is a failed feature and process survives"
 
     // The whole-body ("round every edge") overload is isolated too — it reaches the same
     // OCCT corner resolver, so an unguarded build there would kill the daemon just as dead.
-    const bool stillIsolated = chudware::util::shape_isolation_active();
-    setenv("CHUDWARE_TEST_BLEND_SIGSEGV", "1", 1);
+    set_environment("CHUDWARE_TEST_BLEND_SIGSEGV", "1");
     const auto allFailed = geom::fillet_edges(box, 2.0, std::nullopt);
-    unsetenv("CHUDWARE_TEST_BLEND_SIGSEGV");
-    if (stillIsolated) {
-        CHECK(allFailed.shape.IsNull());
-        CHECK(allFailed.failure == geom::FilletFailure::isolation_failed);
-        CHECK(allFailed.covered_edges == 0);
-        CHECK(allFailed.probes == 1);
-    } else {
-        MESSAGE("blend isolation retired before the whole-body case; fault not armed");
-    }
+    set_environment("CHUDWARE_TEST_BLEND_SIGSEGV", nullptr);
+    CHECK(allFailed.shape.IsNull());
+    CHECK(allFailed.failure == geom::FilletFailure::isolation_failed);
+    CHECK(allFailed.covered_edges == 0);
+    CHECK(allFailed.probes == 1);
     const auto allHealthy = geom::fillet_edges(box, 2.0, std::nullopt);
     CHECK_FALSE(allHealthy.shape.IsNull());
-#endif
 }
 
 TEST_CASE("fillet remains isolated after a legacy blend timeout") {
@@ -1140,9 +1130,7 @@ TEST_CASE("oversize fillet clamps multiple spline edges") {
 }
 
 TEST_CASE("fillet searches between rejected sizes after a multi-edge construction failure") {
-#if defined(__unix__) || defined(__APPLE__)
     const ScopedInProcessBlend isolation;
-#endif
     const TopoDS_Shape box = geom::make_box(40, 6, 20);
     const std::vector<TopoDS_Edge> edges = narrow_box_vertical_edges(box);
     for (const TopoDS_Edge& edge : edges) REQUIRE_FALSE(edge.IsNull());
@@ -1187,9 +1175,7 @@ TEST_CASE("fillet searches between rejected sizes after a multi-edge constructio
 }
 
 TEST_CASE("fillet keeps a validated corrected radius when later validation times out") {
-#if defined(__unix__) || defined(__APPLE__)
     const ScopedInProcessBlend isolation;
-#endif
     const TopoDS_Shape box = geom::make_box(40, 6, 20);
     const std::vector<TopoDS_Edge> edges = narrow_box_vertical_edges(box);
     for (const TopoDS_Edge& edge : edges) REQUIRE_FALSE(edge.IsNull());
@@ -1225,9 +1211,7 @@ TEST_CASE("fillet keeps a validated corrected radius when later validation times
 }
 
 TEST_CASE("fillet returns failure when no selected-edge candidate validates") {
-#if defined(__unix__) || defined(__APPLE__)
     const ScopedInProcessBlend isolation;
-#endif
     const TopoDS_Shape box = geom::make_box(0.1, 0.05, 0.1);
     static bool inspected_candidate = false;
     inspected_candidate = false;
@@ -1247,9 +1231,7 @@ TEST_CASE("fillet returns failure when no selected-edge candidate validates") {
 }
 
 TEST_CASE("fillet correction never accepts a radius below the real-fillet minimum") {
-#if defined(__unix__) || defined(__APPLE__)
     const ScopedInProcessBlend isolation;
-#endif
     // 40x30x20 block, 2 mm request: the minimum is min(0.05, 0.1% of 20, 0.2) = 0.02 mm.
     const TopoDS_Shape box = geom::make_box(40, 30, 20);
     static double largest_valid = 0.0;
@@ -1287,9 +1269,7 @@ TEST_CASE("fillet correction never accepts a radius below the real-fillet minimu
 }
 
 TEST_CASE("a fillet build failure names the failing selected edge where it is") {
-#if defined(__unix__) || defined(__APPLE__)
     const ScopedInProcessBlend isolation;
-#endif
     // 100 mm on a 6 mm-thick box cannot start on any vertical edge; refusing every
     // smaller candidate makes the reply report the failure at the request.
     const TopoDS_Shape box = geom::make_box(40, 6, 20);
@@ -1483,9 +1463,7 @@ TEST_CASE("variable fillet corrects only endpoints below local model precision")
 }
 
 TEST_CASE("variable correction searches between local precision and a rejected radius") {
-#if defined(__unix__) || defined(__APPLE__)
     const ScopedInProcessBlend isolation;
-#endif
     const TopoDS_Shape box = geom::make_box(40, 30, 20);
     const TopoDS_Edge edge = edge_between(box, gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 20));
     REQUIRE_FALSE(edge.IsNull());
@@ -1539,9 +1517,7 @@ TEST_CASE("variable correction searches between local precision and a rejected r
 }
 
 TEST_CASE("variable descent probes a precision interval before changing the opposite endpoint") {
-#if defined(__unix__) || defined(__APPLE__)
     const ScopedInProcessBlend isolation;
-#endif
     const TopoDS_Shape box = geom::make_box(40, 30, 20);
     const TopoDS_Edge edge = edge_between(box, gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 20));
     REQUIRE_FALSE(edge.IsNull());
@@ -1853,9 +1829,7 @@ TEST_CASE("explicit seam and degenerate edges are classified instead of skipped"
 }
 
 TEST_CASE("incomplete fillet validation is terminal without correcting the radius") {
-#if defined(__unix__) || defined(__APPLE__)
     const ScopedInProcessBlend isolation;
-#endif
     const TopoDS_Shape box = geom::make_box(40, 30, 20);
     const TopoDS_Edge edge = edge_between(box, gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 20));
     REQUIRE_FALSE(edge.IsNull());
@@ -2878,6 +2852,14 @@ SelfCheckOutcome self_check(const TopoDS_Shape& shape, std::chrono::seconds budg
     return out;
 }
 
+TopoDS_Shape read_fixture(const char* name) {
+    TopoDS_Shape shape;
+    BRep_Builder builder;
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures" / name;
+    REQUIRE(BRepTools::Read(shape, path.string().c_str(), builder));
+    return shape;
+}
+
 }  // namespace
 
 TEST_CASE("self-intersection check clears a fillet corner patch with a collapsed pole row") {
@@ -2914,11 +2896,7 @@ TEST_CASE("self-intersection check still rejects a self-crossing face with a col
 // one edge. OCCT 7.9.3's face-against-face pass walks the patch's singular row for 62-75 s
 // on this pair, so the fillet ran out its validation budget and the part lost the feature.
 TEST_CASE("self-intersection check clears a corner patch against the round it runs into") {
-    TopoDS_Shape pair;
-    BRep_Builder builder;
-    const auto fixture = std::filesystem::path(__FILE__).parent_path() /
-                         "fixtures/fillet_corner_patch_pair.brep";
-    REQUIRE(BRepTools::Read(pair, fixture.string().c_str(), builder));
+    const TopoDS_Shape pair = read_fixture("fillet_corner_patch_pair.brep");
     const auto start = std::chrono::steady_clock::now();
     const SelfCheckOutcome out =
         self_check<geom::SelfIntersectionChecker>(pair, std::chrono::seconds(10));
@@ -2950,5 +2928,63 @@ TEST_CASE("self-intersection check still reports a face crossing a collapsed-row
         CHECK_FALSE(ours.errors);
         CHECK(ours.other == stock.other);
         CHECK(ours.face_self == stock.face_self);
+    }
+}
+
+// A 0.75 mm floor fillet of an enclosure and the 1 mm root fillet of the standoff it runs
+// into. OCCT 7.9.3's face-against-face pass walks their contact for over five minutes.
+TEST_CASE("a body whose faces stall OCCT's self-intersection check is still answered") {
+    using namespace std::chrono_literals;
+    const TopoDS_Shape pair = read_fixture("fillet_blend_root_pair.brep");
+    REQUIRE(chudware::util::strict_shape_isolation_enabled());
+    const auto start = std::chrono::steady_clock::now();
+    SUBCASE("by turning the patch that stalls") {
+        const geom::SelfCheckResult out = geom::check_self_intersection(pair, start + 20s);
+        CHECK(std::chrono::steady_clock::now() - start < 20s);
+        CHECK(out.status == geom::SelfCheckStatus::clear);
+        CHECK(out.error == "");
+    }
+    SUBCASE("or given up at the deadline") {
+        const geom::SelfCheckResult out = geom::check_self_intersection(pair, start + 1s);
+        CHECK(std::chrono::steady_clock::now() - start < 5s);
+        CHECK(out.status == geom::SelfCheckStatus::incomplete);
+    }
+}
+
+TEST_CASE("self-intersections found in the worker come back as they were found") {
+    BRepBuilderAPI_MakePolygon square(gp_Pnt(-10, -10, 4), gp_Pnt(10, -10, 4),
+                                      gp_Pnt(10, 10, 4), gp_Pnt(-10, 10, 4), Standard_True);
+    TopoDS_Compound both;
+    BRep_Builder builder;
+    builder.MakeCompound(both);
+    builder.Add(both, collapsed_row_corner_patch());
+    Bnd_Box box;
+    BRepBndLib::Add(both, box);
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    gp_Trsf through;
+    through.SetTranslation(gp_Vec((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2 - 4));
+    builder.Add(both, BRepBuilderAPI_MakeFace(square.Wire(), Standard_True).Face().Moved(through));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const geom::SelfCheckResult out = geom::check_self_intersection(both, deadline);
+    const SelfCheckOutcome here =
+        self_check<geom::SelfIntersectionChecker>(both, std::chrono::seconds(30));
+    REQUIRE(here.other >= 1);
+    CHECK(out.status == geom::SelfCheckStatus::interfering);
+    CHECK(static_cast<int>(out.found.size()) == here.other + here.face_self);
+
+    geom::SelfCheckResult back;
+    REQUIRE(geom::decode_self_check(geom::encode_self_check(out), back));
+    CHECK(back.status == out.status);
+    REQUIRE(back.found.size() == out.found.size());
+    for (std::size_t i = 0; i < out.found.size(); ++i) {
+        CHECK(back.found[i].first == out.found[i].first);
+        CHECK(back.found[i].second == out.found[i].second);
+        CHECK(back.found[i].first_at == out.found[i].first_at);
+        CHECK(back.found[i].second_at == out.found[i].second_at);
+    }
+    for (const char* text : {"", "0 0", "9 0\n", "0 1\n", "1 0\n", "1 1 4 4 0 0 0\n", "x\n"}) {
+        CAPTURE(text);
+        CHECK_FALSE(geom::decode_self_check(text, back));
     }
 }

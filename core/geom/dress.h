@@ -33,12 +33,10 @@
 #include <vector>
 
 #include <Eigen/Dense>
-#include <BOPAlgo_CheckerSI.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Shape.hxx>
-#include <TopTools_DataMapOfShapeShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 
 namespace geom {
@@ -60,41 +58,6 @@ std::vector<EdgeBoundaryUses> edge_boundary_uses(const TopoDS_Shape& shape,
 // True when `shape` has at least one edge and none that is free. Degenerate edges (cone apex,
 // sphere pole) are ignored. An OCCT failure reads as not watertight.
 bool is_watertight(const TopoDS_Shape& shape);
-
-// Whether a BOPAlgo_CheckerSI self-intersection check of `shape` should run in parallel.
-// Parallel mode gives every thread its own intersection context, so on small analytic bodies
-// it is slower than serial. Much larger bodies still gain, and so does any body with two or
-// more freeform (B-spline, Bezier, offset, swept) faces: their edge/face intersections dominate
-// the check, and in parallel it took 35-65% less time on blended parts of 20-60 faces.
-bool self_check_parallel(const TopoDS_Shape& shape);
-
-// BOPAlgo_CheckerSI with one change to its per-face self-intersection pass. OCCT checks
-// a B-spline face against itself by meshing it and walking from every pair of touching
-// mesh triangles. Where a boundary row of poles collapses to one point (the corner
-// patch of a fillet that meets two others), the mesh triangles along that row coincide,
-// and OCCT walks from each coincident pair along the singular edge: one 1.3 mm² corner
-// patch of a part took 40-180 s to clear here, while the whole body checked in 2 s.
-// Such a face is checked with the same OCCT intersector on the same surface, with
-// its U direction reversed and then with its V direction reversed. Over the face's
-// parameter box, which is the domain that pass uses, that is the same point set and
-// self-intersection locus without the coincident triangles, and the face is
-// rejected if either one finds a curve or point. If either one fails to finish,
-// the face gets OCCT's own check.
-// The face-against-face pass walks the same singular row: a 1.5 mm corner patch against
-// the fillet it runs into took 62 s on OCCT 7.9.3 and 0.2 s with the patch's U direction
-// reversed. So the check runs on a copy of the argument in which each such face sits on
-// its U-reversed surface (the same point set; pcurves mirrored, wires and face sense
-// flipped so every edge keeps its use). The face pass above still starts from the
-// original face. Every other check is OCCT's.
-class SelfIntersectionChecker : public BOPAlgo_CheckerSI {
-public:
-    void Perform(const Message_ProgressRange& range = Message_ProgressRange()) override;
-
-private:
-    // `originals` maps each substituted face to the argument's face.
-    void check_face_self_intersection(const Message_ProgressRange& range,
-                                      const TopTools_DataMapOfShapeShape& originals);
-};
 
 enum class FilletFailure {
     none,
@@ -196,15 +159,17 @@ struct FilletResult {
 // each other (two bosses closer than a radius) are built one contour at a time and united.
 // The result reports effective radius == requested radius. Outside-edge fillets, slanted or
 // rounded ends, and radii larger than the body keep the correction search described above.
+// EXACT. With `exact` the correction search never runs: the request is built as asked
+// (run-off and swept builds included) or the fillet fails.
 FilletResult fillet_edges(const TopoDS_Shape& shape, double radius,
                           std::optional<Eigen::Vector3d> dir = std::nullopt,
                           std::optional<double> radius2 = std::nullopt,
-                          const FilletValidation& validate = {});
+                          const FilletValidation& validate = {}, bool exact = false);
 
 FilletResult fillet_edges(const TopoDS_Shape& shape, double radius,
                           const std::vector<TopoDS_Edge>& edges,
                           std::optional<double> radius2 = std::nullopt,
-                          const FilletValidation& validate = {});
+                          const FilletValidation& validate = {}, bool exact = false);
 
 // Entry point for the dedicated executable, not a public geometry operation.
 int fillet_worker_main(int argc, char** argv, FilletValidationFn document_validate);

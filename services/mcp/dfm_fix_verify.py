@@ -1,33 +1,73 @@
 """Verify proposed operations on a private detached document, never on the source."""
 from __future__ import annotations
 
+import time
+
 from services.mcp import core_bridge as cb
 from services.mcp.dfm_common import ShadowSource, num
 
+# What one check may spend trying fixes. A trial is a full rebuild and often a remeasurement,
+# several seconds each on a filleted part; the findings must not wait on all of them.
+FIX_TRIALS_S = 60.0
 
-def verify_fix_ops(doc_id, ops, measure=None):
+
+class FixTrials:
+    """The fix trials of one check on one document. They share a time limit, and the
+    unchanged document is measured once per check rather than once per trial."""
+
+    def __init__(self, doc_id, seconds=FIX_TRIALS_S):
+        self.doc_id = doc_id
+        self._seconds = seconds
+        self._spent = 0.0
+        self._source = {}
+
+    def verify(self, ops, measure=None, key=None):
+        """``verify_fix_ops``; ``key`` names what ``measure`` measures on the source."""
+        if self._spent >= self._seconds:
+            return _result("Not tried: this check already spent "
+                           f"{self._spent:.0f} s trying fixes. Name this check alone in "
+                           "dfm_check(checks=[...]) to try it.")
+        started = time.monotonic()
+        try:
+            return verify_fix_ops(self.doc_id, ops, measure, self._source.setdefault(key, {}))
+        finally:
+            self._spent += time.monotonic() - started
+
+
+def _result(error=None):
+    return {"builds": None, "before": None, "after": None,
+            "side_effects": {"volume_delta_mm3": None, "failed_features": [],
+                             "fit_and_clearance": "not_evaluated",
+                             "assembly_interference": "not_evaluated"}, "error": error}
+
+
+def verify_fix_ops(doc_id, ops, measure=None, source=None):
     """Build ops in a shadow clone and optionally measure both documents.
 
     ``measure`` is a callable accepting a document ID and returning JSON evidence.
     A successful build alone is not proof of an intended geometric effect; callers
     must compare before and after when claiming an effect was verified.
+    ``source`` keeps the source's measurements for later trials at the same revision.
     """
-    result = {"builds": None, "before": None, "after": None,
-              "side_effects": {"volume_delta_mm3": None, "failed_features": [],
-                               "fit_and_clearance": "not_evaluated",
-                               "assembly_interference": "not_evaluated"}, "error": None}
+    result = _result()
+    source = {} if source is None else source
     try:
         revision = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("revision")
         if revision is None:
             raise ValueError("Source revision unavailable")
-        if measure is not None:
-            result["before"] = measure(doc_id)
-        try:
-            before_volume = num((cb.call("eval_mass", {"doc_id": doc_id}) or {}).get("volume_mm3"))
-        except Exception:  # noqa: BLE001 -- volume is optional evidence
-            before_volume = None
-        with ShadowSource(doc_id) as source:
-            with source.clone() as clone:
+        if source.get("revision") != revision:
+            source.clear()
+            if measure is not None:
+                source["measured"] = measure(doc_id)
+            try:
+                source["volume"] = num((cb.call("eval_mass", {"doc_id": doc_id}) or {}).get("volume_mm3"))
+            except Exception:  # noqa: BLE001 -- volume is optional evidence
+                source["volume"] = None
+            source["revision"] = revision
+        result["before"] = source.get("measured")
+        before_volume = source["volume"]
+        with ShadowSource(doc_id) as shadow:
+            with shadow.clone() as clone:
                 response = cb.call("doc_apply_ops", {"doc_id": clone, "ops": ops, "with_tess": False}) or {}
                 rebuild = response.get("rebuild") or {}
                 statuses = rebuild.get("feature_status") or []
@@ -87,7 +127,7 @@ def verify_row_fixes(ctx, row, producer):
                             options={**ctx.options, "verify_fixes": False}, _cache={})
             return producer(fresh)
 
-        result = verify_fix_ops(ctx.doc_id, ops, measure)
+        result = ctx.fix_trials().verify(ops, measure, row.get("check"))
         before = result.get("before") or {}
         after = result.get("after") or {}
         if (result.get("builds") is True and before.get("check") == row.get("check")

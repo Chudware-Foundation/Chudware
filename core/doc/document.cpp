@@ -61,12 +61,6 @@
 #include <BRepCheck_ListOfStatus.hxx>  // heal: name the statuses ShapeFix cleared
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
-#include <BOPAlgo_CheckerSI.hxx>
-#include <BOPDS_DS.hxx>
-#include <BOPDS_MapOfPair.hxx>
-#include <BOPDS_Pair.hxx>
-#include <Message_ProgressIndicator.hxx>
-#include <Message_ProgressScope.hxx>
 #include <BRepGProp.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>  // hole world_points: does the bore axis hit the face?
@@ -134,6 +128,7 @@
 #include "doc/stepplus.h"  // stepplus_cache_engine_matches (checkpoint engine key)
 #include "doc/session.h"  // OpError (plan_push_pull's structured out-of-range errors)
 #include "geom/booleans.h"
+#include "geom/self_check.h"
 #include "geom/dress.h"
 #include "geom/features.h"
 #include "geom/op_history.h"
@@ -2196,24 +2191,9 @@ json normalize_feature(const json& raw) {
 }
 
 // Closure alone cannot detect a blend whose trimmed faces overlap or collapse.
-// Match eval_solid_health's non-destructive, per-solid CheckerSI policy, but run
+// Match eval_solid_health's non-destructive, per-solid self-intersection policy, but run
 // it only for an actual dress result, before consuming the preceding body.
-class DressValidityBudget : public Message_ProgressIndicator {
-public:
-    DressValidityBudget()
-        : deadline_(std::chrono::steady_clock::now() + std::chrono::seconds(20)) {}
-    bool broke() const { return broke_.load(std::memory_order_relaxed); }
-protected:
-    Standard_Boolean UserBreak() override {
-        if (std::chrono::steady_clock::now() < deadline_) return Standard_False;
-        broke_.store(true, std::memory_order_relaxed);
-        return Standard_True;
-    }
-    void Show(const Message_ProgressScope&, const Standard_Boolean) override {}
-private:
-    std::chrono::steady_clock::time_point deadline_;
-    std::atomic<bool> broke_{false};
-};
+constexpr std::chrono::seconds kDressValidityBudget{20};
 
 // `brep_checked`: the caller already found `shape` valid with a default BRepCheck_Analyzer,
 // which is all heal_brep_issues would re-run.
@@ -2240,61 +2220,32 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
         TopTools_IndexedMapOfShape solids;
         TopExp::MapShapes(shape, TopAbs_SOLID, solids);
         if (solids.IsEmpty()) return "result contains no solid";
-        Handle(DressValidityBudget) budget = new DressValidityBudget;
-        auto timeout_reason = [&]() -> std::string {
-            if (timed_out) *timed_out = true;
-            return "self-intersection validation incomplete (20 s budget exceeded)";
-        };
+        const auto deadline = std::chrono::steady_clock::now() + kDressValidityBudget;
         for (int si = 1; si <= solids.Extent(); ++si) {
-            ::geom::SelfIntersectionChecker checker;
-            TopTools_ListOfShape one;
-            one.Append(solids(si));
-            checker.SetArguments(one);
-            checker.SetLevelOfCheck(9);
-            checker.SetNonDestructive(Standard_True);
-            checker.SetRunParallel(::geom::self_check_parallel(solids(si)) ? Standard_True
-                                                                          : Standard_False);
-            try {
-                checker.Perform(budget->Start());
-            } catch (...) {
-                if (budget->broke()) return timeout_reason();
-                throw;
+            const ::geom::SelfCheckResult check =
+                ::geom::check_self_intersection(solids(si), deadline);
+            if (check.status == ::geom::SelfCheckStatus::incomplete) {
+                if (timed_out) *timed_out = true;
+                return "self-intersection validation incomplete (20 s budget exceeded)";
             }
-            if (budget->broke()) return timeout_reason();
-            if (checker.HasErrors()) {
-                std::ostringstream errors;
-                checker.DumpErrors(errors);
-                return "self-intersection validation failed: " + errors.str();
-            }
-            if (checker.PDS() == nullptr)
-                return "self-intersection validation returned no data structure";
-            const BOPDS_DS& ds = *checker.PDS();
-            for (BOPDS_MapOfPair::Iterator it(ds.Interferences()); it.More(); it.Next()) {
-                Standard_Integer a = 0, b = 0;
-                it.Value().Indices(a, b);
-                if (ds.IsNewShape(a) || ds.IsNewShape(b)) continue;
-                std::ostringstream reason;
-                reason.imbue(std::locale::classic());
-                reason.setf(std::ios::fixed);
-                reason.precision(3);
-                // Sub-shape indices mean nothing outside the checker; name where.
-                const auto describe = [&](Standard_Integer index) {
-                    const TopoDS_Shape& sub = ds.Shape(index);
-                    TopAbs::Print(sub.ShapeType(), reason);
-                    Bnd_Box box;
-                    BRepBndLib::Add(sub, box);
-                    if (box.IsVoid()) return;
-                    double x0, y0, z0, x1, y1, z1;
-                    box.Get(x0, y0, z0, x1, y1, z1);
-                    reason << " near (" << (x0 + x1) / 2 << ", " << (y0 + y1) / 2 << ", "
-                           << (z0 + z1) / 2 << ")";
-                };
-                reason << "self-intersection between ";
-                describe(a);
-                reason << " and ";
-                describe(b);
-                return reason.str();
-            }
+            if (check.status == ::geom::SelfCheckStatus::failed)
+                return "self-intersection validation failed: " + check.error;
+            if (check.found.empty()) continue;
+            std::ostringstream reason;
+            reason.imbue(std::locale::classic());
+            reason.setf(std::ios::fixed);
+            reason.precision(3);
+            // Sub-shape indices mean nothing outside the checker; name where.
+            const auto describe = [&](TopAbs_ShapeEnum kind, const std::array<double, 3>& at) {
+                TopAbs::Print(kind, reason);
+                reason << " near (" << at[0] << ", " << at[1] << ", " << at[2] << ")";
+            };
+            const ::geom::SelfInterference& pair = check.found.front();
+            reason << "self-intersection between ";
+            describe(pair.first, pair.first_at);
+            reason << " and ";
+            describe(pair.second, pair.second_at);
+            return reason.str();
         }
     } catch (const Standard_Failure& failure) {
         const char* message = failure.GetMessageString();
@@ -6579,23 +6530,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     // staying B-rep valid and near the volume estimate: a 50 mm strap round a
                     // 20 mm bend (HERC BOM07f harness, 2026-11-15). Other CAD refuses to build
                     // it and it meshes badly, so run the full self-intersection check.
-                    ::geom::SelfIntersectionChecker ck;
-                    TopTools_ListOfShape one;
-                    one.Append(solid);
-                    ck.SetArguments(one);
-                    ck.SetLevelOfCheck(9);
-                    ck.SetNonDestructive(Standard_True);
-                    ck.Perform();
-                    int si = 0;
-                    if (!ck.HasErrors() && ck.PDS() != nullptr) {
-                        const BOPDS_DS& ds = *ck.PDS();
-                        for (BOPDS_MapOfPair::Iterator it(ds.Interferences()); it.More();
-                             it.Next()) {
-                            Standard_Integer n1 = 0, n2 = 0;
-                            it.Value().Indices(n1, n2);
-                            if (!ds.IsNewShape(n1) && !ds.IsNewShape(n2)) ++si;
-                        }
-                    }
+                    const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                        solid, std::chrono::steady_clock::now() + kDressValidityBudget);
+                    const std::size_t si = check.found.size();
                     if (si > 0)
                         st.warning =
                             "sweep: the swept solid intersects itself (" + std::to_string(si) +
@@ -7177,9 +7114,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (!src_is_surface)
                         validate = {::geom::FilletValidationPolicy::document_solid,
                                     &validate_fillet_solid};
+                    const bool exact = feat.value("exact", false);
                     fillet_result = picked
-                        ? ::geom::fillet_edges(body, blend_size, *picked, radius2, validate)
-                        : ::geom::fillet_edges(body, blend_size, dir, radius2, validate);
+                        ? ::geom::fillet_edges(body, blend_size, *picked, radius2, validate, exact)
+                        : ::geom::fillet_edges(body, blend_size, dir, radius2, validate, exact);
                     const auto& result = *fillet_result;
                     if (result.failure != ::geom::FilletFailure::none || result.shape.IsNull())
                         throw std::runtime_error("fillet: " +

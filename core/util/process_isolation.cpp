@@ -58,6 +58,19 @@ extern char** environ;
 #elif !defined(__APPLE__) || !defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
 #define CHUDWARE_WORKER_POST_EXEC_CLOSE
 #endif
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <csignal>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
+
+#if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+#define CHUDWARE_SHAPE_WORKER 1
 #endif
 
 namespace chudware::util {
@@ -131,13 +144,6 @@ bool shape_isolation_active() {
 #endif
 }
 
-bool strict_shape_isolation_enabled() {
-#if defined(__unix__) || defined(__APPLE__)
-    return !g_bounded_task && shape_isolation_enabled();
-#else
-    return false;
-#endif
-}
 
 
 IsolatedShapeResult isolate_shape_build(const std::function<TopoDS_Shape()>& build,
@@ -317,15 +323,57 @@ IsolatedShapeResult isolate_shape_build(const std::function<TopoDS_Shape()>& bui
 #endif
 }
 
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(CHUDWARE_SHAPE_WORKER)
 namespace {
 
 enum class ExecExit : int { success = 0, construction = 101, unavailable = 103,
                             timed_out = 104 };
+#if !defined(_WIN32)
 constexpr int kWorkerInput = 3;
 constexpr int kWorkerOutput = 4;
+#endif
 #if defined(__linux__)
 constexpr int kWorkerExecutable = 5;
+#endif
+
+// How a worker process ended. `code` is the exit status of one that `exited`.
+enum class WorkerEnd { unavailable, timed_out, crashed, exited };
+struct WorkerExit {
+    WorkerEnd end = WorkerEnd::unavailable;
+    int code = 0;
+};
+
+#if defined(_WIN32)
+std::ptrdiff_t fd_read(int fd, void* data, std::size_t size) {
+    return ::_read(fd, data, static_cast<unsigned>(size));
+}
+std::ptrdiff_t fd_write(int fd, const void* data, std::size_t size) {
+    return ::_write(fd, data, static_cast<unsigned>(size));
+}
+std::int64_t fd_seek(int fd, std::int64_t offset, int whence) {
+    return ::_lseeki64(fd, offset, whence);
+}
+std::int64_t fd_size(int fd) { return ::_filelengthi64(fd); }
+void fd_close(int fd) { ::_close(fd); }
+#else
+std::ptrdiff_t fd_read(int fd, void* data, std::size_t size) {
+    ssize_t n;
+    do { n = ::read(fd, data, size); } while (n < 0 && errno == EINTR);
+    return n;
+}
+std::ptrdiff_t fd_write(int fd, const void* data, std::size_t size) {
+    ssize_t n;
+    do { n = ::write(fd, data, size); } while (n < 0 && errno == EINTR);
+    return n;
+}
+std::int64_t fd_seek(int fd, std::int64_t offset, int whence) {
+    return ::lseek(fd, static_cast<off_t>(offset), whence);
+}
+std::int64_t fd_size(int fd) {
+    struct stat st{};
+    return ::fstat(fd, &st) == 0 ? static_cast<std::int64_t>(st.st_size) : -1;
+}
+void fd_close(int fd) { ::close(fd); }
 #endif
 
 // The input is serialized once per search; both streams use bounded buffers,
@@ -340,8 +388,7 @@ protected:
         const char* data = pbase();
         std::size_t remaining = static_cast<std::size_t>(pptr() - pbase());
         while (remaining) {
-            const ssize_t n = ::write(fd_, data, remaining);
-            if (n < 0 && errno == EINTR) continue;
+            const std::ptrdiff_t n = fd_write(fd_, data, remaining);
             if (n <= 0) return -1;
             data += n;
             remaining -= static_cast<std::size_t>(n);
@@ -361,14 +408,14 @@ protected:
                      std::ios_base::openmode mode) override {
         if (!(mode & std::ios_base::out)) return pos_type(off_type(-1));
         if (direction == std::ios_base::cur && offset == 0) {
-            const off_t position = ::lseek(fd_, 0, SEEK_CUR);
+            const std::int64_t position = fd_seek(fd_, 0, SEEK_CUR);
             return position < 0 ? pos_type(off_type(-1))
                                 : pos_type(position + (pptr() - pbase()));
         }
         if (sync() != 0) return pos_type(off_type(-1));
         const int whence = direction == std::ios_base::beg ? SEEK_SET :
                            direction == std::ios_base::cur ? SEEK_CUR : SEEK_END;
-        const off_t position = ::lseek(fd_, static_cast<off_t>(offset), whence);
+        const std::int64_t position = fd_seek(fd_, offset, whence);
         return position < 0 ? pos_type(off_type(-1)) : pos_type(position);
     }
     pos_type seekpos(pos_type position, std::ios_base::openmode mode) override {
@@ -386,8 +433,7 @@ public:
 protected:
     int_type underflow() override {
         if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
-        ssize_t n;
-        do { n = ::read(fd_, buffer_.data(), buffer_.size()); } while (n < 0 && errno == EINTR);
+        const std::ptrdiff_t n = fd_read(fd_, buffer_.data(), buffer_.size());
         if (n < 0) failed_ = true;
         if (n <= 0) return traits_type::eof();
         setg(buffer_.data(), buffer_.data(), buffer_.data() + n);
@@ -396,15 +442,15 @@ protected:
     pos_type seekoff(off_type offset, std::ios_base::seekdir direction,
                      std::ios_base::openmode mode) override {
         if (!(mode & std::ios_base::in)) return pos_type(off_type(-1));
-        const off_t unread = static_cast<off_t>(egptr() - gptr());
+        const std::int64_t unread = egptr() - gptr();
         if (direction == std::ios_base::cur && offset == 0) {
-            const off_t position = ::lseek(fd_, 0, SEEK_CUR);
+            const std::int64_t position = fd_seek(fd_, 0, SEEK_CUR);
             return position < 0 ? pos_type(off_type(-1)) : pos_type(position - unread);
         }
         const int whence = direction == std::ios_base::beg ? SEEK_SET :
                            direction == std::ios_base::cur ? SEEK_CUR : SEEK_END;
-        const off_t adjustment = direction == std::ios_base::cur ? unread : 0;
-        const off_t position = ::lseek(fd_, static_cast<off_t>(offset) - adjustment, whence);
+        const std::int64_t adjustment = direction == std::ios_base::cur ? unread : 0;
+        const std::int64_t position = fd_seek(fd_, offset - adjustment, whence);
         if (position < 0) {
             failed_ = true;
             return pos_type(off_type(-1));
@@ -421,6 +467,146 @@ private:
     std::array<char, 16384> buffer_{};
 };
 
+#if defined(_WIN32)
+struct OwnedHandle {
+    HANDLE value = nullptr;
+    OwnedHandle() = default;
+    explicit OwnedHandle(HANDLE handle) : value(handle) {}
+    OwnedHandle(const OwnedHandle&) = delete;
+    OwnedHandle& operator=(const OwnedHandle&) = delete;
+    ~OwnedHandle() { if (valid()) ::CloseHandle(value); }
+    bool valid() const { return value && value != INVALID_HANDLE_VALUE; }
+};
+
+// Nobody else can open the file, and it goes with its last handle.
+int anonymous_temp_file() {
+    wchar_t directory[MAX_PATH + 1], name[MAX_PATH + 1];
+    const DWORD length = ::GetTempPathW(MAX_PATH + 1, directory);
+    if (!length || length > MAX_PATH || !::GetTempFileNameW(directory, L"chw", 0, name)) return -1;
+    const HANDLE file = ::CreateFileW(name, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
+                                      CREATE_ALWAYS,
+                                      FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        ::DeleteFileW(name);
+        return -1;
+    }
+    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(file), _O_BINARY);
+    if (fd < 0) ::CloseHandle(file);
+    return fd;
+}
+
+std::filesystem::path worker_executable() {
+    HMODULE module = nullptr;
+    if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(&worker_executable), &module))
+        return {};
+    std::wstring path(32768, L'\0');
+    const DWORD length = ::GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+    if (!length || length >= path.size()) return {};
+    path.resize(length);
+    return std::filesystem::path(path).parent_path() / L"chudware-shape-build-worker.exe";
+}
+
+// The handle denies writing, renaming and deleting, so the file that runs is the file verified.
+int open_verified_worker(const std::filesystem::path& worker) {
+    OwnedHandle file(::CreateFileW(worker.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                   OPEN_EXISTING,
+                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!file.valid() || !::GetFileInformationByHandle(file.value, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+        !chudware::security::verifyInstalledManifestHandle(worker, worker.filename().string(),
+                                                           "worker", file.value).ok)
+        return -1;
+    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(file.value), _O_BINARY | _O_RDONLY);
+    if (fd >= 0) file.value = nullptr;  // the descriptor owns it now
+    return fd;
+}
+
+// A second handle to the descriptor's file that a child may inherit.
+HANDLE inheritable(int fd) {
+    HANDLE copy = nullptr;
+    const HANDLE file = reinterpret_cast<HANDLE>(::_get_osfhandle(fd));
+    if (file == INVALID_HANDLE_VALUE ||
+        !::DuplicateHandle(::GetCurrentProcess(), file, ::GetCurrentProcess(), &copy, 0, TRUE,
+                           DUPLICATE_SAME_ACCESS))
+        return nullptr;
+    return copy;
+}
+
+// Runs the worker with the request on its standard input and the answer file as its standard
+// output, in a job that ends it at the deadline and also if this process ends first.
+WorkerExit run_worker_process(const std::filesystem::path& executable, int,
+                              const std::array<std::string, 6>& args, int input, int output,
+                              std::chrono::steady_clock::time_point deadline) {
+    OwnedHandle in(inheritable(input)), out(inheritable(output));
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    OwnedHandle quiet(::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    OwnedHandle job(::CreateJobObjectW(nullptr, nullptr));
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!in.valid() || !out.valid() || !quiet.valid() || !job.valid() ||
+        !::SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits,
+                                   sizeof(limits)))
+        return {};
+
+    // Only the three standard handles cross over, whatever else this process has inheritable.
+    SIZE_T size = 0;
+    ::InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    std::vector<unsigned char> storage(size);
+    const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if (!size || !::InitializeProcThreadAttributeList(attributes, 1, 0, &size)) return {};
+    struct Attributes {
+        LPPROC_THREAD_ATTRIBUTE_LIST list;
+        ~Attributes() { ::DeleteProcThreadAttributeList(list); }
+    } const held{attributes};
+    HANDLE handles[] = {in.value, out.value, quiet.value};
+    if (!::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
+                                     sizeof(handles), nullptr, nullptr))
+        return {};
+
+    std::wstring command = L"\"" + executable.wstring() + L"\"";
+    for (const std::string& arg : args)  // digits and one option: nothing to quote
+        command += L" " + std::wstring(arg.begin(), arg.end());
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = in.value;
+    startup.StartupInfo.hStdOutput = out.value;
+    startup.StartupInfo.hStdError = quiet.value;
+    startup.lpAttributeList = attributes;
+    PROCESS_INFORMATION started{};
+    if (!::CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
+                          CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                          nullptr, nullptr, &startup.StartupInfo, &started))
+        return {};
+    OwnedHandle process(started.hProcess), thread(started.hThread);
+    if (!::AssignProcessToJobObject(job.value, process.value) ||
+        ::ResumeThread(thread.value) == static_cast<DWORD>(-1)) {
+        ::TerminateProcess(process.value, 1);
+        ::WaitForSingleObject(process.value, INFINITE);
+        return {};
+    }
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now()).count();
+    const DWORD wait = static_cast<DWORD>(std::clamp<long long>(left + 1, 0, 0x7fffffff));
+    if (::WaitForSingleObject(process.value, wait) != WAIT_OBJECT_0) {
+        ::TerminateJobObject(job.value, 1);
+        ::WaitForSingleObject(process.value, INFINITE);
+        return {WorkerEnd::timed_out, 0};
+    }
+    DWORD code = 0;
+    if (!::GetExitCodeProcess(process.value, &code)) return {};
+    // The loader's refusals: a library is missing, unusable or too old, or failed to start.
+    constexpr DWORD kLoaderRefusals[] = {0xC0000135u, 0xC000007Bu, 0xC0000139u, 0xC0000142u};
+    if (std::find(std::begin(kLoaderRefusals), std::end(kLoaderRefusals), code) !=
+        std::end(kLoaderRefusals))
+        return {};
+    return {code > 255 ? WorkerEnd::crashed : WorkerEnd::exited, static_cast<int>(code & 0xffu)};
+}
+#else
 int anonymous_temp_file() {
     std::string path;
     if (const char* tmpdir = std::getenv("TMPDIR"); tmpdir && *tmpdir) {
@@ -526,12 +712,11 @@ std::string mapped_module_path(const void* symbol) {
 }
 #endif
 
-std::string worker_executable() {
+std::filesystem::path worker_executable() {
 #if defined(__linux__)
     const std::string mapped = mapped_module_path(reinterpret_cast<const void*>(&worker_executable));
     if (!mapped.empty())
-        return (std::filesystem::path(mapped).parent_path() /
-                "chudware-shape-build-worker").string();
+        return std::filesystem::path(mapped).parent_path() / "chudware-shape-build-worker";
 #endif
     Dl_info info{};
     if (!::dladdr(reinterpret_cast<const void*>(&worker_executable), &info) ||
@@ -549,11 +734,11 @@ std::string worker_executable() {
         if (executable.empty() || module.filename() != executable.filename()) return {};
         resolved = executable;
     }
-    return (resolved.parent_path() / "chudware-shape-build-worker").string();
+    return resolved.parent_path() / "chudware-shape-build-worker";
 }
 
-int open_verified_worker(const std::string& name) {
-    const int opened = ::open(name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+int open_verified_worker(const std::filesystem::path& worker) {
+    const int opened = ::open(worker.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (opened < 0) return -1;
     // The Linux spawn action reserves fd 5 for exec; keep all sources above it.
     int fd = opened;
@@ -568,7 +753,6 @@ int open_verified_worker(const std::string& name) {
             ::close(fd);
             return -1;
         }
-        const std::filesystem::path worker(name);
         std::filesystem::path anchor = worker;
 #if defined(__linux__)
         // installedPayloadRoot recognizes the signed Linux usr/bin layout.
@@ -601,6 +785,91 @@ int open_verified_worker(const std::string& name) {
     }
 }
 
+// Runs the worker in its own process group with the request and answer files as fds 3 and 4,
+// and ends the group at the deadline.
+WorkerExit run_worker_process(const std::filesystem::path& executable, int verified,
+                              std::array<std::string, 6> args, int input, int output,
+                              std::chrono::steady_clock::time_point deadline) {
+    std::string name = executable.string();
+    std::array<char*, 8> argv{name.data()};
+    for (std::size_t i = 0; i < args.size(); ++i) argv[i + 1] = args[i].data();
+
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    if (::posix_spawn_file_actions_init(&actions) != 0) return {};
+    if (::posix_spawnattr_init(&attributes) != 0) {
+        ::posix_spawn_file_actions_destroy(&actions);
+        return {};
+    }
+    int error = ::posix_spawn_file_actions_adddup2(&actions, input, kWorkerInput);
+    if (!error) error = ::posix_spawn_file_actions_adddup2(&actions, output, kWorkerOutput);
+#if defined(__linux__)
+    // Execute the same inode that passed manifest verification, even if
+    // another process replaces the installed pathname during this search.
+    if (!error) error = ::posix_spawn_file_actions_adddup2(&actions, verified,
+                                                            kWorkerExecutable);
+#endif
+    short spawn_flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF |
+                        POSIX_SPAWN_SETSIGMASK;
+    // Use close-from before exec when available; other POSIX workers
+    // close inherited descriptors immediately after exec.
+#if defined(__linux__) && defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 34)
+    if (!error) error = ::posix_spawn_file_actions_addclosefrom_np(&actions, 6);
+#endif
+#elif defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+    spawn_flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+    sigset_t defaults, mask;
+    sigemptyset(&defaults);
+    sigemptyset(&mask);
+    for (const int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGPIPE})
+        sigaddset(&defaults, sig);
+    if (!error) error = ::posix_spawnattr_setflags(&attributes, spawn_flags);
+    if (!error) error = ::posix_spawnattr_setpgroup(&attributes, 0);
+    if (!error) error = ::posix_spawnattr_setsigdefault(&attributes, &defaults);
+    if (!error) error = ::posix_spawnattr_setsigmask(&attributes, &mask);
+    pid_t pid = -1;
+#if defined(__APPLE__)
+    char** environment = *_NSGetEnviron();
+#else
+    char** environment = environ;
+#endif
+#if defined(__linux__)
+    const char* spawn_path = "/proc/self/fd/5";
+#else
+    const char* spawn_path = name.c_str();
+#endif
+    if (!error)
+        error = ::posix_spawn(&pid, spawn_path, &actions, &attributes,
+                              argv.data(), environment);
+    ::posix_spawnattr_destroy(&attributes);
+    ::posix_spawn_file_actions_destroy(&actions);
+    if (error) return {};
+
+    int status = 0;
+    ChildWaiter waiter(pid);
+    for (;;) {
+        const pid_t got = ::waitpid(pid, &status, WNOHANG);
+        if (got == pid) break;
+        if (got < 0 && errno != EINTR) {
+            // A SIGCHLD handler may already have reaped it: do not signal a reused PID.
+            return {};
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            ::kill(-pid, SIGKILL);
+            ::kill(pid, SIGKILL);
+            while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            return {WorkerEnd::timed_out, 0};
+        }
+        waiter.pause(deadline);
+    }
+    if (WIFSIGNALED(status)) return {WorkerEnd::crashed, 0};
+    if (!WIFEXITED(status) || WEXITSTATUS(status) == 127) return {};
+    return {WorkerEnd::exited, WEXITSTATUS(status)};
+}
+#endif
+
 std::uint64_t double_bits(double value) {
     std::uint64_t bits = 0;
     static_assert(sizeof(bits) == sizeof(value));
@@ -625,16 +894,33 @@ bool parse_integer(const char* text, Integer& value, int base = 10) {
 }  // namespace
 #endif
 
+bool strict_shape_isolation_enabled() {
+#if defined(_WIN32)
+    // A build tree or an installation from before the worker existed on Windows has none; its
+    // fillets are built in this process. One that is there but cannot be trusted or started
+    // fails the request instead.
+    static const bool installed = [] {
+        const std::filesystem::path worker = worker_executable();
+        return !worker.empty() && ::GetFileAttributesW(worker.c_str()) != INVALID_FILE_ATTRIBUTES;
+    }();
+    return installed && !g_bounded_task && shape_isolation_enabled();
+#elif defined(CHUDWARE_SHAPE_WORKER)
+    return !g_bounded_task && shape_isolation_enabled();
+#else
+    return false;
+#endif
+}
+
 ShapeBuildExecSession::ShapeBuildExecSession(const TopoDS_Shape& input,
                                              const std::vector<ShapeWorkerEdge>& edges) {
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(CHUDWARE_SHAPE_WORKER)
     int fd = -1, pinned = -1;
     try {
         worker_path_ = worker_executable();
         if (worker_path_.empty() || input.IsNull() ||
             (pinned = open_verified_worker(worker_path_)) < 0) return;
         if ((fd = anonymous_temp_file()) < 0) {
-            ::close(pinned);
+            fd_close(pinned);
             return;
         }
         FdOutputBuffer buffer(fd);
@@ -648,16 +934,16 @@ ShapeBuildExecSession::ShapeBuildExecSession(const TopoDS_Shape& input,
             out.write(reinterpret_cast<const char*>(&edge.orientation), sizeof(edge.orientation));
         }
         out.flush();
-        if (!out || ::lseek(fd, 0, SEEK_SET) < 0) {
-            ::close(fd);
-            ::close(pinned);
+        if (!out || fd_seek(fd, 0, SEEK_SET) < 0) {
+            fd_close(fd);
+            fd_close(pinned);
             return;
         }
         input_fd_ = fd;
         worker_fd_ = pinned;
     } catch (...) {
-        if (fd >= 0) ::close(fd);
-        if (pinned >= 0) ::close(pinned);
+        if (fd >= 0) fd_close(fd);
+        if (pinned >= 0) fd_close(pinned);
     }
 #else
     (void)input;
@@ -666,147 +952,68 @@ ShapeBuildExecSession::ShapeBuildExecSession(const TopoDS_Shape& input,
 }
 
 ShapeBuildExecSession::~ShapeBuildExecSession() {
-#if defined(__unix__) || defined(__APPLE__)
-    if (input_fd_ >= 0) ::close(input_fd_);
-    if (worker_fd_ >= 0) ::close(worker_fd_);
+#if defined(CHUDWARE_SHAPE_WORKER)
+    if (input_fd_ >= 0) fd_close(input_fd_);
+    if (worker_fd_ >= 0) fd_close(worker_fd_);
 #endif
 }
 
 IsolatedShapeResult ShapeBuildExecSession::run(const FilletWorkerParameters& parameters,
                                                 std::string& sidecar) {
     sidecar.clear();
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(CHUDWARE_SHAPE_WORKER)
     using Failure = ShapeBuildFailure;
     if (std::chrono::steady_clock::now() >= parameters.deadline)
         return {false, {}, Failure::timed_out};
-    if (input_fd_ < 0 || worker_fd_ < 0 || ::lseek(input_fd_, 0, SEEK_SET) < 0) return {};
+    if (input_fd_ < 0 || worker_fd_ < 0 || fd_seek(input_fd_, 0, SEEK_SET) < 0) return {};
 
     int output = -1;
     try {
-        const std::string& executable = worker_path_;
-        if (executable.empty() || (output = anonymous_temp_file()) < 0) return {};
+        if ((output = anonymous_temp_file()) < 0) return {};
         const unsigned flags = (parameters.variable ? 1u : 0u) |
                                (parameters.unequal_requested ? 2u : 0u) |
                                (parameters.recording ? 4u : 0u) |
                                (parameters.document_validation ? 8u : 0u) |
                                ((parameters.runoff & 3u) << 4) |
-                               ((parameters.sweep & 3u) << 6);
+                               ((parameters.sweep & 3u) << 6) |
+                               (parameters.self_check ? 256u : 0u);
         const auto deadline_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
             parameters.deadline.time_since_epoch()).count();
-        std::array<std::string, 7> args{
-            executable, "--fillet-v1", std::to_string(double_bits(parameters.radius)),
+#if defined(_WIN32)
+        const long owner = static_cast<long>(::GetCurrentProcessId());
+#else
+        const long owner = static_cast<long>(::getpid());
+#endif
+        const std::array<std::string, 6> args{
+            "--fillet-v1", std::to_string(double_bits(parameters.radius)),
             std::to_string(double_bits(parameters.radius2)), std::to_string(flags),
-            std::to_string(deadline_ns), std::to_string(static_cast<long>(::getpid()))};
-        std::array<char*, 8> argv{};
-        for (std::size_t i = 0; i < args.size(); ++i) argv[i] = args[i].data();
-
-        posix_spawn_file_actions_t actions;
-        posix_spawnattr_t attributes;
-        if (::posix_spawn_file_actions_init(&actions) != 0) {
-            ::close(output);
-            return {};
-        }
-        if (::posix_spawnattr_init(&attributes) != 0) {
-            ::posix_spawn_file_actions_destroy(&actions);
-            ::close(output);
-            return {};
-        }
-        int error = ::posix_spawn_file_actions_adddup2(&actions, input_fd_, kWorkerInput);
-        if (!error) error = ::posix_spawn_file_actions_adddup2(&actions, output, kWorkerOutput);
-#if defined(__linux__)
-        // Execute the same inode that passed manifest verification, even if
-        // another process replaces the installed pathname during this search.
-        if (!error) error = ::posix_spawn_file_actions_adddup2(&actions, worker_fd_,
-                                                                kWorkerExecutable);
-#endif
-        short spawn_flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF |
-                            POSIX_SPAWN_SETSIGMASK;
-        // Use close-from before exec when available; other POSIX workers
-        // close inherited descriptors immediately after exec.
-#if defined(__linux__) && defined(__GLIBC__)
-#if __GLIBC_PREREQ(2, 34)
-        if (!error) error = ::posix_spawn_file_actions_addclosefrom_np(&actions, 6);
-#endif
-#elif defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
-        spawn_flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
-#endif
-        sigset_t defaults, mask;
-        sigemptyset(&defaults);
-        sigemptyset(&mask);
-        for (const int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGPIPE})
-            sigaddset(&defaults, sig);
-        if (!error) error = ::posix_spawnattr_setflags(&attributes, spawn_flags);
-        if (!error) error = ::posix_spawnattr_setpgroup(&attributes, 0);
-        if (!error) error = ::posix_spawnattr_setsigdefault(&attributes, &defaults);
-        if (!error) error = ::posix_spawnattr_setsigmask(&attributes, &mask);
-        pid_t pid = -1;
-#if defined(__APPLE__)
-        char** environment = *_NSGetEnviron();
-#else
-        char** environment = environ;
-#endif
-#if defined(__linux__)
-        const char* spawn_path = "/proc/self/fd/5";
-#else
-        const char* spawn_path = executable.c_str();
-#endif
-        if (!error)
-            error = ::posix_spawn(&pid, spawn_path, &actions, &attributes,
-                                  argv.data(), environment);
-        ::posix_spawnattr_destroy(&attributes);
-        ::posix_spawn_file_actions_destroy(&actions);
-        if (error) {
-            ::close(output);
-            return {};
-        }
-
-        int status = 0;
-        ChildWaiter waiter(pid);
-        for (;;) {
-            const pid_t got = ::waitpid(pid, &status, WNOHANG);
-            if (got == pid) break;
-            if (got < 0 && errno != EINTR) {
-                // A SIGCHLD handler may already have reaped it: do not signal a reused PID.
-                ::close(output);
-                return {};
-            }
-            if (std::chrono::steady_clock::now() >= parameters.deadline) {
-                ::kill(-pid, SIGKILL);
-                ::kill(pid, SIGKILL);
-                while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-                ::close(output);
-                return {false, {}, Failure::timed_out};
-            }
-            waiter.pause(parameters.deadline);
-        }
-        if (std::chrono::steady_clock::now() >= parameters.deadline) {
-            ::close(output);
+            std::to_string(deadline_ns), std::to_string(owner)};
+        const WorkerExit ended = run_worker_process(worker_path_, worker_fd_, args, input_fd_,
+                                                    output, parameters.deadline);
+        if (ended.end == WorkerEnd::timed_out ||
+            std::chrono::steady_clock::now() >= parameters.deadline) {
+            fd_close(output);
             return {false, {}, Failure::timed_out};
         }
-        if (WIFSIGNALED(status)) {
-            ::close(output);
-            return {false, {}, Failure::crash};
-        }
-        if (!WIFEXITED(status)) {
-            ::close(output);
+        const int exit_code = ended.code;
+        if (ended.end == WorkerEnd::unavailable ||
+            (ended.end == WorkerEnd::exited &&
+             exit_code == static_cast<int>(ExecExit::unavailable))) {
+            fd_close(output);
             return {};
         }
-        const int exit_code = WEXITSTATUS(status);
-        if (exit_code == static_cast<int>(ExecExit::timed_out)) {
-            ::close(output);
+        if (ended.end == WorkerEnd::exited && exit_code == static_cast<int>(ExecExit::timed_out)) {
+            fd_close(output);
             return {false, {}, Failure::timed_out};
-        }
-        if (exit_code == static_cast<int>(ExecExit::unavailable) || exit_code == 127) {
-            ::close(output);
-            return {};
         }
         const bool construction = exit_code == static_cast<int>(ExecExit::construction);
-        if (exit_code != static_cast<int>(ExecExit::success) && !construction) {
-            ::close(output);
+        if (ended.end == WorkerEnd::crashed ||
+            (exit_code != static_cast<int>(ExecExit::success) && !construction)) {
+            fd_close(output);
             return {false, {}, Failure::crash};
         }
-        if (::lseek(output, 0, SEEK_SET) < 0) {
-            ::close(output);
+        if (fd_seek(output, 0, SEEK_SET) < 0) {
+            fd_close(output);
             return {};
         }
         FdInputBuffer buffer(output);
@@ -814,29 +1021,28 @@ IsolatedShapeResult ShapeBuildExecSession::run(const FilletWorkerParameters& par
         in.imbue(std::locale::classic());
         std::uint64_t length = 0;
         in.read(reinterpret_cast<char*>(&length), sizeof(length));
-        struct stat output_stat{};
-        if (!in || ::fstat(output, &output_stat) != 0 ||
-            output_stat.st_size < static_cast<off_t>(sizeof(length)) ||
-            length > static_cast<std::uint64_t>(output_stat.st_size - sizeof(length)) ||
+        const std::int64_t size = fd_size(output);
+        if (!in || size < static_cast<std::int64_t>(sizeof(length)) ||
+            length > static_cast<std::uint64_t>(size) - sizeof(length) ||
             length > (std::uint64_t{1} << 32) ||
             length > std::numeric_limits<std::size_t>::max() ||
             length > static_cast<std::uint64_t>(std::numeric_limits<std::streamsize>::max())) {
-            ::close(output);
+            fd_close(output);
             return {};
         }
         std::string received(static_cast<std::size_t>(length), '\0');
         in.read(received.data(), static_cast<std::streamsize>(length));
         TopoDS_Shape shape;
         if (!in) {
-            ::close(output);
+            fd_close(output);
             return {};
         }
         if (!construction) BinTools::Read(shape, in);
         if (!in || buffer.failed() || (!construction && shape.IsNull())) {
-            ::close(output);
+            fd_close(output);
             return {};
         }
-        ::close(output);
+        fd_close(output);
         output = -1;
         if (std::chrono::steady_clock::now() >= parameters.deadline)
             return {false, {}, Failure::timed_out};
@@ -844,7 +1050,7 @@ IsolatedShapeResult ShapeBuildExecSession::run(const FilletWorkerParameters& par
         return construction ? IsolatedShapeResult{false, {}, Failure::construction}
                             : IsolatedShapeResult{true, std::move(shape), Failure::none};
     } catch (...) {
-        if (output >= 0) ::close(output);
+        if (output >= 0) fd_close(output);
         if (std::chrono::steady_clock::now() >= parameters.deadline)
             return {false, {}, Failure::timed_out};
         return {};
@@ -856,7 +1062,7 @@ IsolatedShapeResult ShapeBuildExecSession::run(const FilletWorkerParameters& par
 }
 
 int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build) {
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(CHUDWARE_SHAPE_WORKER)
     constexpr int unavailable = static_cast<int>(ExecExit::unavailable);
     constexpr int timed_out = static_cast<int>(ExecExit::timed_out);
     if (argc != 7 || std::strcmp(argv[1], "--fillet-v1") != 0 || !build) return unavailable;
@@ -871,9 +1077,23 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
     long parent = 0;
     if (!parse_integer(argv[2], first_bits) || !parse_integer(argv[3], second_bits) ||
         !parse_integer(argv[4], flags) || !parse_integer(argv[5], deadline_ns) ||
-        !parse_integer(argv[6], parent) || (flags & ~255u) != 0 ||
-        ((flags & 2u) && !(flags & 1u)) || parent <= 1 || ::getppid() != parent)
+        !parse_integer(argv[6], parent) || (flags & ~511u) != 0 ||
+        ((flags & 2u) && !(flags & 1u)) || ((flags & 256u) && flags != 256u) || parent <= 1)
         return unavailable;
+#if defined(_WIN32)
+    // The parent's job object ends this process with the parent. The request and the answer
+    // file are the standard streams; move them away so that nothing a library prints can land
+    // in the answer, and fail quietly instead of showing a crash dialog.
+    ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    ::_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    const int request = ::_dup(0), answer = ::_dup(1);
+    if (request < 0 || answer < 0 || ::_setmode(request, _O_BINARY) < 0 ||
+        ::_setmode(answer, _O_BINARY) < 0 || ::_dup2(2, 1) != 0)
+        return unavailable;
+#else
+    if (::getppid() != parent) return unavailable;
+    constexpr int request = kWorkerInput, answer = kWorkerOutput;
+#endif
     FilletWorkerParameters parameters;
     parameters.radius = bits_double(first_bits);
     parameters.radius2 = bits_double(second_bits);
@@ -883,6 +1103,7 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
     parameters.document_validation = (flags & 8u) != 0;
     parameters.runoff = (flags >> 4) & 3u;
     parameters.sweep = (flags >> 6) & 3u;
+    parameters.self_check = (flags & 256u) != 0;
     parameters.deadline = std::chrono::steady_clock::time_point(
         std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::nanoseconds(deadline_ns)));
@@ -892,7 +1113,7 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
 #if defined(__linux__)
     // The process group was established atomically by posix_spawn.
     chudware::platform::guardParentDeath(parent);
-#else
+#elif !defined(_WIN32)
     // Darwin's guardParentDeath forks a babysitter. Do not fork again before
     // geometry: a fresh worker can monitor its owning process without cloning
     // any library locks.
@@ -913,9 +1134,9 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
     if (const char* fault = std::getenv("CHUDWARE_TEST_BLEND_SIGSEGV");
         fault && fault[0] == '1') ::raise(SIGSEGV);
     try {
-        if (::lseek(kWorkerInput, 0, SEEK_SET) < 0 ||
-            ::lseek(kWorkerOutput, 0, SEEK_SET) < 0) return unavailable;
-        FdInputBuffer input_buffer(kWorkerInput);
+        if (fd_seek(request, 0, SEEK_SET) < 0 ||
+            fd_seek(answer, 0, SEEK_SET) < 0) return unavailable;
+        FdInputBuffer input_buffer(request);
         std::istream input(&input_buffer);
         input.imbue(std::locale::classic());
         TopoDS_Shape source;
@@ -924,11 +1145,10 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
         std::uint64_t count = 0;
         input.read(reinterpret_cast<char*>(&count), sizeof(count));
         const auto position = input.tellg();
-        struct stat st{};
-        if (!input || position < 0 || ::fstat(kWorkerInput, &st) != 0 ||
-            st.st_size < static_cast<off_t>(position) ||
-            count > static_cast<std::uint64_t>(st.st_size - static_cast<off_t>(position)) /
-                        (sizeof(std::uint32_t) * 2) ||
+        const std::int64_t size = fd_size(request);
+        const std::int64_t read = static_cast<std::int64_t>(position);
+        if (!input || read < 0 || size < read ||
+            count > static_cast<std::uint64_t>(size - read) / (sizeof(std::uint32_t) * 2) ||
             count > std::numeric_limits<std::size_t>::max()) return unavailable;
         std::vector<ShapeWorkerEdge> edges(static_cast<std::size_t>(count));
         for (auto& edge : edges) {
@@ -950,7 +1170,7 @@ int shape_build_worker_main(int argc, char** argv, const ShapeWorkerBuild& build
         if ((result.ok && (result.failure != ShapeBuildFailure::none || result.shape.IsNull())) ||
             (!result.ok && result.failure != ShapeBuildFailure::construction)) return unavailable;
 
-        FdOutputBuffer output_buffer(kWorkerOutput);
+        FdOutputBuffer output_buffer(answer);
         std::ostream output(&output_buffer);
         output.imbue(std::locale::classic());
         const std::uint64_t length = sidecar.size();
