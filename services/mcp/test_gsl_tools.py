@@ -1152,7 +1152,7 @@ def test_empty_delivery_and_insufficient_interference_refused(tmp_path):
     try:
         for tool, extra in [("save_part", {}), ("export_part", {"fmt": "step+"}),
                             ("export_part", {"fmt": "step"})]:
-            path = tmp_path / (tool + extra.get("fmt", "") + ".step+")
+            path = tmp_path / f"{tool}.{extra.get('fmt', 'step+')}"
             result, content = _call(tool, {"doc_id": did, "path": str(path), **extra})
             assert result["ok"] is False and content, result
             assert result["reason"] == "no_bodies_empty_document"

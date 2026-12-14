@@ -1113,6 +1113,28 @@ def test_blocked_handler_does_not_consume_stop_capacity(runtime_dir):
         server.stop()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX Unix socket admission")
+def test_request_is_served_while_the_previous_connection_closes(runtime_dir, monkeypatch):
+    server = ControlServer(lambda action, params: {"action": action}, runtime_dir,
+                           max_connections=1)
+    handle = server._handle_client
+
+    def slow_close(conn):
+        try:
+            return handle(conn)
+        finally:
+            time.sleep(0.05)  # the reply is out; the slot is not released yet
+    monkeypatch.setattr(server, "_handle_client", slow_close)
+    server.start()
+    try:
+        info = server.info()
+        for _ in range(3):
+            reply, _ = _request(info, {"token": info["token"], "action": "status"})
+            assert reply["result"]["action"] == "status"
+    finally:
+        server.stop()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX Unix socket permissions")
 def test_extension_bridge_server_needs_no_hostd_identity_inside_a_cell(runtime_dir, monkeypatch):
     # The bridge socket is authenticated by its per-runtime token and is private to the actor; it

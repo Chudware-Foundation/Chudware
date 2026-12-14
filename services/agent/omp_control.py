@@ -272,7 +272,9 @@ class ControlServer:
                 if not self._stop.is_set():
                     log.warning("worker control accept failed")
                 break
-            if not self._slots.acquire(blocking=False):
+            # A client holds its reply a moment before its connection is torn down, so a
+            # follow-up request can arrive while the old slot is still being released.
+            if not self._slots.acquire(timeout=0.2):
                 conn.close()
                 continue
             thread = threading.Thread(
