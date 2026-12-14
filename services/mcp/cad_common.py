@@ -1432,6 +1432,33 @@ def _sanitize_output_path(path: str) -> str:
     return str(resolved)
 
 
+_FORMAT_ALIASES = {"stp": "step", "igs": "iges", "brp": "brep", "stepplus": "step+",
+                   "stp+": "step+", "native": "step+", "drawplus": "draw+"}
+
+
+def resolve_export_format(fmt: Optional[str], path: Optional[str], formats, default: str) -> str:
+    """Pick the format an export writes, so the bytes always match the file name.
+
+    Without ``fmt`` the extension of ``path`` decides, else ``default``. An ``fmt`` that
+    contradicts a known extension raises ValueError: STEP bytes in a ``.3mf`` open nowhere.
+    """
+    def canonical(name) -> str:
+        token = str(name).strip().lower().lstrip(".")
+        return _FORMAT_ALIASES.get(token, token)
+
+    ext = canonical(os.path.splitext(str(path or ""))[1])
+    if fmt is None or not str(fmt).strip():
+        return ext if ext in formats else default
+    chosen = canonical(fmt)
+    if chosen not in formats:
+        raise ValueError(f"unknown export format {fmt!r}; use one of: {', '.join(formats)}")
+    if ext in formats and ext != chosen:
+        raise ValueError(
+            f"fmt={fmt!r} contradicts the extension of {os.path.basename(str(path))!r}; nothing "
+            f"was written. Pass a matching pair, or drop fmt and let the extension choose it.")
+    return chosen
+
+
 def resolve_agent_path(path: str, arg: str) -> str:
     """Return the absolute path of an agent-supplied file or directory path.
 

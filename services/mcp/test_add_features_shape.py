@@ -5359,3 +5359,26 @@ def test_background_add_features_returns_native_history_diagnostics(monkeypatch)
         assert any("unused_datum" in line and datum in line for line in feedback["findings"])
     finally:
         _cb.call("doc_close", {"doc_id": doc})
+
+
+@enginetest
+@pytest.mark.parametrize("suffix", ["step", "iges", "brep", "dxf", "dwg", "sat", "stl", "3mf",
+                                    "3dm", "obj", "ply", "glb", "gltf"])
+def test_live_part_exported_by_file_name_opens_again(suffix, tmp_path):
+    """The bytes must match the extension, or no program (ours included) can open the file."""
+    from services.agent.agent_turn import _bind_tool
+
+    def call(tool, **args):
+        return json.loads(_bind_tool(tool)(**args))
+
+    built = _live_part("roundtrip", [
+        {"type": "box", "params": {"length": 40, "width": 30, "height": 20}},
+        {"type": "cylinder", "params": {"radius": 4, "height": 60, "mode": "cut"}}])
+    assert built["ok"] is True, built
+    target = tmp_path / f"part.{suffix}"
+    written = call("export_part", path=str(target), doc_id=built["doc_id"])
+    assert written["ok"] is True, written
+    opened = call("import_part", path=str(target))
+    assert opened["ok"] is True, opened
+    volume = call("measure_part", doc_id=opened["doc_id"])["volume_mm3"]
+    assert volume == pytest.approx(40 * 30 * 20 - math.pi * 16 * 20, rel=1e-3)

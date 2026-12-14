@@ -1752,7 +1752,7 @@
    "timeout_s": 180
   },
   "ecad_bom": {
-   "prompt_note": "Schematic BOM output via KiCad CLI. Exact dialect: ecad_bom(doc_id='', fmt='csv'|'json', exclude_dnp=True, path=None). Next: ecad_plot for the drawing deliverable."
+   "prompt_note": "Schematic BOM output via KiCad CLI. Exact dialect: ecad_bom(doc_id='', fmt=None|'csv'|'json', exclude_dnp=True, path=None). Next: ecad_plot for the drawing deliverable."
   },
   "ecad_bus": {
    "prompt_note": "Create the named bus polyline. Exact dialect: ecad_bus(name='D[0..7]', points=[[x,y],[x,y],...], doc_id=''); coordinates are schematic mm. Next: ecad_bus_entry for each used member, then ecad_lint_schematic."
@@ -1839,7 +1839,7 @@
    "prompt_note": "libid must come from ecad_symbols or ecad_find_part. Set value now ('1k', '5') for simulation, and keep the returned pin xy list — ecad_wire needs it."
   },
   "ecad_plot": {
-   "prompt_note": "Produce the deliverable vector drawing. Exact dialect: ecad_plot(doc_id='', fmt='svg'|'pdf', path=None, sheet=None, title_block=True). It always writes confirmed artifact path(s); sheet=None plots all sheets. Next: include returned paths/bytes in the handoff."
+   "prompt_note": "Produce the deliverable vector drawing. Exact dialect: ecad_plot(doc_id='', fmt=None|'svg'|'pdf', path=None, sheet=None, title_block=True). It always writes confirmed artifact path(s); sheet=None plots all sheets. Next: include returned paths/bytes in the handoff."
   },
   "ecad_route_diff_pair": {
    "prompt_note": "Routes ONE coupled pair on an already-routed board — use this instead of ecad_autoroute when you only need to add or redo a pair, since autoroute rips up every other net. Exact dialect: ecad_route_diff_pair(net_p, net_n, opts=None), opts keys diff_gap/length_tol/pitch/max_grid_cells/via_cost/bend_cost/min_clearance. Width comes from the net class — there is no width or layer option here. Never assume matching succeeded: read routed, then compare skew_mm against your length_tol and check coupled_pct. Next: ecad_run_drc."

@@ -119,6 +119,22 @@ TEST_CASE("bom rollup: persisted catalog identity is bought without invented ven
     CHECK(bom[2]["part_ref"].is_null());
 }
 
+TEST_CASE("bom rollup: catalog stock the user machined is made, and names its stock") {
+    const json tree = json::parse(R"({"tree":{"components":[
+      {"name":"base","source":{"path":"base.step+"},
+       "catalog_metadata":{"part_record":{"part_id":"stock:plate"},"machined":true}},
+      {"name":"foot","source":{"path":"foot.step+"},
+       "catalog_metadata":{"part_record":{"part_id":"stock:plate"},"machined":false}}
+    ]}})");
+    const json bom = bom_price_lines(tree, Seams{});
+    REQUIRE(bom.size() == 2);
+    CHECK(bom[0]["kind"] == "made");
+    CHECK(bom[0]["part_ref"].is_null());
+    CHECK(bom[0]["description"] == "base (made from stock:plate)");
+    CHECK(bom[1]["kind"] == "bought");
+    CHECK(bom[1]["part_ref"] == "stock:plate");
+}
+
 TEST_CASE("bom rollup: non-assembly tree yields an empty BOM") {
     CHECK(bom_rollup_lines(json::object(), Seams{}).empty());
     CHECK(bom_rollup_lines(json::parse(R"({"tree":{"features":[]}})"), Seams{}).empty());

@@ -24,7 +24,8 @@ def register_sourcing_tools(mcp: FastMCP) -> None:
 
         Walks the assembly document at `doc_path`, classifying each line as "made" (our geometry
         + CAM, priced later by the cost model) or "bought" (a catalog/vendor part resolved via a
-        supplier provider). A linked PCB component is expanded into one bought line per grouped
+        supplier provider). Catalog stock with features added after placement (a drilled plate)
+        is "made", and its description names the stock. A linked PCB component is expanded into one bought line per grouped
         footprint from its electronic BOM. Prices are NOT resolved here — call bom_price for that.
         Returns {ok, bom: [BomLine...]} where each line follows aicad.sourcing/1 §3.
         """

@@ -841,3 +841,39 @@ def test_solidworks_assembly_part_that_rebuilds_differently_comes_in_as_its_exac
     insert = next(p for m, p in calls if m == "doc_apply_ops" and p["doc_id"] == "asm")
     # The exact solid stays in SolidWorks axes; its placement turns it Z-up (+90 about X).
     assert insert["ops"][0]["transform"] == [1, 0, 0, 5, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1]
+
+
+@pytest.mark.parametrize("suffix,fmt", [
+    ("3mf", "3mf"), ("STL", "stl"), ("stp", "step"), ("igs", "iges"), ("3dm", "3dm"),
+    ("dwg", "dwg"), ("step", "step")])
+def test_export_part_takes_the_format_from_the_file_name(exchange, tmp_path, suffix, fmt):
+    tools, calls = exchange
+    out = json.loads(tools["export_part"](path=str(tmp_path / f"part.{suffix}"),
+                                          doc_id="doc-live"))
+    assert out["ok"] is True, out
+    assert out["path"].endswith(f"part.{suffix}")
+    assert [p["format"] for m, p in calls if m == "export_file"] == [fmt]
+
+
+@pytest.mark.parametrize("tool,fmt,name", [
+    ("export_part", "step", "part.3mf"), ("export_part", "gltf", "part.glb"),
+    ("export_flat_dxf", "dxf", "flat.pdf")])
+def test_export_refuses_a_format_the_file_name_contradicts(exchange, tmp_path, tool, fmt, name):
+    tools, calls = exchange
+    out = json.loads(tools[tool](fmt=fmt, path=str(tmp_path / name), doc_id="doc-live"))
+    assert out["ok"] is False and "contradicts" in out["error"], out
+    assert not [m for m, _p in calls if m.startswith("export_f")]
+    assert not (tmp_path / name).exists()
+
+
+def test_export_part_adds_a_missing_extension(exchange, tmp_path):
+    tools, _calls = exchange
+    out = json.loads(tools["export_part"](fmt="stl", path=str(tmp_path / "bracket.v2"),
+                                          doc_id="doc-live"))
+    assert Path(out["path"]).name == "bracket.v2.stl"
+
+
+def test_export_flat_dxf_takes_the_format_from_the_file_name(exchange, tmp_path, monkeypatch):
+    tools, calls = exchange
+    json.loads(tools["export_flat_dxf"](path=str(tmp_path / "flat.pdf"), doc_id="doc-live"))
+    assert [p["format"] for m, p in calls if m == "export_flat_dxf"] == ["pdf"]

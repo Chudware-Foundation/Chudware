@@ -123,7 +123,7 @@ part/assembly document via a cost model) or **bought** (resolved to a `VendorPar
 | field         | type                  | meaning |
 |---------------|-----------------------|---------|
 | `line_id`     | `str`                 | opaque id, unique within the BOM (`"L1"…`) |
-| `kind`        | `"made" \| "bought"`  | how the line is sourced |
+| `kind`        | `"made" \| "bought"`  | how the line is sourced; catalog stock with features added after placement is `made` and its `description` names the stock |
 | `quantity`    | `int` (≥1)            | count required for one parent assembly |
 | `unit`        | `str`                 | unit of measure; `"ea"` for discrete parts |
 | `part_ref`    | `str \| null`         | for `bought`: `"<supplier>::<part_number>"` (the `VendorPart.key`); else `null` |

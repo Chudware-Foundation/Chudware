@@ -370,6 +370,7 @@ json bom_rollup_lines(const json& asm_tree, const Seams& seams) {
             const json mpn = component_mpn(comp);
             const json supplier = component_supplier(comp);
             json catalog_id;
+            std::string description = component_description(comp);
             const json catalog = comp.value("catalog_metadata", json());
             if (catalog.is_object()) {
                 const json record = catalog.value("part_record", json());
@@ -377,6 +378,11 @@ json bom_rollup_lines(const json& asm_tree, const Seams& seams) {
                     const json id = record.value("part_id", json());
                     if (id.is_string() && !id.get_ref<const std::string&>().empty())
                         catalog_id = id;
+                }
+                // Stock the user has cut or drilled is a part to make, not one to order as is.
+                if (!catalog_id.is_null() && catalog.value("machined", false)) {
+                    description += " (made from " + catalog_id.get<std::string>() + ")";
+                    catalog_id = json();
                 }
             }
             const json rec = seams.vendor_lookup ? seams.vendor_lookup(comp) : json();
@@ -399,7 +405,7 @@ json bom_rollup_lines(const json& asm_tree, const Seams& seams) {
                     : "bought:" + (!part_ref.is_null() ? part_ref.get<std::string>()
                                 : !mpn.is_null() ? as_string(mpn)
                                 : !source_path.empty() ? source_path
-                                                       : component_description(comp));
+                                                       : description);
                 const auto it = groups.find(gkey);
                 if (it != groups.end()) {
                     lines[it->second]["quantity"] =
@@ -411,12 +417,12 @@ json bom_rollup_lines(const json& asm_tree, const Seams& seams) {
                     groups[gkey] = lines.size();
                     lines.push_back(make_line("L" + std::to_string(++next_id), "bought", qty,
                                               part_ref, rec, line_mpn,
-                                              component_description(comp)));
+                                              description));
                 }
             } else {
                 const std::string gkey =
                     "made:" + (!source_path.empty() ? source_path
-                                                    : component_description(comp));
+                                                    : description);
                 const auto it = groups.find(gkey);
                 if (it != groups.end()) {
                     lines[it->second]["quantity"] =
@@ -425,7 +431,7 @@ json bom_rollup_lines(const json& asm_tree, const Seams& seams) {
                     groups[gkey] = lines.size();
                     lines.push_back(make_line("L" + std::to_string(++next_id), "made", qty,
                                               json(), json(), json(),
-                                              component_description(comp)));
+                                              description));
                 }
             }
         }

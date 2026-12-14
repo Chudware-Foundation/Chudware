@@ -154,6 +154,15 @@ def test_kicad_schematic_outputs(tools, tmp_path) -> None:
         target = tmp_path / filename
         result = _call(tools, tool, doc_id=created["doc_id"], path=str(target), **arguments)
         assert result["ok"] and target.is_file() and target.stat().st_size > 0, result
+    named = _call(tools, "ecad_plot", doc_id=created["doc_id"], path=str(tmp_path / "named.pdf"))
+    assert named["ok"] and (tmp_path / "named.pdf").read_bytes()[:4] == b"%PDF", named
+    for tool in ("ecad_bom", "ecad_netlist"):
+        target = tmp_path / f"{tool}.json"
+        written = _call(tools, tool, doc_id=created["doc_id"], path=str(target))
+        assert written["ok"] and written["fmt"] == "json" and json.loads(target.read_text()), written
+    refused = _call(tools, "ecad_plot", doc_id=created["doc_id"], fmt="svg",
+                    path=str(tmp_path / "wrong.pdf"))
+    assert not refused["ok"] and refused["reason"] == "invalid_format", refused
     parsed = json.loads((tmp_path / "board.json").read_text())
     assert any(comp["ref"] == "R1" for comp in parsed["components"]), parsed
     project = _call(tools, "ecad_open", path=str(tmp_path / "outputs.kicad_pro"))

@@ -57,8 +57,13 @@ def collect_system(libraries: list[Path], out: Path) -> None:
         source, _, package = line.partition(" ")
         siblings.setdefault(source, []).append(package)
     missing = []
-    for source in sorted({line for library in libraries
-                          for line in _rpm("-qf", "--qf", "%{SOURCERPM}\n", str(library.resolve()))}):
+    sources = sorted({line for library in libraries
+                      for line in _rpm("-qf", "--qf", "%{SOURCERPM}\n", str(library.resolve()))})
+    # Names the exact source of each bundled library, as the copyleft ones require.
+    (out / "SOURCES.txt").write_text(
+        "Source packages of the bundled system libraries (Fedora):\n" + "\n".join(sources) + "\n",
+        encoding="utf-8")
+    for source in sources:
         # A split package keeps its licence in one of the packages built with it.
         texts = [Path(text) for package in siblings[source]
                  for text in _rpm("-q", "--licensefiles", package)]

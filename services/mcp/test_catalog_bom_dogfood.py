@@ -65,6 +65,21 @@ def test_saved_catalog_fastener_keeps_identity_in_bom(tmp_path):
         closed_result, _ = _call("bom_rollup", {"doc_path": str(asm_path)})
         assert closed_result["ok"], closed_result
         assert closed_result["bom"] == result["bom"]
+
+        # Cutting the catalog part makes it ours to produce.
+        part = cb.call("doc_open", {"path": str(part_path)})["doc_id"]
+        docs.append(part)
+        cb.call("doc_apply_ops", {"doc_id": part, "ops": [cb.feat("cylinder", "Cross hole", {
+            "radius": cb.dim(1), "height": cb.dim(30), "axis": "x", "at": [0, 0, 5],
+            "mode": "cut"})]})
+        cb.call("doc_save", {"doc_id": part, "path": str(part_path)})
+        live, _ = _call("bom_rollup", {"doc_path": str(asm_path)})
+        cb.call("doc_close", {"doc_id": part})
+        docs.remove(part)
+        saved, _ = _call("bom_rollup", {"doc_path": str(asm_path)})
+        for rolled in (live, saved):
+            assert [line["kind"] for line in rolled["bom"]] == ["made"], rolled
+            assert part_id in rolled["bom"][0]["description"], rolled
     finally:
         for doc in reversed(docs):
             cb.call("doc_close", {"doc_id": doc})

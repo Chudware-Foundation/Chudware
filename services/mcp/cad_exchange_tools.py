@@ -27,8 +27,12 @@ from .cad_common import (
     _sanitize_output_path,
     placement_warnings,
     resolve_agent_path,
+    resolve_export_format,
     cb,
 )
+
+_PART_FORMATS = ("step", "step+", "draw+", "stl", "3mf", "iges", "brep", "obj", "ply", "gltf",
+                 "glb", "3dm", "dxf", "dwg", "sat", "scad")
 
 # A recognized rebuild of a natively imported SolidWorks part replaces the exact body only when
 # it reproduces the source solid (Recon's match_pct = common volume / max volume, in %).
@@ -495,14 +499,16 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def export_part(fmt: str = "step", path: Optional[str] = None,
+    def export_part(fmt: Optional[str] = None, path: Optional[str] = None,
                     doc_id: Optional[str] = None, allow_empty: bool = False,
                     units: Optional[str] = None) -> str:
         """Export the current part to an interchange/mesh file; returns the written path.
 
         fmt: "draw+" (standalone native drawing) | "step+" (native part) | "step" | "stl" |
              "3mf" | "iges" | "brep" | "obj" | "ply" | "gltf" | "glb" | "3dm" | "dxf" |
-             "dwg" | "sat" | "scad". If `path` is omitted, the file is named from the document in
+             "dwg" | "sat" | "scad". Omitted = the extension of `path`, else "step"; an fmt
+             that contradicts the extension is refused, and a missing extension is added.
+             If `path` is omitted, the file is named from the document in
              CHUDWARE_PROJECT_SAVE_DIR; only clients with no configured project folder fall
              back to a temp file.
              STEP/IGES/BREP are exact B-rep; STL/OBJ/PLY/glTF are tessellated meshes.
@@ -532,8 +538,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         """
         try:
             d = _doc(doc_id)
-            fmt = fmt.lower().lstrip(".")
-            if fmt in ("draw+", "drawplus"):
+            fmt = resolve_export_format(fmt, path, _PART_FORMATS, "step")
+            if fmt == "draw+":
                 out = (_sanitize_output_path(os.path.expanduser(path)) if path
                        else _default_deliverable_path(d, ".draw+"))
                 if not out.lower().endswith(".draw+"):
@@ -546,7 +552,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                                "native": True, "drawing_id": d, "doc_id": d,
                                "path": written, "exists": os.path.exists(written),
                                **{k: r[k] for k in ("source_state",) if k in r}})
-            native_fmt = fmt in ("step+", "stepplus", "stp+", "native")
+            native_fmt = fmt == "step+"
             if fmt != "scad" and not allow_empty and not cb.call(
                     "asm_world_bodies", {"doc_id": d, "explode": False}).get("bodies") \
                     and not (native_fmt and _part_has_mesh_references(d)):
@@ -602,6 +608,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
             # The same workspace-relative destination rule applies to interchange files.
             out = (_sanitize_output_path(os.path.expanduser(path)) if path
                    else _default_deliverable_path(d, "." + fmt))
+            if resolve_export_format(None, out, _PART_FORMATS, "") != fmt:
+                out += "." + fmt
             # The engine round-trips B-rep formats (re-reads + BRepCheck) and THROWS if the file is
             # truncated/malformed, so a returned ok:True means it actually re-opens. It echoes real
             # metadata (solid_count, valid_solids, bytes, validated) — surface it so the caller can
@@ -651,14 +659,15 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def export_flat_dxf(path: Optional[str] = None, doc_id: Optional[str] = None,
-                        fmt: str = "dxf") -> str:
+                        fmt: Optional[str] = None) -> str:
         """Export a sheet-metal flat pattern, not a 3D interchange model.
 
         First add an sm_flat_pattern feature; afterwards suppress it (set_suppressed) so
         the part is folded again. DXF/DWG output separates the
         blank boundary, bend lines and internal cutouts onto OUTLINE, BEND and
         CUTS layers respectively; PDF displays the same geometry without layers.
-        Paths follow the same destination rules as export_part.
+        fmt is "dxf" | "dwg" | "pdf"; omitted = the extension of `path`, else dxf. Paths
+        follow the same destination rules as export_part.
         """
         scratch_dir = None
 
@@ -671,11 +680,12 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
 
         try:
             d = _doc(doc_id)
-            fmt = fmt.lower().lstrip(".")
-            if fmt not in ("dxf", "dwg", "pdf"):
-                raise ValueError("flat-pattern format must be dxf, dwg, or pdf")
+            flat_formats = ("dxf", "dwg", "pdf")
+            fmt = resolve_export_format(fmt, path, flat_formats, "dxf")
             if path:
                 out = _sanitize_output_path(os.path.expanduser(path))
+                if resolve_export_format(None, out, flat_formats, "") != fmt:
+                    out += "." + fmt
             elif root_value("CHUDWARE_PROJECT_SAVE_DIR"):
                 out = _default_deliverable_path(d, "-flat." + fmt)
             else:

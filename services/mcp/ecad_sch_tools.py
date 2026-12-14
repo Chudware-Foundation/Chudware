@@ -1901,6 +1901,12 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             return _err(e.message, reason=e.code, hint="Open a schematic first.",
                         next_actions=["ecad_new_schematic('mydesign')"])
         dialect = str(fmt or "summary").lower()
+        if str(path or "").lower().endswith(".json"):
+            if dialect == "kicad":
+                return _err("fmt='kicad' contradicts the .json extension of path; nothing was "
+                            "written", reason="invalid_format",
+                            hint="Use fmt='json', or a .net path.")
+            dialect = "json"
         if dialect not in ("summary", "json", "full", "kicad"):
             return _err(f"unknown netlist format {fmt!r}", reason="invalid_format",
                         hint="Use fmt='summary', 'json', or 'kicad'.")
@@ -2020,15 +2026,19 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         })
 
     @mcp.tool()
-    def ecad_bom(doc_id: str = "", fmt: str = "csv", exclude_dnp: bool = True,
+    def ecad_bom(doc_id: str = "", fmt: str | None = None, exclude_dnp: bool = True,
                  path: str | None = None) -> str:
-        """Generate a schematic BOM as ``csv`` or ``json``; optionally write it to ``path``."""
-        dialect = str(fmt or "csv").lower()
-        if dialect not in ("csv", "json"):
-            return _err(f"unknown BOM format {fmt!r}", reason="invalid_format",
-                        hint="Use fmt='csv' or fmt='json'.",
+        """Generate a schematic BOM as ``csv`` or ``json``; optionally write it to ``path``.
+
+        ``fmt`` omitted = the extension of ``path``, else csv.
+        """
+        from .cad_common import _sanitize_output_path, resolve_export_format
+        try:
+            dialect = resolve_export_format(fmt, path, ("csv", "json"), "csv")
+        except ValueError as e:
+            return _err(str(e), reason="invalid_format",
+                        hint="Use fmt='csv' or fmt='json', matching the extension of path.",
                         next_actions=["ecad_bom(fmt='csv')"])
-        from .cad_common import _sanitize_output_path
         import csv
         import io
         try:
@@ -2077,15 +2087,19 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         })
 
     @mcp.tool()
-    def ecad_plot(doc_id: str = "", fmt: str = "svg", path: str | None = None,
+    def ecad_plot(doc_id: str = "", fmt: str | None = None, path: str | None = None,
                   sheet: str | None = None, title_block: bool = True) -> str:
-        """Plot the schematic to vector SVG or PDF and return confirmed artifact path(s)."""
-        dialect = str(fmt or "svg").lower()
-        if dialect not in ("svg", "pdf"):
-            return _err(f"unknown plot format {fmt!r}", reason="invalid_format",
-                        hint="Use fmt='svg' or fmt='pdf'.",
+        """Plot the schematic to vector SVG or PDF and return confirmed artifact path(s).
+
+        fmt: "svg" | "pdf"; omitted = the extension of `path`, else svg.
+        """
+        from .cad_common import _sanitize_output_path, resolve_export_format
+        try:
+            dialect = resolve_export_format(fmt, path, ("svg", "pdf"), "svg")
+        except ValueError as e:
+            return _err(str(e), reason="invalid_format",
+                        hint="Use fmt='svg' or fmt='pdf', matching the extension of path.",
                         next_actions=["ecad_plot(fmt='pdf')"])
-        from .cad_common import _sanitize_output_path
         try:
             session = _get_sch(doc_id or None)
             name = "".join(ch if ch.isalnum() or ch in "-_" else "_"

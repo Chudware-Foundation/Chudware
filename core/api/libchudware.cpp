@@ -1173,14 +1173,22 @@ static chudware::sourcing::Seams build_sourcing_seams() {
                     ? chudware::doc::native_policy::resolve_reference(path, base)
                     : (source_path.is_absolute() ? source_path : fs::u8path(base) / source_path)
                           .lexically_normal().string();
-                json metadata;
+                json metadata, features;
                 const std::string live = chudware::doc::doc_find_open_by_path(resolved);
                 if (!live.empty()) {
                     metadata = chudware::doc::doc_get_meta(live, "parts_catalog").value("value", json());
+                    features = chudware::doc::doc_tree(live).value("tree", json::object())
+                                   .value("features", json());
                 } else {
                     const json source = chudware::doc::stepplus_read_document(resolved);
                     const json meta = source.value("meta", json());
                     if (meta.is_object()) metadata = meta.value("parts_catalog", json());
+                    features = source.value("features", json());
+                }
+                if (metadata.is_object() && features.is_array()) {
+                    const json placed = metadata.value("placed_features", json());
+                    metadata["machined"] = placed.is_number_integer() &&
+                                           features.size() > placed.get<std::size_t>();
                 }
                 if (metadata.is_object()) component["catalog_metadata"] = std::move(metadata);
             } catch (const std::exception&) {
@@ -3895,6 +3903,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 const json previous = chudware::doc::doc_get_meta(doc_id, "parts_catalog");
                 if (previous.contains("value") && !previous["value"].is_null())
                     stamped["source_catalog"] = previous["value"];
+                // The BOM compares this count: features added later mean the part was machined.
+                stamped["placed_features"] = chudware::doc::doc_tree(doc_id)
+                    .value("tree", json::object()).value("features", json::array()).size();
                 chudware::doc::doc_set_meta(doc_id, "parts_catalog", stamped);
             };
             ps.pose_import = [](const std::string& doc_id, const json& imported,

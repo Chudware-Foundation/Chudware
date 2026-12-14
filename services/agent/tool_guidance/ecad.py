@@ -16,7 +16,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "ecad_bom": {
         "prompt_note": (
             "Schematic BOM output via KiCad CLI. Exact dialect: "
-            "ecad_bom(doc_id='', fmt='csv'|'json', "
+            "ecad_bom(doc_id='', fmt=None|'csv'|'json', "
             "exclude_dnp=True, path=None). Next: ecad_plot for the drawing deliverable."
         ),
     },
@@ -98,7 +98,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "ecad_plot": {
         "prompt_note": (
             "Produce the deliverable vector drawing. Exact dialect: "
-            "ecad_plot(doc_id='', fmt='svg'|'pdf', path=None, sheet=None, "
+            "ecad_plot(doc_id='', fmt=None|'svg'|'pdf', path=None, sheet=None, "
             "title_block=True). It always writes confirmed artifact path(s); "
             "sheet=None plots all sheets. Next: include returned paths/bytes "
             "in the handoff."
