@@ -167,13 +167,13 @@ def test_bundle_names_current_import_and_preserves_previous_files(workspace, tmp
     import zipfile
     tools, _ = workspace
     source = tmp_path / "scan.obj"
-    source.write_text("v 1 0 0\n")
+    source.write_bytes(b"v 1 0 0\n")
     first = json.loads(tools["import_scan_mesh"]("re_test", str(source)))
-    source.write_text("v 2 0 0\n")
+    source.write_bytes(b"v 2 0 0\n")
     second = json.loads(tools["import_scan_mesh"]("re_test", str(source)))
     assert first["ok"] and second["ok"]
     root = reveng_common._session_path("re_test")
-    (root / "mesh" / "scan.obj").write_text("v 0 0 0\n")
+    (root / "mesh" / "scan.obj").write_bytes(b"v 0 0 0\n")
     destination = tmp_path / "bundle.zip"
     out = json.loads(tools["export_reveng_bundle"]("re_test", str(destination)))
     assert out["ok"]

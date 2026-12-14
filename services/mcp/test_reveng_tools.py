@@ -237,7 +237,7 @@ class TestRevengSessionLifecycle(_RevengTestBase):
             self.assertTrue(all(Path(row["path"]).is_file() for row in gallery))
             self.assertTrue(all(row["blur_score"] is not None for row in gallery))
             self.assertEqual({row["source_path"] for row in gallery if row["kind"] == "video"},
-                             {str(first), str(second)})
+                             {str(first.resolve()), str(second.resolve())})
 
     def test_same_named_stills_do_not_overwrite_and_repeat_is_idempotent(self):
         sid = _call(self.tools, "reveng_start_session", name="Stills")["session_id"]
@@ -273,7 +273,7 @@ class TestRevengSessionLifecycle(_RevengTestBase):
             self.assertEqual(result["added"], 1)
             self.assertEqual(result["session"]["artifacts"]["images"], 1)
             self.assertEqual({row["path"] for row in result["failed"]},
-                             {str(bad), str(root / "missing.png")})
+                             {str(bad.resolve()), str((root / "missing.png").resolve())})
 
     def test_ingest_datasheet(self):
         import os
@@ -428,7 +428,9 @@ class TestRevengSessionLifecycle(_RevengTestBase):
             self.assertIn("import_scan_mesh", prov_steps)
             gaussian = _call(self.tools, "reveng_splat_status", session_id=sid)
             self.assertFalse(gaussian["ok"])
-            self.assertEqual(gaussian["reason"], "no_splat_job")
+            expected = ("Local Gaussian jobs require Linux process supervision"
+                        if os.name == "nt" else "no_splat_job")
+            self.assertEqual(gaussian["reason"], expected)
             reopened = _call(self.tools, "get_reveng_session", session_id=sid)
             self.assertEqual(reopened["session"]["artifacts"]["mesh_path"], r["mesh_path"])
         finally:

@@ -107,7 +107,7 @@ class TestOpenMVSCommands:
         assert interface[idx + 1] == SPARSE
         # --output-file ends in dense.mvs inside dense/
         idx = interface.index("--output-file")
-        assert interface[idx + 1].startswith(DENSE_DIR)
+        assert Path(interface[idx + 1]).parent == Path(DENSE_DIR)
         assert interface[idx + 1].endswith(".mvs")
 
     def test_densify_second(self):
@@ -141,7 +141,7 @@ class TestOpenMVSCommands:
         texture = cmds[4]
         assert texture[0].endswith("TextureMesh")
         out_idx = texture.index("--output-file")
-        assert texture[out_idx + 1].startswith(MESH_DIR)
+        assert Path(texture[out_idx + 1]).parent == Path(MESH_DIR)
         assert texture[out_idx + 1].endswith(".mvs")
 
     def test_texture_mesh_export_type_obj(self):
@@ -250,9 +250,11 @@ def brush_dataset(tmp_path):
 
 
 @pytest.fixture
-def brush_process(tmp_path, monkeypatch):
+def brush_process(tmp_path, monkeypatch, brush_dataset):
     """Executable double produces real scalar Gaussian PLY, never engine fixtures."""
-    executable = tmp_path / "brush"
+    # Windows cannot execute a shebang. The first Brush argument is the dataset,
+    # so Python can run its __main__.py directly, without a launcher to reap.
+    executable = brush_dataset[2] / "__main__.py" if os.name == "nt" else tmp_path / "brush"
     executable.write_text("#!" + sys.executable + "\n" + textwrap.dedent("""
         import os, pathlib, struct, sys, time
         args = sys.argv
@@ -288,7 +290,7 @@ def brush_process(tmp_path, monkeypatch):
                 time.sleep(1.2)
     """))
     executable.chmod(0o755)
-    monkeypatch.setenv("BRUSH_BIN", str(executable))
+    monkeypatch.setenv("BRUSH_BIN", sys._base_executable if os.name == "nt" else str(executable))
     return executable
 
 
@@ -376,8 +378,12 @@ def test_brush_cancel_reaps_process(brush_dataset, brush_process, monkeypatch, t
     assert result["reason"] == "cancelled"
     assert result["ok"] is False
     pid = int(pid_file.read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    if os.name == "nt":
+        from services.windows_process import process_start
+        assert process_start(pid) is None
+    else:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 def test_brush_cannot_reuse_prior_success(brush_dataset, brush_process, monkeypatch):

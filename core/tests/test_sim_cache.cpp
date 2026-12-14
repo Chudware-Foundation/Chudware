@@ -1413,7 +1413,9 @@ TEST_CASE("FEA system exports enforce root references before warm result-cache r
     CHECK(native_file_bytes(desktop_export) == desktop_bytes);
 
     const fs::path outside = fixture.root / "outside.json";
-    const fs::path nul_target = work / "nul.json";
+    // NUL (even with an extension) is a device on Windows. Test the embedded
+    // null against an ordinary file whose contents we can actually verify.
+    const fs::path nul_target = work / "tmp.json";
     for (const auto& path : {outside, nul_target}) {
         std::ofstream out(path);
         REQUIRE(out.good());
@@ -1421,7 +1423,7 @@ TEST_CASE("FEA system exports enforce root references before warm result-cache r
     }
     std::vector<std::string> refused{
         "../outside.json", "nested/../../outside.json", outside.string(),
-        std::string("nul.json\0suffix", 15)
+        std::string("tmp.json\0suffix", 15)
     };
 #ifndef _WIN32
     fs::create_symlink(outside, work / "escape.json");

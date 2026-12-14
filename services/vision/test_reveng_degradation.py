@@ -251,8 +251,9 @@ def test_openmvs_discovery_matches_backend_for_path_and_override(tmp_path, monke
     directory = tmp_path / "openmvs"
     directory.mkdir()
     names = ("InterfaceCOLMAP", "DensifyPointCloud", "ReconstructMesh", "RefineMesh", "TextureMesh")
+    suffix = ".exe" if os.name == "nt" else ""
     for name in names:
-        executable = directory / name
+        executable = directory / (name + suffix)
         executable.write_text("#!/bin/sh\nexit 0\n")
         executable.chmod(0o755)
     monkeypatch.delenv("OPENMVS_BIN", raising=False)
@@ -263,7 +264,7 @@ def test_openmvs_discovery_matches_backend_for_path_and_override(tmp_path, monke
     monkeypatch.setenv("PATH", "")
     assert rp._artifact_available("openmvs")
     assert not _openmvs_bins(check=True)[1]
-    (directory / "TextureMesh").unlink()
+    (directory / ("TextureMesh" + suffix)).unlink()
     assert not rp._artifact_available("openmvs")
     assert _openmvs_bins(check=True)[1] == ["TextureMesh"]
     monkeypatch.setenv("PATH", str(directory))

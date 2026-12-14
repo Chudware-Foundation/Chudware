@@ -103,6 +103,21 @@ except ImportError:
 import pytest as _pytest
 
 
+@_pytest.fixture
+def make_test_link():
+    """Exercise real filesystem redirection even without Windows symlink privilege."""
+    def create(link, target):
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            import _winapi
+            target.mkdir(exist_ok=True)
+            _winapi.CreateJunction(str(target), str(link))
+    return create
+
+
 @_pytest.fixture(autouse=True, scope="session")
 def _isolated_subagent_registry(tmp_path_factory):
     if os.environ.get("CHUDWARE_SUBAGENTS_DIR"):

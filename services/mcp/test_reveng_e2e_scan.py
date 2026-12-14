@@ -92,9 +92,10 @@ def reveng_env(tmp_path, monkeypatch):
     """Isolate the reveng session + DAG-run stores under tmp so the test is hermetic."""
     monkeypatch.setenv("CHUDWARE_REVENG_DIR", str(tmp_path / "reveng"))
     monkeypatch.setenv("CHUDWARE_REVENG_RUNS_DIR", str(tmp_path / "runs"))
-    # make_reveng_emit's EventJournal falls back to XDG cache; redirect it under tmp too
-    # so the aicad.reveng_events/1 records are captured hermetically.
+    # EventJournal uses APPDATA on Windows and XDG_DATA_HOME on Linux.
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    if os.name == "nt":
+        monkeypatch.setenv("APPDATA", str(tmp_path / "xdg"))
     # Import inside the env so the session-store helpers pick up CHUDWARE_REVENG_DIR.
     from services.mcp import reveng_tools as rt
     return rt
@@ -234,18 +235,12 @@ def test_mission_partial_run_with_stage_events(reveng_env, tools, fixture_dir, n
     assert result.get("run_id")
 
     # Stage events were journaled as aicad.reveng_events/1 (GUI stepper drain source).
-    # The executor writes under CHUDWARE_REVENG_RUNS_DIR; make_reveng_emit's journal falls
-    # back to the XDG cache runs dir — both are redirected under tmp, so scan both.
-    search_roots = [
-        Path(os.environ["CHUDWARE_REVENG_RUNS_DIR"]),
-        Path(os.environ["XDG_DATA_HOME"]) / "Chudware" / "cache" / "runs",
-    ]
-    events_files = [f for root in search_roots if root.exists()
-                    for f in root.rglob("events.jsonl")]
-    assert events_files, "no events.jsonl written for the run"
+    from services.dag.event_journal import run_events_path
+    events_file = run_events_path(result["run_id"])
+    assert events_file.is_file(), "no events.jsonl written for the run"
     stages_seen = set()
-    for ef in events_files:
-        for line in ef.read_text().splitlines():
+    with events_file.open(encoding="utf-8") as events:
+        for line in events:
             if not line.strip():
                 continue
             try:

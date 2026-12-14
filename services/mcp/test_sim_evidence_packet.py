@@ -12,6 +12,9 @@ nothing here needs an engine, a document or a solve.
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
+import sys
 
 from services.mcp.sim_evidence_tools import register_sim_evidence_tools
 
@@ -132,7 +135,7 @@ def test_second_packet_archives_the_first_and_names_it(tmp_path):
     )
     archived = second["archived_to"]
     assert archived, "the second write must report where the first packet went"
-    archive_dir = out / "FRAME-PEDAL-BRAKE" / archived.rsplit("/", 1)[1]
+    archive_dir = out / "FRAME-PEDAL-BRAKE" / Path(archived).name
     assert archive_dir.is_dir()
     assert archive_dir.name.startswith("superseded_")
     assert first_sha[:8] in archive_dir.name, "the archive is named by the old result hash"
@@ -193,7 +196,7 @@ def test_a_render_inside_the_packet_survives_its_own_archiving(tmp_path):
 
     assert "annotated_render.png" in second["files"]
     assert (packet / "annotated_render.png").read_bytes() == b"\x89PNG\r\n\x1a\nfirst"
-    archive = packet / second["archived_to"].rsplit("/", 1)[1]
+    archive = packet / Path(second["archived_to"]).name
     assert (archive / "annotated_render.png").is_file()
 
 
@@ -386,6 +389,15 @@ def test_a_solve_never_overwrites_an_existing_vtu(tmp_path):
     assert notes2 == []
 
 
+def _executable_stub(script):
+    if os.name == "nt":
+        launcher = script.with_suffix(".cmd")
+        launcher.write_text(f'@"{sys.executable}" "%~dpn0.py" %*\n', encoding="utf-8")
+        return launcher
+    script.chmod(0o755)
+    return script
+
+
 def _stub_polymesh(tmp_path, tag: str):
     """A fake `polymesh` that writes whatever -o names, so the archive rule is testable
     without the real cross-check solver (which is a multi-minute solve)."""
@@ -401,8 +413,7 @@ def _stub_polymesh(tmp_path, tag: str):
         "print('stub ' + tag)\n",
         encoding="utf-8",
     )
-    cli.chmod(0o755)
-    return cli
+    return _executable_stub(cli)
 
 
 def test_polymesh_cli_archives_the_previous_cross_check(tmp_path, monkeypatch):
@@ -428,7 +439,7 @@ def test_polymesh_cli_archives_the_previous_cross_check(tmp_path, monkeypatch):
     monkeypatch.setenv("CHUDWARE_POLYMESH_CLI", str(_stub_polymesh(tmp_path, "second")))
     second = _call(tools, "polymesh_cli", **args)
     assert second["ok"] is True, second
-    archive = case / second["archived_to"].rsplit("/", 1)[1]
+    archive = case / Path(second["archived_to"]).name
     assert (archive / "WHEEL-RADIAL_mesh.vtu").read_text() == "<VTKFile>first</VTKFile>"
     assert (archive / "mesh.log").is_file(), "the previous run's log travels with its .vtu"
     assert (case / "WHEEL-RADIAL_mesh.vtu").read_text() == "<VTKFile>second</VTKFile>"
@@ -446,8 +457,7 @@ def test_polymesh_cli_cannot_pass_on_a_leftover_artifact(tmp_path, monkeypatch):
     (case / "WHEEL-RADIAL_mesh.vtu").write_text("<VTKFile>stale</VTKFile>", encoding="utf-8")
     silent = tmp_path / "silent.py"
     silent.write_text("#!/usr/bin/env python3\nprint('wrote nothing')\n", encoding="utf-8")
-    silent.chmod(0o755)
-    monkeypatch.setenv("CHUDWARE_POLYMESH_CLI", str(silent))
+    monkeypatch.setenv("CHUDWARE_POLYMESH_CLI", str(_executable_stub(silent)))
 
     rep = _call(
         tools,
