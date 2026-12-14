@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shutil
 from pathlib import Path
 
@@ -538,8 +537,10 @@ def test_orchestrator_simulate_design_deterministic():
 
 def test_kicad_spice_with_external_model(tmp_path):
     from services.installer.ngspice_backend import ngspice_available
-    source = Path("/usr/share/kicad/demos/simulation/rectifier")
-    if not source.is_dir() or not shutil.which("kicad-cli") or not ngspice_available():
+    from services.mcp import core_bridge
+    kicad = core_bridge.call("ecad_kicad_status", {})
+    source = Path(kicad.get("symbol_dir") or "").parent / "demos" / "simulation" / "rectifier"
+    if not kicad["found"] or not source.is_dir() or not ngspice_available():
         pytest.skip("KiCad simulation demo, kicad-cli and ngspice are required")
     project = tmp_path / "rectifier"
     shutil.copytree(source, project)
@@ -580,8 +581,8 @@ def test_ngspice_backend_divider():
     _build_divider(doc)
     sim = _call("ecad_simulate", analysis="op", backend="ngspice", doc_id=doc)
     assert sim["ok"] and sim["converged"], sim
-    have_ng = bool(shutil.which("ngspice") or os.environ.get("CHUDWARE_NGSPICE"))
-    if have_ng:
+    from services.installer.ngspice_backend import ngspice_available
+    if ngspice_available():
         assert sim["backend"] == "ngspice", sim
     else:
         assert sim["backend"] == "mna", sim

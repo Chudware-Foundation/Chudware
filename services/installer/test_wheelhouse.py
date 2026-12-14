@@ -302,6 +302,9 @@ def test_sdk_candidate_rejected_before_any_interpreter_or_install(reviewed, tmp_
         monkeypatch.setenv("PIP_INDEX_URL", index)
         def unexpected_process(*_args, **_kwargs):
             pytest.fail("invalid wheel inputs must fail before creating/executing a venv or pip")
+        # A Windows venv's python.exe is a copy, so reading the base's tags starts it.
+        context = provision._target_context(sys._base_executable)
+        monkeypatch.setattr(provision, "_target_context", lambda _base: context)
         monkeypatch.setattr(provision.subprocess, "run", unexpected_process)
         with pytest.raises(WheelhouseError, match="approved wheel"):
             provision.ensure_runtime(sys._base_executable, reviewed["wheelhouse"], force=True,
@@ -416,7 +419,7 @@ def test_real_pip_installs_approved_fixture_offline_and_rejects_public_candidate
             vendored_metadata = module.parent / "_vendor/inert_child.dist-info/INSTALLER"
             vendored_metadata.write_text("unapproved substituted metadata\n")
             assert not provision._installed_identity_ok(python, identity)
-            vendored_metadata.write_text("reviewed vendored metadata\n")
+            vendored_metadata.write_bytes(b"reviewed vendored metadata\n")
             assert provision._installed_identity_ok(python, identity)
             module.write_text("IDENTITY = 'public candidate'\n")
             assert not provision._installed_identity_ok(python, identity)

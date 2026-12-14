@@ -9,7 +9,7 @@ ecad_tf) can flip backends with one parameter and compare numbers 1:1.
 Contract:
   * ngspice is OPTIONAL. Nothing here installs it; :func:`ngspice_status`
     detects it (env ``CHUDWARE_NGSPICE`` wins, else PATH) and reports an honest
-    install hint (``dnf install ngspice``). When it is absent, callers degrade
+    install hint for the platform. When it is absent, callers degrade
     to the MNA backend with a note — never an exception.
   * Supported analyses: op, dc, tran, ac, tf. Everything else (four/mc/temp/
     noise/step wrappers) stays on the MNA solver.
@@ -44,17 +44,24 @@ from typing import Any, Optional
 # Analyses this backend can hand to ngspice; anything else stays on MNA.
 SUPPORTED_ANALYSES = {"op", "dc", "tran", "ac", "tf"}
 
-_INSTALL = ("get it from https://ngspice.sourceforge.io/download.html and put its bin folder on PATH"
+_INSTALL = ("get the 64-bit zip from https://ngspice.sourceforge.io/download.html and unpack it to C:\\ "
+            "(so C:\\Spice64\\bin exists), or put its bin folder on PATH"
             if os.name == "nt" else "sudo dnf install ngspice / sudo apt install ngspice")
 _TIMEOUT_S = float(os.environ.get("CHUDWARE_NGSPICE_TIMEOUT_S", "60"))
 
 # --------------------------------------------------------------------------- detection
 
 _FIND_CACHE: dict = {}
+_WINDOWS_BIN = r"C:\Spice64\bin"
 
 
 def find_ngspice() -> Optional[str]:
-    """Absolute path to the ngspice binary, or None. Env CHUDWARE_NGSPICE overrides PATH."""
+    """Absolute path to the ngspice binary, or None. Env CHUDWARE_NGSPICE overrides PATH.
+
+    Windows builds ship a windowed ``ngspice.exe``, whose output never reaches a pipe, and
+    a console ``ngspice_con.exe``: the console one is used wherever both exist. Their zip
+    unpacks to ``C:\\Spice64`` and does not touch PATH, so that folder is searched too.
+    """
     key = os.environ.get("CHUDWARE_NGSPICE", "")
     if key in _FIND_CACHE:
         return _FIND_CACHE[key]
@@ -64,7 +71,13 @@ def find_ngspice() -> Optional[str]:
             path = key
     else:
         path = shutil.which("ngspice")
-    _FIND_CACHE[key] = path
+        if os.name == "nt":
+            path = path or shutil.which("ngspice_con") or os.path.join(_WINDOWS_BIN, "ngspice.exe")
+    if path and os.path.basename(path).lower() == "ngspice.exe":
+        console = os.path.join(os.path.dirname(path), "ngspice_con.exe")
+        path = console if os.path.isfile(console) else path if os.path.isfile(path) else None
+    if path:  # a miss is not cached: the user may install it while the app runs
+        _FIND_CACHE[key] = path
     return path
 
 
@@ -134,7 +147,7 @@ def resolve_backend(requested: str, circuit: dict, study: dict) -> tuple[str, st
         note = ""
         if needs_vendor:
             note = ("vendor .lib/.subckt attachments need ngspice, which is not installed "
-                    "(sudo dnf install ngspice) — they were ignored by the MNA solver")
+                    f"({_INSTALL}) — they were ignored by the MNA solver")
         return "mna", note
 
     if unsupported:

@@ -253,7 +253,7 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
           'ngspice' -- an installed ngspice binary as a subprocess; unlocks vendor
                        .SUBCKT/.MODEL libraries (real op-amps/regulators). If ngspice is
                        NOT installed this degrades honestly to 'mna' and says so in the
-                       result's ``backend_note`` (install: dnf install ngspice).
+                       result's ``backend_note`` (it says how to install it).
           'auto'    -- mna unless the circuit carries vendor .lib/.subckt attachments
                        AND ngspice is installed.
         Advanced analyses (four/mc/temp/noise) always run on the internal MNA solver.

@@ -7,6 +7,7 @@ and that with nothing provisioned the probe returns a structured missing-list.
 from __future__ import annotations
 
 import builtins
+import os
 
 import pytest
 
@@ -73,12 +74,15 @@ def test_status_offline_all_missing(clean_env, monkeypatch):
     assert st["banners"], "should surface fix-it banners when everything is missing"
 
 
+_EXE = ".exe" if os.name == "nt" else ""
+
+
 def _install_openmvs(tmp_path):
     directory = tmp_path / "openmvs"
     directory.mkdir()
     for name in ("InterfaceCOLMAP", "DensifyPointCloud", "ReconstructMesh",
                  "RefineMesh", "TextureMesh"):
-        executable = directory / name
+        executable = directory / (name + _EXE)
         executable.write_text("#!/bin/sh\n")
         executable.chmod(0o755)
     return directory
@@ -93,7 +97,7 @@ def test_env_provisioned_flips_available(clean_env, monkeypatch, tmp_path):
     assert "openmvs" not in st["missing"]
     assert st["capabilities"]["dense"] is False
     # A partial installation is not usable by the dense backend.
-    (directory / "TextureMesh").unlink()
+    (directory / f"TextureMesh{_EXE}").unlink()
     st = rp.reveng_status()
     assert st["provisioning"]["openmvs"] is False
     assert "openmvs" in st["missing"]
@@ -101,7 +105,7 @@ def test_env_provisioned_flips_available(clean_env, monkeypatch, tmp_path):
 
 def test_colmap_binary_does_not_replace_pycolmap(clean_env, monkeypatch, tmp_path):
     """Installed native tools cannot enable workflows without the Python SfM runtime."""
-    executable = tmp_path / "colmap"
+    executable = tmp_path / f"colmap{_EXE}"
     executable.write_text("#!/bin/sh\n")
     executable.chmod(0o755)
     monkeypatch.setenv("COLMAP_BIN", str(executable))

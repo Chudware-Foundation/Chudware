@@ -307,6 +307,11 @@ def pytest_configure(config):
         directory = root / suffix
         directory.mkdir(mode=0o700, exist_ok=True)
         os.environ[name] = str(directory)
+    if sys.platform == "win32":
+        # A child asking Windows for these folders must find them: without them kicad-cli
+        # writes its settings into the working directory, i.e. this checkout.
+        for known in ("AppData/Roaming", "AppData/Local", "Documents"):
+            (root / "home" / known).mkdir(parents=True, exist_ok=True)
     if not _EXPLICIT_ENGINE_TARGET:
         os.environ["CHUDWARE_ENGINE_DAEMON"] = "0"
         _collection_engine_override = True

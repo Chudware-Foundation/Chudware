@@ -19,6 +19,8 @@ import os
 import tempfile
 import time
 
+import pytest
+
 # engine.sim.circuit.simulate -> C++ sim_spice RPC via the ecad_common
 # facade; the ngspice subprocess backend (no C++ counterpart) lives in
 # services/installer/ngspice_backend.py.
@@ -128,6 +130,26 @@ def test_default_is_mna() -> None:
     # ngspice present -> "not supported by the ngspice backend"; absent -> "not installed"
     assert res2["backend"] == "mna" and ("not supported" in note or "not installed" in note)
     print("default backend is mna; unsupported analyses stay on mna  OK")
+
+
+def test_windows_uses_the_console_program(tmp_path, monkeypatch):
+    """The windowed ngspice.exe returns no output through a pipe."""
+    if os.name != "nt":
+        pytest.skip("Windows builds only")
+    for name in ("ngspice.exe", "ngspice_con.exe"):
+        (tmp_path / name).write_bytes(b"")
+    monkeypatch.setattr(ng, "_FIND_CACHE", {})
+    monkeypatch.setenv("CHUDWARE_NGSPICE", str(tmp_path / "ngspice.exe"))
+    assert ng.find_ngspice() == str(tmp_path / "ngspice_con.exe")
+    # Unpacked to its standard folder, never added to PATH.
+    monkeypatch.delenv("CHUDWARE_NGSPICE")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(ng, "_WINDOWS_BIN", str(tmp_path))
+    assert ng.find_ngspice() == str(tmp_path / "ngspice_con.exe")
+    # Not installed yet: the miss is not remembered.
+    monkeypatch.setattr(ng, "_FIND_CACHE", {})
+    monkeypatch.setattr(ng, "_WINDOWS_BIN", str(tmp_path / "later"))
+    assert ng.find_ngspice() is None and ng._FIND_CACHE == {}
 
 
 # =============================================================================
