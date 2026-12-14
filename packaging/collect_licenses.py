@@ -33,11 +33,25 @@ REQUIRED_WINDOWS = ("freeimage", "freetype", "tbb", "ffmpeg", "jemalloc", "openv
 REPO_TEXTS = REPO / "packaging" / "licenses"
 
 
+def add_text(text: Path, folder: Path) -> None:
+    """Copy `text` into `folder`. Every distinct text is kept: one whose name is taken, in any
+    letter case, is numbered (LICENSE-2.txt), and an identical one is not copied again."""
+    folder.mkdir(parents=True, exist_ok=True)
+    present = {path.name.casefold(): path for path in folder.iterdir()}
+    content = text.read_bytes()
+    name, number = text.name, 1
+    while taken := present.get(name.casefold()):
+        if taken.is_file() and taken.read_bytes() == content:
+            return
+        number += 1
+        name = f"{text.stem}-{number}{text.suffix}"
+    (folder / name).write_bytes(content)
+
+
 def copy_texts(source: Path, out: Path, *, recursive: bool = False) -> None:
     for path in sorted(source.rglob("*") if recursive else source.glob("*")):
         if path.is_file() and LICENSE_NAME.match(path.name) and path.suffix.lower() not in SOURCE_SUFFIXES:
-            out.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, out / path.name)
+            add_text(path, out)
 
 
 def dependency_name(directory: Path) -> str:
@@ -75,9 +89,8 @@ def collect_system(libraries: list[Path], out: Path) -> None:
         if not texts:
             missing.append(name)
             continue
-        (out / name).mkdir(parents=True, exist_ok=True)
         for text in texts:
-            shutil.copyfile(text, out / name / text.name)
+            add_text(text, out / name)
     if missing:
         raise SystemExit(f"no licence text found for the system packages: {', '.join(missing)}; "
                          "install them with their documentation (dnf --setopt=tsflags=)")
@@ -97,20 +110,19 @@ def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path,
         if name in OCCT_PACK or name == "opencascade":
             copy_texts(directory, out / name)
             for text in directory.glob("license-*.txt"):  # FreeImage's naming
-                (out / name).mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(text, out / name / text.name)
-    (out / "cef").mkdir(parents=True, exist_ok=True)
+                add_text(text, out / name)
     for name in ("LICENSE.txt", "CREDITS.html"):
-        shutil.copyfile(cef_dir / name, out / "cef" / name)
+        add_text(cef_dir / name, out / "cef")
     if system_libraries is not None:
         collect_system(system_libraries, out)
     for directory in sorted(REPO_TEXTS.iterdir()):
         if system_libraries is not None and directory.name in OCCT_PACK:
             continue
-        shutil.copytree(directory, out / directory.name, dirs_exist_ok=True)
+        for text in sorted(directory.iterdir()):
+            add_text(text, out / directory.name)
     for name, source in (("glad", "extern/glad"), ("earcut", "extern/mapbox"), ("fonts", "assets/fonts")):
         copy_texts(REPO / source, out / name)
-    shutil.copyfile(REPO / "assets/fonts/OFL.txt", out / "fonts" / "OFL.txt")
+    add_text(REPO / "assets/fonts/OFL.txt", out / "fonts")
     for package in importlib.metadata.distributions():
         name = re.sub(r"[^a-z0-9]+", "-", (package.metadata["Name"] or "unknown").lower())
         for entry in package.files or ():
@@ -118,9 +130,7 @@ def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path,
             if (LICENSE_NAME.match(entry.name) and path.is_file()
                     and entry.suffix.lower() not in SOURCE_SUFFIXES
                     and "_vendor" not in entry.parts):
-                target = out / "python" / name
-                target.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, target / entry.name)
+                add_text(path, out / "python" / name)
     required = REQUIRED if system_libraries is not None else REQUIRED + REQUIRED_WINDOWS
     missing = [name for name in required if not any((out / name).glob("*"))]
     if missing:
