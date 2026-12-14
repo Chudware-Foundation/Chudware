@@ -108,6 +108,17 @@ def test_the_sweep_runs_ONCE_however_many_shutdown_paths_fire(monkeypatch):
     assert first["reason"] == second["reason"] == third["reason"] == "signal:SIGTERM"
 
 
+@pytest.mark.parametrize("reason, dropped", [("stdio_eof", 1), ("signal_15", 0)])
+def test_saved_board_snapshots_are_dropped_only_when_the_client_left_in_order(
+        monkeypatch, reason, dropped):
+    from services.ecad import autosave
+    calls = []
+    monkeypatch.setattr(C, "save_touched_docs", lambda: {"saved": [], "errors": []})
+    monkeypatch.setattr(autosave, "discard_saved", lambda: calls.append(1))
+    S.terminal_save(reason)
+    assert len(calls) == dropped
+
+
 def test_a_hanging_save_still_lets_the_process_exit(monkeypatch):
     """The bound is the whole reason the sweep is safe to put on the exit path.
 

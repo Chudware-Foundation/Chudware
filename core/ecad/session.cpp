@@ -1199,9 +1199,19 @@ fs::path recovery_dir(const json& metadata) {
         return fs::u8path(metadata["recovery_dir"].get<std::string>());
     }
     if (const char* p = std::getenv("CHUDWARE_ECAD_AUTOSAVE_DIR"); p && *p) return fs::u8path(p);
+    // The per-user data root (agent/paths.h): the shared temp directory is emptied on reboot
+    // and open to other users, so it must not hold the only copy of unsaved work.
+#ifdef _WIN32
     const char* appdata = std::getenv("APPDATA");
-    return (appdata && *appdata ? fs::u8path(appdata) : fs::temp_directory_path()) /
-           "Chudware" / "ecad_autosave";
+    const fs::path base = appdata && *appdata ? fs::u8path(appdata) : fs::temp_directory_path();
+#else
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    const char* home = std::getenv("HOME");
+    const fs::path base = xdg && *xdg ? fs::path(xdg)
+                          : home && *home ? fs::path(home) / ".local" / "share"
+                                          : fs::temp_directory_path();
+#endif
+    return base / "Chudware" / "ecad_autosave";
 }
 
 unsigned long recovery_pid() {
@@ -1379,6 +1389,7 @@ json save_locked(Session& s, const std::string& path, const json& recovery, bool
         if (!metadata.contains("name")) metadata["name"] = s.doc.value("name", std::string());
         if (!metadata.contains("kind")) metadata["kind"] = kind;
         metadata["human_dirty"] = true;
+        metadata["unsaved"] = s.dirty || s.path.empty();
         metadata["revision"] = s.revision;
         metadata["path"] = s.path;
         metadata["snapshot"] = target;
@@ -1556,8 +1567,11 @@ json ecad_open(const std::string& path) {
                 metadata["saved_board_settings"].is_object())
                 s.saved_settings = metadata["saved_board_settings"];
         }
-        s.dirty = true;
-        load_warnings.push_back("Recovered unsaved ECAD work.");
+        // A snapshot of work that had already reached its file reopens clean, unless
+        // that file is gone and the snapshot is the only copy left.
+        s.dirty = metadata.value("unsaved", true) || s.path.empty() ||
+                  !file_stamp(fs::u8path(s.path)).exists;
+        if (s.dirty) load_warnings.push_back("Recovered unsaved ECAD work.");
     } else if (kicad_file) {
         s.path = path;
         s.stamp = stamp;

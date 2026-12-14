@@ -812,6 +812,29 @@ TEST_CASE("KiCad recovery restores dirty document and baseline without overwriti
     std::filesystem::remove(snapshot.string() + ".recovery.json", ec);
 }
 
+TEST_CASE("KiCad recovery of already saved work reopens clean unless its file is gone") {
+    using namespace chudware::ecad;
+    SessionTestDir tmp;
+    const auto path = tmp.path / "saved.kicad_sch";
+    const auto id = ecad_new("sch", "Saved", path.string())["doc_id"].get<std::string>();
+    add_note(id, "kept");
+    ecad_save(id, "");
+    const auto snapshot = ecad_save(id, "", json{{"recovery_dir", (tmp.path / "snapshots").string()}})
+                              ["path"].get<std::string>();
+    ecad_close(id);
+
+    const auto clean = ecad_open(snapshot)["doc_id"].get<std::string>();
+    CHECK(ecad_tree(clean)["path"] == path.string());
+    CHECK(ecad_tree(clean)["dirty"] == false);
+    ecad_close(clean);
+
+    std::filesystem::remove(path);
+    const auto only_copy = ecad_open(snapshot);
+    CHECK(ecad_tree(only_copy["doc_id"].get<std::string>())["dirty"] == true);
+    CHECK(only_copy["tree"]["texts"][0]["text"] == "kept");
+    ecad_close(only_copy["doc_id"].get<std::string>());
+}
+
 TEST_CASE("PCB recovery retains unsaved project-level design settings") {
     using namespace chudware::ecad;
     SessionTestDir tmp;

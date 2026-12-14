@@ -193,3 +193,33 @@ def test_kicad_recovery_preserves_original_binding_and_file() -> None:
     recovered = _rpc("ecad_open", {"path": str(snapshot)})
     assert recovered["path"] == str(original)
     assert any(symbol.get("ref") == "R1" for symbol in recovered["tree"]["symbols"])
+
+
+def test_snapshots_live_in_the_user_data_root_not_the_shared_temp_dir(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("CHUDWARE_ECAD_AUTOSAVE_DIR", raising=False)
+    monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_DATA_HOME", str(tmp_path / "data"))
+    if os.name != "nt":
+        monkeypatch.delenv("APPDATA", raising=False)
+    assert autosave.autosave_dir() == tmp_path / "data" / "Chudware" / "ecad_autosave"
+
+
+def test_an_orderly_exit_drops_saved_snapshots_and_keeps_unsaved_ones(tmp_path) -> None:
+    from services.mcp.ecad_common import _rpc
+
+    _fresh_dir()
+    autosave.enable("SESS-A")
+    saved = session.new_session("sch", "Saved", str(tmp_path / "saved.kicad_sch"))
+    unsaved = session.new_session("sch", "Unsaved", str(tmp_path / "unsaved.kicad_sch"))
+    _rpc("ecad_apply_ops", {"doc_id": unsaved.doc_id, "base_revision": -1, "ops": [
+        {"op": "sch_add_text", "text": "not on disk", "pos": [0, 0]}]})
+    assert autosave.autosave_session(unsaved)
+    snapshots = dict(autosave._STATE["snapshots"])
+
+    autosave.discard_saved()
+
+    assert not snapshots[saved.doc_id].exists()
+    assert not pathlib.Path(str(snapshots[saved.doc_id]) + ".recovery.json").exists()
+    assert snapshots[unsaved.doc_id].exists()
+    autosave.enable("SESS-B")
+    session._REGISTRY.clear()
+    assert [r["name"] for r in autosave.recover_ecad_autosaved()] == ["Unsaved"]

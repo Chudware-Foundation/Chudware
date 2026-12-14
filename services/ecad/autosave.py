@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
 import time
 import hashlib
@@ -15,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from services import paths
 from services.sim.jobs import pid_alive
 
 _STATE: dict = {"enabled": False, "session_id": None, "namespace": uuid.uuid4().hex,
@@ -48,13 +48,12 @@ def session_id() -> Optional[str]:
 
 def autosave_dir() -> Path:
     """The directory autosaves live in. ``CHUDWARE_ECAD_AUTOSAVE_DIR`` overrides it wholesale (tests),
-    else ``%APPDATA%/Chudware/ecad_autosave`` (falling back to the temp dir when APPDATA is unset)."""
+    else ``ecad_autosave`` in the per-user data root (``services.paths.appdata_root``)."""
     override = os.environ.get("CHUDWARE_ECAD_AUTOSAVE_DIR")
     if override:
         d = Path(override)
     else:
-        base = os.environ.get("APPDATA") or tempfile.gettempdir()
-        d = Path(base) / "Chudware" / "ecad_autosave"
+        d = paths.appdata_root() / "ecad_autosave"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -90,6 +89,26 @@ def autosave_session(session) -> bool:
     except Exception:  # noqa: BLE001
         return False
 
+
+def discard_saved() -> None:
+    """Drop this process's snapshots of work that already reached its KiCad file.
+
+    For an orderly shutdown only: nothing crashed, so reopening those documents in the next
+    session would put a finished project in front of unrelated work. Snapshots of unsaved
+    work stay for recovery.
+    """
+    with _WRITE_LOCK:
+        for doc_id, snapshot in list(_STATE["snapshots"].items()):
+            sidecar = Path(str(snapshot) + ".recovery.json")
+            try:
+                saved = json.loads(sidecar.read_text(encoding="utf-8"))
+                if saved.get("unsaved", True) or not os.path.isfile(saved.get("path") or ""):
+                    continue
+                sidecar.unlink(missing_ok=True)
+                snapshot.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                continue
+            del _STATE["snapshots"][doc_id]
 
 
 def recover_ecad_autosaved(scope: str = "recent") -> list:

@@ -689,10 +689,7 @@ unsigned long ecadProcessId() {
 std::filesystem::path ecadRecoveryDir() {
   if (const char *p = std::getenv("CHUDWARE_ECAD_AUTOSAVE_DIR"); p && *p)
     return p;
-  const char *base = std::getenv("APPDATA");
-  return (base && *base ? std::filesystem::path(base)
-                        : std::filesystem::temp_directory_path()) /
-         "Chudware" / "ecad_autosave";
+  return std::filesystem::path(appdataAppDir()) / "ecad_autosave";
 }
 
 
@@ -769,6 +766,12 @@ void ecadRecoveryTick(AppState &st) {
           if (!payload.is_object() || !payload.value("human_dirty", false) ||
               ecadProcessAlive(payload.value("pid", 0UL)) ||
               payload.value("snapshot", std::string()) != snapshot) continue;
+          // Work that had already reached its file is not a crash to recover from.
+          std::error_code bound;
+          if (!payload.value("unsaved", true) &&
+              std::filesystem::exists(
+                  std::filesystem::u8path(payload.value("path", std::string())), bound))
+            continue;
           const auto key = std::make_pair(payload.value("pid", 0UL),
                                           payload.value("doc_id", std::string()));
           if (key.second.empty()) continue;

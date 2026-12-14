@@ -960,7 +960,7 @@ _PROVIDER_PLAN_BUSY = {"v": False}
 # that overruns the MCP client's transport timeout gets the server KILLED, and without on-disk
 # backing every open schematic/board is lost — unlike C++ part docs, which autosave + recover
 # (cad_tools). The engine.ecad.autosave module (no C++ counterpart — STAYS) persists each doc to
-# %APPDATA%/Chudware/ecad_autosave; here we arm it and expose recovery to server._warm_core.
+# the per-user data root (ecad_autosave/); here we arm it and expose recovery to server._warm_core.
 
 _ECAD_SESSION_ID = _uuid_ecad.uuid4().hex[:12]
 

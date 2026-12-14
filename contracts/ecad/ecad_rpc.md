@@ -175,12 +175,15 @@ use the CLI-backed operations.
 ### Recovery and external refresh (v2 clarification)
 
 `ecad_save {doc_id, path?, recovery:true|metadata}` writes a KiCad snapshot under
-`CHUDWARE_ECAD_AUTOSAVE_DIR`, or the platform APPDATA/temp `Chudware/ecad_autosave`
-directory. With no path it generates a snapshot path. The adjacent
+`CHUDWARE_ECAD_AUTOSAVE_DIR`, or `Chudware/ecad_autosave` in the per-user data root
+(`%APPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` elsewhere). With no path it generates a snapshot path. The adjacent
 `<snapshot>.recovery.json` retains supplied pid, doc_id, name and path metadata,
 human dirty state, revision, snapshot and baseline metadata, and the snapshot content
 fingerprint. Opening the snapshot restores the original KiCad binding, name and dirty
-state without overwriting the original file.
+state without overwriting the original file. `unsaved` in that file is false when the
+snapshotted document had already reached its KiCad file; such a snapshot reopens clean
+while that file exists, and the GUI does not offer it as recovered work. A snapshot
+without the field counts as unsaved.
 
 `ecad_tree` also returns `dirty`. When it reloads a changed clean file, it increments
 the revision and returns `file_changed:true` on the triggering read.

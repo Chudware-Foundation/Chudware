@@ -1960,6 +1960,14 @@ def _run_terminal_save(reason: str) -> None:
         status = save_touched_docs() or {}
     except BaseException as exc:  # noqa: BLE001 — a shutdown sweep never raises
         status = {"saved": [], "errors": [f"{type(exc).__name__}: {exc}"]}
+    if reason == "stdio_eof":
+        # The client closed the connection in order. Every other reason may be a kill the
+        # client follows with a restart, which gets its open boards back from the snapshots.
+        try:
+            from services.ecad.autosave import discard_saved
+            discard_saved()
+        except Exception as exc:  # noqa: BLE001 — a shutdown sweep never raises
+            status.setdefault("warnings", []).append(f"ECAD snapshots kept: {exc}")
     status["reason"] = reason
     _SAVE_STATUS.clear()
     _SAVE_STATUS.update(status)
