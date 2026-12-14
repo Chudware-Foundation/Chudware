@@ -55,7 +55,7 @@ PARAM KEYS each feature type reads — any other params key is refused with this
   cylinder: at, at_offset, axis, axis_dir, body, centered, height, merge, mode, radius, suppressed
   draft: angle, body, mode, plane_normal, plane_point, pull_dir, suppressed
   extrude: body, depth, depth2, dir, draft, draft_outward, end, end2, end2_offset, end_offset, flip, merge, mid_plane, mode, offset, offset2, one_sided, start, start_offset, suppressed, thin, thin_side, thin_thickness
-  fillet: body, dir, hem_type, radius, radius2, suppressed, type
+  fillet: body, dir, exact, hem_type, radius, radius2, suppressed, type
   heal: body, fix_orientation, fix_small_edges, max_volume_change_pct, rebuild_fuzzy_mm, rebuild_solid, sew_tolerance_mm, suppressed, tolerance, unify_faces
   helix: ccw, height, pitch, pitch_table, radius, shape, spiral, start_angle, start_radius, suppressed, taper, turns
   hole: body, bolt, bore, bore_dia, bore_diameter, bore_radius, cbore_d, cbore_depth, csink_angle, csink_d, d, depth, dia, diameter, dx, dy, end, fastener, hole_dia, hole_diameter, nx, ny, r, radius, screw, size, standard, style, suppressed, tap, thread, tip_angle, world_points

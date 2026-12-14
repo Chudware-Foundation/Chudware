@@ -90,20 +90,29 @@ def test_a_plate_survives_hole_counterbore_fillet_and_chamfer(monkeypatch):
 
     before = _volume(doc)
     tree_before = cb.call("doc_tree", {"doc_id": doc})
-    # The broad vertical-line query includes cylindrical hole seams. An explicit
-    # seam is unsupported, so no part of this selection may be rounded.
-    broad = _call("add_features", doc_id=doc, ops=[{"op": "add_feature", "feature": {
-        "type": "fillet", "name": "Broad Round", "params": {"radius": 3},
-        "refs": {"edges": {"of": "edge", "surf": "line", "parallel": "z"}},
+    # The line nearest the bore's axis is its seam, which cannot be rounded.
+    seam = _call("add_features", doc_id=doc, ops=[{"op": "add_feature", "feature": {
+        "type": "fillet", "name": "Seam Round", "params": {"radius": 3},
+        "refs": {"edges": {"of": "edge", "surf": "line", "parallel": "z",
+                           "near": [0, 0, 0], "count": 1}},
     }}])
-    assert broad["ok"] is False and broad["rolled_back"] is True, broad
-    failed = next(f for f in broad["failed_features"] if f["name"] == "Broad Round")
+    assert seam["ok"] is False and seam["rolled_back"] is True, seam
+    failed = next(f for f in seam["failed_features"] if f["name"] == "Seam Round")
     assert failed["error"] and "seam" in failed["error"].lower()
     assert cb.call("doc_tree", {"doc_id": doc}) == tree_before
     assert _volume(doc) == pytest.approx(before, rel=1e-12)
 
-    # The intended rounds are the four OUTSIDE vertical plate corners, not the
-    # seam edges inside either hole. Verify each position before selecting all four.
+    # "The vertical edges" are the four OUTSIDE plate corners, however they are asked for:
+    # neither the holes' rims nor their seams (two in the counterbore) are among them.
+    broad = _apply(doc, {"type": "fillet", "name": "Broad Round", "params": {"radius": 3},
+                         "refs": {"edges": {"of": "edge", "parallel": "z"}}})
+    report = next(f for f in broad["features"] if f["name"] == "Broad Round")["data"]["fillet"]
+    assert report["selected_edges"] == report["covered_edges"] == 4
+    assert report["seams_left_out"] == 3
+    broad_volume = _volume(doc)
+    assert _call("add_features", doc_id=doc, ops=[
+        {"op": "delete_feature", "id": broad["features"][-1]["id"]}])["ok"] is True
+    assert _volume(doc) == pytest.approx(before, rel=1e-12)
     corners = [(x, y, 0) for x in (-40, 40) for y in (-30, 30)]
     edges = [{"of": "edge", "surf": "line", "parallel": "z",
               "near": list(corner), "count": 1} for corner in corners]
@@ -117,6 +126,7 @@ def test_a_plate_survives_hole_counterbore_fillet_and_chamfer(monkeypatch):
     assert report["requested"]["radius"] == report["effective"]["radius"] == 3
     assert report["selected_edges"] == report["covered_edges"] == len(corners)
     round_volume = _volume(doc)
+    assert round_volume == pytest.approx(broad_volume, rel=1e-9)
     assert round_volume == pytest.approx(
         before - 4 * (1 - math.pi / 4) * 3**2 * 10, rel=1e-6)
 
