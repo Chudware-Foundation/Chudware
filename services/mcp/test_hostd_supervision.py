@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import time
 import uuid
 
@@ -23,7 +24,7 @@ HOSTD = daemon_bridge.resolve_hostd_bin()
 
 pytestmark = pytest.mark.skipif(HOSTD is None, reason="chudware-hostd not built")
 
-PY = "python3"
+PY = sys.executable
 SLEEPER = [PY, "-c", "import time; time.sleep(30)"]
 # Both print "ready" once their SIGTERM disposition is installed — tests must
 # wait for it before stopping, or the signal races interpreter startup.
@@ -53,7 +54,7 @@ def _wait_ready(spawn_result: dict, timeout_s: float = 5.0) -> None:
 
 
 @pytest.fixture()
-def scratch_daemon(monkeypatch, tmp_path):
+def scratch_daemon(monkeypatch, tmp_path, scratch_hostd_state):
     """Fresh instance key + fast linger; kills any daemon we started on teardown."""
     key = "pytest-sup-" + uuid.uuid4().hex[:8]
     monkeypatch.setenv("CHUDWARE_INSTANCE_KEY", key)
@@ -64,10 +65,7 @@ def scratch_daemon(monkeypatch, tmp_path):
     pids: list = []
     yield pids
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        daemon_bridge._kill_process(pid)
 
 
 def _pid(c: DaemonClient) -> int:
@@ -78,6 +76,9 @@ def _alive(pid: int) -> bool:
     """True while `pid` exists and is not a zombie. Daemons are Popen children
     of this process, so an exited daemon lingers as a zombie until reaped —
     reap opportunistically and count Z as gone (hostd_smoke.py wait_gone)."""
+    if os.name == "nt":
+        from services.windows_process import process_start
+        return process_start(pid) is not None
     try:
         os.waitpid(pid, os.WNOHANG)  # reap if it's our child (no-op otherwise)
     except (ChildProcessError, OSError):
@@ -129,10 +130,11 @@ def test_spawn_list_and_pdeathsig(scratch_daemon):
             and x["status"] == "running"]
 
     # Daemon SIGKILL (no chance to clean up) -> PDEATHSIG kills the child.
-    os.kill(daemon_pid, signal.SIGKILL)
+    daemon_bridge._kill_process(daemon_pid)
     assert _wait_gone(child_pid, 2.0), "PDEATHSIG did not kill the child within 2s"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="detached Windows children cannot receive SIGTERM")
 def test_agent_stop_term_honored(scratch_daemon):
     c = DaemonClient()
     c.connect()
@@ -237,6 +239,7 @@ def test_drain_refused_then_stop_force(scratch_daemon):
     assert _wait_gone(r["pid"], 2.0)  # stopped + reaped before the drain
 
 
+@pytest.mark.skipif(os.name == "nt", reason="wedging the daemon requires SIGSTOP/SIGCONT")
 def test_stop_escalates_when_socket_wedged(scratch_daemon):
     """H1: --stop with a dead/unresponsive socket but live pidfile process must
     SIGTERM (then SIGKILL after 3s) instead of printing 'no running instance'
@@ -323,9 +326,13 @@ def test_bad_argv_clean_error_no_zombie(scratch_daemon):
     assert r.get("_is_error") is True and r.get("code") == "spawn_failed"
     assert c.call("agent_list")["children"] == []
     # No zombie left under the daemon.
-    zombies = [t for t in os.listdir("/proc")
-               if t.isdigit() and _ppid_stat(int(t)) == (daemon_pid, "Z")]
-    assert zombies == []
+    if os.name == "nt":
+        from services.windows_process import process_tree
+        assert set(process_tree(daemon_pid, 65536)) == {daemon_pid}
+    else:
+        zombies = [t for t in os.listdir("/proc")
+                   if t.isdigit() and _ppid_stat(int(t)) == (daemon_pid, "Z")]
+        assert zombies == []
     # Empty / missing argv is a clean error too.
     r2 = c.call("agent_spawn", {"argv": []})
     assert r2.get("_is_error") is True and r2.get("code") == "invalid_params"

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 
 import pytest
 
@@ -86,12 +87,27 @@ def empty() -> str:
 
 
 # --------------------------------------------------------------------------
-def test_animation_provenance_preserves_grouped_writer_identity():
+@pytest.fixture
+def provenance_owner(monkeypatch):
+    from services.mcp import daemon_bridge, private_hostd
+
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "1")
+    with private_hostd.private_daemon() as started:
+        assert started or os.environ.get("CHUDWARE_HOSTD_SOCKET"), private_hostd.last_failure
+        owner = daemon_bridge.DaemonClient(writer_group=daemon_bridge._WRITER_GROUP)
+        monkeypatch.setattr(daemon_bridge, "client", lambda: owner)
+        try:
+            yield owner
+        finally:
+            owner.close()
+
+
+def test_animation_provenance_preserves_grouped_writer_identity(provenance_owner):
     """Reading build provenance must not turn a sibling worker into a foreign writer."""
     from services.mcp import cad_animation_tools as anim
     from services.mcp import daemon_bridge
 
-    owner = daemon_bridge.client()
+    owner = provenance_owner
     doc_id = owner.call("doc_new", {"name": "animation_writer_identity"})["doc_id"]
     worker = daemon_bridge.DaemonClient(writer_group=owner.writer_group)
     outsider = daemon_bridge.DaemonClient(writer_group=owner.writer_group + "-outsider")
@@ -151,7 +167,7 @@ def test_recovery_refreshes_remap_without_changing_grouped_writer_identity(monke
     monkeypatch.setattr(cad_common, "_CUR", {"doc_id": None})
     # This daemon has its own short socket path, roots and PID. The package daemon
     # and every document already held by module-scoped fixtures remain untouched.
-    with tempfile.TemporaryDirectory(prefix="cw-remap-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="cw-remap-", dir=None if os.name == "nt" else "/tmp") as directory:
         scratch = Path(directory)
         spawned = private_hostd.spawn_private_daemon(scratch)
         assert spawned is not None, private_hostd.last_failure

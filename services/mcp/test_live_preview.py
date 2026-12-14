@@ -17,7 +17,6 @@ Scratch CHUDWARE_INSTANCE_KEY per test = private daemon, never touches a live on
 from __future__ import annotations
 
 import os
-import signal
 import time
 import uuid
 from pathlib import Path
@@ -51,7 +50,7 @@ def _handoff_snapshot() -> set:
 
 
 @pytest.fixture()
-def scratch_daemon(monkeypatch):
+def scratch_daemon(monkeypatch, scratch_hostd_state):
     key = "pytest-lp-" + uuid.uuid4().hex[:8]
     monkeypatch.setenv("CHUDWARE_INSTANCE_KEY", key)
     monkeypatch.setenv("CHUDWARE_HOSTD_LINGER_SECS", "3")
@@ -60,10 +59,7 @@ def scratch_daemon(monkeypatch):
     pids: list = []
     yield pids
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        daemon_bridge._kill_process(pid)
 
 
 def _gui_client() -> DaemonClient:

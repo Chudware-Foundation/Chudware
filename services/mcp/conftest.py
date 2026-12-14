@@ -81,6 +81,17 @@ def _hermetic_config():
             agent_config._cfg_cache_mtime_ns = None
             shutil.rmtree(tmp, ignore_errors=True)
 
+
+@pytest.fixture
+def scratch_hostd_state(monkeypatch, tmp_path):
+    # On elevated Windows runners Python-created Chudware folders can be owned
+    # by Administrators. Let hostd create its own leaf with the TokenUser owner
+    # and private ACL it requires. Never share the session's state or log.
+    if os.name == "nt":
+        monkeypatch.setenv("APPDATA", str(tmp_path / "state"))
+        monkeypatch.delenv("CHUDWARE_HOSTD_PIPE", raising=False)
+
+
 @pytest.fixture(autouse=True)
 def _no_helper_model_process(monkeypatch, tmp_path):
     """Empty config does not disable OMP autodetection: refuse model processes.
@@ -122,6 +133,8 @@ def _private_engine_daemon(_hermetic_config):
             isolated = stack.enter_context(private_hostd.private_daemon())
         if not isolated and not os.environ.get("CHUDWARE_HOSTD_SOCKET") \
                 and os.environ.get("CHUDWARE_ENGINE_DAEMON") != "0":
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                pytest.fail(f"CI failed to start private hostd: {private_hostd.last_failure}")
             pytest.skip(
                 "services/mcp needs a PRIVATE chudware-hostd and one could not be "
                 f"started ({private_hostd.last_failure}), so this suite would otherwise "
@@ -211,7 +224,9 @@ def pytest_runtest_teardown(item, nextitem):
     ``trylast`` so function-scoped teardown (notably the publish quiesce above) has
     already run and cannot re-touch a doc after the sweep.
     """
-    if _still_inside_mcp(nextitem):
+    # On the last item session fixtures have already released the private
+    # engine. A doc_list then starts a new daemon and locks the Windows log.
+    if nextitem is None or _still_inside_mcp(nextitem):
         return
     from services.mcp import cad_common as _cad_common
     from services.mcp import core_bridge as _cb
