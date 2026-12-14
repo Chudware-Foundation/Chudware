@@ -1,7 +1,7 @@
 HELIX — a curve feature for springs, coils, and threads. A helix emits NO solid by itself.
 Use it as refs.path in a SWEEP to make a spring wire, coil, or thread form.
 
-REQUIRED params: pitch (mm per revolution), height (total axial travel mm).
+REQUIRED params: pitch (mm per revolution) and height (total axial travel mm) or turns.
 REQUIRED ref: base = a datum plane ("plane.top" / "plane.front" / "plane.right") that sets the
 origin and axis of the helix (the coil grows along the plane's normal, i.e. +Z for plane.top).
 
@@ -9,7 +9,7 @@ OPTIONAL params:
   radius       — coil radius (default 10mm). Place the sweep PROFILE circle centered at (radius, 0)
                  on the plane that contains the helix axis (e.g. plane.front if base=plane.top).
   taper        — taper half-angle in degrees (narrows toward the top; 0 = straight cylinder).
-  turns        — number of turns (overrides height = turns × pitch).
+  turns        — number of turns, instead of height (height = turns × pitch; turns wins).
   start_angle  — angular offset of the first point (degrees; default 0).
   ccw          — true/false (default true = counter-clockwise when viewed from +normal).
   shape:"spiral" — flat Archimedean spiral in the base plane instead of a helix. Set `turns`

@@ -1155,6 +1155,79 @@ def test_live_boolean_does_not_discard_third_operand():
     assert result["volume_mm3"] == pytest.approx(64000 - 2 * 500)
 
 
+def _live_part(name, ops):
+    from services.agent.agent_turn import _bind_tool
+    doc = _cb.call("doc_new", {"name": name})["doc_id"]
+    return json.loads(_bind_tool("add_features")(doc_id=doc, ops=ops))
+
+
+@enginetest
+def test_live_mirror_takes_several_bodies():
+    def box(x, size):
+        return {"type": "box", "params": {"length": size, "width": size, "height": size},
+                "at": [x, 0, 0], "merge": False}
+    result = _live_part("mirror_two_bodies", [
+        box(20, 10), box(60, 20), box(100, 5),
+        {"type": "mirror", "params": {"merge": False}, "refs": {"plane": "plane.right", "bodies": [
+            {"kind": "body", "owner_feature": "$0"}, {"kind": "body", "owner_feature": "$1"}]}}])
+    assert result["ok"] is True, result
+    assert result["body_count"] == 5
+    assert result["volume_mm3"] == pytest.approx(2 * 1000 + 2 * 8000 + 125)
+
+
+def _sheet(edge):
+    return [
+        {"type": "sketch", "refs": {"plane": "plane.top"}},
+        {"op": "sketch_add_entity", "sketch": "$0",
+         "entity": {"type": "rectangle", "center": [0, 0], "width": 80, "height": 50}},
+        {"type": "sm_base_flange", "params": {"thickness": 2, "default_bend_radius": 2},
+         "refs": {"profile": [{"kind": "region", "sketch": "$0"}]}},
+        {"type": "sm_edge_flange", "params": {"length": 20, "angle": 90}, "refs": {"edge": edge}}]
+
+
+@enginetest
+def test_live_sheet_metal_wall_takes_an_edge_query():
+    edge = {"of": "edge", "surf": "line", "near": [40, 0, 2], "count": 1}
+    result = _live_part("sheet_wall", _sheet(edge))
+    assert result["ok"] is True, result
+    # The base, the 20 x 2 wall and a quarter ring of inner radius 2 and outer radius 4.
+    bend = 50 * math.pi / 4 * (4 ** 2 - 2 ** 2)
+    assert 8000 < result["volume_mm3"] < 8000 + 50 * 2 * 20 + bend + 1, result
+
+    several = _live_part("sheet_wall_vague", _sheet({"of": "edge", "surf": "line"}))
+    assert several["ok"] is False
+    assert "a bend line is one edge" in several["error"]
+
+
+@enginetest
+@pytest.mark.parametrize("params", [
+    {"radius": 10, "pitch": 6, "height": 24},
+    {"radius": 10, "pitch": 6, "turns": 4},
+    {"radius": 10, "pitch_table": [[0, 6], [4, 6]]},
+])
+def test_live_helix_length_as_height_turns_or_pitch_table(params):
+    result = _live_part("spring", [
+        {"type": "sketch", "refs": {"plane": "plane.front"}},
+        {"op": "sketch_add_entity", "sketch": "$0",
+         "entity": {"type": "circle", "center": [10, 0], "radius": 1}},
+        {"type": "helix", "params": params, "refs": {"base": "plane.top"}},
+        {"type": "sweep", "params": {"mode": "new"},
+         "refs": {"profile": [{"kind": "region", "sketch": "$0"}], "path": "$2"}}])
+    assert result["ok"] is True, result
+    # A circle held in the axial plane sweeps its area times its path around the axis.
+    assert result["volume_mm3"] == pytest.approx(math.pi * 2 * math.pi * 10 * 4, rel=5e-3)
+
+
+@enginetest
+def test_live_flat_spiral_needs_turns_not_height():
+    spiral = {"shape": "spiral", "radius": 5, "pitch": 2}
+    assert _live_part("spiral", [{"type": "helix", "params": {**spiral, "turns": 3},
+                                  "refs": {"base": "plane.top"}}])["ok"] is True
+    missing = _live_part("spiral_bad", [{"type": "helix", "params": {**spiral, "height": 5},
+                                         "refs": {"base": "plane.top"}}])
+    assert missing["ok"] is False and "turns" in missing["error"]
+
+
 @enginetest
 def test_live_unknown_rib_parameter_is_refused(live):
     add_features, doc = live

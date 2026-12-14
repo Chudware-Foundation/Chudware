@@ -51,7 +51,9 @@ for profile in "$@"; do
     esac
 done
 
-dnf -y install --setopt=install_weak_deps=False "${packages[@]}"
+# tsflags= also installs documentation: some packages keep their licence text there, and
+# packaging/collect_licenses.py ships it.
+dnf -y install --setopt=install_weak_deps=False --setopt=tsflags= "${packages[@]}"
 # The base image ships zstd already, and installing the list above can pull in a
 # newer libzstd without touching it; the old binary then refuses the new library.
 dnf -y upgrade --setopt=install_weak_deps=False zstd libzstd

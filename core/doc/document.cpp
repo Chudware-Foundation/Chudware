@@ -6765,32 +6765,32 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 st.ok = true;
 
             } else if (type == "boolean") {
-                // One target `a` and one or more tools, applied in turn. For fuse/common every
-                // body is equal, so extra targets join the tools; a cut makes one body, so it
-                // takes one target.
+                // One or more tools, applied in turn. For fuse/common every body is equal, so
+                // extra targets join the tools; a cut makes one body per target.
                 const std::string op = req_str(feat, "op");
-                const std::string a_id = req_str(feat, "a");
+                std::vector<std::string> target_ids{req_str(feat, "a")};
                 std::vector<std::string> tool_ids{req_str(feat, "b")};
-                if (op == "cut" && feat.contains("more_targets"))
-                    throw std::runtime_error(
-                        "boolean: refs.targets lists " +
-                        std::to_string(feat["more_targets"].size() + 1) + " bodies, but a subtract "
-                        "cuts one target. Add one subtract per target, with keep_tools:true on "
-                        "all but the last");
-                for (const char* slot : {"more_targets", "more_tools"})
-                    if (auto more = feat.find(slot); more != feat.end())
-                        for (const json& extra : *more) {
-                            const std::string extra_id = extra.get<std::string>();
-                            if (extra_id.empty())
-                                throw std::runtime_error("boolean: a listed body is not a body "
-                                                         "selector or feature id");
-                            if (std::find(tool_ids.begin(), tool_ids.end(), extra_id) ==
-                                tool_ids.end())
-                                tool_ids.push_back(extra_id);
-                        }
+                auto add_bodies = [&](const char* slot, std::vector<std::string>& ids) {
+                    auto more = feat.find(slot);
+                    if (more == feat.end()) return;
+                    for (const json& extra : *more) {
+                        const std::string extra_id = extra.get<std::string>();
+                        if (extra_id.empty())
+                            throw std::runtime_error("boolean: a listed body is not a body "
+                                                     "selector or feature id");
+                        if (std::find(ids.begin(), ids.end(), extra_id) == ids.end())
+                            ids.push_back(extra_id);
+                    }
+                };
+                add_bodies("more_targets", op == "cut" ? target_ids : tool_ids);
+                add_bodies("more_tools", tool_ids);
+                for (const std::string& target : target_ids)
+                    if (std::find(tool_ids.begin(), tool_ids.end(), target) != tool_ids.end())
+                        throw std::runtime_error("boolean: body '" + target +
+                                                 "' is listed as both a target and a tool");
                 const auto keep = feat.find("keep_tools");
                 const bool keep_tools = keep != feat.end() && keep->is_boolean() && keep->get<bool>();
-                std::vector<std::string> operands{a_id};
+                std::vector<std::string> operands = target_ids;
                 operands.insert(operands.end(), tool_ids.begin(), tool_ids.end());
                 // NO SILENT WRONG GEOMETRY: a boolean operand whose body was already CONSUMED by
                 // an earlier merge (a default-mode "boss" primitive fuses into the running body
@@ -6815,56 +6815,61 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             "boolean: operand '" + opnd + "' was already merged into another body "
                             "(a default primitive fuses with mode:\"boss\") — " + fix);
                     }
-                TopoDS_Shape out = require_solid(results, a_id, "a");
-                for (const std::string& tool_id : tool_ids) {
-                    const TopoDS_Shape& b = require_solid(results, tool_id, "b");
-                    if (op == "fuse")        out = ::geom::fuse_unify(out, b);  // skip unify if no section edges
-                    else if (op == "cut")    out = ::geom::cut_unify(out, b);
-                    else if (op == "common") out = ::geom::common(out, b);
-                    else throw std::runtime_error(
-                        "unknown boolean op '" + op + "'. Boolean ops: fuse, cut, common");
-                    if (out.IsNull())
-                        throw std::runtime_error("boolean '" + op + "' produced an empty shape");
-                }
-
-                if (op == "fuse") {
-                    // NO SILENT DISJOINT FUSE (issue #8): the BOOLEAN contract in
-                    // ops_cheatsheet.md promises a fuse produces ONE connected solid. Two
-                    // operands that don't intersect or touch still pass BRepAlgoAPI_Fuse's
-                    // IsDone() — OCCT happily returns a >1-solid compound — so mirror the
-                    // disjoint check the cut/intersect branch below already applies instead of
-                    // silently accepting a multi-body "fuse".
-                    int nsolids = 0;
-                    for (TopExp_Explorer sx(out, TopAbs_SOLID); sx.More(); sx.Next()) ++nsolids;
-                    if (nsolids != 1)
-                        throw std::runtime_error(
-                            "boolean: fuse produced " + std::to_string(nsolids) +
-                            " disjoint solids (operands must intersect or touch)");
-                } else {
-                    // subtract / intersect: the oracle (boolean.py) calls getattr(result,
-                    // "volume", 0.0) <= 1e-9 -> FAIL. build123d's `volume` attribute is
-                    // None/0 on a multi-solid ShapeList, so a cut/intersect that yields >1
-                    // DISJOINT solid is treated by the oracle as an empty result. Reproduce
-                    // exactly: a disjoint subtract/intersect fails (leaving the inputs).
-                    int nsolids = 0;
-                    for (TopExp_Explorer sx(out, TopAbs_SOLID); sx.More(); sx.Next()) ++nsolids;
-                    if (nsolids != 1)
-                        throw std::runtime_error(
-                            std::string("boolean: ") + (op == "cut" ? "subtract" : "intersect") +
-                            " produced an empty body");
+                std::vector<TopoDS_Shape> made;
+                for (const std::string& target : target_ids) {
+                    TopoDS_Shape out = require_solid(results, target, "a");
+                    for (const std::string& tool_id : tool_ids) {
+                        const TopoDS_Shape& b = require_solid(results, tool_id, "b");
+                        if (op == "fuse")        out = ::geom::fuse_unify(out, b);  // skip unify if no section edges
+                        else if (op == "cut")    out = ::geom::cut_unify(out, b);
+                        else if (op == "common") out = ::geom::common(out, b);
+                        else throw std::runtime_error(
+                            "unknown boolean op '" + op + "'. Boolean ops: fuse, cut, common");
+                        if (out.IsNull())
+                            throw std::runtime_error("boolean '" + op + "' produced an empty shape");
+                    }
+                    if (op == "fuse") {
+                        // NO SILENT DISJOINT FUSE (issue #8): the BOOLEAN contract in
+                        // ops_cheatsheet.md promises a fuse produces ONE connected solid. Two
+                        // operands that don't intersect or touch still pass BRepAlgoAPI_Fuse's
+                        // IsDone() — OCCT happily returns a >1-solid compound — so mirror the
+                        // disjoint check the cut/intersect branch below already applies instead of
+                        // silently accepting a multi-body "fuse".
+                        int nsolids = 0;
+                        for (TopExp_Explorer sx(out, TopAbs_SOLID); sx.More(); sx.Next()) ++nsolids;
+                        if (nsolids != 1)
+                            throw std::runtime_error(
+                                "boolean: fuse produced " + std::to_string(nsolids) +
+                                " disjoint solids (operands must intersect or touch)");
+                    } else {
+                        // subtract / intersect: the oracle (boolean.py) calls getattr(result,
+                        // "volume", 0.0) <= 1e-9 -> FAIL. build123d's `volume` attribute is
+                        // None/0 on a multi-solid ShapeList, so a cut/intersect that yields >1
+                        // DISJOINT solid is treated by the oracle as an empty result. Reproduce
+                        // exactly: a disjoint subtract/intersect fails (leaving the inputs).
+                        int nsolids = 0;
+                        for (TopExp_Explorer sx(out, TopAbs_SOLID); sx.More(); sx.Next()) ++nsolids;
+                        if (nsolids != 1)
+                            throw std::runtime_error(
+                                std::string("boolean: ") + (op == "cut" ? "subtract" : "intersect") +
+                                " produced an empty body");
+                    }
+                    made.push_back(out);
                 }
                 if (op != "common")
                     for (const std::string& tool_id : tool_ids)
                         record_tool(id, op == "cut" ? "cut" : "add",
                                     require_solid(results, tool_id, "b"));
 
-                // The target became the result; the tools survive only with keep_tools.
-                consumed.insert(a_id);
+                // Each target became a result; the tools survive only with keep_tools.
+                consumed.insert(target_ids.begin(), target_ids.end());
                 if (!keep_tools) consumed.insert(tool_ids.begin(), tool_ids.end());
-                source_of[id] = a_id;  // owner-map: result derives from the first target
-
-                results[id] = SolidResult{out};
-                solid_order.push_back(id);
+                for (std::size_t k = 0; k < made.size(); ++k) {
+                    const std::string pid = made.size() == 1 ? id : id + "#" + std::to_string(k);
+                    source_of[pid] = target_ids[k];  // owner-map: result derives from its target
+                    results[pid] = SolidResult{made[k]};
+                    solid_order.push_back(pid);
+                }
                 st.ok = true;
 
             } else if (type == "fillet" || type == "chamfer") {
@@ -7492,15 +7497,24 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // The plane comes from a FACE SELECTOR ({"kind":"face",...} resolved
                 // against the body's live topology) or an explicit plane_point/normal —
                 // the simplified id-ref port of engine/doc/features/pattern.py::compile_mirror.
-                std::string body_id = body_ref(feat);
-                if (auto picked = feat.find("bodies");
-                    picked != feat.end() && picked->is_array() && !picked->empty()) {
-                    if (picked->size() > 1)
-                        throw std::runtime_error(
-                            "mirror: refs.bodies lists " + std::to_string(picked->size()) +
-                            " bodies, but a mirror takes one. Add one mirror per body");
-                    body_id = selector_owner_id(picked->front());
-                }
+                std::vector<std::string> body_ids;
+                if (auto picked = feat.find("bodies"); picked != feat.end() && picked->is_array())
+                    for (const json& one : *picked) {
+                        const std::string picked_id = selector_owner_id(one);
+                        if (picked_id.empty())
+                            throw std::runtime_error("mirror: refs.bodies: " + one.dump() +
+                                                     " is not a body selector or feature id");
+                        if (consumed.count(picked_id)) {
+                            const std::string owner = live_owner_of(picked_id).second;
+                            throw std::runtime_error(
+                                "mirror: body '" + picked_id + "' was merged into another body" +
+                                (owner.empty() ? "" : "; it currently lives in body '" + owner + "'"));
+                        }
+                        if (std::find(body_ids.begin(), body_ids.end(), picked_id) == body_ids.end())
+                            body_ids.push_back(picked_id);
+                    }
+                if (body_ids.empty()) body_ids.push_back(body_ref(feat));
+                const std::string& body_id = body_ids.front();
                 if (body_id.empty())
                     throw std::runtime_error(type + ": no body ref and no current body");
                 const TopoDS_Shape& body = require_solid(results, body_id, "body");
@@ -7568,29 +7582,32 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     solid_order.push_back(id);
                     st.ok = true;
                 } else {
-                    TopoDS_Shape reflected = ::geom::mirror_copy(body, point, normal);
-                    if (reflected.IsNull())
-                        throw std::runtime_error("mirror produced an empty reflection");
-
                     const bool merge = feat.value("merge", true);
-                    if (merge) {
-                        // Union the reflection into the body; the body is consumed (the
-                        // merged solid is its new current state in the tree). build123d's
-                        // mirror merge runs .clean() (UnifySameDomain), so the seam where
-                        // the two flush halves meet collapses — match the face count.
-                        TopoDS_Shape out = ::geom::fuse_unify(body, reflected);
-                        if (out.IsNull())
-                            throw std::runtime_error("mirror union (fuse) produced an empty shape");
-                        consumed.insert(body_id);
-                        results[id] = SolidResult{out};
+                    for (std::size_t k = 0; k < body_ids.size(); ++k) {
+                        const std::string pid =
+                            body_ids.size() == 1 ? id : id + "#" + std::to_string(k);
+                        const TopoDS_Shape original = require_solid(results, body_ids[k], "body");
+                        TopoDS_Shape reflected = ::geom::mirror_copy(original, point, normal);
+                        if (reflected.IsNull())
+                            throw std::runtime_error("mirror produced an empty reflection");
+                        if (merge) {
+                            // Union the reflection into the body; the body is consumed (the
+                            // merged solid is its new current state in the tree). build123d's
+                            // mirror merge runs .clean() (UnifySameDomain), so the seam where
+                            // the two flush halves meet collapses — match the face count.
+                            TopoDS_Shape out = ::geom::fuse_unify(original, reflected);
+                            if (out.IsNull())
+                                throw std::runtime_error("mirror union (fuse) produced an empty shape");
+                            consumed.insert(body_ids[k]);
+                            results[pid] = SolidResult{out};
+                        } else {
+                            // The reflection is a NEW standalone body; the original body is
+                            // NOT consumed, so BOTH survive.
+                            results[pid] = SolidResult{reflected};
+                        }
                         record_tool(id, "add", reflected);
-                    } else {
-                        // The reflection is a NEW standalone body; the original body is
-                        // NOT consumed, so BOTH survive.
-                        results[id] = SolidResult{reflected};
-                        record_tool(id, "add", reflected);
+                        solid_order.push_back(pid);
                     }
-                    solid_order.push_back(id);
                     st.ok = true;
                 }
 
@@ -9439,8 +9456,19 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto edge_it = feat.find("edge");
                 if (edge_it == feat.end())
                     throw std::runtime_error(type + ": refs.edge is required (the bend line)");
-                chudware::doc::EdgePicks picks =
-                    chudware::doc::resolve_edge_picks(body, *edge_it);
+                chudware::doc::EdgePicks picks;
+                if (chudware::doc::is_geom_query(*edge_it)) {
+                    chudware::doc::QueryPicks qp =
+                        chudware::doc::resolve_geom_query(body, *edge_it);
+                    if (!qp.error.empty()) throw std::runtime_error(type + ": " + qp.error);
+                    if (qp.edges.size() != 1)
+                        throw std::runtime_error(
+                            type + ": the edge query matched " + std::to_string(qp.edges.size()) +
+                            " edges, but a bend line is one edge; add near:[x,y,z] and count:1");
+                    picks.edges = std::move(qp.edges);
+                } else {
+                    picks = chudware::doc::resolve_edge_picks(body, *edge_it);
+                }
                 if (!picks.dangling.empty()) {
                     std::string msg = type + ": edge selector dangling: ";
                     for (std::size_t k = 0; k < picks.dangling.size(); ++k) {
@@ -9586,19 +9614,21 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (position == "material_inside")       x0 = -(inner_radius + thickness);
                     else if (position == "material_outside") x0 = -inner_radius;
                     else                                     x0 = 0.0;
-                    double pre_run = -x0;
-                    if (pre_run < 0) pre_run = 0.0;
-                    const double start_x = x0;
                     const double start_y = -thickness / 2.0;
+                    // The first bend starts at the position's setback, like an edge flange's.
+                    sheet = ::geom::sm_trim_to_bend(
+                        body, fr.p_start, fr.e_dir, fr.length_dir, fold_dir, fr.edge_length,
+                        thickness, inner_radius, position);
+                    if (sheet.IsNull())
+                        throw std::runtime_error("sm_jog: the sheet is too short for this bend radius and position");
                     std::vector<::geom::StripOp> ops = {
-                        {::geom::StripOp::Run, pre_run + thickness, 0.0, true},
                         {::geom::StripOp::Bend, angle_deg, Rc, true},
                         {::geom::StripOp::Run, connector, 0.0, true},
                         {::geom::StripOp::Bend, angle_deg, Rc, false},
                         {::geom::StripOp::Run, wall, 0.0, true}};
                     tool = ::geom::sm_strip_from_centerline(
                         fr.p_start, fr.e_dir, fr.length_dir, fold_dir, fr.edge_length,
-                        thickness, ops, start_x, start_y);
+                        thickness, ops, x0, start_y);
                     rec_angle = angle_deg; rec_radius = inner_radius; rec_wall = wall;
                     rec_position = position;
                     // Record the two actual tangent frames. The second bend
@@ -9610,7 +9640,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     first.bend_allowance = ::geom::sm_bend_allowance(
                         angle_deg, inner_radius, thickness, k_factor);
                     first.wall_length = connector; first.position = "bend_outside";
-                    first.p_start = fr.p_start + fr.length_dir * (start_x + pre_run + thickness);
+                    first.p_start = fr.p_start + fr.length_dir * x0;
                     first.p_end = first.p_start + fr.e_dir * fr.edge_length;
                     first.e_dir = fr.e_dir; first.length_dir = fr.length_dir;
                     first.fold_dir = fold_dir;

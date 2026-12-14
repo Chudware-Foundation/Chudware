@@ -1130,7 +1130,8 @@ if(CHUDWARE_WITH_OCCT)
     unset(${_dead} CACHE)
   endforeach()
 
-  if(WIN32)
+  # lib3mf's Linux SDK is x86-64 only.
+  if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"))
     set(_subdep_default ON)
   else()
     set(_subdep_default OFF)

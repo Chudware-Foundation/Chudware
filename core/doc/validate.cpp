@@ -185,7 +185,7 @@ const std::map<string, FeatureSpec> FEATURE_TYPES = {
     {"loft", {{"mode"}, {{"sections", RefForm::SelList, true},
                          {"centerline", RefForm::SelOrDatum, false},
                          {"guides", RefForm::SelList, false}}}},
-    {"helix", {{"pitch", "height"}, {{"base", RefForm::SelOrDatum, true}}}},
+    {"helix", {{}, {{"base", RefForm::SelOrDatum, true}}}},
     // thread: cut a real helical ISO-60° thread into a cylindrical face. `length` (the
     // thread run, mm) is OPTIONAL — blank/omitted means the thread spans the whole
     // cylindrical face (the compiler derives the run from the face's axial extent). The
@@ -1726,6 +1726,18 @@ vector<string> validate_feature(const json& f, const string& where,
                     errs.push_back(where + ".params.angle: required for distance_angle chamfer");
             }
         }
+    }
+
+    if (ftype == "helix" && !params.contains("pitch_table")) {
+        // A pitch table carries its own pitch and length; `turns` sets the height, and a flat
+        // spiral has turns instead of one.
+        if (!params.contains("pitch")) errs.push_back(where + ".params.pitch: required for helix");
+        const json& shape = get(params, "shape");
+        const bool spiral = truthy(get(params, "spiral")) ||
+                            (shape.is_string() && shape.get<string>() == "spiral");
+        if (!params.contains("turns") && (spiral || !params.contains("height")))
+            errs.push_back(where + (spiral ? ".params.turns: required for a spiral"
+                                           : ".params.height: required for helix"));
     }
 
     // Known ref slots.

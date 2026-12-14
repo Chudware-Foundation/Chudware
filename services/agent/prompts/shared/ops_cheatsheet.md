@@ -250,8 +250,8 @@ its own detailed cheatsheet; the essentials to invoke them:
   SHEET METAL (sm_*) — a folded constant-thickness part. sm_base_flange {thickness}, refs.profile =
     [region], makes the flat base AND marks the part as sheet metal; then bend walls off its straight
     top-rim edges with sm_edge_flange {length,angle} / sm_hem {hem_type} / sm_jog {offset,angle}, each
-    refs.edge = ONE straight edge on a thickness face — query_geometry({"of":"edge","surf":"line",
-    "near":[x,y,z],"count":1}) FIRST and pass the RESOLVED match back (this slot rejects a bare query).
+    refs.edge = ONE straight edge on a thickness face, e.g. {"of":"edge","surf":"line",
+    "near":[x,y,z],"count":1}.
     Model reliefs with editable through-cuts; add sm_flat_pattern before export_flat_dxf for
     OUTLINE/BEND/CUTS layers, then suppress it to leave the part folded. Detail: cad_guide("sheetmetal") and cad_guide("sm_relief").
   WELDMENTS (weld_*) — a frame of stock members. Sketch the centerline PATH, then weld_member

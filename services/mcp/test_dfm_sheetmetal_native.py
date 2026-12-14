@@ -191,8 +191,10 @@ TEARDROP = 0.9 * 1.5 * (1 - math.cos(math.radians(235))) / -math.sin(math.radian
     ("sm_hem", {"hem_type": "closed", "radius": 0.75}, 7.5, [(180, 0.75)]),
     ("sm_hem", {"hem_type": "open"}, 7.5, [(180, 1.5)]),
     ("sm_hem", {"hem_type": "teardrop"}, TEARDROP, [(235, 1.5)]),
-    # One thickness of lead-in, the riser that makes up the 10 mm step, and the end wall.
-    ("sm_jog", {}, 1.5 + (10 - 2 * 2.25) + 20, [(90, 1.5), (90, 1.5)]),
+    # The sheet cut back to the bend, the riser that makes up the 10 mm step, and the end wall.
+    *[("sm_jog", {"position": position}, -setback + (10 - 2 * 2.25) + 20, [(90, 1.5), (90, 1.5)])
+      for position, setback in (("material_inside", 3.0), ("material_outside", 1.5),
+                                ("bend_outside", 0.0))],
 ])
 def test_hems_and_jogs_keep_thickness_and_flatten(kind, params, straight, bends, z, flip):
     doc = cb.call("doc_new", {"kind": "part", "name": "hem_jog", "internal": True})["doc_id"]
@@ -202,6 +204,16 @@ def test_hems_and_jogs_keep_thickness_and_flatten(kind, params, straight, bends,
         assert all(s.get("ok") for s in added["rebuild"]["feature_status"]), added
         folded = 40 + straight + sum(math.radians(a) * (r + 0.75) for a, r in bends)
         assert _volume(doc) == pytest.approx(60 * 1.5 * folded, rel=1e-6)
+        if kind == "sm_jog":
+            # material_inside puts the riser's outer face on the picked edge, at y = 20.
+            # The riser's two faces are the only upright ones between the bends (y 18 to 24).
+            risers = [m["centroid"][1] for toward in (1, -1)
+                      for m in cb.call("doc_query", {"doc_id": doc, "query": {
+                          "of": "face", "surf": "plane", "normal": [0, toward, 0]}})["matches"]
+                      if 18 < m["centroid"][1] < 24]
+            outer = {"material_inside": 20.0, "material_outside": 21.5,
+                     "bend_outside": 23.0}[params["position"]]
+            assert sorted(risers) == pytest.approx([outer - 1.5, outer]), risers
         records = cb.call("eval_sheet_metal_bends", {"doc_id": doc})["records"]
         flat = cb.call("doc_apply_ops", {"doc_id": doc, "ops": [cb.feat("sm_flat_pattern", "flat", {}, {})]})
         assert all(s.get("ok") for s in flat["rebuild"]["feature_status"]), flat

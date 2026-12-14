@@ -1083,7 +1083,13 @@ Amends "Patterns & mirror — tool-body semantics":
 Amends `boolean`:
 
 - `refs.tools` takes any number of bodies, applied in turn to the target. `combine` and
-  `intersect` also take several `refs.targets`; `subtract` takes one.
+  `intersect` also take several `refs.targets`; `subtract` makes one result per target.
 - `keep_tools: true` leaves the tool bodies in the part. The target is always replaced by the
   result.
-- `mirror` takes one body in `refs.bodies`; without it, the current body.
+- `mirror` reflects every body in `refs.bodies`, or the current body without it.
+- A feature that makes several bodies names them `<id>#0`, `<id>#1`, … in list order.
+- `sm_edge_flange`, `sm_hem` and `sm_jog` accept a geometry query in `refs.edge`; it must match
+  exactly one edge.
+- `helix` needs `pitch` with `height` or `turns`; `turns` alone for a spiral; or a `pitch_table`.
+- `sm_jog` `position` places the riser as `sm_edge_flange` places its wall: the sheet is cut back
+  to where the first bend starts. Before, all three values built the same shape.

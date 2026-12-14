@@ -5456,8 +5456,10 @@ TEST_CASE("patterns and mirror copy every listed feature, in build order") {
         CAPTURE(listed.dump());
         const auto check = [&](const CompileResult& r, int copies) {
             for (const auto& s : r.statuses) CHECK_MESSAGE(s.ok, s.id << " " << s.error);
-            // The compile summary rounds to five figures; one copy changes it by 0.4%.
-            CHECK(r.volume == doctest::Approx(plate + copies * (boss - bore)).epsilon(2e-5));
+            // r.volume comes from the display mesh, so measure the exact solid.
+            REQUIRE(r.shapes.size() == 1);
+            CHECK(exact_shape_volume(r.shapes[0]) ==
+                  doctest::Approx(plate + copies * (boss - bore)).epsilon(1e-9));
         };
         check(build("mirror", json::object(), {{"plane", "plane.right"}}, listed), 2);
         check(build("linear_pattern", {{"count1", 3}, {"spacing1", -25}},
@@ -5502,9 +5504,12 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     REQUIRE(listed.ok);
     CHECK(listed.volume == doctest::Approx(65000.0));
 
+    // Subtracting one body from two makes two results: each small cube loses its inner half.
     const CompileResult two = build("subtract", both, main, false);
-    REQUIRE_FALSE(two.ok);
-    CHECK(two.statuses.back().error.find("one subtract per target") != std::string::npos);
+    REQUIRE(two.ok);
+    CHECK(two.body_count == 2);
+    CHECK(two.volume == doctest::Approx(1000.0));
+    CHECK_FALSE(build("subtract", both, both, false).ok);
 }
 
 TEST_CASE("mirror reflects the picked body, not the latest one") {
@@ -5523,8 +5528,8 @@ TEST_CASE("mirror reflects the picked body, not the latest one") {
     for (const auto& s : r.statuses) CHECK_MESSAGE(s.ok, s.id << " " << s.error);
     CHECK(r.volume == doctest::Approx(2 * 1000.0 + 8000.0));
     const CompileResult both = build(json::array({small, large}));
-    REQUIRE_FALSE(both.ok);
-    CHECK(both.statuses.back().error.find("one mirror per body") != std::string::npos);
+    REQUIRE(both.ok);
+    CHECK(both.volume == doctest::Approx(2 * 1000.0 + 2 * 8000.0));
 }
 
 // N4 (normalize alignment). The mirror's `refs.features` maps to a single `seed` whether

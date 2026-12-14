@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Gather the licence texts of everything the Windows installer carries into one folder.
+"""Gather the licence texts of everything the installers carry into one folder.
 
 Run with the release Python, whose installed packages are the ones inside the sidecars:
 
     collect_licenses.py --build-dir build/windows-occt --host-build-dir host/build-win \\
         --cef-dir <CEF SDK> --out <host bin>/licenses
+
+The Linux packages also carry libraries of the build host's distribution. List the files they
+were copied from in --system-libs, one path per line; the RPM database names their licences.
 
 Fails if the licence of a component that must be present is missing.
 """
@@ -15,6 +18,7 @@ import argparse
 import importlib.metadata
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -22,8 +26,9 @@ LICENSE_NAME = re.compile(r"^(licen[cs]e|copying|notice|thirdpartynotices|occt_l
 SOURCE_SUFFIXES = {".py", ".pyc", ".c", ".h", ".cpp", ".hpp", ".js", ".ts"}
 # The only members of the OCCT third-party pack the installer ships.
 OCCT_PACK = ("ffmpeg", "freeimage", "freetype", "jemalloc", "openvr", "tbb")
-REQUIRED = ("cef", "opencascade", "freeimage", "freetype", "tbb", "ffmpeg", "jemalloc", "openvr",
-            "lib3mf", "onnxruntime", "imgui", "glfw", "eigen", "opennurbs", "python/numpy")
+REQUIRED = ("cef", "opencascade", "lib3mf", "onnxruntime", "imgui", "glfw", "eigen", "opennurbs",
+            "python/numpy")
+REQUIRED_WINDOWS = ("freeimage", "freetype", "tbb", "ffmpeg", "jemalloc", "openvr")
 # Upstream's OCCT pack and lib3mf archive leave these texts out, so they are kept here.
 REPO_TEXTS = REPO / "packaging" / "licenses"
 
@@ -39,7 +44,42 @@ def dependency_name(directory: Path) -> str:
     return re.sub(r"(-git-[0-9a-f]+|-src|-\d[\d.]*.*|-vc14.*)$", "", directory.name).lower()
 
 
-def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path) -> None:
+def _rpm(*args: str) -> list[str]:
+    return subprocess.run(["rpm", *args], check=True, capture_output=True, text=True).stdout.splitlines()
+
+
+def collect_system(libraries: list[Path], out: Path) -> None:
+    """Licence texts of the distribution packages `libraries` belong to, in a folder each."""
+    if not libraries:
+        raise SystemExit("--system-libs lists no libraries")
+    siblings: dict[str, list[str]] = {}
+    for line in _rpm("-qa", "--qf", "%{SOURCERPM} %{NAME}.%{ARCH}\n"):
+        source, _, package = line.partition(" ")
+        siblings.setdefault(source, []).append(package)
+    missing = []
+    for source in sorted({line for library in libraries
+                          for line in _rpm("-qf", "--qf", "%{SOURCERPM}\n", str(library.resolve()))}):
+        # A split package keeps its licence in one of the packages built with it.
+        texts = [Path(text) for package in siblings[source]
+                 for text in _rpm("-q", "--licensefiles", package)]
+        # Some packages file theirs under documentation instead.
+        texts += [Path(text) for package in siblings[source]
+                  for text in _rpm("-qd", package) if LICENSE_NAME.match(Path(text).name)]
+        texts = [text for text in texts if text.is_file()]
+        name = source.removesuffix(".src.rpm").rsplit("-", 2)[0].lower()
+        if not texts:
+            missing.append(name)
+            continue
+        (out / name).mkdir(parents=True, exist_ok=True)
+        for text in texts:
+            shutil.copyfile(text, out / name / text.name)
+    if missing:
+        raise SystemExit(f"no licence text found for the system packages: {', '.join(missing)}; "
+                         "install them with their documentation (dnf --setopt=tsflags=)")
+
+
+def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path,
+            system_libraries: list[Path] | None = None) -> None:
     if out.exists():
         shutil.rmtree(out)
     for root in (build_dir / "_deps", build_dir / "authenticated-source", host_build_dir / "_deps"):
@@ -57,7 +97,11 @@ def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path) -> 
     (out / "cef").mkdir(parents=True, exist_ok=True)
     for name in ("LICENSE.txt", "CREDITS.html"):
         shutil.copyfile(cef_dir / name, out / "cef" / name)
+    if system_libraries is not None:
+        collect_system(system_libraries, out)
     for directory in sorted(REPO_TEXTS.iterdir()):
+        if system_libraries is not None and directory.name in OCCT_PACK:
+            continue
         shutil.copytree(directory, out / directory.name, dirs_exist_ok=True)
     for name, source in (("glad", "extern/glad"), ("earcut", "extern/mapbox"), ("fonts", "assets/fonts")):
         copy_texts(REPO / source, out / name)
@@ -72,7 +116,8 @@ def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path) -> 
                 target = out / "python" / name
                 target.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, target / entry.name)
-    missing = [name for name in REQUIRED if not any((out / name).glob("*"))]
+    required = REQUIRED if system_libraries is not None else REQUIRED + REQUIRED_WINDOWS
+    missing = [name for name in required if not any((out / name).glob("*"))]
     if missing:
         raise SystemExit(f"no licence text found for: {', '.join(missing)}")
     print(f"collected {sum(p.is_file() for p in out.rglob('*'))} licence texts into {out}")
@@ -82,8 +127,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("--build-dir", "--host-build-dir", "--cef-dir", "--out"):
         parser.add_argument(option, type=Path, required=True)
+    parser.add_argument("--system-libs", type=Path)
     args = parser.parse_args()
-    collect(args.build_dir, args.host_build_dir, args.cef_dir, args.out)
+    libraries = None if args.system_libs is None else [
+        Path(line) for line in args.system_libs.read_text(encoding="utf-8").splitlines() if line]
+    collect(args.build_dir, args.host_build_dir, args.cef_dir, args.out, libraries)
 
 
 if __name__ == "__main__":

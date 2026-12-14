@@ -369,9 +369,13 @@ def _render_all(means, cov6, opacity, views, work, deadline):
     finally:
         for proc in processes:
             if proc.poll() is None:
-                try:
-                    os.killpg(proc.pid, 9)
-                except OSError:
+                # Windows has no process groups; the workers start no children of their own.
+                if hasattr(os, "killpg"):
+                    try:
+                        os.killpg(proc.pid, 9)
+                    except OSError:
+                        proc.kill()
+                else:
                     proc.kill()
                 proc.wait()
             if proc.stderr:

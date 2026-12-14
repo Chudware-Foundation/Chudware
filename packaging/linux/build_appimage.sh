@@ -528,6 +528,14 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
                  "$APPDIR/usr/bin/chudware-hostd"; do
             [ -e "$s" ] && SEEDS+=("$s")
         done
+        # Where each bundled system library came from: collect_licenses.py takes its package's
+        # licence from there.
+        SYSTEM_LIBS="$OUT/system-libs.txt"
+        : > "$SYSTEM_LIBS"
+        bundle_system_lib() {
+            cp -L "$1" "$2"
+            printf '%s\n' "$1" >> "$SYSTEM_LIBS"
+        }
         echo "==> bundling engine runtime closure (OCCT 7.9 + deps) into usr/lib"
         while read -r dep; do
             [ -f "$dep" ] || continue
@@ -535,7 +543,7 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
             is_excluded "$base" && continue
             is_locally_excluded "$base" && continue
             [ -e "$APPDIR/usr/lib/$base" ] && continue
-            cp -L "$dep" "$APPDIR/usr/lib/$base"
+            bundle_system_lib "$dep" "$APPDIR/usr/lib/$base"
         done < <(ldd "${SEEDS[@]}" 2>/dev/null | awk '/=> \//{print $3}' | sort -u)
 
         for lib in "$APPDIR"/usr/lib/*.so*; do
@@ -543,7 +551,7 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
             patchelf --replace-needed libflexiblas.so.3 "$(basename "$OPENBLAS")" "$lib"
             for dep in "$OPENBLAS" $(ldd "$OPENBLAS" | awk '/=> \//{print $3}'); do
                 base="$(basename "$dep")"
-                is_excluded "$base" || [ -e "$APPDIR/usr/lib/$base" ] || cp -L "$dep" "$APPDIR/usr/lib/$base"
+                is_excluded "$base" || [ -e "$APPDIR/usr/lib/$base" ] || bundle_system_lib "$dep" "$APPDIR/usr/lib/$base"
             done
             echo "==> $(basename "$lib"): FlexiBLAS replaced by the bundled $(basename "$OPENBLAS")"
         done
@@ -557,8 +565,8 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         CXXRT="$APPDIR/usr/lib/cxxrt-${cxx_real##*.so.6.0.}"
         case "$CXXRT" in *cxxrt-*[!0-9]*) echo "error: unexpected C++ runtime $cxx_real" >&2; exit 1 ;; esac
         mkdir -p "$CXXRT"
-        cp -L "$cxx" "$CXXRT/libstdc++.so.6"
-        cp -L "$gcc_s" "$CXXRT/libgcc_s.so.1"
+        bundle_system_lib "$cxx" "$CXXRT/libstdc++.so.6"
+        bundle_system_lib "$gcc_s" "$CXXRT/libgcc_s.so.1"
         echo "==> bundled C++ runtime $(basename "$cxx_real")"
 
         ntk=$(find "$APPDIR/usr/lib" -name 'libTK*.so.*' | wc -l)
@@ -619,12 +627,18 @@ cp "$REPO/services/agent/prompts/omp_cad_system.md" "$APPDIR/usr/bin/omp_cad_sys
 
 cp "$REPO/LICENSE" "$APPDIR/LICENSE"
 cp "$REPO/THIRD_PARTY_NOTICES.md" "$APPDIR/THIRD_PARTY_NOTICES.md"
+CEF_SDK="$(sed -n 's/^CEF_ROOT:[A-Z]*=//p' "$HOST_BUILD/CMakeCache.txt")"
+release_python "$REPO/packaging/collect_licenses.py" \
+    --build-dir "$(dirname "$(dirname "$LIBCHUDWARE")")" --host-build-dir "$HOST_BUILD" \
+    --cef-dir "$CEF_SDK" --system-libs "$SYSTEM_LIBS" --out "$APPDIR/licenses"
+rm "$SYSTEM_LIBS"
 cat > "$APPDIR/README" <<'EOF'
 Chudware AppImage
 =================
 
 Chudware is free software released under the MIT License (see LICENSE); bundled
-third-party components are listed in THIRD_PARTY_NOTICES.md. The Oh My Pi agent
+third-party components are listed in THIRD_PARTY_NOTICES.md, with their licence texts
+in licenses/. The Oh My Pi agent
 runtime is not bundled: Chudware uses (and, when missing, installs) the official
 omp release. Release payload ownership and integrity are recorded by the top-level
 payload-manifest.v1.json and payload-manifest.v1.sig files.
