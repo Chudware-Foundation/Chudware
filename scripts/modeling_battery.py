@@ -207,9 +207,12 @@ add("draft", "dress", "single", ("draft",), seed_box(),
            "faces": {"of": "face", "surf": "flat", "side": "left"}})],
     expect_vol="!=", expect_bodies=1)
 # structural
-add("rib", "structural", "single", ("sketch", "rib"), seed_plate(),
-    [sketch(0, "plane.right"), ent("$0", {"type": "line", "p1": [-20, 8], "p2": [20, 20]}),
-     feat("rib", "Rb", {"thickness": dim(2)}, {"profile": [region("$0", (0, 12))]})],
+# A gusset spans the inside corner of an L bracket in the YZ plane.
+add("rib", "structural", "single", ("sketch", "rib"),
+    seed_plate() + [feat("box", "Upright", {"length": dim(60), "width": dim(4),
+                                            "height": dim(24), "at": [0, -18, 16]})],
+    [sketch(0, "plane.right"), ent("$0", {"type": "line", "p1": [-16, 20], "p2": [0, 4]}),
+     feat("rib", "Rb", {"thickness": dim(2)}, {"profile": "$0"})],
     expect_vol=">", expect_bodies=1)
 add("split", "structural", "single", ("split",), seed_box(),
     [feat("split", "Sp", {"keep": "both"}, {"tool": "plane.right"})],
@@ -303,7 +306,7 @@ add("sm_edge_flange", "sheetmetal", "sequence", ("sm_base_flange", "sm_edge_flan
 # weldment (member)
 add("weld_member", "weldment", "single", ("sketch", "weld_member"), [],
     [sketch(0, "plane.top"), ent("$0", {"type": "line", "p1": [0, 0], "p2": [100, 0]}),
-     feat("weld_member", "Wm", {"profile": "square_tube", "size": dim(30), "wall": dim(3)},
+     feat("weld_member", "Wm", {"profile": "square_tube", "size": dim(30), "thickness": dim(3)},
           {"sketch": "$0"})], expect_vol="!=", expect_bodies=1)
 # surfacing (planar surface -> thicken to solid)
 add("surf_thicken", "surfacing", "single", ("sketch", "surf_planar", "surf_thicken"), [],
@@ -822,6 +825,8 @@ class TestFull:
             # run_overlap=True so the expect_overlap_clean assertion is exercised in CI
             return run_battery(run_overlap=True)
         except EngineUnavailable as e:
+            if os.environ.get("CHUDWARE_RUN_MODELING") == "full":
+                raise
             pytest.skip(f"no live engine: {e}")
 
     def test_executes_cases_no_all_skip(self):
