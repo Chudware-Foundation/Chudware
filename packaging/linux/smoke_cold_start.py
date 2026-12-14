@@ -7,6 +7,7 @@ library. The server starts chudware-hostd, which loads the engine: a library the
 forgot, or one it needs newer than the distribution's, fails here.
 """
 import json
+import math
 import select
 import subprocess
 import sys
@@ -61,7 +62,14 @@ tool(3, "add_features", {"doc_id": part, "ops": [{"op": "add_feature", "feature"
 measured = json.dumps(tool(4, "measure_part", {"doc_id": part}))
 if "48000" not in measured:
     fail(f"an 80 x 60 x 10 plate is not 48000 mm3: {measured}")
+# A release rounds edges only in the geometry helper, once its signed manifest vouches for it.
+corners = {"type": "fillet", "name": "Corners", "params": {"radius": 5},
+           "refs": {"edges": {"of": "edge", "parallel": "z"}}}
+tool(5, "add_features", {"doc_id": part, "ops": [{"op": "add_feature", "feature": corners}]})
+volume = tool(6, "measure_part", {"doc_id": part})["volume_mm3"]
+if abs(volume - (48000 - (4 - math.pi) * 250)) > 0.01:
+    fail(f"the plate with rounded corners has the wrong volume: {volume}")
 # The bundled libraries look for certificates where the build machine keeps them.
-tool(5, "research_fetch_page", {"url": "https://chudware.com/"})
+tool(7, "research_fetch_page", {"url": "https://chudware.com/"})
 SERVER.kill()
-print("cold start OK: engine loaded, part built and measured, web page read over HTTPS")
+print("cold start OK: engine loaded, part built, rounded and measured, web page read over HTTPS")

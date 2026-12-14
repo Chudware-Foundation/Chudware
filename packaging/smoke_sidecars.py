@@ -156,6 +156,22 @@ def check_guide(mcp: Sidecar, _tmp: Path) -> str:
     return f"{len(result)} characters on drawings"
 
 
+def check_fillet(mcp: Sidecar, _tmp: Path) -> str:
+    """A release rounds edges only in the geometry helper, once its signed manifest vouches for it."""
+    part = json.loads(tool(mcp, "new_part", {"name": "Smoke"}))["doc_id"]
+    ops = [{"op": "add_feature", "feature": {"type": "box", "name": "Plate",
+                                             "params": {"length": 80, "width": 60, "height": 10}}},
+           {"op": "add_feature", "feature": {"type": "fillet", "name": "Corners", "params": {"radius": 5},
+                                             "refs": {"edges": {"of": "edge", "parallel": "z"}}}}]
+    built = json.loads(tool(mcp, "add_features", {"doc_id": part, "ops": ops}))
+    assert built.get("ok") is True, built
+    measured = json.loads(tool(mcp, "measure_part", {"doc_id": part}))
+    volume = measured["volume_mm3"]
+    expected = 80 * 60 * 10 - (4 - math.pi) * 5 ** 2 * 10
+    assert abs(volume - expected) < 0.01, f"{volume} mm3, not {expected}"
+    return "a plate with four rounded corners"
+
+
 def tool(mcp: Sidecar, name: str, arguments: dict) -> str:
     reply = mcp.call({"jsonrpc": "2.0", "method": "tools/call",
                       "params": {"name": name, "arguments": arguments}}, 120)
@@ -172,7 +188,7 @@ def check_initialize(mcp: Sidecar, _tmp: Path) -> str:
 
 CHECKS = {
     ("chudware-worker", "worker"): (check_skills, check_copilot, check_simulation),
-    ("chudware-mcp", "mcp"): (check_initialize, check_search, check_guide),
+    ("chudware-mcp", "mcp"): (check_initialize, check_search, check_guide, check_fillet),
 }
 
 

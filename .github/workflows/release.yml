@@ -702,6 +702,11 @@ jobs:
           }
           Get-ChildItem -LiteralPath $dist -Filter 'Chudware*' | Format-Table Name, Length
 
+      - name: Run the signed payload
+        run: |
+          & $env:CHUDWARE_RELEASE_PYTHON packaging\smoke_sidecars.py `
+            --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware')
+
       - name: Upload the installers for signing
         id: unsigned-installers
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
