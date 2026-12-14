@@ -215,7 +215,7 @@ std::string trim(const std::string& s) {
 // Grouped rows for one board: [{"Refs","Qty","Value","Footprint","MPN", <user fields>}, ...].
 json ecad_bom_rows(const json& board) {
     static const std::set<std::string> kStdLower = {
-        "ref", "value", "footprint", "mpn", "dnp", "attr", "model_3d", "id", "fpid",
+        "ref", "value", "footprint", "mpn", "dnp", "attr", "attr_flags", "model_3d", "id", "fpid",
         "linked_symbol", "pads", "graphics", "pos", "angle", "side"};
 
     struct Group {
@@ -263,7 +263,9 @@ json ecad_bom_rows(const json& board) {
             if (!ref.empty() && !idx_mpn.empty()) ref_to_mpn[ref] = idx_mpn;
         }
 
-        const bool dnp = json_truthy(fp.value("dnp", json(false))) || attr == "virtual";
+        const json flags = fp.value("attr_flags", json::array());
+        const bool dnp = json_truthy(fp.value("dnp", json(false))) || attr == "virtual" ||
+                         std::find(flags.begin(), flags.end(), "exclude_from_bom") != flags.end();
         if (dnp) continue;  // exclude_dnp=True (the write_bom default the oracle uses)
 
         // MPN read from the footprint top-level first, then the raw fields (case-insens.).

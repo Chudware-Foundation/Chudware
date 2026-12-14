@@ -203,8 +203,13 @@ void run_cli(const std::vector<std::string>& args, const fs::path& home) {
     REQUIRE(result.exit_code == 0);
 }
 
+// Every system's KiCad package puts the demos beside its symbol libraries.
+fs::path demos() {
+    return fs::path(chudware::ecad::kicad_libs::detect().symbol_dir).parent_path() / "demos";
+}
+
 std::vector<fs::path> demo_files() {
-    const fs::path root("/usr/share/kicad/demos");
+    const fs::path root = demos();
     std::vector<fs::path> files{
         root / "simulation/sallen_key/sallen_key.kicad_sch",
         root / "ecc83/ecc83-pp.kicad_sch",
@@ -277,7 +282,7 @@ void compare_cli_oracle(const fs::path& demo, const std::string& cli) {
 }
 
 TEST_CASE("KiCad demo files preserve modeled and passthrough content") {
-    const fs::path root("/usr/share/kicad/demos");
+    const fs::path root = demos();
     if (!fs::exists(root)) {
         MESSAGE("KiCad demos are not installed; skipping demo round trips");
         return;
@@ -289,7 +294,7 @@ TEST_CASE("KiCad demo files preserve modeled and passthrough content") {
 }
 
 TEST_CASE("KiCad CLI preserves demo violations and electrical netlists after save-as") {
-    if (!fs::is_directory("/usr/share/kicad/demos")) {
+    if (!fs::is_directory(demos())) {
         MESSAGE("KiCad demos are not installed; skipping KiCad CLI oracle");
         return;
     }

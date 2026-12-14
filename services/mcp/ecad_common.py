@@ -706,6 +706,7 @@ def _rescue_unresolved_footprints(board: dict, report: dict, comps_by_ref: dict)
             "angle": 0.0, "side": "top", "pads": pads,
             "graphics": copy.deepcopy(fpdef.get("graphics") or []),
             "attr": fpdef.get("attr", "smd"),
+            **({"attr_flags": fpdef["attr_flags"]} if fpdef.get("attr_flags") else {}),
             "linked_symbol": str(comp.get("sym") or ""),
             "libid": str(comp.get("libid") or ""),
         })

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import shutil
 import tempfile
 import time
 
@@ -285,7 +284,7 @@ def test_idempotent_second_pass():
 def test_arc_survives_gerber_export():
     from services.mcp.ecad_common import _rpc
 
-    if not shutil.which("kicad-cli"):
+    if not _rpc("ecad_kicad_status")["found"]:
         import pytest
         pytest.skip("kicad-cli is required for Gerber export")
     board = _board_with_corner_and_z0()

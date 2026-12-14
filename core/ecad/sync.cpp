@@ -122,7 +122,7 @@ json new_footprint(json& board, const json& comp, const json& fpdef, double px, 
     json pads = fpdef.contains("pads") && !fpdef["pads"].is_null() ? fpdef["pads"] : json::array();
     std::string value = as_str(comp.value("value", json("")));
     if (value.empty()) value = as_str(fpdef.value("value", json("")));
-    return json{
+    json footprint{
         {"id", fid},
         {"fpid", as_str(comp.value("footprint", json("")))},
         {"ref", as_str(comp.value("ref", json("")))},
@@ -136,6 +136,8 @@ json new_footprint(json& board, const json& comp, const json& fpdef, double px, 
         {"attr", fpdef.contains("attr") ? fpdef["attr"] : json("smd")},
         {"linked_symbol", as_str(comp.value("sym", json("")))},
     };
+    if (fpdef.contains("attr_flags")) footprint["attr_flags"] = fpdef["attr_flags"];
+    return footprint;
 }
 
 }  // namespace

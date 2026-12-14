@@ -17,6 +17,7 @@ Algorithm (deterministic for a fixed ``opts['seed']``, default 0):
   3. Seed a board outline bbox (from ``outline`` graphics if present, else a default size
      scaled to component count) and place:
        - locked / hint positions first (honoured exactly; locked never moves),
+       - mounting holes in the board corners,
        - ICs near the geometric centre, ordered by cluster rank then ref,
        - each decoupling capacitor adjacent to the IC power pad it decouples
          (C between a power rail and GND that is shared with an IC power pin),
@@ -32,6 +33,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+import zlib
 from typing import Any
 
 from services.ecad import schema
@@ -68,6 +70,11 @@ _IC_LIB_RE = re.compile(
 
 
 # ── geometry helpers ───────────────────────────────────────────────────────────
+
+def _stable_hash(seed: int, key: Any) -> int:
+    """Same value in every process; ``hash()`` of a string is randomised per run."""
+    return zlib.crc32(f"{seed}:{key}".encode("utf-8"))
+
 
 def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
@@ -190,6 +197,11 @@ def _is_cap(fp: dict) -> bool:
     return bool(_CAP_REF_RE.match(ref))
 
 
+def _is_mounting_hole(fp: dict) -> bool:
+    """Screw holes, plated (grounded) ones included."""
+    return any("mountinghole" in str(fp.get(key) or "").lower() for key in ("libid", "fpid"))
+
+
 def _is_connector(fp: dict) -> bool:
     libid = str(fp.get("libid") or "")
     fpid = str(fp.get("fpid") or "")
@@ -297,7 +309,7 @@ def _cluster_order(fps: list[dict], seed: int) -> list[str]:
 
     def _tie(i: str) -> tuple:
         # seed-stable secondary key
-        h = (hash((seed, i)) & 0xFFFFFFFF)
+        h = _stable_hash(seed, i)
         return (-deg[i], str(by_id[i].get("ref") or ""), h, i)
 
     remaining = set(ids)
@@ -356,7 +368,7 @@ def _spiral_candidates(cx: float, cy: float, seed: int, key: str,
     """Yield candidate positions in a deterministic spiral around (cx, cy)."""
     yield (cx, cy)
     # Phase offset from seed+key so different parts don't all try the same ray first.
-    phase = ((hash((seed, key)) & 0xFFFF) / 0xFFFF) * 2.0 * math.pi
+    phase = ((_stable_hash(seed, key) & 0xFFFF) / 0xFFFF) * 2.0 * math.pi
     for ring in range(1, rings + 1):
         r = ring * step
         n = max(6, int(round(2.0 * math.pi * ring)))
@@ -393,7 +405,7 @@ def _find_free(cx: float, cy: float, hx: float, hy: float,
     if best_outside is not None:
         return best_outside
     # Last resort: push far along +x by part index hash (still deterministic).
-    off = 5.0 + (hash((seed, key)) & 0xFF) * 0.1
+    off = 5.0 + (_stable_hash(seed, key) & 0xFF) * 0.1
     return (cx + off, cy)
 
 
@@ -523,6 +535,7 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
 
     # Classify.
     locked_fps: list[dict] = []
+    holes: list[dict] = []
     connectors: list[dict] = []
     ics: list[dict] = []
     decaps: list[dict] = []
@@ -535,7 +548,9 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
                 fp["_place_xy"] = list(hint)
             locked_fps.append(fp)
             continue
-        if _is_connector(fp):
+        if _is_mounting_hole(fp):
+            holes.append(fp)
+        elif _is_connector(fp):
             connectors.append(fp)
         elif _is_decoupling_cap(fp):
             decaps.append(fp)
@@ -548,6 +563,7 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
     def _ref_key(fp: dict) -> tuple:
         return (str(fp.get("ref") or ""), str(fp.get("id") or ""))
 
+    holes.sort(key=_ref_key)
     connectors.sort(key=_ref_key)
     ics.sort(key=_ref_key)
     decaps.sort(key=_ref_key)
@@ -583,6 +599,15 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
             pos = fp.get("pos") or [0.0, 0.0]
             xy = (float(pos[0]), float(pos[1]))
         _seat(fp, xy, force=True)
+
+    # Mounting holes take the corners, opposite ones first, then the middles of the long sides.
+    spots = [(xmin, ymin), (xmax, ymax), (xmax, ymin), (xmin, ymax)]
+    spots += ([(cx, ymin), (cx, ymax)] if xmax - xmin >= ymax - ymin
+              else [(xmin, cy), (xmax, cy)])
+    for i, fp in enumerate(holes):
+        hx, hy = _fp_half_size(fp)
+        x, y = spots[i] if i < len(spots) else (cx, cy)
+        _seat(fp, (min(max(x, xmin + hx), xmax - hx), min(max(y, ymin + hy), ymax - hy)))
 
     # 2) ICs near centre, ordered by cluster rank then ref.
     ics_ordered = sorted(ics, key=lambda f: (
@@ -704,7 +729,7 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
                     best = cand
         if best is not None:
             # Small deterministic offset so passives fan around their anchor.
-            ang = ((hash((seed, key)) & 0xFFFF) / 0xFFFF) * 2.0 * math.pi
+            ang = ((_stable_hash(seed, key) & 0xFFFF) / 0xFFFF) * 2.0 * math.pi
             target = (best[2] + 3.0 * math.cos(ang), best[3] + 3.0 * math.sin(ang))
         else:
             # Empty connectivity — grid near centre.

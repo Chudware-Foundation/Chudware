@@ -134,8 +134,7 @@ def test_kicad_schematic_persistence_and_conflicts(tools, tmp_path) -> None:
 
 
 def test_kicad_schematic_outputs(tools, tmp_path) -> None:
-    import shutil
-    if not shutil.which("kicad-cli"):
+    if not _call(tools, "ecad_kicad_status")["found"]:
         pytest.skip("kicad-cli is required for authoritative outputs")
     created = _call(tools, "ecad_new_schematic", name="outputs",
                     path=str(tmp_path / "outputs.kicad_sch"))

@@ -1957,8 +1957,11 @@ def _make_footprints() -> dict:
             {"type": "circle", "layer": "F.CrtYd", "center": [0.0, 0.0], "radius": 4.0,
              "width": 0.05},
         ],
+        attr="other",
         description="Mounting hole 3.2 mm for M3 screw (NPTH, no copper)",
     )
+    fps["MountingHole:MountingHole_3.2mm_M3"]["attr_flags"] = [
+        "exclude_from_pos_files", "exclude_from_bom"]
 
     # ── QFN-48-1EP 7x7 0.5mm pitch (iCE40UP5K-SG48 et al; IPC-7351 nominal) ──
     # 12 pads/side, pad 0.28x0.85 centred at +/-3.45; exposed pad 5.6x5.6 = pin 49 (GND).

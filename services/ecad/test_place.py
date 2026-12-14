@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import copy
 import math
+import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -321,6 +325,33 @@ def test_place_board_deterministic():
     # Different seed may differ (not required, but report should carry seed).
     c = place_board(board, {"seed": 1})
     assert c["report"]["seed"] == 1
+
+
+def test_placement_is_the_same_in_every_process():
+    """String hashing is randomised per run, so one process cannot show this."""
+    code = ("import json; from services.ecad.test_place import build_mcu_board, place_board; "
+            "print(json.dumps([f['pos'] for f in place_board(build_mcu_board())"
+            "['doc']['footprints']]))")
+    root = Path(__file__).resolve().parents[2]
+    runs = [subprocess.run([sys.executable, "-c", code], cwd=root, check=True, text=True,
+                           capture_output=True, env={**os.environ, "PYTHONHASHSEED": seed}).stdout
+            for seed in ("1", "2")]
+    assert runs[0] and runs[0] == runs[1]
+
+
+def test_mounting_holes_take_the_corners():
+    board = build_mcu_board()
+    for i in range(4):
+        board["footprints"].append(_fp_from_lib(
+            "MountingHole:MountingHole_3.2mm_M3", f"H{i + 1}", "M3", "Mechanical:MountingHole", {}))
+        board["footprints"][-1]["id"] = f"hole{i}"
+    placed = place_board(board, {"board_size": [70, 50]})
+    holes = {f["ref"]: f["pos"] for f in placed["doc"]["footprints"] if f["ref"].startswith("H")}
+    assert placed["report"]["overlaps"] == 0
+    inset = 4.0 + 0.15  # courtyard radius + clearance
+    corners = [[inset, inset], [70 - inset, 50 - inset], [70 - inset, inset], [inset, 50 - inset]]
+    for (_ref, pos), corner in zip(sorted(holes.items()), corners):
+        assert pos == pytest.approx(corner)
 
 
 def test_place_board_beats_grid_ratsnest():

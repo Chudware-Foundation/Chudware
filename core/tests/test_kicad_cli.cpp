@@ -36,6 +36,11 @@ std::string contents(const fs::path& path) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+// Every system's KiCad package puts the demos beside its symbol libraries.
+fs::path demos() {
+    return fs::path(kicad_libs::detect().symbol_dir).parent_path() / "demos";
+}
+
 bool available(const fs::path& demo) {
     if (!kicad_libs::detect().found || !fs::exists(demo)) {
         MESSAGE("KiCad CLI or installed KiCad demo unavailable; skipping integration case");
@@ -63,7 +68,7 @@ TEST_CASE("KiCad status identifies the installed CLI") {
 }
 
 TEST_CASE("KiCad DRC parses violations and converts positions to document coordinates") {
-    const fs::path demo = "/usr/share/kicad/demos/ecc83";
+    const fs::path demo = demos() / "ecc83";
     if (!available(demo / "ecc83-pp.kicad_pcb")) return;
     Fixture fixture;
     const auto project = fixture.copy_project(demo);
@@ -109,7 +114,7 @@ TEST_CASE("KiCad DRC parses violations and converts positions to document coordi
 }
 
 TEST_CASE("dirty PCB checks use unsaved project design rules") {
-    const fs::path demo = "/usr/share/kicad/demos/ecc83";
+    const fs::path demo = demos() / "ecc83";
     if (!available(demo / "ecc83-pp.kicad_pcb")) return;
     Fixture fixture;
     const auto project = fixture.copy_project(demo);
@@ -131,7 +136,7 @@ TEST_CASE("dirty PCB checks use unsaved project design rules") {
 }
 
 TEST_CASE("KiCad ERC reports violations from a sallen-key project") {
-    const fs::path demo = "/usr/share/kicad/demos/simulation/sallen_key";
+    const fs::path demo = demos() / "simulation" / "sallen_key";
     if (!available(demo / "sallen_key.kicad_sch")) return;
     Fixture fixture;
     const auto project = fixture.copy_project(demo);
@@ -151,8 +156,8 @@ TEST_CASE("KiCad ERC reports violations from a sallen-key project") {
 }
 
 TEST_CASE("KiCad exports Gerbers and a SPICE deck without implicit project writes") {
-    const fs::path ecc = "/usr/share/kicad/demos/ecc83";
-    const fs::path sallen = "/usr/share/kicad/demos/simulation/sallen_key";
+    const fs::path ecc = demos() / "ecc83";
+    const fs::path sallen = demos() / "simulation" / "sallen_key";
     if (!available(ecc / "ecc83-pp.kicad_pcb") || !available(sallen / "sallen_key.kicad_sch")) return;
     Fixture fixture;
     const auto board_project = fixture.copy_project(ecc);
@@ -181,7 +186,7 @@ TEST_CASE("KiCad exports Gerbers and a SPICE deck without implicit project write
 }
 
 TEST_CASE("dirty KiCad copies preserve project-relative libraries and simulation models") {
-    const fs::path demo = "/usr/share/kicad/demos/simulation/sallen_key";
+    const fs::path demo = demos() / "simulation" / "sallen_key";
     if (!available(demo / "sallen_key.kicad_sch")) return;
     Fixture fixture;
     const auto project = fixture.copy_project(demo);
@@ -242,7 +247,7 @@ TEST_CASE("board STEP defaults beside the bound KiCad board") {
 }
 
 TEST_CASE("KiCad output refuses an existing destination symlink") {
-    const fs::path demo = "/usr/share/kicad/demos/simulation/sallen_key";
+    const fs::path demo = demos() / "simulation" / "sallen_key";
     if (!available(demo / "sallen_key.kicad_sch")) return;
     Fixture fixture;
     const auto project = fixture.copy_project(demo);

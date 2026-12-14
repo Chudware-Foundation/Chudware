@@ -280,6 +280,15 @@ std::string rstrip_chars(std::string s, const std::string& chars) {
     return s;
 }
 
+bool node_yes_no(const json& node, const std::string& key, bool dflt) {
+    const json* value = find(node, key);
+    if (!value || value->size() < 2) return dflt;
+    const std::string raw = lower(jstr((*value)[1]));
+    if (raw == "yes" || raw == "true" || raw == "1") return true;
+    if (raw == "no" || raw == "false" || raw == "0") return false;
+    return dflt;
+}
+
 // ---------------------------------------------------------------------------
 // kicad_sym.py — symbol library parsing
 // ---------------------------------------------------------------------------
@@ -564,6 +573,8 @@ json parse_symbol(const json& sym_node, const std::string& lib_name) {
                 {"reference_prefix", prefix},
                 {"value", value},
                 {"units_count", units},
+                {"in_bom", node_yes_no(sym_node, "in_bom", true)},
+                {"on_board", node_yes_no(sym_node, "on_board", true)},
                 {"fields", fields}};
 }
 
@@ -771,12 +782,16 @@ json parse_footprint(const json& tree, const std::string& fpid_override = "") {
     const std::string fpid = fpid_override.empty() ? fp_name : fpid_override;
 
     std::string attr = "smd";
-    if (const json* attr_node = find(tree, "attr"))
+    json attr_flags = json::array();
+    if (const json* attr_node = find(tree, "attr")) {
+        attr = "other";  // KiCad's "unspecified" type, e.g. a mounting hole
         for (std::size_t i = 1; i < attr_node->size(); ++i) {
             const std::string v = lower(jstr((*attr_node)[i]));
-            if (v == "smd" || v == "virtual") { attr = v; break; }
-            if (v == "through_hole" || v == "tht") { attr = "tht"; break; }
+            if (v == "smd" || v == "virtual") attr = v;
+            else if (v == "through_hole" || v == "tht") attr = "tht";
+            else attr_flags.push_back(v);  // exclude_from_bom, exclude_from_pos_files, ...
         }
+    }
 
     json pads = json::array();
     json graphics = json::array();
@@ -798,13 +813,15 @@ json parse_footprint(const json& tree, const std::string& fpid_override = "") {
         }
     }
 
-    return json{{"fpid", fpid},
-                {"pads", pads},
-                {"graphics", graphics},
-                {"model_3d", model_3d.is_null() ? json(nullptr) : model_3d["path"]},
-                {"model_3d_transform", model_3d},
-                {"attr", attr},
-                {"description", description && description->size() > 1 ? jstr((*description)[1]) : ""}};
+    json footprint{{"fpid", fpid},
+                   {"pads", pads},
+                   {"graphics", graphics},
+                   {"model_3d", model_3d.is_null() ? json(nullptr) : model_3d["path"]},
+                   {"model_3d_transform", model_3d},
+                   {"attr", attr},
+                   {"description", description && description->size() > 1 ? jstr((*description)[1]) : ""}};
+    if (!attr_flags.empty()) footprint["attr_flags"] = std::move(attr_flags);
+    return footprint;
 }
 
 // ---------------------------------------------------------------------------
@@ -822,14 +839,6 @@ json sch_inst_props(const json& child) {
     return props;
 }
 
-bool node_yes_no(const json& node, const std::string& key, bool dflt) {
-    const json* value = find(node, key);
-    if (!value || value->size() < 2) return dflt;
-    const std::string raw = lower(jstr((*value)[1]));
-    if (raw == "yes" || raw == "true" || raw == "1") return true;
-    if (raw == "no" || raw == "false" || raw == "0") return false;
-    return dflt;
-}
 
 std::string node_uuid(const json& node) {
     const json* uuid = find(node, "uuid");
@@ -1692,6 +1701,8 @@ json import_kicad_pcb(const std::string& source) {
                      {"model_3d", fp_def["model_3d"]},
                      {"attr", fp_def.value("attr", std::string("smd"))},
                      {"linked_symbol", nullptr}});
+            if (fp_def.contains("attr_flags"))
+                doc["footprints"].back()["attr_flags"] = fp_def["attr_flags"];
             for (const auto& mapping : std::vector<std::pair<std::string, std::string>>{
                      {"Chudware.Engineering", "eng_overrides"}, {"Chudware.Fields", "fields"},
                      {"Chudware.LibId", "libid"}, {"Chudware.OnBoard", "on_board"},

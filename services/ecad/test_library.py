@@ -596,12 +596,11 @@ def test_board_essentials_search() -> None:
 
 def test_python_recipe_model_fields_export_to_kicad_spice(tmp_path) -> None:
     """Fallback recipes retain editable KiCad models and yield real SPICE netlists."""
-    import shutil
     import pytest
     from services.ecad_design import orchestrator, recipes
     from services.mcp.ecad_common import _rpc, ecad_session, netlist_mod
 
-    if not shutil.which("kicad-cli"):
+    if not _rpc("ecad_kicad_status")["found"]:
         pytest.skip("KiCad CLI is required for SPICE export")
     for name, design in (("filter", recipes.rc_lowpass()),
                          ("timer", recipes.rc_555_astable())):

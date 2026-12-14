@@ -635,6 +635,7 @@ std::map<std::string, json> make_catalog() {
     defs["Mechanical:MountingHole"] = symbol(
         "Mechanical:MountingHole", "MountingHole", "Mechanical mounting hole", {"mechanical", "mounting", "hole", "screw"}, "H",
         json::array(), json::array({circle(0.0, 0.0, 1.5), circle(0.0, 0.0, 0.7)}));
+    defs["Mechanical:MountingHole"]["in_bom"] = false;
     defs["Device:Opto_Isolator"] = symbol(
         "Device:Opto_Isolator", "Opto_Isolator", "Generic phototransistor optocoupler", {"opto", "isolator", "phototransistor", "led"}, "U",
         json::array({pin("1", "A", -kGrid, 1.27, 180.0, "passive"),

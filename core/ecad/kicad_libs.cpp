@@ -95,9 +95,13 @@ std::string find_on_path(const std::string& name) {
 std::vector<fs::path> default_bins() {
     std::vector<fs::path> bins;
 #ifdef _WIN32
-    for (const char* variable : {"ProgramFiles", "ProgramFiles(x86)"}) {
-        if (env(variable).empty()) continue;
-        const fs::path base = fs::path(env(variable)) / "KiCad";
+    std::vector<fs::path> roots;
+    // LOCALAPPDATA/Programs is where KiCad's installer puts an "only for me" install.
+    if (!env("LOCALAPPDATA").empty()) roots.push_back(fs::path(env("LOCALAPPDATA")) / "Programs");
+    for (const char* variable : {"ProgramFiles", "ProgramFiles(x86)"})
+        if (!env(variable).empty()) roots.emplace_back(env(variable));
+    for (const fs::path& root : roots) {
+        const fs::path base = root / "KiCad";
         std::error_code ec;
         std::vector<fs::path> versions;
         for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec))
@@ -588,8 +592,8 @@ Install detect() {
     static std::mutex mutex;
     static std::map<std::vector<std::string>, Install> cache;
     const std::vector<std::string> key = {env("CHUDWARE_KICAD_CLI"), env("CHUDWARE_KICAD_DIR"),
-        env("PATH"), env("ProgramFiles"), env("ProgramFiles(x86)"), env("KICAD10_SYMBOL_DIR"),
-        env("KICAD10_FOOTPRINT_DIR"), env("KICAD10_3DMODEL_DIR"), env("KICAD10_TEMPLATE_DIR")};
+        env("PATH"), env("LOCALAPPDATA"), env("ProgramFiles"), env("ProgramFiles(x86)"),
+        env("KICAD10_SYMBOL_DIR"), env("KICAD10_FOOTPRINT_DIR"), env("KICAD10_3DMODEL_DIR"), env("KICAD10_TEMPLATE_DIR")};
     std::lock_guard<std::mutex> lock(mutex);
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;

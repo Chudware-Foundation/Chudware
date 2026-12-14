@@ -66,7 +66,8 @@ Footprint: {
   "pads":[Pad, ...],
   "graphics":[Graphic, ...],               // silk/fab/courtyard in footprint-local mm
   "model_3d":"path or libref|null",        // STEP/WRL model for the 3D bridge
-  "attr":"smd|tht|virtual",
+  "attr":"smd|tht|virtual|other",           // other: no assembly type, e.g. a mounting hole
+  "attr_flags":["exclude_from_bom","exclude_from_pos_files"],  // optional: KiCad's other attr tokens, verbatim
   "linked_symbol":"s1"                      // back-link to schematic instance (annotation)
 }
 

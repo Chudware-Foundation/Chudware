@@ -1,4 +1,5 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "ecad/kicad.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/library.h"
 #include "ecad/netlist.h"
@@ -68,21 +69,38 @@ const json* find_tag(const json& node, const char* tag) {
 }
 }  // namespace
 
+#ifdef _WIN32
+TEST_CASE("a KiCad installed for one user only is found") {
+    TempDir temp;
+    const fs::path bin = temp.path / "Programs" / "KiCad" / "10.0" / "bin";
+    fs::create_directories(bin);
+    fs::copy_file(fs::path(std::getenv("SystemRoot")) / "System32" / "where.exe",
+                  bin / "kicad-cli.exe");
+    Env cli("CHUDWARE_KICAD_CLI", ""), dir("CHUDWARE_KICAD_DIR", "");
+    Env path("PATH", ""), local("LOCALAPPDATA", temp.path.string());
+    CHECK(fs::equivalent(libs::detect().cli, bin / "kicad-cli.exe"));
+}
+#endif
+
 TEST_CASE("installed KiCad libraries resolve and search actual parts") {
-    if (!fs::exists("/usr/share/kicad") || !fs::exists("/usr/bin/kicad-cli")) return;
+    const auto found = libs::detect();
+    if (!found.found || found.symbol_dir.empty()) {
+        MESSAGE("KiCad is not installed; skipping its libraries");
+        return;
+    }
     TempDir temp;
     Env config("XDG_CONFIG_HOME", (temp.path / "config").string());
-    Env cli("CHUDWARE_KICAD_CLI", "/usr/bin/kicad-cli");
-    Env root("CHUDWARE_KICAD_DIR", "/usr");
-    Env symbols("KICAD10_SYMBOL_DIR", "/usr/share/kicad/symbols");
-    Env footprints("KICAD10_FOOTPRINT_DIR", "/usr/share/kicad/footprints");
-    Env templates("KICAD10_TEMPLATE_DIR", "/usr/share/kicad/template");
+    Env cli("CHUDWARE_KICAD_CLI", found.cli);
+    Env root("CHUDWARE_KICAD_DIR", fs::path(found.cli).parent_path().parent_path().string());
+    Env symbols("KICAD10_SYMBOL_DIR", found.symbol_dir);
+    Env footprints("KICAD10_FOOTPRINT_DIR", found.footprint_dir);
+    Env templates("KICAD10_TEMPLATE_DIR", found.template_dir);
     libs::set_project_dir("");
     const auto install = libs::detect();
     REQUIRE(install.found);
     CHECK(install.version.rfind("10.", 0) == 0);
-    CHECK(install.cli == "/usr/bin/kicad-cli");
-    CHECK(install.symbol_dir == "/usr/share/kicad/symbols");
+    CHECK(install.cli == found.cli);
+    CHECK(install.symbol_dir == found.symbol_dir);
     const auto resistor = libs::symbol_sexpr("Device:R");
     REQUIRE(resistor.has_value());
     CHECK((*resistor)[0] == "symbol");
@@ -104,6 +122,27 @@ TEST_CASE("installed KiCad libraries resolve and search actual parts") {
     for (const json& graphic : native_fp["graphics"])
         if (graphic.value("layer", std::string()) == "F.CrtYd") has_courtyard = true;
     CHECK(has_courtyard);
+    // A mounting hole is not a part to buy or to place; KiCad marks it on both sides.
+    const std::string hole_id = "MountingHole:MountingHole_3.2mm_M3";
+    const json holes = chudware::ecad::apply_ops(
+        chudware::ecad::schema::new_board("holes"),
+        json::array({json{{"op", "pcb_add_footprint"}, {"fpid", hole_id}, {"ref", "H1"},
+                          {"def", chudware::ecad::library::resolve_footprint(hole_id)},
+                          {"pos", json::array({5, 5})}}}))["doc"];
+    CHECK(holes["footprints"][0]["attr"] == "other");
+    CHECK(holes["footprints"][0]["attr_flags"] ==
+          json::array({"exclude_from_pos_files", "exclude_from_bom"}));
+    json saved_holes = holes;
+    chudware::ecad::kicad::assign_uuids(saved_holes);
+    const std::string hole_text = chudware::ecad::kicad::write_kicad_pcb(saved_holes);
+    CHECK(hole_text.find("(attr exclude_from_pos_files exclude_from_bom)") != std::string::npos);
+    CHECK(chudware::ecad::kicad::import_kicad_pcb(hole_text)["footprints"][0]["attr_flags"] ==
+          holes["footprints"][0]["attr_flags"]);
+    const json hole_symbol = chudware::ecad::apply_ops(
+        chudware::ecad::schema::new_schematic("holes"),
+        json::array({json{{"op", "sch_add_symbol"}, {"libid", "Mechanical:MountingHole"},
+                          {"pos", json::array({0, 0})}}}))["doc"];
+    CHECK(hole_symbol["symbols"][0]["in_bom"] == false);
     const json schematic = chudware::ecad::apply_ops(
         chudware::ecad::schema::new_schematic("simulation defaults"),
         json::array({json{{"op", "sch_add_symbol"}, {"libid", "Device:D"},
@@ -126,7 +165,7 @@ TEST_CASE("installed KiCad libraries resolve and search actual parts") {
     }
     std::error_code symlink_error;
     const fs::path alternate_cli = temp.path / "custom-kicad-cli";
-    fs::create_symlink("/usr/bin/kicad-cli", alternate_cli, symlink_error);
+    fs::create_symlink(found.cli, alternate_cli, symlink_error);
     if (!symlink_error) {
         Env cli_override("CHUDWARE_KICAD_CLI", alternate_cli.string());
         const auto custom = libs::detect();

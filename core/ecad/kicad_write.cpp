@@ -620,9 +620,13 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
             set_property(n, mapping.second, object[mapping.first].dump(), pos, true);
         else erase_property(n, mapping.second);
     }
-    if (fresh || changed(object, "attr")) {
+    if (fresh || changed(object, "attr") || changed(object, "attr_flags")) {
         const std::string attr = string_at(object, "attr", "smd");
-        replace_child(n, json::array({"attr", attr == "tht" ? "through_hole" : attr}));
+        json node = json::array({"attr"});
+        if (attr != "other") node.push_back(attr == "tht" ? "through_hole" : attr);
+        for (const json& flag : object.value("attr_flags", json::array())) node.push_back(flag);
+        if (node.size() > 1) replace_child(n, node);
+        else remove_children(n, "attr");
     }
     json rebuilt = json::array();
     std::size_t pad_index = 0, graphic_index = 0;

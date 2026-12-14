@@ -346,8 +346,8 @@ void op_sch_add_symbol(json& doc, const json& op, int index, json& id_map, json&
         {"mirror", mirror},
         {"unit", op.contains("unit") ? op["unit"].get<int>() : 1},
         {"fields", std::move(fields)},
-        {"in_bom", op.value("in_bom", true)},
-        {"on_board", op.value("on_board", true)},
+        {"in_bom", op.value("in_bom", def.value("in_bom", true))},
+        {"on_board", op.value("on_board", def.value("on_board", true))},
         {"dnp", op.value("dnp", false)},
         {"datasheet", op.contains("datasheet") ? op["datasheet"] : json(def_datasheet)}};
     if (op.contains("footprint")) {
@@ -1965,6 +1965,7 @@ void op_pcb_add_footprint(json& doc, const json& op, int index, json& id_map) {
                {"side", side}, {"pads", pads},
                {"graphics", fpdef.contains("graphics") ? fpdef["graphics"] : json::array()},
                {"attr", fpdef.value("attr", std::string("smd"))}};
+    if (fpdef.contains("attr_flags")) fp["attr_flags"] = fpdef["attr_flags"];
     if (fpdef.value("_chudware_custom", false)) fp["_chudware_custom"] = true;
     clear_copy_uuids(fp["pads"]);
     clear_copy_uuids(fp["graphics"]);
