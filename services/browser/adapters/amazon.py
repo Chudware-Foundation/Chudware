@@ -6,7 +6,7 @@ provenance (see ``contracts/advisor.md`` §7 / ``contracts/research_tools.md``
 §1 — "numbers copied-with-provenance, never generated"). This adapter never
 downloads anything and never attempts redistribution of Amazon's content; it
 only surfaces a link-out plus the price/availability fields a human would read
-off the page themselves.
+off the page themselves. See docs/dev/amazon-sourcing.md.
 
 Amazon bot challenges are reported distinctly and never solved or bypassed.
 
@@ -43,7 +43,7 @@ LICENSE_NOTE = (
     "data for redistribution/republication. This adapter is link-out only — it "
     "never stores or redistributes Amazon's page content, only a small "
     "price/availability record copied with provenance (source URL + fetch "
-    "timestamp) for the user's own sourcing decision, never LLM-generated. See "
+    "timestamp) for the user's own sourcing decision. See "
     "contracts/license_debt.md."
 )
 
@@ -76,7 +76,7 @@ _TITLE_RE = re.compile(
 # Price: <span class="a-offscreen">$X.YZ</span> — only a bare "$"-leading value,
 # so "List: $9.99" strike-through prices are skipped.
 _PRICE_RE = re.compile(
-    r'<span[^>]*class="[^"]*a-offscreen[^"]*"[^>]*>(?P<price>\$[0-9][0-9,.]*)</span>',
+    r'<span[^>]*class="[^"]*a-offscreen[^"]*"[^>]*>(?P<price>\$(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{2})?)</span>',
     re.IGNORECASE,
 )
 _AVAILABILITY_RE = re.compile(
@@ -90,20 +90,83 @@ def _strip_tags(text: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
 
 
+def product_asin(query: str) -> str:
+    """Take a bare ASIN or an Amazon.com product link. Drop all tracking data."""
+    query = query.strip()
+    if re.fullmatch(r"[A-Za-z0-9]{10}", query) and any(c.isdigit() for c in query):
+        return query.upper()
+    match = re.fullmatch(
+        r"https://(?:www\.)?amazon\.com/(?:[^/?#]+/)?(?:dp|gp/product|gp/aw/d)/"
+        r"([a-z0-9]{10})(?:[/?#].*)?", query, re.I | re.ASCII)
+    return match[1].upper() if match else ""
+
+
+def _fetch(url: str, op: str) -> dict:
+    page = _session.browser_fetch(url, SITE)
+    if not page.get("ok"):
+        failure = {**page, "site": SITE, "op": op, "url": url}
+        if (page.get("reason") not in {"blocked", "captcha", "challenge_page", "bot_walled",
+                                      "rate_limited", "cooldown_active", "http_403", "http_429"}
+                and page.get("status") not in (403, 429)):
+            return failure
+    else:
+        content = page.get("content", "")
+        captcha = _is_captcha(page.get("final_url") or url, content)
+        if captcha or is_login_wall(content, _CHALLENGE_MARKERS):
+            failure = fail(SITE, op, "captcha" if captcha else "blocked", url=url)
+        elif is_login_wall(content, _LOGIN_WALL_MARKERS):
+            return {**login_required(SITE, url), "site": SITE, "op": op, "url": url}
+        else:
+            return page
+    # Do not retry a challenge or open a browser without an explicit choice.
+    failure["hint"] = f"Review {url} in your browser. Share the selected ASIN, price and delivery date."
+    failure["ask_user"] = {
+        "id": "amazon.review_offer", "kind": "approval", "required": True, "suggested": False,
+        "prompt": "Review this Amazon listing in your browser?",
+        "why": "Amazon requires manual review before the offer can be checked.",
+        "proposal": f"Open {url} and check the seller, pack size, ship-from location and delivery date.",
+    }
+    return failure
+
+
+_PRODUCT_TITLE = re.compile(r'<span\b[^>]*\bid="productTitle"[^>]*>(.*?)</span>', re.I | re.S)
+_SELECTED = re.compile(r'<input\b(?=[^>]*\bid="ASIN")(?=[^>]*\bvalue="([A-Z0-9]{10})")[^>]*>', re.I)
+_PAY_PRICE = re.compile(r'<span\b[^>]*class="[^"]*\bpriceToPay\b[^"]*"[^>]*>\s*', re.I)
+
+
+# Accept only an explicit country in the selected listing, never a seller name,
+# delivery destination, Prime badge or the item's country of manufacture.
+_SHIP_COUNTRY = re.compile(r'<(?:span|div)\b[^>]*\sid="shipFromCountry"[^>]*>\s*([^<]{2,60})<', re.I)
+_COUNTRIES = {"us": "US", "usa": "US", "united states": "US", "united states of america": "US",
+              "ca": "CA", "canada": "CA", "mx": "MX", "mexico": "MX", "cn": "CN", "china": "CN"}
+
+
 class AmazonAdapter:
     key = SITE
 
     def search(self, query: str) -> list[dict]:
+        asin = product_asin(query)
+        if asin:
+            url = BASE_URL + "/dp/" + asin
+            detail = self.acquire({"url": url, "asin": asin})
+            if not detail.get("ok"):
+                return [{**detail, "op": "search"}]
+            if not detail.get("title"):
+                return [fail(SITE, "search", "parse_failed", "Check the product title in your browser.", url=url)]
+            price = detail.get("price")
+            return [make_hit(SITE, title=detail["title"], url=url, sku=asin,
+                             price=float(price[1:].replace(",", "")) if price else None,
+                             currency=detail["currency"], stock=detail.get("stock"),
+                             extra={"asin": asin, "fetched_ts": detail["fetched_ts"], "offer_url": url,
+                                    "ship_from_country": detail.get("ship_from_country"),
+                                    "ship_from_source": detail.get("ship_from_source")})]
+        if "://" in query:
+            return [fail(SITE, "search", "bad_result", "Paste an Amazon.com product link or ASIN.")]
         url = SEARCH_URL_TMPL.format(query=quote_query(query))
-        result = _session.browser_fetch(url, SITE)
+        result = _fetch(url, "search")
         if not result.get("ok"):
-            return [{**result, "site": SITE, "op": "search", "url": result.get("url") or url}]
+            return [result]
         content = result.get("content", "")
-        if is_login_wall(content, _CHALLENGE_MARKERS) or _is_captcha(url, content):
-            reason = "captcha" if _is_captcha(url, content) else "blocked"
-            return [fail(SITE, "search", reason, "Amazon returned a robot check.", url=url)]
-        if is_login_wall(content, _LOGIN_WALL_MARKERS):
-            return [{**login_required(SITE, url), "site": SITE, "op": "search", "url": url}]
         # Split the page on card boundaries and parse each card slice in
         # isolation so title/price never leak across cards.
         cards = list(_CARD_RE.finditer(content))
@@ -125,7 +188,7 @@ class AmazonAdapter:
                 price=float(price_match.group("price")[1:].replace(",", "")) if price_match else None,
                 currency="USD" if price_match else None,
                 thumbnail=card_image(block, result.get("final_url") or url),
-                extra={"asin": asin},
+                extra={"asin": asin, "fetched_ts": result.get("fetched_ts")},
             ))
         if not hits and not re.search(r"\bno results for\b", content, re.I):
             return [fail(SITE, "search", "parse_failed", "No recognizable results on the page.", url=url)]
@@ -136,32 +199,46 @@ class AmazonAdapter:
         if not url:
             return fail(SITE, "acquire", "bad_result", "result has no 'url'")
 
-        page = _session.browser_fetch(url, SITE)
+        asin = product_asin(url)
+        if not asin:
+            return fail(SITE, "acquire", "bad_result", "Choose an Amazon.com product link.")
+        url = BASE_URL + "/dp/" + asin
+        page = _fetch(url, "acquire")
         if not page.get("ok"):
-            return {**page, "site": SITE, "op": "acquire", "url": page.get("url") or url}
+            return page
         content = page.get("content", "")
-        if is_login_wall(content, _CHALLENGE_MARKERS) or _is_captcha(url, content):
-            reason = "captcha" if _is_captcha(url, content) else "blocked"
-            return fail(SITE, "acquire", reason, "Amazon returned a robot check.", url=url)
-        if is_login_wall(content, _LOGIN_WALL_MARKERS):
-            return {**login_required(SITE, url), "site": SITE, "op": "acquire", "url": url}
-
-        price_match = _PRICE_RE.search(content)
-        availability_match = _AVAILABILITY_RE.search(content)
-        asin_match = _ASIN_RE.search(content)
-        requested = result.get("asin") or result.get("sku")
-        if requested and asin_match and str(requested).upper() != asin_match.group("asin").upper():
+        # Recommendations may carry unrelated ASINs and prices. Prefer the selected variant.
+        selected = _SELECTED.search(content)
+        identities = {selected[1].upper()} if selected else {x.upper() for x in _ASIN_RE.findall(content)}
+        requested = str(result.get("asin") or result.get("sku") or asin).upper()
+        if (requested != asin or identities != {asin}
+                or product_asin(page.get("final_url") or url) != asin):
             return fail(SITE, "acquire", "unsupported",
-                        "The product page identifies a different ASIN; select the requested product.", url=url)
+                        "Verify the selected ASIN and variant on the Amazon product page.", url=url)
+        title = _PRODUCT_TITLE.search(content)
+        prices = {m["price"] for marker in _PAY_PRICE.finditer(content)
+                  if (m := _PRICE_RE.match(content, marker.end()))}
+        if not title and not selected:
+            prices = set(_PRICE_RE.findall(content))
+        availability_match = _AVAILABILITY_RE.search(content)
+        availability = _strip_tags(availability_match["availability"]) if availability_match else None
+        unavailable = bool(re.search(r"\b(out of stock|currently unavailable)\b", availability or "", re.I))
 
+        origins = _SHIP_COUNTRY.findall(content)
+        country = _COUNTRIES.get(origins[0].strip().casefold()) if selected and len(origins) == 1 else None
         return provenance_envelope(
+            ship_from_country=country,
+            ship_from_source=url if country else None,
             source_url=url,
             session_profile_used=page.get("session_profile_used", SITE),
             license_note=LICENSE_NOTE,
             artifact_path=None,
-            price=price_match.group("price") if price_match else None,
-            availability=_strip_tags(availability_match.group("availability")) if availability_match else None,
-            asin=asin_match.group("asin") if asin_match else result.get("asin"),
+            fetched_ts=page.get("fetched_ts"),
+            title=_strip_tags(title[1]) if title else None,
+            price=next(iter(prices)) if len(prices) == 1 and not unavailable else None,
+            availability=availability,
+            stock=0 if unavailable else None,
+            asin=asin,
             prime=bool(_PRIME_RE.search(content)),
             currency="USD",
         )

@@ -235,3 +235,18 @@ catalog SKU.
   a per-service capability (`instant_quote_api` flag in §2.1), not a global mode.
 - Add real **DXF flat-pattern export** in `formats.py` for laser/waterjet.
 - Add DFM pre-validation (§4) so quotes are only requested for manufacturable geometry.
+
+## 6. Desktop MCP quote handoff (implementation update)
+
+The existing request_quote MCP entry point implements the user upload
+handoff in §2.2. It accepts doc_path, vendor, quantity, material, layers,
+finish and optional open_browser (default false). Supported web destinations
+are maintained in services/mcp/cost_tools.py. An existing STEP, DXF or
+Gerber ZIP goes through format checks. A native .step+ is exported using
+the engine. The result has ok=false and reason=upload_handoff_required.
+The nested quote includes geometry_export, upload_url, browser_opened,
+the requested specifications and ask_user. This is a pending handoff.
+Only an explicit open_browser request opens a fixed supplier page. No
+design bytes, local paths or credentials are sent. The legacy native
+request_quote RPC is separate. The proposed fab_* names and instant quote
+API in earlier sections remain design work.

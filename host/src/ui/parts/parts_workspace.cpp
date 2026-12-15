@@ -357,6 +357,8 @@ static PartsItem itemFromJson(const nlohmann::json& it) {
     item.imageUrl    = it.value("image_url",   "");
     item.license     = it.value("license",     "");
     item.currency    = it.value("currency",    "");
+    item.shippingStatus  = it.value("shipping_status", "");
+    item.shipFromCountry = it.value("ship_from_country", "");
     item.kind        = it.value("kind",        "");
     item.mpn         = it.value("mpn",         "");
     item.manufacturer = it.value("manufacturer", "");
@@ -375,6 +377,11 @@ static PartsItem itemFromJson(const nlohmann::json& it) {
         item.lengthMm = it["insert_params"].value("length_mm", 0.0);
     item.priceUsd    = it.value("price_usd",   0.0);
     item.price       = it.value("price", item.priceUsd);
+    if (it.contains("price_breaks") && it["price_breaks"].is_array())
+        for (const auto& tier : it["price_breaks"])
+            if (tier.is_object() && tier.contains("qty") && tier["qty"].is_number_integer()
+                && tier.contains("unit_price") && tier["unit_price"].is_number())
+                item.priceBreaks.push_back({tier["qty"].get<int>(), tier["unit_price"].get<double>()});
     item.stock       = it.value("stock", -1);
     item.downloaded  = it.value("downloaded",  false);
     item.downloadable = it.value("downloadable", false);

@@ -572,6 +572,11 @@ def project_part_row(rec: Mapping[str, Any]) -> dict:
         "designation": rec.get("designation") or params.get("sku") or params.get("mpn") or "",
         "score": score if score is not None else None,
     }
+    if rec.get("domain") == "reference":
+        row["reference"] = params.get("datasheet_url")
+        row["category"] = params.get("reference_category")
+    if isinstance(rec.get("offer"), Mapping):
+        row.update(rec["offer"])
     if thumbnail:
         row["thumbnail_url"] = thumbnail
     if "preview" in rec:

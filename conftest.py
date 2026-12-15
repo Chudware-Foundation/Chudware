@@ -360,6 +360,10 @@ def pytest_unconfigure(config):
         page_cache = sys.modules.get("services.browser.page_cache")
         if page_cache is not None:
             page_cache.close()
+            if sys.platform == "win32":
+                # Reloaded modules may leave unreachable SQLite cycles holding files open.
+                import gc
+                gc.collect()
         _test_directory.cleanup()
         _test_directory = None
 

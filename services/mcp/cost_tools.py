@@ -1,27 +1,11 @@
-"""Cost-out MCP tools: made-part cost estimate + on-demand manufacturing quotes.
-
-Thin MCP adapters over the C++ core (libchudware ``request_quote`` RPC via
-:mod:`services.mcp.core_bridge`). ``cam_cost_estimate`` still rides the oracle
-cost_model — the C++ port (core/sourcing/cost.cpp) dispatched via the
-``estimate_made_cost`` worker-RPC method; the oracle module was deleted.
-RPC method yet (see the call-site comment).
-
-- ``cam_cost_estimate(doc_path)`` opens a doc that carries CAM operations, reads its solid volume,
-  CAM setup material, and simulated ``cycle_time_s``, and returns the ``aicad.sourcing/1`` §3
-  ``cost_model`` object (material + machining + amortized setup). A missing input degrades to the
-  §0 contract shape (``{"ok": false, "reason", "hint", "unit_cost": null}``) — never a guess.
-- ``request_quote(doc_path, vendor, quantity)`` exports the geometry (STEP for mechanical, the
-  Gerber bundle for PCB) and dispatches to the approved instant-quote API (Xometry / JLCPCB). With
-  no API key it degrades gracefully (§0) without a network call; with a key it returns a real §4
-  ``QuoteResult``.
-
-Registered onto the FastMCP instance by ``register_cost_tools(mcp)``. No fabricated prices, no
-scraping, keys are configuration only (contracts/sourcing_schema.md §0/§4).
-"""
+"""CAM cost estimates and user-reviewed supplier handoffs (contracts/fabrication_services.md)."""
 from __future__ import annotations
 
-import os
+from pathlib import Path
+import re
 import tempfile
+import webbrowser
+import zipfile
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
@@ -110,47 +94,94 @@ def register_cost_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def request_quote(doc_path: str, vendor: str, quantity: int = 1,
                       material: Optional[str] = None, layers: int = 2,
-                      finish: Optional[str] = None) -> str:
-        """Request an on-demand manufacturing quote for a doc from an approved supplier API.
+                      finish: Optional[str] = None, open_browser: bool = False) -> str:
+        """Prepare a supplier website quote. The user uploads the design and verifies prices.
 
-        `vendor`: "xometry" (mechanical — the part is exported to STEP) or "jlcpcb" (PCB — the doc
-        path is the Gerber bundle). Dispatches to the approved instant-quote API using a config-only
-        key (quote_providers.<vendor>.api_key, or XOMETRY_API_KEY / JLCPCB_KEY). With NO key it
-        returns the contract §0 shape {"ok": false, "reason", "hint"} without any network call; with
-        a key it returns a real aicad.sourcing/1 §4 QuoteResult (unit_price/ext_price/lead_time/
-        price_breaks/quote_id). No scraping. Returns {ok, quote}.
+        xometry or fictiv accepts STEP. sendcutsend and oshcut take STEP or DXF.
+        jlcpcb takes a Gerber ZIP. A native .step+ document exports to STEP.
+        Call once per supplier. Only set open_browser after the user asks to open
+        that supplier. No account keys, automatic upload, terms acceptance or order.
+        upload_handoff_required means no price has been received.
         """
+        from services.agent.request_context import in_cell
+        if in_cell():
+            return _dumps({"ok": False, "reason": "cell_refused",
+                           "hint": "Supplier handoffs require the desktop app."})
         try:
-            part_file = str(doc_path)
-            v = str(vendor or "").strip().lower()
-            if v in ("xometry", "xom", "cnc", "mechanical"):
-                # Export the geometry to STEP for a mechanical quote (best-effort; a failure still
-                # lets the provider degrade gracefully on a missing key).
-                try:
-                    opened = cb.call("doc_open", {"path": str(doc_path)})
-                    doc_id = opened.get("doc_id") if isinstance(opened, dict) else None
-                    if doc_id:
-                        step = os.path.join(tempfile.gettempdir(),
-                                            f"chudware_quote_{os.getpid()}.step")
-                        cb.call("export_file", {"doc_id": doc_id, "path": step, "format": "step"})
-                        part_file = step
-                except Exception:  # noqa: BLE001 (export unavailable -> pass the doc path through)
-                    part_file = str(doc_path)
-            # The quote providers live in the C++ core (core/sourcing/quote.cpp);
-            # the RPC envelope mirrors the Python worker wrapper ({ok, quote} on success,
-            # {ok:false, reason, hint} on a hard failure). Unwrap to the historical tool
-            # shape {ok, quote} — a keyless/vendor-down quote is the contract §0 shape
-            # nested in "quote", exactly as the oracle returned it.
-            params: dict = {"doc_path": part_file, "vendor": vendor, "quantity": quantity,
-                            "layers": layers}
-            if material is not None:
-                params["material"] = material
-            if finish is not None:
-                params["finish"] = finish
-            r = cb.call("request_quote", params)
-            quote = r.get("quote") if isinstance(r, dict) else None
-            if isinstance(quote, dict):
-                return _dumps({"ok": bool(quote.get("ok")), "quote": quote})
-            return _dumps(r)
-        except Exception as e:  # noqa: BLE001
-            return _err(e)
+            return _dumps(_prepare_quote(doc_path, vendor, quantity, material, layers, finish, open_browser))
+        except Exception as exc:
+            return _err(exc)
+
+
+# Keep destinations fixed. A page, prompt or file name cannot redirect a handoff.
+_QUOTE_SITES = {
+    "sendcutsend": ("SendCutSend", "https://app.sendcutsend.com/customer", {"step", "dxf"}),
+    "oshcut": ("OSH Cut", "https://app.oshcut.com/", {"step", "dxf"}),
+    "xometry": ("Xometry", "https://get.xometry.com/quote", {"step"}),
+    "fictiv": ("Fictiv", "https://www.fictiv.com/why-choose-fictiv/how-it-works", {"step"}),
+    "jlcpcb": ("JLCPCB", "https://cart.jlcpcb.com/quote", {"zip"}),
+}
+
+
+def _valid_export(path: Path, fmt: str) -> bool:
+    if fmt == "step":
+        from services.browser.cad_validate import validate_cad
+        return validate_cad(path, requested_format="step")["ok"]
+    if fmt == "dxf":
+        with path.open("rb") as stream:
+            header = stream.read(4096)
+        return header.startswith(b"AutoCAD Binary DXF") or bool(
+            re.search(rb"(?m)^\s*0\s+SECTION\s+2\s+(?:HEADER|ENTITIES|TABLES)\b", header))
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return any(entry.file_size and Path(entry.filename).suffix.lower() in
+                       {".gbr", ".ger", ".gtl", ".gbl", ".gko", ".gts", ".gbs"}
+                       for entry in archive.infolist())
+    except zipfile.BadZipFile:
+        return False
+
+
+def _prepare_quote(doc_path, vendor, quantity, material, layers, finish, open_browser):
+    site = vendor.strip().lower()
+    site = {"cnc": "xometry", "xom": "xometry", "mechanical": "xometry",
+            "jlc": "jlcpcb", "board": "jlcpcb", "pcb": "jlcpcb"}.get(site, site)
+    if site not in _QUOTE_SITES:
+        return {"ok": False, "reason": "unknown_vendor", "hint": "Choose " + ", ".join(_QUOTE_SITES)}
+    if quantity < 1 or (site == "jlcpcb" and layers < 1):
+        return {"ok": False, "reason": "invalid_quantity_or_layers", "hint": "Use positive counts."}
+    label, url, formats = _QUOTE_SITES[site]
+    path = Path(doc_path).expanduser().resolve()
+    fmt = path.suffix.lower().lstrip(".")
+    if fmt in ("stp", "step+"):
+        fmt = "step"
+    if not path.is_file() or fmt not in formats:
+        return {"ok": False, "reason": "unsupported_geometry",
+                "hint": f"Choose an existing file for {label} in " + " or ".join(sorted(formats))}
+    if path.suffix.lower() == ".step+":
+        opened = cb.call("doc_open", {"path": str(path)})
+        doc_id = opened.get("doc_id")
+        if not doc_id:
+            return {"ok": False, "reason": "open_failed", "hint": "Open and rebuild the design first."}
+        try:
+            path = Path(tempfile.mkdtemp(prefix="chudware-quote-")) / (path.stem + ".step")
+            exported = cb.call("export_file", {"doc_id": doc_id, "format": "step", "path": str(path)})
+            if exported.get("ok") is False or exported.get("validated") is False:
+                return {"ok": False, "reason": "export_failed", "hint": "Check the STEP export."}
+        finally:
+            if not opened.get("reused"):
+                cb.call("doc_close", {"doc_id": doc_id})
+    if not _valid_export(path, fmt):
+        return {"ok": False, "reason": "invalid_geometry", "hint": "Check the exported file contents."}
+    spec = {"quantity": quantity, "material": material, "finish": finish}
+    if site == "jlcpcb":
+        spec["layers"] = layers
+    opened = bool(open_browser and webbrowser.open_new_tab(url))
+    quote = {"ok": False, "provider": site, "reason": "upload_handoff_required",
+             "upload_url": url, "browser_opened": opened, "geometry_export": {"path": str(path), "format": fmt},
+             **spec, "hint": "Review the file, units, material, finish and quantities on the supplier site. "
+                             "Confirm ship-from location and arrival date. Share quoted totals, currency and lead times.",
+             "ask_user": {"id": "fab_upload." + site, "kind": "approval", "required": True,
+                          "suggested": False, "prompt": f"Review {path.name} for {quantity} units at {label}?",
+                          "why": "Uploading shares the design with this supplier.",
+                          "proposal": "You choose the file and complete the quote on the supplier site."}}
+    return {"ok": False, "reason": quote["reason"], "hint": quote["hint"], "quote": quote}
