@@ -51,12 +51,15 @@ Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($root) } |
 foreach ($name in $wanted) { if (-not $seen[$name]) { $failures += "$name never started from the package" } }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-try {
+function Save-Screen([string] $name) {
   $bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $image = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
   [Drawing.Graphics]::FromImage($image).CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
-  $image.Save((Join-Path $Out 'screen.png'))
-} catch { "No screenshot: $_" }
+  $image.Save((Join-Path $Out "$name.png"))
+}
+Save-Screen 'started'
+Start-Sleep -Seconds 60
+Save-Screen 'one-minute-later'
 
 # Nothing may download or start the third-party copilot runtime before the user asks.
 $omp = @(Get-ChildItem -Path $env:LOCALAPPDATA -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue)
