@@ -2557,7 +2557,7 @@ def cad_guide_text(topic: str = "") -> str:
             "                                Call AFTER cam_generate so toolpaths exist.\n"
             "  request_quote(doc_path, vendor, quantity)\n"
             "    Choose xometry or fictiv for STEP, sendcutsend or oshcut for STEP/DXF,\n"
-            "    jlcpcb for Gerber ZIP. Native .step+ exports to STEP. Use open_browser=True\n"
+            "    oshpark, pcbway or jlcpcb for Gerber ZIP. xometry or protolabs for CNC or metal printing. Native .step+ exports to STEP. Use open_browser=True\n"
             "    only when requested. upload_handoff_required is pending, with no price.\n"
             "    The user signs in and uploads. Compare only supplied quotes for identical\n"
             "    revision, quantities, finish and material. Check freight, expiry and lead time.\n"

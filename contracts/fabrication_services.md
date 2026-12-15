@@ -250,3 +250,22 @@ Only an explicit open_browser request opens a fixed supplier page. No
 design bytes, local paths or credentials are sent. The legacy native
 request_quote RPC is separate. The proposed fab_* names and instant quote
 API in earlier sections remain design work.
+
+## 7. Quick quote in the desktop Parts Library
+
+The worker method `parts_quote_prepare` accepts a leaf `category_id` under
+`custom_fab`, positive integer `quantity`, and an active `doc_id` or an
+existing local `path`. Board requests accept `layers`, `width_mm` and
+`height_mm`. The process list comes from the taxonomy. Destination labels,
+HTTPS links and acceptable formats for both interfaces live in
+`services/parts/fabrication.py`, superseding the location in §6.
+
+An active PCB runs separate Gerber and Excellon exports in a fresh directory.
+Only the reported outputs enter the ZIP. Active mechanical parts use STEP.
+The successful local result contains `ok=true`, `status=upload_handoff_required`,
+`path`, `process`, `quantity`, and an ordered `suppliers` list. For supported
+board dimensions and layers, the optional `oshpark_prototype` field includes
+rate source, date, estimated USD subtotal and board count in sets of three.
+No price in this estimate is a supplier response. No automatic network
+submission, purchase, or acceptance of terms occurs. Shared cells refuse
+the method. File and export failures return `ok=false` and a reason.

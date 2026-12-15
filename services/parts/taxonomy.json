@@ -3299,9 +3299,23 @@
     "sendcutsend",
     "oshcut",
     "xometry",
-    "fictiv"
+    "fictiv", "protolabs", "oshpark", "jlcpcb", "pcbway"
    ],
    "children": [
+    {
+     "id": "custom_fab.pcb",
+     "label": "PCB Fabrication",
+     "description": "Bare boards from a zipped Gerber and drill package.",
+     "fab_services": ["oshpark", "jlcpcb", "pcbway"],
+     "children": []
+    },
+    {
+     "id": "custom_fab.metal_printing",
+     "label": "Metal 3D Printing",
+     "description": "Direct metal laser sintering from a STEP solid.",
+     "fab_services": ["xometry", "protolabs"],
+     "children": []
+    },
     {
      "id": "custom_fab.laser_waterjet",
      "label": "Laser / Waterjet Cut",
@@ -3318,6 +3332,7 @@
      "description": "3-axis+ milling / turning from a STEP solid.",
      "fab_services": [
       "xometry",
+      "protolabs",
       "fictiv"
      ],
      "children": []
@@ -3335,9 +3350,10 @@
     {
      "id": "custom_fab.printing_3d",
      "label": "3D Printing",
-     "description": "FDM / SLA / SLS from a STEP or STL.",
+     "description": "Polymer printing from a STEP solid.",
      "fab_services": [
-      "xometry"
+      "xometry",
+      "protolabs"
      ],
      "children": []
     }

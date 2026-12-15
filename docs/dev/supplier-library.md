@@ -39,19 +39,42 @@ quantity or seller.
 
 ## Quote a design
 
-Use the same revision, units, material, finish and quantities for each supplier.
-Call `request_quote` once for each destination. The user chooses the file in
-the website and handles sign-in, terms and ordering. Pass `open_browser=True`
-only to open the public destination on request. A returned handoff is pending.
-Record the supplier's actual currency, quantities, lead time, expiry, minimum
-and charges for setup, freight and tax before comparing offers. A CAM estimate
-and a catalog subtotal cannot substitute for a supplier's quote.
+In **Parts Library → Quick quote**, choose a process and quantity. For a
+mechanical part use **Export active part**. For a PCB, check the layer
+count and use **Export active PCB** with KiCad CLI installed. Both actions
+write to a new temporary folder. Alternatively select an existing STEP,
+cutting DXF or Gerber ZIP. The file check does not replace DRC, DFM or a
+visual check of the exported geometry. Verify units, drill files, outline,
+revision and tolerances before sharing.
 
-| Supplier | Input for this workflow |
+Use **Show file** to review the packet and **Copy path** to paste its location
+into a supplier's upload dialog. **Copy specifications** keeps the quantity
+and process settings consistent across sites. Select a supplier, sign in if
+needed, then upload the file yourself. Confirm dispatch and delivery time.
+Enter each returned USD total and the supplier's actual quantity to compare
+cost per delivered unit. Use the same treatment of setup, shipping and taxes
+for each offer. Comparisons stay in memory. Preparing again clears them.
+Remove temporary design files after the quotes are complete.
+
+| Process | Suppliers and prepared file |
 | --- | --- |
-| [SendCutSend](https://app.sendcutsend.com/customer) or [OSH Cut](https://app.oshcut.com/) | Flat DXF or STEP |
-| [Xometry](https://get.xometry.com/quote) or [Fictiv](https://www.fictiv.com/why-choose-fictiv/how-it-works) | STEP |
-| [JLCPCB](https://cart.jlcpcb.com/quote) | Gerber ZIP |
+| PCB fabrication | [OSH Park](https://oshpark.com/), [JLCPCB](https://cart.jlcpcb.com/quote), [PCBWay](https://www.pcbway.com/orderonline.aspx) · Gerber ZIP |
+| CNC machining | [Xometry](https://get.xometry.com/quote), [Protolabs](https://www.protolabs.com/), [Fictiv](https://www.fictiv.com/why-choose-fictiv/how-it-works) · STEP |
+| Metal or polymer printing | Xometry and Protolabs · STEP, choose the matching technology on the site |
+| Sheet cutting and bending | [SendCutSend](https://app.sendcutsend.com/customer) and [OSH Cut](https://app.oshcut.com/) · DXF or STEP |
+
+For rectangular prototype boards, optionally enter width and height in mm.
+The estimate uses [OSH Park's standard prototype schedule](https://docs.oshpark.com/services/)
+as checked on 2026-12-15. For two, four and six layers, the rates are USD 5,
+10 and 15 per square inch per set of three, respectively. For example,
+four requested boards measuring 50.8 × 25.4 mm with four layers require two
+sets, giving an estimated USD 40 for six boards. Check service limits and
+actual pricing at checkout. This excludes discounts, expedited service,
+shipping and taxes.
+
+For MCP use `request_quote` once per supplier. Pass `open_browser=True`
+only when the user asks to open a destination. A handoff is pending until
+the user uploads the design and the supplier returns a price.
 
 A native `.step+` is exported to a unique temporary folder. Check the returned
 path before uploading. The old provider request body included a local path,
@@ -87,7 +110,7 @@ a file or publisher record. The index does not confer distribution rights.
 | Prices | `parts_provider.py`, `services/parts/pricing.py` | Test below, at and above each floor, missing stock, mixed currencies and conflicting prices. Keep stock and ladder on the same offer. |
 | Local browsing | `services/parts/index.py`, `hub.py`, `gui_rpc.py` | Compare cold and warm pages with identical indexed inputs. Check stable IDs after rebuild, totals, offsets and filtering before pagination. |
 | Documents | `services/parts/adapters/references_adapter.py`, `taxonomy.json` | Use permanent publisher records. Recheck cancellations, local filename aliases and category isolation. Bump the hub index version after metadata changes. |
-| Quote destination | `services/mcp/cost_tools.py` | Verify the public link and file formats. Test failed export, human handoff and no background upload. |
+| Quote destination | `services/parts/fabrication.py`, `taxonomy.json` | Verify the public link and file formats. Test failed export, human handoff and no background upload. |
 
 The Windows CEF client rejects daemon calls. The installed Edge or Chrome
 channel uses the existing [Playwright dependency](https://playwright.dev/python/docs/browsers).

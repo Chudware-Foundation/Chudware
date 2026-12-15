@@ -2,16 +2,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-import re
-import tempfile
 import webbrowser
-import zipfile
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
 
 from services.mcp.cad_tools import _dumps, _err
 from services.mcp import core_bridge as cb
+from services.parts.fabrication import SITES as _QUOTE_SITES, valid_export, _export
 
 
 def _cam_setup_material(tree: Any) -> Optional[str]:
@@ -97,8 +95,8 @@ def register_cost_tools(mcp: FastMCP) -> None:
                       finish: Optional[str] = None, open_browser: bool = False) -> str:
         """Prepare a supplier website quote. The user uploads the design and verifies prices.
 
-        xometry or fictiv accepts STEP. sendcutsend and oshcut take STEP or DXF.
-        jlcpcb takes a Gerber ZIP. A native .step+ document exports to STEP.
+        xometry, protolabs or fictiv take STEP. sendcutsend and oshcut take STEP or DXF.
+        oshpark, jlcpcb and pcbway take a Gerber ZIP. A native .step+ document exports to STEP.
         Call once per supplier. Only set open_browser after the user asks to open
         that supplier. No account keys, automatic upload, terms acceptance or order.
         upload_handoff_required means no price has been received.
@@ -113,41 +111,13 @@ def register_cost_tools(mcp: FastMCP) -> None:
             return _err(exc)
 
 
-# Keep destinations fixed. A page, prompt or file name cannot redirect a handoff.
-_QUOTE_SITES = {
-    "sendcutsend": ("SendCutSend", "https://app.sendcutsend.com/customer", {"step", "dxf"}),
-    "oshcut": ("OSH Cut", "https://app.oshcut.com/", {"step", "dxf"}),
-    "xometry": ("Xometry", "https://get.xometry.com/quote", {"step"}),
-    "fictiv": ("Fictiv", "https://www.fictiv.com/why-choose-fictiv/how-it-works", {"step"}),
-    "jlcpcb": ("JLCPCB", "https://cart.jlcpcb.com/quote", {"zip"}),
-}
-
-
-def _valid_export(path: Path, fmt: str) -> bool:
-    if fmt == "step":
-        from services.browser.cad_validate import validate_cad
-        return validate_cad(path, requested_format="step")["ok"]
-    if fmt == "dxf":
-        with path.open("rb") as stream:
-            header = stream.read(4096)
-        return header.startswith(b"AutoCAD Binary DXF") or bool(
-            re.search(rb"(?m)^\s*0\s+SECTION\s+2\s+(?:HEADER|ENTITIES|TABLES)\b", header))
-    try:
-        with zipfile.ZipFile(path) as archive:
-            return any(entry.file_size and Path(entry.filename).suffix.lower() in
-                       {".gbr", ".ger", ".gtl", ".gbl", ".gko", ".gts", ".gbs"}
-                       for entry in archive.infolist())
-    except zipfile.BadZipFile:
-        return False
-
-
 def _prepare_quote(doc_path, vendor, quantity, material, layers, finish, open_browser):
     site = vendor.strip().lower()
     site = {"cnc": "xometry", "xom": "xometry", "mechanical": "xometry",
             "jlc": "jlcpcb", "board": "jlcpcb", "pcb": "jlcpcb"}.get(site, site)
     if site not in _QUOTE_SITES:
         return {"ok": False, "reason": "unknown_vendor", "hint": "Choose " + ", ".join(_QUOTE_SITES)}
-    if quantity < 1 or (site == "jlcpcb" and layers < 1):
+    if quantity < 1 or ("zip" in _QUOTE_SITES[site][2] and layers < 1):
         return {"ok": False, "reason": "invalid_quantity_or_layers", "hint": "Use positive counts."}
     label, url, formats = _QUOTE_SITES[site]
     path = Path(doc_path).expanduser().resolve()
@@ -163,17 +133,16 @@ def _prepare_quote(doc_path, vendor, quantity, material, layers, finish, open_br
         if not doc_id:
             return {"ok": False, "reason": "open_failed", "hint": "Open and rebuild the design first."}
         try:
-            path = Path(tempfile.mkdtemp(prefix="chudware-quote-")) / (path.stem + ".step")
-            exported = cb.call("export_file", {"doc_id": doc_id, "format": "step", "path": str(path)})
-            if exported.get("ok") is False or exported.get("validated") is False:
-                return {"ok": False, "reason": "export_failed", "hint": "Check the STEP export."}
+            path = _export(doc_id, False)
+        except ValueError:
+            return {"ok": False, "reason": "export_failed", "hint": "Check the STEP export."}
         finally:
             if not opened.get("reused"):
                 cb.call("doc_close", {"doc_id": doc_id})
-    if not _valid_export(path, fmt):
+    if not valid_export(path, fmt):
         return {"ok": False, "reason": "invalid_geometry", "hint": "Check the exported file contents."}
     spec = {"quantity": quantity, "material": material, "finish": finish}
-    if site == "jlcpcb":
+    if fmt == "zip":
         spec["layers"] = layers
     opened = bool(open_browser and webbrowser.open_new_tab(url))
     quote = {"ok": False, "provider": site, "reason": "upload_handoff_required",

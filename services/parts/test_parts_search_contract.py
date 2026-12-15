@@ -623,3 +623,67 @@ def test_repeated_local_lookup_does_not_share_mutations_or_stale_rows():
     index.search("bearing")
     index.rebuild(iter([_record("bearing:2", "bearing", "Bearing 2")]))
     assert index.search("bearing")[0]["part_id"] == "bearing:2"
+
+
+def test_quick_quote_fabrication_and_machining_export(tmp_path, monkeypatch):
+    from services.parts import fabrication
+    from services.mcp import core_bridge
+    from services.parts.taxonomy import get_node
+    import zipfile
+
+    monkeypatch.setattr(fabrication.tempfile, "tempdir", str(tmp_path))
+    calls = []
+
+    def export(method, params):
+        assert params["doc_id"] == "active"
+        calls.append(method)
+        path = Path(params["path"])
+        if method == "ecad_export":
+            file = path / ("board-F_Cu.gbr" if params["kind"] == "gerber" else "holes.drl")
+            file.write_text("G04 top*" if params["kind"] == "gerber" else "M48")
+            (path / "private.notes").write_text("do not include")
+            return {"paths": [str(file)]}
+        assert method == "export_file" and params["format"] == "step"
+        path.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;")
+        return {"ok": True}
+
+    monkeypatch.setattr(core_bridge, "call", export)
+    prepare = gui_rpc.GUI_WORKER_METHODS["parts_quote_prepare"]
+    request = {"doc_id": "active", "category_id": "custom_fab.pcb", "quantity": 4,
+               "width_mm": 50.8, "height_mm": 25.4, "layers": 4}
+    packet = prepare(request, None)
+    assert packet["ok"], packet
+    assert packet["status"] == "upload_handoff_required" and "unit_price" not in packet
+    assert [site["id"] for site in packet["suppliers"]] == ["oshpark", "jlcpcb", "pcbway"]
+    with zipfile.ZipFile(packet["path"]) as bundle:
+        assert set(bundle.namelist()) == {"board-F_Cu.gbr", "holes.drl"}
+    assert packet["oshpark_prototype"]["board_count"] == 6
+    assert packet["oshpark_prototype"]["estimate_usd"] == 40.0
+    assert not fabrication.pcb_estimate(20, 20, 8, 1)
+    for process in ("metal_printing", "cnc_machining", "laser_waterjet", "sheet_bending", "printing_3d"):
+        packet = prepare({**request, "category_id": "custom_fab." + process}, None)
+        assert packet["ok"] and Path(packet["path"]).suffix == ".step", packet
+        assert len(packet["suppliers"]) >= 2
+    assert calls == ["ecad_export"] * 2 + ["export_file"] * 5
+    for node in get_node("custom_fab")["children"]:
+        assert set(node["fab_services"]) <= fabrication.SITES.keys()
+
+
+def test_quick_quote_rejects_wrong_process_and_incomplete_export(monkeypatch, tmp_path):
+    from services.agent import request_context
+    from services.mcp import core_bridge
+    from services.parts import fabrication
+
+    prepare = fabrication.prepare_packet
+    monkeypatch.setattr(fabrication.tempfile, "tempdir", str(tmp_path))
+    request = {"category_id": "custom_fab.pcb", "doc_id": "pcb"}
+    monkeypatch.setattr(core_bridge, "call", lambda *a: {"paths": []})
+    assert not prepare(request, None)["ok"]
+    foreign = tmp_path / "foreign.gbr"
+    foreign.write_text("G04*")
+    monkeypatch.setattr(core_bridge, "call", lambda *a: {"paths": [str(foreign)]})
+    assert not prepare(request, None)["ok"]
+    assert not prepare({"category_id": "custom_fab.pcb", "path": str(foreign)}, None)["ok"]
+    assert not prepare({**request, "quantity": 0}, None)["ok"]
+    monkeypatch.setattr(request_context, "in_cell", lambda: True)
+    assert prepare(request, None)["reason"] == "cell_refused"
