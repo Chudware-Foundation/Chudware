@@ -4,6 +4,7 @@
 #include <winsock2.h>
 
 // Compiled in, to reach the WebView behind a Browser and play the user in its page.
+#define CHUDWARE_WEBVIEW2_BROWSER_TEST
 #include "ui/widgets/webview2/webview2_browser.cpp"
 
 #include <atomic>
@@ -303,6 +304,14 @@ int main(int argc, char** argv) {
     _putenv_s("CHUDWARE_CEF_CACHE_ROOT", root.string().c_str());
 
     if (mode == "missing") {
+        // Hosted Windows can still discover the installed runtime despite an
+        // inherited folder override. Exercise both SDK calls with a real empty directory.
+        const fs::path empty = root / "empty-runtime";
+        fs::create_directories(empty);
+        check(fs::is_empty(empty), "the fixed runtime folder is empty");
+        check(_wputenv_s(L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", L"") == 0,
+              "the child clears any inherited runtime override");
+        runtimeFolder = empty.c_str();
         check(!runtimeProblem().empty(), "a missing runtime is reported");
         std::printf("      %s\n", runtimeProblem().c_str());
         Browser browser(testWindow(), "web", {});
@@ -361,9 +370,7 @@ int main(int argc, char** argv) {
         check(profileExists("vendor-one") && !profileExists("vendor-three"), "used profiles are found on disk");
     }
     check(child(L"restarted") == 0, "restart");
-    _putenv_s("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "C:\\does-not-exist");
     check(child(L"missing") == 0, "missing runtime");
-    _putenv_s("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "");
     {
         Browser one(window, "vendor-one", {}), web(window, "web", {});
         web.navigate(site.url("/cookies"));

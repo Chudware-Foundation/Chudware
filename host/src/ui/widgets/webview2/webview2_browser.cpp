@@ -33,6 +33,13 @@ using Microsoft::WRL::ComPtr;
 
 // Profiles, profile clearing and every other interface used here exist from this runtime on.
 constexpr wchar_t kMinRuntime[] = L"114.0.1823.32";
+// Only the browser test can point the loader at an empty fixed-version folder.
+// The application always asks for the installed runtime.
+#ifdef CHUDWARE_WEBVIEW2_BROWSER_TEST
+PCWSTR runtimeFolder = nullptr;
+#else
+constexpr PCWSTR runtimeFolder = nullptr;
+#endif
 constexpr size_t kMaxPopups = 8;
 constexpr UINT kSweepMessage = WM_APP + 1;
 constexpr UINT_PTR kClearTimer = 1;
@@ -146,7 +153,7 @@ struct Environment {
         options->put_TargetCompatibleBrowserVersion(kMinRuntime);
         const HRESULT hr = folder.empty() ? HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)
             : CreateCoreWebView2EnvironmentWithOptions(
-                  nullptr, folder.c_str(), options.Get(),
+                  runtimeFolder, folder.c_str(), options.Get(),
                   Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                       [this](HRESULT result, ICoreWebView2Environment* created) -> HRESULT {
                           if (SUCCEEDED(result)) result = created->QueryInterface(IID_PPV_ARGS(&env));
@@ -182,7 +189,7 @@ const std::string& runtimeProblem() {
     static const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(com)) return problem = "The in-app browser could not start (" + hex(com) + ").";
     TaskString version;
-    const HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(nullptr, &version.value);
+    const HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(runtimeFolder, &version.value);
     int order = 0;
     if (FAILED(hr) || !version.value || !*version.value)
         problem = "The in-app browser uses the Microsoft Edge WebView2 Runtime, which is not "
