@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         Thanks for taking the time to report a problem. Please search the existing issues first.
+        **This report will be public.** Use a new sample model and remove names, file paths,
+        credentials and confidential project details. Please do not upload crash dumps.
         Security vulnerabilities must not be reported here; use a private security advisory instead.
 
   - type: textarea
@@ -20,7 +22,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: The smallest sequence of steps that triggers the problem. Attach a sample part file if relevant.
+      description: The smallest sequence of steps that triggers the problem using a sample you can share.
       placeholder: |
         1. Create a new part
         2. Sketch a rectangle and extrude it
@@ -49,6 +51,7 @@ body:
     attributes:
       label: Platform
       options:
+        - Windows (Microsoft Store)
         - Windows
         - macOS
         - Linux (AppImage)
@@ -67,6 +70,6 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs and screenshots
-      description: Relevant log output or screenshots. Remove anything private before posting.
+      label: Optional diagnostic details
+      description: Share only the relevant error lines or a cropped screenshot after reviewing them for private information.
       render: text

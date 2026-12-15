@@ -33,6 +33,7 @@
 #include "feature_tree.h"      // ui::featureTreeActivePath (Save vs. Save As gating)
 #include "property_manager.h"  // PropertyManager::active() (used in View sub-menu)
 #include "plm/plm_hub.h"       // ui::plmProjectName (active-project status control)
+#include "web_capabilities.h"  // ui::openExternalHttpUrl
 #include "tesseract.h"         // ui::drawTesseract (vector brand mark in the title bar)
 #include "anim.h"
 #include "widgets/kit.h"       // ui::kit::elide (active-project label capping)
@@ -676,6 +677,8 @@ struct FilMenuDrawer {
             st.settings.copilotMode = (int)CopilotMode::Ask;
             saveSettings(st.settings);
         }
+        if (ImGui::MenuItem("Report a problem or AI content..."))
+            ui::openExternalHttpUrl("https://chudware.com/contact/#ai-content");
         if (ImGui::MenuItem("About Chudware")) st.showAbout = true;
         ImGui::Separator();
         // Repair/install runtime
