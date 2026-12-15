@@ -134,6 +134,8 @@ def test_kicad_schematic_persistence_and_conflicts(tools, tmp_path) -> None:
 
 
 def test_kicad_schematic_outputs(tools, tmp_path) -> None:
+    import csv
+
     if not _call(tools, "ecad_kicad_status")["found"]:
         pytest.skip("kicad-cli is required for authoritative outputs")
     created = _call(tools, "ecad_new_schematic", name="outputs",
@@ -142,6 +144,9 @@ def test_kicad_schematic_outputs(tools, tmp_path) -> None:
     placed = _call(tools, "ecad_place_symbol", doc_id=created["doc_id"],
                    libid="Device:R", ref="R1", x=0, y=0, value="1k")
     assert placed["ok"], placed
+    edited = _call(tools, "ecad_edit_symbol", doc_id=created["doc_id"],
+                   ref_or_id="R1", fields={"mpn": "PART,1000"})
+    assert edited["ok"], edited
     status = _call(tools, "ecad_kicad_status")
     assert status["found"] and status["cli"], status
     for tool, arguments, filename in (
@@ -159,6 +164,10 @@ def test_kicad_schematic_outputs(tools, tmp_path) -> None:
         target = tmp_path / f"{tool}.json"
         written = _call(tools, tool, doc_id=created["doc_id"], path=str(target))
         assert written["ok"] and written["fmt"] == "json" and json.loads(target.read_text()), written
+    with (tmp_path / "parts.csv").open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert rows == json.loads((tmp_path / "ecad_bom.json").read_text(encoding="utf-8"))
+    assert [(row["Refs"], row["MPN"]) for row in rows] == [("R1", "PART,1000")]
     refused = _call(tools, "ecad_plot", doc_id=created["doc_id"], fmt="svg",
                     path=str(tmp_path / "wrong.pdf"))
     assert not refused["ok"] and refused["reason"] == "invalid_format", refused

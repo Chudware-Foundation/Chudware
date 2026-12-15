@@ -108,3 +108,14 @@ explicitly requested output into the user's project. KiCad is a separate process
 For the KiCad STEP output, the `aicad.boardphys/1` sidecar preserves engineering
 metadata and totals, but unverified component solid labels and bodies are null;
 unknown board outline area is null. See `boardphys.md` revision 2.
+
+## 9. Schematic manufacturer part numbers (v2 addition)
+
+For `kind="bom"`, a schematic or a board with a sibling schematic exports
+KiCad's `Refs,Value,Footprint,Qty,DNP` columns followed by `MPN`. The value
+comes from the symbol's MPN field, matched without regard to letter case.
+An absent part number stays blank. If a reference has multiple spellings
+with conflicting nonempty values, the export returns `kicad_error` before
+writing the requested file. References with different part numbers stay
+separate. Without a sibling schematic the board still returns a footprint
+position list with a warning.
