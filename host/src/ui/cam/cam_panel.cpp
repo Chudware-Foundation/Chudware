@@ -1885,7 +1885,7 @@ void drawCamTreeBody(AppState& st) {
                 }
                 ImGui::PushID(oi);
                 FmRowRect orr = fmRowPill(opSel);
-                fmTreeIcon(("cam_" + o.type).c_str(), "o", kTreeIconDp,
+                fmTreeIcon(o.type == "bore2d" ? "cam_drill" : ("cam_" + o.type).c_str(), "o", kTreeIconDp,
                            o.suppressed ? 0.45f : 1.0f);
                 ImGui::SameLine(0, kIconGap);
                 if (leafSelectable(ol)) {
