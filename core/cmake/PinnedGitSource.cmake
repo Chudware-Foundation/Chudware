@@ -72,9 +72,16 @@ function(chudware_materialize_pinned_git directory commit destination)
         continue()
       endif()
     endif()
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-      "${_staging}/${_file}" "${destination}/${_file}" RESULT_VARIABLE _copy_rc)
-    if(NOT _copy_rc EQUAL 0)
+    # Avoid starting a separate cmake.exe for every header on a clean build.
+    # Keep the subprocess fallback for the project's minimum CMake (3.20).
+    if(CMAKE_VERSION VERSION_LESS 3.21)
+      execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${_staging}/${_file}" "${destination}/${_file}" RESULT_VARIABLE _copy_rc)
+    else()
+      file(COPY_FILE "${_staging}/${_file}" "${destination}/${_file}"
+        ONLY_IF_DIFFERENT RESULT _copy_rc)
+    endif()
+    if(NOT _copy_rc STREQUAL "0")
       message(FATAL_ERROR "Authenticated source publication failed: ${destination}/${_file}")
     endif()
   endforeach()
