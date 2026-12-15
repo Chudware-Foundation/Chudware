@@ -57,7 +57,9 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /8: planar loads respect trimmed boundaries, curved tets require a full
 // Jacobian bound and flat circular plates retain their rims. A /7 hit can
 // restore a different loaded area or a folded mesh without a fresh solve.
-constexpr const char* kCacheSchema = "chudware-simcache/8";
+// /9: swept through-bores and adaptive rim refinement change peak stresses
+// and the node layout. Solve again before returning a current result.
+constexpr const char* kCacheSchema = "chudware-simcache/9";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

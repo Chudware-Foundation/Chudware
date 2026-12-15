@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -14,6 +15,7 @@
 #include "sim/mesher.h"
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_Writer.hxx>
@@ -249,6 +251,108 @@ TEST_CASE("a swept plate follows a tilted bore and leaves eccentric holes alone"
     for (const auto &ring : rim)
       for (int count : ring)
         CHECK(count >= 24);
+  }
+}
+
+TEST_CASE("a flat plate resolves the axial stress at a circular through hole") {
+  // Same analytical benchmark and error band as vv_fea_crosscheck.py.
+  // At a gross 10 MPa the unbounded-plate reference is 30 MPa. A lattice
+  // with a handful of nodes near the rim returned only 20.38 MPa.
+  const auto blank =
+      BRepPrimAPI_MakeBox(gp_Pnt(-100, -50, -2.5), 200, 100, 5).Shape();
+  const auto hole = BRepPrimAPI_MakeCylinder(
+      gp_Ax2(gp_Pnt(0, 0, -10), gp_Dir(0, 0, 1)), 5, 20).Shape();
+  const auto path = std::filesystem::temp_directory_path() / "chudware_mq_bore.step";
+  STEPControl_Writer writer;
+  REQUIRE(writer.Transfer(BRepAlgoAPI_Cut(blank, hole).Shape(), STEPControl_AsIs) ==
+          IFSelect_RetDone);
+  REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+
+  MeshOptions o;
+  o.order = 1;
+  o.target_size_mm = 6;
+  const MeshOut mesh = mesh_step(path.string(), o);
+  REQUIRE_MESSAGE(mesh.ok, mesh.error);
+  REQUIRE(mesh.connected_components == 1);
+  using nlohmann::json;
+  const auto end = [](double x) {
+    return json{{"points", {{x, -50, -2.5}, {x, 50, -2.5}, {x, 50, 2.5}, {x, -50, 2.5}}},
+                {"tol_mm", 51.}, {"face_normal", {x > 0 ? 1. : -1., 0., 0.}},
+                {"perp_tol_mm", 1e-6}};
+  };
+  const json study{
+      {"step_path", path.string()}, {"mesh_order", o.order},
+      {"target_size_mm", o.target_size_mm},
+      {"material", {{"E_mpa", 200000.}, {"nu", .3}, {"yield_mpa", 250.},
+                    {"density_g_cm3", 7.85}}},
+      {"fixtures", json::array({end(-100)})},
+      {"loads", json::array({json{{"type", "force"}, {"faces", end(100)},
+                                  {"vector", {5000., 0., 0.}}}})}};
+  const auto result = fea_run_static(study);
+  REQUIRE_MESSAGE(result.value("ok", false), result.value("error", ""));
+  const auto &axial = result.at("stress_xx");
+  REQUIRE(axial.size() == static_cast<size_t>(mesh.n_nodes));
+  double peak = 0, far_sum = 0;
+  int rim_nodes = 0, far_nodes = 0;
+  for (int i = 0; i < mesh.n_nodes; ++i) {
+    const double x = mesh.points[3 * i], y = mesh.points[3 * i + 1];
+    if (std::abs(std::hypot(x, y) - 5) < 1e-6) {
+      peak = std::max(peak, axial.at(i).get<double>());
+      ++rim_nodes;
+    }
+    if (std::abs(x) >= 50 && std::abs(x) <= 75) {
+      far_sum += axial.at(i).get<double>();
+      ++far_nodes;
+    }
+  }
+  REQUIRE(rim_nodes >= 24);
+  REQUIRE(far_nodes > 0);
+  CHECK(std::abs(peak / 30.0 - 1) < .10);
+  CHECK(std::abs(peak / 30.3 - 1) < .10);
+  CHECK(std::abs(far_sum / far_nodes / 10.0 - 1) < .01);
+}
+
+TEST_CASE("an offset bore follows the tilted plate and a blind cut keeps its floor") {
+  const gp_Ax2 frame(gp_Pnt(-197.784, 377.48, -220.52), gp_Dir(2, -3, 6),
+                     gp_Dir(3, 2, 0));
+  const gp_Vec x(frame.XDirection()), y(frame.YDirection()), z(frame.Direction());
+  const auto blank = BRepPrimAPI_MakeBox(frame, 96, 60, 4).Shape();
+  const auto axis = frame.Location().Translated(21.3 * x + 14.6 * y);
+  for (bool blind : {false, true}) {
+    const auto drill = BRepPrimAPI_MakeCylinder(
+        gp_Ax2(axis.Translated(-z), frame.Direction(), frame.XDirection()),
+        5, blind ? 3 : 6).Shape();
+    const auto file = std::filesystem::temp_directory_path() /
+                      (blind ? "chudware_mq_blind.step" : "chudware_mq_tilt.step");
+    STEPControl_Writer writer;
+    REQUIRE(writer.Transfer(BRepAlgoAPI_Cut(blank, drill).Shape(), STEPControl_AsIs) ==
+            IFSelect_RetDone);
+    REQUIRE(writer.Write(file.string().c_str()) == IFSelect_RetDone);
+    MeshOptions o;
+    o.order = 2;
+    o.target_size_mm = 3.5;
+    const MeshOut mesh = mesh_step(file.string(), o);
+    REQUIRE_MESSAGE(mesh.ok, mesh.error);
+    const bool swept = mesh.note.find("swept rectangular plate") != std::string::npos;
+    CHECK(swept == !blind);
+    double min_r = 1e9;
+    int low = 0, high = 0;
+    for (int i = 0; i < mesh.n_nodes; ++i) {
+      const auto *p = &mesh.points[3 * i];
+      const gp_Vec delta(axis, gp_Pnt(p[0], p[1], p[2]));
+      const double r = std::hypot(delta.Dot(x), delta.Dot(y));
+      min_r = std::min(min_r, r);
+      if (std::abs(r - 5) > 1e-6) continue;
+      if (std::abs(delta.Dot(z)) < 1e-6) ++low;
+      if (std::abs(delta.Dot(z) - 4) < 1e-6) ++high;
+    }
+    if (blind) {
+      CHECK(min_r < 4);
+    } else {
+      CHECK(min_r == doctest::Approx(5.0).epsilon(1e-6));
+      CHECK(low >= 48);
+      CHECK(high >= 48);
+    }
   }
 }
 
