@@ -1179,6 +1179,31 @@ set_target_properties(test_external_open PROPERTIES
 add_test(NAME test_external_open COMMAND test_external_open)
 set_tests_properties(test_external_open PROPERTIES SKIP_RETURN_CODE 77)
 
+# Dialog helpers are optional on portal-based Linux desktops. Use the system
+# GIO library for the session bus without pulling GTK into the renderer.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(CHUDWARE_GIO QUIET IMPORTED_TARGET gio-2.0>=2.64)
+  endif()
+  if(TARGET PkgConfig::CHUDWARE_GIO)
+    find_program(CHUDWARE_DBUS_DAEMON dbus-daemon)
+    if(CHUDWARE_DBUS_DAEMON)
+      add_executable(test_file_portal tests/test_file_portal.cpp src/ui/file_dialog.cpp)
+      target_include_directories(test_file_portal PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+      target_compile_definitions(test_file_portal PRIVATE CHUDWARE_WITH_FILE_PORTAL)
+      target_link_libraries(test_file_portal PRIVATE PkgConfig::CHUDWARE_GIO Threads::Threads)
+      set_target_properties(test_file_portal PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+      add_test(NAME test_file_portal COMMAND test_file_portal)
+      set_tests_properties(test_file_portal PROPERTIES TIMEOUT 30)
+    endif()
+    foreach(_target Chudware test_external_open)
+      target_link_libraries(${_target} PRIVATE PkgConfig::CHUDWARE_GIO)
+      target_compile_definitions(${_target} PRIVATE CHUDWARE_WITH_FILE_PORTAL)
+    endforeach()
+  endif()
+endif()
+
 add_executable(test_graph_thumbnail
   tests/test_graph_thumbnail.cpp
   src/stb_impl.cpp)

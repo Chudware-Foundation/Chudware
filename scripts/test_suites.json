@@ -256,6 +256,7 @@
       "test_cef_trace_disabled",
       "test_cef_trace_explicit_opt_in",
       "test_external_open",
+      "test_file_portal",
       "test_mcp_clients",
       "test_security",
       "test_updater",

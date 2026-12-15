@@ -222,6 +222,8 @@ int main(int argc, char** argv) {
         require(!fs::exists(root / "SENTINEL"), "dialog filename cannot execute shell substitution");
         require(!fs::exists(root / "LIBPATH"), "host tools run without the bundled library path");
         set("PATH", (root / "empty").string());
+        // The missing-backend case must never invoke the user's desktop portal.
+        set("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + (root / "absent-bus").string());
         require(ui::openFileDialog("All\0*.*\0").empty() && !ui::takeFileDialogError().empty(),
                 "missing dialog tool is reported");
         require(!ui::openExternalFile(names.front()) && !ui::openExternalHttpUrl("https://example.invalid"),
