@@ -1808,14 +1808,18 @@ def _remove_dead_native_logs(directory: str) -> None:
     for path in glob.glob(os.path.join(glob.escape(directory), "chudware-mcp-native-*.log")):
         try:
             pid = int(os.path.basename(path)[len("chudware-mcp-native-"):-len(".log")])
-            if os.name != "nt":
+            if os.name == "nt":
+                from services.windows_process import process_start
+                if process_start(pid) is not None:
+                    continue
+            else:
                 try:
                     os.kill(pid, 0)
                 except ProcessLookupError:
                     pass
                 else:
                     continue
-            os.unlink(path)  # Windows refuses while the owner has it open
+            os.unlink(path)
         except (OSError, ValueError, OverflowError):
             continue
 
@@ -2057,8 +2061,9 @@ def _start_orphan_watchdog() -> None:
     holding a live connection into chudware-hostd: the daemon never idle-exited,
     its docs never GC'd, and orphaned bridges piled up one per dead session
     (observed: 5 on one box). The parent can't be relied on to clean us up, so
-    we watch it ourselves: if our ppid changes (parent died; we were reparented
-    to init/a subreaper), exit. Opt out with CHUDWARE_ORPHAN_WATCHDOG=0.
+    we watch it ourselves. POSIX reparents the child to init/a subreaper.
+    Windows retains the original parent PID, so check its creation time to
+    distinguish PID reuse. Opt out with CHUDWARE_ORPHAN_WATCHDOG=0.
 
     ``os._exit(0)`` is kept — it is the whole point of the watchdog that nothing,
     including a wedged transport or a stuck atexit handler, can stop us from going
@@ -2066,16 +2071,31 @@ def _start_orphan_watchdog() -> None:
     path that guaranteed the client's work was never persisted. So it is no longer
     the FIRST thing we do: we run the bounded terminal sweep, then hard-exit
     regardless of whether the sweep finished. A save that hangs still exits."""
-    if os.name == "nt" or os.environ.get("CHUDWARE_ORPHAN_WATCHDOG") == "0":
-        return  # Windows has no reparenting signal; Job Objects handle teardown
+    if os.environ.get("CHUDWARE_ORPHAN_WATCHDOG") == "0":
+        return
     parent = os.getppid()
     if parent <= 1:
         return  # already init-parented (launched by a supervisor) — no signal to watch
+    if os.name == "nt":
+        from services.windows_process import process_start
+        try:
+            started = process_start(parent)
+        except OSError:
+            return  # Cannot attest this parent. Rely on transport disconnect.
+
+        def parent_gone() -> bool:
+            try:
+                return started is None or process_start(parent) != started
+            except OSError:
+                return False  # A failed query isn't evidence of an exit.
+    else:
+        def parent_gone() -> bool:
+            return os.getppid() != parent
 
     def _watch() -> None:
         while True:
             time.sleep(15.0)
-            if os.getppid() != parent:
+            if parent_gone():
                 print("[services.mcp] parent client died — saving, then exiting "
                       "orphan bridge", file=sys.stderr, flush=True)
                 terminal_save("orphan_watchdog")
