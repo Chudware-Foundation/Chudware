@@ -914,36 +914,40 @@ def test_cell_sdk_identity_tolerates_title_change_but_never_exempts_children(iso
     command = ("/opt/chudware/bin/chud", "--mode", "rpc")
     init = ("/usr/bin/python3", "-I", "-S",
             "/opt/chudware/bin/chudware-actor-init", "--", *command)
+    # A fixed synthetic PID can collide with the worker itself. In particular,
+    # Windows can assign 1004 to the worker and exempt the very child we test.
+    worker = os.getpid()
+    wrapper, init_pid, sdk, child = range(worker + 1, worker + 5)
     records = {
-        os.getpid(): activity.Process(os.getpid(), 1, "worker"),
         1: activity.Process(1, 0, "outer-init"),
-        1001: activity.Process(1001, os.getpid(), "wrapper"),
-        1002: activity.Process(1002, 1001, "sdk-init"),
-        1003: activity.Process(1003, 1002, "sdk"),
+        worker: activity.Process(worker, 1, "worker"),
+        wrapper: activity.Process(wrapper, worker, "wrapper"),
+        init_pid: activity.Process(init_pid, wrapper, "sdk-init"),
+        sdk: activity.Process(sdk, init_pid, "sdk"),
     }
-    argv = {1001: ("/usr/bin/bwrap", "--", *init), 1002: init, 1003: ("chud",)}
-    executables = {1001: "/usr/bin/bwrap", 1002: "/usr/bin/python3", 1003: command[0]}
+    argv = {wrapper: ("/usr/bin/bwrap", "--", *init), init_pid: init, sdk: ("chud",)}
+    executables = {wrapper: "/usr/bin/bwrap", init_pid: "/usr/bin/python3", sdk: command[0]}
     isolated.setattr(activity, "_process_snapshot", lambda: records)
     isolated.setattr(activity, "_argv", lambda pid: argv[pid])
     isolated.setattr(activity, "_same_executable", lambda pid, path: executables[pid] == path)
     isolated.setattr(activity, "_launcher_ancestors", lambda records: {os.getpid(), 1})
     client = SdkState()
-    client._process = SimpleNamespace(pid=1001, poll=lambda: None)
-    client._chudware_activity_identity = (1001, "wrapper")
+    client._process = SimpleNamespace(pid=wrapper, poll=lambda: None)
+    client._chudware_activity_identity = (wrapper, "wrapper")
     client._chudware_activity_sdk_argv = command
     client._chudware_activity_sandboxed = True
     with rc.bind_context(ctx):
         install_host(isolated, client)
         client._chudware_activity_sdk_identity = activity.capture_sdk_identity(client)
-        assert client._chudware_activity_sdk_identity == (1003, "sdk")
+        assert client._chudware_activity_sdk_identity == (sdk, "sdk")
         assert activity.snapshot() == {"ok": True, "active": 0, "by_kind": {}, "complete": True}
-        records[1004] = activity.Process(1004, 1003, "background")
-        argv[1004] = ("chud",)
-        executables[1004] = command[0]
+        records[child] = activity.Process(child, sdk, "background")
+        argv[child] = ("chud",)
+        executables[child] = command[0]
         result = activity.snapshot()
         assert not result["complete"] and result["by_kind"] == {"unclassified_process": 1}
-        records.pop(1004)
-        records[1003] = activity.Process(1003, 1002, "reused-pid")
+        records.pop(child)
+        records[sdk] = activity.Process(sdk, init_pid, "reused-pid")
         assert not activity.snapshot()["complete"]
 
 

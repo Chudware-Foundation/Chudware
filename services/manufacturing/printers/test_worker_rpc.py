@@ -382,7 +382,9 @@ def test_worker_snapshot_connection_refused_is_unknown_not_rpc_failure() -> None
     adapter_id = "outage-connect-refused"
     server = VirtualPrinter("moonraker")
     server.__enter__()
-    assert open_adapter(server, adapter_id)["ok"] is True
+    # Windows retries a closed loopback port for about two seconds before
+    # reporting WSAECONNREFUSED. Exercise refusal here, separately from timeout.
+    assert open_adapter(server, adapter_id, timeout_s=5.0)["ok"] is True
     assert call("mfg_printer_adapter_probe", {"adapter_id": adapter_id})["ok"] is True
     baseline = call("mfg_printer_adapter_snapshot", {"adapter_id": adapter_id})
     expected_fields = {row["field"] for row in baseline["rows"]}
