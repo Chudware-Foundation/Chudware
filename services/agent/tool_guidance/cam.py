@@ -75,7 +75,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "cam_extract": {
         "prompt_note": (
             "Reads the CURRENT part (build/open one first) unless path= is "
-            "given. kind='holes' feeds drill geometry, 'stock' feeds "
+            "given. kind='holes' feeds drill geometry, 'pockets' feeds "
+            "pocket2d/adaptive2d (z = floor = heights.bottom), 'stock' feeds "
             "cam_add_setup."
         ),
         "timeout_s": 180,

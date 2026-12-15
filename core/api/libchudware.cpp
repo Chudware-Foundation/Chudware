@@ -713,17 +713,32 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     const double xspan = boxSrc["max"][0].get<double>() - boxSrc["min"][0].get<double>();
     const double yspan = boxSrc["max"][1].get<double>() - boxSrc["min"][1].get<double>();
     const double clearance = zmax + 15.0, retract = zmax + 5.0;
+    if (!turning) stockBox["max"][2] = zmax + 1.0;  // what facing takes off; the part itself ends at zmax
 
     // planar section regions (2.5D ops), drill points, mesh (3D), turning profile — lazily.
-    json regions, holePoints = json::array(), mesh, profile;
+    json regions, pockets, holes = json::array(), mesh, profile;
     auto needRegions = [&]() -> bool {
         if (regions.is_null()) { json s = extract("section", 0.5 * (zmin + zmax), true);
-            regions = s.contains("regions") ? s["regions"] : json::array(); }
+            regions = s.contains("regions") ? s["regions"] : json::array();
+            // The outline only: a wall inside it can stop at a pocket floor, above zmin.
+            for (auto& r : regions) r["holes"] = json::array(); }
         return regions.is_array() && !regions.empty();
     };
+    auto needPockets = [&]() -> bool {
+        if (pockets.is_null()) { json s = extract("pockets", 0, false);
+            pockets = s.contains("pockets") ? s["pockets"] : json::array(); }
+        return pockets.is_array() && !pockets.empty();
+    };
     if (wDrill) { json h = extract("holes", 0, false);
-        if (h.contains("points") && h["points"].is_array()) holePoints = h["points"]; }
-    const bool hasHoles = !holePoints.empty();
+        if (h.contains("holes") && h["holes"].is_array()) holes = h["holes"]; }
+    // (diameter, bottom Z) -> points: each size gets its own tool, and a blind hole stays blind.
+    std::map<std::pair<double, double>, json> drillGroups;
+    auto mm3 = [](double v) { return std::round(v * 1e3) / 1e3; };
+    for (auto& h : holes)
+        if (h.contains("z") && h.contains("depth") && h.contains("dia"))
+            drillGroups[{mm3(h["dia"].get<double>()), mm3(h["z"].get<double>() - h["depth"].get<double>())}]
+                .push_back(json::array({h["x"], h["y"], h["z"]}));
+    const bool hasHoles = !drillGroups.empty();
     if (w3d) { json m = extract("mesh", 0, false); if (m.contains("mesh")) mesh = m["mesh"]; }
     if (turning) { json pr = extract("profile", 0, false);
         if (pr.contains("profile")) profile = pr["profile"]; }
@@ -752,21 +767,25 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     json toolBatch = json::array();
     std::map<std::string, int> toolNo;
     auto tool = [&](const std::string& type, double dia) -> int {
-        auto it = toolNo.find(type);
+        std::string key = type;  // one tool of each kind, but a drill for every hole size
+        char size[24];
+        std::snprintf(size, sizeof size, "%g", dia);
+        if (type == "drill") key += size;
+        auto it = toolNo.find(key);
         if (it != toolNo.end()) return it->second;
         int n = nextTool++;
         json t = {{"number", n}, {"type", type}, {"diameter", dia}, {"flutes", 3}};
         std::string nm = std::to_string((int)dia) + "mm " + type;
         if (type == "endmill_flat") nm = std::to_string((int)dia) + "mm flat endmill";
         else if (type == "endmill_ball") { nm = std::to_string((int)dia) + "mm ball endmill"; t["flutes"] = 2; }
-        else if (type == "drill") { nm = std::to_string((int)dia) + "mm drill"; t["flutes"] = 2; }
+        else if (type == "drill") { nm = std::string(size) + "mm drill"; t["flutes"] = 2; }
         else if (type == "chamfer_mill") { nm = "chamfer mill"; t["tip_angle"] = 90.0; }
         else if (type == "vbit") { nm = "60deg V-bit"; t["tip_angle"] = 60.0; t["flutes"] = 1; }
         else if (type == "turning_general") nm = "turning tool";
         else if (type == "parting_tool") nm = "parting tool";
         t["name"] = nm;
         toolBatch.push_back(json{{"op", "add_tool"}, {"tool", t}});
-        toolNo[type] = n;
+        toolNo[key] = n;
         return n;
     };
 
@@ -782,7 +801,7 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
                    {"heights", {{"top", top}, {"bottom", bottom},
                                 {"clearance", clearance}, {"retract", retract}}}};
         if (geom.is_object() && !geom.empty()) op["geometry"] = geom;
-        if (params.is_object() && !params.empty()) op["params"] = params;
+        if (params.is_object()) op.update(params);  // stepover, stepdown, cycle: plain operation fields
         opBatch.push_back(json{{"op", "add_operation"}, {"setup_id", "$S"}, {"operation", op}});
         summary.push_back(type);
     };
@@ -801,12 +820,16 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
             addOp("turn_part", tool("parting_tool", 3.0), geom, zmax, zmin, json::object());
     } else {
         if (wFace)
-            addOp("face", tool("endmill_flat", flatDia), json::object(), zmax, zmax - 1.0, json::object());
-        if (wAdaptive && needRegions())
-            addOp("adaptive2d", tool("endmill_flat", flatDia), json{{"regions", regions}}, zmax, zmin,
-                  json{{"stepover", flatDia * 0.4}, {"stepdown", flatDia}});
-        if (wPocket && needRegions())
-            addOp("pocket2d", tool("endmill_flat", flatDia), json{{"regions", regions}}, zmax, zmin, json::object());
+            addOp("face", tool("endmill_flat", flatDia), json::object(), zmax + 1.0, zmax, json::object());
+        // One operation per pocket: each stops at its own floor.
+        if (wAdaptive && needPockets())
+            for (auto& p : pockets)
+                addOp("adaptive2d", tool("endmill_flat", flatDia), json{{"regions", json::array({p})}},
+                      zmax, p["z"].get<double>(), json{{"stepover", flatDia * 0.4}, {"stepdown", flatDia}});
+        if (wPocket && needPockets())
+            for (auto& p : pockets)
+                addOp("pocket2d", tool("endmill_flat", flatDia), json{{"regions", json::array({p})}},
+                      zmax, p["z"].get<double>(), json::object());
         if (wSlot && needRegions())
             addOp("slot", tool("endmill_flat", flatDia), json{{"regions", regions}}, zmax, zmin, json::object());
         if (wContour && needRegions())
@@ -821,7 +844,14 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
         if (wEngrave && needRegions())
             addOp("engrave", tool("vbit", 6.0), json{{"regions", regions}}, zmax, zmax - 0.5, json::object());
         if (wDrill && hasHoles)
-            addOp("drill", tool("drill", 5.0), json{{"points", holePoints}}, zmax, zmin, json{{"cycle", "peck"}});
+            for (auto& [key, points] : drillGroups) {
+                const auto& [dia, bottom] = key;
+                if (dia <= 13.0)  // mm; a wider hole is bored with an end mill
+                    addOp("drill", tool("drill", dia), json{{"points", points}}, zmax, bottom, json{{"cycle", "peck"}});
+                else
+                    addOp("bore2d", tool("endmill_flat", flatDia),
+                          json{{"points", points}, {"diameter", dia}}, zmax, bottom, json::object());
+            }
     }
 
     if (opBatch.empty())
@@ -903,7 +933,7 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
                 {"strategy", turning ? "turning" : "milling"},
                 {"op_count", opCount},
                 {"ops_summary", opsCsv},
-                {"hole_count", (int)holePoints.size()},
+                {"hole_count", (int)holes.size()},
                 {"tree", tree.contains("tree") ? tree["tree"] : json::object()},
                 {"gcode", gcode},
                 {"gcode_path", ncPath},

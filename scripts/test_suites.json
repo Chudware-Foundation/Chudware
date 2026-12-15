@@ -114,6 +114,7 @@
     ],
     "cam_mfg": [
       "cam",
+      "cam_extract",
       "cam_processes",
       "dfm",
       "test_device_lane",

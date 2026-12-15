@@ -9,9 +9,11 @@
 #include <cstdio>
 #include <limits>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 #include <utility>
@@ -259,7 +261,7 @@ nlohmann::json applyOps(AppState& st, const nlohmann::json& ops) {
 // Server-side export+extract (cam_extract_from_doc). Never ships a client temp path — web and
 // desktop share one path. `done` runs on the GL thread inside rpc.drain(); may be empty on fail.
 using ExtractDone = std::function<void(const nlohmann::json& out)>;
-void extractFromDoc(AppState& st, const std::string& kind, double z, bool useZ, ExtractDone done) {
+void extractFromDoc(AppState& st, const std::string& kind, double zRel, ExtractDone done) {
     std::string partId, title;
     if (!activePartDoc(st, partId, title)) {
         if (done) done(nlohmann::json::object());
@@ -267,7 +269,7 @@ void extractFromDoc(AppState& st, const std::string& kind, double z, bool useZ, 
     }
     g.sourceModel = title;
     nlohmann::json params = {{"doc_id", partId}, {"kind", kind}, {"deflection", 0.1}};
-    if (useZ) params["z"] = z;
+    if (kind == "section") params["z_rel"] = zRel;
     camBeginRpc();
     g.status = "extracting " + kind + "...";
     const int gen = g.rpcGen;
@@ -437,11 +439,41 @@ void downloadGcode() {
 #endif
 }
 
-// Apply heights.bottom from an extract bbox when present.
-void applyExtractHeights(const nlohmann::json& ex, nlohmann::json& heights) {
-    if (!ex.contains("bbox")) return;
-    auto& mn = ex["bbox"]["min"];
-    if (mn.is_array() && mn.size() >= 3) heights["bottom"] = mn[2].get<double>();
+// Where each kind of operation starts and stops, in part Z. Facing removes the stock left above the
+// part; chamfers and engraving stay near its top; the rest cut through it unless told otherwise.
+nlohmann::json opHeights(const std::string& type, const nlohmann::json& bbox) {
+    const double zmin = bbox["min"][2].get<double>(), zmax = bbox["max"][2].get<double>();
+    double top = zmax, bottom = zmin;
+    if (type == "face") { top = zmax + 1.0; bottom = zmax; }
+    else if (type == "chamfer2d") bottom = zmax - 1.0;
+    else if (type == "engrave") bottom = zmax - 0.5;
+    return {{"top", top}, {"bottom", bottom}, {"clearance", zmax + 15.0}, {"retract", zmax + 5.0}};
+}
+
+constexpr double kMaxDrillDia = 13.0;  // mm; a wider hole is bored with an end mill
+
+// The library tool that fits: a drill of exactly `dia`, or (drill=false) a mill narrower than the
+// `dia` hole. Adds one to `batch` when the library has none. `nextNumber` numbers added tools.
+int holeTool(bool drill, double dia, int preferred, int& nextNumber, nlohmann::json& batch,
+             std::map<double, int>& added) {
+    int fallback = 0;
+    for (const auto& t : g.mirror.tools()) {
+        const bool fits = drill ? t.type == "drill" && std::fabs(t.diameter - dia) < 0.05
+                                : t.type.rfind("endmill", 0) == 0 && t.diameter < dia * 0.8;
+        if (fits && t.number == preferred) return t.number;
+        if (fits && fallback == 0) fallback = t.number;
+    }
+    if (fallback) return fallback;
+    const double want = drill ? dia : 6.0;
+    int& n = added[drill ? want : -want];
+    if (n) return n;
+    n = nextNumber++;
+    char name[48];
+    std::snprintf(name, sizeof name, drill ? "%gmm drill" : "%gmm flat endmill", want);
+    batch.push_back({{"op", "add_tool"},
+                     {"tool", {{"number", n}, {"type", drill ? "drill" : "endmill_flat"},
+                               {"diameter", want}, {"flutes", drill ? 2 : 3}, {"name", name}}}});
+    return n;
 }
 
 // Add an operation of `type`, pulling geometry via server-side extract (async).
@@ -459,36 +491,49 @@ void addOperation(AppState& st, const std::string& type, int toolNumber) {
     const bool isDrill = (type == "drill" || type == "thread_mill");
     const bool isCut = (type == "cut2d");
     const bool isFace = (type == "face");
+    const bool isPocket = (type == "pocket2d" || type == "adaptive2d");
 
     // Geometry kind for this op. Face uses stock top automatically (no extract for geom).
     std::string kind = "section";
-    double z = 0.0;
-    bool useZ = true;
-    if (is3d) {
-        kind = "mesh"; useZ = false;
-    } else if (isTurn) {
-        kind = "profile"; useZ = false;
-    } else if (isDrill) {
-        kind = "holes"; useZ = false;
-    } else if (isFace) {
-        kind = "stock"; useZ = false;  // only need bbox for cut depth
-    }
+    double zRel = 0.5;  // the part's outline half way up
+    if (type == "chamfer2d" || type == "engrave") zRel = 0.999;  // edges at the top face
+    if (is3d) kind = "mesh";
+    else if (isTurn) kind = "profile";
+    else if (isDrill) kind = "holes";
+    else if (isPocket) kind = "pockets";
+    else if (isFace) kind = "stock";  // only need bbox for cut depth
 
     AppState* stp = &st;
-    auto finish = [stp, type, toolNumber, sid, is3d, isTurn, isDrill, isCut, isFace](
+    auto finish = [stp, type, toolNumber, sid, is3d, isTurn, isDrill, isCut, isFace, isPocket](
                       const nlohmann::json& ex) {
         if (!ex.empty()) g.lastExtract = ex;
+        if (!ex.contains("bbox")) return;  // extractFromDoc already said why
 
         nlohmann::json geom = nlohmann::json::object();
-        nlohmann::json heights = {{"top", 0}, {"bottom", -5}, {"clearance", 15}, {"retract", 5}};
-        if (isFace) heights["bottom"] = -1.0;
+        const nlohmann::json heights = opHeights(type, ex["bbox"]);
+        // Each entry becomes one operation: pockets and holes stop at their own depths.
+        struct Part { nlohmann::json geom; double bottom; double holeDia = 0.0; };
+        std::vector<Part> parts;
 
         if (is3d) {
             if (ex.contains("mesh")) geom["mesh"] = ex["mesh"];
         } else if (isTurn) {
             if (ex.contains("profile")) geom["profile"] = ex["profile"];
         } else if (isDrill) {
-            if (ex.contains("points")) geom["points"] = ex["points"];
+            const auto mm3 = [](double v) { return std::round(v * 1e3) / 1e3; };
+            std::map<std::pair<double, double>, nlohmann::json> groups;  // (diameter, bottom) -> points
+            for (const auto& h : ex.value("holes", nlohmann::json::array()))
+                if (h.contains("z") && h.contains("depth") && h.contains("dia"))
+                    groups[{mm3(h["dia"].get<double>()),
+                            mm3(h["z"].get<double>() - h["depth"].get<double>())}]
+                        .push_back({h["x"], h["y"], h["z"]});
+            if (groups.empty()) { g.status = "no round holes to drill in this part"; return; }
+            for (auto& [key, points] : groups)
+                parts.push_back({{{"points", points}}, key.second, key.first});
+        } else if (isPocket) {
+            for (const auto& p : ex.value("pockets", nlohmann::json::array()))
+                parts.push_back({{{"regions", nlohmann::json::array({p})}}, p["z"].get<double>()});
+            if (parts.empty()) { g.status = "no enclosed pocket with a flat floor in this part"; return; }
         } else if (!isFace) {
             if (ex.contains("regions")) {
                 if (isCut) {
@@ -498,15 +543,31 @@ void addOperation(AppState& st, const std::string& type, int toolNumber) {
                     geom["contours"] = contours;
                 } else {
                     geom["regions"] = ex["regions"];
+                    // The outline only: a wall inside it can stop at a pocket floor.
+                    if (type == "contour2d")
+                        for (auto& reg : geom["regions"]) reg["holes"] = nlohmann::json::array();
                 }
             }
         }
-        applyExtractHeights(ex.empty() ? g.lastExtract : ex, heights);
+        if (parts.empty()) parts.push_back({geom, heights["bottom"].get<double>()});
 
-        nlohmann::json op = {{"type", type}, {"tool_number", toolNumber}, {"heights", heights}};
-        if (!geom.empty()) op["geometry"] = geom;
-        nlohmann::json r = applyOps(*stp, nlohmann::json::array({nlohmann::json{
-            {"op", "add_operation"}, {"setup_id", sid}, {"operation", op}}}));
+        nlohmann::json batch = nlohmann::json::array();
+        int nextTool = 1;
+        for (const auto& t : g.mirror.tools()) nextTool = std::max(nextTool, t.number + 1);
+        std::map<double, int> addedTools;
+        for (auto& part : parts) {
+            nlohmann::json op = {{"type", type}, {"tool_number", toolNumber}, {"heights", heights}};
+            op["heights"]["bottom"] = part.bottom;
+            if (!part.geom.empty()) op["geometry"] = part.geom;
+            if (type == "drill") {
+                const bool drill = part.holeDia <= kMaxDrillDia;
+                op["tool_number"] = holeTool(drill, part.holeDia, toolNumber, nextTool, batch, addedTools);
+                if (drill) op["cycle"] = "peck";
+                else { op["type"] = "bore2d"; op["geometry"]["diameter"] = part.holeDia; }
+            }
+            batch.push_back({{"op", "add_operation"}, {"setup_id", sid}, {"operation", op}});
+        }
+        nlohmann::json r = applyOps(*stp, batch);
         if (r.contains("revision")) {
             g.status = "added " + type;
             if (!g.mirror.setups().empty()) {
@@ -520,11 +581,11 @@ void addOperation(AppState& st, const std::string& type, int toolNumber) {
     };
 
     // Reuse a prior full extract when the op only needs stock bbox (face) and we already have it.
-    if (isFace && !g.lastExtract.empty()) {
+    if (isFace && g.lastExtract.contains("bbox")) {
         finish(g.lastExtract);
         return;
     }
-    extractFromDoc(st, kind, z, useZ, finish);
+    extractFromDoc(st, kind, zRel, finish);
 }
 
 void doGenerate(AppState& st) {
@@ -818,7 +879,7 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
         const std::string sid = setupId();
         // st is process-lifetime AppState; safe to capture by pointer for the drain callback.
         AppState* stp = &st;
-        extractFromDoc(st, "stock", 0, false, [sid, stp](const nlohmann::json& s) {
+        extractFromDoc(st, "stock", 0.0, [sid, stp](const nlohmann::json& s) {
             if (!s.contains("stock")) {
                 if (g.status.find("extract") == std::string::npos)
                     g.status = "stock extraction failed";
@@ -854,7 +915,7 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
         if (!ensureJob(st)) return;
         if (camBusy()) { g.status = "CAM busy"; return; }
         AppState* stp = &st;
-        extractFromDoc(st, "all", 0, false, [stp](const nlohmann::json& ex) {
+        extractFromDoc(st, "all", 0.0, [stp](const nlohmann::json& ex) {
             if (ex.empty()) return;
             g.lastExtract = ex;
             // seed a setup from the extracted stock if none exists
@@ -910,7 +971,11 @@ void camHandleCommand(AppState& st, const std::string& cmd) {
     };
     for (auto& kv : kOps)
         if (cmd == kv.first) {
+            // Drilling takes the library's first drill, milling its first other tool.
+            const bool drilling = std::strcmp(kv.second, "drill") == 0;
             int tool = g.mirror.tools().empty() ? 1 : g.mirror.tools().front().number;
+            for (const auto& t : g.mirror.tools())
+                if ((t.type == "drill") == drilling) { tool = t.number; break; }
             addOperation(st, kv.second, tool);
             return;
         }

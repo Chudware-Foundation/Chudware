@@ -5,6 +5,7 @@
 #include "cam/extract.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <vector>
 
@@ -12,6 +13,9 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepIntCurveSurface_Inter.hxx>
+#include <BRepTools.hxx>
 #include <Bnd_Box.hxx>
 #include <GCPnts_UniformDeflection.hxx>
 #include <TopExp_Explorer.hxx>
@@ -22,6 +26,7 @@
 #include <gp_Ax3.hxx>
 #include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 
 #include "doc/formats.h"
@@ -75,8 +80,18 @@ std::vector<std::array<double, 3>> edge_points(const TopoDS_Edge& e, double defl
     return pts;
 }
 
-// chain section edges (at constant Z) into closed XY loops
-json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double defl) {
+bool point_in_loop(double px, double py, const json& o) {
+    bool in = false;
+    size_t n = o.size();
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        double xi = o[i][0], yi = o[i][1], xj = o[j][0], yj = o[j][1];
+        if (((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) in = !in;
+    }
+    return in;
+}
+
+// chain section edges (at constant Z) into closed XY loops, each {outer, holes:[]}
+json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double defl) {
     json loops = json::array();
     gp_Pln plane(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1));
     std::vector<std::vector<std::array<double, 2>>> segs;
@@ -124,6 +139,11 @@ json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double d
         for (auto& p : chain) outer.push_back(json::array({p[0], p[1]}));
         loops.push_back(json{{"outer", outer}, {"holes", json::array()}});
     }
+    return loops;
+}
+
+json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double defl) {
+    json loops = section_loops(shapes, z, defl);
     // nest holes: a loop fully inside another is that one's hole (simple area sort)
     auto area = [](const json& loop) {
         const json& o = loop["outer"];
@@ -140,15 +160,6 @@ json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double d
     std::vector<size_t> order(loops.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return area(loops[a]) > area(loops[b]); });
-    auto pip = [](double px, double py, const json& o) {
-        bool in = false;
-        size_t n = o.size();
-        for (size_t i = 0, j = n - 1; i < n; j = i++) {
-            double xi = o[i][0], yi = o[i][1], xj = o[j][0], yj = o[j][1];
-            if (((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) in = !in;
-        }
-        return in;
-    };
     json result = json::array();
     std::vector<bool> consumed(loops.size(), false);
     for (size_t oi = 0; oi < order.size(); ++oi) {
@@ -159,12 +170,87 @@ json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double d
             size_t b = order[oj];
             if (consumed[b]) continue;
             double px = loops[b]["outer"][0][0], py = loops[b]["outer"][0][1];
-            if (pip(px, py, reg["outer"])) { reg["holes"].push_back(loops[b]["outer"]); consumed[b] = true; }
+            if (point_in_loop(px, py, reg["outer"])) { reg["holes"].push_back(loops[b]["outer"]); consumed[b] = true; }
         }
         consumed[a] = true;
         result.push_back(reg);
     }
     return result;
+}
+
+// Enclosed pockets that open upward. Each has a flat floor facing +Z with nothing above it; its
+// boundary is the void loop around that floor just above it, and material left standing inside
+// the loop is an island. A hole through the floor is void too, so it needs no island.
+json pockets_json(const std::vector<TopoDS_Shape>& shapes, double zmax, double defl) {
+    constexpr double EPS = 0.02;  // mm above the floor, clear of the coplanar face itself
+    json pockets = json::array();
+    for (auto& s : shapes) {
+        for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face f = TopoDS::Face(ex.Current());
+            BRepAdaptor_Surface surf(f);
+            if (surf.GetType() != GeomAbs_Plane) continue;
+            const gp_Pln pln = surf.Plane();
+            gp_Dir n = pln.Axis().Direction();
+            if (!pln.Position().Direct()) n.Reverse();
+            if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+            const double z = pln.Location().Z();
+            if (n.Z() < 0.9999 || z > zmax - 2 * EPS) continue;
+
+            double u0, u1, v0, v1;
+            BRepTools::UVBounds(f, u0, u1, v0, v1);
+            bool found = false;
+            gp_Pnt p;
+            constexpr int N = 24;
+            for (int i = 0; i < N && !found; ++i)
+                for (int j = 0; j < N && !found; ++j) {
+                    const gp_Pnt2d uv(u0 + (u1 - u0) * (i + 0.5) / N, v0 + (v1 - v0) * (j + 0.5) / N);
+                    if (BRepClass_FaceClassifier(f, uv, 1e-6).State() != TopAbs_IN) continue;
+                    p = surf.Value(uv.X(), uv.Y());
+                    found = true;
+                }
+            if (!found) continue;
+
+            bool covered = false;
+            for (auto& other : shapes) {
+                BRepIntCurveSurface_Inter hit;
+                for (hit.Init(other, gp_Lin(p, gp_Dir(0, 0, 1)), 1e-6); hit.More(); hit.Next())
+                    if (hit.W() > EPS) { covered = true; break; }
+                if (covered) break;
+            }
+            if (covered) continue;
+
+            const json loops = section_loops(shapes, z + EPS, defl);
+            std::vector<int> depth(loops.size(), 0);
+            for (size_t a = 0; a < loops.size(); ++a)
+                for (size_t b = 0; b < loops.size(); ++b)
+                    if (a != b && point_in_loop(loops[a]["outer"][0][0], loops[a]["outer"][0][1],
+                                                loops[b]["outer"]))
+                        ++depth[a];
+            int wall = -1;  // innermost loop around the floor; odd depth = void inside material
+            for (size_t a = 0; a < loops.size(); ++a)
+                if (point_in_loop(p.X(), p.Y(), loops[a]["outer"]) &&
+                    (wall < 0 || depth[a] > depth[wall]))
+                    wall = static_cast<int>(a);
+            if (wall < 0 || depth[wall] % 2 == 0) continue;  // an open step, not a pocket
+
+            const json& outer = loops[wall]["outer"];
+            bool known = false;  // several floor faces can share one pocket
+            for (auto& k : pockets)
+                if (std::fabs(k["z"].get<double>() - z) < 1e-4 &&
+                    point_in_loop(p.X(), p.Y(), k["outer"])) { known = true; break; }
+            if (known) continue;
+            json islands = json::array();
+            for (size_t a = 0; a < loops.size(); ++a)
+                if (depth[a] == depth[wall] + 1 &&
+                    point_in_loop(loops[a]["outer"][0][0], loops[a]["outer"][0][1], outer))
+                    islands.push_back(loops[a]["outer"]);
+            pockets.push_back(json{{"outer", outer}, {"holes", islands}, {"z", z}});
+        }
+    }
+    // Shallowest first: the stock over a low island goes before the pocket around it.
+    std::sort(pockets.begin(), pockets.end(),
+              [](const json& a, const json& b) { return a["z"].get<double>() > b["z"].get<double>(); });
+    return pockets;
 }
 
 json mesh_json(const std::vector<TopoDS_Shape>& shapes, double defl) {
@@ -190,7 +276,8 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes) {
     constexpr double AXIS_TOL = 0.95;  // |axis.Z()| >= this counts as a drillable (near-Z) hole
     constexpr double XY_TOL = 1e-2;     // coaxial-grouping tolerance for axis XY
 
-    struct Cyl { double x, y, ztop, zbot, r, tilt; };
+    // `around` marks the directions (5 deg bins) from the axis in which the wall exists.
+    struct Cyl { double x, y, ztop, zbot, r, tilt; std::bitset<72> around; };
     struct Cone { double x, y, angle_deg, outer_dia; };
     std::vector<Cyl> cyls;
     std::vector<Cone> cones;
@@ -211,14 +298,28 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes) {
                 gp_Dir ax = cyl.Axis().Direction();
                 double az = std::fabs(ax.Z());
                 if (az < AXIS_TOL) continue;
+                // A hole's wall faces its own axis. A boss or an outside corner faces away.
+                if ((f.Orientation() == TopAbs_REVERSED) != cyl.Position().Direct()) continue;
                 gp_Pnt loc = cyl.Axis().Location();
                 double tilt = std::acos(std::min(1.0, az)) * 180.0 / PI;
-                Cyl h{loc.X(), loc.Y(), z1, z0, cyl.Radius(), tilt};
+                Cyl h{loc.X(), loc.Y(), z1, z0, cyl.Radius(), tilt, {}};
+                double u0, u1, v0, v1;
+                BRepTools::UVBounds(f, u0, u1, v0, v1);
+                const gp_Dir xd = cyl.Position().XDirection(), yd = cyl.Position().YDirection();
+                const int steps = std::max(1, static_cast<int>(std::ceil((u1 - u0) / (PI / 72))));
+                for (int i = 0; i < steps; ++i) {
+                    const double u = u0 + (u1 - u0) * (i + 0.5) / steps;
+                    const double dx = std::cos(u) * xd.X() + std::sin(u) * yd.X();
+                    const double dy = std::cos(u) * xd.Y() + std::sin(u) * yd.Y();
+                    const double turn = std::atan2(dy, dx) / (2 * PI) + 1.0;
+                    h.around.set(static_cast<size_t>(std::floor(turn * 72.0)) % 72);
+                }
                 // merge coaxial faces of the SAME radius (a cylinder split into seam faces)
                 bool dup = false;
                 for (auto& e : cyls)
                     if (std::hypot(e.x - h.x, e.y - h.y) < XY_TOL && std::fabs(e.r - h.r) < 1e-3) {
-                        e.ztop = std::max(e.ztop, h.ztop); e.zbot = std::min(e.zbot, h.zbot); dup = true; break;
+                        e.ztop = std::max(e.ztop, h.ztop); e.zbot = std::min(e.zbot, h.zbot);
+                        e.around |= h.around; dup = true; break;
                     }
                 if (!dup) cyls.push_back(h);
             } else {  // GeomAbs_Cone -> countersink candidate
@@ -232,6 +333,10 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes) {
             }
         }
     }
+
+    // A rounded pocket corner or a slot end wraps at most half way round; a hole wraps further.
+    cyls.erase(std::remove_if(cyls.begin(), cyls.end(),
+                              [](const Cyl& c) { return c.around.count() <= 38; }), cyls.end());
 
     // Group coaxial cylinders (same axis XY) — a group with >1 distinct radius is a counterbore.
     std::vector<std::vector<int>> groups;
@@ -344,7 +449,10 @@ json cam_extract(const json& params) {
         else if (kind == "mesh") { out["mesh"] = mesh_json(L.shapes, defl); }
         else if (kind == "section") {
             double z = params.value("z", zmax);
+            if (params.contains("z_rel")) z = zmin + params["z_rel"].get<double>() * (zmax - zmin);
             out["regions"] = section_regions(L.shapes, z, defl);
+        } else if (kind == "pockets") {
+            out["pockets"] = pockets_json(L.shapes, zmax, defl);
         } else if (kind == "sections") {
             json levels = json::array();
             if (params.contains("z_levels"))

@@ -1855,6 +1855,15 @@ if(CHUDWARE_WITH_OCCT)
   add_test(NAME geometry_analysis COMMAND test_geometry_analysis)
   set_tests_properties(geometry_analysis PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
+  add_executable(test_cam_extract tests/test_cam_extract.cpp)
+  target_include_directories(test_cam_extract PRIVATE
+    ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+  target_link_libraries(test_cam_extract PRIVATE chudware_doc chudware_geom_occt)
+  set_target_properties(test_cam_extract PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME cam_extract COMMAND test_cam_extract)
+  set_tests_properties(cam_extract PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+
   add_executable(test_assembly_clearance tests/test_assembly_clearance.cpp)
   target_include_directories(test_assembly_clearance PRIVATE
     ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
