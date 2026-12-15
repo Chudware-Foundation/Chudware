@@ -108,12 +108,14 @@ private:
     void nearest_rec(int32_t id, const double q[3], int64_t& best, double& best2,
                      const Accept& accept) const {
         const Node& n = nodes_[static_cast<std::size_t>(id)];
-        if (box_d2(n, q) >= best2) return;
+        if (box_d2(n, q) > best2) return;
         if (n.left < 0) {
             for (uint32_t i = n.begin; i < n.end; ++i) {
                 const uint32_t k = perm_[i];
                 const double d2 = point_d2(k, q);
-                if (d2 < best2 && accept(k)) {
+                // Equal distances within this normal bin use sample order, not
+                // the implementation-dependent partition from nth_element.
+                if ((d2 < best2 || (d2 == best2 && best >= 0 && k < best)) && accept(k)) {
                     best2 = d2;
                     best = k;
                 }
@@ -503,23 +505,31 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
         balls.within(x, reach * reach, [&](uint32_t j, double d2) {
             const uint32_t b = ball_of[j];
             const double rb = radius[b];
-            if (rb < best && d2 <= (rb + tol) * (rb + tol)) {
+            if ((rb < best || (rb == best && pick >= 0 && b < pick)) &&
+                d2 <= (rb + tol) * (rb + tol)) {
                 best = rb;
                 pick = b;
             }
         });
         cover[i] = pick;
     });
-    for (std::size_t i = 0; i < nq; ++i) {
-        const int64_t b = cover[i];
-        if (b < 0) continue;
-        res.thickness[i] = res.thickness[static_cast<std::size_t>(b)];
-        res.opposing_cos[i] = res.opposing_cos[static_cast<std::size_t>(b)];
-        for (int k = 0; k < 3; ++k) {
-            res.opposite[3 * i + k] = res.opposite[3 * static_cast<std::size_t>(b) + k];
-            res.center[3 * i + k] = res.center[3 * static_cast<std::size_t>(b) + k];
+    // Coverage is not transitive. If B covers C and A covers B, C must
+    // still get B's original ball. Reuse the radius buffer to snapshot
+    // one component at a time before writing any covered samples.
+    if (std::none_of(cover.begin(), cover.end(), [](int64_t b) { return b >= 0; })) return res;
+    std::vector<float> original = std::move(radius);
+    const auto apply = [&](std::vector<float>& values, std::size_t stride) {
+        for (std::size_t k = 0; k < stride; ++k) {
+            for (std::size_t i = 0; i < nq; ++i) original[i] = values[stride * i + k];
+            for (std::size_t i = 0; i < nq; ++i)
+                if (cover[i] >= 0)
+                    values[stride * i + k] = original[static_cast<std::size_t>(cover[i])];
         }
-    }
+    };
+    apply(res.thickness, 1);
+    apply(res.opposing_cos, 1);
+    apply(res.opposite, 3);
+    apply(res.center, 3);
     return res;
 }
 
