@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <utility>
@@ -70,7 +71,11 @@ void zip_free(void*, void* address) {
 std::string read_job_archive(const std::string& path) {
     // Pin the same opened file for size admission and extraction.
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file(
+#ifdef _WIN32
+        _wfopen(std::filesystem::u8path(path).c_str(), L"rb"), &std::fclose);
+#else
         std::fopen(path.c_str(), "rb"), &std::fclose);
+#endif
     auto refuse = [](const std::string& message) {
         throw OpError("io_error", "cam_open: " + message, json::object());
     };

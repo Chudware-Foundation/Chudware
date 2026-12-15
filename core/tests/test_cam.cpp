@@ -1331,6 +1331,21 @@ void cam_zip_u32(std::string& bytes, std::size_t at, std::uint32_t value) {
 }
 }  // namespace
 
+TEST_CASE("session: CAM archives reopen from a UTF-8 directory and filename") {
+    CamArchiveFixture fixture;
+    const auto directory = fixture.directory / std::filesystem::u8path(u8"Führung");
+    REQUIRE(std::filesystem::create_directory(directory));
+    const auto file = directory / std::filesystem::u8path(u8"軸.cam+");
+    const std::string path = file.u8string();
+    const std::string doc = cam_new({{"name", "Fixture"}}).at("doc_id");
+    REQUIRE(cam_save(doc, path).at("path") == path);
+    REQUIRE(cam_close(doc));
+    REQUIRE(std::filesystem::is_regular_file(file));
+    const auto reopened = cam_open(path);
+    CHECK(reopened.at("tree").at("name") == "Fixture");
+    CHECK(cam_close(reopened.at("doc_id").get<std::string>()));
+}
+
 TEST_CASE("session: CAM archives admit metadata and bound actual inflate before publication") {
     CamArchiveFixture fixture;
     const json original = cam_new({{"name", "still open"}});
