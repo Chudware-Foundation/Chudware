@@ -11,16 +11,18 @@ from services.installer import build_release, payload_manifest
 from services.installer.payload_manifest import build_manifest
 
 
-_REQUIRED = build_release.REQUIRED_WINDOWS_RUNTIME
+_REQUIRED = build_release.REQUIRED_WINDOWS_RUNTIME + build_release.REQUIRED_WINDOWS_BROWSER
 
 
-def _runtime(tmp_path: Path) -> Path:
+def _runtime(tmp_path: Path, *, browser: bool = True) -> Path:
     root = tmp_path / "runtime"
     root.mkdir()
-    for name in _REQUIRED:
+    for name in _REQUIRED if browser else build_release.REQUIRED_WINDOWS_RUNTIME:
         (root / name).write_bytes(name.encode())
     (root / "assets" / "icons").mkdir(parents=True)
     (root / "assets" / "icons" / "atlas.png").write_bytes(b"atlas")
+    if not browser:
+        return root
     (root / "locales").mkdir()
     (root / "locales" / "en-US.pak").write_bytes(b"locale")
     (root / "swiftshader").mkdir()
@@ -124,6 +126,62 @@ def test_windows_stage_fails_closed_on_missing_runtime_closure(
             dst, host_bin=runtime / "chudware.exe", **_sidecars(tmp_path)
         )
     assert not (dst / "payload-manifest.v1.json").exists()
+
+
+def test_browserless_stage_takes_a_runtime_without_cef(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path, browser=False)
+    dst = tmp_path / "payload"
+    dst.mkdir()
+    build_release.stage_compiled_payload(
+        dst, host_bin=runtime / "chudware.exe", **_sidecars(tmp_path), bundled_browser=False
+    )
+    staged = {p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file()}
+    assert set(build_release.REQUIRED_WINDOWS_RUNTIME) <= staged
+    assert "assets/icons/atlas.png" in staged
+    assert not staged & set(build_release.REQUIRED_WINDOWS_BROWSER)
+
+
+@pytest.mark.parametrize("stray", [
+    *build_release.REQUIRED_WINDOWS_BROWSER, *build_release.OPTIONAL_WINDOWS_BROWSER,
+    "libGLESv2.dll", "locales/en-US.pak", "locales/", "sub/libcef.dll",
+])
+def test_browserless_stage_fails_on_any_cef_file(tmp_path: Path, stray: str) -> None:
+    runtime = _runtime(tmp_path, browser=False)
+    path = runtime / stray
+    if stray.endswith("/"):
+        path.mkdir()
+    else:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"chromium")
+    dst = tmp_path / "payload"
+    dst.mkdir()
+    with pytest.raises(RuntimeError, match="bundled browser files"):
+        build_release.stage_compiled_payload(
+            dst, host_bin=runtime / "chudware.exe", **_sidecars(tmp_path), bundled_browser=False
+        )
+    assert not any(dst.iterdir())
+
+
+@pytest.mark.parametrize("missing", ["chudware-shape-build-worker.exe", "vcruntime140.dll", "assets"])
+def test_browserless_stage_still_needs_the_rest(tmp_path: Path, missing: str) -> None:
+    runtime = _runtime(tmp_path, browser=False)
+    (runtime / missing).rename(tmp_path / "elsewhere")
+    dst = tmp_path / "payload"
+    dst.mkdir()
+    with pytest.raises(RuntimeError, match="incomplete Windows GUI runtime"):
+        build_release.stage_compiled_payload(
+            dst, host_bin=runtime / "chudware.exe", **_sidecars(tmp_path), bundled_browser=False
+        )
+
+
+def test_a_runtime_without_cef_is_incomplete_by_default(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path, browser=False)
+    dst = tmp_path / "payload"
+    dst.mkdir()
+    with pytest.raises(RuntimeError, match="incomplete Windows GUI runtime.*libcef.dll"):
+        build_release.stage_compiled_payload(
+            dst, host_bin=runtime / "chudware.exe", **_sidecars(tmp_path)
+        )
 
 
 @pytest.mark.parametrize(

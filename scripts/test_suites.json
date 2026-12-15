@@ -263,6 +263,7 @@
       "test_security",
       "test_updater",
       "test_updater_https",
+      "test_webview2_browser",
       "test_worker_control",
       "test_worker_long_run"
     ],

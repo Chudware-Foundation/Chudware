@@ -106,9 +106,16 @@ Windows build or install.
 ## Microsoft Store releases
 
 The Store signs certified MSIX packages and delivers updates. The separate EXE and
-MSI still have their own signing requirements. All three share the same signed
-Chudware payload. The MSIX keeps it under `Chudware\`, with package metadata and
-logos outside that directory. Windows package identity disables the standalone
+MSI still have their own signing requirements. The MSIX keeps a signed Chudware
+payload under `Chudware\`, with package metadata and logos outside that directory.
+
+That payload is built for the Store only. Its browser is the system's WebView2 Runtime
+([design](../design/webview2.md)), because Store policy 10.2.1 rules out a bundled
+Chromium that falls behind. The host is configured with `-DCHUDWARE_ENABLE_CEF=OFF
+-DCHUDWARE_ENABLE_WEBVIEW2=ON`, `collect_licenses.py` runs without `--cef-dir`, and
+`build_release.py --no-bundled-browser` fails if any CEF file or `locales\` is
+present. Without that flag a payload that lacks a CEF file fails, as before. Stable and
+beta payloads contain CEF, so they are never packed as MSIX. Windows package identity disables the standalone
 updater and recovery without bypassing the startup integrity check.
 
 ### One-time setup
@@ -128,12 +135,11 @@ updater and recovery without bypassing the startup integrity check.
 | Package/Properties/PublisherDisplayName | `MS_STORE_PUBLISHER_DISPLAY_NAME` |
 | Package/Identity/Name | `MS_STORE_PACKAGE_NAME` |
 
-Set the name last. It enables the Store build on stable tags. Keep the same product
-and identity for updates. Chudware's Store ID is `9P8G3S42SP5W`.
+Store tags need all three. Keep the same product and identity for updates. Chudware's Store ID is `9P8G3S42SP5W`.
 
-For a Windows-only build, push a tag such as `v0.3.2-store.1` from a reviewed
+For a Store build, push a tag such as `v0.3.2-store.1` from a reviewed
 commit containing the Store workflow. This builds version `0.3.2` with the normal
-Windows tests and signed payload. It skips standalone installers, the browser
+Windows tests and its own signed payload. It skips standalone installers, the browser
 image and GitHub publication. It builds on GitHub's `windows-2025` machines without
 LTO, then `store-check.yml` installs a signed copy on another clean machine, starts
 it, uninstalls it and runs the Windows App Certification Kit. The `store-check-report`
@@ -147,16 +153,15 @@ their own files.
 
 ### Per release
 
-1. Follow [the release process](RELEASING.md). A stable `vA.B.C` produces MSIX
-   version `(A+1).B.C.0` (for example, `v0.3.2` becomes `1.3.2.0`). This keeps the
-   first component positive and the last reserved for the Store. Ordinary prereleases skip
-   this step. Increment the release version for every new submission.
+1. Push a `vA.B.C-store.N` tag. It produces MSIX
+   version `(A+1).B.C.0` (for example, `v0.3.2-store.1` becomes `1.3.2.0`). This keeps the
+   first component positive and the last reserved for the Store. Stable and beta tags do
+   not produce an MSIX. Increment the release version for every new submission.
 2. Download the **microsoft-store-msix** artifact from the Actions run within
    30 days and extract the ZIP. The unsigned `.msix` is a Partner Center upload.
    Keep it out of public downloads. The workflow never submits or publishes it.
 3. Before submitting, follow the [MSIX readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist).
-   Read the `store-check-report` of a `-store.N` tag, or run `store-check.yml` with the
-   id of a stable release run. Then check by hand on an isolated Windows machine
+   Read the `store-check-report` of the run. Then check by hand on an isolated Windows machine
    standard-user launch, offline modeling, opening and
    saving a sample STEP+ file, hostd and worker startup, optional features, upgrades
    and uninstall. Confirm there is no GitHub self-update. The SDK test in

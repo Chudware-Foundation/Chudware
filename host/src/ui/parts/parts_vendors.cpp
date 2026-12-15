@@ -20,6 +20,9 @@
 #ifdef CHUDWARE_ENABLE_CEF
 #include "ui/widgets/cef/cef_rpc_bridge.h"
 #include "ui/widgets/cef/cef_web_view.h"
+#elif defined(CHUDWARE_ENABLE_WEBVIEW2)
+#include "ui/widgets/cef/cef_rpc_bridge.h"
+#include "ui/widgets/webview2/webview2_web_view.h"
 #endif
 
 #include "parts_internal.h"
@@ -40,7 +43,13 @@ namespace parts {
 std::string jstr(const nlohmann::json& j, const char* key, const std::string& dflt);
 bool sitePrefersDesktopLogin(const std::string& site);
 
+#if defined(CHUDWARE_ENABLE_CEF) || defined(CHUDWARE_ENABLE_WEBVIEW2)
 #ifdef CHUDWARE_ENABLE_CEF
+using PanelWebView = CefWebView;
+#else
+using PanelWebView = WebView2View;
+#endif
+
 // Resolve the same login URLs used by the wizard, then export the matching
 // domains from its panel profile without opening or navigating a browser.
 void restoreVendorSessions(AppState& st) {
@@ -62,7 +71,7 @@ void restoreVendorSessions(AppState& st) {
                                  const std::string&) {
                 if (ok && !url.empty() && !domains.empty()) pending->sites.emplace_back(site, domains);
                 if (--pending->remaining == 0)
-                    CefWebView::restoreVendorSessions(st, pending->sites);
+                    PanelWebView::restoreVendorSessions(st, pending->sites);
             });
     }
 }
@@ -168,7 +177,7 @@ void drawVendorStrip(AppState& st, float paneW) {
     (void)paneW;
 
     // -- background polling (always runs while the parts workspace is visible) --------
-#ifdef CHUDWARE_ENABLE_CEF
+#if defined(CHUDWARE_ENABLE_CEF) || defined(CHUDWARE_ENABLE_WEBVIEW2)
     static bool sessionsRestored = false;
     if (!sessionsRestored && S().vendorsLoaded && S().vendorsError.empty()) {
         sessionsRestored = true;

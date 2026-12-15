@@ -93,6 +93,19 @@ if(EMSCRIPTEN OR APPLE)
   set(CHUDWARE_ENABLE_CEF OFF CACHE BOOL "Build the in-process CEF off-screen browser backend" FORCE)
 endif()
 
+# The Microsoft Store build uses the system's self-updating WebView2 runtime instead of a
+# bundled Chromium (docs/design/webview2.md). A build has exactly one browser backend.
+option(CHUDWARE_ENABLE_WEBVIEW2 "Build the Microsoft Edge WebView2 browser backend (Windows)" OFF)
+if(CHUDWARE_ENABLE_WEBVIEW2)
+  if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "CHUDWARE_ENABLE_WEBVIEW2 is supported on 64-bit Windows only")
+  endif()
+  if(CHUDWARE_ENABLE_CEF)
+    message(FATAL_ERROR "CHUDWARE_ENABLE_WEBVIEW2 needs -DCHUDWARE_ENABLE_CEF=OFF: "
+                        "a build has exactly one browser backend")
+  endif()
+endif()
+
 
 # --- GLFW (window + GL context) ---------------------------------------------
 # Native: FetchContent glfw 3.4. EMSCRIPTEN: contrib.glfw3 port (link flags below).
@@ -337,7 +350,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/icons_sdf.cpp  # liquid-glass v2: runtime SDF glyphs + halo (drawIconGlass)
   src/ui/widgets/ribbon.cpp
   src/ui/widgets/sketch_relations_strip.cpp  # Sketch-ribbon existing/add relations strip
-  src/ui/widgets/web_view_backend.cpp  # IWebViewBackend factory → CEF (or NullWebView without the SDK)
+  src/ui/widgets/web_view_backend.cpp  # IWebViewBackend factory → CEF, WebView2 or NullWebView
   src/ui/widgets/interwebz.cpp
   src/ui/ribbon_def.cpp
   # --- end C14 ---
@@ -349,7 +362,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/parts/parts_results.cpp
   src/ui/parts/parts_vendors.cpp
   src/ui/parts/parts_browser_panel.cpp
-  src/ui/web_panel.cpp   # "Web" title-bar chip: full-window in-app CEF browser overlay
+  src/ui/web_panel.cpp   # "Web" title-bar chip: full-window in-app browser overlay
   src/ui/plm/plm_workspace.cpp
   src/ui/plm/plm_pages.cpp   # plmDraw*Page implementations (split out of plm_workspace)
   src/ui/plm/plm_state.cpp   # plmInvalidate/plmEnsureOverview/plmProjectName
@@ -621,6 +634,8 @@ endif()
 # out of the default build entirely (no-op when the option is OFF).
 if(CHUDWARE_ENABLE_CEF AND NOT EMSCRIPTEN)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/cef.cmake)
+elseif(CHUDWARE_ENABLE_WEBVIEW2)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/webview2.cmake)
 endif()
 if(MSVC)
   target_link_options(Chudware PRIVATE $<$<CONFIG:Release>:/DEBUG:NONE>)
@@ -1166,6 +1181,18 @@ add_test(NAME test_cef_spool_reaper
   COMMAND test_cef_spool_reaper
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end CEF metrics spool bound ---
+
+# --- WebView2 backend against real pages on 127.0.0.1 (skips without the runtime) ---
+if(CHUDWARE_ENABLE_WEBVIEW2)
+  add_executable(test_webview2_browser tests/test_webview2_browser.cpp)
+  target_include_directories(test_webview2_browser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_webview2_browser PRIVATE chudware_webview2 ws2_32)
+  set_target_properties(test_webview2_browser PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME test_webview2_browser COMMAND test_webview2_browser)
+  set_tests_properties(test_webview2_browser PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
+# --- end WebView2 backend ---
 
 add_executable(test_external_open
   tests/test_external_open.cpp

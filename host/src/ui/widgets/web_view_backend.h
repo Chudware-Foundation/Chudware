@@ -1,11 +1,11 @@
 // ui::IWebViewBackend — the embedded-browser seam (Parts Library vendor sign-in).
 //
 // The vendor sign-in panel (parts_browser_panel.cpp) talks to the browser ONLY
-// through this interface. CefWebView (cef/cef_web_view.h) is the sole shipping
-// browser backend; ScreencastWebView was deleted when CEF landed on 2026-07-07.
-// CHUDWARE_ENABLE_CEF defaults ON for Linux and Windows. macOS and Web/WASM
-// force it OFF and use NullWebView, which honestly reports that no embedded
-// browser is available.
+// through this interface. A build has exactly one backend: CefWebView
+// (cef/cef_web_view.h; CHUDWARE_ENABLE_CEF, the Linux and Windows default),
+// WebView2View (webview2/webview2_web_view.h; CHUDWARE_ENABLE_WEBVIEW2, the
+// Microsoft Store build), or NullWebView (macOS, Web/WASM), which honestly
+// reports that no embedded browser is available.
 //
 // CEF is load-bearing beyond the in-app browser: a separate headless CEF daemon
 // provides the fetch primitive used by the 100+ Parts Library source adapters.
@@ -81,6 +81,8 @@ public:
     // False when the backend cannot host a browser (e.g. CEF cold-init failed).
     // Wizard falls back to headed/native desktop login instead of crashing.
     virtual bool available() const { return true; }
+    // Why not, in words for the user; empty when the backend has nothing specific to say.
+    virtual std::string unavailableReason() const { return {}; }
 
     // Wipe cookies / session storage so the next OAuth login is not auto-signed
     // into the previous account (multi-account add). CEF deletes the request-
@@ -93,8 +95,9 @@ public:
 };
 
 // Backend selection, single source of truth. Returns CefWebView when
-// CHUDWARE_ENABLE_CEF is enabled (the Linux/Windows default), otherwise the
-// inert NullWebView (macOS, Web/WASM, or an explicit SDK-less native build).
+// CHUDWARE_ENABLE_CEF is enabled (the Linux/Windows default), WebView2View when
+// CHUDWARE_ENABLE_WEBVIEW2 is, otherwise the inert NullWebView (macOS, Web/WASM,
+// or an explicit SDK-less native build).
 // There is no runtime toggle. Call sites stay backend-agnostic:
 // `auto web = ui::makeWebView();  web->open(...);`.
 std::unique_ptr<IWebViewBackend> makeWebView();
