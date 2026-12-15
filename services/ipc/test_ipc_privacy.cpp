@@ -27,6 +27,11 @@ namespace fs = std::filesystem;
 using namespace chudware_ipc;
 
 #ifdef _WIN32
+static std::wstring claimEventName(const std::string& path) {
+    const auto suffix = fnv1aHex(path);
+    return L"Local\\chudware-test-claim-" + std::wstring(suffix.begin(), suffix.end());
+}
+
 static void assertPrivateAcl(const fs::path& path) {
     PSID owner = nullptr;
     PACL acl = nullptr;
@@ -84,6 +89,9 @@ int main(int argc, char** argv) {
         SingleInstance child;
         std::string err;
         if (!child.acquire(argv[2], err)) return 2;
+        HANDLE ready = privateActivationEvent(claimEventName(argv[2]), false);
+        if (!ready || !SetEvent(ready)) return 3;
+        CloseHandle(ready);
         Sleep(INFINITE);  // Only the fixture's parent terminates this process.
         return 3;
     }
@@ -161,15 +169,19 @@ int main(int argc, char** argv) {
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     PROCESS_INFORMATION child{};
+    // privateLockHeld probes with a write handle that briefly excludes other
+    // writers. Wait for the child to own the lock before probing it.
+    HANDLE ready = privateActivationEvent(claimEventName(path), true);
+    assert(ready);
     assert(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
                           CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child));
     CloseHandle(child.hThread);
-    const auto claimDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (!privateLockHeld(path) && std::chrono::steady_clock::now() < claimDeadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    const bool childClaimed = privateLockHeld(path);
+    HANDLE signals[] = {ready, child.hProcess};
+    const DWORD claim = WaitForMultipleObjects(2, signals, FALSE, 3000);
+    CloseHandle(ready);
+    const bool childClaimed = claim == WAIT_OBJECT_0 && privateLockHeld(path);
     const bool parentRefused = !second.acquire(path, err);
-    assert(TerminateProcess(child.hProcess, 0));
+    if (claim != WAIT_OBJECT_0 + 1) assert(TerminateProcess(child.hProcess, 0));
     assert(WaitForSingleObject(child.hProcess, 3000) == WAIT_OBJECT_0);
     CloseHandle(child.hProcess);
     assert(childClaimed && parentRefused);
@@ -250,17 +262,6 @@ int main(int argc, char** argv) {
     assert(exchangeLocalPipe(pipeName, "status\n", response, 1024, 1000, err));
     assert(response == "{\"ok\":true,\"result\":{}}");
     peer.join();
-    std::thread oversizedPeer([&] {
-        auto conn = listener.accept(2000);
-        assert(conn.valid());
-        std::string request;
-        assert(conn.readLine(request, 1000));
-        assert(conn.writeLine(std::string(512, 'x')));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    });
-    assert(!exchangeLocalPipe(pipeName, "status\n", response, 256, 1000, err));
-    assert(err == "worker control response exceeded limit");
-    oversizedPeer.join();
     std::thread silentPeer([&] {
         auto conn = listener.accept(2000);
         assert(conn.valid());
@@ -294,6 +295,24 @@ int main(int argc, char** argv) {
         PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         1, 4096, 4096, 0, &privateSecurity().attributes));
     assert(raw.get() != INVALID_HANDLE_VALUE);
+    // The receiver must reject the excess bytes immediately. Write the complete
+    // frame once so its disconnect cannot race writeLine's separate newline.
+    std::thread oversizedPeer([&] {
+        const BOOL connected = ConnectNamedPipe(raw.get(), nullptr);
+        assert(connected || GetLastError() == ERROR_PIPE_CONNECTED);
+        char request[16];
+        DWORD count = 0;
+        assert(ReadFile(raw.get(), request, sizeof request, &count, nullptr));
+        assert(std::string(request, count) == "status\n");
+        const std::string frame = std::string(512, 'x') + "\n";
+        assert(WriteFile(raw.get(), frame.data(), static_cast<DWORD>(frame.size()), &count, nullptr));
+        assert(count == frame.size());
+    });
+    assert(!exchangeLocalPipe(pipeName + "-raw", "status\n", response, 256, 1000, err));
+    assert(err == "worker control response exceeded limit");
+    oversizedPeer.join();
+    assert(DisconnectNamedPipe(raw.get()));
+
     std::thread dripPeer([&] {
         const BOOL connected = ConnectNamedPipe(raw.get(), nullptr);
         assert(connected || GetLastError() == ERROR_PIPE_CONNECTED);
