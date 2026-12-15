@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import tempfile
 import threading
 import time
@@ -26,7 +27,7 @@ HOSTD = daemon_bridge.resolve_hostd_bin()
 
 pytestmark = pytest.mark.skipif(HOSTD is None, reason="chudware-hostd not built")
 
-# os.kill ends the process at once on Windows whatever the signal.
+# Windows requests termination for either signal. Wait for exit before reconnecting.
 _KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 # A minimal valid mutating op (verified against the engine's add_feature schema).
@@ -998,7 +999,7 @@ def test_crash_recovery_prompts_via_orphan_tier(scratch_daemon):
     time.sleep(2.5)
 
     os.kill(pid, _KILL)  # hard crash: no final save, autosave is all we have
-    time.sleep(0.3)
+    assert _wait_daemon_gone(pid), "crashed daemon did not exit"
 
     b = DaemonClient()
     b.connect()  # respawns a fresh daemon
@@ -1086,7 +1087,8 @@ def test_reference_only_part_survives_daemon_crash_recovery(scratch_daemon, monk
         pytest.fail("reference-only part was not autosaved")
 
     os.kill(pid, _KILL)
-    time.sleep(0.3)
+    assert _wait_daemon_gone(pid), "crashed daemon did not exit"
+    scratch_daemon.remove(pid)
     b = DaemonClient()
     b.connect()
     scratch_daemon.append(_pid(b))
@@ -1141,7 +1143,7 @@ def test_recover_autosaved_uses_daemon_remap(scratch_daemon, monkeypatch):
     core_bridge.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
     time.sleep(2.5)
     os.kill(pid, _KILL)
-    time.sleep(0.3)
+    assert _wait_daemon_gone(pid), "crashed daemon did not exit"
 
     monkeypatch.setattr(daemon_bridge, "_clients", threading.local())  # fresh connection
     monkeypatch.setattr(daemon_bridge, "_group_session_established", threading.Event())
@@ -1159,23 +1161,23 @@ def test_recover_autosaved_uses_daemon_remap(scratch_daemon, monkeypatch):
 
 
 def _wait_daemon_gone(pid: int, timeout: float = 20.0) -> bool:
-    """True once `pid` no longer runs. A detached hostd whose parent is this
-    pytest process lingers as a zombie after exit — treat state Z as gone."""
+    """Wait for the old process to release its endpoint before a reconnect."""
+    # A termination request is asynchronous. Even the main thread's zombie
+    # state can precede the last worker exiting and closing its connection.
+    for child in daemon_bridge._SPAWNED:
+        if child.pid == pid:
+            try:
+                child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False
+            return True
+
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not daemon_bridge._process_running(pid):
-            return True
-        if os.name == "nt":
-            time.sleep(0.1)
-            continue
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                if f.read().split(")")[-1].split()[0] == "Z":
-                    return True
-        except OSError:
-            return True
-        time.sleep(0.2)
-    return False
+    while daemon_bridge._process_running(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
 
 
 def test_parked_client_does_not_pin_the_daemon(scratch_daemon):
@@ -1343,7 +1345,8 @@ def test_doc_close_preserves_dirty_autosave(scratch_daemon):
     assert a.call("doc_close", {"doc_id": doc}).get("_is_error") is None
 
     os.kill(pid, _KILL)  # crash AFTER the close
-    time.sleep(0.3)
+    assert _wait_daemon_gone(pid), "crashed daemon did not exit"
+    scratch_daemon.remove(pid)
 
     b = DaemonClient()
     b.connect()
