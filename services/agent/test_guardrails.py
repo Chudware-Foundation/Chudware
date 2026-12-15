@@ -842,3 +842,10 @@ def test_mutating_tool_names_are_registered_in_live_catalog():
     # The native RPC is not an advertised tool but still invalidates evidence.
     assert "doc_apply_ops" not in gr.MUTATING_TOOLS
     assert gr.is_mutating_tool("doc_apply_ops")
+
+
+def test_assembly_components_and_mates_are_deletable():
+    tree = {"features": [], "components": [{"id": "k2", "name": "Housing"}],
+            "mates": [{"id": "m1"}], "explode": [{"id": "x1"}]}
+    ids, names = gr.known_ids_from_tree(tree)
+    assert ids == {"k2", "m1", "x1"} and names == {"Housing"}

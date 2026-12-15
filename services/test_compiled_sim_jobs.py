@@ -157,6 +157,24 @@ def test_sidecar_names_the_installed_engine_daemon(tmp_path, monkeypatch, name):
     assert os.environ["CHUDWARE_HOSTD_BIN"] == str(tmp_path / name)
 
 
+@pytest.mark.parametrize("name", ["chudware.exe", "chudware"])
+def test_sidecar_names_the_installed_app_as_browser_helper(tmp_path, monkeypatch, name):
+    """Without it every in-app page fetch failed with browser_helper_missing."""
+    from types import SimpleNamespace
+
+    from services import compiled_entry
+
+    (tmp_path / name).touch()
+    monkeypatch.setitem(compiled_entry.__dict__, "__compiled__",
+                        SimpleNamespace(containing_dir=str(tmp_path)))
+    monkeypatch.setenv("CHUDWARE_BIN", "configured")
+    compiled_entry._locate_engine()
+    assert os.environ["CHUDWARE_BIN"] == "configured"
+    monkeypatch.delenv("CHUDWARE_BIN")
+    compiled_entry._locate_engine()
+    assert os.environ["CHUDWARE_BIN"] == str(tmp_path / name)
+
+
 def test_prewarm_loads_the_worker_and_prepares_omp(monkeypatch, capsys):
     from services import compiled_entry
     from services.agent import omp_runtime

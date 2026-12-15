@@ -35,7 +35,7 @@ def _prune_stale_extractions() -> None:
 
 
 def _locate_engine() -> None:
-    """Point this process and its children at the installed engine library and daemon.
+    """Point this process and its children at the installed engine library, daemon and app.
 
     Simulation jobs load the library in their own process; every CAD tool call connects to
     the daemon (services/mcp/daemon_bridge.py), whose address is derived from its path. Only
@@ -52,6 +52,11 @@ def _locate_engine() -> None:
     for hostd in (payload / "chudware-hostd.exe", payload / "chudware-hostd"):
         if hostd.is_file():
             os.environ.setdefault("CHUDWARE_HOSTD_BIN", str(hostd))
+    # The app itself hosts the browser that page fetches and supplier searches use
+    # (services/browser/cef_client.py), which would otherwise look in this unpacked copy.
+    for app in (payload / "chudware.exe", payload / "chudware"):
+        if app.is_file():
+            os.environ.setdefault("CHUDWARE_BIN", str(app))
 
 
 #: The installer waits on prewarm; it must finish even when a download stalls.

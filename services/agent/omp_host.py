@@ -1036,6 +1036,9 @@ class OmpSessionHost:
                             if budget_reminder is not None:
                                 budget_reminder.clock = progress.clock
                             try:
+                                if delivered:
+                                    # A new request: its research starts now.
+                                    progress.user_input()
                                 nudge = progress.observe(observed, session.host_tool_names)
                                 schedule_progress_timer()
                                 reminder = take_budget_reminder()

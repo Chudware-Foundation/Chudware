@@ -972,9 +972,10 @@ def known_ids_from_tree(tree: dict | None) -> tuple[set[str], set[str]]:
     known_names: set[str] = set()
     if not isinstance(tree, dict):
         return known_ids, known_names
-    features = tree.get("features") or []
-    if isinstance(features, list):
-        for f in features:
+    # An assembly keeps its editable entries beside "features".
+    for section in ("features", "components", "mates", "explode"):
+        entries = tree.get(section)
+        for f in entries if isinstance(entries, list) else ():
             if not isinstance(f, dict):
                 continue
             if f.get("id"):

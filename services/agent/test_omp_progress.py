@@ -8,6 +8,7 @@ import pytest
 
 from services.agent.omp_events import map_rpc_frame
 from services.agent.omp_host import OmpSessionHost
+from services.agent.progress_watchdog import ProgressWatchdog
 from services.agent.test_omp_host import FakeClient, FakeFactory, StubBinding, fake_omp_bridge
 
 
@@ -218,11 +219,11 @@ def test_visible_text_resets_stall_timer_but_thinking_does_not(monkeypatch):
 
 def test_live_six_axis_timeline_schema_reads_do_not_count_as_mutations(monkeypatch):
     # Replays the recorded 2026-09-27 session's custom starts, terminal tool
-    # results and long thinking-only gaps. Keep its original 8-minute limit
-    # here: reads of xd://asm_add_component and xd://asm_mate at 02:12:54
+    # results and long thinking-only gaps. The 440 s limit counts from the first
+    # search, so it expires between the last two frames: reads of xd://asm_add_component and xd://asm_mate at 02:12:54
     # previously reset it before the expected 02:13:44 nudge.
     monkeypatch.setenv("CHUDWARE_PROGRESS_RESEARCH_CALLS", "0")
-    monkeypatch.setenv("CHUDWARE_PROGRESS_STALL_S", "480")
+    monkeypatch.setenv("CHUDWARE_PROGRESS_STALL_S", "440")
     frames = []
     previous = datetime.fromisoformat("2026-09-27T02:05:44.699+00:00")
 
@@ -256,21 +257,46 @@ def test_live_six_axis_timeline_schema_reads_do_not_count_as_mutations(monkeypat
     result, calls, emitted = run(frames, FakeClock())
     assert result["ok"]
     assert len(steers(calls)) == len(nudges(emitted)) == 1
-    assert "8.0 min" in steers(calls)[0]
+    assert "7.5 min" in steers(calls)[0]
     assert "Build and save one part at a time" in steers(calls)[0]
 
 
-def test_default_nudges_six_minutes_after_mutation(monkeypatch):
+def test_default_nudges_after_six_minutes_of_research(monkeypatch):
     monkeypatch.delenv("CHUDWARE_PROGRESS_STALL_S", raising=False)
     monkeypatch.setenv("CHUDWARE_PROGRESS_RESEARCH_CALLS", "0")
     frames = command("make_standard_part", 1)
     frames += [(33, {"type": "tool_execution_start", "toolCallId": "search",
                     "toolName": "web_search"}),
-               (6 * 60 - 33, {"type": "message_update", "assistantMessageEvent": {
+               (6 * 60, {"type": "message_update", "assistantMessageEvent": {
                    "type": "thinking_delta", "delta": "Thinking about the entire mechanism."}})]
     _, calls, emitted = run(frames, FakeClock())
     assert len(steers(calls)) == len(nudges(emitted)) == 1
     assert "6.0 min" in steers(calls)[0]
+
+
+def test_time_before_the_first_lookup_is_not_a_research_stall(monkeypatch):
+    """A search started late in the turn was told to stop 13 s in (in-app run, 2026-12-15)."""
+    monkeypatch.delenv("CHUDWARE_PROGRESS_STALL_S", raising=False)
+    watchdog = ProgressWatchdog(clock := FakeClock())
+    clock.now = 380
+    start = {"type": "tool_execution_start", "toolCallId": "s", "toolName": "web_search"}
+    assert watchdog.observe(start, set()) is None
+    assert watchdog.deadline() == 380 + 6 * 60
+    clock.now = 393
+    assert watchdog.due() is None
+
+
+def test_a_delivered_user_message_restarts_the_research_clock():
+    watchdog = ProgressWatchdog(clock := FakeClock())
+    for index in range(11):
+        for _, frame in tool("web_search", index):
+            assert watchdog.observe(frame, set()) is None
+    clock.now = 300
+    watchdog.user_input()
+    for _, frame in tool("web_search", 11):
+        assert watchdog.observe(frame, set()) is None
+    assert watchdog.research_calls == 1
+    assert watchdog.deadline() == 300 + watchdog.stall_seconds
 
 
 def test_both_limits_disabled(monkeypatch):

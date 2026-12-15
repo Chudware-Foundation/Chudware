@@ -97,7 +97,8 @@ class ProgressWatchdog:
         if (not self.enabled or not self.stall_seconds or self.first_research is None
                 or self._nudged_since_mutation or self.nudges >= _MAX_NUDGES):
             return None
-        return self.last_progress + self.stall_seconds
+        # Time spent before the first lookup (modelling, checking, thinking) is not research.
+        return max(self.last_progress, self.first_research) + self.stall_seconds
 
     def due(self) -> str | None:
         if not self.enabled or self._nudged_since_mutation or self.nudges >= _MAX_NUDGES:
@@ -109,7 +110,9 @@ class ProgressWatchdog:
             return None
         self._nudged_since_mutation = True
         self.nudges += 1
-        minutes = (now - self.last_progress) / 60
+        since = (self.last_progress if self.first_research is None
+                 else max(self.last_progress, self.first_research))
+        minutes = (now - since) / 60
         return (
             f"You have made {self.research_calls} research calls over {minutes:.1f} min "
             "without building anything. Commit to the best-supported dimensions now "
@@ -185,7 +188,7 @@ class ProgressWatchdog:
         return self.due()
 
     def user_input(self) -> None:
-        """Time spent waiting on the user (an ask_user form) is not a research stall."""
+        """Waiting on the user, or starting on their new message, is not a research stall."""
         self._mark_progress()
 
     def _mark_progress(self) -> None:
