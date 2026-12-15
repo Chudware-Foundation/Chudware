@@ -128,6 +128,10 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
 #include <GeomAbs_CurveType.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <DESTEP_Parameters.hxx>
+#include <UnitsMethods_LengthUnit.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TColStd_Array1OfReal.hxx>
@@ -3850,6 +3854,32 @@ std::optional<ExportProvenance> read_step_provenance(const std::string& path) {
     return p;
 }
 
+bool step_pcurves_round_trip(const TopoDS_Shape& unit) {
+    bool sphere = false;
+    for (TopExp_Explorer ex(unit, TopAbs_FACE); ex.More() && !sphere; ex.Next())
+        sphere = BRepAdaptor_Surface(TopoDS::Face(ex.Current()), false).GetType() == GeomAbs_Sphere;
+    if (!sphere) return true;
+    auto volume = [](const TopoDS_Shape& shape) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        return props.Mass();
+    };
+    chudware::init_exchange_translators();
+    STEPControl_Writer writer;
+    quiet_step_writer(writer);
+    DESTEP_Parameters params;
+    params.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
+    if (writer.Transfer(unit, STEPControl_AsIs, params) != IFSelect_RetDone) return true;
+    std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+    if (writer.WriteStream(stream) != IFSelect_RetDone) return true;
+    STEPControl_Reader reader;
+    if (reader.ReadStream("round_trip", stream) != IFSelect_RetDone) return false;
+    reader.TransferRoots();
+    const TopoDS_Shape back = reader.OneShape();
+    const double expected = volume(unit);
+    return !back.IsNull() && std::abs(volume(back) - expected) <= 1e-3 * std::abs(expected);
+}
+
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::string& path,
                           const std::string& fmt, const TessOptions& tess,
                           const ExportProvenance& provenance) {
@@ -3895,10 +3925,15 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             // compgraph only on the last transfer: OCCT rebuilds the whole model's entity
             // graph after each one when asked, which made an N-solid export O(N^2) (a
             // 3000-solid rover assembly spent 95% of its save in Interface_Graph).
-            for (std::size_t i = 0; i < units.size(); ++i)
-                if (w.Transfer(units[i], STEPControl_AsIs, i + 1 == units.size()) !=
+            DESTEP_Parameters params;
+            params.InitFromStatic();
+            const bool write_pcurves = params.WriteSurfaceCurMode;
+            for (std::size_t i = 0; i < units.size(); ++i) {
+                params.WriteSurfaceCurMode = write_pcurves && step_pcurves_round_trip(units[i]);
+                if (w.Transfer(units[i], STEPControl_AsIs, params, i + 1 == units.size()) !=
                     IFSelect_RetDone)
                     throw OpError("export_failed", "STEP writer: transfer failed", {{"format", fmt}});
+            }
             if (!provenance.source.empty() && !provenance.doc_hash.empty()) {
                 APIHeaderSection_MakeHeader header(w.Model());
                 Handle(Interface_HArray1OfHAsciiString) description =

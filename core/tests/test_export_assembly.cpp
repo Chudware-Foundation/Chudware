@@ -36,6 +36,8 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <GProp_GProps.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Pnt.hxx>
@@ -957,5 +959,44 @@ TEST_CASE("an STL export meshes through a sub-10 nm boolean step far from the or
     tess.ang_deflection = 0.1;
     CHECK_NOTHROW(chudware::doc::export_bodies({fused}, out.string(), "stl", tess));
     CHECK(fs::file_size(out) > 84);
+    fs::remove(out);
+}
+
+TEST_CASE("a fused cable keeps its volume through STEP export and the saved geometry.step") {
+    // The sphere at the ninth corner read back as a whole sphere: 3888 mm3 became -3457 mm3,
+    // in a solid BRepCheck still called valid.
+    const std::vector<gp_Pnt> path = {
+        {-41.48, -55.5, 42.7}, {-41.48, -55.6, 55}, {-34, -60, 66.6}, {36, -59.9, 66.5},
+        {50, -55, 57}, {104, -23, -13}, {120, -21.6, -20.5}, {215, -21.6, -21.5},
+        {232, -13, -29.05}};
+    TopoDS_Shape cable;
+    auto add = [&](const TopoDS_Shape& s) {
+        cable = cable.IsNull() ? s : BRepAlgoAPI_Fuse(cable, s).Shape();
+    };
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        const gp_Ax2 axis(path[i], gp_Dir(gp_Vec(path[i], path[i + 1])));
+        add(BRepPrimAPI_MakeCylinder(axis, 1.9, path[i].Distance(path[i + 1])).Shape());
+        if (i + 2 < path.size()) add(BRepPrimAPI_MakeSphere(path[i + 1], 2.05).Shape());
+    }
+    auto volume = [](const TopoDS_Shape& s) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(s, props);
+        return props.Mass();
+    };
+    const double expected = volume(cable);
+    REQUIRE(expected == doctest::Approx(3888.0).epsilon(1e-3));
+    CHECK_FALSE(chudware::doc::step_pcurves_round_trip(cable));
+    CHECK(chudware::doc::step_pcurves_round_trip(BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape()));
+
+    const fs::path out = tmp("cable.step");
+    chudware::doc::export_bodies({cable}, out.string(), "step");
+    auto back = chudware::doc::import_bodies(out.string(), "step");
+    REQUIRE(back.size() == 1);
+    CHECK(volume(back[0].second) == doctest::Approx(expected).epsilon(1e-3));
+
+    std::ofstream(out, std::ios::binary) << chudware::doc::stepplus_geometry_step_bytes({cable});
+    back = chudware::doc::import_bodies(out.string(), "step");
+    REQUIRE(back.size() == 1);
+    CHECK(volume(back[0].second) == doctest::Approx(expected).epsilon(1e-3));
     fs::remove(out);
 }
