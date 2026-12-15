@@ -3,7 +3,6 @@
 //
 // Mirrors the host Insert Component flow (new assembly → insert source path) at
 // the core/doc layer so the insert contract is locked without a GUI harness.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>

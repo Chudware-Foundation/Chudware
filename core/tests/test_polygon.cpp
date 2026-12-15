@@ -4,7 +4,6 @@
 // the right side count, honour an explicit "sides" override, accept the across_flats / circumradius /
 // inradius size conventions, and reject n<3 — i.e. the agent/MCP-facing vocabulary now offers more
 // than just hexagons; larger polygons also carry a construction circumcircle.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

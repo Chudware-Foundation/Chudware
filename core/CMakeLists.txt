@@ -1612,49 +1612,56 @@ if(CHUDWARE_WITH_OCCT)
     set_tests_properties(${_acad_test} PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
   endforeach()
 
+  # MSVC /LTCG spends over an hour linking the same document kernel into these
+  # small executables. Share that link in optimized Windows builds. CTest still
+  # starts each source in a fresh process with its own labels and environment.
+  function(chudware_doc_test name)
+    set(target test_${name})
+    if(MSVC AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+      set(target test_doc_suites)
+    endif()
+    if(NOT TARGET ${target})
+      add_executable(${target})
+      target_include_directories(${target} PRIVATE
+        ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
+      target_link_libraries(${target} PRIVATE
+        chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
+      set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+      if(target STREQUAL "test_doc_suites")
+        target_sources(${target} PRIVATE tests/doc_test_main.cpp)
+      else()
+        target_compile_definitions(${target} PRIVATE DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN)
+      endif()
+    endif()
+    target_sources(${target} PRIVATE tests/test_${name}.cpp)
+    if(target STREQUAL "test_doc_suites")
+      # Preserve direct builds and the tests-<suite> dependencies.
+      add_custom_target(test_${name})
+      add_dependencies(test_${name} ${target})
+      add_test(NAME ${name} COMMAND ${target} "--source-file=*test_${name}.cpp" --no-colors)
+      # A renamed file must not silently turn into a passing empty test.
+      set_tests_properties(${name} PROPERTIES FAIL_REGULAR_EXPRESSION "test cases: +0 +[|]")
+    else()
+      add_test(NAME ${name} COMMAND ${target})
+    endif()
+  endfunction()
+
   # --- Assembly export: doc_export_file/step/estimate must world-place component bodies --
   # (regression for "file exports do nothing for assemblies" — exports compiled the
   # assembly doc as a part, which has no features, so the writer got zero bodies).
-  add_executable(test_export_assembly
-    tests/test_export_assembly.cpp)
-  target_include_directories(test_export_assembly PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_export_assembly PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_export_assembly PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME export_assembly COMMAND test_export_assembly)
+  chudware_doc_test(export_assembly)
   set_tests_properties(export_assembly PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Assembly insert: asm_insert_component places components into the tree ---
   # Locks the host Insert Component contract (new assembly → insert source path →
   # component appears, first is fixed, second is floating).
-  add_executable(test_insert_component
-    tests/test_insert_component.cpp)
-  target_include_directories(test_insert_component PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_insert_component PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_insert_component PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME insert_component COMMAND test_insert_component)
+  chudware_doc_test(insert_component)
   set_tests_properties(insert_component PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- simulate_motion: assembly kinematic sweep smoke test -------------------
   # Exercises doc_simulate_motion end-to-end: assembly + angle mate + sweep 0->90 deg.
   # Linked like test_export_assembly (needs STEP writer via chudware_geom_occt).
-  add_executable(test_simulate_motion
-    tests/test_simulate_motion.cpp)
-  target_include_directories(test_simulate_motion PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_simulate_motion PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_simulate_motion PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME simulate_motion COMMAND test_simulate_motion)
+  chudware_doc_test(simulate_motion)
   set_tests_properties(simulate_motion PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Wave 2 milestone: the document model — a rebuildable feature tree ------
@@ -1891,16 +1898,7 @@ if(CHUDWARE_WITH_OCCT)
 
   # --- sketch3d document layer: wire chaining, sweep spine/guide from a 3D
   # free-space sketch, and the sketch3d_health/drag session RPCs. --------------
-  add_executable(test_sketch3d_doc
-    tests/test_sketch3d_doc.cpp)
-  target_include_directories(test_sketch3d_doc PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_sketch3d_doc PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_sketch3d_doc PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME sketch3d_doc COMMAND test_sketch3d_doc)
+  chudware_doc_test(sketch3d_doc)
   set_tests_properties(sketch3d_doc PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Sketch-on-face DISPLAY fix (doc/session.cpp resolve_sketch_plane) -------
@@ -1909,95 +1907,41 @@ if(CHUDWARE_WITH_OCCT)
   # (origin 0,0,0 — the reported display bug). Builds a box (rect sketch + extrude H)
   # via doc_apply_ops, adds a second sketch on a face selector targeting the top face,
   # and asserts the entered plane sits at z=H.
-  add_executable(test_sketch_on_face
-    tests/test_sketch_on_face.cpp)
-  target_include_directories(test_sketch_on_face PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_sketch_on_face PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_sketch_on_face PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME sketch_on_face COMMAND test_sketch_on_face)
+  chudware_doc_test(sketch_on_face)
   set_tests_properties(sketch_on_face PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Circle rim drag-resize through the doc_sketch_drag RPC path -------------
   # The host drags a circle/arc rim via doc_sketch_enter -> doc_sketch_drag(".rim") ->
   # doc_sketch_drag_commit. Proves the rim handle resizes the radius AND that a failed
   # drag still returns entities (so the overlay is never wiped).
-  add_executable(test_sketch_drag_rpc
-    tests/test_sketch_drag_rpc.cpp)
-  target_include_directories(test_sketch_drag_rpc PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_sketch_drag_rpc PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_sketch_drag_rpc PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME sketch_drag_rpc COMMAND test_sketch_drag_rpc)
+  chudware_doc_test(sketch_drag_rpc)
   set_tests_properties(sketch_drag_rpc PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- sketch completion suite (auto-coincident + sketch_health) ----------------
   # Auto-coincident closes touching-corner profiles (default on, rollback-safe on
   # conflict) and doc_sketch_health narrates closure / DOF free variables / advisory.
   # RPC-level (doc_new -> doc_apply_ops -> doc_sketch_auto_constrain / _health), headless.
-  add_executable(test_sketch_autoconstrain
-    tests/test_sketch_autoconstrain.cpp)
-  target_include_directories(test_sketch_autoconstrain PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_sketch_autoconstrain PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_sketch_autoconstrain PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME sketch_autoconstrain COMMAND test_sketch_autoconstrain)
+  chudware_doc_test(sketch_autoconstrain)
   set_tests_properties(sketch_autoconstrain PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
   # --- Convert Entities / external sketch references ---------------------------
   # Kernel: project_edges_to_plane (recon.cpp) — orthographic GeomProjLib projection then
   # classify (oblique circle -> ellipse, in-plane circle -> circle, perpendicular edge ->
   # point). Op: sketch_convert (session.cpp) — the op both GUIs emit; was contracted in
   # doc_ops.md C53 but unimplemented (every Convert Entities click failed 'unsupported').
-  add_executable(test_sketch_convert
-    tests/test_sketch_convert.cpp)
-  target_include_directories(test_sketch_convert PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_sketch_convert PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_sketch_convert PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME sketch_convert COMMAND test_sketch_convert)
+  chudware_doc_test(sketch_convert)
   set_tests_properties(sketch_convert PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Sketch power-trim: over-trim + DOF-preservation regression -------------
   # Guards the "swasi_test" report: construction geometry must act as a trim boundary
   # (no over-trim past it) and trimming a free tip must re-anchor constraints onto the
   # surviving spans (preserve DOF) instead of dropping every ref to the entity.
-  add_executable(test_sketch_trim
-    tests/test_sketch_trim.cpp)
-  target_include_directories(test_sketch_trim PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_sketch_trim PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_sketch_trim PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME sketch_trim COMMAND test_sketch_trim)
+  chudware_doc_test(sketch_trim)
   set_tests_properties(sketch_trim PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- 6-axis session regressions (2026-10-10): fix on a solved profile, centroid-only
   # region selectors, refused inert extrude params (sketch.cpp adopt_solved_coordinates /
   # nonconvergence_reason, validate.cpp unknown_feature_params, session.cpp op path).
-  add_executable(test_sixaxis_regressions
-    tests/test_sixaxis_regressions.cpp)
-  target_include_directories(test_sixaxis_regressions PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_sixaxis_regressions PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_sixaxis_regressions PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME sixaxis_regressions COMMAND test_sixaxis_regressions)
+  chudware_doc_test(sixaxis_regressions)
   set_tests_properties(sixaxis_regressions PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Simulation-study persistence + mutate RPCs (doc_sim_study_*) -----------
@@ -2005,16 +1949,7 @@ if(CHUDWARE_WITH_OCCT)
   # part. doc_new/doc_open compile the empty document through OCCT, so this is gated
   # under CHUDWARE_WITH_OCCT and links chudware_doc (which carries the OCCT toolkits via
   # chudware_geom_occt). No AICM loader needed — it asserts on the studies JSON directly.
-  add_executable(test_studies
-    tests/test_studies.cpp)
-  target_include_directories(test_studies PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_studies PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_studies PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME studies COMMAND test_studies)
+  chudware_doc_test(studies)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(studies PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2022,16 +1957,7 @@ if(CHUDWARE_WITH_OCCT)
   # Builds an asymmetric box session doc and renders named / parametric-angle / explicit-dir views
   # plus a multi-view contact sheet, asserting distinct cameras yield distinct PNGs and equivalent
   # specs are byte-identical. Links chudware_doc (OCCT toolkits via chudware_geom_occt).
-  add_executable(test_render_view
-    tests/test_render_view.cpp)
-  target_include_directories(test_render_view PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_render_view PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_render_view PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME render_view COMMAND test_render_view)
+  chudware_doc_test(render_view)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(render_view PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2087,16 +2013,7 @@ if(CHUDWARE_WITH_OCCT)
   # Drives sketch_add_entity with named polygons (triangle..dodecagon) and {type:"polygon",sides:N}
   # through doc_apply_ops, asserting each expands to the right count of closed line segments. Links
   # chudware_doc (OCCT toolkits via chudware_geom_occt) since doc_new/doc_apply_ops compile the document.
-  add_executable(test_polygon
-    tests/test_polygon.cpp)
-  target_include_directories(test_polygon PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_polygon PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_polygon PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME polygon COMMAND test_polygon)
+  chudware_doc_test(polygon)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(polygon PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2104,16 +2021,7 @@ if(CHUDWARE_WITH_OCCT)
   # Drives sketch_add_entity with {type:"rectangle",...} through doc_apply_ops, asserting
   # it expands to 4 closed CCW lines, extrudes to the right area, and rejects malformed
   # input with a clear OpError. Mirrors test_polygon.
-  add_executable(test_rectangle
-    tests/test_rectangle.cpp)
-  target_include_directories(test_rectangle PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_rectangle PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_rectangle PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME rectangle COMMAND test_rectangle)
+  chudware_doc_test(rectangle)
   set_tests_properties(rectangle PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- GD&T + custom-section drawing coverage (annot_draw + section modes) ------
@@ -2121,31 +2029,13 @@ if(CHUDWARE_WITH_OCCT)
   # section, and asserts the shared annotation compiler emits primitives, the section
   # produces faces + hatch, and the DXF export pools the GD&T strokes. chudware_doc carries
   # the OCCT toolkits via chudware_geom_occt.
-  add_executable(test_drawing_gdt
-    tests/test_drawing_gdt.cpp)
-  target_include_directories(test_drawing_gdt PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_drawing_gdt PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_drawing_gdt PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME drawing_gdt COMMAND test_drawing_gdt)
+  chudware_doc_test(drawing_gdt)
   set_tests_properties(drawing_gdt PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Drawing provenance: every projected edge/arc in drawing_get names its model edge ---
   # (body ordinal, TopExp edge id, doc_query sid) via HLR data-edge provenance, including a
   # section's cut pieces. Four identical cross holes = four equal circles, told apart by sid.
-  add_executable(test_drawing_provenance
-    tests/test_drawing_provenance.cpp)
-  target_include_directories(test_drawing_provenance PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_drawing_provenance PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_drawing_provenance PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME drawing_provenance COMMAND test_drawing_provenance)
+  chudware_doc_test(drawing_provenance)
   set_tests_properties(drawing_provenance PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- A3: pattern feature compilers — linear_pattern / circular_pattern ------
@@ -2225,15 +2115,7 @@ if(CHUDWARE_WITH_OCCT)
   # cylinder features and asserts on the returned JSON -- no host AICM loader needed (no
   # mesh parsing here, unlike test_document/test_mirror/test_hole), so this target skips
   # chudware_host_aicm_loader.
-  add_executable(test_interference
-    tests/test_interference.cpp)
-  target_include_directories(test_interference PRIVATE
-    ${doctest_SOURCE_DIR})
-  target_link_libraries(test_interference PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom)
-  set_target_properties(test_interference PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME interference COMMAND test_interference)
+  chudware_doc_test(interference)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(interference PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 

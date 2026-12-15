@@ -17,7 +17,6 @@
 //   - Invalid doc_id throws.
 //
 // Requires CHUDWARE_WITH_OCCT (STEP writer + assembly compile path).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <array>

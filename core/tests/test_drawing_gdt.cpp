@@ -9,7 +9,6 @@
 //   - a HALF section differs from a full section (more visible geometry + the new division
 //     boundary line, D11).
 // Gated on OCCT like the other doc tests (the source compiles through the kernel).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>

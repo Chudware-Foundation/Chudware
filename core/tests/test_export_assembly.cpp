@@ -18,7 +18,6 @@
 // interchange (STEP) + native (doc_export_step) + mesh (STL) writers all emit the
 // assembled geometry (both component solids), not an empty file — then that a saved
 // .step+ carries a real, re-importable geometry.step for both a part and an assembly.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -27,6 +26,12 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <chrono>
+#include <thread>
+#include <winerror.h>
+#endif
 
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepGProp.hxx>
@@ -47,6 +52,22 @@ namespace fs = std::filesystem;
 namespace {
 fs::path tmp(const std::string& name) {
     return fs::temp_directory_path() / ("chudware_asmexp_" + name);
+}
+
+// A just-replaced source can still be under a transient Windows sharing
+// lock. Retry only the fixture deletion, after all cache assertions. A
+// persistent lock, missing source or other error must still fail the test.
+void remove_cache_source(const fs::path& path) {
+    std::error_code ec;
+    bool removed = fs::remove(path, ec);
+#ifdef _WIN32
+    const std::error_code busy(ERROR_SHARING_VIOLATION, std::system_category());
+    for (int i = 0; i < 20 && ec == busy; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        removed = fs::remove(path, ec);
+    }
+#endif
+    REQUIRE_MESSAGE(removed, path.string() << " " << ec.message());
 }
 
 // Build a two-component assembly: box A at the origin, box B offset along +X so the two
@@ -614,7 +635,8 @@ TEST_CASE("nested load cache follows changed descendant geometry and appearance"
     CHECK(changed.bodies[1].transform[3] == doctest::Approx(100));
     REQUIRE_FALSE(changed.bodies[0].appearance_regions.empty());
     CHECK(changed.bodies[0].appearance_regions[0].color[0] == doctest::Approx(0.2));
-    fs::remove(part); fs::remove(nested);
+    remove_cache_source(part);
+    remove_cache_source(nested);
 }
 
 TEST_CASE("parallel cyclic native roots report failure and recover after descendant repair") {
@@ -705,7 +727,7 @@ TEST_CASE("nested legacy import invalidates cached geometry when only external s
     fs::remove(neutral); fs::remove(part); fs::remove(nested);
 }
 
-TEST_CASE("symlinked native assemblies fingerprint each relative source directory") {
+TEST_CASE("linked native assemblies fingerprint each relative source directory") {
     using namespace chudware::doc;
     const fs::path directory = tmp("cache_symlink_context");
     fs::create_directories(directory / "left");
@@ -722,8 +744,15 @@ TEST_CASE("symlinked native assemblies fingerprint each relative source director
     stepplus_save(shared_doc, shared.string(), {});
     for (const auto* side : {"left", "right"}) {
         std::error_code ec;
-        fs::create_symlink(shared, directory / side / "sub.step+", ec);
-        if (ec) return;  // symlink creation may require privileges on Windows
+        const auto alias = directory / side / "sub.step+";
+        fs::create_symlink(shared, alias, ec);
+#ifdef _WIN32
+        // A standard Windows account may lack symlink privileges. Keep one
+        // backing file and exercise both relative source directories anyway.
+        if (ec) fs::create_hard_link(shared, alias, ec);
+#endif
+        REQUIRE_MESSAGE(!ec, ec.message());
+        REQUIRE(fs::equivalent(shared, alias));
         save_box_part(directory / side / "part.step+");
     }
     const json child{{"schema", "aicad.asm/1"}, {"components", json::array({
