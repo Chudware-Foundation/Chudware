@@ -36,6 +36,9 @@
 #include "bootstrap.h"
 #include "core/app_state.h"  // appstateInitPersist (WASM IDBFS)
 #include "core/startup_trace.h"
+#ifndef __EMSCRIPTEN__
+#include "platform/desktop_launch.h"
+#endif
 #include "ipc_discovery.h"   // chudware_ipc::SingleInstance/instanceKey/guiLockPath (services/ipc)
 #include "mesh.h"
 #include "renderer.h"
@@ -335,9 +338,8 @@ int buildAndRender(const std::string& src, const std::string& out) {
 
 // ---- single-instance guard (desktop GUI) -----------------------------------------------------
 // One install, one window. This reuses the daemon's own primitive — chudware_ipc::SingleInstance
-// (flock on POSIX, owner-private file handle on Windows) — keyed on THIS binary's path, exactly the way
-// chudware-hostd guards itself (core/hostd/main.cpp). Keying on the binary keeps a dev tree and
-// an installed build independent singletons, matching how they already get separate daemons.
+// (flock on POSIX, owner-private file handle on Windows) — keyed on the GUI installation path. This
+// keeps a dev tree and an installed build independent even when they share a desktop.
 //
 // Losing the race is not an error: the user double-clicked expecting a window, so poke the
 // incumbent to surface itself and exit 0. The poke is one bit — SIGUSR1 on POSIX (addressed to the
@@ -381,8 +383,6 @@ long readGuiLockPid(const std::string& lockFile) {
 }
 #endif
 
-std::string selfExePath() { return chudware::platform::executablePath(); }
-
 bool automationLaunch(int argc, char** argv) {
     for (int i = 1; i < argc; ++i)
         if (argv[i] && std::strcmp(argv[i], "--ui-screenshot") == 0) return true;
@@ -391,13 +391,16 @@ bool automationLaunch(int argc, char** argv) {
     return multi && multi[0] && multi[0] != '0';
 }
 
-// The document a bare (non-flag) argv[1] names, when it exists on disk — the "Open with" verb the
-// OS invokes on a double-clicked .step+/.ecad+. nullptr = plain launch, or an argument naming
-// nothing. Shared by the guard's hand-off below and the file-association path in main().
-const char* documentArg(int argc, char** argv) {
-    if (argc < 2 || !argv[1] || argv[1][0] == '-') return nullptr;
+// "Open with" passes an existing document as the first argument. Both launch paths
+// feed the GUI's UTF-8 open queue, including the handoff to an existing window.
+std::string documentArg(int argc, char** argv) {
+    if (argc < 2 || !argv[1] || argv[1][0] == '-') return {};
+#ifdef _WIN32
+    return platform::windowsDocumentArg(GetCommandLineW());
+#else
     std::error_code ec;
-    return std::filesystem::exists(argv[1], ec) ? argv[1] : nullptr;
+    return std::filesystem::exists(argv[1], ec) ? argv[1] : "";
+#endif
 }
 
 // Sibling of the lock file, in the same runtime dir. "" when there is no usable runtime dir.
@@ -408,7 +411,8 @@ std::string g_activationDoc;
 bool claimSingleInstance(int argc, char** argv) {
     if (automationLaunch(argc, argv)) return true;
 
-    const std::string key = chudware_ipc::instanceKey(selfExePath());
+    const auto install = platform::guiInstallPath(chudware::platform::executablePath());
+    const std::string key = chudware_ipc::instanceKey(install);
     const std::string lock = chudware_ipc::guiLockPath(key);
     if (lock.empty()) return true;  // no usable runtime dir — fail open
     // "Open with" hand-off note: the app opens documents from argv, so a second launch carrying
@@ -476,11 +480,11 @@ bool claimSingleInstance(int argc, char** argv) {
 
     // Hand the document over BEFORE the poke, so the incumbent's activation branch always sees
     // both in the same frame. Absolute: the incumbent's cwd is not ours.
-    if (const char* doc = documentArg(argc, argv); doc && !g_activationDoc.empty()) {
-        std::error_code ec;
+    if (const auto doc = documentArg(argc, argv); !doc.empty() && !g_activationDoc.empty()) {
 #ifdef _WIN32
-        chudware_ipc::privateWrite(g_activationDoc, std::filesystem::absolute(doc, ec).u8string() + "\n");
+        chudware_ipc::privateWrite(g_activationDoc, doc + "\n");
 #else
+        std::error_code ec;
         std::filesystem::create_directories(
             std::filesystem::path(g_activationDoc).parent_path(), ec);
         std::ofstream f(g_activationDoc, std::ios::binary | std::ios::trunc);
@@ -832,8 +836,10 @@ int main(int argc, char** argv) {
         desktopUpdater.stop();  // joins the poll/download worker before hard_exit
         return rc;
     };
-    if (argc >= 2 && argv[1] && argv[1][0] != '-')
-        return hard_exit(runGuiWithUpdater(documentArg(argc, argv)));
+    if (argc >= 2 && argv[1] && argv[1][0] != '-') {
+        const auto doc = documentArg(argc, argv);
+        return hard_exit(runGuiWithUpdater(doc.empty() ? nullptr : doc.c_str()));
+    }
     // GUI opens immediately and provisions the runtime in-app (with progress) if needed.
 #ifdef __EMSCRIPTEN__
     std::fprintf(stderr, "[wasm-boot] calling run_gui\n");
