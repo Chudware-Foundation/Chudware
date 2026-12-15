@@ -380,6 +380,7 @@ struct Grid {
     std::vector<std::pair<Point, Point>> edges;
     double edge_clear;
     std::map<std::string, std::vector<Shape>> shapes_by_layer;
+    std::map<std::string, double> net_clearance;
     std::vector<char> outline_mask;
 
     Grid(const json& b, double p) : board(b), pitch(p) {
@@ -400,6 +401,24 @@ struct Grid {
             edge_clear = getf(board["rules"]["edge_clearance"]);
         index_shapes();
         build_outline_mask();
+        if (board.contains("nets") && board["nets"].is_array())
+            for (const auto& n : board["nets"])
+                if (n.is_object() && n.contains("name") && n["name"].is_string())
+                    net_clearance.emplace(n["name"].get<std::string>(),
+                                          clearance_of(board, n["name"]));
+    }
+
+    // How much more room than `net` itself asks for the copper of `other` needs: two nets
+    // keep the larger of their classes' clearances.
+    double extra_clearance(const json& net, const json& other) const {
+        const auto of = [&](const json& name) {
+            if (name.is_string()) {
+                const auto it = net_clearance.find(name.get_ref<const std::string&>());
+                if (it != net_clearance.end()) return it->second;
+            }
+            return clearance_of(board, name);
+        };
+        return std::max(0.0, of(other) - of(net));
     }
 
     // Start the grid where its lines run through the centres of the finest pads. Beside a pad
@@ -492,14 +511,16 @@ struct Grid {
                 for (const auto& s : it->second)
                     if (!same_net(s.net, net)) shapes.push_back(s);
             }
-            if (!shapes.empty()) mark_shapes(row, shapes, halo);
+            if (!shapes.empty()) mark_shapes(row, shapes, net, halo);
             blocked.push_back(std::move(row));
         }
         return blocked;
     }
 
-    void mark_shapes(std::vector<char>& row, const std::vector<Shape>& shapes, double halo) const {
+    void mark_shapes(std::vector<char>& row, const std::vector<Shape>& shapes, const json& net,
+                     double net_halo) const {
         for (const auto& sh : shapes) {
+            const double halo = net_halo + extra_clearance(net, sh.net);
             double bx0, by0, bx1, by1;
             if (sh.kind == "circle") {
                 bx0 = sh.center.first - sh.margin;
@@ -885,7 +906,7 @@ std::vector<std::vector<char>> blocked_for(const Grid& grid, const json& net,
         std::vector<Shape> shp;
         for (const auto& s : obstacles)
             if (s.layers.count(ly)) shp.push_back(s);
-        if (!shp.empty()) grid.mark_shapes(blocked[li], shp, halo);
+        if (!shp.empty()) grid.mark_shapes(blocked[li], shp, net, halo);
     }
     return blocked;
 }
@@ -947,12 +968,13 @@ std::vector<std::string> blocking_nets(const Grid& grid, const json& board, cons
     auto p2 = grid.nearest_cell({getf(air["p2"][0]), getf(air["p2"][1])});
     auto corridor = bresenham(p1, p2);
     double clr = clearance_of(board, net);
-    double halo = clr + track_width(board, net) / 2.0;
+    const double net_halo = clr + track_width(board, net) / 2.0;
     std::set<std::string> victims;
     for (const auto& [vnet, tv] : reg.tracks) {  // std::map = sorted(key=str)
         if (same_net(json(vnet), net)) continue;
         auto rit = reg.ripup_count.find(vnet);
         if (rit != reg.ripup_count.end() && rit->second >= budget) continue;
+        const double halo = net_halo + grid.extra_clearance(net, json(vnet));
         std::vector<Shape> shapes;
         for (const auto& t : tv) {
             Shape sh;
@@ -1308,7 +1330,7 @@ bool poly_clear_of_others(const Grid& grid, const json& board, const std::vector
             if (!poly.empty() && p != poly.front() && p != poly.back()) return false;
         }
         for (const auto& s : others)
-            if (cell_clear_dist(s, p) < halo - 1e-9) return false;
+            if (cell_clear_dist(s, p) < halo + grid.extra_clearance(net, s.net) - 1e-9) return false;
     }
     return true;
 }

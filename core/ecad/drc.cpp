@@ -405,12 +405,12 @@ class NetRules {
         return kNoClass;
     }
 
+    // Two nets keep the larger of their classes' clearances, as KiCad does. A class
+    // without one, or an unclassed net, asks for the board's global clearance.
     double clearance_between(const Shape& a, const Shape& b) const {
         const json& ca = class_of(a.net);
-        if (!ca.is_string() || ca != class_of(b.net)) return global_clearance_;
-        const json* nc = net_class(ca.get_ref<const std::string&>());
-        if (nc && nc->contains("clearance")) return std::max(getf((*nc)["clearance"]), 0.0);
-        return global_clearance_;
+        const json& cb = class_of(b.net);
+        return ca == cb ? clearance_of(ca) : std::max(clearance_of(ca), clearance_of(cb));
     }
 
     double minimum(const json& net, const char* key, double global_minimum) const {
@@ -422,6 +422,13 @@ class NetRules {
     }
 
   private:
+    double clearance_of(const json& cls) const {
+        if (!cls.is_string()) return global_clearance_;
+        const json* nc = net_class(cls.get_ref<const std::string&>());
+        if (!nc || !nc->contains("clearance")) return global_clearance_;
+        return std::max(getf((*nc)["clearance"]), 0.0);
+    }
+
     const json* net_class(const std::string& name) const {
         if (!net_classes_) return nullptr;
         const auto it = net_classes_->find(name);
