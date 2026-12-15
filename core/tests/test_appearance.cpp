@@ -2051,6 +2051,40 @@ TEST_CASE("cache provenance: local saved parts reopen verified with zero execute
     REQUIRE(doc_close(opened.at("doc_id")));
 }
 
+TEST_CASE("cache provenance: close can race a foreign part's verification") {
+    using namespace chudware::doc;
+    const auto source = make_box_doc();
+    AppearanceFiles files(source);
+    const auto path = files.dir / "foreign.step+";
+    doc_save(source, path.string());
+    REQUIRE(doc_close(source));
+    auto members = zip_members(path);
+    members.erase("cache.provenance");
+    for (bool detached : {true, false}) {
+        CAPTURE(detached);
+        write_zip_members(path, members);
+        const auto opened = doc_open(path.string(), false, detached);
+        REQUIRE(opened.at("cache_verification_pending") == true);
+        const std::string id = opened.at("doc_id");
+        // Aim for the live result handoff, without requiring a particular
+        // interleaving. A close must also succeed if verification wins.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        std::uint64_t active = 0, dirty = 0;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (activity_counts(active, dirty) && !active) break;
+            const auto list = doc_list();
+            bool busy = false;
+            for (const auto& entry : list.at("docs"))
+                if (entry.at("doc_id") == id) busy = entry.value("busy", false);
+            if (busy) break;
+            std::this_thread::yield();
+        }
+        CHECK(doc_close(id));
+        drain_background_tasks();
+        CHECK_FALSE(doc_close(id));
+    }
+}
+
 TEST_CASE("cache provenance: a foreign hybrid displays immediately then replaces and authenticates") {
     using namespace chudware::doc;
     const auto source = make_box_doc();

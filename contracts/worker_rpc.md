@@ -3874,3 +3874,13 @@ Worker RPC contract revision 2.9. The wire protocol major remains 2.
   longer matches at removal returns `stale_revision` and leaves the document open.
 - Hostd supplies the revisions it checked for recovery and repeats preservation
   if they changed. The client-facing detach and discard results stay the same.
+
+## Closing during cache verification (append-only, 2026-12-15)
+
+Worker RPC contract revision 2.10. The wire protocol major remains 2.
+
+- A background cache check alone no longer causes `doc_close` to return
+  `doc_busy`. Close and publication of the rebuilt result to the live session
+  are serialized. If close wins, the worker discards the late result.
+- Verification still rebuilds on a private copy. The foreground edit and
+  revision guards in revision 2.9 still apply.

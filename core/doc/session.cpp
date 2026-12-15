@@ -387,9 +387,9 @@ struct Session {
     // touched while holding g_registry_mtx (pin-then-lock). Non-copyable/non-movable
     // because of the mutex — sessions live behind shared_ptr in g_sessions.
     std::mutex mtx;
-    // Only source refresh and close take this gate. A close can wait for a
-    // refresh to finish without ever blocking on an ordinary document edit.
-    std::mutex source_refresh_mtx;
+    // Only background refreshes and close take this gate. A close can wait
+    // for a live result handoff without waiting on an ordinary document edit.
+    std::mutex refresh_mtx;
     // Last committed summary stays readable while a long operation owns mtx.
     // Never acquire mtx while holding summary_mtx.
     std::mutex summary_mtx;
@@ -1276,10 +1276,10 @@ public:
 
     // Always take the gate first. std::lock may reverse the order on contention
     // and briefly make a queued refresh look like a foreground edit to close.
-    Session* acquire_source_refresh(const std::string& id) {
+    Session* acquire_refresh(const std::string& id) {
         auto pin = pin_session(id);
         if (!pin) return nullptr;
-        std::unique_lock<std::mutex> gate(pin->source_refresh_mtx);
+        std::unique_lock<std::mutex> gate(pin->refresh_mtx);
         std::unique_lock<std::mutex> doc(pin->mtx, std::defer_lock);
         while (!doc.try_lock()) {
             // Let close observe the busy foreground operation immediately.
@@ -1292,7 +1292,7 @@ public:
         if (pin_session(id) != pin) return nullptr;
         held_.push_back(Held{id, pin});
         doc.release();  // release_all owns the session lock from here
-        source_refresh_ = std::move(gate);
+        refresh_gate_ = std::move(gate);
         mark_owner();
         return pin.get();
     }
@@ -1355,7 +1355,7 @@ public:
             } catch (...) {
             }
         }
-        if (source_refresh_.owns_lock()) source_refresh_.unlock();
+        if (refresh_gate_.owns_lock()) refresh_gate_.unlock();
         held_.clear();
         clear_owner_if_idle();
     }
@@ -1416,7 +1416,7 @@ private:
         }
         // A refresh sink can call back into hostd's registry, which may
         // already be closing this document. Never wait on it with the gate.
-        if (source_refresh_.owns_lock()) source_refresh_.unlock();
+        if (refresh_gate_.owns_lock()) refresh_gate_.unlock();
         held_.clear();
         clear_owner_if_idle();
     }
@@ -1434,7 +1434,7 @@ private:
     }
 
     std::vector<Held> held_;
-    std::unique_lock<std::mutex> source_refresh_;
+    std::unique_lock<std::mutex> refresh_gate_;
     std::vector<std::pair<std::string, json>> refreshes_;
     std::vector<std::string> source_changes_;
     DocLock* prev_ = nullptr;
@@ -8479,7 +8479,7 @@ void flush_assembly_source_changes(std::vector<std::string> paths) {
                     // document. This DocLock also delivers the refresh sink
                     // after unlocking and queues any nested dependents.
                     DocLock lock;
-                    Session* s = lock.acquire_source_refresh(id);
+                    Session* s = lock.acquire_refresh(id);
                     if (s && s->is_assembly()) ensure_assembly_current(*s);
                 } catch (const OpError& e) {
                     if (e.code != "unknown_doc")
@@ -11231,8 +11231,8 @@ static void acknowledge_cache_writeback(const std::string& path, const NativeFil
                                         const NativeFileStamp& published) {
     visit_open_by_path(path, {}, [&](const std::string& id) {
         DocLock lock;
-        Session& live = require_session(id);
-        if (live.file_stamp == before) live.file_stamp = published;
+        Session* live = lock.acquire_refresh(id);
+        if (live && live->file_stamp == before) live->file_stamp = published;
         return true;
     });
 }
@@ -12433,7 +12433,7 @@ static bool doc_close_with_path_lock(const std::string& doc_id, long expected_re
     // the caller's just-finished work was destroyed anyway. try_lock instead: if the session
     // is busy, doc_close makes NO change (never erases, never tears down) and reports a
     // typed error so the caller can treat this doc as still open.
-    std::unique_lock<std::mutex> gate(pin->source_refresh_mtx);
+    std::unique_lock<std::mutex> gate(pin->refresh_mtx);
     std::unique_lock<std::mutex> doc(pin->mtx, std::try_to_lock);
     gate.unlock();
     if (!doc.owns_lock())
@@ -25897,8 +25897,12 @@ static void schedule_cache_verification(Session& live) {
                 entries.emplace(geometry->first, std::move(geometry->second));
             bool writeback = false;
             {
+                // The scratch rebuild can outlive its tab. Serialize just the
+                // live publication with close and drop a late result.
                 DocLock lock;
-                Session& s = require_session(id);
+                Session* target = lock.acquire_refresh(id);
+                if (!target) return;
+                Session& s = *target;
                 if (s.revision != revision || stepplus_doc_hash(s.doc) != hash ||
                     s.path != scratch->path || s.display_quality != scratch->display_quality ||
                     s.cache_trust != "unverified") {
@@ -25993,7 +25997,9 @@ static void schedule_cache_verification(Session& live) {
                 const auto wb = stepplus_write_build_state(scratch->path, stamp, disk_hash, entries);
                 if (wb.written) acknowledge_cache_writeback(scratch->path, stamp, wb.stamp);
                 DocLock lock;
-                Session& s = require_session(id);
+                Session* target = lock.acquire_refresh(id);
+                if (!target) return;
+                Session& s = *target;
                 if (s.revision == revision && s.path == scratch->path &&
                     (s.is_assembly() ? s.asm_result == scratch->asm_result
                                      : s.compiled == scratch->compiled)) {
@@ -26004,7 +26010,9 @@ static void schedule_cache_verification(Session& live) {
         } catch (const std::exception& e) {
             try {
                 DocLock lock;
-                Session& s = require_session(id);
+                Session* target = lock.acquire_refresh(id);
+                if (!target) return;
+                Session& s = *target;
                 s.cache_verification_pending = false;
                 s.cache_verification = {{"completed", false}, {"error", e.what()}};
                 s.cache_warnings.push_back(std::string("cache_verification_failed: ") + e.what());
@@ -26015,7 +26023,9 @@ static void schedule_cache_verification(Session& live) {
         } catch (...) {
             try {
                 DocLock lock;
-                Session& s = require_session(id);
+                Session* target = lock.acquire_refresh(id);
+                if (!target) return;
+                Session& s = *target;
                 s.cache_verification_pending = false;
                 s.cache_verification = {{"completed", false}, {"error", "native rebuild failed"}};
                 s.cache_warnings.push_back("cache_verification_failed: native rebuild failed");
