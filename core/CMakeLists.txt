@@ -1108,7 +1108,10 @@ if(CHUDWARE_WITH_OCCT)
 
   # Engraved text is geometry. Keep the same typefaces beside the engine and
   # its tests even when the build tree is outside the source checkout.
-  if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # The container builds the kernel before adding the assets tree to the
+  # runtime image. When the tree is present, require every bundled font.
+  if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
+     IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
     set(_font_bins "${CMAKE_BINARY_DIR}/bin")
     if(CMAKE_CONFIGURATION_TYPES)
       list(TRANSFORM CMAKE_CONFIGURATION_TYPES PREPEND "${CMAKE_BINARY_DIR}/bin/"
