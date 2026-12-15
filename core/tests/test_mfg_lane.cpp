@@ -82,8 +82,10 @@ struct LaneRig {
     std::string device_id;
     std::string lease_id;
 
+    // Emulator time advances through the lane or an explicit test clock.
+    // Scheduling and journal I/O on a busy host must not age the snapshot.
     explicit LaneRig(chudware::mfg::ArtifactLimits limits = {},
-                     std::function<uint64_t()> clock = {})
+                     std::function<uint64_t()> clock = [] { return 1'000'000'000ULL; })
         : lane(temp.path, false, std::move(clock), limits) {
         const auto list = call(lane, "mfg_device_list");
         device_id = list.at("devices").at(0).at("device_id").get<std::string>();
@@ -617,6 +619,26 @@ TEST_CASE("request-asserted initiator is refused and authenticated nonce is sing
     CHECK(listed.at("runs").at(0).at("run_id") == run_id);
     const auto replay = rig.start(run_id, approval_id, "human", true);
     CHECK(replay.at("code") == "mfg_run_authorization_refresh_refused");
+}
+
+TEST_CASE("a snapshot that expires after approval is burned still prevents a start") {
+    uint64_t now_ns = 1'000'000'000ULL;
+    LaneRig rig({}, [&] { return now_ns; });
+    rig.claim();
+    rig.connect();
+    const std::string run_id = rig.preflight(rig.registerArtifact()).at("run_id");
+    const auto approval_id = rig.approval(run_id, "human_only");
+    rig.lane.setEventSink([&](const std::string& line) {
+        if (json::parse(line).at("event") == "mfg.approval.burned")
+            now_ns += 1'159'000'000ULL;
+    });
+    const auto refused = rig.start(run_id, approval_id, "human", true);
+    REQUIRE(refused.at("code") == "mfg_program_start_refused_after_nonce_burn");
+    const auto& snapshot = refused.at("detail").at("snapshot");
+    CHECK(snapshot.at("age_ms") > snapshot.at("ttl_ms"));
+    CHECK(snapshot.at("state") == "unknown");
+    const auto described = call(rig.lane, "mfg_run_describe", {{"run_id", run_id}});
+    CHECK(described.at("run").at("state") == "faulted");
 }
 
 TEST_CASE("post-burn stream refusal faults the run and requires operator attention") {
