@@ -472,7 +472,7 @@ _FULL_INSTRUCTIONS = (
         "delete_constraint (would_over_define, dof_delta, conflicts_with) before you add a driving "
         "dimension. add_features auto-defines NEW sketches and sketch_add_entity batches in the "
         "same revision unless auto_define:false: it adds relations first, then dimensions with "
-        "measured values rounded to clean increments (round:false opts out), all tagged auto:true "
+        "exact measured values, all tagged auto:true "
         "(soft: driving but superseded by later explicit intent). Read authored_dimensions vs "
         "auto_dimensions and the reply's sketch_definitions[] / op_reports[]. Parametric ops "
         "(sketch_offset/pattern_entities/fillet/chamfer/move/rotate) register their own "
@@ -1925,8 +1925,8 @@ def _warm_core() -> None:
         # agent session was open (eight servers held it on 2026-11-13).
         if not core_bridge._daemon_mode():
             core_bridge.available()
-        # Recover any docs auto-saved before a previous restart so a client-timeout kill doesn't
-        # permanently drop the user's open parts (they reload with fresh ids; list_parts shows them).
+        # Learn the new ids of documents hostd itself recovered. A private engine starts empty:
+        # recover_parts reopens an earlier session's documents when the agent asks.
         try:
             from services.mcp.cad_common import (recover_autosaved, start_periodic_autosave,
                                                sweep_stale_handoff)
@@ -1934,7 +1934,8 @@ def _warm_core() -> None:
             # (atexit never ran), docs.json still advertises its docs and the GUI shows
             # ghost mirror tabs until someone re-merges — which is us, right now.
             sweep_stale_handoff()
-            recover_autosaved()
+            if core_bridge.active_daemon_mode():
+                recover_autosaved()
             # Arm the periodic autosave timer AFTER recovery (so we don't re-save stale files).
             start_periodic_autosave()
         except Exception:

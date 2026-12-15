@@ -294,6 +294,40 @@ def resolve_hostd_bin() -> Optional[Path]:
     return None
 
 
+# Where the Linux .deb/.rpm puts the app (packaging/linux/build_linux_packages.sh).
+_INSTALLED_HOSTD = Path("/opt/chudware/usr/bin/chudware-hostd")
+
+
+def _client_hostd_bin() -> Optional[Path]:
+    """The hostd a live client attaches to: :func:`resolve_hostd_bin`, else another that exists.
+
+    A client config can outlive the build tree its ``CHUDWARE_HOSTD_BIN`` names. Such a
+    client then uses the first candidate that exists, and last the installed app's hostd.
+    An isolated instance (its own key or socket) never leaves the binary it was given: a
+    release engine ignores both overrides, so it would attach to the user's app."""
+    hostd = resolve_hostd_bin()
+    if hostd and (os.access(hostd, os.X_OK) or daemon_socket_alive(hostd)):
+        return hostd
+    key = os.environ.get("CHUDWARE_INSTANCE_KEY")
+    if (os.environ.get("CHUDWARE_HOSTD_SOCKET") or os.environ.get("CHUDWARE_HOSTD_PIPE")
+            or (key and key != os.environ.get("CHUDWARE_LAUNCHER_KEY"))):
+        return hostd
+    installed = [_INSTALLED_HOSTD] if sys.platform.startswith("linux") else []
+    for cand in [*_hostd_candidates(), *installed]:
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand
+    return hostd
+
+
+def _no_hostd_message() -> str:
+    tried = [p for p in (os.environ.get("CHUDWARE_HOSTD_BIN"),) if p]
+    tried += [str(p) for p in _hostd_candidates()]
+    if sys.platform.startswith("linux"):
+        tried.append(str(_INSTALLED_HOSTD))
+    return ("chudware-hostd binary not found. Tried: " + ", ".join(tried)
+            + ". Build it (./build.sh core), install Chudware, or set CHUDWARE_HOSTD_BIN.")
+
+
 def socket_path(hostd_bin: Optional[Path]) -> Optional[str]:
     """The daemon endpoint: unix-socket path on POSIX, \\\\.\\pipe\\... name on
     win32 (transport-neutral name, matching ipc_discovery's socketPath())."""
@@ -389,7 +423,7 @@ def _disk_build_id(hostd: Optional[Path]) -> str:
 
 def daemon_socket_alive(hostd_bin: Optional[Path] = None) -> bool:
     """Cheap liveness probe — used by the legacy path's mode-divergence warning."""
-    sp = socket_path(hostd_bin or resolve_hostd_bin())
+    sp = socket_path(hostd_bin or _client_hostd_bin())
     if not sp:
         return False
     if sys.platform == "win32":
@@ -423,6 +457,38 @@ def _watch_spawned(p: "subprocess.Popen") -> "subprocess.Popen":
     _SPAWNED.append(p)
     threading.Thread(target=p.wait, name="chudware-hostd-reaper", daemon=True).start()
     return p
+
+
+def _hostd_env(hostd: Path) -> dict:
+    """The environment to start ``hostd`` with.
+
+    An installed Linux package's hostd finds its libraries only through the
+    ``LD_LIBRARY_PATH`` its AppRun sets. A client that was not started by AppRun must set
+    the same one, or the daemon starts but can never load the engine."""
+    env = dict(os.environ)
+    root = Path(hostd).resolve().parent.parent
+    lib = root / "lib"
+    if not sys.platform.startswith("linux") or not (
+            (root.parent / "AppRun").is_file() and (lib / "libchudware.so").is_file()):
+        return env
+    paths = [p for p in env.get("LD_LIBRARY_PATH", "").split(":") if p]
+    if str(lib) in paths:
+        return env
+    paths.insert(0, str(lib))
+    # The bundled C++ runtime, unless the system's is newer (same rule as AppRun).
+    system = 0
+    for d in ("/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64",
+              "/usr/lib"):
+        if (so := Path(d) / "libstdc++.so.6").exists():
+            number = so.resolve().name.rpartition(".so.6.0.")[2]
+            system = int(number) if number.isdigit() else 0
+            break
+    for cxxrt in sorted(lib.glob("cxxrt-*")):
+        number = cxxrt.name.rpartition("-")[2]
+        if number.isdigit() and system <= int(number):
+            paths.insert(0, str(cxxrt))
+    env["LD_LIBRARY_PATH"] = ":".join(paths)
+    return env
 
 
 def _spawn_hostd_detached(hostd: Path) -> "subprocess.Popen":
@@ -463,6 +529,7 @@ def _spawn_hostd_detached(hostd: Path) -> "subprocess.Popen":
     p = subprocess.Popen(
         [str(hostd)],
         start_new_session=True,
+        env=_hostd_env(hostd),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -534,10 +601,10 @@ class DaemonClient:
             owner_key()
             spawn = False  # an actor may connect only to its admitted hostd
         _reap_spawned()
-        hostd = resolve_hostd_bin()
+        hostd = _client_hostd_bin()
         self._sock_path = socket_path(hostd)
         if not self._sock_path:
-            raise DaemonError("cannot resolve hostd socket (no binary / CHUDWARE_HOSTD_BIN)")
+            raise DaemonError(_no_hostd_message())
         try:
             budget_s = float(os.environ.get("CHUDWARE_HOSTD_CONNECT_BUDGET_S", "") or budget_s)
         except ValueError:
@@ -594,10 +661,8 @@ class DaemonClient:
                                 f"{left:.0f}s ({e}). See "
                                 "~/.local/share/Chudware/logs/hostd.log"
                             ) from e
-                        if not hostd:
-                            raise DaemonError(
-                                "chudware-hostd binary not found (set CHUDWARE_HOSTD_BIN or build core)"
-                            ) from e
+                        if not hostd or not hostd.exists():
+                            raise DaemonError(_no_hostd_message()) from e
                         spawn_tried = True
                         try:
                             child = _spawn_hostd_detached(hostd)
@@ -1228,10 +1293,9 @@ def _json_tail(text: str) -> dict:
 def restart_daemon(*, force: bool = False) -> dict:
     """Stop the shared chudware-hostd and start a fresh one. See the section comment."""
     global _spawn_gate_reset_at
-    hostd = resolve_hostd_bin()
-    if not hostd:
-        return {"ok": False, "code": "no_hostd",
-                "message": "chudware-hostd binary not found (set CHUDWARE_HOSTD_BIN or build core)"}
+    hostd = _client_hostd_bin()
+    if not hostd or not hostd.exists():
+        return {"ok": False, "code": "no_hostd", "message": _no_hostd_message()}
     if not _RESTART_LOCK.acquire(blocking=False):
         return {"ok": False, "code": "restart_in_progress",
                 "message": "Another call in this server is already restarting the engine; "

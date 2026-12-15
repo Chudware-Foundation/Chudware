@@ -901,3 +901,67 @@ def test_document_classification(method, mutates):
     from services.mcp import core_bridge
 
     assert core_bridge._may_mutate_document(method, {"doc_id": "doc-1"}) is mutates
+
+
+@pytest.fixture
+def hostd_lookup(monkeypatch, tmp_path):
+    """A client whose configured hostd was deleted; returns (configured, installed)."""
+    for name in ("CHUDWARE_HOSTD_SOCKET", "CHUDWARE_HOSTD_PIPE", "CHUDWARE_INSTANCE_KEY",
+                 "CHUDWARE_LAUNCHER_KEY", "LD_LIBRARY_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    gone = tmp_path / "build" / "chudware-hostd"
+    monkeypatch.setenv("CHUDWARE_HOSTD_BIN", str(gone))
+    installed = tmp_path / "opt" / "usr" / "bin" / "chudware-hostd"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("")
+    installed.chmod(0o755)
+    monkeypatch.setattr(daemon_bridge, "_hostd_candidates", lambda: [])
+    monkeypatch.setattr(daemon_bridge, "_INSTALLED_HOSTD", installed)
+    return gone, installed
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux package layout")
+def test_a_deleted_build_falls_back_to_the_installed_hostd(hostd_lookup, monkeypatch):
+    gone, installed = hostd_lookup
+    assert daemon_bridge._client_hostd_bin() == installed
+    # An isolated instance must never reach the user's app.
+    monkeypatch.setenv("CHUDWARE_INSTANCE_KEY", "test")
+    assert daemon_bridge._client_hostd_bin() == gone
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux package layout")
+def test_no_hostd_anywhere_names_every_path_tried(hostd_lookup):
+    gone, installed = hostd_lookup
+    installed.unlink()
+    out = daemon_bridge.restart_daemon()
+    assert out["code"] == "no_hostd"
+    assert str(gone) in out["message"] and str(installed) in out["message"]
+    with pytest.raises(DaemonError, match="binary not found. Tried"):
+        DaemonClient().connect(budget_s=1.0)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux package layout")
+def test_an_installed_hostd_is_spawned_with_its_library_path(hostd_lookup, monkeypatch):
+    gone, installed = hostd_lookup
+    assert "LD_LIBRARY_PATH" not in daemon_bridge._hostd_env(installed)  # not a package yet
+    lib = installed.parent.parent / "lib"
+    lib.mkdir()
+    (lib / "libchudware.so").touch()
+    (lib.parent.parent / "AppRun").touch()
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/mine")
+    assert daemon_bridge._hostd_env(installed)["LD_LIBRARY_PATH"] == f"{lib}:/mine"
+    (lib / "cxxrt-99999").mkdir()
+    assert daemon_bridge._hostd_env(installed)["LD_LIBRARY_PATH"] == f"{lib}/cxxrt-99999:{lib}:/mine"
+
+
+def test_an_agent_call_retries_hostd_after_an_earlier_failure(monkeypatch):
+    from services.mcp import core_bridge
+
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "1")
+    monkeypatch.setattr(core_bridge, "_DAEMON_FALLBACK_WARNED", True)
+    monkeypatch.setattr(core_bridge, "_call_via_daemon", lambda *args: {"docs": []})
+    monkeypatch.setattr(core_bridge, "_load", lambda: pytest.fail("private engine loaded"))
+    with core_bridge.agent_tool_scope():
+        assert core_bridge._dispatch_call("doc_list") == {"docs": []}
+    assert core_bridge.active_daemon_mode()

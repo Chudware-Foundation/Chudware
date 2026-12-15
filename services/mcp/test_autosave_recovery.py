@@ -514,3 +514,53 @@ class TestAutosaveCadenceConfig:
         cad_tools._AUTOSAVE_LATENCIES.clear()
         result = cad_tools.autosave_p95_ms()
         assert result is None
+
+
+class TestRecoveredAliases:
+    """A restarted engine re-issues ids, so an old id may name a document made since."""
+
+    @staticmethod
+    def _recover(monkeypatch, tmp_path, live):
+        monkeypatch.setenv("CHUDWARE_AUTOSAVE_DIR", str(tmp_path))
+        TestKill9Recovery()._write_autosave(tmp_path, "doc-cpp00000001", "prior", name="old body")
+        monkeypatch.setattr(cad_tools, "_SESSION_ID", "now")
+        monkeypatch.setattr(cad_tools, "_DOC_ALIASES", {})
+        monkeypatch.setattr(cad_tools, "_PROCESS_DOCS", set())
+        monkeypatch.setattr(cad_tools, "_CUR", {"doc_id": None})
+
+        def call(op, args):
+            if op == "doc_open":
+                live.append("doc-cpp00000009")
+                return {"doc_id": "doc-cpp00000009", "name": "old body"}
+            return {"docs": [{"doc_id": d} for d in live]} if op == "doc_list" else {}
+
+        monkeypatch.setattr(cad_tools.cb, "call", call)
+        monkeypatch.setattr(cad_tools.cb, "active_daemon_mode", lambda: False)
+        assert len(cad_tools.recover_autosaved(scope="recent")) == 1
+
+    def test_an_open_document_keeps_its_id(self, monkeypatch, tmp_path):
+        self._recover(monkeypatch, tmp_path, ["doc-cpp00000001"])
+        assert cad_tools._resolve_alias("doc-cpp00000001") == "doc-cpp00000001"
+
+    def test_a_document_created_after_recovery_keeps_its_id(self, monkeypatch, tmp_path):
+        self._recover(monkeypatch, tmp_path, [])
+        assert cad_tools._resolve_alias("doc-cpp00000001") == "doc-cpp00000009"
+        cad_tools.claim_process_doc("doc-cpp00000001")  # what new_part does
+        assert cad_tools._resolve_alias("doc-cpp00000001") == "doc-cpp00000001"
+
+    @pytest.mark.parametrize("daemon", [True, False])
+    def test_startup_recovers_only_through_the_daemon(self, monkeypatch, daemon):
+        from services.mcp import core_bridge, crash_bundle, ecad_tools, server
+
+        seen = []
+        monkeypatch.setattr(core_bridge, "_daemon_mode", lambda: daemon)
+        monkeypatch.setattr(core_bridge, "active_daemon_mode", lambda: daemon)
+        monkeypatch.setattr(core_bridge, "available", lambda: True)
+        monkeypatch.setattr(ecad_tools, "enable_ecad_autosave", lambda: None)
+        monkeypatch.setattr(ecad_tools, "recover_ecad_autosaved", lambda: None)
+        monkeypatch.setattr(crash_bundle, "install", lambda: None)
+        monkeypatch.setattr(cad_tools, "sweep_stale_handoff", lambda: None)
+        monkeypatch.setattr(cad_tools, "start_periodic_autosave", lambda: seen.append("armed"))
+        monkeypatch.setattr(cad_tools, "recover_autosaved", lambda: seen.append("recovered"))
+        server._warm_core()
+        assert seen == (["recovered", "armed"] if daemon else ["armed"])

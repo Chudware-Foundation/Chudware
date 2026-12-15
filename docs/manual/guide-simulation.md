@@ -37,7 +37,7 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
 run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on the real
   part tet mesh using the engine. Temperature faces carry {face, temperature °C}.
   Flux/convection loads are supported; a fixed temperature or convection anchors the
-  datum. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
+  datum, so a heat source cooled by air needs only loads=[flux, convection]. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
   writes the mesh with nodal temperature. No time axis and no external solver.
 
 run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the REAL part mesh

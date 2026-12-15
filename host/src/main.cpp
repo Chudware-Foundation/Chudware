@@ -643,6 +643,18 @@ int main(int argc, char** argv) {
             std::fflush(nullptr);
             std::_Exit(0);
         }
+        // Without this, asking for help raised the window of the running app.
+        if (argv[i] && (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)) {
+            std::puts("usage: chudware [FILE]\n"
+                      "\n"
+                      "Opens the Chudware window, or raises it and opens FILE in it when Chudware\n"
+                      "already runs.\n"
+                      "\n"
+                      "  --version   print the version and exit\n"
+                      "  --help      print this text and exit");
+            std::fflush(nullptr);
+            std::_Exit(0);
+        }
     }
 #ifdef _WIN32
     // Windows owns MSIX installation and updates. Never apply a pending standalone

@@ -521,14 +521,18 @@ def _dispatch_call(method: str, params: Optional[dict] = None) -> dict:
     # back mid-session would strand doc_ids created in the in-process engine. Recovery =
     # restart the server (the warning says so). Replies carry engine:"private" meanwhile.
     if _daemon_mode():
-        if not _DAEMON_FALLBACK_WARNED:
+        # An agent call was never served by the private engine, so nothing strands it there:
+        # it always tries hostd, whose spawn cooldown bounds the cost of a dead one.
+        if not _DAEMON_FALLBACK_WARNED or _agent_call():
             from .daemon_bridge import (
                 DaemonCancelled, DaemonDraining, DaemonError, DaemonSessionLost,
                 DaemonSpawnBlocked,
             )
 
             try:
-                return _call_via_daemon(method, params)
+                result = _call_via_daemon(method, params)
+                _DAEMON_FALLBACK_WARNED = False
+                return result
             except (DaemonSessionLost, DaemonDraining) as e:
                 # A lost session never switches engines, and a draining daemon refuses new
                 # clients while it runs: a private engine would not share its documents.
@@ -552,8 +556,6 @@ def _dispatch_call(method: str, params: Optional[dict] = None) -> dict:
                     "sharing with the GUI is OFF; restart this server to retry hostd.",
                     file=sys.stderr,
                 )
-        elif _agent_call():
-            raise _hostd_unavailable("it was unreachable earlier in this process")
     with _in_process_call() as dll:
         out = ctypes.c_char_p()
         # Native stdout stays off the MCP JSON-RPC channel via the

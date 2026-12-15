@@ -156,6 +156,7 @@ def claim_process_doc(doc_id: Optional[str]) -> None:
     """Record `doc_id` as a document THIS process has a claim on."""
     if doc_id:
         _PROCESS_DOCS.add(str(doc_id))
+        _DOC_ALIASES.pop(str(doc_id), None)  # a live id names itself, never a recovered part
 
 
 # doc_id STABILITY across an autosave-recovery (Issue 1). When a transport timeout kills the
@@ -164,6 +165,21 @@ def claim_process_doc(doc_id: Optional[str]) -> None:
 # then be dead. We map the ORIGINAL id (the autosave filename stem) -> the new live id here, so
 # an old handle the agent passes still resolves to the recovered document instead of erroring.
 _DOC_ALIASES: dict = {}
+
+
+def _drop_live_aliases() -> None:
+    """Forget every alias whose old id names an open document.
+
+    A restarted engine counts ids from 1 again, so a recovered part's old id can belong to
+    a document made since. An alias would send that document's edits to the recovered part.
+    Runs after the aliases are set: claim_process_doc() covers a document created later."""
+    try:
+        docs = (cb.call("doc_list", {}) or {}).get("docs", [])
+    except Exception:  # noqa: BLE001 — recovery is best-effort
+        return
+    for entry in docs:
+        if isinstance(entry, dict):
+            _DOC_ALIASES.pop(entry.get("doc_id"), None)
 
 
 # Placement provenance (assembly-merge discipline). A component dropped at an `at`/`rotate`
@@ -3128,8 +3144,11 @@ def recover_autosaved(scope: str = "recent", include_orphaned: bool = False,
     deep history of crash recoveries; auto-opening all of it would flood the engine).
     limit: the most docs this call may reopen (0 = _RECOVER_MAX_DOCS), NEWEST FIRST.
     The rest stay on disk and are counted in `recover_skipped()`; a second call with a
-    bigger limit reaches them. The bound also applies to startup recovery, avoiding
-    a flood of similarly named open documents.
+    bigger limit reaches them.
+
+    A private engine reopens nothing at startup: its autosave folder is shared by every
+    server on the machine, so "the last session" is often another agent's, and the reopened
+    part would become the current one. Only recover_parts calls this there.
 
     Daemon mode: hostd owns recovery. AI-only snapshots may be restored to their
     original paths when safe; remaining orphan entries can be opened explicitly.
@@ -3150,6 +3169,8 @@ def recover_autosaved(scope: str = "recent", include_orphaned: bool = False,
                 for r in _recover_orphans_via_daemon(limit=room):
                     if r.get("original_doc_id") not in seen:
                         out.append(r)
+        if out:
+            _drop_live_aliases()
         _RECOVERED.extend(out)
         return out
     out: list = []
@@ -3204,6 +3225,8 @@ def recover_autosaved(scope: str = "recent", include_orphaned: bool = False,
                 _CUR["doc_id"] = did
         except Exception:  # noqa: BLE001
             continue
+    if out:
+        _drop_live_aliases()
     out.reverse()  # report newest first, matching the order they were chosen in
     _RECOVERED.extend(out)
     return out

@@ -5954,8 +5954,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def run_fea_thermal(
-        hot_faces: Union[list, str],
-        cold_faces: Union[list, str],
+        hot_faces: Optional[Union[list, str]] = None,
+        cold_faces: Optional[Union[list, str]] = None,
         material: Optional[Union[str, dict]] = None,
         conductivity_w_mk: Optional[float] = None,
         transient: Optional[Union[dict, str]] = None,
@@ -5971,7 +5971,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         STEADY (default, transient=None): solves ∇·(k∇T)=0 with fixed-temperature
         faces, heat-flux faces and convection. A fixed temperature or convection
-        boundary anchors the temperature datum. Time schedules require transient.
+        boundary anchors the temperature datum, so hot_faces and cold_faces may be
+        omitted when `loads` has a convection face. Time schedules require transient.
 
         TRANSIENT: solves C dT/dt + K T = f(t) with implicit backward Euler.
           transient : {"t_end_s": <s>, "dt_s": <s, optional — defaults t_end/200>,
@@ -6011,12 +6012,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         try:
             bc_notes: list = []
             hot_faces = require_list(
-                hot_faces,
+                [] if hot_faces is None else hot_faces,
                 "hot_faces",
                 'a list of {"face": <query>, "temperature": <°C>}',
             )
             cold_faces = require_list(
-                cold_faces,
+                [] if cold_faces is None else cold_faces,
                 "cold_faces",
                 'a list of {"face": <query>, "temperature": <°C>}',
             )

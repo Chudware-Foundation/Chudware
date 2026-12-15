@@ -44,8 +44,8 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
   sketch_fully_define(id) infer residual editable relations/dimensions (never blanket fix).
                          relations=True, dimensions=True, anchor="origin"|"none", entities=[ids],
                          round=False keeps exact measured values (default snaps to clean increments).
-                         add_features runs this in the same revision after NEW sketches /
-                         sketch_add_entity batches; auto_define:false opts out.
+                         add_features runs this with round=False in the same revision after NEW
+                         sketches / sketch_add_entity batches; auto_define:false opts out.
                          In add_features ops, use sketch=<feature id>; id is also accepted.
                          Generated constraints are tagged auto:true: driving for solve/DOF,
                          but superseded by explicit relations/dimensions added later. Add your

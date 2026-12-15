@@ -88,7 +88,7 @@ run_fea_fatigue(fixtures, loads, material, load_type, theory) — high-cycle FAT
 run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on the real
   part tet mesh using the engine. Temperature faces carry {face, temperature °C}.
   Flux/convection loads are supported; a fixed temperature or convection anchors the
-  datum. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
+  datum, so a heat source cooled by air needs only loads=[flux, convection]. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
   writes the mesh with nodal temperature. No time axis and no external solver.
 
 run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the REAL part mesh
@@ -1066,8 +1066,8 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
   sketch_fully_define(id) infer residual editable relations/dimensions (never blanket fix).
                          relations=True, dimensions=True, anchor="origin"|"none", entities=[ids],
                          round=False keeps exact measured values (default snaps to clean increments).
-                         add_features runs this in the same revision after NEW sketches /
-                         sketch_add_entity batches; auto_define:false opts out.
+                         add_features runs this with round=False in the same revision after NEW
+                         sketches / sketch_add_entity batches; auto_define:false opts out.
                          In add_features ops, use sketch=<feature id>; id is also accepted.
                          Generated constraints are tagged auto:true: driving for solve/DOF,
                          but superseded by explicit relations/dimensions added later. Add your
