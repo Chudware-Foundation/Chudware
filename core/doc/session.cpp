@@ -16883,6 +16883,26 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
             // vertices. 16×16 caps the work and stays under the max_n=400 downsample line.
             double u0, u1, v0, v1;
             BRepTools::UVBounds(face, u0, u1, v0, v1);
+            // On a short barrel the angular gaps in a sample grid can be much
+            // wider than the axial spacing. Use the exact interval and sector
+            // when the face fills its unrolled rectangle. A slot, an oblique
+            // end or an inner wire must retain the actual trimmed samples.
+            if (stype == GeomAbs_Cylinder && u1 > u0 && v1 > v0) {
+                const gp_Cylinder cyl = ad_face.Cylinder();
+                const double area = cyl.Radius() * (u1 - u0) * (v1 - v0);
+                GProp_GProps props;
+                BRepGProp::SurfaceProperties(face, props);
+                TopExp_Explorer wires(face, TopAbs_WIRE);
+                if (wires.More()) wires.Next();
+                if (!wires.More() && std::abs(props.Mass() - area) <= 1e-10 * area) {
+                    const double u = 0.5 * (u0 + u1);
+                    const gp_Vec mid = gp_Vec(cyl.XAxis().Direction()) * std::cos(u) +
+                                       gp_Vec(cyl.YAxis().Direction()) * std::sin(u);
+                    surface_desc["cylinder_trim"] = {
+                        {"axial_mm", {v0, v1}}, {"mid_radial", {mid.X(), mid.Y(), mid.Z()}},
+                        {"half_angle_rad", 0.5 * (u1 - u0)}};
+                }
+            }
             Handle(Geom_Surface) surf = BRep_Tool::Surface(face);
             const int N = 16;
             // Built once per face: BRepClass_FaceClassifier rebuilt the wire/edge maps for each

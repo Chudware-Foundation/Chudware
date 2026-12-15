@@ -475,6 +475,51 @@ TEST_CASE("selection: tet4 faces carry exact area and outward normals") {
   }
 }
 
+TEST_CASE("selection: a short cylindrical patch stops at both axial and angular limits") {
+  // Wrap a regular grid around the z axis. Load only the middle 90 degrees
+  // and 2 mm of a 180 degree, 4 mm high outer wall. A proximity ball small
+  // enough to exclude the adjacent axial strip misses most of this arc.
+  const double pi = std::acos(-1.0);
+  Box b = make_box(1, 8, 4, 2., pi / 8, 1., {28., -pi / 2, -1.});
+  for (std::size_t k = 0; k < b.points.size(); k += 3) {
+    const double r = b.points[k], a = b.points[k + 1];
+    b.points[k] = r * std::cos(a);
+    b.points[k + 1] = r * std::sin(a);
+  }
+  const auto mesh = prepare(box_study(b));
+  const json trim{{"axial_mm", {0., 2.}}, {"mid_radial", {1., 0., 0.}},
+                  {"half_angle_rad", pi / 4}};
+  json wall{{"points", {{30., 0., 1.}}}, {"tol_mm", .5},
+            {"surface", {{"type", "cylinder"}, {"radius", 30.},
+                         {"origin", {0., 0., 0.}}, {"axis", {0., 0., 1.}},
+                         {"cylinder_trim", trim}}}};
+  BoundarySelection sel;
+  std::string error;
+  REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                      wall, *mesh, "patch", sel, error), error);
+  std::vector<int> expected;
+  for (int k = 1; k <= 3; ++k)
+    for (int j = 2; j <= 6; ++j) expected.push_back(b.node(1, j, k));
+  CHECK(sel.nodes == expected);
+  CHECK(sel.facets.size() == 16);
+  MechanicalLoadVector out;
+  const json loads = json::array(
+      {{{"faces", wall}, {"type", "pressure"}, {"magnitude", 3.}}});
+  REQUIRE_MESSAGE(chudware::sim::resolve_mechanical_load_case(
+                      loads, *mesh, out, error), error);
+  check_vec(out.resultant_n, {-3. * 2. * 60. * std::sin(pi / 4), 0., 0.});
+
+  for (const auto &bad : {json{{"axial_mm", {2., 0.}}},
+                          json{{"mid_radial", {0., 0., 1.}}},
+                          json{{"half_angle_rad", 4.}}}) {
+    auto broken = wall;
+    broken["surface"]["cylinder_trim"].update(bad);
+    CHECK_FALSE(chudware::sim::resolve_boundary_selection(
+        broken, *mesh, "bad", sel, error));
+    CHECK(error.find("cylinder_trim") != std::string::npos);
+  }
+}
+
 TEST_CASE("selection: a thin-plate face never bleeds to the opposite surface") {
   // 4 x 3 x 0.5 mm plate, one element through the thickness: every node is on
   // the skin, and the face's in-plane reach (5 mm) is ten times the thickness.

@@ -49,7 +49,7 @@ std::vector<int> nodes_in_faceset(const std::vector<double>& points,
 //   surface: {type:"cylinder"|"cone"|"sphere"|"torus", origin:[x,y,z], axis:[x,y,z],
 //             radius | semi_angle_rad | major_radius+minor_radius}
 // so node membership uses an EXACT distance-to-surface test (tight, perp_tol_mm) plus
-// proximity to the sample cloud (large tol_mm, delimits the trimmed extent) instead of
+// the cylinder_trim bounds or proximity to the sample cloud (tol_mm) instead of
 // relying on sparse CAD-triangulation samples with a small Euclidean tol — which missed
 // most mesh nodes on e.g. a long cylinder barrel (triangulation only puts vertices where
 // curvature demands; along a cylinder axis that is the two end rings).
@@ -61,6 +61,11 @@ struct FacesetSurface {
     double r1 = 0.0;               // radius (cyl/sphere), major radius (torus)
     double r2 = 0.0;               // minor radius (torus)
     double semi_angle = 0.0;       // half-angle, radians (cone)
+    // A cylinder trimmed to an axial interval and an angular sector, including
+    // a complete turn. A zero-length interval means use the sample cloud.
+    double axial_min = 0.0, axial_max = 0.0;
+    double mid_radial[3] = {};
+    double min_cos = -1.0;
 };
 
 // Parse faceset["surface"] into `out`. Returns true when a valid descriptor is present.
@@ -71,7 +76,7 @@ double faceset_surface_distance(const FacesetSurface& s, const double* p);
 
 // nodes_in_faceset with an analytic surface test: a node is kept iff
 //   faceset_surface_distance(surface, node) <= perp_tol_mm   (ON the surface)
-//   AND 3D distance to the nearest sample <= tol_mm          (within the trimmed extent)
+//   AND inside the cylinder trim, or within tol_mm of a sample for other faces.
 std::vector<int> nodes_in_faceset_surface(const std::vector<double>& points,
                                           const std::vector<double>& sample, double tol_mm,
                                           const FacesetSurface& surface, double perp_tol_mm);

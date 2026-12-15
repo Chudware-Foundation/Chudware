@@ -642,6 +642,11 @@ bool validate_faceset_input(const json& fs, std::string& error) {
                 error = "cylinder faceset requires positive radius and non-zero finite axis";
                 return false;
             }
+            FacesetSurface parsed;
+            if (surface.contains("cylinder_trim") && !faceset_surface(fs, parsed)) {
+                error = "invalid cylinder_trim: expected ordered axial limits, radial direction and half-angle";
+                return false;
+            }
         } else if (type == "cone") {
             if (!positive_number("semi_angle_rad") ||
                 surface["semi_angle_rad"].get<double>() >= 1.5707963 ||
@@ -1991,8 +1996,34 @@ bool faceset_surface(const json& fs, FacesetSurface& out) {
     if (type == "cylinder") {
         out.kind = FacesetSurface::kCylinder;
         out.r1 = sj.value("radius", 0.0);
-        return vec3("origin", out.origin) && vec3("axis", out.axis) && unit_axis() &&
-               out.r1 > 0.0;
+        if (!vec3("origin", out.origin) || !vec3("axis", out.axis) || !unit_axis() ||
+            !(out.r1 > 0.0)) return false;
+        out.axial_min = out.axial_max = 0.0;
+        if (!sj.contains("cylinder_trim")) return true;
+        const auto& trim = sj["cylinder_trim"];
+        if (!trim.is_object() || !trim.contains("axial_mm") ||
+            !trim.contains("mid_radial") || !finite_vec3_json(trim["mid_radial"]) ||
+            !trim.contains("half_angle_rad") || !trim["half_angle_rad"].is_number()) return false;
+        const auto& limits = trim["axial_mm"];
+        if (!limits.is_array() || limits.size() != 2 ||
+            !limits[0].is_number() || !limits[1].is_number()) return false;
+        const double lo = limits[0].get<double>(), hi = limits[1].get<double>();
+        const double half = trim["half_angle_rad"].get<double>();
+        const double pi = std::acos(-1.0);
+        if (!(std::isfinite(lo) && std::isfinite(hi) && lo < hi &&
+              half > 0.0 && half <= pi + 1e-9)) return false;
+        double length2 = 0.0, dot = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            const double r = trim["mid_radial"][i].get<double>();
+            out.mid_radial[i] = r;
+            length2 += r * r;
+            dot += out.axis[i] * r;
+        }
+        if (std::abs(length2 - 1.0) > 1e-8 || std::abs(dot) > 1e-8) return false;
+        out.axial_min = lo;
+        out.axial_max = hi;
+        out.min_cos = std::cos(std::min(half, pi));
+        return true;
     }
     if (type == "sphere") {
         out.kind = FacesetSurface::kSphere;
@@ -2094,6 +2125,30 @@ std::vector<int> nodes_in_faceset_surface(const std::vector<double>& points,
     const size_t n = points.size() / 3;
     const size_t k = sample.size() / 3;
     if (k == 0 || n == 0 || surface.kind == FacesetSurface::kNone) return out;
+    if (surface.kind == FacesetSurface::kCylinder && surface.axial_min < surface.axial_max) {
+        // Test the sector in 3D, including a sector crossing the parameter seam.
+        // Do not extend it into the next face just to cover a gap between samples.
+        for (size_t i = 0; i < n; ++i) {
+            const double* p = &points[3 * i];
+            double v[3], h = 0.0;
+            for (int j = 0; j < 3; ++j) {
+                v[j] = p[j] - surface.origin[j];
+                h += v[j] * surface.axis[j];
+            }
+            if (h < surface.axial_min - 1e-6 || h > surface.axial_max + 1e-6) continue;
+            double radius2 = 0.0, dot = 0.0;
+            for (int j = 0; j < 3; ++j) {
+                const double r = v[j] - h * surface.axis[j];
+                radius2 += r * r;
+                dot += r * surface.mid_radial[j];
+            }
+            const double radius = std::sqrt(radius2);
+            if (radius > 0.0 && std::abs(radius - surface.r1) <= perp_tol_mm &&
+                dot >= radius * (surface.min_cos - 1e-12))
+                out.push_back(static_cast<int>(i));
+        }
+        return out;
+    }
     const double cell = std::max(tol_mm, 1e-9);
     const double inv_cell = 1.0 / cell;
     auto cell_key = [inv_cell](double x, double y, double z) -> int64_t {

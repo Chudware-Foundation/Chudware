@@ -1485,6 +1485,30 @@ TEST_CASE("edge ref elements keep which element named which edges") {
     CHECK(resolve_edge_ref_elements(box, json(nullptr)).empty());
 }
 
+TEST_CASE("face samples: a cylinder carries its exact span unless the wall has a cutout") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "ShortBarrel").at("doc_id");
+    auto apply = [&](const char* type, const json& params) {
+        const json feature{{"type", type}, {"params", params}};
+        doc_apply_ops(id, -1, json::array({{{"op", "add_feature"}, {"feature", feature}}}), false);
+        const auto q = doc_query(id, {{"of", "face"}, {"surf", "cylinder"}});
+        REQUIRE(q.at("matches").size() == 1);
+        return doc_face_points(id, q.at("matches").at(0), 16).at("surface");
+    };
+    const auto wall = apply("cylinder", {{"radius", 23.1}, {"height", 13.9},
+                                        {"at", {0, 0, 0}}, {"centered", false}});
+    const auto cut = apply("box", {{"length", 7.}, {"width", 4.}, {"height", 4.},
+                                   {"at", {-26., -2., 4.}}, {"centered", false},
+                                   {"mode", "cut"}});
+    doc_close(id);
+    REQUIRE(wall.contains("cylinder_trim"));
+    const auto& trim = wall.at("cylinder_trim");
+    CHECK(trim.at("half_angle_rad").get<double>() == doctest::Approx(std::acos(-1.)));
+    const auto& z = trim.at("axial_mm");
+    CHECK(z.at(1).get<double>() - z.at(0).get<double>() == doctest::Approx(13.9));
+    CHECK_FALSE(cut.contains("cylinder_trim"));
+}
+
 TEST_CASE("face samples: a disk and its bored face both include the planar interior") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "LoadedDisk").at("doc_id");
