@@ -724,13 +724,37 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
             for (auto& r : regions) r["holes"] = json::array(); }
         return regions.is_array() && !regions.empty();
     };
+    int skippedHoles = 0;
+    if (wDrill && ex.contains("holes")) {
+        for (const auto& h : ex["holes"]) {
+            if (h.value("top_accessible", false)) holes.push_back(h);
+            else ++skippedHoles;
+        }
+    }
+    // A blind bore also looks like a round pocket. When drilling it, do not
+    // additionally try to clear the same floor with the general pocket tool.
+    auto alreadyDrilled = [&](const json& pocket) {
+        if (!pocket["holes"].empty() || pocket["outer"].empty()) return false;
+        for (const auto& h : holes) {
+            const double bottom = h["z"].get<double>() - h["depth"].get<double>();
+            if (std::fabs(bottom - pocket["z"].get<double>()) > 1e-5) continue;
+            const double x = h["x"], y = h["y"], r = h["dia"].get<double>() / 2;
+            const auto& loop = pocket["outer"];
+            if (std::all_of(loop.begin(), loop.end(), [&](const json& p) {
+                    return std::fabs(std::hypot(p[0].get<double>() - x, p[1].get<double>() - y) - r) < 1e-5;
+                })) return true;
+        }
+        return false;
+    };
     auto needPockets = [&]() -> bool {
         if (pockets.is_null()) { json s = extract("pockets", 0, false);
-            pockets = s.contains("pockets") ? s["pockets"] : json::array(); }
+            pockets = json::array();
+            if (s.contains("pockets"))
+                for (const auto& p : s["pockets"])
+                    if (!alreadyDrilled(p)) pockets.push_back(p);
+        }
         return pockets.is_array() && !pockets.empty();
     };
-    if (wDrill) { json h = extract("holes", 0, false);
-        if (h.contains("holes") && h["holes"].is_array()) holes = h["holes"]; }
     // (diameter, bottom Z) -> points: each size gets its own tool, and a blind hole stays blind.
     std::map<std::pair<double, double>, json> drillGroups;
     auto mm3 = [](double v) { return std::round(v * 1e3) / 1e3; };
@@ -742,22 +766,6 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     if (w3d) { json m = extract("mesh", 0, false); if (m.contains("mesh")) mesh = m["mesh"]; }
     if (turning) { json pr = extract("profile", 0, false);
         if (pr.contains("profile")) profile = pr["profile"]; }
-
-    // --- create the job ------------------------------------------------------------
-    std::string partName;
-    try {
-        json t = chudware::doc::doc_tree(part_doc_id);
-        if (t.contains("tree")) partName = t["tree"].value("name", std::string());
-    } catch (...) {}
-    if (partName.empty()) partName = "Part";
-    std::string cam_id;
-    try {
-        json nj = chudware::cam::cam_new(json{{"name", partName + " CAM"}, {"post", dialect}});
-        cam_id = nj.value("doc_id", std::string());
-    } catch (const std::exception& e) {
-        return json{{"ok", false}, {"error", std::string("cam_new: ") + e.what()}};
-    }
-    if (cam_id.empty()) return json{{"ok", false}, {"error", "cam_new returned no doc_id"}};
 
     // --- tool registry: add a tool of each kind on demand, sized to the part --------
     const double minspan = (xspan > 0 && yspan > 0) ? std::min(xspan, yspan) : 60.0;
@@ -854,10 +862,29 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
             }
     }
 
+    if (opBatch.empty() && skippedHoles)
+        return json{{"ok", false}, {"error", "No hole can be drilled from +Z in this setup. "
+                                              "Reorient the part and check the approach."}};
     if (opBatch.empty())
         return json{{"ok", false},
                     {"error", "the requested operations need geometry this part doesn't expose "
                               "(e.g. drilling but no holes, or a profile/section that came back empty)"}};
+
+    // --- create the job ------------------------------------------------------------
+    std::string partName;
+    try {
+        json t = chudware::doc::doc_tree(part_doc_id);
+        if (t.contains("tree")) partName = t["tree"].value("name", std::string());
+    } catch (...) {}
+    if (partName.empty()) partName = "Part";
+    std::string cam_id;
+    try {
+        json nj = chudware::cam::cam_new(json{{"name", partName + " CAM"}, {"post", dialect}});
+        cam_id = nj.value("doc_id", std::string());
+    } catch (const std::exception& e) {
+        return json{{"ok", false}, {"error", std::string("cam_new: ") + e.what()}};
+    }
+    if (cam_id.empty()) return json{{"ok", false}, {"error", "cam_new returned no doc_id"}};
 
     // --- apply tools + setup (toolBatch is now fully populated by planning), resolve the setup id --
     json setupStock = stockBox;
@@ -939,6 +966,10 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
                 {"gcode_path", ncPath},
                 {"line_count", post.value("line_count", 0)},
                 {"warnings", gen.contains("warnings") ? gen["warnings"] : json::array()}};
+    if (skippedHoles)
+        out["warnings"].push_back({{"op", "drill"},
+            {"error", "Skipped " + std::to_string(skippedHoles) +
+                      " hole(s) without a clear vertical approach from +Z. Check the setup."}});
     if (sim.is_object() && sim.contains("_sim_error"))
         out["sim_error"] = sim["_sim_error"];
     else if (sim.is_object() && sim.contains("results"))

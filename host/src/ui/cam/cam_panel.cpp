@@ -514,6 +514,7 @@ void addOperation(AppState& st, const std::string& type, int toolNumber) {
         // Each entry becomes one operation: pockets and holes stop at their own depths.
         struct Part { nlohmann::json geom; double bottom; double holeDia = 0.0; };
         std::vector<Part> parts;
+        int skippedHoles = 0;
 
         if (is3d) {
             if (ex.contains("mesh")) geom["mesh"] = ex["mesh"];
@@ -522,12 +523,13 @@ void addOperation(AppState& st, const std::string& type, int toolNumber) {
         } else if (isDrill) {
             const auto mm3 = [](double v) { return std::round(v * 1e3) / 1e3; };
             std::map<std::pair<double, double>, nlohmann::json> groups;  // (diameter, bottom) -> points
-            for (const auto& h : ex.value("holes", nlohmann::json::array()))
-                if (h.contains("z") && h.contains("depth") && h.contains("dia"))
-                    groups[{mm3(h["dia"].get<double>()),
-                            mm3(h["z"].get<double>() - h["depth"].get<double>())}]
-                        .push_back({h["x"], h["y"], h["z"]});
-            if (groups.empty()) { g.status = "no round holes to drill in this part"; return; }
+            for (const auto& h : ex.value("holes", nlohmann::json::array())) {
+                if (!h.value("top_accessible", false)) { ++skippedHoles; continue; }
+                groups[{mm3(h["dia"].get<double>()),
+                        mm3(h["z"].get<double>() - h["depth"].get<double>())}]
+                    .push_back({h["x"], h["y"], h["z"]});
+            }
+            if (groups.empty()) { g.status = "no round holes accessible from +Z in this setup"; return; }
             for (auto& [key, points] : groups)
                 parts.push_back({{{"points", points}}, key.second, key.first});
         } else if (isPocket) {
@@ -570,6 +572,8 @@ void addOperation(AppState& st, const std::string& type, int toolNumber) {
         nlohmann::json r = applyOps(*stp, batch);
         if (r.contains("revision")) {
             g.status = "added " + type;
+            if (skippedHoles)
+                g.status += ", skipped " + std::to_string(skippedHoles) + " hole(s) inaccessible from +Z";
             if (!g.mirror.setups().empty()) {
                 // selSetup may have shifted; clamp then select last op on that setup.
                 if (g.selSetup < 0 || g.selSetup >= (int)g.mirror.setups().size())

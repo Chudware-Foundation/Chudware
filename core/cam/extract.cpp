@@ -11,18 +11,22 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepIntCurveSurface_Inter.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
 #include <Bnd_Box.hxx>
 #include <GCPnts_UniformDeflection.hxx>
+#include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
@@ -267,17 +271,43 @@ json mesh_json(const std::vector<TopoDS_Shape>& shapes, double defl) {
     return json{{"verts", verts}, {"tris", tris}};
 }
 
+// The drill approaches from +Z. A centre ray misses a lip over just part
+// of the opening. Test the swept bore against every body, leaving a small
+// clearance at the nominal wall and floor to avoid coincident B-reps.
+bool clear_from_top(const std::vector<TopoDS_Shape>& shapes, double zmax,
+                    double x, double y, double bottom, double radius) {
+    constexpr double eps = 1e-5;
+    if (radius <= eps || zmax <= bottom + eps) return false;
+    try {
+        const gp_Ax2 axis(gp_Pnt(x, y, bottom + eps), gp_Dir(0, 0, 1));
+        const auto bore = BRepPrimAPI_MakeCylinder(axis, radius - eps, zmax - bottom).Shape();
+        for (const auto& shape : shapes) {
+            BRepAlgoAPI_Common common(shape, bore);
+            if (!common.IsDone() || common.Shape().IsNull() ||
+                TopExp_Explorer(common.Shape(), TopAbs_FACE).More()) return false;
+        }
+    } catch (const Standard_Failure&) {
+        return false;
+    }
+    return true;
+}
+
 // Hole extraction for auto-drill: recognizes plain holes, counterbores
 // (coaxial cylinders of different diameter), countersinks (cone faces), and tilted holes.
 // Tilt allowance is 0.95 (was 0.99 = Z-only); the tilt angle is emitted so the caller can
 // decide whether a 3-axis machine can program it.
-json holes_json(const std::vector<TopoDS_Shape>& shapes) {
+json holes_json(const std::vector<TopoDS_Shape>& shapes, double zmax) {
     constexpr double PI = 3.14159265358979323846;
     constexpr double AXIS_TOL = 0.95;  // |axis.Z()| >= this counts as a drillable (near-Z) hole
     constexpr double XY_TOL = 1e-2;     // coaxial-grouping tolerance for axis XY
 
     // `around` marks the directions (5 deg bins) from the axis in which the wall exists.
     struct Cyl { double x, y, ztop, zbot, r, tilt; std::bitset<72> around; };
+    // Opposing blind holes can share an axis and a diameter but leave a web.
+    auto connected = [&](const Cyl& a, const Cyl& b) {
+        return std::hypot(a.x - b.x, a.y - b.y) < XY_TOL &&
+               std::max(a.zbot, b.zbot) <= std::min(a.ztop, b.ztop) + 1e-6;
+    };
     struct Cone { double x, y, angle_deg, outer_dia; };
     std::vector<Cyl> cyls;
     std::vector<Cone> cones;
@@ -289,7 +319,7 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes) {
             GeomAbs_SurfaceType st = surf.GetType();
             if (st != GeomAbs_Cylinder && st != GeomAbs_Cone) continue;
             Bnd_Box fb;
-            BRepBndLib::Add(f, fb);
+            BRepBndLib::AddOptimal(f, fb, false, false);
             double x0, y0, z0, x1, y1, z1;
             fb.Get(x0, y0, z0, x1, y1, z1);
 
@@ -317,7 +347,7 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes) {
                 // merge coaxial faces of the SAME radius (a cylinder split into seam faces)
                 bool dup = false;
                 for (auto& e : cyls)
-                    if (std::hypot(e.x - h.x, e.y - h.y) < XY_TOL && std::fabs(e.r - h.r) < 1e-3) {
+                    if (connected(e, h) && std::fabs(e.r - h.r) < 1e-3) {
                         e.ztop = std::max(e.ztop, h.ztop); e.zbot = std::min(e.zbot, h.zbot);
                         e.around |= h.around; dup = true; break;
                     }
@@ -338,18 +368,19 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes) {
     cyls.erase(std::remove_if(cyls.begin(), cyls.end(),
                               [](const Cyl& c) { return c.around.count() <= 38; }), cyls.end());
 
-    // Group coaxial cylinders (same axis XY) — a group with >1 distinct radius is a counterbore.
+    // Adjacent coaxial cylinders can form a stepped bore, in any traversal order.
     std::vector<std::vector<int>> groups;
     std::vector<bool> used(cyls.size(), false);
     for (size_t i = 0; i < cyls.size(); ++i) {
         if (used[i]) continue;
         std::vector<int> g{static_cast<int>(i)};
         used[i] = true;
-        for (size_t j = i + 1; j < cyls.size(); ++j)
-            if (!used[j] && std::hypot(cyls[i].x - cyls[j].x, cyls[i].y - cyls[j].y) < XY_TOL) {
-                g.push_back(static_cast<int>(j));
-                used[j] = true;
-            }
+        for (size_t k = 0; k < g.size(); ++k)
+            for (size_t j = i + 1; j < cyls.size(); ++j)
+                if (!used[j] && connected(cyls[g[k]], cyls[j])) {
+                    g.push_back(static_cast<int>(j));
+                    used[j] = true;
+                }
         groups.push_back(std::move(g));
     }
 
@@ -385,7 +416,10 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes) {
                 break;
             }
         rec["kind"] = kind;
-        points.push_back(json::array({minor.x, minor.y, ztop}));
+        const bool accessible = minor.tilt < 1e-5 &&
+            clear_from_top(shapes, zmax, minor.x, minor.y, zbot, minor.r);
+        rec["top_accessible"] = accessible;
+        if (accessible) points.push_back(json::array({minor.x, minor.y, ztop}));
         holes.push_back(rec);
     }
 
@@ -462,14 +496,14 @@ json cam_extract(const json& params) {
                 }
             out["levels"] = levels;
         } else if (kind == "holes") {
-            json h = holes_json(L.shapes);
+            json h = holes_json(L.shapes, zmax);
             out["points"] = h["points"]; out["holes"] = h["holes"];
         } else if (kind == "profile") {
             out["profile"] = profile_json(L.shapes, defl);
         } else {  // "all"
             add_stock();
             out["mesh"] = mesh_json(L.shapes, defl);
-            json h = holes_json(L.shapes);
+            json h = holes_json(L.shapes, zmax);
             out["points"] = h["points"]; out["holes"] = h["holes"];
         }
     } catch (const std::exception& e) {

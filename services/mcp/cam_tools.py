@@ -876,7 +876,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         """Extract CAM geometry FROM THE CURRENT PART (or a `path` to a STEP/IGES/BREP/STL).
         kind: all | stock | mesh | section (at z) | sections (at z_levels) | pockets | holes | profile.
         "pockets" gives each enclosed pocket open to +Z as a region plus its floor `z` (use it as
-        heights.bottom). "holes" lists round holes only, not bosses, rounded corners or slot ends.
+        heights.bottom). "holes" describes round bores. Only "points" and holes with
+        top_accessible=true have a clear vertical bore from +Z. Check tool and fixture clearance.
         An unknown kind is REJECTED rather than silently answered with the "all" payload
         (which carries no `regions` and no `profile`); plain equivalents are mapped
         (regions -> section, levels|waterline -> sections, drill_points -> holes).

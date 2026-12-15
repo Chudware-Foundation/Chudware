@@ -564,6 +564,8 @@ _FULL_INSTRUCTIONS = (
         "to pick sane defaults, and use cam_check_feeds_envelope() AFTER to flag risky params before "
         "simulation. Materials: same ids as cam_materials() / cam_add_setup() (alu_6061, steel_1018, "
         "ti_6al4v, abs, pla, nylon_pa12, cast_iron_gray, inconel_718, …). "
+        "When drilling from +Z, use only cam_extract holes with top_accessible=true. "
+        "Check depth, tool reach and fixture clearance for the chosen setup.\n"
         "cam_audit — deterministic G-code verification; run after cam_post.\n"
         "DOMAIN TOOLS: cam_* (machining toolpaths — cad_guide('cam')), ecad_* (schematic/PCB), "
         "piping_* (pipe networks: piping_route obstacle-avoiding routing -> piping_solve -> "

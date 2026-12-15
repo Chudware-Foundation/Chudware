@@ -91,6 +91,51 @@ TEST_CASE("cam extract: bosses and slot ends are not holes, a blind hole keeps i
     CHECK(holes[0]["z"].get<double>() - holes[0]["depth"].get<double>() == doctest::Approx(4));
 }
 
+TEST_CASE("cam extract: only drill the connected bore reachable from above") {
+    TopoDS_Shape s = box(0, 0, 5, 100, 60, 21);
+    s = BRepAlgoAPI_Cut(s, cyl(12, 30, 4, 4, 8)).Shape();   // underside only
+    s = BRepAlgoAPI_Cut(s, cyl(32, 30, 4, 4, 6)).Shape();   // back
+    s = BRepAlgoAPI_Cut(s, cyl(32, 30, 16, 4, 6)).Shape();  // front, 6 mm web
+    s = BRepAlgoAPI_Cut(s, cyl(52, 30, 4, 3, 18)).Shape();  // through
+    s = BRepAlgoAPI_Cut(s, cyl(52, 30, 18, 5, 4)).Shape();  // counterbore
+    s = BRepAlgoAPI_Cut(s, cyl(72, 30, 8, 4, 9)).Shape();   // enclosed
+    for (const char* kind : {"holes", "all"}) {
+        const json info = extract(s, kind);
+        REQUIRE(info["holes"].size() == 5);
+        REQUIRE(info["points"].size() == 2);
+        int count = 0;
+        for (const auto& h : info["holes"]) {
+            if (!h.at("top_accessible").get<bool>()) continue;
+            ++count;
+            const double x = h["x"];
+            const double bottom = h["z"].get<double>() - h["depth"].get<double>();
+            if (std::fabs(x - 32) < 1e-6) {
+                CHECK(bottom == doctest::Approx(16));
+                CHECK(h["depth"].get<double>() == doctest::Approx(5));
+            } else {
+                CHECK(x == doctest::Approx(52));
+                CHECK(h["kind"] == "counterbore");
+                CHECK(bottom == doctest::Approx(5));
+            }
+        }
+        CHECK(count == 2);
+    }
+}
+
+TEST_CASE("cam extract: axial access checks the full diameter and rejects tilted holes") {
+    TopoDS_Shape s = box(0, 0, 0, 100, 60, 16);
+    s = BRepAlgoAPI_Cut(s, cyl(20, 30, 4, 6, 13)).Shape();
+    // A lip over the rim leaves the axis open, but a vertical cutter cannot fit.
+    s = BRepAlgoAPI_Fuse(s, box(24, 20, 16, 40, 40, 20)).Shape();
+    const auto tilted = BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(70, 30, -2), gp_Dir(0.1, 0, 1)), 4, 25).Shape();
+    s = BRepAlgoAPI_Cut(s, tilted).Shape();
+    const json info = extract(s, "holes");
+    REQUIRE(info["holes"].size() == 2);
+    CHECK(info["points"].empty());
+    for (const auto& h : info["holes"]) CHECK_FALSE(h.at("top_accessible").get<bool>());
+}
+
 TEST_CASE("cam extract: a pocket is its own outline and floor, not the part outline") {
     const json pockets = extract(housing(), "pockets")["pockets"];
     REQUIRE(pockets.size() == 1);

@@ -1200,6 +1200,9 @@ TYPICAL LOOP
   2. cam_add_tool(number=1, type="endmill_flat", diameter=6, flutes=3)   build a tool library.
   3. cam_extract(kind="all")  OR  cam_extract(kind="stock"|"holes"|"pockets"|"section"|"mesh")
      pull stock bounds, a mesh, planar regions, and drill points FROM THE CURRENT PART.
+     For drilling from +Z, use only holes with top_accessible=true. Group them by diameter
+     and bottom Z (z - depth). The points list excludes blocked and tilted holes. Review
+     tool reach, holder and fixture clearance separately. Reorient for other setups.
      For pocket2d/adaptive2d use kind="pockets", one operation per entry: regions=[entry],
      heights.bottom = the entry's z (its floor). A section's regions are the part's MATERIAL,
      so pocketing one would machine the part away.
