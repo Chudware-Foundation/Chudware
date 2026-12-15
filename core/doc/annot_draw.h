@@ -30,6 +30,10 @@
 
 namespace chudware::doc {
 
+// A broken model link invalidates the displayed measurement. Free paper dimensions
+// and legacy notes may never have had an associative reference.
+bool lost_annotation_reference(const nlohmann::json& ann);
+
 // Compile one annotation into draw primitives. `units` is the drawing's unit system
 // ("MMGS"|"IPS"), used only to format a fallback display string when the annotation has
 // no composed `text`. Returns the v2 draw block:

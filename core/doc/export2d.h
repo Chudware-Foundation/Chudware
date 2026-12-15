@@ -41,9 +41,13 @@ nlohmann::json export2d_drawing(const nlohmann::json& doc, const nlohmann::json&
 // (<stem>_<sheet>.svg when several), "dxf"/"dwg" sheets laid left-to-right on ISO layers
 // (VISIBLE, HIDDEN, CENTER, DIMENSIONS, HATCH, BORDER, TABLES). Returns {path, paths,
 // format, visible, hidden, annotations, entities, page_count, sheets, sheet_mm, ...}.
-// Throws OpError on no geometry / bad drawing.
+// Throws OpError on no geometry, a bad drawing or a lost model reference.
 nlohmann::json export_drawing(const std::string& doc_id, const std::string& path,
                               const std::string& fmt);
+
+// Restrict the same checks and output to the selected sheet ("" active, "all" or id).
+nlohmann::json export_drawing_selected(const std::string& doc_id, const std::string& path,
+                                       const std::string& fmt, const nlohmann::json& sheet);
 
 // export_flat_dxf: STATEFUL — the active sheet-metal PART's flat pattern (`doc_id` is a
 // doc-cpp part id) written with the blank OUTLINE, BEND lines, and CUTS holes on SEPARATE

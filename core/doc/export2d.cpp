@@ -28,6 +28,7 @@
 
 #include "geom/booleans.h"  // unify_same_domain (merge the flat blank's coplanar faces)
 
+#include "doc/annot_draw.h"
 #include "doc/document.h"
 #include "doc/drawing.h"
 #include "doc/drawing_session.h"  // drawing_get (stateful export_drawing)
@@ -449,7 +450,27 @@ json export_drawing_selected(const std::string& doc_id, const std::string& path,
     json sheet_ids = json::array();
     json sheet_sizes = json::array();
     for (const json* sheet : selected) {
-        SheetPage page{sheet->value("id", std::string()), pool_drawing_sheet(*sheet)};
+        // Check every selected page before opening any output, including multi-file SVG.
+        const std::string sheet_id = sheet->value("id", std::string());
+        if (auto views = sheet->find("views"); views != sheet->end() && views->is_array()) {
+            for (const json& view : *views) {
+                auto anns = view.find("annotations");
+                if (anns == view.end() || !anns->is_array()) continue;
+                for (const json& ann : *anns) {
+                    if (!lost_annotation_reference(ann)) continue;
+                    const std::string view_id = view.value("view_id", std::string());
+                    const std::string id = ann.value("id", std::string());
+                    throw OpError("export_failed",
+                                  "Stale drawing annotation " + id + " in " + view_id +
+                                      " on sheet " + sheet_id + ". Restore its model reference "
+                                      "or remove and recreate the annotation before exporting.",
+                                  {{"doc_id", doc_id}, {"sheet_id", sheet_id}, {"view_id", view_id},
+                                   {"annotation_id", id}, {"reason", ann.value("stale_reason",
+                                                                               "unresolved reference")}});
+                }
+            }
+        }
+        SheetPage page{sheet_id, pool_drawing_sheet(*sheet)};
         visible_count += static_cast<int>(page.ink.visible.thick.size());
         hidden_count += static_cast<int>(page.ink.hidden.dashed.size());
         annotation_count += page.ink.annotation_count;

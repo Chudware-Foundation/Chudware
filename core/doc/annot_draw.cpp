@@ -1262,6 +1262,15 @@ bool annot_is_known(const std::string& kind) {
     return false;
 }
 
+bool lost_annotation_reference(const json& ann) {
+    if (!ann.is_object() || !ann.contains("stale") || ann["stale"] != true) return false;
+    auto anchors = ann.find("model_anchors");
+    auto feature = ann.find("feature_ref");
+    return (anchors != ann.end() && anchors->is_object() && !anchors->empty()) ||
+           (feature != ann.end() && feature->is_string() &&
+            !feature->get_ref<const std::string&>().empty());
+}
+
 json compile_annotation(const json& ann, const std::string& units) {
     Draw d;
     if (!ann.is_object()) return d.finish();
@@ -1273,6 +1282,13 @@ json compile_annotation(const json& ann, const std::string& units) {
     bool ha = rd2(ann, "a", a), hb = rd2(ann, "b", b), hp = rd2(ann, "pos", p);
     bool hc = rd2(ann, "center", c);
 
+    if (lost_annotation_reference(ann)) {
+        // Keep the annotation selectable for repair, without drawing obsolete ink.
+        const P2 label = hp ? p : (ha ? a : (hc ? c : b));
+        d.text(label, "STALE", TEXT_H, "center", "mid");
+        d.pick = json::array({label[0], label[1]});
+        return d.finish();
+    }
     if (kind == "gdt_frame") { compile_gdt_frame(d, ann); return d.finish(); }
     if (kind == "datum_feature") { compile_datum_feature(d, ann); return d.finish(); }
     if (kind == "datum_target") { compile_datum_target(d, ann); return d.finish(); }

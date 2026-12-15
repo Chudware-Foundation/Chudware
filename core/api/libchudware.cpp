@@ -136,13 +136,6 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "sim/spice.h"
 
 using nlohmann::json;
-namespace chudware::doc {
-nlohmann::json export_drawing_selected(const std::string& doc_id,
-                                       const std::string& path,
-                                       const std::string& fmt,
-                                       const nlohmann::json& sheet);
-}
-
 
 namespace {
 

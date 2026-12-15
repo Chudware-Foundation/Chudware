@@ -2052,6 +2052,28 @@ def test_sheet_table_and_multi_sheet_export_tools_round_trip(tmp_path):
     assert exported["ok"] and os.path.exists(exported["path"]), exported
 
 
+def test_svg_refuses_lost_hole_on_later_sheet_before_writing_first_page(tmp_path):
+    source = _plate_with_hole()
+    made = _call("make_drawing", {"doc_id": source, "views": ["front"],
+                                  "model_items": False, "hole_callouts": False})
+    dwg = made["drawing_doc_id"]
+    sheet = _call("add_drawing_sheet", {"doc_id": dwg, "name": "Bore"})["sheet_id"]
+    vid = cb.call("drawing_add_view", {"doc_id": dwg, "type": "base", "orientation": "top",
+                                      "sheet_id": sheet, "scale": 1, "position": [100, 100]})["view_id"]
+    note = _call("add_hole_callout", {"doc_id": dwg, "view_id": vid, "a": [100, 100]})
+    assert note["ok"], note
+    hole = cb.call("doc_tree", {"doc_id": source})["tree"]["features"][1]["id"]
+    cb.call("doc_apply_ops", {"doc_id": source, "ops": [{"op": "delete_feature", "id": hole}]})
+
+    args = {"doc_id": dwg, "path": str(tmp_path / "plate.svg"), "fmt": "svg"}
+    failed = _call("export_drawing", args)
+    assert not failed["ok"] and failed["code"] == "export_failed", failed
+    assert failed["sheet_id"] == sheet and failed["view_id"] == vid, failed
+    assert not list(tmp_path.glob("*.svg"))
+    good = _call("export_drawing", {**args, "sheet": "s1"})
+    assert good["ok"] and (tmp_path / "plate.svg").is_file(), good
+
+
 def test_chamfer_callout_uses_the_model_feature():
     source = _plain_plate()
     added = _call("add_features", {"doc_id": source, "ops": [
@@ -2346,7 +2368,24 @@ def test_drawing_export_refuses_sensitive_main_and_companion_before_writing(tmp_
         "doc_id": dwg, "path": str(secrets / "drawing.pdf"), "companions": ["dxf"],
     })
     assert not direct["ok"] and "credential/key location" in direct["error"], direct
-    (parts / "drawing.dxf").symlink_to(secrets / "drawing.dxf")
+
+    def link_companion(name):
+        link, target = parts / name, secrets / name
+        try:
+            link.symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            # Windows without Developer Mode can create a junction. Remove its
+            # temporary target so both variants redirect a still-missing file.
+            import _winapi
+            target.mkdir()
+            _winapi.CreateJunction(str(target), str(link))
+            target.rmdir()
+        assert link.resolve() == target.resolve() and not target.exists()
+        return link
+
+    link_companion("drawing.dxf")
     companion = _call("export_drawing", {
         "doc_id": dwg, "path": "parts/drawing.pdf", "companions": ["dxf"],
     })
@@ -2357,14 +2396,17 @@ def test_drawing_export_refuses_sensitive_main_and_companion_before_writing(tmp_
     # The engine derives *_s1.svg and *_s2.svg for a multi-sheet SVG companion.
     sheet = _call("add_drawing_sheet", {"doc_id": dwg, "size": "A4", "name": "EXTRA"})
     assert sheet["ok"], sheet
-    (parts / "multi_s2.svg").symlink_to(secrets / "multi_s2.svg")
+    redirected = link_companion("multi_s2.svg")
     multi = _call("export_drawing", {
         "doc_id": dwg, "path": "parts/multi.pdf", "sheet": "all", "companions": ["svg"],
     })
     assert not multi["ok"] and "credential/key location" in multi["error"], multi
     assert not (parts / "multi.pdf").exists()
     assert not list(secrets.iterdir())
-    (parts / "multi_s2.svg").unlink()
+    if redirected.is_symlink():
+        redirected.unlink()
+    else:
+        redirected.rmdir()
     exported = _call("export_drawing", {
         "doc_id": dwg, "path": "parts/multi.pdf", "companions": ["svg"],
     })

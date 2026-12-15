@@ -2798,7 +2798,8 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                  on HIDDEN with the DASHED linetype, centre lines CENTER), or "svg" (editable
                  paths and real text). Omitted, it is taken from the output extension, else
                  pdf. Pass the drawing_doc_id from make_drawing as doc_id. Call
-                 review_drawing after the final sheet mutation first.
+                 review_drawing after the final sheet mutation first. A broken model link
+                 blocks export until the reference or annotation is repaired.
         path   : the file to write (also accepted as filename= / out_path= / file_path=).
                  Relative paths use the selected project root, not the worker's cwd; absolute
                  paths need no root. Credential/key destinations are refused. An extension is
@@ -2887,7 +2888,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             if sheet_value in (None, "all") and (fmt == "svg" or "svg" in companion_formats):
                 # Both the default export RPC and sheet="all" export all sheets. Native
                 # multi-sheet SVG output derives a separate filename per sheet.
-                sheets = cb.call("drawing_list_sheets", {"doc_id": d}).get("sheets") or []
+                sheets = cb.call("drawing_get", {"doc_id": d}).get("sheets") or []
                 if not sheets:
                     return _dumps({"ok": False, "error": "export_drawing: the sheet roster is "
                                    "empty; no files were exported."})
@@ -2899,6 +2900,19 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                     if not isinstance(sheet_id, str) or not sheet_id:
                         return _dumps({"ok": False, "error": "export_drawing: a sheet has "
                                        "no stable id; no files were exported."})
+                    # The per-file RPCs below each check their own sheet. Catch an existing
+                    # broken link on a later page before writing the first SVG.
+                    for view in sheet_row.get("views") or []:
+                        for ann in view.get("annotations") or []:
+                            if ann.get("stale") and (ann.get("model_anchors") or ann.get("feature_ref")):
+                                return _dumps({
+                                    "ok": False, "code": "export_failed", "sheet_id": sheet_id,
+                                    "view_id": view.get("view_id"), "annotation_id": ann.get("id"),
+                                    "error": f"Stale drawing annotation {ann.get('id')} in "
+                                             f"{view.get('view_id')} on sheet {sheet_id}. "
+                                             "Restore its model reference or remove and recreate "
+                                             "the annotation before exporting.",
+                                })
                     target = (svg_path if len(sheets) == 1 else
                               _sanitize_output_path(f"{svg_stem}_{sheet_id}.svg"))
                     svg_outputs.append((sheet_id, target))

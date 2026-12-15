@@ -1293,6 +1293,9 @@ DELIVERABLES (export_drawing)
   - DWG (AutoCAD R2000, written natively): the same layers/colors/text, DASHED/CENTER
     linetypes and aligned text.
   - SVG: editable paths and real text. PNG review raster via review_drawing.
+  - If a model reference breaks, the sheet shows STALE in place of the measurement.
+    Export stops on that sheet. Restore the reference or remove and recreate the annotation
+    using its sheet, view and annotation IDs. Review the corrected drawing before retrying.
   - A non-release draft may be exported after review without audit; identify it as a draft.
     For release, audit_drawing against real manufacturing requirements; empty specs refuse.
     It also derives bore and feature-dimension requirements from the live model, audits every
