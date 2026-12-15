@@ -24,12 +24,28 @@ TriMesh flat_plane(const Vec2& lo, const Vec2& hi, double z, double grow) {
     return m;
 }
 
-double dist_point_seg(double px, double py, double ax, double ay, double bx, double by, double& t) {
-    double dx = bx - ax, dy = by - ay;
-    double den = dx * dx + dy * dy;
-    if (den < 1e-18) { t = 0; return std::hypot(px - ax, py - ay); }
-    t = std::max(0.0, std::min(1.0, ((px - ax) * dx + (py - ay) * dy) / den));
-    return std::hypot(px - (ax + t * dx), py - (ay + t * dy));
+// Lowest tip Z while a moving disc covers this grid point. The closest XY
+// pass alone misses the entire depth of a plunge and part of a ramp.
+bool swept_disc_z(double x, double y, const Vec3& a, const Vec3& b, double radius, double& z) {
+    const double dx = b.x - a.x, dy = b.y - a.y;
+    const double len2 = dx * dx + dy * dy;
+    if (len2 < 1e-18) {
+        z = std::min(a.z, b.z);
+        return std::hypot(x - a.x, y - a.y) <= radius;
+    }
+    const double projection = ((x - a.x) * dx + (y - a.y) * dy) / len2;
+    double t = std::clamp(projection, 0.0, 1.0);
+    if (std::hypot(x - (a.x + t * dx), y - (a.y + t * dy)) > radius) return false;
+    z = a.z;
+    if (a.z == b.z) return true;
+
+    // The disc covers an interval around the projection on the infinite
+    // line. Take its lower end in Z, clipped to the actual move.
+    const double ex = x - (a.x + projection * dx), ey = y - (a.y + projection * dy);
+    const double half = std::sqrt(std::max(0.0, radius * radius - ex * ex - ey * ey) / len2);
+    t = std::clamp(projection + (b.z < a.z ? half : -half), 0.0, 1.0);
+    z = a.z + (b.z - a.z) * t;
+    return true;
 }
 
 // Shared per-move time (seconds). Used by estimate_time and the sim sweep
@@ -377,10 +393,8 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
             for (int j = j0; j <= j1; ++j)
                 for (int i = i0; i <= i1; ++i) {
                     double x = flo.x + i * res_mm, y = flo.y + j * res_mm;
-                    double t;
-                    double d = dist_point_seg(x, y, a.x, a.y, b.x, b.y, t);
-                    if (d > r) continue;
-                    double zt = a.z + (b.z - a.z) * t;  // tool tip Z at nearest pass
+                    double zt;
+                    if (!swept_disc_z(x, y, a, b, r, zt)) continue;
                     if (cutting) {
                         if (zt < field.raw(i, j)) {
                             field.set_raw(i, j, zt);
@@ -407,16 +421,12 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
             for (int j = j0; j <= j1; ++j)
                 for (int i = i0; i <= i1; ++i) {
                     double x = flo.x + i * res_mm, y = flo.y + j * res_mm;
-                    double t;
-                    double d = dist_point_seg(x, y, a.x, a.y, b.x, b.y, t);
-                    if (d > rr) continue;
-                    double tipz = a.z + (b.z - a.z) * t;
-                    double h = field.raw(i, j);
-                    if (d <= shank_r) {
-                        if (h > tipz + flute_len + opt.gouge_tol) return true;
-                    } else if (d <= holder_r) {
-                        if (h > tipz + shoulder_len + opt.gouge_tol) return true;
-                    }
+                    double tipz;
+                    const double h = field.raw(i, j);
+                    if (shank_r > 0 && swept_disc_z(x, y, a, b, shank_r, tipz) &&
+                        h > tipz + flute_len + opt.gouge_tol) return true;
+                    if (holder_r > 0 && swept_disc_z(x, y, a, b, holder_r, tipz) &&
+                        h > tipz + shoulder_len + opt.gouge_tol) return true;
                 }
             return false;
         };
