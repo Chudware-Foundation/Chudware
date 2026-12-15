@@ -15,8 +15,6 @@ from urllib.parse import unquote
 from xml.sax.saxutils import escape
 import zipfile
 
-from PIL import Image
-
 from services.installer import payload_manifest as pm
 
 REPO = Path(__file__).resolve().parents[2]
@@ -32,16 +30,38 @@ def store_version(version: str) -> str:
     return f"{major + 1}.{minor}.{patch}.0"
 
 
-def find_makeappx() -> str:
-    tool = shutil.which("makeappx.exe")
+def find_sdk_tool(name: str) -> str:
+    tool = shutil.which(name)
     if tool:
         return tool
     kits = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/bin"
-    tools = sorted(kits.glob("10.0.*/x64/makeappx.exe"),
+    tools = sorted(kits.glob(f"10.0.*/x64/{name}"),
                    key=lambda p: tuple(map(int, p.parents[1].name.split("."))))
     if not tools:
-        raise RuntimeError("Install the Windows SDK or put MakeAppx.exe on PATH")
+        raise RuntimeError(f"Install the Windows SDK or put {name} on PATH")
     return str(tools[-1])
+
+
+# One index for the whole package: the config MakePri generates splits it by scale for bundles.
+PRI_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
+<resources targetOsVersion="10.0.0" majorVersion="1">
+  <index root="\\" startIndexAt="\\">
+    <default><qualifier name="Language" value="en-US" /><qualifier name="Scale" value="200" /></default>
+    <indexer-config type="folder" foldernameAsQualifier="true" filenameAsQualifier="true" qualifierDelimiter="." />
+  </index>
+</resources>
+"""
+
+
+def stage_store_assets(root: Path) -> list[Path]:
+    """Copy the icons to `root`/StoreAssets with every theme name Windows looks for. Without the
+    unplated names the taskbar shrinks the icon onto a plate in the accent colour."""
+    assets = root / "StoreAssets"
+    shutil.copytree(REPO / "packaging/windows/StoreAssets", assets)
+    for icon in list(assets.glob("AppList.targetsize-*.png")):
+        for theme in ("unplated", "lightunplated"):
+            shutil.copy(icon, icon.with_name(f"{icon.stem}_altform-{theme}.png"))
+    return sorted(assets.iterdir())
 
 
 def build_msix(payload: Path, out: Path, *, version: str, release_public_key: str,
@@ -85,17 +105,20 @@ def build_msix(payload: Path, out: Path, *, version: str, release_public_key: st
         appx = work / "AppxManifest.xml"
         appx.write_text(xml, encoding="utf-8")
         lines = ["[Files]", f'"{appx}" "AppxManifest.xml"']
-        with Image.open(REPO / "assets/appicon/512.png") as logo:
-            for size in (44, 50, 150):
-                path = work / f"Logo{size}.png"
-                logo.resize((size, size), Image.Resampling.LANCZOS).save(path)
-                lines.append(f'"{path}" "StoreAssets\\{path.name}"')
+        icons = work / "icons"
+        for path in stage_store_assets(icons):
+            lines.append(f'"{path}" "StoreAssets\\{path.name}"')
+        config, resources = work / "priconfig.xml", work / "resources.pri"
+        config.write_text(PRI_CONFIG, encoding="utf-8")
+        subprocess.run([find_sdk_tool("makepri.exe"), "new", "/pr", icons, "/cf", config,
+                        "/mn", appx, "/of", resources, "/o"], check=True)
+        lines.append(f'"{resources}" "resources.pri"')
         for relative in expected:
             lines.append(f'"{payload / relative}" "Chudware\\{PureWindowsPath(relative)}"')
         mapping = work / "files.txt"
         mapping.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
         package = work / artifact.name
-        subprocess.run([find_makeappx(), "pack", "/f", mapping, "/p", package, "/no"],
+        subprocess.run([find_sdk_tool("makeappx.exe"), "pack", "/f", mapping, "/p", package, "/no"],
                        check=True)
         # Check the bytes that will actually be uploaded, including the two sidecars.
         with zipfile.ZipFile(package) as archive:

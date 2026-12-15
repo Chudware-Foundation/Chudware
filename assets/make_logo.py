@@ -6,13 +6,14 @@ Outputs PNGs into the same assets folder. Everything is drawn supersampled and
 downsampled for clean anti-aliased edges.
 
 The brand mark is a 3D projection of a tesseract (4-cube) — a still of the SAME figure that
-spins live in the app's copilot header, with a four-point spark seated in its inner cell.
+spins live in the app's copilot header.
 """
 from __future__ import annotations
 
 import math
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 HERE = Path(__file__).resolve().parent
@@ -27,8 +28,6 @@ TEAL_HI = (66, 236, 206)
 TEAL = (48, 216, 190)
 TEAL_MID = (34, 190, 170)
 TEAL_DK = (16, 128, 115)
-SPARK = (235, 255, 250)
-SPARK_GLOW = (190, 255, 242)
 ACCENT = (45, 212, 191)
 WHITE = (236, 241, 245)
 # "-CAD" text color for the light-theme wordmark (near-black slate, matches palette.text).
@@ -116,7 +115,7 @@ def _fit(samples=96):
 _FIT = _fit()
 
 
-def draw_mark(img, cx, cy, r, spark=True, on_light=False, ss=SS):
+def draw_mark(img, cx, cy, r, on_light=False, ss=SS):
     """Draw the brand mark onto an RGBA canvas at supersampled coordinates: a tesseract centred
     on (cx, cy) and inscribed in radius r, painted back-to-front so the near cell reads in front.
 
@@ -149,43 +148,35 @@ def draw_mark(img, cx, cy, r, spark=True, on_light=False, ss=SS):
     pts = [(cx + x / span * fill_r, cy - y / span * fill_r)   # canvas y is down, model is y-up
            for x, y in pts]
 
-    idx = [k for k, (a, b) in enumerate(_EDGES) if not (small and a ^ b == 8)]
-    idx.sort(key=lambda k: -(dep[_EDGES[k][0]] + dep[_EDGES[k][1]]))
+    # Bars and joints are painted as short pieces in one far-to-near order, so a near bar covers
+    # every joint behind it and colour and width run smoothly along each bar. Joint radius:
+    # baseW * (0.95 + 0.55 * n01) with baseW = 0.06, as in tesseract.cpp's dot pass.
     base_lw = fill_r * (0.110 if small else 0.115)
     ramp0, ramp1 = (0.80, 0.35) if small else (0.72, 0.50)
+    steps = 1 if small else 24
+    pieces = []
+    for a, b in _EDGES:
+        if small and a ^ b == 8:
+            continue
+        for k in range(steps):
+            t0, t1 = k / steps, (k + 1) / steps
+            mid = dep[a] + (dep[b] - dep[a]) * (t0 + t1) / 2
+            half = [base_lw / 2 * (ramp0 + ramp1 * (0.5 - (dep[a] + (dep[b] - dep[a]) * t) / (2 * depth)))
+                    for t in (t0, t1)]
+            pieces.append((mid, _lerp2(pts[a], pts[b], t0), _lerp2(pts[a], pts[b], t1), *half))
+    for (x, y), z in zip(pts, dep):
+        rad = fill_r * 0.06 * (0.95 + 0.55 * (0.5 - z / (2 * depth)))
+        pieces.append((z, (x, y), (x, y), rad, rad))
     d = ImageDraw.Draw(img)
-    for k in idx:
-        a, b = _EDGES[k]
-        n01 = 0.5 - (dep[a] + dep[b]) * 0.5 / (2.0 * depth)   # 1 = nearest, 0 = farthest
-        d.line([pts[a], pts[b]], fill=_lerp(far, near, n01),
-               width=max(1, round(base_lw * (ramp0 + ramp1 * n01))))
-
-    # Vertex dots, far to near over the edges — mirrors the dot pass in tesseract.cpp's paint():
-    # they cap the stroke ends at every joint and anchor the eye. The C++ radius is
-    # baseW*(0.95 + 0.55*n01) with baseW = 0.06 of the box radius; expressed off fill_r so the
-    # still keeps the live mark's proportions. The colour ramp is biased a touch nearer than the
-    # edges', echoing the dots' higher alpha floor in the C++.
-    for i in sorted(range(16), key=lambda i: -dep[i]):
-        n01 = 0.5 - dep[i] / (2.0 * depth)
-        dot_r = max(1.0, fill_r * 0.06 * (0.95 + 0.55 * n01))
-        x, y = pts[i]
-        d.ellipse([x - dot_r, y - dot_r, x + dot_r, y + dot_r],
-                  fill=_lerp(far, near, 0.2 + 0.8 * n01))
-
-    # The spark seats in the inner cell. It is the one element that cannot survive the small
-    # tiers: at 16 px it fills the cell it is meant to sit inside, so it drops out entirely.
-    if spark and final_r >= 7.0:
-        spark_r = fill_r * (0.23 if small else 0.30)
-        pts_s = []
-        for i in range(8):
-            ang = i * math.pi / 4 - math.pi / 2
-            rad = spark_r if i % 2 == 0 else spark_r * 0.32
-            pts_s.append((cx + rad * math.cos(ang), cy + rad * math.sin(ang)))
-        if not small:
-            glow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-            ImageDraw.Draw(glow).polygon(pts_s, fill=(*SPARK_GLOW, 255))
-            img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(max(img.size) * 0.02)))
-        ImageDraw.Draw(img).polygon(pts_s, fill=SPARK)
+    for z, (x0, y0), (x1, y1), h0, h1 in sorted(pieces, key=lambda piece: -piece[0]):
+        colour = _lerp(far, near, 0.1 + 0.9 * (0.5 - z / (2 * depth)))
+        length = math.hypot(x1 - x0, y1 - y0)
+        if length:
+            nx, ny = (y0 - y1) / length, (x1 - x0) / length
+            d.polygon([(x0 + nx * h0, y0 + ny * h0), (x1 + nx * h1, y1 + ny * h1),
+                       (x1 - nx * h1, y1 - ny * h1), (x0 - nx * h0, y0 - ny * h0)], fill=colour)
+        for x, y, h in ((x0, y0, h0), (x1, y1, h1)):
+            d.ellipse([x - h, y - h, x + h, y + h], fill=colour)
 
 
 def _tile_bg(s, radius_frac):
@@ -208,13 +199,14 @@ def _ss_for(px):
     return max(SS, -(-512 // px))
 
 
-def make_tile(px=256, radius_frac=0.235, with_spark=True):
+def make_tile(px=256, radius_frac=0.235):
     ss = _ss_for(px)
     s = px * ss
     tile = _tile_bg(s, radius_frac)
     # Centred on the canvas: the old isometric cube hung low because its silhouette was taller
     # than wide; the tesseract projection is symmetric about its own centroid.
-    draw_mark(tile, s * 0.5, s * 0.5, s * 0.335, spark=with_spark, ss=ss)
+    # Taskbar and title-bar sizes have no pixels to spare on margin.
+    draw_mark(tile, s * 0.5, s * 0.5, s * (0.42 if px <= 48 else 0.335), ss=ss)
     return tile.resize((px, px), Image.LANCZOS)
 
 
@@ -339,6 +331,88 @@ def make_installer_art(out_dir):
         img.convert("RGB").save(out_dir / f"{name}.bmp")
 
 
+# Windows looks for an exact pixel size before it scales, so the Store package carries one file
+# per size the shell asks for (learn.microsoft.com, "Construct your Windows app's icon").
+STORE_SCALES = (100, 125, 150, 200, 400)
+STORE_TARGETS = (16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256)
+STORE_TILES = {"SmallTile": (71, 71), "MedTile": (150, 150),
+               "WideTile": (310, 150), "LargeTile": (310, 310)}
+
+
+def _mark_panel(w, h, mark_r, mark_y, text_y=None, text_h=0.0):
+    """Edge-to-edge brand panel with the glowing mark and, optionally, the name under it.
+    Positions are fractions of the height; mark_r is a fraction of the shorter side."""
+    r, cy = min(w, h) * mark_r, h * mark_y
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    fall = (y / max(1, h - 1))[..., None]
+    glow = 1 / (1 + np.exp((np.hypot(x - w / 2, y - cy) / r - 1.2) * 4))
+    rgb = np.array(TILE_TOP) * (1 - fall) + np.array(TILE_BOT) * fall + glow[..., None] * np.array(GLOW)
+    if max(w, h) > 1000:  # so dark a gradient shows bands at these sizes unless it is dithered
+        rgb += np.random.default_rng(0).uniform(0, 1, (h, w, 1))
+    img = Image.fromarray(rgb.clip(0, 255).astype(np.uint8)).convert("RGBA")
+    box = math.ceil(r * 1.2) * 2
+    ss = _ss_for(box)
+    art = Image.new("RGBA", (box * ss, box * ss), (0, 0, 0, 0))
+    draw_mark(art, box * ss / 2, box * ss / 2, r * ss, ss=ss)
+    img.alpha_composite(art.resize((box, box), Image.LANCZOS), (round(w / 2 - box / 2), round(cy - box / 2)))
+    if text_y is not None:
+        font = ImageFont.truetype(str(FONT_BOLD), round(h * text_h))
+        ImageDraw.Draw(img).text((w / 2, h * text_y), "Chudware", font=font, fill=WHITE, anchor="mm")
+    return img
+
+
+def make_wide_tile(w, h):
+    """The mark beside the name, centred together."""
+    ss = _ss_for(h)
+    font = ImageFont.truetype(str(FONT_BOLD), round(h * ss * 0.25))
+    r, gap = h * ss * 0.25, h * ss * 0.12
+    x = (w * ss - 2 * r - gap - font.getlength("Chudware")) / 2
+    layer = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+    draw_mark(layer, x + r, h * ss / 2, r, ss=ss)
+    ImageDraw.Draw(layer).text((x + 2 * r + gap, h * ss / 2), "Chudware", font=font, fill=WHITE,
+                               anchor="lm")
+    img = _vgrad((w, h), TILE_TOP, TILE_BOT).convert("RGBA")
+    img.alpha_composite(layer.resize((w, h), Image.LANCZOS))
+    return img
+
+
+def make_store_assets(out_dir):
+    """Icons inside the Microsoft Store package. services/installer/build_msix.py adds the
+    light and dark theme names and the resource index that Windows resolves them through."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def save(img, name):
+        img.save(out_dir / f"{name}.png", optimize=True)
+
+    for px in STORE_TARGETS:
+        save(make_tile(px), f"AppList.targetsize-{px}")
+        save(make_doc_tile(px), f"Document.targetsize-{px}")
+    for scale in STORE_SCALES:
+        def size(n):
+            return int(n * scale / 100 + 0.5)  # half pixels round up, as in Microsoft's table
+
+        save(make_tile(size(44)), f"AppList.scale-{scale}")
+        save(make_tile(size(50)), f"StoreLogo.scale-{scale}")
+        for name, (w, h) in STORE_TILES.items():
+            if name == "WideTile":
+                img = make_wide_tile(size(w), size(h))
+            elif name == "SmallTile":
+                img = _mark_panel(size(w), size(h), 0.34, 0.5)
+            else:  # Windows prints the app name over the bottom of these two
+                img = _mark_panel(size(w), size(h), 0.28, 0.45)
+            save(img.convert("RGB"), f"{name}.scale-{scale}")
+
+
+def make_store_listing(out_dir):
+    """Logo images for the Store page (Partner Center > Store logos, Store display images).
+    The Store may print over the bottom third of the poster and box art, so it stays empty."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _mark_panel(1440, 2160, 0.33, 0.29, 0.56, 0.087).convert("RGB").save(out_dir / "poster-1440x2160.png")
+    _mark_panel(2160, 2160, 0.215, 0.30, 0.57, 0.105).convert("RGB").save(out_dir / "box-2160x2160.png")
+    for px in (300, 150, 71):
+        make_tile(px).save(out_dir / f"tile-{px}x{px}.png")
+
+
 def main():
     make_tile(256).save(HERE / "logo_icon.png")
     make_icon_set(HERE / "appicon")
@@ -348,6 +422,7 @@ def main():
     make_doc_tile(256).save(HERE / "doc_icon.png")
     make_ico(HERE / "doc.ico", maker=make_doc_tile)
     make_installer_art(HERE.parent / "packaging" / "windows" / "branding")
+    make_store_assets(HERE.parent / "packaging" / "windows" / "StoreAssets")
     print("wrote logo_icon.png, appicon/{%s}.png, logo_wordmark.png, logo_wordmark_dark.png,"
           " app.ico, doc_icon.png, doc.ico to %s"
           % (",".join(str(s) for s in ICON_SIZES), HERE))

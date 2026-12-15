@@ -3,7 +3,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -65,10 +65,25 @@ def test_makeappx(release):
         app = xml.find(".//{*}Application")
         assert app.get("EntryPoint") == "Windows.FullTrustApplication"
         assert app.get("Executable").replace("\\", "/") in archive.namelist()
+        # Every logo the manifest names must exist, and the index must know every variant.
+        names = {Path(n).name for n in archive.namelist() if n.startswith("StoreAssets/")}
+        wanted = {v for e in xml.iter() for v in (*e.attrib.values(), (e.text or "").strip())
+                  if v.startswith("StoreAssets\\")}
+        assert len(wanted) == 7
+        for logo in wanted:
+            assert any(n.startswith(PureWindowsPath(logo).stem + ".") for n in names), logo
+        for size in (16, 24, 32, 48, 256):
+            for theme in ("", "_altform-unplated", "_altform-lightunplated"):
+                assert f"AppList.targetsize-{size}{theme}.png" in names
     unpacked = package.parent / "unpacked"
-    subprocess.run([build_msix.find_makeappx(), "unpack", "/p", package, "/d", unpacked],
+    subprocess.run([build_msix.find_sdk_tool("makeappx.exe"), "unpack", "/p", package, "/d", unpacked],
                    check=True)
     for path in release["payload"].rglob("*"):
         if path.is_file():
             relative = path.relative_to(release["payload"])
             assert (unpacked / "Chudware" / relative).read_bytes() == path.read_bytes()
+    dump = package.parent / "resources.xml"
+    subprocess.run([build_msix.find_sdk_tool("makepri.exe"), "dump", "/if",
+                    unpacked / "resources.pri", "/of", dump], check=True)
+    indexed = {PureWindowsPath(e.text).name for e in ET.parse(dump).iter("Value")}
+    assert indexed == names

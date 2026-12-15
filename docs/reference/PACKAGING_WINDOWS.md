@@ -173,6 +173,11 @@ their own files.
    provider data transfers and runtime downloads. Review the release schedule
    before submitting for certification.
 
+The package icons are in `packaging/windows/StoreAssets` (one file per size Windows asks for)
+and are drawn by `assets/make_logo.py`, like every other form of the logo; run it after
+changing the mark. Its `make_store_listing()` draws the poster, box art and tile icons that
+are uploaded by hand under **Store listings**.
+
 Suggested certification notes for `runFullTrust`
 
 > Chudware is a native Win32 CAD application. It opens and saves local engineering

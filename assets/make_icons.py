@@ -327,10 +327,9 @@ def _iso_pts(cx, cy, r):
     }
 
 
-def brand_cube(d, cx, cy, r, p, lw, notch=True, accent=True, spark=None):
-    """The Chudware brand mark in atlas line-art: isometric cube (2:1 projection)
-    with a cubic corner notch boolean-cut out of the top corner and, optionally,
-    a 4-point spark seated in the notch ("star", or "diamond" for tiny cells).
+def brand_cube(d, cx, cy, r, p, lw, notch=True, accent=True):
+    """The part icon in atlas line-art: isometric cube (2:1 projection)
+    with a cubic corner notch boolean-cut out of the top corner.
     notch=False draws the plain cube in the same style (assembly sub-bodies)."""
     pt = _iso_pts(cx, cy, r)
     top_fill = _rgba(p.accent, 72) if accent else _rgba(p.stroke, 40)
@@ -366,18 +365,6 @@ def brand_cube(d, cx, cy, r, p, lw, notch=True, accent=True, spark=None):
                      (q["lt"], q["lb"]), (q["rt"], q["rb"]), (q["lb"], q["bot"]),
                      (q["rb"], q["bot"]), (q["lt"], q["top"]), (q["rt"], q["top"])]:
             d.line([a, b], fill=p.accent, width=nlw)
-    if spark:
-        sx, sy = cx, cy - r * 0.52          # seated at the notch center
-        sr = r * 0.34
-        if spark == "star":
-            pts = []
-            for i in range(8):
-                ang = i * math.pi / 4 - math.pi / 2
-                rad = sr if i % 2 == 0 else sr * 0.35
-                pts.append((sx + rad * math.cos(ang), sy + rad * math.sin(ang)))
-        else:  # "diamond" — simplified so it doesn't smear at 20 px
-            pts = [(sx, sy - sr), (sx + sr * 0.6, sy), (sx, sy + sr), (sx - sr * 0.6, sy)]
-        d.polygon(pts, fill=p.stroke)
 
 
 def diagonal_box(d, x0, y0, x1, y1, stroke, lw):
@@ -474,14 +461,19 @@ def _s(cell, frac):
 
 @icon("app")
 def draw_app(d, cell, p):
-    """The Chudware brand mark: iso cube, corner notch, spark in the notch."""
+    """The Chudware brand mark: a tesseract seen face on, a cube within a cube."""
     s = cell * SS
-    brand_cube(d, s * 0.5, s * 0.5, s * 0.36, p, stroke_width(cell),
-               spark="star" if cell > 20 else "diamond")
+    lw = stroke_width(cell)
+    o0, o1, i0, i1 = s * 0.16, s * 0.84, s * 0.33, s * 0.67
+    for a, b in ((o0, i0), (o1, i1)):
+        for c, e in ((o0, i0), (o1, i1)):
+            d.line([(a, c), (b, e)], fill=p.stroke, width=lw)
+    d.rectangle([i0, i0, i1, i1], outline=p.accent, width=lw)
+    d.rectangle([o0, o0, o1, o1], outline=p.stroke, width=lw)
 
 @icon("part")
 def draw_part(d, cell, p):
-    """Single solid body echoing the brand cube: corner-notch, no spark."""
+    """Single solid body echoing the brand cube: corner-notch."""
     s = cell * SS
     brand_cube(d, s * 0.5, s * 0.5, s * 0.33, p, stroke_width(cell))
 

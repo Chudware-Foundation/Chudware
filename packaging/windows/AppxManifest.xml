@@ -7,7 +7,7 @@
   <Properties>
     <DisplayName>Chudware</DisplayName>
     <PublisherDisplayName>$publisher_display_name</PublisherDisplayName>
-    <Logo>StoreAssets\Logo50.png</Logo>
+    <Logo>StoreAssets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
@@ -18,11 +18,21 @@
   <Applications>
     <Application Id="Chudware" Executable="Chudware\chudware.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements DisplayName="Chudware" Description="Parametric CAD with simulation, CAM and an AI copilot"
-                          BackgroundColor="transparent" Square44x44Logo="StoreAssets\Logo44.png"
-                          Square150x150Logo="StoreAssets\Logo150.png" />
+                          BackgroundColor="transparent" Square44x44Logo="StoreAssets\AppList.png"
+                          Square150x150Logo="StoreAssets\MedTile.png">
+        <uap:DefaultTile ShortName="Chudware" Square71x71Logo="StoreAssets\SmallTile.png"
+                         Wide310x150Logo="StoreAssets\WideTile.png"
+                         Square310x310Logo="StoreAssets\LargeTile.png">
+          <uap:ShowNameOnTiles>
+            <uap:ShowOn Tile="square150x150Logo" />
+            <uap:ShowOn Tile="square310x310Logo" />
+          </uap:ShowNameOnTiles>
+        </uap:DefaultTile>
+      </uap:VisualElements>
       <Extensions>
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="chudware">
+            <uap:Logo>StoreAssets\Document.png</uap:Logo>
             <uap:SupportedFileTypes>
               <uap:FileType>.step+</uap:FileType>
               <uap:FileType>.step</uap:FileType>
