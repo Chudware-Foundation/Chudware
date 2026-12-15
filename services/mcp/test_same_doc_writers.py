@@ -374,3 +374,18 @@ def test_calibration_cleanup_deletes_only_its_probe(monkeypatch, rejected):
     deletes = [params["ops"] for method, params in calls
                if method == "doc_apply_ops" and params["ops"][0]["op"] == "delete_feature"]
     assert deletes == ([] if rejected else [[{"op": "delete_feature", "id": "probe"}]])
+
+
+def test_cancelling_a_session_keeps_the_edits_another_writer_made(writers):
+    """Issue 55: cancel restores a whole-document snapshot, so it must refuse once a peer wrote."""
+    a, b, doc = writers
+    checkpoint = a.call("doc_checkpoint", {"doc_id": doc})
+    own = a.call("doc_apply_ops", {"doc_id": doc, "base_revision": -1, "ops": _box_ops(0)})
+    foreign = b.call("doc_apply_ops", {"doc_id": doc, "base_revision": -1, "ops": _box_ops(1)})
+    assert not foreign.get("_is_error"), foreign
+    refused = a.call("doc_revert", {"doc_id": doc, "checkpoint": checkpoint["checkpoint"],
+                                    "expect_revision": own["revision"]})
+    assert refused.get("code") == "stale_revision", refused
+    tree = a.call("doc_tree", {"doc_id": doc})
+    assert tree["revision"] == foreign["revision"]
+    assert "WriterBox1" in str(tree["tree"])
