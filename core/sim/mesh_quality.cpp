@@ -1,5 +1,6 @@
 #include "sim/mesher.h"
 
+#include <array>
 #include <functional>
 #include <unordered_map>
 #include <algorithm>
@@ -552,13 +553,14 @@ namespace {
 // both stay flagged so the mechanism is REPORTED rather than half the model
 // deleted (pinned by test_mesh_quality's "refuses to delete the whole mesh").
 struct Fragments {
+  bool valid = true;
   std::vector<int> root;             // element -> fragment root element
   std::vector<int> outside_corners;  // per element root: corners shared outside
   std::vector<int> element_count;    // per element root: elements in fragment
   std::vector<char> is_body;         // per element root: the body, never a flap
 };
 
-Fragments find_fragments(const MeshOut &out, int stride, int node_count,
+Fragments find_fragments(MeshOut &out, int stride, int node_count,
                          const std::vector<int> &corner_valence) {
   const size_t element_count = out.tets.size() / static_cast<size_t>(stride);
   Fragments f;
@@ -581,7 +583,19 @@ Fragments find_fragments(const MeshOut &out, int stride, int node_count,
   };
   // Join elements that share a FACE. Key = the face's three corner ids, sorted.
   static constexpr int kFaces[4][3] = {{0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
-  std::unordered_map<uint64_t, int> face_owner;
+  using Face = std::array<int, 3>;
+  struct FaceHash {
+    size_t operator()(const Face &nodes) const {
+      return (static_cast<uint64_t>(nodes[0]) * 2654435761ull) ^
+             (static_cast<uint64_t>(nodes[1]) * 40503ull) ^
+             (static_cast<uint64_t>(nodes[2]) * 2246822519ull);
+    }
+  };
+  struct Owner {
+    int element;
+    int opposite;
+  };
+  std::unordered_map<Face, Owner, FaceHash> face_owner;
   face_owner.reserve(element_count * 4);
   for (size_t e = 0; e < element_count; ++e) {
     const int *element = &out.tets[e * static_cast<size_t>(stride)];
@@ -594,14 +608,34 @@ Fragments find_fragments(const MeshOut &out, int stride, int node_count,
       if (a > b) std::swap(a, b);
       if (b > c) std::swap(b, c);
       if (a > b) std::swap(a, b);
-      const uint64_t key = (static_cast<uint64_t>(a) * 2654435761ull) ^
-                           (static_cast<uint64_t>(b) * 40503ull) ^
-                           (static_cast<uint64_t>(c) * 2246822519ull);
-      auto found = face_owner.find(key);
-      if (found == face_owner.end())
-        face_owner.emplace(key, static_cast<int>(e));
-      else
-        unite(found->second, static_cast<int>(e));
+      const int opposite = element[3 - face];
+      if (opposite < 0 || opposite >= node_count)
+        continue;
+      auto [it, first] = face_owner.try_emplace(
+          Face{a, b, c}, Owner{static_cast<int>(e), opposite});
+      if (first)
+        continue;
+      // Relabelling a folded cell makes its Jacobian positive but leaves two
+      // cells on the same side of their shared face. Measure both fourth
+      // corners against the same ordered triangle, independent of winding.
+      Owner &owner = it->second;
+      if (owner.opposite < 0) {
+        out.error = "mesh quality: more than two tetrahedra share a face";
+        f.valid = false;
+        return f;
+      }
+      const double v = tet_volume6(out.points, a, b, c, owner.opposite);
+      const double w = tet_volume6(out.points, a, b, c, opposite);
+      if ((v > 0 && w > 0) || (v < 0 && w < 0)) {
+        out.error = "mesh quality: overlapping tetrahedra " +
+                    std::to_string(owner.element) + " and " + std::to_string(e) +
+                    " lie on the same side of their shared face" +
+                    element_location(out.points, element);
+        f.valid = false;
+        return f;
+      }
+      owner.opposite = -1;
+      unite(owner.element, static_cast<int>(e));
     }
   }
   // Per fragment: how many of its corners are ALSO used by an element outside it.
@@ -898,6 +932,8 @@ int count_lonely_nodes(MeshOut &out) {
   if (element_count < 2)
     return 0;  // a one-element mesh is a domain, not a fragment
   const Fragments fragments = find_fragments(out, stride, node_count, valence);
+  if (!fragments.valid)
+    return -1;
   std::vector<char> mechanism_node(static_cast<size_t>(node_count), 0);
   for (size_t e = 0; e < element_count; ++e) {
     const int r = fragments.root[e];
@@ -941,6 +977,8 @@ int repair_lonely_nodes(MeshOut &out) {
   }
   const int node_count = static_cast<int>(out.points.size() / 3);
   const int lonely_before = count_lonely_nodes(out);
+  if (lonely_before < 0)
+    return -1;
   const int components_before =
       element_component_count(out, stride, node_count);
   // The pre-repair element list, captured lazily at the first drop: a fragment
@@ -963,6 +1001,8 @@ int repair_lonely_nodes(MeshOut &out) {
       break;
     const std::vector<int> valence = corner_valences(out, stride, node_count);
     const Fragments fragments = find_fragments(out, stride, node_count, valence);
+    if (!fragments.valid)
+      return -1;
     std::vector<char> drop(element_count, 0);
     size_t dropping = 0;
     for (size_t e = 0; e < element_count; ++e) {
@@ -1042,6 +1082,8 @@ int repair_lonely_nodes(MeshOut &out) {
   out.debris_volume_mm3 = 0.0;
   dissolve_debris_components(out, stride, node_count);
   const int lonely_after = count_lonely_nodes(out);
+  if (lonely_after < 0)
+    return -1;
   out.lonely_nodes_repaired = std::max(0, lonely_before - lonely_after);
   return total_dropped;
 }

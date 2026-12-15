@@ -933,6 +933,10 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
         // repaired, so a hanging fragment becomes a refusal naming it rather than
         // an edit to a mesh someone else owns.
         quality.lonely_nodes_remaining = detail::count_lonely_nodes(probe);
+        if (quality.lonely_nodes_remaining < 0) {
+          err = probe.error;
+          return false;
+        }
       } else {
         quality.note = probe.error;
       }

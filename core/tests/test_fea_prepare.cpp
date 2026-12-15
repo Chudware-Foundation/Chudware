@@ -266,6 +266,19 @@ TEST_CASE("prepare: one conforming tet4 box is a single referenced domain") {
                     [](std::uint8_t r) { return r == 1; }));
 }
 
+TEST_CASE("prepare: refuse two cells on the same side of an interior face") {
+  Box b;
+  b.points = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, .25, .25, .5};
+  b.tets = {0, 1, 2, 3, 0, 1, 2, 4};
+  const Tet10 quadratic = to_tet10(b);
+  for (const json &study :
+       {box_study(b), inline_study(quadratic.points, quadratic.tets, 10)}) {
+    std::string error;
+    CHECK_FALSE(chudware::sim::prepare_fea_mesh(study, error));
+    CHECK(error.find("overlapping tetrahedra") != std::string::npos);
+  }
+}
+
 TEST_CASE("prepare: an orphan node is eliminated, never selected or loaded") {
   Box b = make_box(1, 1, 1, 1.0, 1.0, 1.0);
   // Lies exactly ON the top face plane, inside the face: a pure geometric

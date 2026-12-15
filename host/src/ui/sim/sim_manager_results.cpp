@@ -560,9 +560,9 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                              "nodes, so they read higher."
                            : "Highest von Mises stress in the part."});
       if (!s.adaptPasses.empty())
-        chips.push_back({adaptShort ? "Under-resolved" : "Converged", "",
-                         adaptShort ? kit::Tone::Warn : kit::Tone::Ok,
-                         "Adaptive mesh refinement against its error target."});
+        chips.push_back({adaptShort ? "Under-resolved" : "Global target met", "",
+                         adaptShort ? kit::Tone::Warn : kit::Tone::Neutral,
+                         "The error indicator measures the mesh as a whole."});
     } else if (s.type == StudyType::Modal) {
       if (s.freqs.empty()) {
         status = kit::Status::Retry;
@@ -634,9 +634,14 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
                       "strength.",
                       kit::Tone::Warn);
   if (adaptShort)
-    kit::inlineStatus("Adaptive refinement missed its error target: treat the "
+    kit::inlineStatus("Adaptive refinement missed the global target. Treat the "
                       "stresses as under-resolved.",
                       kit::Tone::Warn);
+  else if (isStatic && !s.adaptPasses.empty())
+    kit::inlineStatus("The global indicator can miss local stress peaks. "
+                      "Compare peak stress on finer meshes before relying on "
+                      "the safety factor.",
+                      kit::Tone::Neutral);
   if (!s.banner.empty())
     kit::inlineStatus(("Qualitative result: " + s.banner).c_str(),
                       kit::Tone::Warn);
@@ -854,15 +859,15 @@ void SimManager::drawResultControls(AppState &st, Study &s) {
 
   // ---- 5. details: adaptive convergence history
   if (isStatic && !s.adaptPasses.empty()) {
-    if (kit::cardBegin("adaptive", "Adaptive convergence")) {
-      kit::keyValueRowId("eta", "Achieved error indicator",
+    if (kit::cardBegin("adaptive", "Adaptive refinement")) {
+      kit::keyValueRowId("eta", "Global error indicator",
                          kit::fmtValue(s.adaptGlobalEta, 3).c_str(),
                          adaptShort ? kit::Tone::Warn : kit::Tone::Neutral);
       if (!s.adaptStopReason.empty()) {
         // Engine stop tokens -> words; the engine's detail (after ':') goes in
         // the tooltip, never into the row.
         const std::string &why = s.adaptStopReason;
-        const char *label = why.rfind("eta_target_met", 0) == 0 ? "Error target met"
+        const char *label = why.rfind("eta_target_met", 0) == 0 ? "Global target met"
                             : why.rfind("pass_budget_exhausted", 0) == 0
                                 ? "Pass limit reached"
                             : why.rfind("refinement_exhausted", 0) == 0

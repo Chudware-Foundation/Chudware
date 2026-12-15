@@ -197,16 +197,18 @@ json fea_run_adaptive(const json& study) {
                 return json{{"ok", false}, {"error", "fea_adaptive: " + vtu_error}};
             if (!vtu_path.empty()) result["vtu_path"] = vtu_path;
         }
-        // A result that missed its accuracy target must SAY so where a reader will see it,
-        // not only in a nested block: an unconverged stress number that looks converged is
-        // the exact failure this feature exists to prevent.
-        if (!target_met) {
-            json notes = result.value("solver_notes", json::array());
+        // The adaptive indicator is global. A local peak can still be inaccurate
+        // when the target is met, so qualify both outcomes in the solver notes.
+        auto& notes = result["solver_notes"];
+        if (target_met) {
+            notes.push_back("The global error target was met. Local peak stress can still "
+                            "be under-resolved. Compare the peak on finer meshes before "
+                            "using it to assess a safety factor.");
+        } else {
             notes.push_back("adaptive refinement stopped at global_eta=" +
                             std::to_string(global_eta) + " without reaching the target " +
                             std::to_string(eta_target) + " (" + stop_reason +
                             "): peak stress may still be under-resolved");
-            result["solver_notes"] = notes;
         }
 
         // Display overlay, built here rather than by the RPC layer: the caller's usual

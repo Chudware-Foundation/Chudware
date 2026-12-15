@@ -165,3 +165,34 @@ TEST_CASE("the hanging-fragment dissolve refuses to delete the whole mesh") {
     CHECK(mesh.lonely_nodes_remaining > 0);
     CHECK(mesh.note.find("dissolve refused") != std::string::npos);
 }
+
+TEST_CASE("adjacent tetrahedra must be on opposite sides regardless of winding") {
+  MeshOut m;
+  m.nodes_per_elem = 4;
+  m.points = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, .25, .25, -.5};
+  m.tets = {0, 1, 2, 3, 1, 2, 0, 4};
+  REQUIRE(detail::fill_quality(m));
+  CHECK(detail::count_lonely_nodes(m) == 0);
+  std::swap(m.tets[5], m.tets[7]);
+  CHECK(detail::count_lonely_nodes(m) == 0);
+
+  // Both cells still have finite, nonzero volume, but the second now projects
+  // into the first. Dropping it would change the domain.
+  m.points.back() = .5;
+  REQUIRE(detail::fill_quality(m));
+  CHECK(detail::count_lonely_nodes(m) == -1);
+  CHECK(m.error.find("overlapping tetrahedra") != std::string::npos);
+  const auto original = m.tets;
+  CHECK(detail::repair_lonely_nodes(m) == -1);
+  CHECK(m.tets == original);
+}
+
+TEST_CASE("a shared face can have at most two owners") {
+  MeshOut m;
+  m.nodes_per_elem = 4;
+  m.points = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, .25, .25, -.5, 0, 0, -2};
+  m.tets = {0, 1, 2, 3, 0, 2, 1, 4, 0, 2, 1, 5};
+  REQUIRE(detail::fill_quality(m));
+  CHECK(detail::count_lonely_nodes(m) == -1);
+  CHECK(m.error.find("more than two") != std::string::npos);
+}

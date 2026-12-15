@@ -3516,7 +3516,12 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   // element is judged on its final shape, and before fill_quality so the reported
   // metrics describe the mesh that will actually be solved.
   const int elems_before_repair = out.n_elems;
-  if (detail::repair_lonely_nodes(out) > 0) {
+  const int dropped = detail::repair_lonely_nodes(out);
+  if (dropped < 0) {
+    out.ok = false;
+    return false;
+  }
+  if (dropped > 0) {
     append_note(out.note,
                 "dissolved " + std::to_string(out.hanging_elems_dropped) +
                     " hanging element(s) attached to the body by two corners or "
@@ -3593,7 +3598,9 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
 }
 
 bool retryable_lattice_guard(const std::string &error) {
-  return error.find("geometry fill-stage guard failed") != std::string::npos;
+  return error.find("geometry fill-stage guard failed") != std::string::npos ||
+         error.find("mesh quality: overlapping tetrahedra") != std::string::npos ||
+         error.find("mesh quality: more than two tetrahedra") != std::string::npos;
 }
 
 // Polymesh refuses the whole fill (GeometryVolumeLimitError) when a CAD feature
@@ -4549,8 +4556,8 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
                   "nodes: each is its own stiffness system)");
   // Each part was repaired on its own; the merge cannot create a new hanging
   // element (parts share no nodes), so only the count needs refreshing.
-  detail::count_lonely_nodes(combined);
-  if (!detail::fill_quality(combined)) {
+  if (detail::count_lonely_nodes(combined) < 0 ||
+      !detail::fill_quality(combined)) {
     out = std::move(combined);
     out.ok = false;
     return false;

@@ -176,6 +176,16 @@ TEST_CASE("adaptive refinement spends elements and lowers estimated error") {
         passes.front().at("global_eta").get<double>());
   CHECK(passes.back().at("n_elems").get<int>() >
         passes.front().at("n_elems").get<int>());
+
+  // A global estimator can meet its target while the peak at a hole is still low.
+  // Repeat the first mesh with a target just above its measured indicator.
+  study["adapt"]["eta_target"] = passes.front().at("global_eta").get<double>() + 1e-6;
+  const auto met = fea_run_adaptive(study);
+  REQUIRE(met.value("ok", false));
+  REQUIRE(met.at("adapt").at("eta_target_met").get<bool>());
+  CHECK(met.at("adapt").at("passes_run").get<int>() == 1);
+  CHECK(met.at("solver_notes").dump().find("Local peak stress") != std::string::npos);
+  CHECK(met.at("solver_notes").dump().find("Linear tetrahedra") != std::string::npos);
 }
 
 TEST_CASE("learned advice never changes the fixed-stride mesh contract") {

@@ -30,7 +30,8 @@ set(POLYMESH_REPOSITORY "https://github.com/Hunter-124/Polyhedral-FEA.git"
 # ${_pm_src}: it is the exhaustive set of paths the checkout below is allowed to discard.
 set(_pm_managed_patch_files
     "src/advisor/CMakeLists.txt"
-    "src/adapt/src/graded_sizing.cpp")
+    "src/adapt/src/graded_sizing.cpp"
+    "src/mesh/src/local_refine.cpp")
 
 # --- local development source override ---------------------------------------
 # POLYMESH_SOURCE_DIR is a developer's live Polyhedral-FEA checkout (the repository root
@@ -287,6 +288,50 @@ if(NOT _pm_root_is_override)
     message(FATAL_ERROR
       "[polymesh] graded sizing source differs from the pinned original and audited "
       "constant-field correction; update the managed transform for the new upstream source")
+  endif()
+endif()
+
+# Keep a projected bisection on the correct side of the split. Orienting
+# each child first hid negative volumes, defeating the chord fallback on
+# curved contact bands. Only patch the audited, managed source.
+if(NOT _pm_root_is_override)
+  set(_pm_refine_source "${_pm_src}/src/mesh/src/local_refine.cpp")
+  set(_pm_refine_original_hash
+      "9c97288152ced940036818e1ff4ae7a32e27749221fb4fd2300cbc6b9411b7c3")
+  set(_pm_refine_corrected_hash
+      "b6d535514880813907bbc9e215419cd763e68c4eb8b8d3f469a0dbe1ee0541de")
+  file(READ "${_pm_refine_source}" _pm_refine_text)
+  string(REPLACE "\r\n" "\n" _pm_refine_text "${_pm_refine_text}")
+  string(SHA256 _pm_refine_hash "${_pm_refine_text}")
+  if(_pm_refine_hash STREQUAL _pm_refine_original_hash)
+    string(REPLACE
+      [=[                const auto ch0 = orient_positive({edge.first, mid, c, d}, nodes);
+                const auto ch1 = orient_positive({mid, edge.second, c, d}, nodes);
+                const double v0 = tet_signed_volume(nodes[ch0[0]], nodes[ch0[1]],
+                                                    nodes[ch0[2]], nodes[ch0[3]]);
+                const double v1 = tet_signed_volume(nodes[ch1[0]], nodes[ch1[1]],
+                                                    nodes[ch1[2]], nodes[ch1[3]]);
+                if (!(v0 > 0.0) || !(v1 > 0.0)) {]=]
+      [=[                // Test the projected midpoint before orienting the children.
+                // Relabelling a folded child hides an overlap across the split.
+                const auto& a = nodes[edge.first];
+                const auto& b = nodes[edge.second];
+                const double parent = tet_signed_volume(a, b, nodes[c], nodes[d]);
+                const double v0 = tet_signed_volume(a, nodes[mid], nodes[c], nodes[d]);
+                const double v1 = tet_signed_volume(nodes[mid], b, nodes[c], nodes[d]);
+                if (!((parent > 0.0 && v0 > 0.0 && v1 > 0.0) ||
+                      (parent < 0.0 && v0 < 0.0 && v1 < 0.0))) {]=]
+      _pm_refine_corrected "${_pm_refine_text}")
+    string(SHA256 _pm_refine_derived_hash "${_pm_refine_corrected}")
+    if(NOT _pm_refine_derived_hash STREQUAL _pm_refine_corrected_hash)
+      message(FATAL_ERROR
+        "[polymesh] bisection correction did not produce the audited source")
+    endif()
+    file(WRITE "${_pm_refine_source}" "${_pm_refine_corrected}")
+  elseif(NOT _pm_refine_hash STREQUAL _pm_refine_corrected_hash)
+    message(FATAL_ERROR
+      "[polymesh] local refinement source differs from the pinned original and "
+      "audited bisection correction")
   endif()
 endif()
 

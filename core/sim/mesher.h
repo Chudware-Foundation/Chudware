@@ -401,12 +401,14 @@ int repair_folded_quadratic(MeshOut &out);
 // another, so the sweep repeats until stable (bounded). Node numbering is preserved —
 // only the element list shrinks — so every caller's node indices stay valid.
 // Fills lonely_nodes_repaired / hanging_elems_dropped / dropped_volume_mm3 and
-// re-counts lonely_nodes_remaining. Returns the number of elements dropped.
+// re-counts lonely_nodes_remaining. Returns the number of elements dropped,
+// or -1 with out.error if cells overlap across a face or a face has >2 owners.
 int repair_lonely_nodes(MeshOut &out);
 
 // Corner nodes referenced by exactly ONE element, in the mesh as it stands. Counted
 // on corners only: a tet10 mid-edge node legitimately belongs to a single element and
 // carries no rigid mode of its own. Also fills out.lonely_nodes_remaining.
+// Returns -1 with out.error on a shared-face defect, as in repair_lonely_nodes.
 int count_lonely_nodes(MeshOut &out);
 } // namespace detail
 
