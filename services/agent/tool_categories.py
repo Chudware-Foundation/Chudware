@@ -367,6 +367,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "ecad_run_hostcheck",
         "ecad_run_pdn",
         "ecad_run_sicheck",
+        "ecad_set_board_specs",
         "ecad_set_net_class",
         "ecad_simulate",
         "ecad_stackup_solve",

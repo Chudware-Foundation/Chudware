@@ -197,6 +197,43 @@ def _class_track_width(doc: dict, net: str):
         return None
 
 
+def _dfm_findings(session) -> dict:
+    """Native DFM at the board house's thresholds plus the house, voltage and current checks."""
+    from services.ecad import fab_check  # STAYS: no C++ counterpart
+    native = _rpc("ecad_dfm", {"doc_id": session.doc_id,
+                               "rules": fab_check.dfm_rules(session.doc)})
+    house = fab_check.check_fab(session.doc)
+    return {**house, "violations": (native.get("violations") or []) + house["violations"]}
+
+
+def _prefab_check(session) -> dict:
+    """DRC and DFM before fabrication files: ``{passed, blocking, unchecked, counts}``."""
+    blocking, counts = [], {}
+    try:
+        drc = _rpc("ecad_kicad_check", {"doc_id": session.doc_id})
+        counts["drc_errors"] = int((drc.get("counts") or {}).get("error") or 0)
+        if counts["drc_errors"]:
+            found = [v for key in ("violations", "unconnected", "parity")
+                     for v in drc.get(key) or [] if v.get("severity") == "error"]
+            blocking.append(f"DRC has {counts['drc_errors']} error(s), e.g. "
+                            + (found[0].get("description") or found[0].get("type", "?")
+                               if found else "see ecad_run_drc"))
+    except OpError as e:
+        blocking.append(f"DRC did not run: {e.message}")
+    unchecked: list = []
+    try:
+        dfm = _dfm_findings(session)
+        unchecked = dfm["unchecked"]
+        errors = [v for v in dfm["violations"] if v.get("severity") == "error"]
+        counts["dfm_errors"] = len(errors)
+        if errors:
+            blocking.append(f"DFM has {len(errors)} error(s), e.g. {errors[0]['message']}")
+    except OpError as e:
+        blocking.append(f"DFM did not run: {e.message}")
+    return {"passed": not blocking, "blocking": blocking, "unchecked": unchecked,
+            "counts": counts}
+
+
 def register_ecad_pcb_tools(mcp: FastMCP) -> None:
     """ECAD PCB MCP tools (split out of ecad_tools.py): ecad_new_pcb, run_drc, run_hostcheck, run_dfm, autoroute, zones, export, to_3d, net classes, stackup, make_board, board_from_schematic, autoplace, optimize_traces."""
 
@@ -370,9 +407,13 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         """Run the Design-For-Manufacturing (DFM) check suite on the active board and return a
         readable summary grouped by rule (counts + worst offenders) with a severity split.
 
-        DFM is advisory: violations are warnings or (for courtyard_overlap) errors but never block
-        editing. Rules checked: silk_over_pad, silk_min_width, silk_min_text, mask_sliver,
-        acid_trap, courtyard_overlap, annular_min (DFM grade), drill_min (DFM grade).
+        Rules checked: silk_over_pad, silk_min_width, silk_min_text, mask_sliver, acid_trap,
+        courtyard_overlap, annular_min and drill_min (DFM grade); against the board house set with
+        ecad_set_board_specs(fab=...): track width, via hole/diameter/ring, hole aspect ratio and
+        plated-pad ring; and per net class, spacing for voltage_v and width for current_a.
+        Copper-to-copper spacing is ecad_run_drc's job, at the clearance the house tightened.
+        ``unchecked`` names what had no limit to compare against. It never blocks editing, but
+        ecad_export refuses fabrication files while errors remain.
 
         The reading tells you which rule to fix first: courtyard_overlap (component collision) is
         always fix-first, followed by drill_min errors, then warnings.
@@ -386,8 +427,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         # DFM walks every pad/track/courtyard — on a dense board it can run long. Budget-guard so an
         # overrun never times out the transport and kills the server (Gap (b)).
         _autosave_all_open_ecad()
-        status, dfm_resp = _run_with_budget(
-            lambda: _rpc("ecad_dfm", {"doc_id": session.doc_id}))
+        status, dfm_resp = _run_with_budget(lambda: _dfm_findings(session))
         if status == "timeout":
             return _budget_timeout_err(
                 "DFM check",
@@ -396,7 +436,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 next_actions=["ecad_run_drc()", "ecad_status()"])
         if status == "error":
             return _err(f"DFM engine error: {dfm_resp}", hint="Inspect with ecad_status().")
-        violations = dfm_resp.get("violations", []) if isinstance(dfm_resp, dict) else []
+        violations = dfm_resp["violations"]
+        unchecked = dfm_resp["unchecked"]
+        if not (doc.get("tracks") or doc.get("footprints")):
+            unchecked = ["the board is empty: no parts or tracks to check"] + unchecked
         summary = _erc_summary(violations)
         lines = _erc_lines(violations)
 
@@ -426,11 +469,13 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                     f"review {g['rule']} ({g['count']} warning(s))")
 
         verdict = (f"{summary['errors']} DFM error(s), {summary['warnings']} warning(s)."
-                   + (" worst: " + " | ".join(worst_lines) if worst_lines else " Clean."))
+                   + (" worst: " + " | ".join(worst_lines) if worst_lines else
+                      " Nothing found." if unchecked else " Clean.")
+                   + (" NOT CHECKED: " + "; ".join(unchecked) if unchecked else ""))
         return _dumps({
             "ok": True, "doc_id": session.doc_id, "revision": session.revision,
             "errors": summary["errors"], "warning_count": summary["warnings"],
-            "verdict": verdict,
+            "verdict": verdict, "fab": dfm_resp["fab"], "unchecked": unchecked,
             "violations": lines, "by_rule": summary["groups"],
             "fix_priority": fix_order,
             "warnings": worst_lines[:3],
@@ -438,6 +483,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "hint": verdict + (" " + fix_order[0] if fix_order else ""),
             "next_actions": (
                 fix_order[:2] if fix_order else
+                ["ecad_set_board_specs(fab='jlcpcb')  # check against your board house"]
+                if not dfm_resp["fab"] else
                 ["ecad_export('gerber')  # DFM clean -- proceed to fab"]
             ),
         })
@@ -1068,8 +1115,12 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def ecad_export(kind: str, path: str = "", doc_id: str = "",
-                    opts: Optional[Union[dict, str]] = None) -> str:
+                    opts: Optional[Union[dict, str]] = None, allow_errors: bool = False) -> str:
         """Export KiCad fabrication and visualization outputs from the active board.
+
+        gerber, drill, odb and ipc2581 run DRC and DFM first and are refused while either has
+        errors or cannot run; the counts come back as ``prefab``. Pass allow_errors=True only
+        when the user has accepted those errors.
 
         Kinds: gerber, drill, cpl, bom, step, odb, ipc2581, svg, pdf, render.
         Outputs default to the KiCad project's fab directory. Pass a directory for
@@ -1143,6 +1194,15 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             export_opts = require_mapping(opts, "opts") if opts is not None else {}
         except ValueError as e:
             return _err(str(e), hint="Pass opts as an object of KiCad export options.")
+        prefab = None
+        if kind in ("gerber", "drill", "odb", "ipc2581"):
+            prefab = _prefab_check(session)
+            if not prefab["passed"] and not allow_errors:
+                return _err(
+                    f"export {kind} refused: " + "; ".join(prefab["blocking"]), prefab=prefab,
+                    hint="Nothing was written. Fix these, or pass allow_errors=True if the user "
+                         "has accepted them.",
+                    next_actions=["ecad_run_drc()", "ecad_run_dfm()"])
         fab_dir = _fab_out_dir(session)
         stem = os.path.splitext(os.path.basename(session.path or "board.kicad_pcb"))[0]
         destination = (_resolve_out_path(path) if path else
@@ -1169,7 +1229,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         _ECAD["out_dir"] = out_dir
         result.update({
             "ok": exists, "exists": exists, "doc_id": session.doc_id,
-            "warnings": list(result.get("warnings") or []),
+            "warnings": list(result.get("warnings") or [])
+                        + (prefab["blocking"] + prefab["unchecked"] if prefab else []),
+            **({"prefab": prefab} if prefab else {}),
             "dir": out_dir, "file_bytes": file_sizes, "total_bytes": total_bytes,
             "hint": (f"KiCad wrote {len(paths)} {kind} file(s) to {destination}."
                      if exists else f"KiCad reported no written {kind} files at {destination}."),
@@ -1302,7 +1364,17 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
           pair_skew_mm        intra-pair skew limit; diff pairs inferred from _P/_N, +/-, P/N
           termination         {"scheme": "series"|"parallel"|"thevenin"|"none",
                                "value_ohm": 33, "max_dist_mm": 10, "driver_ref": "U1"}
-          rise_time_ps        signal edge rate — enables the via-stub length check
+          rise_time_ps        signal edge rate — enables the via-stub and crosstalk checks and
+                              flags electrically long nets that have no z0_target
+          z0_target           impedance in ohm, checked on every routed segment, with z0_type
+                              "se" | "diff" and z0_tol_pct (10)
+          max_crosstalk       allowed noise on a neighbour as a fraction of the swing (0.05)
+          interface           fills the targets for usb2, usb3, pcie, ethernet_1000,
+                              ethernet_100, mii or gmii; anything you pass as well wins
+          voltage_v           peak volts to other nets: raises clearance to the IPC-2221 spacing
+          current_a           checks track width by IPC-2221 for temp_rise_c (10) in ecad_run_dfm
+
+        Unknown keys and non-positive values are refused.
 
         ``nets`` is the list of net names to assign to the class (created if new).
 
@@ -1358,13 +1430,92 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         })
 
 
+    # ---------------------------------------------------------------- board specs
+
+    @mcp.tool()
+    def ecad_set_board_specs(fab: Optional[Union[dict, str]] = None,
+                             layers: Optional[Union[dict, str]] = None,
+                             layer_roles: Optional[Union[dict, str]] = None,
+                             solder_mask: Optional[Union[dict, bool, str]] = None,
+                             etch_mm: Optional[float] = None,
+                             roughness_um: Optional[float] = None,
+                             coated: Optional[bool] = None, doc_id: str = "") -> str:
+        """Enter the board house and material figures every PCB check and impedance solve uses.
+
+        Pass only what you know, from the fab's own page or datasheet; the rest keeps its value.
+
+          fab           'jlcpcb' or 'oshpark' (published limits for this layer count and copper
+                        weight), or a dict in mm for any other house: {"name", "source", "trace",
+                        "space", "via_drill", "via_diameter", "annular_via", "annular_pad",
+                        "hole_to_hole", "edge_clearance", "mask_dam", "silk_width",
+                        "silk_text_height", "aspect_ratio"}. Board rules are tightened to it,
+                        never loosened, so DRC enforces the house's spacing
+          layers        stackup figures by layer id, e.g. {"pp1": {"er": 4.05, "loss_tangent":
+                        0.02, "thickness": 0.11}, "F.Cu": {"thickness": 0.07}}
+          layer_roles   {"In1.Cu": "plane_gnd"}: signal | plane_gnd | plane_pwr
+          solder_mask   {"thickness", "over_copper", "er", "loss_tangent"}, or false for bare
+          etch_mm       how much narrower a trace is at its top than at its base
+          roughness_um  RMS copper roughness, for loss
+          coated        true when the finished board is conformally coated (smaller voltage spacing)
+
+        To replace the whole stackup or solve trace widths use ecad_stackup_solve.
+        """
+        try:
+            session = _get_pcb(doc_id or None)
+        except OpError as e:
+            return _err(e.message, hint="Open a board first.",
+                        next_actions=["ecad_new_pcb('myboard')"])
+        try:
+            import copy as _copy
+            from services.ecad import board_em, fab_check  # STAYS: no C++ counterpart
+            if isinstance(fab, str) and fab.lstrip().startswith("{"):
+                fab = require_mapping(fab, "fab")
+            if isinstance(solder_mask, str):
+                solder_mask = json.loads(solder_mask.lower())
+            if not any(v is not None for v in (fab, layers, layer_roles, solder_mask, etch_mm,
+                                               roughness_um, coated)):
+                raise ValueError("nothing to set")
+            new_doc = _copy.deepcopy(session.doc)
+            board_em.set_specs(
+                new_doc, require_mapping(layers, "layers") if layers is not None else None,
+                require_mapping(layer_roles, "layer_roles") if layer_roles is not None else None,
+                solder_mask, etch_mm, roughness_um)
+            if coated is not None:
+                new_doc["rules"]["coated"] = bool(coated)
+            # Copper weight decides which of the house's limits apply.
+            known = fab if fab is not None else ((new_doc.get("rules") or {}).get("fab") or {})
+            if isinstance(known, dict) and known.get("sources") and "read" in known:
+                known = known["name"]
+            applied = fab_check.apply_fab(new_doc, known) if known else None
+            ecad_session.swap_doc(session, new_doc)
+        except OpError as e:
+            return _err(f"set_board_specs failed: {e.message}", code=e.code, detail=e.detail,
+                        hint="Resolve the board save conflict and retry.")
+        except (TypeError, ValueError) as e:
+            return _err(f"set_board_specs: {e}", hint="Nothing was changed.",
+                        next_actions=["ecad_status()"])
+        rules = new_doc["rules"]
+        hint = "Board specs stored." + (
+            f" {applied['name']}: rules tightened: {applied['rules_tightened'] or 'none needed'}."
+            if applied else " No board house set yet.")
+        return _dumps({
+            "ok": True, "doc_id": session.doc_id, "revision": session.revision,
+            "fab": applied, "stackup": new_doc.get("stackup"),
+            "specs": {k: rules[k] for k in ("layer_roles", "solder_mask", "etch_mm",
+                                            "roughness_um", "coated") if k in rules},
+            "warnings": [], "hint": hint,
+            "next_actions": ["ecad_run_drc()  # spacing against the tightened rules",
+                             "ecad_run_dfm()", "ecad_check_impedance()"],
+        })
+
+
 
     # ---------------------------------------------------------------- stackup advisor
 
     @mcp.tool()
     def ecad_stackup_solve(copper_layers: int = 4,
                            targets: Optional[Union[dict, str]] = None,
-                           profile: str = "auto",
+                           profile: Union[dict, str] = "auto",
                            net_map: Optional[Union[dict, str]] = None,
                            apply: bool = True,
                            doc_id: str = "") -> str:
@@ -1379,7 +1530,12 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
         ``profile`` picks the fab menu (canned data files): 'jlc_4layer_7628' (validated against
         JLCPCB's published JLC04161H-7628 stackup), 'jlc_6layer_3313', 'generic_2layer', or
-        'auto' (first profile matching ``copper_layers``).
+        'auto' (first profile matching ``copper_layers``). For your fab's own stackup pass a
+        dict: ``{"copper_layers", "board_thickness", "stackup_layers": [top to bottom, each with
+        id, type ("copper", "prepreg" or "core"), thickness, and er + loss_tangent for a
+        dielectric], "layer_roles": ["signal" | "plane_gnd" | "plane_pwr" per copper layer]}``,
+        optionally ``solder_mask``, ``etch_mm``, ``roughness_um``, ``min_trace``, ``min_space``.
+        Copper ids are F.Cu, In1.Cu, ..., B.Cu.
 
         ``net_map`` optionally assigns existing nets to the solved classes, e.g.
         ``{"usb": ["USB_DP", "USB_DN"]}`` — those nets then route at the solved width/gap.
@@ -1389,8 +1545,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         — exactly what ecad_autoroute and ecad_run_drc read. With no board open the solve is
         still returned (design-ahead mode).
 
-        The solver inverts the SAME validated IPC-2141A models ecad_check_impedance uses
-        (microstrip on outer layers, stripline inner), so a solved geometry reads back at target.
+        Widths come from the 2D field solver ecad_check_impedance uses (solder mask, etch and
+        the real reference planes included), so a solved geometry reads back at target.
         Infeasible targets fail honestly naming the binding constraint (min_trace / max_trace /
         min_space).
         """
@@ -1411,6 +1567,11 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                             next_actions=["ecad_stackup_solve(targets={'se_50': 50})"])
         if not targets:
             targets = {"se_50": 50.0, "diff_100": {"type": "diff", "z0": 100.0}}
+        if isinstance(profile, str) and profile.lstrip().startswith("{"):
+            try:
+                profile = require_mapping(profile, "profile")
+            except ValueError as e:
+                return _err(str(e), hint="Pass a profile name or a stackup object.")
         if isinstance(net_map, str) and net_map.strip():
             try:
                 net_map = json.loads(net_map)

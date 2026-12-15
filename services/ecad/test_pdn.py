@@ -316,3 +316,23 @@ def test_pour_board_solves_inside_budget():
     assert r["ok"], r
     assert dt < 10.0, f"solve took {dt:.1f}s"
     assert all(d["within_tolerance"] for d in r["drops"] if d["v_min"] is not None)
+
+
+def test_a_net_nobody_loads_and_tracks_the_grid_cannot_hold_are_reported():
+    board = schema.new_board("idle")
+    board["nets"].append({"name": "V", "class": "default"})
+    board["tracks"] = [{"id": "t1", "kind": "segment", "net": "V", "layer": "F.Cu",
+                        "width": 0.12, "p1": [0.0, 0.037], "p2": [40.0, 0.037]}]
+    pad = {"id": "p1", "number": "1", "type": "smd", "shape": "rect", "pos": [0.0, 0.0],
+           "size": [0.5, 0.5], "layers": ["F.Cu"], "net": "V"}
+    board["footprints"] = [
+        {"id": f"fp{i}", "ref": ref, "pos": [x, 0.037], "angle": 0.0, "side": "top", "pads": [pad]}
+        for i, (ref, x) in enumerate((("J1", 0.0), ("U1", 40.0)), 1)]
+    idle = pdn.solve_pdn(board, "V", vsrc=5.0, source_refs=["J1"])
+    assert idle["ok"] and idle["load_a"] == 0 and idle["unresolved_tracks"] == []
+    loaded = pdn.solve_pdn(board, "V", vsrc=5.0, source_refs=["J1"], sink_overrides={"U1": 1.0})
+    ohms = pdn.sheet_resistance(0.035) * 39.5 / 0.12
+    assert loaded["load_a"] == pytest.approx(1.0)
+    assert loaded["worst_drop"]["drop_v"] == pytest.approx(ohms, rel=0.02)
+    coarse = pdn.solve_pdn(board, "V", vsrc=5.0, source_refs=["J1"], resolution_mm=0.25)
+    assert coarse["unresolved_tracks"] == ["t1"]
