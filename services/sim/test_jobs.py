@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -34,6 +35,30 @@ def _insert_job(job_id: str, *, state: str = J.RUNNING,
             "started_at,cancel_requested,meta) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, "test", "selftest_sleep", state, pid, pid, "key", now, now,
              cancel_requested, "{}"))
+
+
+def test_registry_closes_handles_after_commit_rollback_and_census(isolated_registry, monkeypatch):
+    # Retain the handles so garbage collection cannot disguise an open database.
+    handles = []
+    connect = sqlite3.connect
+
+    def track(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        handles.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", track)
+    _insert_job("closed", state=J.DONE)
+    with pytest.raises(RuntimeError, match="abort"):
+        with J._db() as conn:
+            conn.execute("DELETE FROM jobs")
+            raise RuntimeError("abort")
+    assert J._row("closed")["state"] == J.DONE
+    assert J.worker_activity()["by_kind"]["simulation_jobs"] == 0
+    assert len(handles) >= 4
+    for handle in handles:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            handle.execute("SELECT 1")
 
 
 def test_malformed_job_is_rejected_before_registry_insert(isolated_registry):
