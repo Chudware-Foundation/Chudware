@@ -212,6 +212,7 @@ set(CHUDWARE_CORE_SOURCES
   # --- C16: feature tree + doc mirror ---
   src/core/doc_mirror.cpp
   ../services/worker/cpp_core.cpp
+  ../core/util/config_secrets.cpp # credentials in config.json
   ../core/util/platform_paths.cpp # executablePath(): one readlink/_NSGetExecutablePath/GetModuleFileNameW
   src/ui/feature_tree.cpp
   src/ui/feature_tree_nested.cpp # recursive cached referenced-part/assembly document tree

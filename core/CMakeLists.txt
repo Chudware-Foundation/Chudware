@@ -220,6 +220,7 @@ add_library(chudware_util STATIC
   util/resource_governor.cpp
   util/thread_pool.cpp
   util/platform_paths.cpp
+  util/config_secrets.cpp
   util/parent_death.cpp
   util/subprocess.cpp
   security/integrity.cpp
@@ -228,7 +229,7 @@ add_library(chudware_util STATIC
 target_include_directories(chudware_util PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_util PUBLIC Threads::Threads nlohmann_json::nlohmann_json)
 if(WIN32)
-  target_link_libraries(chudware_util PUBLIC bcrypt)
+  target_link_libraries(chudware_util PUBLIC bcrypt crypt32)
 elseif(APPLE)
   # randombytes.cpp draws from SecRandomCopyBytes.
   target_link_libraries(chudware_util PUBLIC "-framework Security")
@@ -848,6 +849,16 @@ set_target_properties(test_agent_auth PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_auth COMMAND test_agent_auth)
 
+# Credentials in config.json (util/config_secrets.cpp). The same binary reveals or seals a
+# file for services/agent/test_config_secrets.py, which checks the Python twin against it.
+add_executable(test_config_secrets
+  tests/test_config_secrets.cpp)
+target_include_directories(test_config_secrets PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_config_secrets PRIVATE chudware_agent chudware_sourcing)
+set_target_properties(test_config_secrets PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME config_secrets COMMAND test_config_secrets)
+
 # --- host AICM loader for core round-trip tests --------------------------------
 # The GUI's own reader (host/src/render/aicm_loader.cpp, the one host/CMakeLists.txt
 # ships), compiled once and linked into every core test that parses write_aicm output,
@@ -929,7 +940,7 @@ add_library(chudware_sourcing STATIC
   sourcing/specmatch.cpp
   sourcing/vendorreg.cpp)
 target_include_directories(chudware_sourcing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(chudware_sourcing PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(chudware_sourcing PUBLIC chudware_util nlohmann_json::nlohmann_json)
 
 add_executable(test_sourcing tests/test_sourcing.cpp)
 target_include_directories(test_sourcing PRIVATE ${doctest_SOURCE_DIR})

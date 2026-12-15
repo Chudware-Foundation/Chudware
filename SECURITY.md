@@ -49,3 +49,9 @@ Out of scope:
 Never include credentials, API keys, or personal data in a report attachment, an issue, or a
 pull request. Configuration templates live in `config.example.json`; real configuration and
 `.env` files are ignored by git.
+
+Chudware keeps API keys, sign-in tokens and account email addresses in `config.json` in the
+user's profile. On Windows each one is encrypted with DPAPI for the current Windows user, so a
+copied file does not reveal them, but any program running as that user can still decrypt them.
+On Linux and macOS they are plain text in a file only the owner can read. Oh My Pi keeps the
+copilot credentials you give it in its own store.

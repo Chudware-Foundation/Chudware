@@ -13,6 +13,7 @@
 
 #include "agent/paths.h"
 #include "agent/auth.h"  // in-process subscription token refresh
+#include "util/config_secrets.h"
 
 namespace chudware {
 namespace agent {
@@ -101,7 +102,7 @@ json load_config() {
         std::ostringstream ss;
         ss << fh.rdbuf();
         json j = json::parse(ss.str());
-        return j.is_object() ? j : json::object();
+        return j.is_object() ? config_secrets::reveal(std::move(j)) : json::object();
     } catch (...) {
         return json::object();
     }

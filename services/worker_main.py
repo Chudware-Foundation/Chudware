@@ -308,6 +308,9 @@ def serve() -> None:
     if in_cell():
         from services.agent.request_context import process_owner_key
         process_owner_key()
+    else:
+        from services.agent.config import protect_saved_secrets
+        protect_saved_secrets()
     global _CONTROL_SERVER
     if agent_services and lane != "service":
         from services.agent.omp_control import ControlServer

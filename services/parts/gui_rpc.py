@@ -98,10 +98,10 @@ def _resolve_creds(key: str, env_map: dict[str, str]) -> dict[str, str]:
     """
     cfg: dict = {}
     try:
-        from services import paths
+        from services import config_secrets, file_lock, paths
         cfg_path = paths.find_config()
         if cfg_path.exists():
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            data = config_secrets.loads(file_lock.read_text(cfg_path))
             cfg = (data.get("parts_providers") or {}).get(key) or {}
             if not isinstance(cfg, dict):
                 cfg = {}
@@ -1532,30 +1532,8 @@ def _vendor_creds_set(params: dict, _emit: Callable) -> dict:
         if not clean:
             return {"ok": False, "reason": f"no valid fields; expected: {', '.join(spec['fields'])}"}
 
-        from services import paths
-        cfg_path = paths.find_config()
-        data: dict = {}
-        if cfg_path.exists():
-            try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8"))
-                if not isinstance(data, dict):
-                    data = {}
-            except Exception:  # noqa: BLE001
-                data = {}
-        section = data.setdefault("parts_providers", {})
-        if not isinstance(section, dict):
-            section = data["parts_providers"] = {}
-        cfg_key = spec.get("config_key", pid)
-        sub = section.setdefault(cfg_key, {})
-        if not isinstance(sub, dict):
-            sub = section[cfg_key] = {}
-        sub.update(clean)
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-        try:
-            os.chmod(cfg_path, 0o600)
-        except OSError:
-            pass
+        from services.agent.config import save_config
+        save_config({"parts_providers": {spec.get("config_key", pid): clean}})
         return {"ok": True, "provider": pid, "fields_set": sorted(clean)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "reason": f"vendor_creds_set failed: {exc}"}

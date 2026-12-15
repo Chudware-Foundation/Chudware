@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from services import file_lock
+from services import config_secrets, file_lock
 
 API_BASE = "https://api.firecrawl.dev"
 SCRAPE_PATH = "/v1/scrape"
@@ -116,7 +116,7 @@ def load_keys(config_path: Optional[Path] = None) -> list[str]:
     cfg_path = config_path or _default_config_path()
     if cfg_path and Path(cfg_path).exists():
         try:
-            cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+            cfg = config_secrets.loads(file_lock.read_text(cfg_path))
         except Exception:  # noqa: BLE001 — malformed config must not break research
             cfg = {}
         fc = (cfg.get("keys") or {}).get("firecrawl")

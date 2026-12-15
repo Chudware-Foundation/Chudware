@@ -21,6 +21,7 @@
 #include <system_error>
 
 #include "agent/paths.h"
+#include "util/config_secrets.h"
 #include "util/platform_paths.h"
 
 #ifdef _WIN32
@@ -130,7 +131,8 @@ fs::path tmp_path() {
                 ));
 }
 
-json load_cfg() {
+// The document as stored, credentials still encrypted.
+json read_stored_cfg() {
     std::error_code ec;
     if (!fs::exists(config_path(), ec)) return json::object();
     try {
@@ -145,16 +147,18 @@ json load_cfg() {
     }
 }
 
+json load_cfg() { return config_secrets::reveal(read_stored_cfg()); }
+
 // Atomic replace (sub_auth._write_cfg): tmp file + rename so concurrent readers
-// never see a partial JSON document.
+// never see a partial JSON document. The caller holds the config lock.
 void write_cfg(const json& cfg) {
+    const std::string data = config_secrets::seal(cfg, read_stored_cfg()).dump(2);
     std::error_code ec;
     fs::create_directories(config_path().parent_path(), ec);
 #ifndef _WIN32
     (void)::chmod(config_path().parent_path().c_str(), 0700);
     const int fd = ::open(tmp_path().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return;
-    const std::string data = cfg.dump(2);
     size_t written = 0;
     while (written < data.size()) {
         const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
@@ -165,7 +169,7 @@ void write_cfg(const json& cfg) {
 #else
     {
         std::ofstream fh(tmp_path(), std::ios::binary | std::ios::trunc);
-        fh << cfg.dump(2);
+        fh << data;
         if (!fh) return;
     }
 #endif

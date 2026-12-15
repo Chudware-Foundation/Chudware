@@ -17,6 +17,7 @@ from urllib.request import urlopen
 
 import pytest
 
+from services import config_secrets
 from services.agent.providers import sub_auth
 from services.agent.providers import subscription_login as sl
 
@@ -119,7 +120,7 @@ def test_credential_roundtrip(tmp_config):
 def test_save_credential_preserves_other_keys(tmp_config):
     tmp_config.write_text(json.dumps({"provider": "anthropic", "api_key": "keep-me"}))
     sub_auth.save_credential("cursor", {"access_token": "t"})
-    on_disk = json.loads(tmp_config.read_text())
+    on_disk = config_secrets.loads(tmp_config.read_text())
     # Non-auth keys survive the merge-write.
     assert on_disk["provider"] == "anthropic"
     assert on_disk["api_key"] == "keep-me"
@@ -634,7 +635,7 @@ def test_legacy_flat_cache_migrates_transparently(tmp_config):
 
     # Explicit migrate rewrites on disk.
     assert sub_auth.migrate_legacy_provider("xai-sub") is True
-    on_disk = json.loads(tmp_config.read_text())
+    on_disk = config_secrets.loads(tmp_config.read_text())
     entry = on_disk["subscription_auth"]["xai-sub"]
     assert "accounts" in entry and entry["active"] == "acct-legacy"
     assert entry["accounts"]["acct-legacy"]["access_token"] == "legacy-tok"

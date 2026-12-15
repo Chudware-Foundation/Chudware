@@ -169,7 +169,8 @@
     ],
     "agent": [
       "agent",
-      "agent_auth"
+      "agent_auth",
+      "config_secrets"
     ],
     "parts": [
       "materials",
