@@ -1080,54 +1080,54 @@ def bench_thermal_transient() -> None:
 
 
 # ===========================================================================
-# FAMILY 7: CFD — LBM drag trend (not absolute Cd)
-# The engine explicitly documents Cd as uncalibrated (staircased voxel LBM).
-# We test the TREND: Cd must be velocity-independent (Re-independent for same
-# body geometry, which is the correct physical expectation for high-Re LBM).
+# FAMILY 7: CFD — LBM drag scaling at matched Reynolds number
 # ===========================================================================
 
-def bench_cfd_lbm_trend() -> None:
-    """LBM wind tunnel drag trend validation.
+def _lbm_drag_ratio(cb) -> tuple[float, float]:
+    """Compare air and water at Re=8 on the same grid, below the viscosity limit.
 
-    The engine docstring states: 'ABSOLUTE Cd IS UNCALIBRATED — coarse voxel LBM
-    staircased surface over-counts force'. We do NOT validate absolute Cd.
-    We validate the physical TREND: for fixed geometry, drag force ∝ V² (i.e.
-    Cd is velocity-independent in the drag equation F = ½ρCdAV²).
-    This requires a real part document and C++ core — skip gracefully without it.
+    Changing velocity alone also changes Reynolds number and hence potentially
+    Cd. Match Re = V L / nu across fluids so the drag ratio is set by rho V².
+    This checks dimensional scaling through voxelization, not absolute Cd.
     """
-    print("\n--- [cfd-lbm] LBM drag trend (Cd velocity-independence) ---")
-
-    lib_path = os.environ.get("CHUDWARE_LIBCHUDWARE", "")
-    if not lib_path or not os.path.exists(lib_path):
-        _skip("cfd-lbm", "LBM-T1-drag-velocity-squared",
-              "CHUDWARE_LIBCHUDWARE not set — C++ LBM only accessible through full MCP server; "
-              "TREND test requires two sim_run_flow calls with different velocities",
-              "Drag equation: F=½ρCdAV² → Cd=const for fixed Re regime")
-        return
-
-    mcp_path = str(_PROJECT_ROOT / "services" / "mcp")
-    if mcp_path not in sys.path:
-        sys.path.insert(0, mcp_path)
+    doc = cb.call("doc_new", {"kind": "part", "name": "VV_LBM_cube"})["doc_id"]
     try:
-        import core_bridge as cb
-    except ImportError as exc:
-        _skip("cfd-lbm", "LBM-T1-drag-velocity-squared",
-              f"core_bridge import failed: {exc}",
-              "Drag equation: F=½ρCdAV²")
-        return
+        cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+            {"op": "add_feature", "feature": {"type": "box", "name": "Cube",
+             "params": {"length": 40., "width": 40., "height": 40.}}}]})
+        forces, scales = [], []
+        for fluid, nu, rho in (("air", 1.5e-5, 1.225), ("water", 1.e-6, 1000.)):
+            speed = 8. * nu / 0.04
+            r = cb.call("sim_run_flow", {"doc_id": doc, "fluid": fluid,
+                                         "velocity": speed, "cells": 50, "n_steps": 1000})
+            if not r.get("ok") or r["diverged"] or not r["converged"]:
+                raise ValueError(f"{fluid} flow did not converge: {r.get('error', r.get('warning'))}")
+            if not math.isclose(r["reynolds"], 8.) or not math.isclose(r["frontal_area_mm2"], 1600.):
+                raise ValueError(f"{fluid} flow did not match Re=8 and the 40 mm cube face")
+            if not math.isfinite(r["drag_n"]) or r["drag_n"] <= 0:
+                raise ValueError(f"invalid {fluid} drag: {r['drag_n']}")
+            forces.append(r["drag_n"])
+            scales.append(rho * speed ** 2)
+        return forces[1] / forces[0], scales[1] / scales[0]
+    finally:
+        cb.call("doc_close", {"doc_id": doc})
 
-    # sim_run_flow requires a full MCP server doc context — not directly callable
-    # on the raw bridge (same as sim_run_static). Record source-audit verdict.
-    # Citation: drag equation F = ½·ρ·Cd·A·V² (Anderson "Introduction to Flight" 8th ed §5.4)
-    # TREND: if F1 at V1 and F2 at V2, then Cd1 == Cd2 iff F2/F1 == (V2/V1)²
-    _record("cfd-lbm", "LBM-T1-drag-velocity-squared", "N/A", "SKIP",
-            None, None,
-            "sim_run_flow only callable through full MCP server (C++ plugin registration). "
-            "TREND test (Cd velocity-independence) deferred to MCP integration test. "
-            "Physical expectation: F∝V² → Cd=const for fixed geometry. "
-            "Engine docstring: 'ABSOLUTE Cd UNCALIBRATED — coarse voxel over-counts force'.",
-            "Anderson 2016 §5.4: F_drag=½ρCdAV²; Cd=const(V) for incompressible regime",
-            executed=False)
+
+def bench_cfd_lbm_trend() -> None:
+    print("\n--- [cfd-lbm] LBM drag scaling at fixed Re ---")
+    case = "LBM-T1-drag-velocity-squared"
+    citation = "Anderson 2016 §5.4: F_drag=½ρCdAV² at equal Re and geometry"
+    cb, reason = _native_core()
+    if cb is None:
+        _skip("cfd-lbm", case, reason, citation)
+        return
+    try:
+        got, ref = _lbm_drag_ratio(cb)
+    except Exception as exc:
+        _record("cfd-lbm", case, "PRECISE", "FAIL", None, None, str(exc), citation)
+        return
+    _check("cfd-lbm", case, "PRECISE", got, ref, citation,
+           note="water/air force ratio at Re=8 on a 40 mm cube. Absolute Cd is uncalibrated.")
 
 
 # ===========================================================================
@@ -1267,123 +1267,60 @@ def bench_polymesh_fea() -> None:
 # independent third opinion from ccx.
 # ===========================================================================
 
-def _write_calculix_cantilever_inp(path: str, L: float, b: float, h: float, P: float,
-                                   E: float, nu: float,
-                                   nx: int = 40, ny: int = 4, nz: int = 4) -> dict:
-    """Generate a minimal Abaqus-format .inp for a C3D8 hex-mesh cantilever: fixed at
-    x=0, a total force P (N, -Z) spread evenly over the x=L end nodes. Clean-room:
-    synthesized directly from our own geometry/loads — no NAFEMS/ASME content is
-    reproduced (same fence as the rest of this harness)."""
-    nnx, nny, nnz = nx + 1, ny + 1, nz + 1
+def _calculix_cantilever_inp(L: float, b: float, h: float, P: float, E: float, nu: float,
+                             nx: int, ny: int, nz: int) -> tuple[str, list[int]]:
+    """Fix the x=0 face and distribute a total force P (N, -Z) over the x=L face."""
+    from services.mcp import fea_advanced as fa
 
-    def nid(i: int, j: int, k: int) -> int:  # 1-based CalculiX node id
-        return 1 + i + j * nnx + k * nnx * nny
-
-    lines = ["*NODE"]
-    for k in range(nnz):
-        for j in range(nny):
-            for i in range(nnx):
-                x, y, z = L * i / nx, b * j / ny, h * k / nz
-                lines.append(f"{nid(i, j, k)}, {x:.6f}, {y:.6f}, {z:.6f}")
-
-    lines.append("*ELEMENT, TYPE=C3D8, ELSET=EBEAM")
-    eid = 1
-    for k in range(nz):
-        for j in range(ny):
-            for i in range(nx):
-                # Standard C3D8 winding: bottom face CCW, top face directly above.
-                n1, n2 = nid(i, j, k), nid(i + 1, j, k)
-                n3, n4 = nid(i + 1, j + 1, k), nid(i, j + 1, k)
-                n5, n6 = nid(i, j, k + 1), nid(i + 1, j, k + 1)
-                n7, n8 = nid(i + 1, j + 1, k + 1), nid(i, j + 1, k + 1)
-                lines.append(f"{eid}, {n1}, {n2}, {n3}, {n4}, {n5}, {n6}, {n7}, {n8}")
-                eid += 1
-
+    nodes, elements, nnx, nny, nnz = fa._hex_box_nodes_elems(L, b, h, nx, ny, nz)
+    nid = fa._nid_fn(nnx, nny)
     fixed = [nid(0, j, k) for k in range(nnz) for j in range(nny)]
-    lines.append("*NSET, NSET=NFIXED")
-    lines.append(", ".join(str(n) for n in fixed))
     tip = [nid(nx, j, k) for k in range(nnz) for j in range(nny)]
-    lines.append("*NSET, NSET=NTIP")
-    lines.append(", ".join(str(n) for n in tip))
-
-    per_node = P / len(tip)
-    lines += [
+    lines = [
+        *nodes, *elements,
+        "*NSET, NSET=NFIXED", *fa._set_lines(fixed),
+        "*NSET, NSET=NTIP", *fa._set_lines(tip),
         "*MATERIAL, NAME=STEEL",
         "*ELASTIC",
         f"{E:.1f}, {nu:.3f}",
-        "*SOLID SECTION, ELSET=EBEAM, MATERIAL=STEEL",
+        "*SOLID SECTION, ELSET=EALL, MATERIAL=STEEL",
         "*BOUNDARY",
         "NFIXED, 1, 3, 0.0",
         "*STEP",
         "*STATIC",
         "*CLOAD",
     ]
-    lines += [f"{n}, 3, {-per_node:.6f}" for n in tip]
+    lines += [f"{n}, 3, {-P / len(tip):.12g}" for n in tip]
     lines += ["*NODE PRINT, NSET=NTIP", "U", "*END STEP"]
-    Path(path).write_text("\n".join(lines) + "\n")
-    return {"n_nodes": nnx * nny * nnz, "n_elements": nx * ny * nz, "tip_nodes": tip}
-
-
-def _parse_ccx_tip_uz(dat_path: str, tip_nodes: list) -> float | None:
-    """Parse a ccx *NODE PRINT U .dat block for the average |U3| over the tip node set."""
-    tip_set = set(tip_nodes)
-    vals: list = []
-    lines = Path(dat_path).read_text().splitlines()
-    i = 0
-    while i < len(lines):
-        if lines[i].strip().startswith("NODE") and "U1" in lines[i]:
-            j = i + 1
-            while j < len(lines) and lines[j].strip():
-                parts = lines[j].split()
-                if len(parts) >= 4:
-                    try:
-                        if int(parts[0]) in tip_set:
-                            vals.append(float(parts[3]))
-                    except ValueError:
-                        pass
-                j += 1
-        i += 1
-    if not vals:
-        return None
-    return abs(sum(vals) / len(vals))
+    return "\n".join(lines) + "\n", tip
 
 
 def _calculix_cantilever_case() -> dict:
-    """FEA1's geometry/load re-run through ccx (GPL-2 subprocess, PATH-discovered)."""
-    import shutil
-    ccx = shutil.which("ccx") or shutil.which("ccx_2.20") or shutil.which("calculix")
+    """FEA1's geometry/load re-run through ccx (GPL-2 subprocess)."""
+    from services.mcp import fea_advanced as fa
+
     L, b, h, P = 1000.0, 50.0, 50.0, 1000.0
     E, nu = _VV_STEEL["E_mpa"], _VV_STEEL["nu"]
     I = b * h ** 3 / 12.0
     ref = P * L ** 3 / (3.0 * E * I)
-    if not ccx:
-        return {"ok": False, "skipped": True, "ref": ref,
-                "reason": "ccx not found on PATH — subprocess-only, PATH-discovered "
-                          "(contracts/licenses.md, GPL-2 isolation); the .inp generator "
-                          "itself is covered by TestSmoke without the binary"}
-    import subprocess
-    import tempfile
-    workdir = tempfile.mkdtemp(prefix="vv_ccx_")
-    job = "vv_cantilever"
-    inp_path = os.path.join(workdir, f"{job}.inp")
-    meta = _write_calculix_cantilever_inp(inp_path, L, b, h, P, E, nu)
-    try:
-        proc = subprocess.run([ccx, "-i", job], cwd=workdir, capture_output=True,
-                              text=True, timeout=120)
-    except Exception as exc:
-        return {"ok": False, "skipped": False, "ref": ref,
-                "error": f"ccx subprocess error: {exc}"}
-    dat_path = os.path.join(workdir, f"{job}.dat")
-    if proc.returncode != 0 or not os.path.exists(dat_path):
-        return {"ok": False, "skipped": False, "ref": ref,
-                "error": f"ccx exit {proc.returncode}: {proc.stderr[-400:]}"}
-    got = _parse_ccx_tip_uz(dat_path, meta["tip_nodes"])
-    if got is None:
-        return {"ok": False, "skipped": False, "ref": ref,
-                "error": "could not parse tip UZ from ccx .dat output"}
-    return {"ok": True, "got": got, "ref": ref,
+    # Use eight cube-shaped linear bricks through the thickness. The coarse 40x4x4
+    # linear bricks underpredict tip deflection by over 10% in bending.
+    nx, ny, nz = 160, 8, 8
+    deck, tip = _calculix_cantilever_inp(L, b, h, P, E, nu, nx, ny, nz)
+    run = fa.run_ccx(deck, job="vv_cantilever", timeout=120)
+    if run.get("skipped"):
+        return {**run, "ref": ref}
+    if not run["ok"] or not run.get("dat_path"):
+        detail = run.get("error") or run.get("stderr") or run.get("stdout") or "missing .dat"
+        return {"ok": False, "ref": ref,
+                "error": f"ccx exit {run.get('returncode')}: {detail[-400:]}"}
+    uz = fa.parse_dat_nodal(run["dat_path"], "U", tip, component=3)
+    if uz is None:
+        return {"ok": False, "ref": ref, "error": "missing or invalid tip UZ data"}
+    # Compare displacement in the load direction. A reversed load must fail.
+    return {"ok": True, "got": -uz, "ref": ref,
             "note": f"{b:.0f}×{h:.0f}mm L={L:.0f}mm P={P:.0f}N, "
-                    f"{meta['n_elements']} C3D8 hex elements"}
+                    f"{nx * ny * nz} C3D8 hex elements"}
 
 
 def bench_calculix() -> None:
@@ -1915,16 +1852,35 @@ class TestSmoke:
         """CCX-gen: the CalculiX .inp generator emits self-consistent Abaqus
         syntax (node/element counts, boundary/load node sets) — checked without ccx
         itself, so this always runs in the gate even when the binary is absent."""
-        import tempfile
-        path = os.path.join(tempfile.mkdtemp(), "probe.inp")
-        meta = _write_calculix_cantilever_inp(path, 1000.0, 50.0, 50.0, 1000.0,
-                                              200000.0, 0.3, nx=4, ny=2, nz=2)
-        text = Path(path).read_text()
+        text, tip = _calculix_cantilever_inp(1000., 50., 50., 1000., 200000., 0.3,
+                                             nx=4, ny=4, nz=4)
         assert "*NODE" in text and "*ELEMENT, TYPE=C3D8" in text
         assert "*BOUNDARY" in text and "*CLOAD" in text
-        assert meta["n_nodes"] == 5 * 3 * 3
-        assert meta["n_elements"] == 4 * 2 * 2
-        assert len(meta["tip_nodes"]) == 3 * 3
+        def rows(header):
+            return text.split(header + "\n", 1)[1].split("*", 1)[0].strip().splitlines()
+        assert len(rows("*NODE")) == 5 * 5 * 5
+        assert len(rows("*ELEMENT, TYPE=C3D8, ELSET=EALL")) == 4 * 4 * 4
+        assert tip == list(range(5, 126, 5))
+        for name, ids in (("NFIXED", range(1, 126, 5)), ("NTIP", tip)):
+            lines = rows(f"*NSET, NSET={name}")
+            assert all(len(line.split(",")) <= 16 for line in lines)
+            assert [int(n) for line in lines for n in line.split(",")] == list(ids)
+        loads = [line.split(",") for line in rows("*CLOAD")]
+        assert [int(node) for node, _, _ in loads] == tip
+        assert all(int(axis) == 3 for _, axis, _ in loads)
+        assert sum(float(force) for _, _, force in loads) == pytest.approx(-1000.)
+
+    def test_calculix_tip_requires_every_displacement(self, tmp_path, monkeypatch):
+        from services.mcp import fea_advanced as fa
+
+        dat = tmp_path / "tip.dat"
+        monkeypatch.setattr(fa, "run_ccx", lambda *a, **kw: {"ok": True, "dat_path": dat})
+        header = " displacements (vx,vy,vz) for set NTIP and time  0.1000000E+01\n\n"
+        rows = [f"{n} 0.0 0.0 -3.1E+00\n" for n in range(161, 161 * 82, 161)]
+        dat.write_text(header + "".join(rows))
+        assert _calculix_cantilever_case()["got"] == pytest.approx(3.1)
+        dat.write_text(header + "".join(rows[:-1]))
+        assert not _calculix_cantilever_case()["ok"]
 
     def test_adv_fea_fatigue_life_handcalc(self):
         """FAT1: the S-N life layer matches the Shigley hand-calc (no binary)."""
@@ -2171,6 +2127,11 @@ class TestFull:
             err = _pct_err(result["got"], result["ref"])
             assert err < ENGINEERING, (
                 f"{case} err={err:.3f}% > {ENGINEERING}%")
+
+    def test_lbm_drag_scaling(self):
+        """LBM-T1: drag scales with dynamic pressure at matched Reynolds number."""
+        got, ref = _lbm_drag_ratio(_native_core_or_skip())
+        assert _pct_err(got, ref) < PRECISE
 
     def test_calculix_cantilever(self):
         """CCX1: ccx second opinion on the FEA1 cantilever — ENGINEERING tier."""
