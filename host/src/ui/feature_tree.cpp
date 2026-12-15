@@ -3019,6 +3019,56 @@ static bool fmRevealTargetsFeatures(AppState& st, const nlohmann::json& tree) {
 // "(f)"-fixed-marked row (SolidWorks), instance-grouped by source. Both share one derived cache;
 // mutations go through the deferred applyTreeOps queue.
 enum class AsmSection { Mates, Components };
+
+// ---- mate row actions: suppress toggle + delete, pinned at the row's right edge ----
+enum class MateRowAction { None, Hovering, ToggleSuppress, Delete };
+static constexpr float kMateActionDp = 18.0f;
+static float fmMateActionsW() { return (2.0f * kMateActionDp + 6.0f + 6.0f) * ui::uiScale; }
+struct MateActionRects { ImRect suppress, remove; };
+static std::unordered_map<std::string, MateActionRects> s_mateActionRects;  // shot scenarios only
+
+// Geometric hit tests gated on the row's own hover (like the component eye), so a popup or
+// another window above the tree never clicks through. Hovering = over a button, nothing pressed.
+static MateRowAction fmMateActions(AppState& st, const std::string& mid, ImVec2 mn, ImVec2 mx,
+                                   bool rowHovered, bool suppressed) {
+    const float S = ui::uiScale;
+    const float btn = kMateActionDp * S;
+    const float y = mn.y + (mx.y - mn.y - btn) * 0.5f;
+    const ImVec2 delMin(mx.x - 6.0f * S - btn, y), supMin(delMin.x - btn, y);
+    // One edit at a time: a second op sent during a rebuild would carry a stale revision.
+    const bool enabled = st.workerStarted && st.rebuildsInFlight == 0;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    MateRowAction result = MateRowAction::None;
+    auto button = [&](ImVec2 p, const char* icon, const char* tip, bool on, MateRowAction action) {
+        const ImVec2 q(p.x + btn, p.y + btn);
+        const bool hov = rowHovered && ImGui::IsMouseHoveringRect(p, q);
+        if (on || (hov && enabled))
+            ui::coloredRowWash(dl, p, q, 3.0f, fmPalette().accent, hov ? 0.45f : 0.28f, false);
+        ImVec4 ink = fmSurf().textPrimary;
+        ink.w *= !enabled ? 0.35f : (hov || on) ? 1.0f : 0.70f;
+        ui::drawIconGlass(dl, icon, ImVec2((p.x + q.x) * 0.5f, (p.y + q.y) * 0.5f), 14.0f * S,
+                          ImGui::ColorConvertFloat4ToU32(ink), fmHalo(fmSurf()));
+        if (!hov) return;
+        result = MateRowAction::Hovering;
+        ImGui::SetTooltip("%s", enabled ? tip : "Wait for the current rebuild to finish.");
+        if (enabled && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) result = action;
+    };
+    button(supMin, "suppressed", suppressed ? "Unsuppress Mate" : "Suppress Mate", suppressed,
+           MateRowAction::ToggleSuppress);
+    button(delMin, "delete", "Delete Mate", false, MateRowAction::Delete);
+    if (st.shot)
+        s_mateActionRects[mid] = {ImRect(supMin, ImVec2(supMin.x + btn, supMin.y + btn)),
+                                  ImRect(delMin, ImVec2(delMin.x + btn, delMin.y + btn))};
+    return result;
+}
+
+bool featureTreeMateActionPoint(const std::string& mateId, bool remove, ImVec2& out) {
+    const auto it = s_mateActionRects.find(mateId);
+    if (it == s_mateActionRects.end()) return false;
+    out = (remove ? it->second.remove : it->second.suppress).GetCenter();
+    return true;
+}
+
 static void drawAssemblyTree(AppState& st, const nlohmann::json& tree,
                              const nlohmann::json& statusArr, AsmSection section) {
     const auto& pal = fmPalette();
@@ -3153,7 +3203,7 @@ static void drawAssemblyTree(AppState& st, const nlohmann::json& tree,
         if (mates == tree.end() || !mates->is_array() || mates->empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text,
                 ImVec4(pal.textDim[0], pal.textDim[1], pal.textDim[2], 0.8f));
-            ImGui::TextWrapped("No mates yet. Add one from the Assembly tab.");
+            ImGui::TextWrapped("No mates yet.");
             ImGui::PopStyleColor();
             return;
         }
@@ -3182,6 +3232,9 @@ static void drawAssemblyTree(AppState& st, const nlohmann::json& tree,
             const FStatus& fs = status == cache.statuses.end() ? noStatus : status->second;
 
             FmRowRect mateRect = fmRowPill();
+            const float badgeW =
+                fmBadgeShown(fs.ok, fs.dangling, false, fs.warning) ? fmBadgeW() : 0.0f;
+            const std::string shownName = fmFitRowLabel(disp, fmMateActionsW() + badgeW);
             if (msup) ImGui::PushStyleColor(ImGuiCol_Text,
                 ImVec4(pal.textDim[0], pal.textDim[1], pal.textDim[2], 0.75f));
             const ImGuiTreeNodeFlags mf = ImGuiTreeNodeFlags_Leaf |
@@ -3189,43 +3242,48 @@ static void drawAssemblyTree(AppState& st, const nlohmann::json& tree,
                 ImGuiTreeNodeFlags_FramePadding;   // pill-height node
             const ImVec2 mateRowPos = ImGui::GetCursorScreenPos();
             ImGui::PushID(mid.c_str());
-            ImGui::TreeNodeEx("##mate", mf, "%s", disp.c_str());
+            ImGui::TreeNodeEx("##mate", mf, "%s", shownName.c_str());
             treeIconInArrowSlot(mateRowPos, "mate", "[m]", msup ? 0.6f : 1.0f);
             if (msup) ImGui::PopStyleColor();
-            // The mated pair, dim, after the name (elided before the row's badge column).
+            // The mated pair, dim, after the name (elided before the badge and action columns).
+            const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+            const bool rowHovered = ImGui::IsItemHovered();
             {
-                const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
                 const float S = ui::uiScale;
                 // SpanFullWidth stretches the item rect left of the indent; the label starts
                 // one arrow slot after where the node was submitted.
                 const float x = mateRowPos.x + ImGui::GetTreeNodeToLabelSpacing() +
-                                ImGui::CalcTextSize(disp.c_str()).x + 10.0f * S;
-                const float right = mx.x - 8.0f * S -
-                    (fmBadgeShown(fs.ok, fs.dangling, false, fs.warning) ? fmBadgeW() : 0.0f);
+                                ImGui::CalcTextSize(shownName.c_str()).x + 10.0f * S;
+                const float right = mx.x - fmMateActionsW() - badgeW;
                 if (!pair.empty() && right - x > ImGui::GetFontSize() * 2.0f) {
                     const std::string shown = ui::kit::elide(pair.c_str(), right - x);
                     ImGui::GetWindowDrawList()->AddText(
                         ImVec2(x, mn.y + (mx.y - mn.y - ImGui::GetFontSize()) * 0.5f),
                         ImGui::ColorConvertFloat4ToU32(fmSurf().textSecondary), shown.c_str());
                 }
-                if (ImGui::IsItemHovered() && !pair.empty())
-                    ImGui::SetTooltip("%s\n%s", disp.c_str(), pair.c_str());
             }
+            // Ops are deferred (applyTreeOps): applying here would replace the json being walked.
+            auto setSuppressed = [&](bool value) {
+                applyTreeOps(st, nlohmann::json::array({
+                    {{"op","asm_edit_mate"},{"id",mid},{"suppressed",value}}}),
+                    value ? "suppress mate" : "unsuppress mate");
+            };
+            auto remove = [&] {
+                applyTreeOps(st, nlohmann::json::array({
+                    {{"op","asm_delete_mate"},{"id",mid}}}), "delete mate");
+            };
+            const MateRowAction action = fmMateActions(st, mid, mn, mx, rowHovered, msup);
+            if (action == MateRowAction::ToggleSuppress) setSuppressed(!msup);
+            else if (action == MateRowAction::Delete) remove();
+            else if (action == MateRowAction::None && rowHovered)
+                ImGui::SetTooltip("%s%s%s", disp.c_str(), pair.empty() ? "" : "\n", pair.c_str());
             fmRowPillEnd(mateRect);
 
             ui::pushContextMenuStyle();
             if (ImGui::BeginPopupContextItem("##mctx")) {
-                // C25: deferred via applyTreeOps — applying here would invalidate the
-                // tree json this loop iterates (same UAF as feature reorder).
-                if (ImGui::MenuItem(msup ? "Unsuppress" : "Suppress")) {
-                    applyTreeOps(st, nlohmann::json::array({
-                        {{"op","asm_edit_mate"},{"id",mid},{"suppressed",!msup}}}), "mate");
-                }
+                if (ImGui::MenuItem(msup ? "Unsuppress" : "Suppress")) setSuppressed(!msup);
                 ImGui::Separator();
-                if (ImGui::MenuItem("Delete")) {
-                    applyTreeOps(st, nlohmann::json::array({
-                        {{"op","asm_delete_mate"},{"id",mid}}}), "mate");
-                }
+                if (ImGui::MenuItem("Delete")) remove();
                 ImGui::EndPopup();
             }
             ui::popContextMenuStyle();
@@ -5718,9 +5776,38 @@ void drawFeatureTreeBody(AppState& st,
             const size_t nMates = mates != tree.end() && mates->is_array() ? mates->size() : 0;
             const std::string matesLabel =
                 nMates ? "Mates (" + std::to_string(nMates) + ")" : std::string("Mates");
-            if (fmSectionDividerCollapse(matesLabel.c_str(), &sec.matesOpen)) {
+            const auto matedComps = tree.find("components");
+            const bool canMate = matedComps != tree.end() && matedComps->is_array() &&
+                                 matedComps->size() >= 2;
+            bool matesMenu = false;
+            const bool matesOpen =
+                fmSectionDividerCollapse(matesLabel.c_str(), &sec.matesOpen, &matesMenu);
+            if (matesMenu && nMates) ImGui::OpenPopup("##mates_menu");
+            ui::pushContextMenuStyle();
+            if (ImGui::BeginPopup("##mates_menu")) {
+                auto suppressAll = [&](bool value) {
+                    nlohmann::json ops = nlohmann::json::array();
+                    for (const auto& m : *mates)
+                        if (m.is_object() && jftbool(m, "suppressed") != value)
+                            ops.push_back({{"op", "asm_edit_mate"}, {"id", jfld(m, "id")},
+                                           {"suppressed", value}});
+                    if (!ops.empty())
+                        applyTreeOps(st, ops, value ? "suppress mates" : "unsuppress mates");
+                };
+                const bool idle = st.workerStarted && st.rebuildsInFlight == 0;
+                if (ImGui::MenuItem("Suppress All", nullptr, false, idle)) suppressAll(true);
+                if (ImGui::MenuItem("Unsuppress All", nullptr, false, idle)) suppressAll(false);
+                ImGui::EndPopup();
+            }
+            ui::popContextMenuStyle();
+            if (matesOpen) {
                 ImGui::Indent(kSecIndent);
                 ImGui::PushID((secDocKey + "#mates").c_str());
+                if (fmActionButton("add_mate", "mate", "Add Mate...", st.workerStarted && canMate,
+                                   st.workerStarted ? "Insert at least two components first."
+                                                    : "The engine is still starting.") &&
+                    st.ribbonDispatch)
+                    st.ribbonDispatch("asm_mate");
                 drawAssemblyTree(st, tree, statusArr, AsmSection::Mates);
                 ImGui::PopID();
                 ImGui::Unindent(kSecIndent);

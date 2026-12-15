@@ -184,8 +184,8 @@ advanced/mechanical mates, mirror, flexible sub-assemblies, and in-context editi
 | Aligned / Anti-Aligned toggle | Seat/oppose normals, persists on edit | done | op `asm_edit_mate`; `core/mate/mate.cpp`; host mate alignment controls |
 | Mate Redundancy / Over-Def detection | Redundant (orange) / conflicting (red), names offender | done | rpc `doc_solve_mates`; `core/mate/mate.cpp` rank/status classification; complete UI acceptance retains the prior assessment |
 | DOF Summary | "X DOF remaining (N comps, M fixed)" or Fully constrained | done | rpc `doc_solve_mates`; `core/doc/assembly.cpp` and `core/mate/mate.cpp` solver DOF data; complete status rendering retains the prior assessment |
-| Mate Suppress / Unsuppress | RMB Suppress grays mate, removes from solve | done | op `asm_edit_mate`; `core/doc/session.cpp`; host tree context menu |
-| Mate Delete | RMB Delete; cascade on component delete | done | op `asm_delete_mate`/`asm_delete_component`; `core/doc/session.cpp` |
+| Mate Suppress / Unsuppress | RMB Suppress grays mate, removes from solve | done | op `asm_edit_mate`; `core/doc/session.cpp`; host tree row button, context menu and section-wide Suppress/Unsuppress All |
+| Mate Delete | RMB Delete; cascade on component delete | done | op `asm_delete_mate`/`asm_delete_component`; `core/doc/session.cpp`; host tree row button and context menu |
 | Mate Edit | Double-click/RMB Edit reopens PM pre-filled | **missing** | asm_edit_mate op exists; no UI Edit path |
 | Move Component (constrained drag) | Drag floating comp along free DOF, mates hold; rotate triad | **partial** | translation drag verified; no rotate triad |
 | Linear Component Pattern | Direction (edge/axis/vector) + spacing + count, BOM rollup | **partial** | world datum axes only (no edge dir); no 2nd direction; instances view-only |

@@ -46,7 +46,10 @@ open in flight, and New Part / New Assembly / Open. Leaving home (a real documen
 starter edited, a command or sketch started) returns the pane to the Feature Manager.
 
 Assembly Feature Manager order: document header (folds only when the assembly has equations),
-Mates, Components, Reference. Material and the Add Folder control are part-only.
+Mates, Components, Reference. Material and the Add Folder control are part-only. The Mates section
+starts with Add Mate (the ribbon's Mate form); each mate row has suppress and delete buttons, and
+right-clicking the section header offers Suppress All and Unsuppress All. These buttons wait while a
+rebuild is in flight, because a second edit would carry a stale revision.
 
 - Per-document state lives on `AppState::DocTab`; global state on `AppState`.
 - Panels render from `AppState`; engine data arrives through the per-frame drain in
