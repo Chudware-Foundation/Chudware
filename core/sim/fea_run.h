@@ -6,11 +6,9 @@
 // sim/fea_modal.h) are already parity-proven. This layer stitches them
 // together for the host sim worker: it takes the study dict the host sends
 // (a STEP path or an inline mesh + material + fixtures + force/pressure
-// loads), resolves the point-cloud facesets to mesh nodes EXACTLY like the
-// oracle's _nodes_in_faceset, builds the nodal force vector EXACTLY like
-// run_static (force equal-split + the pressure area-weighted face
-// enumeration with its fallback), calls the existing solver, and returns the
-// result JSON the host expects.
+// loads), resolves point-cloud facesets to mesh nodes and integrates the
+// surface loads over the selected boundary faces. Point and edge force picks
+// split the load equally. The solver returns the result JSON the host expects.
 //
 // This header is intentionally mesher-backend-FREE (the mesher.cpp it calls
 // confines nglib.h to its own TU), so it stays includable in any link config.

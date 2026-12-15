@@ -303,9 +303,17 @@ TEST_CASE("prepare: an orphan node is eliminated, never selected or loaded") {
                   error);
   for (int c = 0; c < 3; ++c)
     CHECK(loads.forces[static_cast<std::size_t>(orphan) * 3 + c] == 0.0);
-  for (int n : sel.nodes)
-    CHECK(loads.forces[static_cast<std::size_t>(n) * 3 + 2] ==
-          doctest::Approx(-2.0));
+  // Each of the two half-area triangles carries 4 N. The two ends of
+  // their shared diagonal each receive a third of both triangles' loads.
+  for (int n : sel.nodes) {
+    const bool shared = n == b.node(0, 0, 1) || n == b.node(1, 1, 1);
+    const auto offset = static_cast<std::size_t>(n) * 3;
+    CHECK(loads.forces[offset] == 0.0);
+    CHECK(loads.forces[offset + 1] == 0.0);
+    CHECK(loads.forces[offset + 2] ==
+          doctest::Approx(shared ? -8.0 / 3.0 : -4.0 / 3.0));
+  }
+  check_vec(loads.resultant_n, {0.0, 0.0, -8.0});
 }
 
 TEST_CASE("prepare: disconnected and merely touching bodies are refused") {
@@ -800,8 +808,7 @@ TEST_CASE(
     sum[i % 3] += out.forces[i];
   check_vec(sum, out.resultant_n);
 
-  // Equal split over the 9 top nodes acts at their mean (the face centroid);
-  // the consistent pressure acts at the end-face centroid.
+  // Uniform traction and pressure act at the respective face centroids.
   const Vec3 m_force = cross({2.0, 1.0, 2.0}, force);
   const Vec3 m_push = cross({4.0, 1.0, 1.0}, push);
   check_vec(
@@ -837,6 +844,24 @@ TEST_CASE(
           doctest::Approx(-pressure * sel.node_area_mm2[i]));
     CHECK(alone.forces[n * 3 + 1] == 0.0);
     CHECK(alone.forces[n * 3 + 2] == 0.0);
+  }
+
+  // The resultant and moment alone miss redistribution between corners,
+  // edge nodes and the centre. Check both force components at every node.
+  REQUIRE_MESSAGE(
+      chudware::sim::resolve_boundary_selection(top, *mesh, "top", sel, error),
+      error);
+  REQUIRE_MESSAGE(chudware::sim::resolve_mechanical_load_case(
+                      json::array({loads[0]}), *mesh, alone, error),
+                  error);
+  REQUIRE(sel.area_mm2 == doctest::Approx(8.0));
+  REQUIRE(alone.selections.size() == 1u);
+  CHECK(alone.selections[0].nodes == sel.nodes);
+  for (std::size_t i = 0; i < sel.nodes.size(); ++i) {
+    const auto n = static_cast<std::size_t>(sel.nodes[i]);
+    const double share = sel.node_area_mm2[i] / sel.area_mm2;
+    for (int c = 0; c < 3; ++c)
+      CHECK(alone.forces[n * 3 + c] == doctest::Approx(force[c] * share));
   }
 }
 
