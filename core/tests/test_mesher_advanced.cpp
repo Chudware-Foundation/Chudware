@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 
 #include "sim/mesher.h"
+#include "sim/fea_prepare.h"
 #include "sim/fea_run.h"
 #include "environment_test_support.h"
 #include "util/resource_governor.h"
@@ -771,6 +772,34 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     CHECK(contact.at("contact_pressure_reliable").get<bool>());
     CHECK(resolution.at("resolved").get<bool>());
     CHECK(contact.at("contact_area_mm2").get<double>() > 0.0);
+}
+
+TEST_CASE("thin fins retain the full base and cooling faces at default fineness") {
+    auto sink = BRepPrimAPI_MakeBox(gp_Pnt(-48, -74, -2), 96, 148, 4).Shape();
+    for (int i = -7; i <= 7; ++i) {
+        auto fin = BRepPrimAPI_MakeBox(gp_Pnt(i * 6.0 - 0.8, -64, 2), 1.6, 128, 10).Shape();
+        sink = BRepAlgoAPI_Fuse(sink, fin).Shape();
+    }
+    const auto path = write_step(sink, "finned_sink");
+    for (int order : {1, 2}) {
+        std::string error;
+        const auto mesh = prepare_fea_mesh(
+            {{"step_path", path}, {"mesh_order", order}, {"fineness", 0.5}}, error);
+        REQUIRE_MESSAGE(mesh, error);
+        CHECK(mesh->nodes_per_elem == (order == 1 ? 4 : 10));
+        CHECK(mesh->unreferenced_nodes == 0);
+        // A volume error below 1% still lost 69 of 592 mm² on the +X film.
+        auto area = [&](const json& point, const json& normal) {
+            BoundarySelection selection;
+            const json face = {{"points", json::array({point})}, {"tol_mm", 100.0},
+                               {"face_normal", normal}, {"perp_tol_mm", 0.01}};
+            REQUIRE_MESSAGE(resolve_boundary_selection(face, *mesh, "face", selection, error), error);
+            return selection.area_mm2;
+        };
+        CHECK(area({0, 0, -2}, {0, 0, -1}) == doctest::Approx(96 * 148));
+        CHECK(area({48, 0, 0}, {1, 0, 0}) == doctest::Approx(4 * 148));
+        CHECK(area({0, 0, 12}, {0, 0, 1}) == doctest::Approx(15 * 1.6 * 128));
+    }
 }
 
 TEST_CASE("a through hole has a conforming mesh across a lattice retry") {

@@ -248,7 +248,7 @@ def _build_grid(board: dict, items: dict, resolution_mm: float | None) -> _Grid 
     res = float(resolution_mm) if resolution_mm else 0.0
     if res <= 0:
         res = min([DEFAULT_RESOLUTION_MM] + [w / 2.0 for w in widths if w > 0])
-        res = max(0.1, min(1.0, res))
+        res = max(0.05, min(1.0, res))
     margin = 2.0 * res + 1.0
     # snap the origin to a multiple of res so cell centres are deterministic
     # (res*(k+0.5)) regardless of the board's bounding box
@@ -733,6 +733,11 @@ def solve_pdn(board: dict, net: str, *,
         "hotspots": hotspots,
         "violations": violations,
         "unknown_sinks": unknown_sinks,   # refs with no current metadata (honest gap)
+        "load_a": float(-inj.sum()),      # 0 = nothing draws current, so nothing was tested
+        # Tracks under two cells wide: the grid cannot hold their width, so neither the drop
+        # nor the current density there is right.
+        "unresolved_tracks": sorted(str(t.get("id")) for t in items["tracks"]
+                                    if float(t.get("width", 0.25)) < 2 * grid.res - 1e-6),
         "i2r_map": i2r_map,
         "elapsed_s": round(time.time() - t0, 3),
     }

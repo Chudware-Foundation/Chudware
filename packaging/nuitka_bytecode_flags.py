@@ -69,6 +69,7 @@ _DATA = (
     "services/civil/data/culvert_hds5_coefficients.json",
     "services/civil/data/hydrology_nrcs_tables.json",
     "services/dag/templates/*.json",
+    "services/ecad/fab/capabilities.json",
     "services/ecad/fab/profiles/*.json",
     "services/ecad/fpga_devices/*.json",
     "services/parts/data/bolts/*.yaml",

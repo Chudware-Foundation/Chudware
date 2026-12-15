@@ -1,0 +1,23 @@
+{
+  "jlcpcb": {
+    "vendor": "JLCPCB",
+    "sources": ["https://jlcpcb.com/capabilities/pcb-capabilities", "https://jlcpcb.com/blog/via-aspect-ratio-critical-pcb-reliability (aspect_ratio only)"],
+    "read": "2026-12-15",
+    "classes": [
+      {"layers": [1, 2], "outer_copper_oz": 1, "limits": {"trace": 0.10, "space": 0.10, "via_drill": 0.15, "via_diameter": 0.25, "annular_via": 0.05, "annular_pad": 0.18, "hole_to_hole": 0.20, "edge_clearance": 0.20, "mask_dam": 0.10, "silk_width": 0.15, "silk_text_height": 1.0, "aspect_ratio": 10.0}},
+      {"layers": [4, 32], "outer_copper_oz": 1, "limits": {"trace": 0.09, "space": 0.09, "via_drill": 0.15, "via_diameter": 0.25, "annular_via": 0.05, "annular_pad": 0.15, "hole_to_hole": 0.20, "edge_clearance": 0.20, "mask_dam": 0.10, "silk_width": 0.15, "silk_text_height": 1.0, "aspect_ratio": 10.0}},
+      {"layers": [1, 2], "outer_copper_oz": 2, "limits": {"trace": 0.16, "space": 0.16, "via_drill": 0.15, "via_diameter": 0.25, "annular_via": 0.05, "annular_pad": 0.254, "hole_to_hole": 0.20, "edge_clearance": 0.20, "mask_dam": 0.20, "silk_width": 0.15, "silk_text_height": 1.0, "aspect_ratio": 10.0}},
+      {"layers": [4, 32], "outer_copper_oz": 2, "limits": {"trace": 0.15, "space": 0.15, "via_drill": 0.15, "via_diameter": 0.25, "annular_via": 0.05, "annular_pad": 0.254, "hole_to_hole": 0.20, "edge_clearance": 0.20, "mask_dam": 0.20, "silk_width": 0.15, "silk_text_height": 1.0, "aspect_ratio": 10.0}}
+    ]
+  },
+  "oshpark": {
+    "vendor": "OSH Park",
+    "sources": ["https://docs.oshpark.com/services/two-layer/", "https://docs.oshpark.com/services/two-layer-hhdc", "https://docs.oshpark.com/services/four-layer/"],
+    "read": "2026-12-15",
+    "classes": [
+      {"layers": [2, 2], "outer_copper_oz": 1, "limits": {"trace": 0.1524, "space": 0.1524, "via_drill": 0.254, "annular_via": 0.127, "annular_pad": 0.127, "edge_clearance": 0.381}},
+      {"layers": [2, 2], "outer_copper_oz": 2, "limits": {"trace": 0.1524, "space": 0.1524, "via_drill": 0.254, "annular_via": 0.127, "annular_pad": 0.127, "edge_clearance": 0.381}},
+      {"layers": [4, 4], "outer_copper_oz": 1, "limits": {"trace": 0.127, "space": 0.127, "via_drill": 0.254, "annular_via": 0.1016, "annular_pad": 0.1016, "edge_clearance": 0.381, "mask_dam": 0.1016, "silk_width": 0.127}}
+    ]
+  }
+}

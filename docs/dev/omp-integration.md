@@ -259,7 +259,8 @@ registry, role, policy and mode; remembered loads are not authorization. Bind th
 to the conversation, canonical workspace and credential owner. An official fork
 may adopt inherited selections only within the same workspace/credential authority,
 then records its own conversation and runtime identity. Another conversation
-opening the same journal cannot claim those selections.
+opening the same journal cannot claim those selections: it starts without them, and
+tools it enables last for its live session only, leaving the saved record untouched.
 
 GUI-owned legacy journals migrate only successful, structured `enable_tools`
 result metadata on the active branch, after matching the GUI link, journal,

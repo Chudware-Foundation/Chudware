@@ -189,20 +189,6 @@ double net_class_clearance(const json& board, const json& net) {
     return 0.0;
 }
 
-double pair_clearance(const json& board, const json& net_a, const json& net_b) {
-    double g = 0.0;
-    if (board.contains("rules") && board["rules"].is_object())
-        g = getf(board["rules"].contains("clearance") ? board["rules"]["clearance"] : json(0.0));
-    json ca = net_class_of(board, net_a);
-    json cb = net_class_of(board, net_b);
-    if (!ca.is_null() && ca == cb && ca.is_string() && board.contains("net_classes") &&
-        board["net_classes"].is_object() && board["net_classes"].contains(ca.get<std::string>())) {
-        const json& nc = board["net_classes"][ca.get<std::string>()];
-        if (nc.is_object() && nc.contains("clearance")) return std::max(getf(nc["clearance"]), g);
-    }
-    return g;
-}
-
 // ---- thermal relief ----
 
 struct ThermalPad {
@@ -655,7 +641,7 @@ json fill_zone(const json& board, const json& zone, double resolution) {
         if (same_net(s.net, net)) continue;
         // The mask is tested at cell centres but the copper is the whole cell, whose corner
         // is half a diagonal nearer; without that the pour breaks the rule it is poured to.
-        double req = std::max(base_clear, pair_clearance(board, net, s.net));
+        double req = std::max(base_clear, net_class_clearance(board, s.net));
         if (req > 0) req += res * 0.70711;
         const CellRect cells = clearance_cells(s, req, cx, cy, res);
         for (int r = cells.rows.begin; r < cells.rows.end; ++r)

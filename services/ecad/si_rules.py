@@ -3,13 +3,13 @@
 Advisory SI verification in the same spirit as :mod:`services.ecad.drc`: pure functions,
 never mutate the board, deterministic sorted output, violations in the PCB-contract shape
 (``{"rule", "severity", "locs", "items", "message"}``). Reuses the validated IPC-2141A closed
-forms in :mod:`services.ecad.impedance` for every delay/impedance number.
+forms in :mod:`services.ecad.impedance` for via-stub delay.
 
 HONESTY (stated in tool output too — see :data:`LIMITATIONS`): these are closed-form and
-topological heuristics, NOT a 2-D/3-D field solver and NOT an IBIS/behavioural simulation.
+topological heuristics plus a 2-D cross-section solver, NOT an IBIS/behavioural simulation.
 They catch the classic layout mistakes (mismatched byte lanes, missing terminations, long via
 stubs, unescapable BGA pads) with the same fidelity a careful reviewer's spreadsheet would —
-they do not predict eye diagrams, crosstalk, or SSN.
+they do not predict eye diagrams or SSN.
 
 Net-class schema extension (ADDITIVE keys on ``board['net_classes'][<name>]`` — the same
 entries ``stackup.apply_solution`` writes ``track_width``/``diff_gap``/via dims into; a class
@@ -32,7 +32,10 @@ with none of these keys behaves exactly as before):
                           exceeds ``rise_time_ps / 3`` (the common tr/3 reflection heuristic).
 
 Rule ids emitted: ``si_match_length``, ``si_pair_skew``, ``si_termination``, ``si_via_stub``,
-``si_bga_via_in_pad``, ``si_bga_escape``, ``si_bga_congestion``.
+``si_bga_via_in_pad``, ``si_bga_escape``, ``si_bga_congestion``, and from
+:mod:`services.ecad.board_em` ``si_impedance``, ``si_uncontrolled``, ``si_return_path``,
+``si_return_via``, ``si_crosstalk`` (class keys ``z0_target``, ``z0_type``, ``z0_tol_pct``,
+``max_crosstalk``).
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from services.ecad import schema
+from services.ecad import board_em, fab_check, schema
 from services.ecad.impedance import (
     _delay_ps_per_mm,
     _stackup_geometry,
@@ -49,8 +52,9 @@ from services.ecad.impedance import (
 
 # Honest statement of scope, returned verbatim by run_sicheck + the MCP tool.
 LIMITATIONS: list[str] = [
-    "Closed-form / heuristic checks only: IPC-2141A quasi-static impedance + geometric "
-    "topology. NOT a 2-D/3-D field solver — no crosstalk, no return-path, no SSN analysis.",
+    "Impedance, coupling and loss come from a 2-D cross-section solver: no bends, vias, "
+    "connectors, plane resonance or dispersion, and no SSN analysis.",
+    "Crosstalk is the weak-coupling estimate for one aggressor between matched ends.",
     "No IBIS / behavioural driver models: termination checks are presence/topology only "
     "(a resistor footprint in the right place), not a waveform simulation.",
     "Length matching compares routed copper length; it does not model pad/package delay "
@@ -533,18 +537,40 @@ def set_net_class(board: dict, name: str, params: dict | None = None,
     ``params`` keys are merged ADDITIVELY into ``board['net_classes'][name]`` — this is the
     same schema stackup.apply_solution writes (track_width/diff_gap/via_*), extended with the
     SI keys documented in this module (match_tolerance_mm, pair_skew_mm, termination,
-    rise_time_ps). Unknown keys are stored as-is (forward-compatible).
+    rise_time_ps) and in :data:`CLASS_KEYS`. ``interface`` fills in that interface's targets
+    from :data:`INTERFACES`; explicit params win. An unknown key or a non-positive number raises
+    ``ValueError``: stored silently, it would look like a rule that passed. ``voltage_v`` raises
+    the class clearance to its IPC-2221 spacing.
 
     ``nets`` are assigned to the class (created in ``board['nets']`` if new — same behaviour
     as stackup.apply_solution's net_map).
 
     Returns ``{"class": name, "params": <merged entry>, "assigned": [nets...]}``.
     """
+    params = dict(params or {})
+    unknown = sorted(set(params) - CLASS_KEYS)
+    if unknown:
+        raise ValueError(f"unknown net-class keys {unknown}; use {', '.join(sorted(CLASS_KEYS))}")
+    if params.get("interface") is not None:
+        interface = str(params["interface"]).lower()
+        if interface not in INTERFACES:
+            raise ValueError(f"unknown interface {interface!r}; known: {', '.join(INTERFACES)}. "
+                             "For others set z0_target, z0_type, pair_skew_mm from the datasheet")
+        params = {**INTERFACES[interface], **params, "interface": interface}
+    for key in CLASS_KEYS - {"termination", "z0_type", "interface"}:
+        value = params.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or not math.isfinite(value) or value < 0
+                                  or (value == 0 and key not in ("clearance", "diff_gap"))):
+            raise ValueError(f"net class {name!r}: {key} must be a positive number, got {value!r}")
+    if params.get("z0_type") not in (None, "se", "diff"):
+        raise ValueError("z0_type must be 'se' or 'diff'")
     ncs = board.setdefault("net_classes", {})
     entry = dict(ncs.get(name, {}))
-    for k, v in (params or {}).items():
+    for k, v in params.items():
         entry[k] = v
     ncs[name] = entry
+    fab_check.apply_voltage(board, name, coated=bool((board.get("rules") or {}).get("coated")))
 
     assigned: list[str] = []
     if nets:
@@ -556,6 +582,46 @@ def set_net_class(board: dict, name: str, params: dict | None = None,
                 board.setdefault("nets", []).append({"name": net, "class": name})
             assigned.append(net)
     return {"class": name, "params": entry, "assigned": assigned}
+
+
+#: Every key a net class may carry; a misspelt one would silently check nothing.
+CLASS_KEYS = frozenset({
+    "clearance", "track_width", "via_diameter", "via_drill", "diff_gap", "diff_width",
+    "match_tolerance_mm", "pair_skew_mm", "termination", "rise_time_ps", "z0_target", "z0_type",
+    "z0_tol_pct", "max_crosstalk", "voltage_v", "current_a", "temp_rise_c", "interface"})
+
+#: Routing targets per interface, from layout guides (not the interface specifications):
+#: TI SPRAAR7 (https://www.ti.com/lit/pdf/spraar7) and TI SNLA387 (https://ti.com/lit/pdf/snla387).
+INTERFACES = {
+    "usb2": {"z0_target": 90.0, "z0_type": "diff", "z0_tol_pct": 10.0, "pair_skew_mm": 1.27},
+    "usb3": {"z0_target": 90.0, "z0_type": "diff", "z0_tol_pct": 7.0, "pair_skew_mm": 0.127},
+    "pcie": {"z0_target": 100.0, "z0_type": "diff", "z0_tol_pct": 10.0, "pair_skew_mm": 0.127},
+    "ethernet_1000": {"z0_target": 100.0, "z0_type": "diff", "z0_tol_pct": 10.0,
+                      "pair_skew_mm": 0.508},
+    "ethernet_100": {"z0_target": 100.0, "z0_type": "diff", "z0_tol_pct": 10.0,
+                     "pair_skew_mm": 1.27},
+    "mii": {"z0_target": 50.0, "z0_type": "se", "z0_tol_pct": 10.0, "match_tolerance_mm": 1.27},
+    "gmii": {"z0_target": 50.0, "z0_type": "se", "z0_tol_pct": 10.0, "match_tolerance_mm": 0.508},
+}
+
+
+def _unchecked_declarations(board: dict) -> list[str]:
+    """Class rules that had nothing to act on. Each would otherwise read as a pass."""
+    out: list[str] = []
+    for name, nets in _class_nets(board).items():
+        entry = (board.get("net_classes") or {}).get(name) or {}
+        if entry.get("match_tolerance_mm") is not None or entry.get("pair_skew_mm") is not None:
+            bare = [net for net in nets if net_length_mm(board, net) <= 0]
+            if bare:
+                out.append(f"class {name!r} length rules: not routed: {', '.join(bare)}")
+        if entry.get("pair_skew_mm") is not None and not infer_pairs(nets):
+            out.append(f"class {name!r} pair_skew_mm: no _P/_N, +/- or P/N pair among its nets")
+        driver = (entry.get("termination") or {}).get("driver_ref") \
+            if isinstance(entry.get("termination"), dict) else None
+        if driver and _fp_by_ref(board, str(driver)) is None:
+            out.append(f"class {name!r} termination: driver_ref {driver!r} is not on the board, "
+                       "so the resistor's distance was not checked")
+    return out
 
 
 # ────────────────────────────────────────────────────── entry point
@@ -571,22 +637,32 @@ def run_sicheck(board: dict) -> dict:
 
         {"violations": [Violation...],      # PCB-contract shape, sorted
          "match_report": {group: {...per-net length/delta table...}},
+         "impedance": [...],                # one row per net or pair with a z0_target
+         "unchecked": [str, ...],           # declared rules the board gave no data for: not passes
          "limitations": [str, ...]}         # honest scope statement — surface to the user
     """
     if not schema.is_board(board):
-        return {"violations": [], "match_report": {}, "limitations": list(LIMITATIONS)}
+        return {"violations": [], "match_report": {}, "impedance": [],
+                "unchecked": ["not a board document"], "limitations": list(LIMITATIONS)}
 
     violations: list[dict] = []
     match_v, match_report = check_match_groups(board)
     violations.extend(match_v)
+    pairs = infer_pairs([n["name"] for n in board.get("nets", [])
+                         if isinstance(n, dict) and n.get("name")])
+    impedance_v, unchecked, impedance = board_em.check_targets(board, pairs)
+    return_v, return_unchecked = board_em.check_return_path(board)
+    crosstalk_v, crosstalk_unchecked = board_em.check_crosstalk(board, pairs)
+    violations += impedance_v + return_v + crosstalk_v
+    unchecked += return_unchecked + crosstalk_unchecked + _unchecked_declarations(board)
     violations.extend(check_termination(board))
     violations.extend(check_via_stubs(board))
     violations.extend(check_bga_fanout(board))
 
     violations.sort(key=lambda v: (v["rule"], v["severity"], tuple(v["items"]),
                                    tuple(tuple(loc) for loc in v["locs"]), v["message"]))
-    return {"violations": violations, "match_report": match_report,
-            "limitations": list(LIMITATIONS)}
+    return {"violations": violations, "match_report": match_report, "impedance": impedance,
+            "unchecked": unchecked, "limitations": list(LIMITATIONS)}
 
 
 if __name__ == "__main__":  # pragma: no cover - smoke

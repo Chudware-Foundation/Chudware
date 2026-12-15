@@ -299,7 +299,7 @@ def test_limitations_always_stated_and_output_deterministic():
     res2 = si_rules.run_sicheck(b)
     assert res1 == res2
     assert res1["limitations"] == si_rules.LIMITATIONS
-    assert any("field solver" in s for s in res1["limitations"])
+    assert any("cross-section solver" in s for s in res1["limitations"])
     assert any("IBIS" in s for s in res1["limitations"])
 
 

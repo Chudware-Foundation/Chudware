@@ -225,10 +225,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "ecad_check_impedance": {
         "prompt_note": (
-            "Omit net_or_ref to scan all routed nets for "
-            "controlled-impedance candidates. Same IPC-2141A models "
-            "ecad_stackup_solve inverts, so solved traces read back "
-            "on-target."
+            "Solves every routed segment; omit net_or_ref to scan all "
+            "nets. Passes only with filled plane copper under the trace. "
+            "Enter the fab's Er, mask and etch with ecad_set_board_specs."
         ),
     },
     "ecad_design": {
@@ -242,8 +241,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "ecad_export": {
         "prompt_note": (
             "KiCad CLI generates fabrication outputs and STEP. Use "
-            "ecad_export(kind='gerber', path=..., opts=None) after checking "
-            "the board; opts passes export options through to KiCad."
+            "ecad_export(kind='gerber', path=..., opts=None); fabrication "
+            "kinds run DRC and DFM first and are refused on errors. "
+            "allow_errors=True only when the user accepts them."
         ),
     },
     "ecad_fill_zones": {
@@ -311,8 +311,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "ecad_run_dfm": {
         "prompt_note": (
             "Fab-readiness pass once DRC is clean; fix courtyard_overlap "
-            "first, then drill_min. Advisory — warnings never block "
-            "editing."
+            "first, then drill_min. Set the board house first with "
+            "ecad_set_board_specs; `unchecked` entries are not passes."
         ),
     },
     "ecad_run_drc": {
@@ -345,8 +345,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "ecad_run_sicheck": {
         "prompt_note": (
             "Fires only from ecad_set_net_class declarations — declare "
-            "match/skew/termination first or nothing runs. Heuristics, not "
-            "a field solver."
+            "z0_target/rise_time/match/skew/termination first or nothing "
+            "runs. `unchecked` entries mean incomplete, not passed."
+        ),
+    },
+    "ecad_set_board_specs": {
+        "prompt_note": (
+            "Call before routing with the board house and any Er, loss "
+            "tangent, copper, mask or etch figures it publishes; every DRC, "
+            "DFM and impedance check then uses them. Never invent figures."
         ),
     },
     "ecad_set_net_class": {

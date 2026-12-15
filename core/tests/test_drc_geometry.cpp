@@ -223,6 +223,20 @@ TEST_CASE("a pour keeps its clearance to circles boxes and segments and no more 
     }
 }
 
+TEST_CASE("a pour keeps the larger class clearance of the copper it surrounds") {
+    json b = board();
+    b["net_classes"]["hv"] = json{{"clearance", 0.8}};
+    b["nets"][3]["class"] = "hv";
+    add_pad(b, pad("p1", "VCC", 0.0, 0.0, 1.0));
+    const json z = zone("z1", "GND", -4.0, -4.0, 4.0, 4.0);
+    b["zones"].push_back(z);
+    b["zones"][0]["filled_polys"] = fill_zone(b, z, 0.1);
+    REQUIRE(!b["zones"][0]["filled_polys"].empty());
+    CHECK(!has_rule(run_drc(b), "zone_clearance"));
+    b["net_classes"]["hv"]["clearance"] = 1.1;
+    CHECK(has_rule(run_drc(b), "zone_clearance"));
+}
+
 TEST_CASE("zone thermal clipping retains pad copper and all four spokes") {
     json b = board();
     json p = pad("p1", "GND", -0.5, -0.5, 1.0);
@@ -398,6 +412,28 @@ TEST_CASE("net-class track width is a DRC minimum") {
                                   {"p2", json::array({5.0, 0.0})}});
 
     CHECK(has_rule(run_drc(b), "track_width"));
+}
+
+TEST_CASE("nets of different classes keep the larger class clearance") {
+    json b = board();
+    b["rules"]["clearance"] = 0.1;
+    b["net_classes"]["hv"] = json{{"clearance", 0.6}};
+    b["net_classes"]["fine"] = json{{"clearance", 0.05}};
+    b["nets"][0]["class"] = "hv";
+    b["nets"][1]["class"] = "fine";
+    b["nets"][2]["class"] = "fine";
+    const auto add = [&](const char* id, const char* net, double y) {
+        b["tracks"].push_back(json{{"id", id}, {"net", net}, {"layer", "F.Cu"}, {"width", 0.2},
+                                   {"kind", "segment"}, {"p1", json::array({0.0, y})},
+                                   {"p2", json::array({10.0, y})}});
+    };
+    add("t1", "A", 0.0);
+    add("t2", "B", 0.7);   // 0.5 mm of air
+    CHECK(has_rule(run_drc(b), "clearance"));
+    b["tracks"][1]["p1"][1] = b["tracks"][1]["p2"][1] = 0.85;
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    add("t3", "GND", 1.12);   // 0.07 mm between two nets of the 0.05 mm class
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
 }
 
 TEST_CASE("net-class via diameter is a DRC minimum") {

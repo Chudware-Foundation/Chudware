@@ -23,6 +23,12 @@ namespace chudware::platform {
 //   Wasm     always "" — a browser tab has no executable image
 std::string executablePath();
 
+// Linux: the file mapped at `symbol`, i.e. the module that holds it; "" elsewhere or when
+// unknown. The packaged engine is loaded through /proc/self/fd/N and N is closed after
+// dlopen, so dladdr keeps that stale spelling while the mapping names the real library.
+// Pass the address of a symbol with internal linkage in the calling file.
+std::string mappedModulePath(const void* symbol);
+
 // True when Windows started this process from an installed MSIX package (the Microsoft Store
 // build). Windows then owns updates, the install folder is read-only and versioned, and other
 // programs cannot run anything inside it. Always false on other systems.
