@@ -2,6 +2,26 @@
 // navigation, popups, downloads, cookies and what pages are kept from doing.
 // Exits with 77 (skipped) on a PC without the WebView2 Runtime.
 #include <winsock2.h>
+#include <cstddef>
+#include <objbase.h>
+#include <WebView2.h>
+
+// Pass a fixed-version folder to both real loader calls in the missing-runtime
+// child. The hosted Windows runner still found a runtime with only the
+// environment override. All other cases use the installed runtime.
+namespace ui::webview2 {
+namespace {
+PCWSTR testRuntimeFolder = nullptr;
+HRESULT GetAvailableCoreWebView2BrowserVersionString(std::nullptr_t, LPWSTR* version) {
+    return ::GetAvailableCoreWebView2BrowserVersionString(testRuntimeFolder, version);
+}
+HRESULT CreateCoreWebView2EnvironmentWithOptions(
+    std::nullptr_t, PCWSTR data, ICoreWebView2EnvironmentOptions* options,
+    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* ready) {
+    return ::CreateCoreWebView2EnvironmentWithOptions(testRuntimeFolder, data, options, ready);
+}
+}  // namespace
+}  // namespace ui::webview2
 
 // Compiled in, to reach the WebView behind a Browser and play the user in its page.
 #include "ui/widgets/webview2/webview2_browser.cpp"
@@ -303,11 +323,17 @@ int main(int argc, char** argv) {
     _putenv_s("CHUDWARE_CEF_CACHE_ROOT", root.string().c_str());
 
     if (mode == "missing") {
+        const fs::path missing = root / "empty-runtime";
+        fs::create_directories(missing);
+        testRuntimeFolder = missing.c_str();
         check(!runtimeProblem().empty(), "a missing runtime is reported");
         std::printf("      %s\n", runtimeProblem().c_str());
         Browser browser(testWindow(), "web", {});
-        browser.navigate("https://example.com");
-        check(waitFor([&] { return !browser.error().empty(); }) && !browser.starting(), "and using it anyway fails cleanly");
+        Site site;
+        browser.navigate(site.url("/one"));
+        check(waitFor([&] { return !browser.error().empty() || browser.active(); }) &&
+              !browser.error().empty() && !browser.starting() && !browser.impl().top(),
+              "and using it anyway fails before opening a page");
         bool ok = true;
         check(cookies(browser, &ok).empty() && !ok, "there is nothing to export");
         return failures;
@@ -361,9 +387,7 @@ int main(int argc, char** argv) {
         check(profileExists("vendor-one") && !profileExists("vendor-three"), "used profiles are found on disk");
     }
     check(child(L"restarted") == 0, "restart");
-    _putenv_s("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "C:\\does-not-exist");
     check(child(L"missing") == 0, "missing runtime");
-    _putenv_s("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "");
     {
         Browser one(window, "vendor-one", {}), web(window, "web", {});
         web.navigate(site.url("/cookies"));
