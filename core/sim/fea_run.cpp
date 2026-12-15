@@ -516,7 +516,7 @@ bool validate_faceset_input(const json& fs, std::string& error) {
         return false;
     }
     if (fs.contains("facesets")) {
-        for (const char* key : {"points", "tol_mm", "perp_tol_mm", "face_normal", "surface"}) {
+        for (const char* key : {"points", "tol_mm", "perp_tol_mm", "face_normal", "plane_edges", "surface"}) {
             if (fs.contains(key)) {
                 error = std::string("compound faceset cannot contain ") + key +
                         "; geometry belongs on each terminal faceset";
@@ -588,6 +588,21 @@ bool validate_faceset_input(const json& fs, std::string& error) {
         if (!std::isfinite(norm2) || !(norm2 > 0.0)) {
             error = "faceset face_normal must be non-zero";
             return false;
+        }
+    }
+    if (fs.contains("plane_edges")) {
+        const json& edges = fs["plane_edges"];
+        if (!fs.contains("face_normal") || fs.contains("surface") ||
+            !edges.is_array() || edges.empty()) {
+            error = "faceset plane_edges requires a plane normal and boundary edges";
+            return false;
+        }
+        for (const auto& line : edges) {
+            if (!line.is_array() || line.size() < 2 ||
+                !std::all_of(line.begin(), line.end(), finite_vec3_json)) {
+                error = "faceset plane_edges requires polylines of finite 3-vectors";
+                return false;
+            }
         }
     }
     if (fs.contains("surface")) {
@@ -1321,10 +1336,17 @@ struct FacesetPlane {
     std::array<double, 3> normal{};
     double offset = 0.0;
 };
+struct PlanarTrim {
+    struct Segment { double x, y, y2, dx, dy, length2, eps; };
+    int u = 0, v = 1;
+    std::vector<Segment> segments;
+    bool contains(const double* point) const;
+};
 struct FacesetFacetGroup {
     std::vector<int> nodes;
     FacesetSurface surface;
     FacesetPlane plane;  // flat faces that carry their normal
+    PlanarTrim trim;
 };
 using FacesetFacetGroups = std::vector<FacesetFacetGroup>;
 FacesetFacetGroups compound_faceset_groups(const json& fs,
@@ -1577,7 +1599,10 @@ void add_midside_face_nodes(const std::vector<int>& tets, int nodes_per_elem,
             if (!node_set.count(a) || !node_set.count(b)) continue;
             if (!groups.empty() &&
                 std::none_of(groups.begin(), groups.end(), [&](const auto& group) {
-                    return std::binary_search(group.nodes.begin(), group.nodes.end(), a) &&
+                    // A trimmed plane already supplied its whole exterior facets.
+                    // Endpoints alone could bridge a hole or a reentrant corner.
+                    return group.trim.segments.empty() &&
+                           std::binary_search(group.nodes.begin(), group.nodes.end(), a) &&
                            std::binary_search(group.nodes.begin(), group.nodes.end(), b);
                 })) continue;
             node_set.insert(el[ee[0]]);
@@ -2162,6 +2187,46 @@ bool faceset_plane(const nlohmann::json& fs, FacesetPlane& out) {
     return true;
 }
 
+// Project onto the coordinate plane with the greatest area. A ray crosses
+// all wires, so inner loops remove holes and no winding convention is needed.
+// Keep nodes on the trim, including the chord error of a sampled curved edge.
+PlanarTrim planar_trim(const json& edges, const std::array<double, 3>& normal) {
+    PlanarTrim trim;
+    int drop = 0;
+    for (int i = 1; i < 3; ++i)
+        if (std::abs(normal[i]) > std::abs(normal[drop])) drop = i;
+    const int u = trim.u = (drop + 1) % 3;
+    const int v = trim.v = (drop + 2) % 3;
+    for (const auto& line : edges) {
+        const double eps = line.size() == 2 ? 1e-6 : 0.001;
+        for (size_t i = 1; i < line.size(); ++i) {
+            const double x = line[i - 1][u].get<double>(), y = line[i - 1][v].get<double>();
+            const double dx = line[i][u].get<double>() - x;
+            const double y2 = line[i][v].get<double>(), dy = y2 - y;
+            const double length2 = dx * dx + dy * dy;
+            if (length2 > 0.0) trim.segments.push_back({x, y, y2, dx, dy, length2, eps});
+        }
+    }
+    return trim;
+}
+
+bool PlanarTrim::contains(const double* point) const {
+    const double x = point[u], y = point[v];
+    bool inside = false;
+    for (const auto& s : segments) {
+        const double a = x - s.x, b = y - s.y;
+        if (b < std::min(0.0, s.dy) - s.eps || b > std::max(0.0, s.dy) + s.eps ||
+            a > std::max(0.0, s.dx) + s.eps) continue;
+        if (a >= std::min(0.0, s.dx) - s.eps) {
+            const double t = std::clamp((a * s.dx + b * s.dy) / s.length2, 0.0, 1.0);
+            const double du = a - t * s.dx, dv = b - t * s.dy;
+            if (du * du + dv * dv <= s.eps * s.eps) return true;
+        }
+        if ((s.y > y) != (s.y2 > y) && a < b * s.dx / s.dy) inside = !inside;
+    }
+    return inside;
+}
+
 // The label a refusal can hand back to the caller. A mesh ordinal is useless to
 // act on and, worse, MISLEADING: the MCP layer expands one face query into as
 // many facesets as it matched, so `fixtures[3]` in the study is not fixtures[3]
@@ -2223,10 +2288,17 @@ std::vector<int> faceset_membership(const nlohmann::json& fs,
             std::array<double, 3> fn{};
             double perp_tol = 0.0;
             const bool has_fn = faceset_normal_local(fs, fn, perp_tol);
-            if (has_fn)
+            if (has_fn) {
                 ids = nodes_in_faceset(points, sample, tol, fn.data(), perp_tol);
-            else
+                if (fs.contains("plane_edges")) {
+                    const auto trim = planar_trim(fs["plane_edges"], fn);
+                    ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int id) {
+                        return !trim.contains(&points[3 * size_t(id)]);
+                    }), ids.end());
+                }
+            } else {
                 ids = nodes_in_faceset(points, sample, tol, nullptr, 0.0);
+            }
         }
     }
     {
@@ -2246,13 +2318,19 @@ namespace {
 FacesetFacetGroups compound_faceset_groups(const json& fs,
                                           const std::vector<double>& points) {
     FacesetFacetGroups groups;
-    if (!fs.contains("facesets")) return groups;
-    groups.reserve(fs["facesets"].size());
-    for (const auto& child : fs["facesets"]) {
+    auto append = [&](const json& child) {
         FacesetFacetGroup group;
         group.nodes = faceset_membership(child, points);
         if (!faceset_surface(child, group.surface)) faceset_plane(child, group.plane);
+        if (group.plane.valid && child.contains("plane_edges"))
+            group.trim = planar_trim(child["plane_edges"], group.plane.normal);
         groups.push_back(std::move(group));
+    };
+    if (fs.contains("facesets")) {
+        groups.reserve(fs["facesets"].size());
+        for (const auto& child : fs["facesets"]) append(child);
+    } else if (fs.contains("plane_edges")) {
+        append(fs);
     }
     return groups;
 }
@@ -2288,6 +2366,8 @@ FacetFit facet_fit(const FacesetFacetGroup& target, const std::vector<double>& p
     const double alignment = std::fabs(normal[0] * want[0] + normal[1] * want[1] +
                                        normal[2] * want[2]) / norm;
     if (alignment < 0.5) return FacetFit::kOff;
+    // All three corners can be on the boundary of a hole.
+    if (!target.trim.segments.empty() && !target.trim.contains(center)) return FacetFit::kOff;
     const double reach = std::max(0.1, 0.15 * std::sqrt(norm));
     for (int i = 0; i < corners; ++i) {
         const double* p = &points[static_cast<size_t>(element[face[i]]) * 3];
@@ -2375,15 +2455,21 @@ std::vector<int> boundary_faceset_membership(
                 // chamfer can have a radial normal and a midside node within tolerance
                 // while one corner lies off the face: do not let that facet admit it.
                 const bool curved = target.surface.kind != FacesetSurface::kNone;
-                if (curved && corners_in < corners_per_face) continue;
+                const bool trimmed = !target.trim.segments.empty();
+                if ((curved || trimmed) && corners_in < corners_per_face) continue;
                 const FacetFit fit =
                     facet_fit(target, points, element, table, corners_per_face);
-                if (curved && fit == FacetFit::kOff) continue;
+                if ((curved || trimmed) && fit == FacetFit::kOff) continue;
                 auto& into = fit == FacetFit::kOn ? on[t] : nearby[t];
                 auto take = [&](int node) { if (selected(node)) into.insert(node); };
                 for (int i = 0; i < corners_per_face; ++i) take(element[table[i]]);
-                if (nodes_per_elem == 10)
-                    for (int i = 0; i < 3; ++i) take(element[kTetFaces[face].mid[i]]);
+                if (nodes_per_elem == 10) {
+                    for (int i = 0; i < 3; ++i) {
+                        const int mid = element[kTetFaces[face].mid[i]];
+                        // A chord midpoint may lie just inside a circular bore.
+                        if (trimmed || selected(mid)) into.insert(mid);
+                    }
+                }
             }
         }
     }
@@ -2392,9 +2478,8 @@ std::vector<int> boundary_faceset_membership(
         const auto& chosen = on[t].empty() ? nearby[t] : on[t];
         boundary.insert(chosen.begin(), chosen.end());
     }
-    ids.erase(std::remove_if(ids.begin(), ids.end(),
-                             [&](int id) { return !boundary.count(id); }),
-              ids.end());
+    ids.assign(boundary.begin(), boundary.end());
+    std::sort(ids.begin(), ids.end());
     return ids;
 }
 
@@ -6165,7 +6250,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                             {"error", "fea_thermal: load " + std::to_string(i) +
                                           " resolved to 0 mesh nodes"}};
             std::vector<std::size_t> exterior_face_ids;
-            if (faces.contains("facesets")) {
+            if (!groups.empty()) {
                 const std::unordered_set<int> node_set(ids.begin(), ids.end());
                 std::string fold_detail;
                 const double area = visit_selected_boundary_faces<false>(

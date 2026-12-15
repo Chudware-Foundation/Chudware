@@ -401,11 +401,11 @@ nlohmann::json doc_render_contact_sheet(const std::string& doc_id, const std::st
 // {"ok": bool, "path", "visible", "hidden"}. Fail-soft on a non-drawing doc / no views.
 nlohmann::json drawing_render_png(const std::string& doc_id, const std::string& out_path);
 
-// doc_face_points: resolve the face `selector` (kind=="face") against the LAST body's
-// faces and sample that face's triangulation nodes in WORLD space, down-sampled to at
-// most `max_n` points (uniform stride). Returns {"points": [[x,y,z],...], "tol_mm":
-// max(0.5, diag*0.02)}. Throws OpError on a non-face selector / no bodies / a dangling
-// face / no triangulation nodes (falling back to the selector centroid first).
+// Resolve a face across all bodies. Return at most max_n > 0 world-space samples
+// in "points" and a search radius in "tol_mm". For planar faces "face_normal"
+// and "plane_edges" (one world-space polyline per edge, including inner wires)
+// bound the selection independently of the point sampling density. Pass these
+// through to the solver along with any analytic surface and tolerance hints.
 nlohmann::json doc_face_points(const std::string& doc_id, const nlohmann::json& selector,
                                int max_n = 400);
 

@@ -93,7 +93,7 @@ struct EdgePolyline {
     std::vector<std::array<double, 3>> points;
     bool closed = false;
 };
-EdgePolyline sample_edge_polyline(const TopoDS_Edge& edge);
+EdgePolyline sample_edge_polyline(const TopoDS_Edge& edge, double chord_mm = 0.05);
 
 // The result of resolving a list of face selectors against a body: the unique faces
 // that resolved, plus one human-readable reason string per dangling selector.

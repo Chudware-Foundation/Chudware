@@ -16754,6 +16754,7 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
 
     if (!selector.is_object() || selector.value("kind", std::string()) != "face")
         throw OpError("invalid_op", "face_points requires a face selector");
+    if (max_n <= 0) throw OpError("invalid_op", "face_points requires a positive max_n");
 
     // Resolve against the WHOLE document (asm-fea) — every body of a multi-body/assembly
     // doc, not bodies[-1]. Selector centroid/area scoring pins the exact face, so a GUI
@@ -16825,28 +16826,10 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
         }
     }
 
-    // Z1 FIX: For flat (planar) faces, OCCT's BRepMesh_IncrementalMesh only produces
-    // the 4 boundary corners as triangulation nodes (chord deviation on a plane is 0 for
-    // any interior point, so the mesher adds no interior nodes). When these 4 corners are
-    // the only sample points, the proximity search in nodes_in_faceset uses a tol based on
-    // the body diagonal (~2mm for a 101mm bar) — too small to reach the face center
-    // (7.07mm away for a 10×10mm face) — so most gmsh mesh nodes on the end face are
-    // EXCLUDED. With only 4 corner sample nodes picked, the work-consistent force
-    // distribution concentrates the full 10000N into 4 instead of ~300 nodes → ~21×
-    // stress spike (original bug), or with add_midside_face_nodes it still gives
-    // corner-biased BCs → wrong stress.
-    //
-    // FIX: For planar faces, export the face normal vector alongside the sample points.
-    // The solver (nodes_in_faceset_with_normal in fea_run.cpp) splits the proximity check
-    // into (a) normal-direction distance < perp_tol_mm (tight: 1.5mm — any gmsh node
-    // ON this face passes; a node on the OPPOSITE face of a 5mm plate is 5mm away →
-    // rejected) and (b) in-plane distance < tol_mm (large: half of face diagonal — covers
-    // the entire face surface). This is the ONLY correct fix for the thin-plate case
-    // (Z2): a 100×100mm face with 100/2 = 50mm in-plane tol but only 1.5mm normal tol
-    // correctly includes the 100×100 fixture face but excludes the top face 5mm away.
-    // The face normal vector is added as "face_normal": [nx, ny, nz] in the response and
-    // read by fea_run.cpp's resolve_faceset_samples(). Falls back to old Euclidean tol
-    // when no normal is present (backward compat — e.g. manually-constructed studies).
+    // Planar triangulations can contain hundreds of points, all on the rim.
+    // Pass the plane independently of sample count and keep its trims so a
+    // broad in-plane reach cannot include a different coplanar patch.
+    json plane_edges = json::array();
     std::optional<std::array<double, 3>> face_normal;
     json surface_desc;  // analytic surface for CURVED faces (C2 fix — see fea_run.h)
     double tol_mm = std::max(0.5, diag * 0.02);  // default: old formula for curved faces
@@ -16932,26 +16915,36 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
             // bleed deep into the sibling face. The tight analytic perp test carries the
             // off-surface rejection either way.
             tol_mm = std::max(tol_mm, 1.25 * max_step);
-        } else if (stype == GeomAbs_Plane && static_cast<int>(pts.size()) <= 8) {
-            // Planar face with few triangulation nodes (just the 4 boundary corners).
-            // Use a dense UV-parametric grid so the face is well-sampled in-plane.
+        } else if (stype == GeomAbs_Plane) {
+            // Include interior samples for point-cloud consumers. A UV bounding
+            // box may also contain holes or lie partly outside the face.
             double u0, u1, v0, v1;
             BRepTools::UVBounds(face, u0, u1, v0, v1);
             Handle(Geom_Surface) surf = BRep_Tool::Surface(face);
-            const int N = 7;  // 7×7 = 49 interior points for good in-plane coverage
+            BRepTopAdaptor_FClass2d trim_classifier(face, 1e-7);
+            const int N = 7;
             const double du = (u1 - u0) / (N + 1);
             const double dv = (v1 - v0) / (N + 1);
             for (int ii = 1; ii <= N; ++ii) {
                 for (int jj = 1; jj <= N; ++jj) {
-                    gp_Pnt p = surf->Value(u0 + ii * du, v0 + jj * dv);
+                    const double u = u0 + ii * du, v = v0 + jj * dv;
+                    const TopAbs_State state = trim_classifier.Perform(gp_Pnt2d(u, v));
+                    if (state != TopAbs_IN && state != TopAbs_ON) continue;
+                    const gp_Pnt p = surf->Value(u, v);
                     pts.push_back({p.X(), p.Y(), p.Z()});
                 }
             }
-            // The in-plane tol = half the face diagonal: covers the full face plane.
-            // For a 10×10 face: sqrt(10²+10²)/2 = 7.07mm — reaches any interior node.
-            // For a 100×100 face: sqrt(100²+100²)/2 = 70.7mm — covers full face.
-            // This is safe because the PERPENDICULAR check (via face_normal + perp_tol)
-            // in nodes_in_faceset rejects any node not on the face plane.
+            // Each polyline belongs to one edge. The even-odd rule in the
+            // solver works for either orientation and for inner wires too.
+            for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+                const auto edge = TopoDS::Edge(ex.Current());
+                if (BRep_Tool::Degenerated(edge)) continue;
+                auto line = sample_edge_polyline(edge, 0.001);
+                if (line.points.size() < 2)
+                    throw OpError("invalid_op", "cannot sample planar face boundary");
+                if (line.closed) line.points.push_back(line.points.front());
+                plane_edges.push_back(std::move(line.points));
+            }
             gp_Pnt p_corner0 = surf->Value(u0, v0);
             gp_Pnt p_corner1 = surf->Value(u1, v1);
             const double face_diag_2d = p_corner0.Distance(p_corner1);
@@ -16989,6 +16982,7 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     }
     if (face_normal) {
         result["face_normal"] = {(*face_normal)[0], (*face_normal)[1], (*face_normal)[2]};
+        if (!plane_edges.empty()) result["plane_edges"] = std::move(plane_edges);
         // perp_tol: how far a mesh that missed the CAD plane may sit from it. It is not what
         // keeps the sides beside the face, or the far side of a thin sheet, out of the
         // selection: the solver requires facets that lie on the face (facet_fit in

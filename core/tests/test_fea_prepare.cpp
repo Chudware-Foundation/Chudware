@@ -602,6 +602,53 @@ TEST_CASE("selection: the reach the app sends takes the face and nothing beside 
   }
 }
 
+TEST_CASE("selection: planar trims exclude other coplanar faces and holes") {
+  const Box b = make_box(8, 6, 1, 1.0, 1.0, 0.5);
+  const auto linear = prepare(box_study(b));
+  const Tet10 t = to_tet10(b);
+  const auto mesh = prepare(inline_study(t.points, t.tets, 10));
+  json face = plane_faceset(b, 2, b.lz, 1.5);
+  // One face on a larger, flat top. The sample radius reaches the entire
+  // mesh and the edges intentionally have mixed directions.
+  face["points"] = {{1, 1, b.lz}, {5, 1, b.lz}, {5, 5, b.lz}, {1, 5, b.lz}};
+  face["plane_edges"] = {{{1, 1, b.lz}, {5, 1, b.lz}}, {{5, 5, b.lz}, {5, 1, b.lz}},
+                         {{5, 5, b.lz}, {1, 5, b.lz}}, {{1, 1, b.lz}, {1, 5, b.lz}}};
+  for (bool hole : {false, true}) {
+    if (hole)
+      face["plane_edges"].push_back({{2, 2, b.lz}, {4, 2, b.lz}, {4, 4, b.lz},
+                                     {2, 4, b.lz}, {2, 2, b.lz}});
+    for (const json &selector : {face, json{{"facesets", json::array({face})}}}) {
+      BoundarySelection sel;
+      std::string error;
+      REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                          selector, *linear, "trim", sel, error),
+                      error);
+      CHECK(sel.nodes.size() == (hole ? 24 : 25));
+      CHECK(sel.area_mm2 == doctest::Approx(hole ? 12.0 : 16.0));
+      REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                          selector, *mesh, "trim", sel, error),
+                      error);
+      // Half-millimetre grid on the top, retaining the trim itself.
+      CHECK(sel.nodes.size() == (hole ? 72 : 81));
+      CHECK(sel.area_mm2 == doctest::Approx(hole ? 12.0 : 16.0));
+      for (int n : sel.nodes) {
+        const auto p = coord(t.points, n);
+        CHECK(p[2] == doctest::Approx(b.lz));
+        CHECK(p[0] >= 1.0);
+        CHECK(p[0] <= 5.0);
+        CHECK(p[1] >= 1.0);
+        CHECK(p[1] <= 5.0);
+        if (hole) CHECK_FALSE((p[0] > 2.0 && p[0] < 4.0 && p[1] > 2.0 && p[1] < 4.0));
+      }
+    }
+  }
+  face["plane_edges"][0] = {{0, 1, b.lz}};
+  BoundarySelection sel;
+  std::string error;
+  CHECK_FALSE(chudware::sim::resolve_boundary_selection(face, *mesh, "trim", sel, error));
+  CHECK(error.find("plane_edges") != std::string::npos);
+}
+
 TEST_CASE("selection: straight tet10 faces integrate to mid-side tributaries") {
   const Box b = make_box(2, 1, 1, 1.0, 2.0, 1.5); // 2 x 2 x 1.5 mm
   const Tet10 t = to_tet10(b);

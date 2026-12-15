@@ -440,7 +440,7 @@ std::vector<EdgeRefElement> resolve_edge_ref_elements(const TopoDS_Shape& shape,
 
 // ------------------------------------------------------------------ sample_edge_polyline
 
-EdgePolyline sample_edge_polyline(const TopoDS_Edge& edge) {
+EdgePolyline sample_edge_polyline(const TopoDS_Edge& edge, double chord_mm) {
     EdgePolyline out;
     try {
         BRepAdaptor_Curve curve(edge);
@@ -450,7 +450,7 @@ EdgePolyline sample_edge_polyline(const TopoDS_Edge& edge) {
             push(curve.Value(curve.LastParameter()));
             return out;
         }
-        GCPnts_TangentialDeflection sampler(curve, 0.15, 0.05, 2);
+        GCPnts_TangentialDeflection sampler(curve, 0.15, chord_mm, 2);
         for (int i = 1; i <= sampler.NbPoints(); ++i) push(sampler.Value(i));
         if (out.points.size() < 2) {
             out.points.clear();
