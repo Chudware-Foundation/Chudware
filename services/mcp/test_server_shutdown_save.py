@@ -162,6 +162,7 @@ def test_main_sweeps_when_the_transport_returns(monkeypatch):
     monkeypatch.setattr(S, "_install_shutdown_savers", lambda: None)  # tested separately
     monkeypatch.setattr(S, "_start_orphan_watchdog", lambda: None)
     monkeypatch.setattr(S, "_warm_core", lambda: None)
+    monkeypatch.setattr(S, "_install_clean_stdin", lambda: None)
     monkeypatch.setattr(S, "_install_clean_stdout", lambda: None)
     monkeypatch.setattr(S.mcp, "run", lambda: served.append("ran"))
 
@@ -179,6 +180,7 @@ def test_main_sweeps_even_when_the_transport_raises(monkeypatch):
     monkeypatch.setattr(S, "_install_shutdown_savers", lambda: None)
     monkeypatch.setattr(S, "_start_orphan_watchdog", lambda: None)
     monkeypatch.setattr(S, "_warm_core", lambda: None)
+    monkeypatch.setattr(S, "_install_clean_stdin", lambda: None)
     monkeypatch.setattr(S, "_install_clean_stdout", lambda: None)
 
     def boom():
@@ -329,6 +331,31 @@ def test_lite_keeps_the_design_ledger_and_the_task_list():
     assert {"ledger_get", "ledger_note", "task_list"} <= names
     assert "delegate" not in names
     assert "dag_plan" not in names and "mission_start" not in names  # still gated
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows native stdin and pipe handles")
+def test_native_stdin_is_at_eof_while_transport_receives_requests():
+    """Native code must never wait for or consume a byte of the next request."""
+    script = """
+import os, sys
+import anyio
+from services.mcp import server as S
+reader = S._install_clean_stdin()
+assert os.read(0, 1) == b""
+async def receive():
+    async with reader:
+        async for line in reader:
+            sys.stdout.buffer.write(line.encode("utf-8"))
+anyio.run(receive)
+"""
+    requests = "Prüfung Ø\n再計算\n".encode()
+    done = subprocess.run(
+        [sys.executable, "-c", script], cwd=_REPO_ROOT, input=requests,
+        capture_output=True, timeout=120,
+        env=dict(os.environ, PYTHONPATH=_REPO_ROOT, CHUDWARE_ORPHAN_WATCHDOG="0"),
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout == requests
 
 
 def test_native_log_is_private_capped_and_never_unhooks_stdout(tmp_path):

@@ -1846,6 +1846,36 @@ def _watch_native_log(log_fd: int) -> None:
         _cap_native_log(log_fd)
 
 
+def _install_clean_stdin():
+    """Keep the transport's pending pipe read off the Windows standard input handle.
+
+    A native extension loaded by a tool (e.g. SciPy during stress reporting) can
+    block on fd 0 until the client sends another request. Give the transport its
+    own copy of the pipe and leave native stdin at EOF. Preserve consoles and files.
+    """
+    if os.name != "nt":
+        return None
+
+    import stat
+
+    import anyio
+
+    try:
+        if not stat.S_ISFIFO(os.fstat(0).st_mode):
+            return None
+        with open(os.devnull, "rb") as empty:
+            pipe = os.fdopen(os.dup(0), "r", encoding="utf-8", errors="replace")
+            try:
+                reader = anyio.wrap_file(pipe)
+                os.dup2(empty.fileno(), 0)
+            except Exception:
+                pipe.close()
+                raise
+            return reader
+    except OSError:
+        return None  # retain the default transport if redirection isn't available
+
+
 def _install_clean_stdout():
     """Point the process's native stdout (fd 1) at a log file and return a private handle to
     the REAL stdout pipe for the MCP transport.
@@ -2117,6 +2147,7 @@ def main() -> None:
     _install_shutdown_savers()
     _start_orphan_watchdog()  # a dead client must never leave a zombie bridge pinning hostd
     real_stream = _install_clean_stdout()
+    real_input = _install_clean_stdin()
     _install_threaded_dispatch(mcp)  # keep the event loop free for cancels/pings
     os.environ.setdefault("CHUDWARE_MCP_CALL_BUDGET_S", str(_client_call_budget_s()))
     _default_project_dir_from_cwd()
@@ -2125,7 +2156,7 @@ def main() -> None:
     threading.Thread(target=_warm_core, name="chudware-warm", daemon=True).start()
 
     try:
-        if real_stream is None:
+        if real_stream is None and real_input is None:
             mcp.run()  # fallback (fd redirect unsupported) — stdio transport on sys.stdout
             return
 
@@ -2133,7 +2164,7 @@ def main() -> None:
         from mcp.server.stdio import stdio_server
 
         async def _serve() -> None:
-            async with stdio_server(stdout=real_stream) as (read_stream, write_stream):
+            async with stdio_server(stdin=real_input, stdout=real_stream) as (read_stream, write_stream):
                 await mcp._mcp_server.run(
                     read_stream, write_stream,
                     mcp._mcp_server.create_initialization_options(),
