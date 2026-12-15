@@ -10177,7 +10177,8 @@ static double sketch_plane_offset(const json& doc, const json& feat) {
             return 0.0;
         }
         std::map<std::string, double> env;
-        for (const auto& [name, value] : env_from_doc(doc).items())
+        const json globals = env_from_doc(doc);  // items() only refers to it: keep it alive
+        for (const auto& [name, value] : globals.items())
             if (value.is_number()) env[name] = value.get<double>();
         return chudware::util::evaluate(expr, env);
     } catch (...) {
