@@ -257,11 +257,6 @@ def test_rlc_resonance_peak():
 # --------------------------------------------------------------------------- diode rectifier
 
 
-@pytest.mark.xfail(
-    reason="C++ spice eval_probe lacks the two-terminal junction-current branch (I(D1)) "
-           "— documented core/sim/spice.cpp:888 gap; needs a core port, the MCP seam "
-           "cannot evaluate probes client-side",
-    strict=False)
 def test_diode_rectifier_current_probe():
     """Half-wave rectifier with a SIN source: I(D1) probe finite (NaN regression) and
     the output actually rectifies (waveform seam-fix regression — was silently DC)."""
@@ -606,12 +601,7 @@ def _cpp_sim(circuit: dict, study: dict) -> dict | None:
 
 
 def test_cpp_spice_parity_spot_checks():
-    """Python engine/sim/circuit.py vs C++ core/sim/spice.cpp on 4 netlists.
-
-    KNOWN GAP (finding, not asserted): C++ eval_probe (core/sim/spice.cpp:888) lacks
-    the two-terminal junction-current branch (circuit.py:414) — I(D1) returns null
-    from the C++ side, so only V/I(Vsrc) probes are compared here.
-    """
+    """Compare direct sim_spice results with the MCP wrapper on four netlists."""
     import pytest
     sim_run = _oracle_sim_run
 
@@ -651,7 +641,7 @@ def test_cpp_spice_parity_spot_checks():
         "params": {"TEMP": 27}}
 
     op_probe_sets = {"divider": ["V(OUT)", "I(V1)"],
-                     "diode":   ["V(OUT)", "I(V1)"],
+                     "diode":   ["V(OUT)", "I(V1)", "I(D1)"],
                      "nmos":    ["V(D)", "I(VDD)"]}
     op_cases = [("divider", div), ("diode", dio), ("nmos", nmos)]
 

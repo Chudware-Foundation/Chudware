@@ -3,7 +3,6 @@
 // spline chain), a sweep whose GUIDE is a sketch3d line, and the sketch3d_health /
 // sketch3d_drag RPCs through the session layer. Mirrors tests/test_document.cpp's
 // analytic-invariant discipline (volumes / statuses, not screenshots).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

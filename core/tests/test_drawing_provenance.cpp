@@ -4,7 +4,6 @@
 // projection. Built on a 100x10x40 upright plate with four identical Ø6 holes drilled along Y:
 // the four holes project as four EQUAL circles in the front view, the case a size match cannot
 // tell apart.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>

@@ -2,7 +2,6 @@
 // (and the two-corner form) expand at sketch_add_entity time into 4 closed CCW line segments.
 // Models emit this constantly; without the expand the validator rejected "rectangle" and the
 // agent retry-looped. Mirrors test_polygon.cpp — expand path + a full extrude area check.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

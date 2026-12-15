@@ -12,7 +12,6 @@
 // rectangular/cylindrical calculation — no sketch/extrude machinery needed. `params.mode`
 // ("boss"/"cut") and `params.merge` (false -> a standalone new body) drive the ADD/CUT
 // ToolRec role that doc_eval_feature_overlap classifies pairs on (session.cpp ~L6712).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <string>

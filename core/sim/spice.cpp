@@ -300,6 +300,11 @@ std::vector<double> freq_grid(const json& an, const SimCancelToken& cancel_token
     return out;
 }
 
+double resistance(const json& d) {
+    const double r = dev_value(d, 0.0);
+    return std::abs(r) < 1e-12 ? 1e-9 : r;
+}
+
 // Per-reactive-device transient history (uncoupled C / L; diode junction cap; mutual L).
 struct TranState {
     double v = 0.0;       // previous terminal voltage
@@ -475,9 +480,7 @@ void stamp_linear(const Setup& s, Mna& mna, const json& d, double t,
         return ov != src_override.end() ? ov->second : source_value_t(d, tt);
     };
     if (kind == "R") {
-        double r = dev_value(d, 0.0);
-        if (std::abs(r) < 1e-12) r = 1e-9;
-        double g = 1.0 / r;
+        double g = 1.0 / resistance(d);
         int a = N(0), b = N(1);
         mna.G(a, a, g); mna.G(b, b, g); mna.G(a, b, -g); mna.G(b, a, -g);
     } else if (kind == "V") {
@@ -558,13 +561,8 @@ double diode_is_temp(const json& d, const json& models, double temp_c) {
 void diode_linearize(double vd, double IS, double N, double BV, double gmin, double temp_c,
                      double& Id, double& gd) {
     double vt = N * vt_of(temp_c);
-    double vcrit = IS > 0 ? vt * std::log(vt / (std::sqrt(2.0) * IS)) : 0.6;
-    double v = vd;
-    if (v > vcrit) {
-        v = (vd - vcrit) / vt > -1 ? vcrit + vt * std::log1p((vd - vcrit) / vt) : vcrit;
-    }
-    if (v >= 0 || v > -5 * vt) {
-        double ev = std::exp(std::min(v / vt, 80.0));
+    if (vd > -5 * vt) {
+        double ev = std::exp(std::min(vd / vt, 80.0));
         Id = IS * (ev - 1.0);
         gd = IS / vt * ev;
     } else {
@@ -579,17 +577,35 @@ void diode_linearize(double vd, double IS, double N, double BV, double gmin, dou
     gd = std::max(gd, gmin);
 }
 
+// Keep the terminal companion used in the accepted solve. Re-evaluating
+// the exponential after convergence can give a different branch current from
+// the one in the solved matrix, especially with loose voltage tolerances.
+struct DiodeStamp {
+    double vd;
+    double g;
+    double ieq;
+    bool limited;
+};
+using DiodeStamps = std::map<std::string, DiodeStamp>;
+
+bool diodes_settled(const DiodeStamps& diodes) {
+    return std::none_of(diodes.begin(), diodes.end(),
+                        [](const auto& entry) { return entry.second.limited; });
+}
+
 // Diode internal junction voltage given the terminal voltage (RS series fold) — Diode._vd.
 double diode_vd(const Setup& s, const json& d, const std::vector<double>& x, double IS, double N,
-                double RS, std::map<std::string, double>& last_vd) {
+                double RS) {
     const json& nodes = d["nodes"];
     int a = s.n(nodes[0].get<std::string>()), b = s.n(nodes[1].get<std::string>());
     double vt = N * vt_of(s.temp_c);
     double vterm = xat(x, a) - xat(x, b);
     if (RS <= 0.0) return vterm;
-    const std::string name = d.value("name", std::string());
-    auto it = last_vd.find(name);
-    double vd = it != last_vd.end() ? it->second : std::min(vterm, 0.7);
+    // Forward bias bounds both vd and the series drop by vterm. Starting
+    // Newton on the upper side of the root avoids a large first overshoot.
+    double vd = vterm;
+    if (vterm > 0.0 && IS > 0.0)
+        vd = std::min(vterm, vt * std::log1p(vterm / (RS * IS)));
     for (int k = 0; k < 20; ++k) {
         double ev = std::exp(std::min(vd / vt, 80.0));
         double Id = IS * (ev - 1.0);
@@ -604,20 +620,34 @@ double diode_vd(const Setup& s, const json& d, const std::vector<double>& x, dou
 }
 
 void stamp_diode_dc(const Setup& s, Mna& mna, const json& d, const std::vector<double>& x,
-                    std::map<std::string, double>& last_vd) {
+                    DiodeStamps& diodes) {
     double IS = diode_is_temp(d, s.models, s.temp_c);
     double N = mp(d, s.models, "N", 1.0);
     double RS = mp(d, s.models, "RS", 0.0);
     double BV = mp(d, s.models, "BV", 1e30);
     const json& nodes = d["nodes"];
     int a = s.n(nodes[0].get<std::string>()), b = s.n(nodes[1].get<std::string>());
-    double vd = diode_vd(s, d, x, IS, N, RS, last_vd);
-    last_vd[d.value("name", std::string())] = vd;
+    const auto name = d.value("name", std::string());
+    double vd = diode_vd(s, d, x, IS, N, RS);
+    bool limited = false;
+    // Limit the *step*, never the final diode law. Clamping the operating
+    // point itself to a function of vcrit flattens the forward curve.
+    if (RS <= 0.0 && IS > 0.0) {
+        const double vt = N * vt_of(s.temp_c);
+        const double vcrit = vt * std::log(vt / (std::sqrt(2.0) * IS));
+        const auto previous = diodes.find(name);
+        const double base = std::max(vcrit, previous == diodes.end() ? 0.0 : previous->second.vd);
+        if (vd > base + 2.0 * vt) {
+            vd = base + vt * std::log1p((vd - base) / vt);
+            limited = true;
+        }
+    }
     double Id, gd;
     diode_linearize(vd, IS, N, BV, s.gmin, s.temp_c, Id, gd);
     double geff = RS > 0 ? gd / (1.0 + RS * gd) : gd;
     double ieq = Id - gd * vd;
     double ieq_eff = RS > 0 ? ieq / (1.0 + RS * gd) : ieq;
+    diodes[name] = {vd, geff, ieq_eff, limited};
     mna.G(a, a, geff); mna.G(b, b, geff);
     mna.G(a, b, -geff); mna.G(b, a, -geff);
     mna.I(a, -ieq_eff); mna.I(b, ieq_eff);
@@ -782,9 +812,9 @@ void stamp_switch_dc(const Setup& s, Mna& mna, const json& d, const std::vector<
 }
 
 void stamp_nonlinear_dc(const Setup& s, Mna& mna, const json& d, const std::vector<double>& x,
-                        std::map<std::string, double>& last_vd) {
+                        DiodeStamps& diodes) {
     const std::string kind = d.value("kind", std::string());
-    if (kind == "D") stamp_diode_dc(s, mna, d, x, last_vd);
+    if (kind == "D") stamp_diode_dc(s, mna, d, x, diodes);
     else if (kind == "Q") stamp_bjt_dc(s, mna, d, x);
     else if (kind == "M") stamp_mosfet_dc(s, mna, d, x);
     else if (kind == "S") stamp_switch_dc(s, mna, d, x);
@@ -1062,7 +1092,9 @@ void stamp_behavioral(const Setup& s, Mna& mna, const json& d, const std::vector
 }
 
 // Probe evaluation (V(node)/V(a,b)/I(name)) — circuit.py::_eval_probe.
-json eval_probe(const Setup& s, const std::vector<double>& x, const std::string& probe) {
+json eval_probe(const Setup& s, const std::vector<double>& x, const std::string& probe,
+                const DiodeStamps* diodes,
+                const std::map<std::string, TranState>* transient = nullptr) {
     auto val = [&](int i) -> double { return (i < 0 || i >= (int)x.size()) ? 0.0 : x[i]; };
     std::string p = trim(probe);
     std::string up = upper(p);
@@ -1080,14 +1112,30 @@ json eval_probe(const Setup& s, const std::vector<double>& x, const std::string&
         std::string name = trim(p.substr(2, p.size() - 3));
         auto bit = s.branch_of.find(name);
         if (bit != s.branch_of.end()) return json(val(bit->second));
-        for (const json& d : s.devices)
-            if (d.value("name", std::string()) == name && d.value("kind", std::string()) == "R") {
-                int a = s.n(d["nodes"][0].get<std::string>());
-                int b = s.n(d["nodes"][1].get<std::string>());
-                double r = dev_value(d, 0.0);
-                if (std::abs(r) < 1e-12) r = 1e-9;
-                return json((val(a) - val(b)) / r);
+        for (const json& d : s.devices) {
+            if (d.value("name", std::string()) != name) continue;
+            const auto kind = d.value("kind", std::string());
+            if (kind != "R" && kind != "D") break;
+            const int a = s.n(d["nodes"][0].get<std::string>());
+            const int b = s.n(d["nodes"][1].get<std::string>());
+            if (kind == "R") {
+                return json((val(a) - val(b)) / resistance(d));
             }
+            // Only UIC at t=0 has no solved matrix. All node voltages
+            // and junction-capacitor currents start at zero in that case.
+            if (!diodes) return json(0.0);
+            const auto stamp = diodes->find(name);
+            if (stamp == diodes->end()) return nullptr;
+            const auto& eq = stamp->second;
+            double current = eq.g * (val(a) - val(b)) + eq.ieq;
+            // Positive from anode to cathode. The accepted step has already
+            // advanced the junction-capacitance companion. DC has no such term.
+            if (transient) {
+                const auto it = transient->find(name);
+                if (it != transient->end()) current += it->second.icap;
+            }
+            return json(current);
+        }
         return json(nullptr);
     }
     int i = s.nodeRow(p);
@@ -1483,9 +1531,12 @@ std::string validate_spice_inputs(const json& circuit, const json& study) {
             } else if (up.rfind("I(", 0) == 0 && probe.back() == ')') {
                 const std::string name = trim(probe.substr(2, probe.size() - 3));
                 bool supported = branch_names.count(name) != 0;
-                for (const json& d : circuit["devices"])
-                    supported = supported ||
-                                (d["name"] == name && upper(d["kind"].get<std::string>()) == "R");
+                for (const json& d : circuit["devices"]) {
+                    if (d["name"] != name) continue;
+                    const auto kind = upper(d["kind"].get<std::string>());
+                    supported = supported || kind == "R" || kind == "D";
+                    break;
+                }
                 if (!supported) return "probe '" + probe + "' has no measurable branch current";
             } else if (!node_known(probe)) {
                 return "probe '" + probe + "' is not a known node or V(...)/I(...) probe";
@@ -1961,8 +2012,8 @@ json spice_simulate_impl(const json& circuit, const json& study,
         return it == couplings.end() ? empty : it->second;
     };
 
-    // Per-device persistent state (diode RS inner-Newton seed) carried across iterations/steps.
-    std::map<std::string, double> last_vd;
+    // Per-diode Newton state and branch-current companions.
+    DiodeStamps diodes;
 
     auto N_of = [&](const json& d, int k) {
         const json& nodes = d["nodes"];
@@ -2005,7 +2056,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                        kind == "F" || kind == "H" || kind == "OPAMP") {
                 stamp_linear(s, mna, d, 0.0, src_scale, src_override);
             } else if (kind_is_nonlinear(kind)) {
-                stamp_nonlinear_dc(s, mna, d, x, last_vd);
+                stamp_nonlinear_dc(s, mna, d, x, diodes);
             } else if (kind == "B") {
                 std::string name = d.value("name", std::string());
                 auto it = b_expr.find(name);
@@ -2049,7 +2100,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                 double tol = s.vntol + s.reltol * std::max(std::abs(xnew[i]), std::abs(x[i]));
                 if (dv > tol) { conv = false; break; }
             }
-            if (conv) { out = xnew; err.clear(); return true; }
+            if (conv && diodes_settled(diodes)) { out = xnew; err.clear(); return true; }
             x = xnew;
         }
         out = x;
@@ -2160,9 +2211,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
             std::string name = d.value("name", std::string());
             int a0 = N(d, 0), b0 = N(d, 1);
             if (kind == "R") {
-                double r = dev_value(d, 0.0);
-                if (std::abs(r) < 1e-12) r = 1e-9;
-                cd g(1.0 / r, 0.0);
+                cd g(1.0 / resistance(d), 0.0);
                 G(a0, a0, g); G(b0, b0, g); G(a0, b0, -g); G(b0, a0, -g);
             } else if (kind == "C") {
                 cd y(0.0, omega * dev_value(d, 0.0));
@@ -2273,7 +2322,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                 // bias point. The RHS companion offset is intentionally omitted.
                 Mna jac(dim);
                 if (kind == "D") {
-                    stamp_diode_dc(s, jac, d, x_op, last_vd);
+                    stamp_diode_dc(s, jac, d, x_op, diodes);
                 } else {
                     stamp_bjt_dc(s, jac, d, x_op);
                 }
@@ -2324,7 +2373,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
 
     // Evaluate a probe on a complex solution vector (V(node)/V(a,b)/I(name)). Returns {value, got}.
     auto eval_probe_complex = [&](const std::vector<cd>& xc, const std::string& probe,
-                                  bool& got) -> cd {
+                                  double omega, bool& got) -> cd {
         auto cval = [&](int i) -> cd { return (i < 0 || i >= (int)xc.size()) ? cd(0, 0) : xc[i]; };
         std::string p = trim(probe);
         std::string up = upper(p);
@@ -2342,8 +2391,23 @@ json spice_simulate_impl(const json& circuit, const json& study,
                    cval(s.nodeRow(trim(inner.substr(comma + 1))));
         }
         if (up.rfind("I(", 0) == 0 && !p.empty() && p.back() == ')') {
-            auto bit = s.branch_of.find(trim(p.substr(2, p.size() - 3)));
+            const auto name = trim(p.substr(2, p.size() - 3));
+            auto bit = s.branch_of.find(name);
             if (bit != s.branch_of.end()) { got = true; return cval(bit->second); }
+            for (const json& d : s.devices) {
+                if (d.value("name", std::string()) != name) continue;
+                const auto kind = d.value("kind", std::string());
+                cd y;
+                if (kind == "D") {
+                    const auto stamp = diodes.find(name);
+                    if (stamp == diodes.end()) break;
+                    y = cd(stamp->second.g, omega * mp(d, s.models, "CJO", 0.0));
+                } else if (kind == "R") {
+                    y = 1.0 / resistance(d);
+                } else break;
+                got = true;
+                return y * (cval(N_of(d, 0)) - cval(N_of(d, 1)));
+            }
             return cd(0, 0);
         }
         int i = s.nodeRow(p);
@@ -2753,7 +2817,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
             if (ok) {
                 if (x.empty()) x.assign(dim, 0.0);
                 json op = json::object();
-                for (const json& pr : probes) op[pr.get<std::string>()] = eval_probe(s, x, pr.get<std::string>());
+                for (const json& pr : probes) op[pr.get<std::string>()] = eval_probe(s, x, pr.get<std::string>(), &diodes);
                 result["op"] = op;
             } else {
                 json op = json::object();
@@ -2803,7 +2867,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                     }
                     guess = x;
                     for (const json& pr : probes) {
-                        json v = eval_probe(s, x, pr.get<std::string>());
+                        json v = eval_probe(s, x, pr.get<std::string>(), &diodes);
                         traces[pr.get<std::string>()].push_back(
                             v.is_number() ? v : json(nullptr));
                     }
@@ -2935,7 +2999,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                             mna.G(brb, brb, -z0); mna.I(brb, eb);
                         }
                     } else if (kind_is_nonlinear(kind)) {
-                        stamp_nonlinear_dc(s, mna, d, xw, last_vd);
+                        stamp_nonlinear_dc(s, mna, d, xw, diodes);
                         // Diode junction-cap companion (CJO) — Diode.stamp_tran.
                         if (kind == "D") {
                             double CJO = mp(d, s.models, "CJO", 0.0);
@@ -3086,7 +3150,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                         double tol = s.vntol + s.reltol * std::max(std::abs(xnew[i]), std::abs(xx[i]));
                         if (dv > tol) { conv = false; break; }
                     }
-                    if (conv) { out = xnew; return true; }
+                    if (conv && diodes_settled(diodes)) { out = xnew; return true; }
                     xx = xnew;
                 }
                 out = xx;
@@ -3104,7 +3168,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                 times.push_back(0.0);
                 for (const json& pr : probes) {
                     std::string p = pr.get<std::string>();
-                    json v0 = eval_probe(s, x, p);
+                    json v0 = eval_probe(s, x, p, uic ? nullptr : &diodes);
                     traces[p].push_back(v0.is_number() ? v0.get<double>() : 0.0);
                 }
             }
@@ -3153,7 +3217,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                     times.push_back(t);
                     for (const json& pr : probes) {
                         std::string p = pr.get<std::string>();
-                        json v = eval_probe(s, x, p);
+                        json v = eval_probe(s, x, p, &diodes, &st);
                         traces[p].push_back(v.is_number() ? v.get<double>() : 0.0);
                     }
                 }
@@ -3214,7 +3278,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                     xc[i] = finite_solution ? xv(i) : cd(0, 0);
                 for (const json& pr : probes) {
                     bool got = false;
-                    cd v = eval_probe_complex(xc, pr.get<std::string>(), got);
+                    cd v = eval_probe_complex(xc, pr.get<std::string>(), omega, got);
                     if (got && finite_solution) {
                         mag[pr.get<std::string>()].push_back(std::abs(v));
                         phase[pr.get<std::string>()].push_back(std::atan2(v.imag(), v.real()) * 180.0 / kPi);
@@ -3476,7 +3540,7 @@ json spice_simulate_impl(const json& circuit, const json& study,
                     std::vector<cd> xc(dim);
                     for (int i = 0; i < dim; ++i) xc[i] = xv(i);
                     bool got = false;
-                    cd ztrans = eval_probe_complex(xc, output, got);
+                    cd ztrans = eval_probe_complex(xc, output, omega, got);
                     if (!got) continue;
                     double contrib = std::norm(ztrans) * (four_kt / rn.r);  // |Z|^2 * 4kT/R
                     per_spec[rn.name][fi] = contrib;

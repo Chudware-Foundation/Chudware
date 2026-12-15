@@ -33,6 +33,7 @@
 #include "doc/drawing_session.h"  // drawing_get (stateful export_drawing)
 #include "doc/dwg.h"
 #include "doc/dxf.h"
+#include "doc/native_policy.h"
 #include "doc/pdfvec.h"
 #include "doc/svgvec.h"
 #include "doc/session.h"  // OpError, doc_flat_export_snapshot
@@ -466,18 +467,18 @@ json export_drawing_selected(const std::string& doc_id, const std::string& path,
         if (fmt == "pdf") {
             out_path = write_pdf(path, inks);
         } else if (fmt == "svg") {
-            const std::filesystem::path requested(path);
+            const auto requested = std::filesystem::u8path(path);
             for (std::size_t i = 0; i < pages.size(); ++i) {
                 std::filesystem::path target = requested;
                 if (pages.size() > 1) {
-                    std::string stem =
-                        requested.extension() == ".svg" ? requested.stem().string()
-                                                         : requested.filename().string();
+                    auto stem = requested.extension() == ".svg" ? requested.stem()
+                                                                : requested.filename();
                     std::string sheet_id =
                         pages[i].id.empty() ? "s" + std::to_string(i + 1) : pages[i].id;
-                    target = requested.parent_path() / (stem + "_" + sheet_id + ".svg");
+                    stem += std::filesystem::u8path("_" + sheet_id + ".svg");
+                    target = requested.parent_path() / stem;
                 }
-                out_paths.push_back(write_svg(target.string(), pages[i].ink));
+                out_paths.push_back(write_svg(native_policy::path_utf8(target), pages[i].ink));
             }
             out_path = out_paths.front().get<std::string>();
         } else {

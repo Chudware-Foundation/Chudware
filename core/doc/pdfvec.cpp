@@ -1,6 +1,7 @@
 // Vector PDF writer — see pdfvec.h.
 
 #include "doc/pdfvec.h"
+#include "doc/native_policy.h"
 
 #include <algorithm>
 #include <cmath>
@@ -327,14 +328,14 @@ std::string build_pdf(const std::vector<const InkSheet*>& pages) {
 
 std::string write_pdf(const std::string& path, const std::vector<const InkSheet*>& pages) {
     const std::string bytes = build_pdf(pages);
-    std::filesystem::path p(path);
+    const auto p = std::filesystem::u8path(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
     if (!f) throw std::runtime_error("write_pdf: cannot open output: " + path);
     f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     f.close();
     if (!f) throw std::runtime_error("write_pdf: failed writing output: " + path);
-    return std::filesystem::absolute(p).string();
+    return native_policy::path_utf8(std::filesystem::absolute(p));
 }
 
 std::string write_pdf(const std::string& path, const InkSheet& sheet) {

@@ -19,7 +19,6 @@
 //     with the removed span are dropped.
 //   * New `keep_construction` op flag re-emits the trimmed-away span as construction geometry
 //     (still defined against its neighbours) instead of deleting it.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

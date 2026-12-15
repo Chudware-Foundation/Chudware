@@ -17,7 +17,6 @@
 //   * a face ref projects ALL its boundary wires, appended as REAL (non-construction)
 //     fix-pinned sketch entities the user can extrude (SolidWorks Convert Entities).
 // ONE-SHOT projection — no associative link to the source (associative refs: see below).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 // MSVC only exposes M_PI from <cmath> when _USE_MATH_DEFINES is set (before the include).
 #define _USE_MATH_DEFINES
 #include <doctest/doctest.h>

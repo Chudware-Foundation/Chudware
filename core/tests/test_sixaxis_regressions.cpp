@@ -16,7 +16,6 @@
 //      `flip`); pads built the wrong way with ok:true. The op path now refuses an unknown
 //      extrude param by name and teaches `flip`. Saved docs that carry the legacy key still
 //      open and accept edits that do not set it.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

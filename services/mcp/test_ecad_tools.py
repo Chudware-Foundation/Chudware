@@ -633,6 +633,7 @@ def test_sync_autoroute_zone_flow(tools: dict) -> None:
 
 def test_export_fab_outputs(tools: dict) -> None:
     """KiCad fab outputs resolve explicit paths and report the written files."""
+    from contextlib import chdir
     import os
     import tempfile
     from services.mcp.ecad_common import ecad_session
@@ -645,8 +646,11 @@ def test_export_fab_outputs(tools: dict) -> None:
     _call(tools, "ecad_update_from_sch")
     _call(tools, "ecad_autoroute")
 
-    with tempfile.TemporaryDirectory() as td:
-        rel = os.path.relpath(td, os.getcwd())
+    # Windows cannot make a relative path between a checkout and TEMP on different drives.
+    with tempfile.TemporaryDirectory() as scratch, chdir(scratch):
+        rel = os.path.join("output", "fabrication")
+        td = os.path.abspath(rel)
+        os.makedirs(td)
         gb = _call(tools, "ecad_export", kind="gerber", path=rel)
         _assert_context(gb, "ecad_export(gerber)")
         assert gb["ok"], f"gerber export failed: {gb.get('error')}"
