@@ -1,6 +1,7 @@
 // Editable SVG 1.1 vector writer — see svgvec.h.
 
 #include "doc/svgvec.h"
+#include "doc/native_policy.h"
 
 #include <cmath>
 #include <cstdio>
@@ -184,7 +185,7 @@ std::string build_svg(const InkSheet& sheet, int* path_count) {
 }
 
 std::string write_svg(const std::string& path, const InkSheet& sheet) {
-    std::filesystem::path target(path);
+    const auto target = std::filesystem::u8path(path);
     if (target.has_parent_path()) std::filesystem::create_directories(target.parent_path());
     const std::string bytes = build_svg(sheet, nullptr);
     std::ofstream stream(target, std::ios::binary | std::ios::trunc);
@@ -192,7 +193,7 @@ std::string write_svg(const std::string& path, const InkSheet& sheet) {
     stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     stream.close();
     if (!stream) throw std::runtime_error("write_svg: failed writing output: " + path);
-    return std::filesystem::absolute(target).string();
+    return native_policy::path_utf8(std::filesystem::absolute(target));
 }
 
 }  // namespace chudware::doc
