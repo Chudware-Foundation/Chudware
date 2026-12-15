@@ -55,7 +55,8 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes | None:
         local_free(result.data)
 
 
-def _encrypt(value: str) -> str:
+def encrypt(value: str) -> str:
+    """*value* as it is stored: encrypted on Windows, unchanged elsewhere."""
     if os.name != "nt" or value.startswith(_PREFIX):
         return value
     blob = _dpapi(value.encode("utf-8"), protect=True)
@@ -66,7 +67,7 @@ def _encrypt(value: str) -> str:
     return _PREFIX + base64.b64encode(blob).decode("ascii")
 
 
-def _decrypt(value: str) -> str | None:
+def decrypt(value: str) -> str | None:
     """The credential, or None when this user on this machine cannot decrypt it."""
     if not value.startswith(_PREFIX):
         return value
@@ -87,12 +88,12 @@ def _reveal(node: Any, secret: bool = False, root: bool = False) -> Any:
     if isinstance(node, list):
         return [_reveal(v, secret) for v in node]
     if secret and isinstance(node, str):
-        return _decrypt(node) or ""  # unreadable here: same as not signed in
+        return decrypt(node) or ""  # unreadable here: same as not signed in
     return node
 
 
 def _unreadable(value: Any) -> bool:
-    return isinstance(value, str) and _decrypt(value) is None
+    return isinstance(value, str) and decrypt(value) is None
 
 
 def _seal(node: Any, stored: Any, secret: bool = False, root: bool = False) -> Any:
@@ -112,7 +113,7 @@ def _seal(node: Any, stored: Any, secret: bool = False, root: bool = False) -> A
     if secret and node in (None, ""):
         return stored if _unreadable(stored) else node
     if secret and isinstance(node, str):
-        return _encrypt(node)
+        return encrypt(node)
     return node
 
 
