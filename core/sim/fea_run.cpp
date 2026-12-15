@@ -381,7 +381,7 @@ bool vtu_evidence_missing(const nlohmann::json& study) {
     const std::string path = study["vtu_path"].get<std::string>();
     if (path.empty()) return false;
     std::error_code ec;
-    const bool present = std::filesystem::exists(std::filesystem::path(path), ec);
+    const bool present = std::filesystem::exists(std::filesystem::u8path(path), ec);
     return ec ? true : !present;
 }
 
@@ -398,7 +398,7 @@ bool write_result_vtu(const nlohmann::json& study, const std::vector<double>& po
         return false;
     }
     const std::string path = requested.get<std::string>();
-    if (!std::filesystem::path(path).is_absolute()) {
+    if (!std::filesystem::u8path(path).is_absolute()) {
         error = "vtu_path must be an absolute path, got '" + path + "'";
         return false;
     }
@@ -2774,7 +2774,7 @@ json cad_contact_preflight(const json& study) {
     try {
         TopoDS_Shape shape;
         const std::string path = study["step_path"];
-        if (std::filesystem::path(path).extension() == ".brep") {
+        if (std::filesystem::u8path(path).extension() == ".brep") {
             BRep_Builder builder;
             BRepTools::Read(shape, path.c_str(), builder);
         } else {
@@ -4293,7 +4293,7 @@ static nlohmann::json fea_run_static_impl(
                                     {"group", s.group}});
         dump["contact_springs"] = std::move(contacts);
         std::error_code ec;
-        const std::filesystem::path fs_path(path);
+        const auto fs_path = std::filesystem::u8path(path);
         if (fs_path.has_parent_path())
             std::filesystem::create_directories(fs_path.parent_path(), ec);
         std::ofstream out_file(fs_path, std::ios::binary | std::ios::trunc);
@@ -6616,7 +6616,7 @@ std::shared_ptr<const MeshOut> mesh_step_cached(const std::string &step_path,
   // slurp). On any read failure, skip the cache and mesh directly.
   std::string bytes;
   {
-    std::ifstream f(step_path, std::ios::binary | std::ios::ate);
+    std::ifstream f(std::filesystem::u8path(step_path), std::ios::binary | std::ios::ate);
     if (f) {
       const std::streamsize n = f.tellg();
       if (n > 0) {

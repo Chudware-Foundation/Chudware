@@ -89,13 +89,12 @@ bool write_vtu(const std::string &path, const std::vector<double> &points,
   }
 
   try {
-    const std::filesystem::path out_path(path);
+    const auto out_path = std::filesystem::u8path(path);
     if (out_path.has_parent_path() && !out_path.parent_path().empty()) {
       std::error_code ec;
       std::filesystem::create_directories(out_path.parent_path(), ec);
       if (ec && !std::filesystem::is_directory(out_path.parent_path())) {
-        error = "vtu: cannot create directory '" +
-                out_path.parent_path().string() + "': " + ec.message();
+        error = "vtu: cannot create directory for '" + path + "': " + ec.message();
         return false;
       }
     }

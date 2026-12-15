@@ -16,8 +16,9 @@ Assertions are BEAM-THEORY ANCHORS with physical-sanity bounds, not exact floats
     cantilever with P = 1000 N (Roark's Formulas for Stress & Strain, 8th ed.,
     Table 8.1 case 1a — the same reference scripts/vv_benchmark.py FEA1 cites).
   * Root bending stress σ = P·L·c/I = 48.0 MPa (Shigley 10th §3-10, σ=Mc/I);
-    the FEA peak von Mises must sit ABOVE it (clamped-face stress concentration)
-    but within a sane multiple.
+    check the recovered stress against a broad range around this nominal value.
+  * Both solves must return a surface displacement field through a Unicode STEP
+    path. Its vector magnitudes must agree with the displayed scalar field.
   * First bending mode f₁ = (β₁L)²/(2πL²)·√(EI/ρA) = 40.77 Hz — the "40.8 Hz"
     anchor, reproduced live to 0.215% by the V&V benchmark
     (scripts/vv_benchmark.py M1; Rao, Mechanical Vibrations, 5th ed., §8.2
@@ -77,11 +78,10 @@ F1_REF_HZ = _modal_ref_hz()  # 40.77 Hz — the documented ~40.8 Hz anchor
 def _drive(so_path: str, out_path: str) -> None:
     """Build the cantilever through the doc-load contract and solve static+modal."""
     os.environ["CHUDWARE_LIBCHUDWARE"] = so_path
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    import core_bridge as cb  # noqa: PLC0415 — must import AFTER env is set
-    from core_bridge import CoreError  # noqa: PLC0415
+    os.environ["CHUDWARE_ENGINE_DAEMON"] = "0"
+    sys.path.insert(0, str(_repo_root()))
+    from services.mcp import core_bridge as cb  # noqa: PLC0415
+    from services.mcp.core_bridge import CoreError  # noqa: PLC0415
 
     def _emit(payload: dict) -> None:
         Path(out_path).write_text(json.dumps(payload))
@@ -113,7 +113,8 @@ def _drive(so_path: str, out_path: str) -> None:
     rebuilt = bool(fs) and all(f.get("ok") for f in fs)
 
     # 2. STEP + faceset resolution (left face fixed, right face loaded).
-    step = tempfile.mktemp(suffix=".step", prefix="t_sim4_live_")
+    fd, step = tempfile.mkstemp(suffix="-梁-λ.step", prefix="t_sim4_live_")
+    os.close(fd)
     cb.call("doc_export_step", {"doc_id": doc, "path": step})
 
     def faceset(side: str) -> dict:
@@ -125,6 +126,20 @@ def _drive(so_path: str, out_path: str) -> None:
     fix_fp = faceset("left")
     load_fp = faceset("right")
 
+    def overlay_ok(result: dict, scalar_name: str) -> bool:
+        import numpy as np
+        from services.aicm_handoff import read_handoff
+        from services.sim.tessellate import read_aicm
+
+        if not result.get("overlay_aicm"):
+            return False
+        data = read_aicm(read_handoff(result["overlay_aicm"]))
+        vectors = data["displacements"][0]["vectors"]
+        values = next(f["values"] for f in data["scalars"] if f["name"] == scalar_name)
+        return bool(len(vectors) == len(values) == data["bodies"][0]["n_verts"]
+                    and np.isfinite(vectors).all() and np.any(values > 0)
+                    and np.allclose(np.linalg.norm(vectors, axis=1), values, rtol=1e-5))
+
     # 3. Solve. Study shapes mirror cad_tools.run_fea_static / run_fea_modal.
     static_study = {
         "step_path": step, "material": STEEL,
@@ -133,10 +148,12 @@ def _drive(so_path: str, out_path: str) -> None:
         "mesh_order": 2, "fineness": 0.5,
     }
     static = cb.call("sim_run_static", {"study": static_study})
+    static_overlay = overlay_ok(static, "displacement_mag")
 
     modal_study = {"step_path": step, "material": STEEL,
                    "fixtures": [fix_fp], "mesh_order": 2, "fineness": 0.5}
     modal = cb.call("sim_run_modal", {"study": modal_study, "n_modes": 4})
+    modal_overlay = overlay_ok(modal, "mode_amplitude")
 
     cb.call("doc_close", {"doc_id": doc})
     try:
@@ -147,6 +164,8 @@ def _drive(so_path: str, out_path: str) -> None:
     _emit({
         "so": so_path,
         "rebuilt": rebuilt,
+        "static_overlay": static_overlay,
+        "modal_overlay": modal_overlay,
         "static_ok": bool(static.get("ok")),
         "static_error": static.get("error"),
         "summary": static.get("summary") or {},
@@ -218,13 +237,11 @@ def _live_results():
         out_file = tempfile.mktemp(suffix=".json", prefix="t_sim4_fea_")
         proc = subprocess.run(
             [sys.executable, os.path.abspath(__file__), "--driver", so, out_file],
-            capture_output=True, text=True, timeout=900,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
             cwd=str(_repo_root()),
         )
         if proc.returncode != 0 or not os.path.exists(out_file):
-            reasons.append(f"{so}: driver crashed rc={proc.returncode}: "
-                           f"{(proc.stderr or '')[-300:]}")
-            continue
+            pytest.fail(f"{so}: driver failed rc={proc.returncode}: {(proc.stderr or '')[-600:]}")
         payload = json.loads(Path(out_file).read_text())
         os.unlink(out_file)
         if payload.get("skipped"):
@@ -248,6 +265,12 @@ def test_static_solve_runs_and_reports():
     assert res["static_ok"], res.get("static_error")
     assert res["n_dof"] and res["n_dof"] > 0, res
     assert res["summary"].get("max_von_mises_mpa", 0) > 0, res["summary"]
+
+
+def test_unicode_step_has_static_and_modal_surface_displacements():
+    res = _live_results()
+    assert res["static_overlay"], res
+    assert res["modal_overlay"], res
 
 
 def test_static_deflection_matches_beam_theory():

@@ -2096,7 +2096,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (res.value("ok", false) && study.contains("step_path") &&
                 study["step_path"].is_string()) {
                 const std::string step_path = study["step_path"].get<std::string>();
-                if (std::filesystem::exists(step_path) && res.contains("von_mises")) {
+                if (std::filesystem::exists(std::filesystem::u8path(step_path)) &&
+                    res.contains("von_mises")) {
                     // A STEP-backed solve always meshes the STEP with the active options;
                     // caller-supplied inline points/tets are intentionally ignored by
                     // resolve_mesh. Recover that exact cached mesh for the overlay too.
@@ -2175,7 +2176,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (res.value("ok", false) && study.contains("step_path") &&
                 study["step_path"].is_string()) {
                 const std::string step_path = study["step_path"].get<std::string>();
-                if (std::filesystem::exists(step_path) && res.contains("mode_shapes") &&
+                if (std::filesystem::exists(std::filesystem::u8path(step_path)) &&
+                    res.contains("mode_shapes") &&
                     res["mode_shapes"].is_array() && !res["mode_shapes"].empty() &&
                     res.contains("freqs_hz") && res["freqs_hz"].is_array() &&
                     !res["freqs_hz"].empty()) {
