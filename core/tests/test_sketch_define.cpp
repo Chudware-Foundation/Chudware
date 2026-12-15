@@ -14,6 +14,7 @@ using nlohmann::json;
 using chudware::sketch::DefineOptions;
 using chudware::sketch::DefineResult;
 using chudware::sketch::fully_define;
+using chudware::sketch::settle_auto_constraints;
 using chudware::sketch::solve_sketch;
 
 namespace {
@@ -643,4 +644,18 @@ TEST_CASE("auto dimension rounding is optional and reports its change") {
         if (constraint.value("type", std::string()) == "distance" &&
             constraint.value("refs", json::array()) == json::array({"e1"}))
             CHECK(constraint.at("value").at("value").get<double>() == doctest::Approx(39.98));
+}
+
+TEST_CASE("settling auto constraints keeps off-grid geometry exactly where it was drawn") {
+    // 19.05 (3/4 in) is within rounding reach of 19.0; nobody asked for that change.
+    auto input = sketch({circle("e1", 19.05, 12.03, 3.17), point("e2", 0, 5)});
+    input["constraints"] = json::array({{{"id", "c1"}, {"type", "point_on"},
+                                         {"refs", {"e2", "axis.v"}}, {"auto", true}}});
+    const auto settled = settle_auto_constraints(input, json::object());
+    const auto solved = solve_sketch(settled.sketch, json::object());
+    CHECK(solved.dof == 0);
+    const auto& e1 = solved.entities.at("e1");
+    CHECK(e1.at("center").at(0).get<double>() == doctest::Approx(19.05).epsilon(1e-9));
+    CHECK(e1.at("center").at(1).get<double>() == doctest::Approx(12.03).epsilon(1e-9));
+    CHECK(e1.at("radius").get<double>() == doctest::Approx(3.17).epsilon(1e-9));
 }

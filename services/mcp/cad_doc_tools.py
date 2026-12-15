@@ -4170,7 +4170,9 @@ def _append_sketch_auto_define(ops: list, *, auto_define: bool = True,
         nonlocal additions
         for sketch, enabled in pending.items():
             if enabled:
-                out.append({"op": "sketch_fully_define", "sketch": sketch})
+                # Exact: a rounding nobody asked for moves the authored geometry (19.05
+                # became 19, and the mating part then overlapped by 0.05 mm).
+                out.append({"op": "sketch_fully_define", "sketch": sketch, "round": False})
                 additions += 1
         pending.clear()
 
@@ -4206,11 +4208,10 @@ def _append_sketch_auto_define(ops: list, *, auto_define: bool = True,
     if additions and notes is not None:
         notes.append(_Assumption(
             f"appended sketch_fully_define for {additions} sketch-authoring run(s) in this same "
-            "revision: it adds relations, then dimensions MEASURED from your rough coordinates "
-            "(rounded to clean increments, e.g. 39.98 -> 40; sketch_definitions[i].rounded says "
-            "how many and by how much) and tags every constraint it mints auto:true — confirm or "
+            "revision: it adds relations, then dimensions MEASURED from your coordinates (exact "
+            "values, so the geometry stays where you put it) and tags every constraint it mints auto:true — confirm or "
             "retune the critical ones with sketch_set_dim. Override: add your own "
-            "sketch_fully_define op with round:false for exact measured values, or pass "
+            "sketch_fully_define op (it rounds rough values, e.g. 39.98 -> 40), or pass "
             "auto_define:false to leave the sketch un-defined"))
     if index_map is not None:
         index_map.update(shifts)

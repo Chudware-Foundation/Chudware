@@ -1238,9 +1238,8 @@ SettleAutoResult settle_auto_constraints(const json& sketch, const json& env) {
                 it.key() != "ccw" && entity.contains(it.key()))
                 entity[it.key()] = it.value();
     }
-    DefineOptions refill_options;
-    refill_options.round_dimensions = true;
-    auto refill = fully_define(result.sketch, env, refill_options);
+    // Exact values: these dimensions are added unasked, so they must not move the geometry.
+    auto refill = fully_define(result.sketch, env);
     for (auto& c : refill.constraints) {
         c["auto"] = true;
         constraints.push_back(std::move(c));

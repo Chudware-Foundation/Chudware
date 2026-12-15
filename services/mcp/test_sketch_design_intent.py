@@ -268,7 +268,7 @@ def test_definition_follows_explicit_intent_and_precedes_solid_consumption():
     mapping = {}
     result = D._append_sketch_auto_define(ops, index_map=mapping)
     assert ops == original
-    assert result[2] == {"op": "sketch_fully_define", "sketch": "$0"}
+    assert result[2] == {"op": "sketch_fully_define", "sketch": "$0", "round": False}
     assert result[3]["feature"]["refs"]["profile"][0]["sketch"] == "$0"
     assert result[4]["id"] == "$3"
     assert D._authored_batch_id_map({"$0": "f1", "$2": "c1", "$2#1": "c2", "$3": "f2"},
@@ -305,7 +305,7 @@ def test_entity_batch_defines_once_after_all_intent_ops(monkeypatch):
         {"op": "sketch_add_entity", "sketch": "s1", "entity": {}},
         {"op": "sketch_add_constraint", "sketch": "s1", "constraint": {}}], doc_id="d")
     assert len(result) == 4
-    assert result[-1] == {"op": "sketch_fully_define", "sketch": "s1"}
+    assert result[-1] == {"op": "sketch_fully_define", "sketch": "s1", "round": False}
 
 
 def test_entity_batches_respect_persisted_and_per_op_opt_out(monkeypatch):
@@ -631,7 +631,7 @@ def test_add_features_applies_auto_definition_once_and_reports_counts(monkeypatc
     result = json.loads(add(ops=[circle_feature()], doc_id="d"))
     assert result["ok"], result
     assert len(applied) == 1
-    assert applied[0][-1] == {"op": "sketch_fully_define", "sketch": "$0"}
+    assert applied[0][-1] == {"op": "sketch_fully_define", "sketch": "$0", "round": False}
     assert result["revision"] == 1 and result["id_map"] == {"$0": "s1"}
     definition = result["sketch_readbacks"][0]["definition"][0]
     assert definition["relations_added"] == definition["dimensions_added"] == 1
@@ -639,8 +639,8 @@ def test_add_features_applies_auto_definition_once_and_reports_counts(monkeypatc
     assert definition["auto_appended"] is True
     assert "sketch_readbacks_omitted" not in result and "sketch_readbacks_error" not in result
     note = " ".join(result.get("assumptions") or [])
-    assert "rounded to clean increments" in note and "auto:true" in note
-    assert "round:false" in note and "auto_define:false" in note
+    assert "exact values" in note and "auto:true" in note
+    assert "auto_define:false" in note
 
 
 def test_add_features_surfaces_engine_op_reports_on_definitions_and_other_sketch_ops(monkeypatch):
