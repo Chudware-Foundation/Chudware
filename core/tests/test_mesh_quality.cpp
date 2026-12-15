@@ -10,8 +10,10 @@
 #include <string>
 #include <vector>
 
+#include "sim/fea_run.h"
 #include "sim/mesher.h"
 
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_Writer.hxx>
@@ -185,6 +187,95 @@ TEST_CASE("adjacent tetrahedra must be on opposite sides regardless of winding")
   const auto original = m.tets;
   CHECK(detail::repair_lonely_nodes(m) == -1);
   CHECK(m.tets == original);
+}
+
+TEST_CASE("an insulated plate rim preserves the linear temperature field") {
+  // Both ends fixed, wall insulated. Inclined boundary triangles at the rim
+  // used to double the peak flux even when total heat flow was nearly exact.
+  const std::string step = write_cylinder(24.0, 2.0, "chudware_mq_disk.step");
+  using nlohmann::json;
+  const auto cap = [](double z, double temp) {
+    return json{{"points", {{24., 0., z}, {0., 24., z}, {-24., 0., z}, {0., -24., z}}},
+                {"tol_mm", 25.}, {"face_normal", {0., 0., z == 0. ? -1. : 1.}},
+                {"perp_tol_mm", 1e-6}, {"temp_c", temp}};
+  };
+  const json study{{"step_path", step}, {"mesh_order", 2}, {"fineness", .6},
+                   {"material", {{"k_w_mk", .2}}},
+                   {"fixtures", json::array({cap(0., 20.), cap(2., 60.)})},
+                   {"loads", json::array()}};
+  const json result = fea_run_thermal(study);
+  REQUIRE_MESSAGE(result.value("ok", false), result.value("error", ""));
+  CHECK(result.at("flux_max_w_m2").get<double>() ==
+        doctest::Approx(.2 * (60. - 20.) / .002).epsilon(1e-7));
+  CHECK(result.at("mesh_quality").at("quadratic_fallback_elems").get<int>() == 0);
+}
+
+TEST_CASE("a swept plate follows a tilted bore and leaves eccentric holes alone") {
+  const gp_Pnt p(13., -7., 19.);
+  const gp_Dir axis(0., .6, .8);
+  const gp_Ax2 base(p, axis);
+  const auto disk = BRepPrimAPI_MakeCylinder(base, 12., 2.).Shape();
+  for (double offset : {0., 2.}) {
+    const gp_Ax2 drill(p.Translated(gp_Vec(offset, -.6, -.8)), axis);
+    const auto hole = BRepPrimAPI_MakeCylinder(drill, 4., 4.).Shape();
+    const auto shape = BRepAlgoAPI_Cut(disk, hole).Shape();
+    const auto path = std::filesystem::temp_directory_path() /
+                      (offset == 0 ? "chudware_mq_ring.step" : "chudware_mq_offset.step");
+    STEPControl_Writer writer;
+    REQUIRE(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone);
+    REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+    MeshOptions options;
+    options.order = 2;
+    options.target_size_mm = 1.6;
+    const MeshOut m = mesh_step(path.string(), options);
+    REQUIRE_MESSAGE(m.ok, m.error);
+    CHECK((m.note.find("swept circular plate") != std::string::npos) == (offset == 0));
+    if (offset != 0) continue;
+    CHECK(m.connected_components == 1);
+    int rim[2][2]{};
+    bool outside = false;
+    for (int i = 0; i < m.n_nodes; ++i) {
+      const double x = m.points[3 * i] - p.X(), y = m.points[3 * i + 1] - p.Y();
+      const double z = m.points[3 * i + 2] - p.Z();
+      const double r = std::hypot(x, .8 * y - .6 * z);
+      const double t = .6 * y + .8 * z;
+      if (r < 4 - 1e-6 || r > 12 + 1e-6 || t < -1e-6 || t > 2 + 1e-6) outside = true;
+      for (int j = 0; j < 2; ++j)
+        for (int k = 0; k < 2; ++k)
+          if (std::abs(r - (4 + 8 * j)) < 1e-6 && std::abs(t - 2 * k) < 1e-6)
+            ++rim[j][k];
+    }
+    CHECK_FALSE(outside);
+    for (const auto &ring : rim)
+      for (int count : ring)
+        CHECK(count >= 24);
+  }
+}
+
+TEST_CASE("a quadratic edge can turn inside out beyond every Gauss point") {
+  MeshOut m;
+  m.nodes_per_elem = 10;
+  m.points = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+              .76, 0, 0, .5, .5, 0, 0, .5, 0, 0, 0, .5, 0, .5, .5, .5, 0, .5};
+  m.tets = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+  // det J = 1 + 1.04 (L0 - L1): above 0.53 at all integration points,
+  // but -0.04 at the second corner.
+  CHECK_FALSE(detail::fill_quality(m));
+  CHECK(m.error.find("Jacobian") != std::string::npos);
+  REQUIRE(detail::repair_folded_quadratic(m) == 1);
+  CHECK(m.points[12] == doctest::Approx(.5));
+  CHECK(detail::fill_quality(m));
+  CHECK(detail::repair_folded_quadratic(m) == 0);
+
+  // Preserve a safe curved edge, for either corner winding.
+  m.points[13] = -.05;
+  REQUIRE(detail::fill_quality(m));
+  std::swap(m.tets[1], m.tets[2]);
+  std::swap(m.tets[4], m.tets[6]);
+  std::swap(m.tets[8], m.tets[9]);
+  CHECK(detail::fill_quality(m));
+  CHECK(detail::repair_folded_quadratic(m) == 0);
+  CHECK(m.points[13] == doctest::Approx(-.05));
 }
 
 TEST_CASE("a shared face can have at most two owners") {

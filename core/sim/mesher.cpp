@@ -41,7 +41,12 @@
 #endif
 #endif // CHUDWARE_WITH_POLYMESH_ADVISOR
 
+#include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -3169,6 +3174,169 @@ int repair_degenerate_tets(pm::fea::NodalMesh &nodal, double h,
 }
 
 
+// A background lattice can cut across the rim of a flat disk. Even cells
+// with positive Jacobians then put the insulated wall on an incline and
+// remove part of the loaded face. For a circular plate with planar ends,
+// sweep the actual section so both rims are shared by the caps and wall.
+// Leave tubes, partial revolutions, other features and spatial sizing to
+// the general fill.
+struct CircularPlate {
+  gp_Ax3 axes;
+  double base = 0.0, height = 0.0, outer = 0.0, inner = 0.0;
+};
+
+constexpr double kPlateTurn = 6.283185307179586;
+
+bool circular_plate(const LoadedModel &loaded, CircularPlate &plate) {
+  if (!loaded.model.cad || !loaded.model.cad->shape_handle()) return false;
+  const auto &shape =
+      *static_cast<const TopoDS_Shape *>(loaded.model.cad->shape_handle());
+  TopExp_Explorer solid(shape, TopAbs_SOLID);
+  if (!solid.More()) return false;
+  solid.Next();
+  if (solid.More()) return false;
+
+  gp_Cylinder walls[2];
+  gp_Pln caps[2];
+  int nwall = 0, ncap = 0;
+  for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+    const BRepAdaptor_Surface face(TopoDS::Face(it.Current()));
+    if (face.GetType() == GeomAbs_Plane && ncap < 2) {
+      caps[ncap++] = face.Plane();
+    } else if (face.GetType() == GeomAbs_Cylinder && nwall < 2 &&
+               std::abs(face.LastUParameter() - face.FirstUParameter() -
+                        kPlateTurn) < 1e-9) {
+      walls[nwall++] = face.Cylinder();
+    } else {
+      return false;
+    }
+  }
+  if (ncap != 2 || nwall == 0) return false;
+  if (nwall == 2 && walls[1].Radius() > walls[0].Radius())
+    std::swap(walls[0], walls[1]);
+  plate.axes = walls[0].Position();
+  plate.outer = walls[0].Radius();
+  const gp_Dir &axis = plate.axes.Direction();
+  if (nwall == 2) {
+    if (!axis.IsParallel(walls[1].Axis().Direction(), 1e-10) ||
+        gp_Lin(plate.axes.Axis()).Distance(walls[1].Location()) > 1e-7)
+      return false;
+    plate.inner = walls[1].Radius();
+  }
+  double z[2];
+  for (int i = 0; i < 2; ++i) {
+    if (!axis.IsParallel(caps[i].Axis().Direction(), 1e-10)) return false;
+    z[i] = gp_Vec(plate.axes.Location(), caps[i].Location()).Dot(gp_Vec(axis));
+  }
+  plate.base = std::min(z[0], z[1]);
+  plate.height = std::abs(z[1] - z[0]);
+  if (!(plate.height > 0 && plate.height <= plate.outer - plate.inner))
+    return false;
+
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(shape, props);
+  const double expected = 0.5 * kPlateTurn * plate.height *
+                          (plate.outer - plate.inner) * (plate.outer + plate.inner);
+  return std::abs(props.Mass() - expected) <= 1e-8 * expected;
+}
+
+bool sweep_plate(const CircularPlate &plate, double h, int order,
+                 const pm::pipeline::ResolvedMeshSize &limits,
+                 pm::fea::NodalMesh &mesh) {
+  // A prism diagonal spans the in-plane pitch and an axial interval.
+  // Keep two layers even on a coarse bending study.
+  const double pitch = h / std::sqrt(2.0);
+  const double width = plate.outer - plate.inner;
+  const double rows = std::max(2.0, std::ceil(width / pitch));
+  const double layers = std::max(2.0, std::ceil(plate.height / pitch));
+  const double bore = plate.inner > 0.0
+                          ? std::max(12.0, std::ceil(kPlateTurn * plate.inner / pitch))
+                          : 0.0;
+  // Each ring adds six sectors, keeping the chord near the radial step.
+  // Count the section's vertices, triangles and edges before allocating.
+  const double vertices = (rows + 1) * (bore + 3 * rows) + (bore == 0 ? 1 : 0);
+  const double triangles = 2 * rows * (bore + 3 * rows);
+  const double edges = (3 * triangles + 2 * bore + 6 * rows) / 2;
+  const double elements = 3 * layers * triangles;
+  const double nodes = order == 2 ? (2 * layers + 1) * (vertices + edges)
+                                  : (layers + 1) * vertices;
+  if (!(elements <= limits.element_ceiling && 3 * nodes <= limits.dof_ceiling &&
+        10 * elements <= std::numeric_limits<int>::max() &&
+        nodes <= std::numeric_limits<int>::max()))
+    return false;
+
+  const auto nr = static_cast<uint32_t>(rows), nz = static_cast<uint32_t>(layers);
+  const auto stride = static_cast<uint32_t>(vertices);
+  std::vector<std::array<uint32_t, 3>> section;
+  section.reserve(static_cast<size_t>(triangles));
+  mesh.nodes.reserve(static_cast<size_t>((layers + 1) * vertices));
+  mesh.elements.reserve(static_cast<size_t>(elements));
+  const gp_Ax3 &axes = plate.axes;
+  const auto xyz = [](const auto &v) { return Eigen::Vector3d(v.X(), v.Y(), v.Z()); };
+  const Eigen::Vector3d axis = xyz(axes.Direction());
+  const Eigen::Vector3d center = xyz(axes.Location()) + plate.base * axis;
+  uint32_t prev = 0, nprev = 0;
+  for (uint32_t i = 0; i <= nr; ++i) {
+    const double r = plate.inner + width * i / nr;
+    const auto start = static_cast<uint32_t>(mesh.nodes.size());
+    const auto n = std::max(1u, static_cast<uint32_t>(bore) + 6 * i);
+    for (uint32_t j = 0; j < n; ++j) {
+      const double a = kPlateTurn * j / n;
+      mesh.nodes.push_back(center + (r * std::cos(a)) * xyz(axes.XDirection()) +
+                            (r * std::sin(a)) * xyz(axes.YDirection()));
+    }
+    if (nprev == 1) {
+      for (uint32_t j = 0; j < n; ++j)
+        section.push_back({prev, start + j, start + (j + 1) % n});
+    } else if (nprev > 1) {
+      // Walk the two rings in increasing edge-midpoint angle. Each edge
+      // belongs to exactly one triangle on this side of its ring.
+      uint32_t a = 0, b = 0;
+      while (a < nprev || b < n) {
+        const uint32_t u = prev + a % nprev, v = start + b % n;
+        if ((2ULL * a + 1) * n < (2ULL * b + 1) * nprev) {
+          ++a;
+          section.push_back({u, v, prev + a % nprev});
+        } else {
+          ++b;
+          section.push_back({u, v, start + b % n});
+        }
+      }
+    }
+    prev = start;
+    nprev = n;
+  }
+  if (mesh.nodes.size() != stride || section.size() != static_cast<size_t>(triangles))
+    return false;
+  for (auto &tri : section) {
+    // A very narrow annulus at coarse pitch can put the outer chord
+    // inside the bore. Reject the section before relabelling any tets.
+    const auto &a = mesh.nodes[tri[0]];
+    const Eigen::Vector3d normal =
+        (mesh.nodes[tri[1]] - a).cross(mesh.nodes[tri[2]] - a);
+    if (normal.dot(axis) * (axes.Direct() ? 1.0 : -1.0) <= 0.0) return false;
+    // A global vertex order gives adjacent prisms the same diagonal.
+    std::sort(tri.begin(), tri.end());
+  }
+  const auto add = [&](Tet indices) {
+    const Tet t = oriented(mesh, indices);
+    mesh.elements.push_back({pm::fea::ElementType::kTet4, {t[0], t[1], t[2], t[3]}});
+  };
+  for (uint32_t k = 1; k <= nz; ++k) {
+    const Eigen::Vector3d rise = (plate.height * k / nz) * axis;
+    for (uint32_t i = 0; i < stride; ++i)
+      mesh.nodes.push_back(mesh.nodes[i] + rise);
+    for (const auto &tri : section) {
+      const uint32_t offset = (k - 1) * stride;
+      const uint32_t a = tri[0] + offset, b = tri[1] + offset, c = tri[2] + offset;
+      add({a, b, c, c + stride});
+      add({a, b, b + stride, c + stride});
+      add({a, a + stride, b + stride, c + stride});
+    }
+  }
+  return true;
+}
+
 // Fill at coarse element size `h`, optionally under a spatial size field h(x),
 // promote to tet10 when asked, and normalize into MeshOut. `feature_refine` is
 // an explicit caller decision rather than a re-derivation of the fineness gate,
@@ -3206,6 +3374,15 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   }
   const pm::pipeline::VolumeMeshOutput volume = [&] {
     chudware::prof::phases::PhaseScope phase("generate");
+    CircularPlate plate;
+    if (!effective_field && !options.local_refine.active() &&
+        circular_plate(loaded, plate)) {
+      pm::pipeline::VolumeMeshOutput swept;
+      if (sweep_plate(plate, h, options.order, resolved, swept.mesh)) {
+        swept.mesher_note = "swept circular plate with conforming rims";
+        return swept;
+      }
+    }
     if (options.local_refine.active())
       report_progress("mesh_interface_band_fill");
     return pm::pipeline::volume_mesh(

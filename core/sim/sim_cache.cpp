@@ -54,7 +54,10 @@ constexpr const char* kBlobMagic = "AICRES1";
 // evidence are part of the result; a /5 packet cannot certify this discretization.
 // /7: the LEB-region quality pass runs to convergence (no 5-pass cap) over canonically
 // ordered boundary faces, so refined regions mesh differently; a /6 entry is another mesh.
-constexpr const char* kCacheSchema = "chudware-simcache/7";
+// /8: planar loads respect trimmed boundaries, curved tets require a full
+// Jacobian bound and flat circular plates retain their rims. A /7 hit can
+// restore a different loaded area or a folded mesh without a fresh solve.
+constexpr const char* kCacheSchema = "chudware-simcache/8";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

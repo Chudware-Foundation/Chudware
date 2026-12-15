@@ -32,59 +32,67 @@ double edge_len(const std::vector<double> &p, int a, int b) {
   return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-double det3(const double j[3][3]) {
-  return j[0][0] * (j[1][1] * j[2][2] - j[1][2] * j[2][1]) -
-         j[0][1] * (j[1][0] * j[2][2] - j[1][2] * j[2][0]) +
-         j[0][2] * (j[1][0] * j[2][1] - j[1][1] * j[2][0]);
-}
+// Chudware's canonical tet10 mid-edge order (mesher.h).
+constexpr int kTet10Edges[6][2] = {{0, 1}, {1, 2}, {2, 0},
+                                   {3, 0}, {3, 2}, {3, 1}};
 
 bool tet10_jacobians_valid(const MeshOut &out, const int *element,
                            double det_tolerance) {
-  constexpr double a = 0.5854101966249685;
-  constexpr double b = 0.1381966011250105;
-  constexpr double kPoints[4][3] = {{b, b, b}, {a, b, b}, {b, a, b}, {b, b, a}};
-  constexpr double kGradients[4][3] = {
-      {-1.0, -1.0, -1.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
-  constexpr int kEdges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+  // The four integration points miss folds near edges. J is affine in the
+  // barycentric coordinates. Form its columns at the four corners from the
+  // straight tet and each mid-edge departure 4 L_a L_b (mid - chord).
+  const auto point = [&](int i) {
+    return &out.points[3 * static_cast<size_t>(element[i])];
+  };
+  double col[4][3][3];
+  for (auto &corner : col)
+    for (int k = 0; k < 3; ++k)
+      for (int d = 0; d < 3; ++d)
+        corner[k][d] = point(k + 1)[d] - point(0)[d];
 
-  double sign = 0.0;
-  for (const auto &point : kPoints) {
-    const double barycentric[4] = {1.0 - point[0] - point[1] - point[2],
-                                   point[0], point[1], point[2]};
-    double shape_gradient[10][3]{};
-    for (int corner = 0; corner < 4; ++corner)
-      for (int axis = 0; axis < 3; ++axis)
-        shape_gradient[corner][axis] =
-            (4.0 * barycentric[corner] - 1.0) * kGradients[corner][axis];
-    for (int edge = 0; edge < 6; ++edge)
-      for (int axis = 0; axis < 3; ++axis)
-        shape_gradient[4 + edge][axis] =
-            4.0 *
-            (barycentric[kEdges[edge][0]] * kGradients[kEdges[edge][1]][axis] +
-             barycentric[kEdges[edge][1]] * kGradients[kEdges[edge][0]][axis]);
-
-    double jacobian[3][3]{};
-    for (int node = 0; node < 10; ++node)
-      for (int xyz = 0; xyz < 3; ++xyz)
-        for (int axis = 0; axis < 3; ++axis)
-          jacobian[xyz][axis] +=
-              out.points[static_cast<size_t>(element[node]) * 3 + xyz] *
-              shape_gradient[node][axis];
-    const double determinant = det3(jacobian);
-    if (!std::isfinite(determinant) || !(std::abs(determinant) > det_tolerance))
-      return false;
-    if (sign == 0.0)
-      sign = determinant;
-    else if (determinant * sign <= 0.0)
-      return false;
+  constexpr int grad[4][3] = {{-1, -1, -1}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+  bool curved = false;
+  for (int m = 0; m < 6; ++m) {
+    const int a = kTet10Edges[m][0], b = kTet10Edges[m][1];
+    for (int d = 0; d < 3; ++d) {
+      const double offset = 4.0 * (point(4 + m)[d] -
+                                   0.5 * (point(a)[d] + point(b)[d]));
+      if (offset == 0.0) continue;
+      curved = true;
+      for (int k = 0; k < 3; ++k) {
+        col[a][k][d] += offset * grad[b][k];
+        col[b][k][d] += offset * grad[a][k];
+      }
+    }
   }
+  const double volume6 =
+      tet_volume6(out.points, element[0], element[1], element[2], element[3]);
+  if (!std::isfinite(volume6) || std::abs(volume6) <= det_tolerance) return false;
+  if (!curved) return true;
+
+  // By multilinearity, averaging the mixed determinants over permutations
+  // gives the 20 cubic Bernstein coefficients of det J. Their convex hull
+  // bounds det J everywhere, including the boundary. Conservatively keep
+  // straight mids if the bound cannot certify the corner winding.
+  const auto mixed = [&](int i, int j, int k) {
+    const double *a = col[i][0], *b = col[j][1], *c = col[k][2];
+    return a[0] * (b[1] * c[2] - b[2] * c[1]) -
+           a[1] * (b[0] * c[2] - b[2] * c[0]) +
+           a[2] * (b[0] * c[1] - b[1] * c[0]);
+  };
+  const double sign = volume6 > 0.0 ? 1.0 : -1.0;
+  for (int i = 0; i < 4; ++i)
+    for (int j = i; j < 4; ++j)
+      for (int k = j; k < 4; ++k) {
+        const double sum = mixed(i, j, k) + mixed(i, k, j) + mixed(j, i, k) +
+                           mixed(j, k, i) + mixed(k, i, j) + mixed(k, j, i);
+        if (!std::isfinite(sum) || sign * sum <= 6.0 * det_tolerance)
+          return false;
+      }
   return true;
 }
 
-// Chudware's canonical tet10 mid-edge order (mesher.h) and, per corner face,
-// the mid-edge local node sitting on each of its three edges.
-constexpr int kTet10Edges[6][2] = {{0, 1}, {1, 2}, {2, 0},
-                                   {3, 0}, {3, 2}, {3, 1}};
+// Per corner face, the mid-edge local node sitting on each of its three edges.
 constexpr int kTetFaceCorners[4][3] = {
     {0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
 constexpr int kTetFaceMids[4][3] = {
