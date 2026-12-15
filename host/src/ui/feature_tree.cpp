@@ -612,7 +612,8 @@ static bool fmSectionHeaderRow(const char* label, bool* open, bool* rightClicked
     const bool clicked = ImGui::InvisibleButton("##sec_toggle", ImVec2(w, rowH));
     const bool hov = ImGui::IsItemHovered();
     if (clicked && open) *open = !*open;
-    if (rightClicked) *rightClicked = hov && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+    // On release, like BeginPopupContextItem: ImGui closes popups at the end of a right-press frame.
+    if (rightClicked) *rightClicked = hov && ImGui::IsMouseReleased(ImGuiMouseButton_Right);
     if (hov && open) {   // faint wash to signal the whole row is interactive
         ui::glassRowBackground(dl, p, ImVec2(p.x + w, p.y + rowH), 3.0f, false, false, 0.16f);
         if (shown != label) ImGui::SetTooltip("%s", label);
