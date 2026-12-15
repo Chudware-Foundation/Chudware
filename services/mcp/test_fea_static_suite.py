@@ -612,8 +612,11 @@ def test_faceset_union_force_is_once_and_shared_membership_is_deduplicated(tmp_p
         assert out["reactions"]["reaction_force_n"] == pytest.approx(
             [-value for value in force], abs=1e-7)
         if npe == 4:
-            for row in nodal:
-                assert row == pytest.approx([value / 4 for value in force])
+            # Each equal-area triangle gets half the force and divides
+            # it three ways. Only nodes 0 and 1 lie on both triangles.
+            assert len(nodal) == 4
+            for row, divisor in zip(nodal, (3, 3, 6, 6)):
+                assert row == pytest.approx([value / divisor for value in force], abs=1e-10)
         else:
             # Edge 2--3 is not on either selected face, even though BOTH of its
             # endpoints belong to the union. Never complete/load this phantom edge.

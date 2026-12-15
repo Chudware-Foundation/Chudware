@@ -249,10 +249,8 @@ TEST_CASE("fea_run_static applies tet10 end load through work-equivalent mid-sid
 // loaded surface OUTWARD: a bore under +p was externally pressurised and the Lame hoop
 // stress came back at -29.6 MPa against the closed form's +33.33. Asserted on a flat
 // face, where n_outward is known: +p on the +Z face of a cube must impose a resultant of
-// p*A in -Z and push the loaded nodes DOWN. (The nodal DISTRIBUTION is deliberately not
-// compared against an equivalent force load: pressure deposits tributary weights
-// integral(N_i)dA while a tet4 force load splits equally over the picked nodes, so the
-// two agree on the resultant, not node for node.)
+// p*A in -Z and push the loaded nodes DOWN. A force of that magnitude distributed
+// over this flat face must also reproduce the displacement at every node.
 TEST_CASE("pressure load acts along the INWARD face normal (sign convention)") {
     const double p = 10.0;    // MPa on the +Z face of the unit cube
     const double area = 1.0;  // mm2 -> p*area = 10 N total, inward = -Z
@@ -285,6 +283,19 @@ TEST_CASE("pressure load acts along the INWARD face normal (sign convention)") {
     REQUIRE(u.size() == 24);
     for (int nid : {4, 5, 6, 7})
         CHECK(u[static_cast<size_t>(nid) * 3 + 2] < -1e-12);
+
+    // The diagonal is shared by two triangles. Its ends carry twice the
+    // load of the other corners even though all four nodes lie on one face.
+    auto& load = study["loads"][0];
+    load.erase("magnitude");
+    load["type"] = "force";
+    load["vector"] = {0.0, 0.0, -p * area};
+    const json forced = fea_run_static(study);
+    REQUIRE_MESSAGE(forced.value("ok", false), forced.dump());
+    const auto v = forced.at("displacement").get<std::vector<double>>();
+    REQUIRE(v.size() == u.size());
+    for (size_t i = 0; i < u.size(); ++i)
+        CHECK(std::abs(v[i] - u[i]) < 1e-12);
 }
 
 TEST_CASE("public FEA run wrappers return JSON failures for malformed mesh setup") {

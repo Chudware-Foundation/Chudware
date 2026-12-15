@@ -1194,8 +1194,8 @@ bool resolve_mesh(const json &study, std::vector<double> &points,
 //                    INTO the surface, so +p on a bore is internal pressurisation
 //                    (documented as "MPa, inward" by run_fea_static / the resultant the
 //                    render annotation quotes).
-// For a LINEAR face (tet4 tri3 / hex8 quad) every node weight is A/n, so the tet4/hex8
-// behavior is byte-identical to the old equal split (parity preserved).
+// A linear element face contributes A/n to each corner. A shared node collects
+// contributions from every incident loaded face, so its total can be much larger.
 struct FaceTab {
     int corner[4];  // corner local node indices (3 used for tets, 4 for hex)
     int mid[3];     // tet10 mid-edge local node indices (unused for tet4/hex8)
@@ -2584,11 +2584,7 @@ json deposit_mechanical_load_list(
                     const auto& v = load["vector"];
                     for (size_t c = 0; c < 3 && c < v.size(); ++c) fv[c] = v[c].get<double>();
                 }
-                // tet10 gets the WORK-EQUIVALENT split; tet4/hex8 keep the equal-per-node
-                // split byte-identical to the oracle (their linear faces are equal-weighted
-                // anyway, but routing them through the identical branch avoids any drift).
-                const bool tet10 = (nodes_per_elem == 10);
-                if (tet10 && w_sum > 1e-12) {
+                if (w_sum > 1e-12) {
                     // Each node carries the SHARE of the total force proportional to its
                     // boundary tributary w_i/Σw. Resultant == F exactly; on a tet10 face the
                     // corners get 0 and the mid-sides 1/3 each, which removes the bogus corner
@@ -2601,8 +2597,8 @@ json deposit_mechanical_load_list(
                     notes.push_back("Force spread work-consistently over " +
                                     std::to_string(node_ids.size()) + " nodes");
                 } else {
-                    // tet4/hex8, OR a tet10 node set with no complete boundary face (a sparse
-                    // point pick): equal split so the resultant is still F.
+                    // Points and edges have no loaded face area. Share the
+                    // force equally between the selected nodes in that case.
                     const double inv = 1.0 / static_cast<double>(node_ids.size());
                     for (int nid : node_ids)
                         for (int c = 0; c < 3; ++c) nodal_forces[nid * 3 + c] += fv[c] * inv;
