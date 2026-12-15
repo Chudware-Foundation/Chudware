@@ -117,6 +117,7 @@ TEST_CASE("Polyhedral-FEA tet10 solves a cantilever in the analytic band") {
 
   const json result = fea_run_static(beam_study(step, 0.6, 2, force));
   REQUIRE_MESSAGE(result.value("ok", false), result.dump());
+  CHECK(result.at("solver_notes").dump().find("Linear tetrahedra") == std::string::npos);
   const double displacement = result["summary"]["max_disp_mm"].get<double>();
   CHECK(displacement > 0.0);
   CHECK(std::abs(displacement - expected) / expected < 0.30);
@@ -165,6 +166,9 @@ TEST_CASE("adaptive refinement spends elements and lowers estimated error") {
 
   const json result = fea_run_adaptive(study);
   REQUIRE_MESSAGE(result.value("ok", false), result.dump().substr(0, 900));
+  const auto notes = result.at("solver_notes").dump();
+  CHECK(notes.find("Linear tetrahedra (tet4)") != std::string::npos);
+  CHECK(notes.find("understate peaks") != std::string::npos);
   const json &passes = result.at("adapt").at("passes");
   REQUIRE(passes.is_array());
   REQUIRE(passes.size() >= 2);

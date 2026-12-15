@@ -4572,6 +4572,12 @@ static nlohmann::json fea_run_static_impl(
         return fail;
     }
     if (nodes_per_elem == 10) notes.push_back("second-order (tet10) elements");
+    if (nodes_per_elem == 4)
+        notes.push_back(
+            "Linear tetrahedra (tet4) have constant element stress. Nodal averaging "
+            "can understate peaks at holes, fillets and notches even when displacement "
+            "has converged. Check local stress across mesh refinements and compare "
+            "with quadratic elements (tet10) before using the peak or safety factor.");
     // Which factorization actually ran, and whether this solve queued behind another
     // one — both come from the kernel, so a packet never has to be guessed at from
     // build flags or wall time.
