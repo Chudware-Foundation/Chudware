@@ -168,42 +168,47 @@ TEST_CASE("spice_sweep: big sweep parallel not slower than serial + multi-worker
     chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", nullptr);
     chudware::test::setOrUnsetEnvironment("CHUDWARE_SIM_THREADS", "4");
     (void)chudware::pool::reconfigure_shared(0, "spice_sweep_test_prep");
-    chudware::sim::cache::clear();
-
     json circuit = divider_circuit();
     json study = op_study();
-    // Enough independent OP points that pool dispatch beats a serial loop when
-    // workers > 1. 48 points keeps the test under a second even serially.
     std::vector<double> values;
     values.reserve(48);
     for (int i = 0; i < 48; ++i) values.push_back(500.0 + 250.0 * i);  // 500..12250
+
+    // A single 48-point sweep can be shorter than one scheduler time slice. Time
+    // equal cold batches, alternating which goes first. Include every sample.
+    constexpr int rounds = 6;
+    double serial_ms = 0.0, parallel_ms = 0.0;
     SpiceSweepStats serial_st, parallel_st;
-    auto serial = spice_sweep_serial(circuit, "R1", values, study, &serial_st);
-    chudware::sim::cache::clear();  // cold parallel: measure real solve, not cache hits
-    auto parallel = spice_sweep(circuit, "R1", values, study, &parallel_st);
-
-    REQUIRE(serial.size() == values.size());
-    REQUIRE(parallel.size() == values.size());
-
-    // Order + parity across the full set.
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        CHECK(parallel[i]["value"].get<double>() == doctest::Approx(values[i]));
-        REQUIRE(parallel[i]["convergence"].value("op", false));
-        CHECK(op_equal(parallel[i], serial[i]));
+    for (int round = 0; round < rounds; ++round) {
+        CAPTURE(round);
+        std::vector<json> serial, parallel;
+        for (int pass = 0; pass < 2; ++pass) {
+            chudware::sim::cache::clear();
+            if ((round + pass) % 2 == 0)
+                serial = spice_sweep_serial(circuit, "R1", values, study, &serial_st);
+            else
+                parallel = spice_sweep(circuit, "R1", values, study, &parallel_st);
+        }
+        serial_ms += serial_st.wall_ms;
+        parallel_ms += parallel_st.wall_ms;
+        REQUIRE(serial.size() == values.size());
+        REQUIRE(parallel.size() == values.size());
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            CHECK(parallel[i]["value"].get<double>() == doctest::Approx(values[i]));
+            REQUIRE(parallel[i]["convergence"].value("op", false));
+            CHECK(op_equal(parallel[i], serial[i]));
+        }
+        CHECK(parallel_st.workers > 1);
+        CHECK(chudware::pool::shared().max_workers() >= parallel_st.workers);
     }
 
-    // (b) governor allots >1 worker under CHUDWARE_SIM_THREADS=4.
-    CHECK(parallel_st.workers > 1);
-    CHECK(chudware::pool::shared().max_workers() >= parallel_st.workers);
-
-    // Parallel must not be slower than serial (allow 10% slack for scheduling noise).
-    CHECK(parallel_st.wall_ms <= serial_st.wall_ms * 1.10 + 1.0);
-
+    // Apply the fixed scheduling allowance once to the entire batch.
+    CHECK(parallel_ms <= serial_ms * 1.10 + 1.0);
     std::printf(
         "[spice_sweep] big N=%d serial=%.3f ms parallel=%.3f ms workers=%d "
         "speedup=%.2fx plan='%s'\n",
-        parallel_st.n_points, serial_st.wall_ms, parallel_st.wall_ms, parallel_st.workers,
-        (parallel_st.wall_ms > 0.0) ? (serial_st.wall_ms / parallel_st.wall_ms) : 0.0,
+        rounds * parallel_st.n_points, serial_ms, parallel_ms, parallel_st.workers,
+        (parallel_ms > 0.0) ? (serial_ms / parallel_ms) : 0.0,
         parallel_st.plan_report.c_str());
 
     // Restore a modest shared pool for any later tests in-process.
