@@ -194,6 +194,15 @@ def test_proxied_traffic_is_activity_but_healthz_and_status_polls_are_not(tmp_pa
         assert visitor.wait_for("sleeping")["note"] == "idle"
 
 
+def close_browser_socket(ws):
+    # TestClient cancels the ASGI task on context exit. Let the proxy finish
+    # closing its real upstream connection and acknowledge the disconnect first.
+    ws.close()
+    with pytest.raises(WebSocketDisconnect) as closed:
+        ws.receive_text()
+    assert closed.value.code == 1000
+
+
 def test_websocket_is_proxied_both_ways_with_rewritten_origin_and_host(tmp_path, inner):
     with admitted(tmp_path, inner) as fd:
         visitor = join_and_activate(fd)
@@ -202,6 +211,7 @@ def test_websocket_is_proxied_both_ways_with_rewritten_origin_and_host(tmp_path,
             assert ws.receive_text() == "echo:hello"
             ws.send_bytes(b"\x00\x01\x02")
             assert ws.receive_bytes() == b"echo:\x00\x01\x02"
+            close_browser_socket(ws)
         handshake = inner.ws_headers[-1]
         assert handshake["origin"] == f"http://127.0.0.1:{inner.port}"
         assert handshake["host"] == f"127.0.0.1:{inner.port}"
@@ -228,6 +238,7 @@ def test_websocket_frames_are_activity(tmp_path, inner):
             ws.send_text("ping")
             assert ws.receive_text() == "echo:ping"
             assert entry.last_activity == clock()
+            close_browser_socket(ws)
 
 
 def test_open_websockets_are_closed_when_the_session_ends(tmp_path, inner):
