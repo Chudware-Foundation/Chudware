@@ -15,7 +15,18 @@ participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Pull requests
 
-1. Fork the repository and create a topic branch from the default branch.
+Use a separate, scoped feature branch and pull request for each change. Name branches
+for the work, for example `feature/supplier-quoting`. Split unrelated work into separate
+branches and pull requests.
+
+Never credit an AI model, provider, or harness in any contribution. This includes
+branch names, commits, trailers, PR titles and descriptions, review comments, code,
+documentation, badges, and generated files. Omit all references to them unless the
+pull request directly implements or changes an integration with them. In that case,
+mention only what is technically necessary to describe or implement the integration.
+The exception never permits attribution.
+
+1. Fork the repository if needed and create your feature branch from the default branch.
 2. Keep each pull request focused on one change. Large or cross-cutting changes (a new
    module, a contract change, a new dependency) are easier to land after a short design
    discussion in an issue.

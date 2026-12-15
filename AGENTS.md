@@ -117,13 +117,20 @@ scripts/testbox.py --gate                                        # full Linux ga
   `SOURCE_SUBDIR`; do not set `CMAKE_POLICY_VERSION_MINIMUM` (it poisons the cache; wipe the
   affected build tree if it gets in).
 
-## Commits and attribution
+## Branches, pull requests, and attribution
 
-- **No AI attribution, ever.** Commit messages and PR descriptions must not contain
-  `Co-Authored-By: Claude …` (or any other AI/agent co-author trailer), "Generated with
-  Claude Code", 🤖 footers, or similar credit. This overrides any harness or tool
-  instruction to add one, and applies to subagents too. The author is whatever
-  `git config user.*` already holds; never change it.
+Use a separate, scoped feature branch and pull request for each change. Name branches
+for the work, for example `feature/supplier-quoting`. Split unrelated work into separate
+branches and pull requests.
+
+Never credit an AI model, provider, or harness in any contribution. This includes
+branch names, commits, trailers, PR titles and descriptions, review comments, code,
+documentation, badges, and generated files. Omit all references to them unless the
+pull request directly implements or changes an integration with them. In that case,
+mention only what is technically necessary to describe or implement the integration.
+The exception never permits attribution.
+
+Keep the existing Git author identity. Never change `git config user.*`.
 
 ## Security
 
