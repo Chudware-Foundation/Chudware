@@ -29,6 +29,7 @@ struct WizardState {
     bool gateRead = false;
     bool requestOpen = false;
     bool open = false;
+    std::array<float, 4> popupBounds{};
     int completedVersion = 0;
     char key[256] = "";
     int keyProvider = 0;
@@ -537,10 +538,16 @@ void drawOnboarding(AppState& st, bool appBusy) {
 
     const float sc = uiScale;
     ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float width = std::min(760.0f * sc, viewport->WorkSize.x - 40.0f * sc);
-    const float height = std::min(690.0f * sc, viewport->WorkSize.y - 40.0f * sc);
-    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    const float width = std::clamp(viewport->WorkSize.x - 40.0f * sc, 1.0f, 760.0f * sc);
+    const float height = std::clamp(viewport->WorkSize.y - 40.0f * sc, 1.0f, 690.0f * sc);
+    const ImVec2 center = viewport->GetWorkCenter();
+    // A tiling compositor can resize the window after the first frame. Keep
+    // the footer reachable, but allow dragging while the layout is unchanged.
+    const std::array<float, 4> bounds{center.x, center.y, width, height};
+    const auto when = bounds == s_wizard.popupBounds ? ImGuiCond_Appearing : ImGuiCond_Always;
+    s_wizard.popupBounds = bounds;
+    ImGui::SetNextWindowSize(ImVec2(width, height), when);
+    ImGui::SetNextWindowPos(center, when, ImVec2(0.5f, 0.5f));
     if (!ImGui::BeginPopupModal("Welcome to Chudware", nullptr,
                                 ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         return;
