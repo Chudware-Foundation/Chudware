@@ -22,7 +22,12 @@ participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 3. Add or update tests for the behavior you change, and update the docs that describe it.
 4. Run the checks below and make sure they pass.
 5. Open the pull request with a description of what changed and why, and link the issue it
-   addresses.
+   addresses. Include screenshots of the running app for anything that changes on screen.
+
+All changes, including those written by AI agents, go through a reviewed pull request rather than
+a direct push to `master`. Agents also follow
+[Submitting changes](AGENTS.md#submitting-changes), which covers branches, worktrees and where
+screenshots go.
 
 ## Development setup
 
