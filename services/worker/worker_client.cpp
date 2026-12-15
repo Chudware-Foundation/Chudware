@@ -38,6 +38,7 @@
 #include <filesystem>
 #endif
 #include "security/integrity.h"
+#include "util/packaged_spawn.h"
 #include "util/platform_paths.h"
 
 #include "bootstrap.h"
@@ -1206,8 +1207,8 @@ bool WorkerClient::start(std::string &err, const std::string &module) {
   SetHandleInformation(outRd, HANDLE_FLAG_INHERIT, 0);
   SetHandleInformation(inWr, HANDLE_FLAG_INHERIT, 0);
 
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
+  chudware::platform::PackagedStartupInfo startup;
+  STARTUPINFOW &si = *startup.get();
   si.dwFlags = STARTF_USESTDHANDLES;
   si.hStdInput = inRd;
   si.hStdOutput = outWr;
@@ -1234,7 +1235,8 @@ bool WorkerClient::start(std::string &err, const std::string &module) {
 
   PROCESS_INFORMATION pi{};
   BOOL ok = CreateProcessW(nullptr, cmdbuf.data(), nullptr, nullptr, TRUE,
-                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
+                               startup.flags(),
                            envBlock.data(),
                            cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
   DWORD gle = GetLastError();

@@ -141,6 +141,10 @@ artifact holds the results; run the workflow by hand to check an earlier run's p
 The suffix numbers attempts before submission.
 Use a new patch version after uploading a package to Partner Center.
 
+Windows redirects a packaged app's AppData. Helpers that unpack into AppData must therefore be
+started with `core/util/packaged_spawn.h`, or they run outside the package and cannot find
+their own files.
+
 ### Per release
 
 1. Follow [the release process](RELEASING.md). A stable `vA.B.C` produces MSIX

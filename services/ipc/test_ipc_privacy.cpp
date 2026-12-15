@@ -107,6 +107,17 @@ int main(int argc, char** argv) {
     assertPrivateAcl(logs);
     assertPrivateAcl(logs / "secret.json");
     assertPrivateAcl(logs / "copy.json");
+    // What another part of the app created with Windows' default owner (Administrators when
+    // elevated) becomes this user's, so an administrator's data folder still opens.
+    const auto adopted = root / "adopted";
+    assert(fs::create_directory(adopted));
+    { std::ofstream out(adopted / "config.json"); out << "{}"; }
+    assert(privateDir(adopted.u8string()));
+    assert(privateWrite((adopted / "config.json").u8string(), "{}"));
+    assertPrivateAcl(adopted);
+    assertPrivateAcl(adopted / "config.json");
+    assert(ownerSidText(adopted) == ownerSidText(state));
+    assert(ownerSidText(adopted / "config.json") == ownerSidText(state));
     assert(_putenv_s("APPDATA", root.u8string().c_str()) == 0);
     const auto key = fnv1aHex(root.u8string());
     // Squat only a unique fixture's RETIRED public name: it cannot affect the

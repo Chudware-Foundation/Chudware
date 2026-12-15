@@ -24,6 +24,7 @@ namespace ui {
 bool workspaceHomeActive(const AppState& st) {
     if (st.activeWorkspace != AppState::Workspace::Model) return false;
     if (st.propertyManager && st.propertyManager->active()) return false;
+    if (st.sketchPlanePickActive) return false;  // New Sketch needs the planes on screen
     if (st.sketchMode && st.sketchMode->active()) return false;
     if (st.sketch3dMode && st.sketch3dMode->active()) return false;
     if (st.inComponentEdit()) return false;

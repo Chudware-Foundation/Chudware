@@ -30,6 +30,7 @@
 #include <filesystem>
 
 #include "security/integrity.h"
+#include "util/packaged_spawn.h"
 #include "util/platform_paths.h"
 
 namespace chudware_ipc {
@@ -251,11 +252,12 @@ bool spawnDetached(const std::string& exe, const std::string& arg, std::string& 
 
     auto tryCreate = [&](DWORD flags) -> DWORD {
         if (cancelled && cancelled->load(std::memory_order_acquire)) return ERROR_CANCELLED;
-        STARTUPINFOW si{}; si.cb = sizeof si;
+        chudware::platform::PackagedStartupInfo startup;
         PROCESS_INFORMATION pi{};
         std::vector<wchar_t> cmdline(cmd.begin(), cmd.end()); cmdline.push_back(L'\0');
         if (!CreateProcessW(wexe.c_str(), cmdline.data(), nullptr, nullptr, FALSE,
-                            flags | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi))
+                            flags | startup.flags() | CREATE_SUSPENDED, nullptr, nullptr,
+                            startup.get(), &pi))
             return GetLastError();
 #ifndef CHUDWARE_DEVELOPER_BUILD
         wchar_t image[MAX_PATH]; DWORD imageLen = MAX_PATH;

@@ -61,10 +61,29 @@ Save-Screen 'started'
 Start-Sleep -Seconds 60
 Save-Screen 'one-minute-later'
 
+# Starting is not enough: the engine must stay up, and the worker must have loaded Python from
+# the files it unpacked.
+$data = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalCache"
+foreach ($name in 'chudware', 'chudware-hostd') {
+  if (-not (Get-Process -Name $name -ErrorAction SilentlyContinue)) { $failures += "$name stopped within a minute" }
+}
+$engineLog = Join-Path $data 'Roaming\Chudware\logs\hostd.log'
+if (-not (Select-String -LiteralPath $engineLog -Pattern 'engine loaded' -SimpleMatch -ErrorAction SilentlyContinue)) {
+  $failures += 'The engine log does not say that the engine loaded'
+}
+$python = Get-Process -Name 'chudware-worker' -ErrorAction SilentlyContinue |
+  Where-Object { $_.Path -and -not $_.Path.StartsWith($root) -and $_.Modules.ModuleName -like 'python3*.dll' }
+if (-not $python) { $failures += 'No unpacked worker is running with Python loaded' }
+Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(IntPtr type, string title);'
+foreach ($name in $wanted) {
+  if ([Native.Window]::FindWindowW([IntPtr]::Zero, "$name.exe - System Error") -ne [IntPtr]::Zero) {
+    $failures += "Windows shows a system error for $name.exe"
+  }
+}
+
 # Nothing may download or start the third-party copilot runtime before the user asks.
 $omp = @(Get-ChildItem -Path $env:LOCALAPPDATA -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue)
 if ($omp.Count) { $failures += "The copilot runtime was installed without being asked for: $($omp[0].FullName)" }
-$data = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalCache"
 Get-ChildItem -LiteralPath $data -Recurse -File -ErrorAction SilentlyContinue |
   Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 400 | Set-Content (Join-Path $Out 'data-files.txt')
 Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*crash*.txt' -ErrorAction SilentlyContinue |

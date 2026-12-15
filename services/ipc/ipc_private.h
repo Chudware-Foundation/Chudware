@@ -59,8 +59,22 @@ public:
                                        &owner, nullptr, nullptr, nullptr, &existing) != ERROR_SUCCESS)
             return false;
         const bool ours = owner && EqualSid(owner, userSid());
+        // An administrator's other programs, the GUI included, create files owned by the
+        // Administrators group. Take those over; any other owner is refused.
+        const bool adopt = !ours && owner && defaultOwner(owner);
         LocalFree(existing);
-        if (!ours) return false;
+        if (adopt) {
+            HANDLE writable = ReOpenFile(handle, WRITE_OWNER,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+            if (writable == INVALID_HANDLE_VALUE) return false;
+            const DWORD set = SetSecurityInfo(writable, SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION, userSid(), nullptr, nullptr, nullptr);
+            CloseHandle(writable);
+            if (set != ERROR_SUCCESS) return false;
+        } else if (!ours) {
+            return false;
+        }
         PACL acl = nullptr;
         BOOL present = FALSE, defaulted = FALSE;
         if (!GetSecurityDescriptorDacl(descriptor_, &present, &acl, &defaulted) || !present)
@@ -71,6 +85,17 @@ public:
     }
     SECURITY_ATTRIBUTES attributes{};
 private:
+    // The owner Windows gives to what this process creates: Administrators when elevated.
+    static bool defaultOwner(PSID owner) {
+        HANDLE token = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+        alignas(TOKEN_OWNER) unsigned char buffer[sizeof(TOKEN_OWNER) + SECURITY_MAX_SID_SIZE];
+        DWORD size = 0;
+        const bool same = GetTokenInformation(token, TokenOwner, buffer, sizeof buffer, &size) &&
+            EqualSid(owner, reinterpret_cast<TOKEN_OWNER*>(buffer)->Owner);
+        CloseHandle(token);
+        return same;
+    }
     PSID userSid() const {
         return user_.empty() ? nullptr : reinterpret_cast<const TOKEN_USER*>(user_.data())->User.Sid;
     }
