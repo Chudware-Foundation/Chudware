@@ -23,7 +23,7 @@ in `license_debt.md`.
 |---|---|---|
 | **in-process** | permissive (MIT, BSD, ISC, Zlib, BSL-1.0, Apache-2.0, PSF-style, public domain); MPL-2.0 for unmodified files | May be compiled in, statically linked, imported, vendored or bundled. Copyright and license notices are preserved and listed in `THIRD_PARTY_NOTICES.md`. |
 | **dynamic** | LGPL-2.1 / LGPL-3.0 (including the OCCT exception) | Shared library only, loaded at run time and replaceable by the user; never statically linked and never modified in-tree. Any distribution that ships the library carries its license text and a pointer to the corresponding upstream source. |
-| **subprocess** | GPL, AGPL, MPL, proprietary freeware, or any license above | Separate executable that the user installs, or that a Chudware provisioning script installs into the user's own environment on request. Chudware communicates with it only through files, argv, stdio or a local socket; it is never linked, imported or bundled into Chudware artifacts. |
+| **subprocess** | GPL, AGPL, MPL, proprietary freeware, or any license above | Separate executable that a release ships beside Chudware, that a Chudware provisioning script installs on request, or that the user installs. Chudware communicates with it only through files, argv, stdio or a local socket; it is never linked or imported into a Chudware process. A release that ships one keeps it unmodified in its own directory, with its license text and, for copyleft tools, the complete corresponding source for that exact build published beside the release. |
 | **user-provisioned** | any, including use-restricted model licenses | Model weights, data or binaries that are downloaded only on explicit user action or supplied by the user. Never committed and never bundled. Use restrictions are surfaced to the user and recorded in `license_debt.md`. |
 | **excluded** | GPL or AGPL code in a Chudware process; non-commercial or research-only code or weights in a Chudware process or artifact; unknown provenance | Must not enter the tree, a shipped artifact, or a Chudware process. Any current exception is an open item in `license_debt.md`. |
 
@@ -34,6 +34,9 @@ Rules:
   cited in each row (`core/CMakeLists.txt`, `host/CMakeLists.txt`, `core/cmake/Provision*.cmake`,
   `scripts/fetch_cef_*`, `host/cmake/webview2.cmake`, `requirements.txt`, `services/agent/omp_runtime.py`, the
   provisioning descriptors); the row records the pinned version.
+- Releases are one-click and complete (`AGENTS.md`, "Releases"): a tool that a shipped
+  feature needs ships with the release when its license allows redistribution. This
+  supersedes earlier contract text saying that subprocess tools are never bundled.
 - Copyleft code is never copied, ported, or reworded into the tree. Functionality also offered by
   GPL projects (KiCad, BOLTS, FreeCAD Path, CalculiX, LibreDWG, ...) is reimplemented clean-room
   from documented behaviour and public file formats only.
