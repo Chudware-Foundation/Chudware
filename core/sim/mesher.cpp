@@ -4084,7 +4084,8 @@ bool feature_unresolved(const std::string &error) {
 // hint survives whichever side of the relabel it is read on. Returns 0 when
 // there is no usable hint.
 double feature_hint_size_mm(const std::string &error) {
-  static constexpr char kPrefix[] = "reduce -h to <= ";
+  // Without its first letter: the fill-stage guard starts a sentence with it.
+  static constexpr char kPrefix[] = "educe -h to <= ";
   const size_t at = error.find(kPrefix);
   if (at == std::string::npos)
     return 0.0;
@@ -4100,7 +4101,7 @@ double feature_hint_size_mm(const std::string &error) {
   if (end[0] != 'm')
     return 0.0;
   const char *tail = end[1] == 'm' ? end + 2 : end + 1;
-  if (*tail != '\0' && *tail != ' ')
+  if (*tail != '\0' && *tail != ' ' && *tail != ',')
     return 0.0;
   return value;
 }
@@ -4398,8 +4399,44 @@ bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
                 "element-size retry");
     return true;
   }
-  out.error = first_error + "; deterministic 17/16 lattice retry also failed: " +
-              out.error;
+  std::string chain = first_error +
+                      "; deterministic 17/16 lattice retry also failed: " +
+                      out.error;
+  // Thin walls (heat-sink fins) vanish from a lattice about as coarse as they
+  // are. Polymesh names the size that resolves them, so use it, within the
+  // study's own size band like the feature ladder above.
+  constexpr int kResolveSteps = 2;
+  double hint = feature_hint_size_mm(first_error);
+  for (int step = 0; step < kResolveSteps && hint > 0.0; ++step) {
+    // The suggestion is half the refused size, which is also the band's floor.
+    const double h = std::max(0.98 * hint, loaded.band.min_len);
+    if (h > hint * 1.001)
+      break;
+    if (attempt(h, feature_refine)) {
+      char text[192];
+      std::snprintf(text, sizeof(text),
+                    "element size reduced %.4g->%.4g mm: the coarser lattice "
+                    "lost part of the solid (thin walls)",
+                    h_first, h);
+      append_note(out.note, text);
+      return true;
+    }
+    chain += "; retry at the suggested element size also failed: " + out.error;
+    const double next = feature_hint_size_mm(out.error);
+    if (!(next < hint))
+      break;
+    hint = next;
+  }
+  if (hint > 0.0) {
+    char text[256];
+    std::snprintf(text, sizeof(text),
+                  ". Raise mesh_fineness (now %.2f), or ask for an element size "
+                  "of %.4g mm or less: the part's walls are thinner than this "
+                  "mesh resolves",
+                  plan.options.fineness, hint);
+    chain += text;
+  }
+  out.error = std::move(chain);
   return false;
 }
 
