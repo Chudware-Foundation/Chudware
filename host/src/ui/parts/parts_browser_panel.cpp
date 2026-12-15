@@ -66,6 +66,10 @@ bool sitePrefersDesktopLogin(const std::string& site) {
 #ifdef CHUDWARE_ENABLE_WEBVIEW2
     (void)site;
     return false;
+#elif defined(_WIN32)
+    // The CEF daemon client is POSIX-only. Use the worker's vendor profile.
+    (void)site;
+    return true;
 #else
     return site == "anaheimautomation";
 #endif
@@ -177,9 +181,8 @@ void openWizardSite(AppState& st, const std::string& embedId) {
                 WIZ_TRACE("openWizardSite: native desktop for '%s' (reCAPTCHA)",
                           w.currentSite.c_str());
                 st.toast(ui::ToastLevel::Info,
-                         "Opening system Chrome for " + vendorLabel(w.currentSite) +
-                             " (bot-check site). Sign in, then close the window — "
-                             "session carries to headless fetch.");
+                         "Opening a browser for " + vendorLabel(w.currentSite) +
+                             ". Sign in, then close the window.");
                 startVendorLogin(st, v);
                 return;
             }

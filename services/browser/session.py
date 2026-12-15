@@ -779,34 +779,42 @@ def _browser_login_locked(site: str, *, timeout: float, sync_playwright: Callabl
     launch_channel: str | None = None
     try:
         with sync_playwright() as pw:
-            ver = stealth.chromium_version_sync(pw)
-            ua  = stealth.user_agent(ver)
-            # Prefer real Google Chrome for headed login when installed: Playwright's
-            # bundled Chromium + any WebGL hook is a reCAPTCHA bot tell (Anaheim
-            # Magento MSP invisible). channel="chrome" uses the system browser
-            # with a real GPU fingerprint while still writing our site profile.
-            launch_kwargs: dict[str, Any] = {
-                "user_data_dir": str(profile_path),
-                "headless": False,
-                "args": stealth.launch_args(headless=False),
-                **stealth.context_options(ua),
-            }
-            if _chrome_channel_available():
-                launch_kwargs["channel"] = "chrome"
-                launch_channel = "chrome"
-            try:
-                context = pw.chromium.launch_persistent_context(**launch_kwargs)
-            except Exception:
-                # Channel missing / broken install → plain Chromium still usable.
-                launch_kwargs.pop("channel", None)
-                launch_channel = None
-                context = pw.chromium.launch_persistent_context(**launch_kwargs)
-            # headed=True: NO WebGL getParameter hook (reCAPTCHA tell on real GPU).
-            stealth.harden_context_sync(context, headed=True)
+            from .driver import system_channel
+            installed_channel = system_channel()
+            launch_channel = installed_channel
+            if installed_channel:
+                context = pw.chromium.launch_persistent_context(
+                    user_data_dir=str(profile_path), headless=False, channel=launch_channel)
+            else:
+                ver = stealth.chromium_version_sync(pw)
+                ua  = stealth.user_agent(ver)
+                # Prefer real Google Chrome for headed login when installed: Playwright's
+                # bundled Chromium + any WebGL hook is a reCAPTCHA bot tell (Anaheim
+                # Magento MSP invisible). channel="chrome" uses the system browser
+                # with a real GPU fingerprint while still writing our site profile.
+                launch_kwargs: dict[str, Any] = {
+                    "user_data_dir": str(profile_path),
+                    "headless": False,
+                    "args": stealth.launch_args(headless=False),
+                    **stealth.context_options(ua),
+                }
+                if _chrome_channel_available():
+                    launch_kwargs["channel"] = "chrome"
+                    launch_channel = "chrome"
+                try:
+                    context = pw.chromium.launch_persistent_context(**launch_kwargs)
+                except Exception:
+                    # Channel missing / broken install → plain Chromium still usable.
+                    launch_kwargs.pop("channel", None)
+                    launch_channel = None
+                    context = pw.chromium.launch_persistent_context(**launch_kwargs)
+                # headed=True: NO WebGL getParameter hook (reCAPTCHA tell on real GPU).
+                stealth.harden_context_sync(context, headed=True)
             _apply_staged_cookies(context, site)
             try:
                 page = context.pages[0] if context.pages else context.new_page()
-                stealth.harden_page_sync(context, page, ua, ver)
+                if not installed_channel:
+                    stealth.harden_page_sync(context, page, ua, ver)
                 # Land on the vendor sign-in page (was blank about:blank before —
                 # users had to type the URL by hand).
                 try:
@@ -857,7 +865,8 @@ def _browser_login_locked(site: str, *, timeout: float, sync_playwright: Callabl
                 # memory (disk profile still has them, but CEF warm needs an explicit
                 # import — Playwright and CEF do not share OSCrypt/cookie stores).
                 try:
-                    exported_cookies = list(context.cookies() or [])
+                    if not installed_channel:
+                        exported_cookies = list(context.cookies() or [])
                 except Exception:  # noqa: BLE001
                     exported_cookies = []
             finally:
@@ -912,7 +921,7 @@ def browser_fetch(url: str, site: str, *,
                   _cef: Any | None = None) -> dict:
     """Fetch ``url`` HEADLESS under ``site``'s saved session.
 
-    The selected backend is CEF on Linux/Windows and Playwright on Darwin unless
+    The selected backend is CEF on Linux and Playwright on Windows and Darwin unless
     ``CHUDWARE_PW_BACKEND`` explicitly overrides it. Served from the bounded
     on-disk page cache (:mod:`.page_cache`) when a fresh entry exists: the lookup
     happens BEFORE the profile lock and rate limiter, so a repeat search neither
