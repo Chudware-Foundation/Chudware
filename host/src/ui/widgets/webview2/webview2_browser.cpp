@@ -843,7 +843,10 @@ void Browser::hide() {
 }
 
 void Browser::releaseFocus() {
-    if (focused()) SetFocus(impl_->parent);
+    // Ask Windows: a page that focuses itself does not always report it. Its windows belong to
+    // the browser process, but share this thread's focus because they are children of `host`.
+    const HWND focus = GetFocus();
+    if (focused() || (focus && IsChild(impl_->host, focus))) SetFocus(impl_->parent);
 }
 
 void Browser::exportCookies(std::function<void(bool, std::vector<cef::SessionCookie>)> done) {

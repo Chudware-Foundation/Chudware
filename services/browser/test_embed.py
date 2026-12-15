@@ -619,6 +619,15 @@ def test_wizard_start_twice_is_structured_error(tmp_profiles):
     mgr.wizard_stop()
 
 
+def test_client_wizard_replaces_one_left_by_a_closed_panel(tmp_profiles):
+    mgr, _made = _make_manager()
+    assert mgr.wizard_start([_site("wizold")], mode="client")["ok"]
+    new = _site("wiznew")
+    res = mgr.wizard_start([new], mode="client")
+    assert res["ok"] and res["current_site"] == new
+    mgr.wizard_stop()
+
+
 def test_wizard_empty_site_list_is_all_done(tmp_profiles, monkeypatch):
     mgr, _made = _make_manager()
     monkeypatch.setattr(mgr, "_wizard_default_sites", lambda: [])

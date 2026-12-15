@@ -266,6 +266,15 @@ void drawVendorStrip(AppState& st, float paneW) {
 
 namespace {
 
+// The same mark the status strip uses: a filled circle, one text line high.
+void statusDot(const float* role) {
+    const float h = ImGui::GetTextLineHeight(), d = 7.0f * ui::uiScale;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + d * 0.5f, p.y + h * 0.5f), d * 0.5f,
+                                                Palette::toU32(role));
+    ImGui::Dummy(ImVec2(d, h));
+}
+
 void drawVendorSignInList(AppState& st) {
     const float sc = ui::uiScale;
     sectionHeader("Vendor Sites", /*firstInPane=*/true, "vendor_globe");
@@ -318,16 +327,9 @@ void drawVendorSignInList(AppState& st) {
             }
             ImGui::BeginGroup();
 
-            ImVec4 dot = v.loggedIn
-                ? ImVec4(palette.statusOk[0],  palette.statusOk[1],
-                         palette.statusOk[2],  1.0f)
-                : ImVec4(palette.statusErr[0], palette.statusErr[1],
-                         palette.statusErr[2], 0.85f);
-            if (v.loginInProgress)
-                dot = ImVec4(palette.accent[0], palette.accent[1], palette.accent[2], 1.0f);
-            ImGui::PushStyleColor(ImGuiCol_Text, dot);
-            ImGui::TextUnformatted(v.loggedIn ? "[+]" : (v.loginInProgress ? "[~]" : "[ ]"));
-            ImGui::PopStyleColor();
+            statusDot(v.loginInProgress ? palette.accent
+                      : !v.loginError.empty() ? palette.statusErr
+                      : v.loggedIn ? palette.statusOk : palette.textDisabled);
             ImGui::SameLine();
             ImGui::TextUnformatted(v.label.c_str());
             const char* lbl = v.loginInProgress ? "..." : (v.loggedIn ? "Re-login" : "Sign in");
@@ -401,14 +403,7 @@ void drawApiProviders(AppState& st) {
         ContentInset inset;   // row content, inside the full-bleed surface above
         ImGui::BeginGroup();
 
-        ImVec4 dot = a.configured
-            ? ImVec4(palette.statusOk[0],  palette.statusOk[1],
-                     palette.statusOk[2],  1.0f)
-            : ImVec4(palette.textDisabled[0], palette.textDisabled[1],
-                     palette.textDisabled[2], 0.9f);
-        ImGui::PushStyleColor(ImGuiCol_Text, dot);
-        ImGui::TextUnformatted(a.configured ? "[+]" : "[ ]");
-        ImGui::PopStyleColor();
+        statusDot(a.configured ? palette.statusOk : palette.textDisabled);
         ImGui::SameLine();
         ImGui::TextUnformatted(a.label.c_str());
         const char* albl = a.editing ? "Close" : (a.configured ? "Edit" : "Set up");
@@ -640,6 +635,7 @@ void drawVendorsPopup(AppState& st) {
 
     ImGui::SetNextWindowSize(ImVec2(popW, 540.0f * sc), ImGuiCond_FirstUseEver);
     ui::pushGlassWindowStyle();
+    ImGui::SetNextWindowBgAlpha(1.0f);  // the parts list must not show through the rows
     if (ImGui::Begin("Vendor Accounts##parts_vendors_popup", &S().vendorsPopupOpen,
                      ImGuiWindowFlags_NoCollapse)) {
         if (ImGui::Button("Connect accounts"))
