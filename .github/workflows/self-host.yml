@@ -157,15 +157,20 @@ jobs:
           GHCR_USER: ${{ github.actor }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
 
-      - name: Refuse replacement of immutable commit tags
+      - name: Publish once per commit and promote its registry manifest
         env:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_USER: ${{ github.actor }}
+          MOVE_EDGE: >-
+            ${{ github.ref == 'refs/heads/master' &&
+                (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.move_edge)) }}
         shell: python
         run: |
           import base64
+          import hashlib
           import json
           import os
+          import subprocess
           import urllib.error
           import urllib.parse
           import urllib.request
@@ -179,34 +184,46 @@ jobs:
           with urllib.request.urlopen(request, timeout=30) as response:
               token = json.load(response)['token']
           tag = 'sha-' + os.environ['SOURCE_COMMIT']
-          request = urllib.request.Request(f'https://ghcr.io/v2/{repository}/manifests/{tag}',
-              method='HEAD', headers={'Authorization': 'Bearer ' + token,
-              'Accept': 'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'})
+          manifests = f'https://ghcr.io/v2/{repository}/manifests/'
+          auth = {'Authorization': 'Bearer ' + token}
+          types = ('application/vnd.oci.image.manifest.v1+json',
+                   'application/vnd.docker.distribution.manifest.v2+json',
+                   'application/vnd.oci.image.index.v1+json',
+                   'application/vnd.docker.distribution.manifest.list.v2+json')
+          request = urllib.request.Request(manifests + tag, headers={**auth, 'Accept': ', '.join(types)})
+          ref = os.environ['IMAGE'] + ':' + tag
           try:
-              with urllib.request.urlopen(request, timeout=30):
-                  raise SystemExit(f'Refusing to replace existing immutable {tag}; use that image or publish a new commit')
+              response = urllib.request.urlopen(request, timeout=30)
+              action = 'Reused'
           except urllib.error.HTTPError as error:
               if error.code != 404:
                   raise
+              # A proxy 404 or an access error must never permit a tag write.
+              errors = json.load(error).get('errors')
+              if not errors or any(e.get('code') not in ('MANIFEST_UNKNOWN', 'NAME_UNKNOWN') for e in errors):
+                  raise
+              subprocess.run(['docker', 'tag', os.environ['LOCAL_IMAGE'], ref], check=True)
+              subprocess.run(['docker', 'push', ref], check=True)
+              response = urllib.request.urlopen(request, timeout=30)
+              action = 'Published'
 
-      - name: Publish immutable commit image
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker tag "$LOCAL_IMAGE" "$IMAGE:sha-$SOURCE_COMMIT"
-          docker push "$IMAGE:sha-$SOURCE_COMMIT"
-          echo "Tested image: \`$IMAGE:sha-$SOURCE_COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Deliberately advance the supported edge channel
-        if: >-
-          github.ref == 'refs/heads/master' &&
-          (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.move_edge))
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker tag "$LOCAL_IMAGE" "$IMAGE:edge"
-          docker push "$IMAGE:edge"
-          echo 'Advanced the edge channel; no latest/stable channel is published.' >> "$GITHUB_STEP_SUMMARY"
+          # Two builds of one commit may differ. Always copy GHCR's exact bytes.
+          with response:
+              manifest = response.read()
+              digest = 'sha256:' + hashlib.sha256(manifest).hexdigest()
+              media_type = response.headers.get_content_type()
+              if (response.status != 200 or media_type not in types or
+                      response.headers['Docker-Content-Digest'] != digest):
+                  raise SystemExit(f'Invalid registry manifest for {ref}')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              print(f'{action} `{ref}` at `{digest}`', file=summary)
+              if os.environ['MOVE_EDGE'] == 'true':
+                  promote = urllib.request.Request(manifests + 'edge', method='PUT', data=manifest,
+                      headers={**auth, 'Content-Type': media_type})
+                  with urllib.request.urlopen(promote, timeout=30) as result:
+                      if result.status != 201 or result.headers['Docker-Content-Digest'] != digest:
+                          raise SystemExit(f'Failed to promote {digest} to edge')
+                  print(f'Advanced `edge` to `{digest}`', file=summary)
 
       - name: Remove publication credentials
         if: always()

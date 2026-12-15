@@ -13,16 +13,16 @@ the complete application image through its own Fedora-based Dockerfile.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux, Windows and macOS with the audit packages pinned in `requirements.txt`. |
-| `linux-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Runs the strict Linux gate in a Fedora 44 container: the core and host GUI builds (host against the pinned CEF SDK), core CTest by suite with an unlabeled-test check, the service suites and smokes; then host GUI CTest and web gateway/deploy pytest. The only Linux build of `master`. |
-| `windows-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Builds `windows-occt` without LTO and the host GUI against the pinned CEF SDK, runs every core CTest and the host GUI CTest, which must pass, and, in a parallel `suites` job that builds the core again, runs `scripts/test_lite.py --suite` for the `WINDOWS_SUITES` list (their pytest files against `libchudware.dll` and `chudware-hostd.exe`) as a reported, non-failing step until those files pass on a hosted runner. The only Windows build of `master`. |
+| `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux and Windows with the audit packages pinned in `requirements.txt`. |
+| `linux-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Runs the strict Linux gate in Fedora 44. It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
+| `windows-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Builds `windows-occt` without LTO and the host GUI against the pinned CEF SDK, then runs every core and host CTest. The parallel `Windows suites (Python)` job runs `scripts/test_lite.py --suite` for `sim,platform,mesh_fea,geom` against `libchudware.dll` and `chudware-hostd.exe`. Either job failing fails the workflow. A separate job compiles the installer scripts with a stub payload. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release. See [RELEASING.md](RELEASING.md). |
 | `self-host.yml` | Pull request or push to `master` that changes anything outside `website/`, push of a `v*` tag, manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
-Each platform is built once per push. The gates build without LTO, version
-override, signing or packaging; `release.yml` adds those (LTO on Linux and macOS only). `release.yml` packages
+The Windows native and Python jobs build the core independently. The native
+gates omit release packaging and signing. `release.yml` packages
 only after every core and host CTest passes on that platform, which is the same
 set of tests the platform's gate runs, so a tag should be pushed only from a
 commit whose `linux-gate` and `windows-gate` runs are green.
@@ -33,6 +33,13 @@ costs two runs, the one in progress and the newest. Pull-request runs are
 cancelled by a newer push to the same pull request.
 
 Strict mode makes `gate.sh` fail instead of skipping when a toolchain is missing.
+The Linux workflow sets `CHUDWARE_RUN_MODELING=full` to run the modeling
+battery against the OCCT engine. An unavailable engine fails this stage.
+The Linux gate runs the gateway, demo and deployment suites in a separate
+virtual environment. Those services require Linux file and process APIs.
+Windows named suites exercise hostd over named pipes with private application
+data per scratch daemon. The Unix socket worker double and POSIX signal tests
+run on Linux.
 GitHub Actions satisfies the test isolation guard; local test runs use testbox.
 
 Native builds ask Ninja to finish independent targets after a compiler failure
@@ -112,8 +119,13 @@ tags; manual runs on other branches cannot publish.
 
 The configured package destination is `ghcr.io/hunter-124/chudware-web`, not an
 assertion that a public image already exists. Publication emits immutable
-`sha-<full-commit>` tags and refuses to overwrite an existing commit tag, even
-on reruns. Only `master` pushes or explicit manual `move_edge` runs on `master`
+`sha-<full-commit>` tags. Publication is serialized across refs. Only a missing
+manifest (registry `MANIFEST_UNKNOWN` or `NAME_UNKNOWN` with HTTP 404)
+permits a push. A tag run, branch run or rerun that finds
+the commit already published reuses it. Authentication, lookup, push and digest
+errors fail the job. Promotion copies the exact registry manifest so differing
+rebuilds cannot change its digest. Only `master` pushes or explicit manual
+`move_edge` runs on `master`
 advance the supported moving `edge` channel. Tags never advance it; no
 `latest`/`stable` channel is configured. No public-release, desktop-signing or
 native-runtime job is a prerequisite.

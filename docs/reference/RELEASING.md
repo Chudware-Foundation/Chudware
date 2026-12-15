@@ -60,8 +60,8 @@ No additional private checkout or private-repository token is needed.
 The public destination is `ghcr.io/hunter-124/chudware-web` (Linux x86-64).
 Trusted runs in the canonical repository on `master` or a `v*` tag publish
 `sha-<full-commit>`. These tags are
-immutable by workflow policy: an existing tag is refused rather than replaced,
-including on reruns. Keep a deployed digest or commit tag for rollback.
+immutable by workflow policy. Later runs reuse the published manifest for that
+commit, including when advancing `edge`. Keep a deployed digest or commit tag for rollback.
 Only pushes to `master`, or a manual run on `master` with `move_edge` explicitly
 selected, advance the moving `edge` channel. Tag runs do not advance it; there
 is no configured `latest` or `stable` browser channel.

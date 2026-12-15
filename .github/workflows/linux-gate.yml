@@ -1,7 +1,7 @@
 # The full Linux gate: everything scripts/gate.sh runs (check.py, the OCCT core
 # build, the host GUI build, the WASM smoke, ctest, the hostd smoke, the Python
 # service suites and the headless screenshot smoke), plus the host GUI ctest
-# suite and the web/gateway and web/deploy tests, which gate.sh does not run itself.
+# suite and the gateway, demo and deployment tests, which gate.sh does not run itself.
 #
 # Locally gate.sh reports a missing toolchain as SKIP so developers do not have
 # to provision everything. CHUDWARE_GATE_STRICT=1 turns every such SKIP into a
@@ -54,6 +54,7 @@ jobs:
     timeout-minutes: 345
     env:
       CHUDWARE_GATE_STRICT: '1'
+      CHUDWARE_RUN_MODELING: full
       EMSDK_VERSION: 6.0.3
       # Compiler cache carried between runs (restored below, saved after the gate), so a
       # gate recompiles only what the push changed. The core and host CMake projects pick
@@ -170,7 +171,7 @@ jobs:
           # gate.sh builds the host test binaries but only runs the core suite.
           ctest --test-dir host/build-linux --output-on-failure --no-tests=error
 
-      - name: pytest web/gateway and web/deploy
+      - name: pytest web/gateway, web/demo and web/deploy
         shell: bash
         run: |
           set -euo pipefail
@@ -179,5 +180,6 @@ jobs:
           "${venv}/bin/python" -m pip install --disable-pip-version-check -r web/gateway/requirements.txt pytest==9.1.1
           cd web/gateway
           "${venv}/bin/python" -m pytest tests -q
+          "${venv}/bin/python" -m pytest ../demo/tests -q
           # The real-kernel quota cases skip unless CHUDWARE_TEST_QUOTA_PLAN is set.
           "${venv}/bin/python" -m pytest ../deploy/tests -q

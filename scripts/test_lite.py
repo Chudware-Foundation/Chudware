@@ -377,6 +377,14 @@ def select(root: Path, changed: list[str], timings: dict[str, float] | None = No
 
 def select_suites(root: Path, manifest: test_suites.Manifest, suites: tuple[str, ...]) -> Selection:
     tests = sorted({path for suite in suites for path in test_suites.pytest_files(manifest, suite, root)})
+    # The deployment stack uses Linux file descriptors, UIDs and permissions.
+    # linux-gate runs all three directories in the gateway virtual environment.
+    if WINDOWS:
+        linux_dirs = ('web/gateway/tests/', 'web/demo/tests/', 'web/deploy/tests/')
+        portable = [path for path in tests if not path.startswith(linux_dirs)]
+        if len(portable) != len(tests):
+            print('Linux web deployment tests run in linux-gate (gateway, demo, deploy).')
+        tests = portable
     targets = [f'tests-{suite}' for suite in suites]
     native = [
         NativeSelection(build_dir, list(targets), [])
