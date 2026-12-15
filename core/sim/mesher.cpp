@@ -22,6 +22,7 @@
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Module-path lookup for the staged advisor model directory — the one reason
@@ -3184,6 +3185,12 @@ struct FlatPlate {
   // outer == 0 indicates a rectangle. Measure each side from the bore.
   std::array<double, 4> side{}; // -X, +X, -Y, +Y
 
+  // Repeated bores share the same axis-aligned section grid. Separate
+  // coordinates from occupied slots so staggered patterns can keep solid cells.
+  std::array<std::vector<double>, 2> stations;
+  std::vector<std::array<size_t, 2>> holes;
+  double clearance = 0;
+
   bool tube() const { return outer > inner && inner > 0 && height > outer - inner; }
 };
 
@@ -3198,24 +3205,25 @@ bool plain_plate(const LoadedModel &loaded, FlatPlate &plate) {
   solid.Next();
   if (solid.More()) return false;
 
-  gp_Cylinder walls[2];
+  std::vector<gp_Cylinder> walls;
   gp_Pln planes[6];
-  int nwall = 0, nplane = 0;
+  int nplane = 0;
   for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
     const BRepAdaptor_Surface face(TopoDS::Face(it.Current()));
     if (face.GetType() == GeomAbs_Plane && nplane < 6) {
       planes[nplane++] = face.Plane();
-    } else if (face.GetType() == GeomAbs_Cylinder && nwall < 2 &&
+    } else if (face.GetType() == GeomAbs_Cylinder &&
                std::abs(face.LastUParameter() - face.FirstUParameter() -
                         kPlateTurn) < 1e-9) {
-      walls[nwall++] = face.Cylinder();
+      walls.push_back(face.Cylinder());
     } else {
       return false;
     }
   }
-  const bool rectangle = nplane == 6 && nwall == 1;
-  if (!rectangle && (nplane != 2 || nwall == 0)) return false;
-  if (nwall == 2 && walls[1].Radius() > walls[0].Radius())
+  if (walls.empty()) return false;
+  const bool rectangle = nplane == 6;
+  if (!rectangle && (nplane != 2 || walls.size() > 2)) return false;
+  if (!rectangle && walls.size() == 2 && walls[1].Radius() > walls[0].Radius())
     std::swap(walls[0], walls[1]);
   plate.axes = walls[0].Position();
   const gp_Dir axis = plate.axes.Direction();
@@ -3229,7 +3237,7 @@ bool plain_plate(const LoadedModel &loaded, FlatPlate &plate) {
     plate.axes = gp_Ax3(plate.axes.Location(), axis, planes[side].Axis().Direction());
   } else {
     plate.outer = walls[0].Radius();
-    if (nwall == 2) {
+    if (walls.size() == 2) {
       if (!axis.IsParallel(walls[1].Axis().Direction(), 1e-10) ||
           gp_Lin(plate.axes.Axis()).Distance(walls[1].Location()) > 1e-7)
         return false;
@@ -3260,9 +3268,38 @@ bool plain_plate(const LoadedModel &loaded, FlatPlate &plate) {
   double area = 0.0;
   if (rectangle) {
     const auto &s = plate.side;
-    const double nearest = *std::min_element(s.begin(), s.end());
-    if (nearest < 2 * plate.inner || plate.height > nearest) return false;
-    area = (s[0] + s[1]) * (s[2] + s[3]) - 0.5 * kPlateTurn * plate.inner * plate.inner;
+    // Use the same collar for equal, parallel through holes. Leave
+    // overlapping collar strips to the general volume fill.
+    plate.holes.resize(walls.size());
+    plate.clearance = *std::min_element(s.begin(), s.end());
+    for (size_t dir = 0; dir < 2; ++dir) {
+      const gp_Vec e(dir ? plate.axes.YDirection() : plate.axes.XDirection());
+      std::vector<std::pair<double, size_t>> marks;
+      for (size_t i = 0; i < walls.size(); ++i) {
+        if (!axis.IsParallel(walls[i].Axis().Direction(), 1e-10) ||
+            std::abs(walls[i].Radius() - plate.inner) > 1e-8)
+          return false;
+        marks.emplace_back(gp_Vec(plate.axes.Location(), walls[i].Location()).Dot(e), i);
+      }
+      std::sort(marks.begin(), marks.end());
+      auto &stations = plate.stations[dir];
+      for (const auto &[d, i] : marks) {
+        if (stations.empty() || d - stations.back() > 1e-8) {
+          if (!stations.empty())
+            plate.clearance = std::min(plate.clearance, (d - stations.back()) / 2);
+          stations.push_back(d);
+        }
+        plate.holes[i][dir] = stations.size() - 1;
+      }
+      plate.clearance = std::min({plate.clearance, s[2 * dir] + stations.front(),
+                                  s[2 * dir + 1] - stations.back()});
+    }
+    std::sort(plate.holes.begin(), plate.holes.end());
+    if (std::adjacent_find(plate.holes.begin(), plate.holes.end()) != plate.holes.end() ||
+        plate.clearance < 2 * plate.inner || plate.height > plate.clearance)
+      return false;
+    area = (s[0] + s[1]) * (s[2] + s[3]) -
+           0.5 * kPlateTurn * plate.inner * plate.inner * static_cast<double>(plate.holes.size());
   } else {
     if (plate.inner == 0 && plate.height > plate.outer) return false;
     area = 0.5 * kPlateTurn * (plate.outer - plate.inner) * (plate.outer + plate.inner);
@@ -3278,8 +3315,10 @@ using Section = std::vector<std::array<uint32_t, 3>>;
 
 bool fits_plate(const FlatPlate &plate, double layers, double vertices, double triangles,
                 int order, const pm::pipeline::ResolvedMeshSize &limits) {
-  // Euler's formula on a planar section with at most one through hole.
-  const double edges = triangles + vertices - (plate.inner == 0.0 ? 1 : 0);
+  // Interior boundaries each decrease the Euler characteristic by one.
+  const double holes = plate.outer > 0 ? (plate.inner > 0 ? 1.0 : 0.0)
+                                       : static_cast<double>(plate.holes.size());
+  const double edges = triangles + vertices + holes - 1;
   const double elements = 3 * layers * triangles;
   const double nodes = order == 2 ? (2 * layers + 1) * (vertices + edges)
                                   : (layers + 1) * vertices;
@@ -3359,21 +3398,31 @@ bool bored_section(const FlatPlate &plate, double pitch, double layers, int orde
   // Keep room for a transition cell on all sides. At least six edges
   // per quadrant put the cardinal points on the true circle. Grow the
   // spacing from the wall to the grid over at least five radial steps.
-  const double nearest = *std::min_element(side.begin(), side.end());
-  const double b = std::min(2.5 * r, 0.75 * nearest);
+  const double b = std::min(2.5 * r, 0.75 * plate.clearance);
   const double across = 2 * std::max(3.0, std::ceil(b / pitch));
   const double radial = 2 + across / 2;
   const double step = std::min(pitch, 4 * b / across);
-  double spans[4];
-  for (int i = 0; i < 4; ++i) spans[i] = std::ceil((side[i] - b) / step);
-  const double sx = spans[0] + across + spans[1];
-  const double sy = spans[2] + across + spans[3];
+  // Count straight intervals and ring cells before allocating the grid.
+  const auto span = [&](size_t dir, size_t i) {
+    const auto &a = plate.stations[dir];
+    const double lo = i ? a[i - 1] + b : -side[2 * dir];
+    const double hi = i < a.size() ? a[i] - b : side[2 * dir + 1];
+    return std::ceil((hi - lo) / step);
+  };
+  const auto count = [&](size_t dir) {
+    const size_t m = plate.stations[dir].size();
+    double intervals = across * static_cast<double>(m);
+    for (size_t i = 0; i <= m; ++i) intervals += span(dir, i);
+    return intervals;
+  };
+  const double sx = count(0), sy = count(1);
   const double collar = 4 * across * radial;
-  const double vertices = (sx + 1) * (sy + 1) - (across - 1) * (across - 1) + collar;
-  const double triangles = 2 * (sx * sy - across * across + collar);
+  const double holes = static_cast<double>(plate.holes.size());
+  const double vertices = (sx + 1) * (sy + 1) +
+                          holes * (collar - (across - 1) * (across - 1));
+  const double triangles = 2 * (sx * sy + holes * (collar - across * across));
   if (!fits_plate(plate, layers, vertices, triangles, order, limits)) return false;
   const auto nx = static_cast<uint32_t>(sx), ny = static_cast<uint32_t>(sy);
-  const auto x0 = static_cast<uint32_t>(spans[0]), y0 = static_cast<uint32_t>(spans[2]);
   const auto n = static_cast<uint32_t>(across), nr = static_cast<uint32_t>(radial);
   section.reserve(static_cast<size_t>(triangles));
   mesh.nodes.reserve(static_cast<size_t>((layers + 1) * vertices));
@@ -3400,51 +3449,78 @@ bool bored_section(const FlatPlate &plate, double pitch, double layers, int orde
   const auto at = [&](uint32_t i, uint32_t j) -> uint32_t & {
     return grid[j * (nx + 1) + i];
   };
-  const auto coord = [&](uint32_t i, int dir, uint32_t begin, uint32_t end) {
-    if (i < begin) return -side[dir] + (side[dir] - b) * i / begin;
-    if (i > begin + n) return b + (side[dir + 1] - b) * (i - begin - n) /
-                                     (end - begin - n);
-    return b * (2.0 * (i - begin) / n - 1.0);
-  };
-  for (uint32_t j = 0; j <= ny; ++j)
-    for (uint32_t i = 0; i <= nx; ++i) {
-      if (i > x0 && i < x0 + n && j > y0 && j < y0 + n) continue;
-      at(i, j) = point(coord(i, 0, x0, nx), coord(j, 2, y0, ny));
+  std::array<std::vector<double>, 2> ticks;
+  std::array<std::vector<uint32_t>, 2> starts;
+  for (size_t dir = 0; dir < 2; ++dir) {
+    const auto &a = plate.stations[dir];
+    auto &axis = ticks[dir];
+    double lo = -side[2 * dir];
+    for (size_t i = 0; i <= a.size(); ++i) {
+      const double hi = i < a.size() ? a[i] - b : side[2 * dir + 1];
+      const auto cells = static_cast<uint32_t>(span(dir, i));
+      for (uint32_t k = 0; k < cells; ++k)
+        axis.push_back(lo + (hi - lo) * k / cells);
+      if (i == a.size()) break;
+      starts[dir].push_back(static_cast<uint32_t>(axis.size()));
+      for (uint32_t k = 0; k < n; ++k)
+        axis.push_back(a[i] + b * (2.0 * k / n - 1.0));
+      lo = a[i] + b;
     }
+    axis.push_back(side[2 * dir + 1]);
+  }
+  // Remove the interior of each square before stitching in its collar.
+  constexpr uint32_t omit = std::numeric_limits<uint32_t>::max();
+  for (const auto &[ix, iy] : plate.holes) {
+    const uint32_t x0 = starts[0][ix], y0 = starts[1][iy];
+    for (uint32_t j = 1; j < n; ++j)
+      for (uint32_t i = 1; i < n; ++i)
+        at(x0 + i, y0 + j) = omit;
+  }
+  for (uint32_t j = 0; j <= ny; ++j)
+    for (uint32_t i = 0; i <= nx; ++i)
+      if (at(i, j) != omit) at(i, j) = point(ticks[0][i], ticks[1][j]);
   for (uint32_t j = 0; j < ny; ++j)
     for (uint32_t i = 0; i < nx; ++i) {
-      if (i >= x0 && i < x0 + n && j >= y0 && j < y0 + n) continue;
+      if (at(i, j) == omit || at(i + 1, j) == omit ||
+          at(i + 1, j + 1) == omit || at(i, j + 1) == omit)
+        continue;
       quad(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
     }
 
   // Match the radial growth to the ratio of the square and circular arcs.
   const double growth = std::log(8 * b / (kPlateTurn * r));
   std::vector<uint32_t> prev(4 * n), curr(4 * n);
-  for (uint32_t i = 0; i <= nr; ++i) {
-    const double t = std::expm1(growth * i / nr) / std::expm1(growth);
-    for (uint32_t j = 0; j < n; ++j) {
-      if (i == nr) {
-        curr[j] = at(x0 + n, y0 + j);
-        curr[n + j] = at(x0 + n - j, y0 + n);
-        curr[2 * n + j] = at(x0, y0 + n - j);
-        curr[3 * n + j] = at(x0 + j, y0);
-      } else {
-        const double s = 2.0 * j / n - 1.0;
-        const double theta = s * kPlateTurn / 8;
-        const double x = (1 - t) * r * std::cos(theta) + t * b;
-        const double y = (1 - t) * r * std::sin(theta) + t * b * s;
-        curr[j] = point(x, y);
-        curr[n + j] = point(-y, x);
-        curr[2 * n + j] = point(-x, -y);
-        curr[3 * n + j] = point(y, -x);
+  for (const auto &[ix, iy] : plate.holes) {
+    const uint32_t x0 = starts[0][ix], y0 = starts[1][iy];
+    const auto radial_point = [&](double x, double y) {
+      return point(plate.stations[0][ix] + x, plate.stations[1][iy] + y);
+    };
+    for (uint32_t i = 0; i <= nr; ++i) {
+      const double t = std::expm1(growth * i / nr) / std::expm1(growth);
+      for (uint32_t j = 0; j < n; ++j) {
+        if (i == nr) {
+          curr[j] = at(x0 + n, y0 + j);
+          curr[n + j] = at(x0 + n - j, y0 + n);
+          curr[2 * n + j] = at(x0, y0 + n - j);
+          curr[3 * n + j] = at(x0 + j, y0);
+        } else {
+          const double s = 2.0 * j / n - 1.0;
+          const double theta = s * kPlateTurn / 8;
+          const double x = (1 - t) * r * std::cos(theta) + t * b;
+          const double y = (1 - t) * r * std::sin(theta) + t * b * s;
+          curr[j] = radial_point(x, y);
+          curr[n + j] = radial_point(-y, x);
+          curr[2 * n + j] = radial_point(-x, -y);
+          curr[3 * n + j] = radial_point(y, -x);
+        }
       }
+      if (i > 0)
+        for (uint32_t j = 0; j < 4 * n; ++j) {
+          const uint32_t next = (j + 1) % (4 * n);
+          quad(prev[j], curr[j], curr[next], prev[next]);
+        }
+      curr.swap(prev);
     }
-    if (i > 0)
-      for (uint32_t j = 0; j < 4 * n; ++j) {
-        const uint32_t next = (j + 1) % (4 * n);
-        quad(prev[j], curr[j], curr[next], prev[next]);
-      }
-    curr.swap(prev);
   }
   return mesh.nodes.size() == static_cast<size_t>(vertices) &&
          section.size() == static_cast<size_t>(triangles);

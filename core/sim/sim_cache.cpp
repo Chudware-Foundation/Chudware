@@ -62,7 +62,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /10: curved tet10 pressure follows the local volume map. Recompute loads
 // that could have been reversed by the old corner-centroid orientation.
 // /11: sampled short cylinders could lose most of the loaded area.
-constexpr const char* kCacheSchema = "chudware-simcache/11";
+// /12: remesh rectangular plates with several mounting holes.
+constexpr const char* kCacheSchema = "chudware-simcache/12";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

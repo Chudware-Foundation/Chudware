@@ -349,6 +349,90 @@ TEST_CASE("a flat plate resolves the axial stress at a circular through hole") {
   CHECK(std::abs(far_sum / far_nodes / 10.0 - 1) < .01);
 }
 
+TEST_CASE("four mounting bores retain their clamped walls under a transverse load") {
+  using nlohmann::json;
+  auto lid = BRepPrimAPI_MakeBox(gp_Pnt(-30, -20, 0), 60, 40, 2.4).Shape();
+  auto supports = json::array();
+  for (double x : {-24., 24.})
+    for (double y : {-14., 14.}) {
+      const auto drill = BRepPrimAPI_MakeCylinder(
+          gp_Ax2(gp_Pnt(x, y, -1), gp_Dir(0, 0, 1)), 1.7, 6.).Shape();
+      lid = BRepAlgoAPI_Cut(lid, drill).Shape();
+      supports.push_back({{"points", {{x + 1.7, y, 1.2}}}, {"tol_mm", 4.}, {"perp_tol_mm", 1e-6},
+                          {"surface", {{"type", "cylinder"}, {"radius", 1.7},
+                                       {"origin", {x, y, 0.}}, {"axis", {0., 0., 1.}}}}});
+    }
+  const auto path = std::filesystem::temp_directory_path() / "chudware_mq_mounts.step";
+  STEPControl_Writer writer;
+  REQUIRE(writer.Transfer(lid, STEPControl_AsIs) == IFSelect_RetDone);
+  REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+  const json top{{"points", {{0., 0., 2.4}}}, {"tol_mm", 40.},
+                 {"face_normal", {0., 0., 1.}}, {"perp_tol_mm", 1e-6}};
+  const json study{
+      {"step_path", path.string()}, {"mesh_order", 2}, {"target_size_mm", 2.4},
+      {"material", {{"E_mpa", 2300.}, {"nu", .35}, {"yield_mpa", 40.}, {"density_g_cm3", 1.04}}},
+      {"fixtures", supports},
+      {"loads", json::array({json{{"type", "force"}, {"faces", top},
+                                  {"vector", {0., 0., -20.}}}})}};
+  std::string error;
+  const auto mesh = prepare_fea_mesh(study, error);
+  REQUIRE_MESSAGE(mesh, error);
+  for (const auto &support : supports) {
+    BoundarySelection selected;
+    REQUIRE_MESSAGE(resolve_boundary_selection(support, *mesh, "mount", selected, error), error);
+    const double area = kTwoPi * 1.7 * 2.4;
+    CHECK(std::abs(selected.area_mm2 / area - 1) < 1e-5);
+  }
+  const auto result = fea_run_static(study);
+  REQUIRE_MESSAGE(result.value("ok", false), result.value("error", ""));
+  // Independently meshed quarter model, fully integrated C3D20 bricks.
+  // 48 and 64 elements around the bore gave 0.049033 and 0.049077 mm.
+  const double deflection = result.at("summary").at("max_disp_mm").get<double>();
+  CHECK(std::abs(deflection / .049077 - 1) < .01);
+}
+
+TEST_CASE("a sparse pattern keeps its undrilled corner and a partial hole keeps its floor") {
+  const gp_Ax2 frame(gp_Pnt(25, -97, 60), gp_Dir(2, -3, 6), gp_Dir(3, 2, 0));
+  const gp_Vec x(frame.XDirection()), y(frame.YDirection()), z(frame.Direction());
+  for (bool blind : {false, true}) {
+    auto plate = BRepPrimAPI_MakeBox(frame, 72., 48., 3.).Shape();
+    for (double u : {8., 60.})
+      for (double v : {10., 39.}) {
+        if (u == 60. && v == 39.) continue;
+        const auto a = frame.Location().Translated(u * x + v * y - z);
+        const double length = blind && u == 8. && v == 10. ? 2.5 : 5.;
+        const auto cut = BRepPrimAPI_MakeCylinder(
+            gp_Ax2(a, frame.Direction(), frame.XDirection()), 3., length).Shape();
+        plate = BRepAlgoAPI_Cut(plate, cut).Shape();
+      }
+    const auto path = std::filesystem::temp_directory_path() /
+                      (blind ? "chudware_mq_mixed.step" : "chudware_mq_sparse.step");
+    STEPControl_Writer writer;
+    REQUIRE(writer.Transfer(plate, STEPControl_AsIs) == IFSelect_RetDone);
+    REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+    MeshOptions o;
+    o.order = 2;
+    o.target_size_mm = 3.;
+    const auto mesh = mesh_step(path.string(), o);
+    REQUIRE_MESSAGE(mesh.ok, mesh.error);
+    CHECK((mesh.note.find("swept rectangular plate") != std::string::npos) == !blind);
+    CHECK(mesh.connected_components == 1);
+    CHECK(mesh.jacobian_min > 0);
+    double absent = 1e9, first = 1e9;
+    for (int i = 0; i < mesh.n_nodes; ++i) {
+      const auto *p = &mesh.points[3 * i];
+      const gp_Vec d(frame.Location(), gp_Pnt(p[0], p[1], p[2]));
+      absent = std::min(absent, std::hypot(d.Dot(x) - 60, d.Dot(y) - 39));
+      first = std::min(first, std::hypot(d.Dot(x) - 8, d.Dot(y) - 10));
+    }
+    CHECK(absent < 2.);
+    if (blind)
+      CHECK(first < 2.);
+    else
+      CHECK(first == doctest::Approx(3.).epsilon(1e-6));
+  }
+}
+
 TEST_CASE("an offset bore follows the tilted plate and a blind cut keeps its floor") {
   const gp_Ax2 frame(gp_Pnt(-197.784, 377.48, -220.52), gp_Dir(2, -3, 6),
                      gp_Dir(3, 2, 0));
