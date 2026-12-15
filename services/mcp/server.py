@@ -747,6 +747,8 @@ mcp = FastMCP(
         "DRAWINGS: review a requested draft before export; a non-release draft does not "
         "require a release audit and must not be presented as certified. For release, "
         "audit_drawing against real manufacturing requirements; empty specs are refused. "
+        "Clear review_drawing text_findings on every sheet: separate overlapping or tight "
+        "labels by at least 1 mm and move text clear of crossing lines. "
         "Pair view_id with annotation_id, use a=[x,y] sheet mm at/near the projected "
         "circle for add_hole_callout; thread/depth and non-simple hole details require a "
         "matching feature_ref. Chamfer dimensions use a model edge SID or sheet anchor, "

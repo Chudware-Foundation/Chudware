@@ -16281,7 +16281,8 @@ struct InkCanvas {
 // filled arrowheads, sheet["frame"] (border, zones, title block, projection symbol),
 // view["draw"] decorations and every annotation, with stroke-font text honouring
 // align/valign. Returns {ok, path, visible, hidden, annotations, title_block}.
-json drawing_render_png(const std::string& doc_id, const std::string& out_path) {
+json drawing_render_png(const std::string& doc_id, const std::string& out_path,
+                        bool highlight_text) {
     try {
         // drawing_get works on the drawing-session registry (its own locking); it throws
         // unknown_doc if doc_id isn't an open drawing.
@@ -16295,18 +16296,18 @@ json drawing_render_png(const std::string& doc_id, const std::string& out_path) 
             return !ink.visible.thick.empty() || !ink.hidden.dashed.empty();
         };
         InkSheet ink;
-        bool found = false;
+        const json* rendered = nullptr;
         for (const json& sheet : sheets)
             if (sheet.is_object() && sheet.value("id", std::string()) == active) {
                 ink = pool_drawing_sheet(sheet);
-                found = has_geometry(ink);
+                if (has_geometry(ink)) rendered = &sheet;
                 break;
             }
-        for (std::size_t i = 0; !found && i < sheets.size(); ++i) {
+        for (std::size_t i = 0; !rendered && i < sheets.size(); ++i) {
             ink = pool_drawing_sheet(sheets[i]);
-            found = has_geometry(ink);
+            if (has_geometry(ink)) rendered = &sheets[i];
         }
-        if (!found)
+        if (!rendered)
             return json{{"ok", false},
                         {"reason", "drawing has no view geometry to render — add views, then Rebuild"}};
 
@@ -16343,6 +16344,25 @@ json drawing_render_png(const std::string& doc_id, const std::string& out_path) 
         for (std::size_t i = 0; i < cv.cov.size(); ++i) {
             const auto v = (unsigned char)std::lround(255.0 * (1.0 - cv.cov[i]));
             img[i * 3] = img[i * 3 + 1] = img[i * 3 + 2] = v;
+        }
+        // Tint only the paper under the labels, preserving the original black ink.
+        if (highlight_text && rendered->contains("text_clearance")) {
+            for (const auto& issue : rendered->at("text_clearance").at("findings")) {
+                const bool tight = issue.at("code") == "text_tight";
+                for (const char* key : {"a", "b"}) {
+                    if (!issue.contains(key)) continue;
+                    const auto& box = issue.at(key).at("bbox_mm");
+                    const double left = cv.px(box[0]) - 3, right = cv.px(box[2]) + 3;
+                    const double top = cv.py(box[3]) - 3, bottom = cv.py(box[1]) + 3;
+                    for (int y = (int)std::clamp(top, 0.0, (double)cv.H); y < bottom && y < cv.H; ++y)
+                        for (int x = (int)std::clamp(left, 0.0, (double)cv.W); x < right && x < cv.W; ++x) {
+                            const bool border = std::min({x - left, right - x, y - top, bottom - y}) < 1.5;
+                            auto* rgb = &img[(y * cv.W + x) * 3];
+                            rgb[1] = std::min<int>(rgb[1], tight ? (border ? 168 : 235) : (border ? 52 : 212));
+                            rgb[2] = std::min<int>(rgb[2], tight ? (border ? 0 : 163) : (border ? 52 : 212));
+                        }
+                }
+            }
         }
         std::string png = encode_png_rgb(cv.W, cv.H, img);
         if (png.empty()) return json{{"ok", false}, {"reason", "png encode failed"}};

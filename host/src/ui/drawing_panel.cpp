@@ -1806,6 +1806,35 @@ void drawDrawingSheet(AppState& st) {
         }
     }
 
+    // Clearance boxes are review aids only. Keep the actual lettering and all
+    // exported ink unchanged, even while the highlighted text is selected.
+    int overlaps = 0, tight = 0, crossings = 0;
+    bool truncated = false;
+    if (auto report = sheet->find("text_clearance"); report != sheet->end() && report->is_object()) {
+        truncated = report->value("truncated", false);
+        auto findings = report->find("findings");
+        if (findings != report->end() && findings->is_array()) {
+            for (const auto& issue : *findings) {
+                const auto code = djstr(issue, "code");
+                if (code == "text_tight") ++tight;
+                else if (code == "text_overlap") ++overlaps;
+                else ++crossings;
+                const ImU32 color = code == "text_tight" ? sheetCol(pal.statusWarn)
+                                                         : sheetCol(pal.statusErr);
+                for (const char* key : {"a", "b"}) {
+                    if (!issue.contains(key) || !issue[key].contains("bbox_mm")) continue;
+                    const auto& box = issue[key]["bbox_mm"];
+                    if (!box.is_array() || box.size() != 4) continue;
+                    const float pad = ui::metrics::px(2.0f);
+                    ImVec2 lo = toScreen(box[0].get<double>(), box[3].get<double>());
+                    ImVec2 hi = toScreen(box[2].get<double>(), box[1].get<double>());
+                    dl->AddRect({lo.x - pad, lo.y - pad}, {hi.x + pad, hi.y + pad}, color,
+                                ui::metrics::rounding(2.0f), 0, ui::metrics::stroke(1.5f));
+                }
+            }
+        }
+    }
+
     // ---- view hover / selection: accent frame + caption chip above the view (UI, not ink) ----
     if (hasViews && !tab.viewDragActive) {
         for (const auto& v : (*sheet)["views"]) {
@@ -2228,7 +2257,7 @@ void drawDrawingSheet(AppState& st) {
         else if (tab.gdtToolActive)
             stageMsg = tab.gdtStage == 0 ? "GD&T: click the feature" : "GD&T: click to place";
         const bool stale = tab.drawingDoc.value("views_stale", false);
-        if (stageMsg || stale) {
+        if (stageMsg || stale || overlaps || tight || crossings) {
             hudRow(ImVec2(clear.Min.x + m, clear.Min.y + m), [&](float& x, float y, float rowH) {
                 if (stale) {
                     const std::string w = djstr(tab.drawingDoc, "warning");
@@ -2236,6 +2265,23 @@ void drawDrawingSheet(AppState& st) {
                     ui::kit::chip(w.empty() ? "Source unavailable \xE2\x80\x94 views are stale"
                                             : w.c_str(),
                                   ui::kit::Tone::Warn, true);
+                    hudNext(x);
+                }
+                if (!stageMsg && (overlaps || tight || crossings)) {
+                    std::string label;
+                    auto append = [&](int count, const char* noun) {
+                        if (!count) return;
+                        if (!label.empty()) label += ", ";
+                        label += std::to_string(count) + " " + noun + (count == 1 ? "" : "s");
+                    };
+                    append(overlaps, "text overlap");
+                    append(tight, "tight gap");
+                    append(crossings, "line crossing");
+                    if (truncated) label += " (first 100)";
+                    ImGui::SetCursorScreenPos(ImVec2(x, y + (rowH - chipH) * 0.5f));
+                    ui::kit::chip(label.c_str(), ui::kit::Tone::Warn, true,
+                                  "Red boxes mark overlapping or crossed text. Amber boxes mark "
+                                  "gaps under 1 mm. Reposition the labels to clear the warnings.");
                     hudNext(x);
                 }
                 if (stageMsg) {

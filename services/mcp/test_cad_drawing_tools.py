@@ -1816,6 +1816,52 @@ def test_review_never_releases_a_bare_nominal_sheet_without_audit():
     assert "audit_drawing" in summary["manufacturing_ready_reason"], summary
 
 
+def test_sheet_text_conflicts_reach_review_and_audit_then_clear_on_edit():
+    made = _call("make_drawing", {"doc_id": _plate_with_hole(), "views": ["front", "top"],
+                                  "sheet": "A4", "model_items": False, "hole_callouts": False})
+    dwg = made["drawing_doc_id"]
+    _complete_titleblock(dwg)
+    _call("set_titleblock", {"doc_id": dwg, "fields": {"title": "MOUNTING PLATE"}})
+
+    def note(view, label, x, y):
+        result = _call("add_dimension", {"doc_id": dwg, "view_id": view, "dtype": "note",
+                                         "a": [x, y], "pos": [x, y], "text": label})
+        assert result["ok"], result
+        return view, result["annotation"]
+
+    first = note("v2", "DEBURR", 42, 153)
+    second = note("v1", "ALL EDGES", 58, 153)
+    note("v2", "MILL FLAT", 42, 123)
+    tight = note("v2", "Ra 3.2 MAX", 42, 119.25)
+    edge = _view(dwg, "v1")["bbox"]
+    crossed = note("v1", "CHECK FIT", edge[0] - 10.5, edge[1] + 5)
+    review = _review_summary(dwg)
+    assert not review["layout_clean"]
+    findings = {item["code"]: item for item in review["text_findings"]}
+    assert len(review["text_findings"]) == 3, review["warnings"]
+    overlap = findings["text_overlap"]
+    assert overlap["sheet_id"] == "s1"
+    assert [(overlap[k]["view_id"], overlap[k]["annotation_id"])
+            for k in ("a", "b")] == [first, second]
+    assert findings["text_tight"]["gap_mm"] == pytest.approx(0.25)
+    assert findings["text_crossed"]["line"]["layer"] == "visible"
+    audit = _call("audit_drawing", {"doc_id": made["source_doc_id"], "drawing_id": dwg,
+                  "spec": {"requirements": [{"requirement_id": "N1", "type": "note",
+                                             "view_id": first[0], "annotation_id": first[1]}]}})
+    assert audit["text_findings"] == review["text_findings"]
+    assert not audit["layout_clean"] and audit["verdict"] == "not_release_ready"
+
+    for (vid, aid), pos in [(second, [67, 153]), (tight, [42, 116]), (crossed, [42, 102])]:
+        edit = _call("edit_drawing_annotation", {"doc_id": dwg, "view_id": vid,
+                     "annotation_id": aid, "fields": {"pos": pos}})
+        assert edit["ok"], edit
+        moved = next(a for a in _view(dwg, vid)["annotations"] if a["id"] == aid)
+        assert moved["draw"]["segments"] == []
+    clean = _review_summary(dwg)
+    assert clean["text_findings"] == [], clean["warnings"]
+    assert clean["layout_clean"], clean["warnings"]
+
+
 def test_audit_covers_explicit_row_but_refuses_missing_model_requirements(monkeypatch):
     dwg, made = _sheet_drawing()
     _complete_titleblock(dwg)
