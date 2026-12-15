@@ -193,11 +193,16 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
 // Shapes without solids retain their existing whole-shape grouping.
 std::vector<TopoDS_Shape> split_import_bodies(const TopoDS_Shape& shape);
 
-// Whether `unit` survives a STEP round trip with its parametric curves written. With them,
-// OCCT's reader can turn a trimmed sphere face into the whole sphere: the solid still passes
-// BRepCheck but has a wrong or negative volume. Writers omit the curves when this is false.
-// Only units with a spherical face are test-written; every other unit returns true at once.
-bool step_pcurves_round_trip(const TopoDS_Shape& unit);
+// What to hand a STEP writer for `unit`. OCCT's reader can take a patch of sphere that holds
+// the sphere's poles for the whole sphere: the solid still passes BRepCheck but has a wrong or
+// negative volume. Such faces are rebuilt on another axis here; `shape` is then only good for
+// writing. `pcurves` is false when no axis helped and the parametric curves are better left
+// out. Only units with a spherical face are test-written; others are returned at once.
+struct StepUnit {
+    TopoDS_Shape shape;
+    bool pcurves = true;
+};
+StepUnit step_unit(const TopoDS_Shape& unit);
 
 // Serialize a shape to a base64-encoded OCCT BREP blob, and back. Used to BAKE imported
 // geometry directly into the .step+ container (document.json) so a saved assembly no

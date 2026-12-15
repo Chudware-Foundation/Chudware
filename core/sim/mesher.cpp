@@ -296,8 +296,11 @@ std::filesystem::path this_module_dir() {
       module = std::filesystem::path(buffer);
   }
 #else
+  module = chudware::platform::mappedModulePath(
+      reinterpret_cast<const void *>(&advisor_model_dir_complete));
   Dl_info info;
-  if (::dladdr(reinterpret_cast<void *>(&advisor_model_dir_complete), &info) !=
+  if (module.empty() &&
+      ::dladdr(reinterpret_cast<void *>(&advisor_model_dir_complete), &info) !=
           0 &&
       info.dli_fname != nullptr)
     module = std::filesystem::path(info.dli_fname);
