@@ -91,6 +91,16 @@ def test_ensure_installs_a_missing_omp_but_only_when_asked(runtime, monkeypatch)
     assert not (runtime["tmp"] / "state" / "runtime.lock").exists()
 
 
+def test_starting_a_session_reports_a_missing_omp_without_downloading_it(runtime, monkeypatch):
+    from services.agent.omp_host import OmpSessionHost
+
+    monkeypatch.setattr(omp_runtime, "install", lambda **_: pytest.fail("start-up installed omp"))
+    host = OmpSessionHost.__new__(OmpSessionHost)
+    host._binary_hint = None
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="Settings > AI > Providers"):
+        host._resolve_binary(required=True)
+
+
 def test_a_cell_never_installs_or_updates(runtime, monkeypatch):
     monkeypatch.setattr(omp_runtime, "_in_cell", lambda: True)
     monkeypatch.setattr(omp_runtime, "install", lambda **_: pytest.fail("a cell installed omp"))

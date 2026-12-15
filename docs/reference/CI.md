@@ -19,6 +19,7 @@ the complete application image through its own Fedora-based Dockerfile.
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release. See [RELEASING.md](RELEASING.md). |
+| `store-check.yml` | Called by `release.yml` for `v*-store.N` tags, manual for an existing run | Installs a signed copy of the `microsoft-store-msix` artifact on a clean `windows-2025` machine, starts and uninstalls it, and runs the Windows App Certification Kit. |
 | `self-host.yml` | Pull request or push to `master` that changes anything outside `website/`, push of a `v*` tag, manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
 Each platform is built once per push. The gates build without LTO, version
@@ -166,6 +167,8 @@ local isolated suite runs use testbox.
 The gates build Windows without LTO; only `release.yml` links the Windows engine
 with LTO, on the owner's build machine. `release.yml` compiles the two Windows
 Python sidecars as their own jobs, and the Windows job stages them.
+Microsoft Store tags (`v*-store.N`) are the exception: their Windows jobs run on
+`windows-2025` without LTO, and `store-check.yml` then tests the package.
 
 ## Release build machines
 

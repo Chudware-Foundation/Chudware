@@ -214,12 +214,12 @@ var
 begin
   if CurStep = ssPostInstall then
     PrepareFirstUse();
-  // Chudware reads this marker; Help > About > "Check for updates automatically" changes it.
+  // Chudware reads this marker; File > About Chudware > "Check for updates automatically" changes it.
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('noupdatecheck') then
   begin
     DataDir := ExpandConstant('{userappdata}\Chudware');
     if not (ForceDirectories(DataDir) and SaveStringToFile(DataDir + '\update-checks-off', '', False)) then
-      MsgBox('Automatic update checks could not be turned off. Turn them off in Chudware under Help > About.', mbError, MB_OK);
+      MsgBox('Automatic update checks could not be turned off. Turn them off in Chudware under File > About Chudware.', mbError, MB_OK);
   end;
 end;
 

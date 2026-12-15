@@ -3490,6 +3490,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   WASM_BOOT_LOG("[wasm-boot] glfwCreateWindow %s\n", win ? "ok" : "FAIL");
 #endif
   if (!win) {
+#ifdef _WIN32
+    if (!shot)
+      MessageBoxW(nullptr,
+                  L"Chudware needs a graphics driver with OpenGL 3.3 or later.\n\n"
+                  L"Install the latest driver from your graphics card or PC maker, then start "
+                  L"Chudware again. If no driver is available, install \"OpenCL, OpenGL, and Vulkan "
+                  L"Compatibility Pack\" from the Microsoft Store.",
+                  L"Chudware cannot start", MB_OK | MB_ICONERROR);
+#endif
     glfwTerminate();
     return 1;
   }

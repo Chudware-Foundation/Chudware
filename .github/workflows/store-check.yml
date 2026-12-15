@@ -1,0 +1,52 @@
+# Install a microsoft-store-msix artifact on a disposable Windows machine, start it, and run
+# the Windows App Certification Kit. The test certificate it trusts dies with the machine.
+name: store-check
+
+on:
+  workflow_call:
+    inputs:
+      run-id:
+        description: The release run that built the package
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: The release run that built the package
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    name: Install, start and certify
+    # Trusting a test certificate needs an administrator, so never a self-hosted machine.
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: microsoft-store-msix
+          path: ${{ runner.temp }}/msix
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Check the package
+        run: packaging\windows\check_store_package.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'msix') -Out (Join-Path $env:RUNNER_TEMP 'report')
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: store-check-report
+          path: ${{ runner.temp }}/report
+          retention-days: 30

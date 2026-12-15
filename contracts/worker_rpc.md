@@ -3844,6 +3844,8 @@ missing and keeps current with omp's own `omp update`.
   already works reports `state:"ready"` with `updating:true` and does not delay them. The
   onboarding page calls `omp_runtime_status {setup:true}` on open, so the download shows
   while the user picks a provider.
+- Revised 2026-12-15: the onboarding page polls without `setup` and sends `setup:true` only
+  when the user presses its install button. No start-up or catalog path installs a missing omp.
 
 ## Hosted cells: mesh reads, component paths, saved-file announcements (append-only, 2026-12-10)
 

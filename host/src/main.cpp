@@ -54,7 +54,6 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#include <appmodel.h>
 #include "ipc_windows_local.h"
 #include <dbghelp.h>
 #include <ctime>
@@ -72,14 +71,16 @@ namespace {
 #ifdef _WIN32
 // ---- crash diagnostics ---------------------------------------------------------------------
 // On any unhandled SEH fault (access violation, etc.) write a symbolized call stack + a minidump
-// next to the exe (and append the stack to $CHUDWARE_LOG_FILE when set) so an "instant hard crash"
+// to <app data>/crashes (and append the stack to $CHUDWARE_LOG_FILE when set) so an "instant hard crash"
 // reported in the field gives us the exact faulting frame instead of a silent window-close.
+// Resolved at install time: the folder may need creating, and a crashing process should not.
+std::string& crashDir() {
+    static std::string dir;
+    return dir;
+}
+
 LONG WINAPI chudwareCrashFilter(EXCEPTION_POINTERS* ep) {
-    char dir[MAX_PATH] = {0};
-    GetModuleFileNameA(nullptr, dir, MAX_PATH);
-    std::string base(dir);
-    size_t slash = base.find_last_of("\\/");
-    base = (slash == std::string::npos) ? std::string(".") : base.substr(0, slash);
+    const std::string base = crashDir();
 
     char stamp[32];
     std::time_t now = std::time(nullptr);
@@ -176,7 +177,12 @@ LONG WINAPI chudwareCrashFilter(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_EXECUTE_HANDLER;  // let the process die after we've recorded the fault
 }
 
-void installCrashHandler() { SetUnhandledExceptionFilter(chudwareCrashFilter); }
+void installCrashHandler() {
+    std::error_code ec;
+    crashDir() = appdataAppDir() + "\\crashes";
+    std::filesystem::create_directories(crashDir(), ec);
+    SetUnhandledExceptionFilter(chudwareCrashFilter);
+}
 #else
 void installCrashHandler() {}
 #endif
@@ -637,9 +643,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     // Windows owns MSIX installation and updates. Never apply a pending standalone
     // update (including recovery from another install) inside a package.
-    UINT32 packageNameLength = 0;
-    const bool useDesktopUpdater =
-        GetCurrentPackageFullName(&packageNameLength, nullptr) == APPMODEL_ERROR_NO_PACKAGE;
+    const bool useDesktopUpdater = !chudware::platform::packagedApp();
     if (useDesktopUpdater) {
         std::string recoveryError;
         if (!chudware::update::recoverPendingWindowsUpdate(executable, &recoveryError)) {

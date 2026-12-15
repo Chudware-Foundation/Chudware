@@ -3044,8 +3044,10 @@ void drawMissingTools(AppState& st, RevEngState& s) {
         }
     }
     bool needsInstall = false;
+#ifdef __linux__  // services/vision/reveng_install.py supported(): no Windows builds to install
     for (const CapabilityState::Artifact& a : c.artifacts)
         needsInstall = needsInstall || ((a.key == "brush" || a.key == "openmvs") && !a.present);
+#endif
     if (missing.empty() && c.err.empty() && !c.installRunning && c.installErr.empty()) return;
 
     kit::GapCards();

@@ -366,14 +366,17 @@ void requestRuntimeStatus(AppState& st, bool setup) {
 }
 
 // Copilot runs on Oh My Pi, installed from omp.sh at its official location and kept
-// current by omp's own updater. Chudware never ships it, so a first run downloads it here.
+// current by omp's own updater. Chudware never ships it and downloads it only when the user
+// presses Install here or connects a provider.
 void drawRuntimeStatus(AppState& st, bool appBusy) {
     const bool serviceReady = st.workerStarted && !st.workerBootPending && st.startupPhase.empty();
     if (!s_wizard.runtimeRequested && serviceReady && !appBusy) {
         s_wizard.runtimeRequested = true;
-        requestRuntimeStatus(st, /*setup=*/true);
+        requestRuntimeStatus(st, /*setup=*/false);
     }
-    if (runtimeSettingUp() && ImGui::GetTime() >= s_wizard.runtimeNextPoll)
+    // Connecting a provider can start the install too, so keep polling while it is missing.
+    if ((runtimeSettingUp() || s_wizard.runtimeState == "missing") &&
+        ImGui::GetTime() >= s_wizard.runtimeNextPoll)
         requestRuntimeStatus(st, /*setup=*/false);
     if (s_wizard.runtimeState.empty() || s_wizard.runtimeState == "ready") return;
 
@@ -395,6 +398,13 @@ void drawRuntimeStatus(AppState& st, bool appBusy) {
         } else if (s_wizard.runtimeState == "updating") {
             ImGui::TextUnformatted("Updating the Copilot runtime");
             dimWrapped("Oh My Pi is updating itself to a version Copilot supports\xe2\x80\xa6");
+        } else if (s_wizard.runtimeState == "missing") {
+            ImGui::TextUnformatted("Copilot needs Oh My Pi");
+            dimWrapped("This separate open-source program is downloaded from its publisher, omp.sh, "
+                       "and then keeps itself up to date. Connecting a provider above also installs "
+                       "it. Modeling does not need it.");
+            if (kit::secondaryButton("Install Oh My Pi", !s_wizard.runtimeBusy))
+                requestRuntimeStatus(st, /*setup=*/true);
         } else {
             ImGui::PushStyleColor(ImGuiCol_Text, Palette::toU32(palette.statusErr));
             ImGui::TextUnformatted("The Copilot runtime is not available");

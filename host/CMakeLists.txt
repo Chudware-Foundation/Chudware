@@ -928,9 +928,11 @@ add_test(NAME test_context_ref
 # --- Settings -> AI -> Connect: links the REAL mcp_clients.cpp against a temporary home.
 add_executable(test_mcp_clients
   src/core/mcp_clients.cpp
+  ../core/util/platform_paths.cpp
   tests/test_mcp_clients.cpp)
 target_include_directories(test_mcp_clients PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_mcp_clients PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(test_mcp_clients PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

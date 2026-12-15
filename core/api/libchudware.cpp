@@ -1552,6 +1552,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     if (provider == "xai") root = "https://api.x.ai/v1";
                     else if (provider == "freellmapi") root = "http://localhost:3001/v1";
                     else root = "https://api.openai.com/v1";
+                    // These reject every request without a key, and the app probes the default
+                    // provider before the user has set one up. Stay off the network.
+                    if (api_key.empty() && provider != "freellmapi")
+                        return emit(json{{"ok", false}, {"models", models},
+                                         {"model_rows", model_rows},
+                                         {"error", "No API key is set for this provider"}},
+                                    out_json, 0);
                 }
                 std::vector<std::pair<std::string, std::string>> hdrs;
                 if (!api_key.empty()) hdrs.push_back({"Authorization", "Bearer " + api_key});

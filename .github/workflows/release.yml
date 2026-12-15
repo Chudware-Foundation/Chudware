@@ -372,8 +372,9 @@ jobs:
     name: Windows sidecar (${{ matrix.sidecar }})
     needs: plan
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
-    # moves the Windows jobs there.
-    runs-on: ${{ fromJSON(vars.SIGNPATH_ORGANIZATION_ID != '' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    # moves the Windows jobs there. Store builds always run there: the package comes from a
+    # clean machine and the two sidecars compile side by side.
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 350
     strategy:
       fail-fast: true
@@ -435,8 +436,9 @@ jobs:
     name: Windows x86_64
     needs: [plan, windows-sidecars]
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
-    # moves the Windows jobs there.
-    runs-on: ${{ fromJSON(vars.SIGNPATH_ORGANIZATION_ID != '' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    # moves the Windows jobs there. Store builds always run there: the package comes from a
+    # clean machine and the two sidecars compile side by side.
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 600
     outputs:
       signed: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || steps.signing.outputs.signed }}
@@ -447,7 +449,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       CORE_PRESET: windows-occt
       # The LTO link alone takes most of a hosted runner's six hours.
-      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && 'ON' || 'OFF' }}
+      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && 'ON' || 'OFF' }}
       HOST_BUILD_DIR: host/build-win
       WIX_VERSION: 5.0.2
     defaults:
@@ -799,6 +801,17 @@ jobs:
             ${{ runner.temp }}/dist/Chudware-*.msi
           if-no-files-found: error
           retention-days: 3
+
+  store-check:
+    name: Microsoft Store package check
+    needs: [plan, windows]
+    if: needs.plan.outputs.channel == 'store'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/store-check.yml
+    with:
+      run-id: ${{ github.run_id }}
 
   # Off unless the repository variable CHUDWARE_RELEASE_MACOS is 'true': the macOS build
   # has never been tested on a Mac. A skipped job publishes a release without macOS files.

@@ -134,7 +134,11 @@ and identity for updates. Chudware's Store ID is `9P8G3S42SP5W`.
 For a Windows-only build, push a tag such as `v0.3.2-store.1` from a reviewed
 commit containing the Store workflow. This builds version `0.3.2` with the normal
 Windows tests and signed payload. It skips standalone installers, the browser
-image and GitHub publication. The suffix numbers attempts before submission.
+image and GitHub publication. It builds on GitHub's `windows-2025` machines without
+LTO, then `store-check.yml` installs a signed copy on another clean machine, starts
+it, uninstalls it and runs the Windows App Certification Kit. The `store-check-report`
+artifact holds the results; run the workflow by hand to check an earlier run's package.
+The suffix numbers attempts before submission.
 Use a new patch version after uploading a package to Partner Center.
 
 ### Per release
@@ -147,8 +151,9 @@ Use a new patch version after uploading a package to Partner Center.
    30 days and extract the ZIP. The unsigned `.msix` is a Partner Center upload.
    Keep it out of public downloads. The workflow never submits or publishes it.
 3. Before submitting, follow the [MSIX readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist).
-   Test a locally signed copy on an isolated Windows machine with the Windows App
-   Certification Kit. Check standard-user launch, offline modeling, opening and
+   Read the `store-check-report` of a `-store.N` tag, or run `store-check.yml` with the
+   id of a stable release run. Then check by hand on an isolated Windows machine
+   standard-user launch, offline modeling, opening and
    saving a sample STEP+ file, hostd and worker startup, optional features, upgrades
    and uninstall. Confirm there is no GitHub self-update. The SDK test in
    `services/installer/test_build_msix.py` only packs and unpacks a fixture.

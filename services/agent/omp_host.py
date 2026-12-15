@@ -3400,9 +3400,16 @@ class OmpSessionHost:
             # installed without installing, updating or version-checking it.
             found = omp_runtime.locate()
             return found.path if found is not None else None
-        # Chudware never ships omp: this is the user's official install (installed and
-        # raised to the supported version on first use), or the CHUDWARE_OMP_BIN pin.
-        return omp_runtime.ensure()
+        # Chudware never ships omp: this is the user's official install (raised to the
+        # supported version), or the CHUDWARE_OMP_BIN pin. Start-up and catalog calls come
+        # through here, so a missing omp is never downloaded: only sign-in, saving a key, the
+        # connection test and the GUI's install button do that (omp_runtime.start_setup).
+        path = omp_runtime.ensure(install_missing=False)
+        if path is None:
+            raise omp_runtime.OmpRuntimeError(
+                "The copilot runtime (Oh My Pi) is not installed. Connect a provider in "
+                "Settings > AI > Providers to install it.")
+        return path
 
     def _apply_session_compaction(self, session: _Session, settings: Mapping[str, Any],
                                   *, timeout: float = 30.0) -> Any:
