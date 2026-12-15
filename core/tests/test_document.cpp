@@ -4856,6 +4856,26 @@ TEST_CASE("assembly source refresh is asynchronous, coalesced, and fresh on read
     edit(30.0);
     edit(40.0);
     edit(50.0);
+    SUBCASE("close rechecks recovery and does not wait for a blocked refresh sink") {
+        auto close = std::async(std::launch::async, [=] {
+            try {
+                doc_close(assembly, initial_revision);
+                return false;
+            } catch (const OpError& e) {
+                if (e.code != "stale_revision") throw;
+            }
+            return doc_close(assembly, initial_revision + 1);
+        });
+        const bool ready = close.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
+        release();
+        CHECK(ready);
+        CHECK(close.get());
+        drain_background_tasks();
+        CHECK_FALSE(doc_close(assembly));
+        std::lock_guard<std::mutex> lock(gate->mutex);
+        CHECK(gate->events.size() == 1);
+        return;
+    }
     bool read_before_worker = false;
     SUBCASE("foreground read refreshes the queued source") { read_before_worker = true; }
     SUBCASE("worker drains the coalesced changes") {}
@@ -11770,6 +11790,39 @@ TEST_CASE("reuse-open of one file never waits on another busy document") {
     const json again = doc_open(path.string(), false, false, false, true);
     CHECK(again.at("reused") == true);
     CHECK(again.at("doc_id") == opened.at("doc_id"));
+}
+
+TEST_CASE("close refuses a foreground operation and an unpreserved metadata change") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("assembly", "BusyClose").at("doc_id");
+    struct Barrier {
+        std::promise<void> entered;
+        std::promise<void> release;
+    } barrier;
+    auto holder = std::async(std::launch::async, [&] {
+        with_doc_lock_for_testing(id, [](void* context) {
+            auto& b = *static_cast<Barrier*>(context);
+            b.entered.set_value();
+            b.release.get_future().wait_for(std::chrono::seconds(10));
+        }, &barrier);
+    });
+    REQUIRE(barrier.entered.get_future().wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    try {
+        doc_close(id);
+        FAIL_CHECK("a foreground edit must keep the session open");
+    } catch (const OpError& e) {
+        CHECK(e.code == "doc_busy");
+    }
+    barrier.release.set_value();
+    holder.get();
+    const long metadata = doc_set_name(id, "Renamed").at("metadata_revision");
+    try {
+        doc_close(id, -1, metadata - 1);
+        FAIL_CHECK("an older snapshot must not retire a renamed document");
+    } catch (const OpError& e) {
+        CHECK(e.code == "stale_revision");
+    }
+    CHECK(doc_close(id, -1, metadata));
 }
 
 TEST_CASE("open and close of one file never wait on another file's open or save") {

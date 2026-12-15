@@ -1212,9 +1212,10 @@ TEST_CASE("assembly readers invalidate saved descendant geometry without a paren
             right = std::max(right, double(bodies[0].pos[i]));
         CHECK(right == doctest::Approx(20.0));
     }
-    doc_close(parent);
-    doc_close(child);
-    doc_close(source.id);
+    SUBCASE("close immediately after save with no intervening read") {}
+    CHECK(doc_close(parent));
+    CHECK(doc_close(child));
+    CHECK(doc_close(source.id));
 }
 
 TEST_CASE("cached assembly activation does not hide a deleted descendant source") {

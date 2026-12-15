@@ -2442,7 +2442,10 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                             out_json, 0);
             }
             if (m == "doc_close")
-                return emit(json{{"closed", chudware::doc::doc_close(params.value("doc_id", std::string()))}},
+                return emit(json{{"closed", chudware::doc::doc_close(
+                                params.value("doc_id", std::string()),
+                                params.value("expected_revision", -1L),
+                                params.value("expected_metadata_revision", -1L))}},
                             out_json, 0);
             if (m == "doc_list")
                 return emit(chudware::doc::doc_list(), out_json, 0);

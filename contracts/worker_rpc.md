@@ -3861,3 +3861,14 @@ Worker RPC contract revision 2.8. The wire protocol major remains 2. Additive ch
 - **Saved files.** `doc.changed.notice` for a `doc_save`, and `doc.presented`, carry `path` when the
   document is bound to a file. The web gateway now forwards `doc.changed.notice`,
   `doc.cache_refreshed` and `doc.disk_conflict` for opened documents.
+
+## Assembly refresh and guarded close (append-only, 2026-12-15)
+
+Worker RPC contract revision 2.9. The wire protocol major remains 2.
+
+- The direct engine accepts `doc_close {doc_id, expected_revision?, expected_metadata_revision?}`.
+  It waits for an active source refresh on that assembly and still refuses an
+  in-flight foreground operation with `doc_busy`. A nonnegative guard that no
+  longer matches at removal returns `stale_revision` and leaves the document open.
+- Hostd supplies the revisions it checked for recovery and repeats preservation
+  if they changed. The client-facing detach and discard results stay the same.

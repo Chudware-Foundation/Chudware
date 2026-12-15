@@ -171,7 +171,10 @@ nlohmann::json doc_rebuild(const std::string& doc_id);  // forced rebuild, no re
 // the cache is cold/stale (fresh daemon restart, disabled read cache). Assembly docs
 // reuse the retained asm_result the same way. Never bumps the revision; never mutates.
 nlohmann::json doc_activate(const std::string& doc_id, bool with_exact = true);
-bool doc_close(const std::string& doc_id);
+// Wait only for a source refresh. Nonnegative guards protect the revision
+// preserved by the caller against changes up to the point of removal.
+bool doc_close(const std::string& doc_id, long expected_revision = -1,
+               long expected_metadata_revision = -1);
 
 // Live source tree + equation env for an associative re-pull by a drawing / derived
 // consumer (mirrors engine/doc/drawing.py pulling an OPEN source DocSession's current

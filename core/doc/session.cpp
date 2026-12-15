@@ -387,6 +387,9 @@ struct Session {
     // touched while holding g_registry_mtx (pin-then-lock). Non-copyable/non-movable
     // because of the mutex — sessions live behind shared_ptr in g_sessions.
     std::mutex mtx;
+    // Only source refresh and close take this gate. A close can wait for a
+    // refresh to finish without ever blocking on an ordinary document edit.
+    std::mutex source_refresh_mtx;
     // Last committed summary stays readable while a long operation owns mtx.
     // Never acquire mtx while holding summary_mtx.
     std::mutex summary_mtx;
@@ -1271,6 +1274,29 @@ public:
     DocLock(const DocLock&) = delete;
     DocLock& operator=(const DocLock&) = delete;
 
+    // Always take the gate first. std::lock may reverse the order on contention
+    // and briefly make a queued refresh look like a foreground edit to close.
+    Session* acquire_source_refresh(const std::string& id) {
+        auto pin = pin_session(id);
+        if (!pin) return nullptr;
+        std::unique_lock<std::mutex> gate(pin->source_refresh_mtx);
+        std::unique_lock<std::mutex> doc(pin->mtx, std::defer_lock);
+        while (!doc.try_lock()) {
+            // Let close observe the busy foreground operation immediately.
+            gate.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            gate.lock();
+        }
+        // Close may have won after the pin. Never republish a removed source
+        // or re-register dependencies for a session that no longer exists.
+        if (pin_session(id) != pin) return nullptr;
+        held_.push_back(Held{id, pin});
+        doc.release();  // release_all owns the session lock from here
+        source_refresh_ = std::move(gate);
+        mark_owner();
+        return pin.get();
+    }
+
     // Lock `doc_id` (no-op if already held). Multi-doc: unlocks + relocks all
     // held ids in sorted order so the lock order invariant holds.
     Session& acquire(const std::string& doc_id) {
@@ -1329,6 +1355,7 @@ public:
             } catch (...) {
             }
         }
+        if (source_refresh_.owns_lock()) source_refresh_.unlock();
         held_.clear();
         clear_owner_if_idle();
     }
@@ -1387,6 +1414,9 @@ private:
             h.pin->refresh_summary();
             h.pin->mtx.unlock();
         }
+        // A refresh sink can call back into hostd's registry, which may
+        // already be closing this document. Never wait on it with the gate.
+        if (source_refresh_.owns_lock()) source_refresh_.unlock();
         held_.clear();
         clear_owner_if_idle();
     }
@@ -1404,6 +1434,7 @@ private:
     }
 
     std::vector<Held> held_;
+    std::unique_lock<std::mutex> source_refresh_;
     std::vector<std::pair<std::string, json>> refreshes_;
     std::vector<std::string> source_changes_;
     DocLock* prev_ = nullptr;
@@ -8448,8 +8479,8 @@ void flush_assembly_source_changes(std::vector<std::string> paths) {
                     // document. This DocLock also delivers the refresh sink
                     // after unlocking and queues any nested dependents.
                     DocLock lock;
-                    Session& s = lock.acquire(id);
-                    if (s.is_assembly()) ensure_assembly_current(s);
+                    Session* s = lock.acquire_source_refresh(id);
+                    if (s && s->is_assembly()) ensure_assembly_current(*s);
                 } catch (const OpError& e) {
                     if (e.code != "unknown_doc")
                         std::fprintf(stderr, "assembly source refresh failed: %s\n", e.what());
@@ -12361,7 +12392,8 @@ json doc_asm_bom_components(const std::string& doc_id) {
 
 // The caller holds the PathLocks of the doc's bound file so reuse-open cannot select a
 // closing session.
-static bool doc_close_with_path_lock(const std::string& doc_id) {
+static bool doc_close_with_path_lock(const std::string& doc_id, long expected_revision = -1,
+                                     long expected_metadata_revision = -1) {
     // Pin the session WITHOUT erasing it yet — the erase only happens once we know the
     // session isn't mid-operation (see try_lock below).
     std::shared_ptr<Session> pin;
@@ -12378,10 +12410,17 @@ static bool doc_close_with_path_lock(const std::string& doc_id) {
     // the caller's just-finished work was destroyed anyway. try_lock instead: if the session
     // is busy, doc_close makes NO change (never erases, never tears down) and reports a
     // typed error so the caller can treat this doc as still open.
+    std::unique_lock<std::mutex> gate(pin->source_refresh_mtx);
     std::unique_lock<std::mutex> doc(pin->mtx, std::try_to_lock);
+    gate.unlock();
     if (!doc.owns_lock())
         throw OpError("doc_busy", "document " + doc_id + " has an operation in flight",
                       {{"doc_id", doc_id}});
+    // A refresh can commit a new revision after hostd checked its recovery
+    // snapshot. Let it preserve that revision before attempting removal again.
+    if ((expected_revision >= 0 && pin->revision != expected_revision) ||
+        (expected_metadata_revision >= 0 && pin->metadata_revision != expected_metadata_revision))
+        throw OpError("stale_revision", "document changed before close", {{"doc_id", doc_id}});
     // Capture the final committed source while it is pinned. Never acquire DrawingLock
     // here: drawing_get holds it while acquiring a source DocLock (opposite order).
     json source_tree = pin->doc;
@@ -12435,13 +12474,13 @@ static std::string session_bound_path(const std::string& doc_id) {
     return pin->path_index;
 }
 
-bool doc_close(const std::string& doc_id) {
+bool doc_close(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
     // A save-as can rebind the doc between the read and the lock: retry on the new file.
     for (;;) {
         const std::string bound = session_bound_path(doc_id);
         PathLocks paths({bound});
         if (session_bound_path(doc_id) != bound) continue;
-        const bool closed = doc_close_with_path_lock(doc_id);
+        const bool closed = doc_close_with_path_lock(doc_id, expected_revision, expected_metadata_revision);
         if (closed) {
             // Components first: a mesh goes once nothing else holds its shape.
             trim_component_caches();
