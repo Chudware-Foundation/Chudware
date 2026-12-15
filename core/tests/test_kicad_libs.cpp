@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -195,6 +196,8 @@ TEST_CASE("project library tables override globals and derived symbols flatten")
         (symbol "Base_1_1" (pin passive line (name "A") (number "1"))
                            (pin passive line (name "B") (number "2"))))
       (symbol "Derived" (extends "Base") (property "Value" "Derived"))
+      (symbol "Override" (extends "Derived") (property "ki_keywords" "custom")
+        (symbol "Override_1_1" (pin input line (name "Signal") (number "3"))))
     ))");
     const fs::path mod = project / "Board.pretty" / "Part.kicad_mod";
     put(mod, "(footprint \"Part\" (descr \"precision part\") (tags \"analog\") (pad \"1\" smd rect) (pad \"2\" smd rect))");
@@ -210,6 +213,18 @@ TEST_CASE("project library tables override globals and derived symbols flatten")
     const auto hits = libs::search_symbols("precision", 10);
     REQUIRE(hits.size() == 2);
     CHECK(hits[0]["pin_count"] == 2);
+    CHECK(hits[1]["pin_count"] == 2);
+    const auto custom = libs::search_symbols("custom", 10);
+    REQUIRE(custom.size() == 1);
+    CHECK(custom[0]["description"] == "parent opamp");
+    CHECK(custom[0]["pin_count"] == 1);
+    const auto overridden = libs::symbol_sexpr("Demo:Override");
+    REQUIRE(overridden.has_value());
+    CHECK(count_tag(*overridden, "pin") == 1);
+    const json* custom_unit = find_tag(*overridden, "symbol");
+    REQUIRE(custom_unit != nullptr);
+    CHECK((*custom_unit)[2] == json::array({"pin", "input", "line",
+          json::array({"name", "Signal"}), json::array({"number", "3"})}));
     const auto found = libs::search_footprints("analog", 10);
     REQUIRE(found.size() == 1);
     CHECK(found[0]["fpid"] == "Board:Part");
@@ -236,4 +251,45 @@ TEST_CASE("project library tables override globals and derived symbols flatten")
     const auto global_base = libs::search_symbols("global", 10);
     REQUIRE(global_base.size() == 1);
     CHECK(global_base[0]["libid"] == "Demo:Base");
+}
+
+TEST_CASE("parallel catalog reads keep project definitions and rank ties separate") {
+    TempDir temp;
+    const auto templates = temp.path / "templates";
+    Env config("XDG_CONFIG_HOME", (temp.path / "config").string());
+    Env appdata("APPDATA", (temp.path / "appdata").string());
+    Env home("HOME", (temp.path / "home").string());
+    Env template_dir("KICAD10_TEMPLATE_DIR", templates.string());
+    put(templates / "sym-lib-table", R"((sym_lib_table (lib (name Z) (type KiCad) (uri "shared.kicad_sym"))))");
+    put(templates / "fp-lib-table", R"((fp_lib_table (lib (name Z) (type KiCad) (uri "shared.pretty"))))");
+    put(templates / "shared.kicad_sym", R"((kicad_symbol_lib (symbol "Probe" (property "Description" "shared"))))");
+    put(templates / "shared.pretty" / "Probe.kicad_mod", R"((footprint "Probe" (descr "shared")))");
+    for (const std::string name : {"left", "right"}) {
+        const auto dir = temp.path / name;
+        put(dir / "sym-lib-table", R"((sym_lib_table (lib (name A) (type KiCad) (uri "${KIPRJMOD}/part.kicad_sym"))))");
+        put(dir / "fp-lib-table", R"((fp_lib_table (lib (name A) (type KiCad) (uri "${KIPRJMOD}/part.pretty"))))");
+        put(dir / "part.kicad_sym", "(kicad_symbol_lib (symbol \"Probe\" (property \"Description\" \"" + name + "\")))");
+        put(dir / "part.pretty" / "Probe.kicad_mod", "(footprint \"Probe\" (descr \"" + name + "\"))");
+    }
+    auto search = [&](const std::string& name) {
+        libs::set_project_dir((temp.path / name).string());
+        return json::array({libs::search_symbols("Probe", 10), libs::search_footprints("Probe", 10),
+                            libs::symbol_catalog()});
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+        auto left = std::async(std::launch::async, search, "left");
+        auto right = std::async(std::launch::async, search, "right");
+        for (const std::string name : {"left", "right"}) {
+            const auto results = name == "left" ? left.get() : right.get();
+            for (std::size_t i = 0; i < results.size(); ++i) {
+                const auto& hits = results[i];
+                const char* key = i == 1 ? "fpid" : "libid";
+                REQUIRE(hits.size() == 2);
+                CHECK(hits[0][key] == "A:Probe");
+                CHECK(hits[0]["description"] == name);
+                CHECK(hits[1][key] == "Z:Probe");
+                CHECK(hits[1]["description"] == "shared");
+            }
+        }
+    }
 }
