@@ -53,7 +53,7 @@ def _alive(pid: int) -> bool:
 
 
 @pytest.fixture()
-def scratch_daemon(monkeypatch):
+def scratch_daemon(monkeypatch, scratch_hostd_state):
     """Fresh instance key + fast linger; kills the daemon on teardown."""
     if HOSTD is None:
         pytest.skip("chudware-hostd not built")

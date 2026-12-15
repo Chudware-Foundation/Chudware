@@ -26,7 +26,6 @@ on a pre-wave binary.
 from __future__ import annotations
 
 import os
-import signal
 import time
 import uuid
 from pathlib import Path
@@ -56,7 +55,7 @@ def _box_ops(name: str) -> list:
 
 
 @pytest.fixture()
-def scratch_daemon(monkeypatch):
+def scratch_daemon(monkeypatch, scratch_hostd_state):
     """Private instance key + short linger; SIGKILL any daemon we started."""
     key = "pytest-mu-" + uuid.uuid4().hex[:8]
     monkeypatch.setenv("CHUDWARE_INSTANCE_KEY", key)
@@ -69,10 +68,7 @@ def scratch_daemon(monkeypatch):
     pids: list = []
     yield pids
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        daemon_bridge._kill_process(pid)
 
 
 def _pid(c: DaemonClient) -> int:

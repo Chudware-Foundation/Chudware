@@ -39,7 +39,7 @@ BOX_OPS = [{"op": "add_feature",
 
 
 @pytest.fixture()
-def scratch_daemon(monkeypatch):
+def scratch_daemon(monkeypatch, scratch_hostd_state):
     """Fresh instance key + fast linger/stale-check; kills the daemon on teardown."""
     key = "pytest-edge-" + uuid.uuid4().hex[:8]
     monkeypatch.setenv("CHUDWARE_INSTANCE_KEY", key)
@@ -153,7 +153,7 @@ def test_stale_binary_self_drain(scratch_daemon, monkeypatch, tmp_path):
     assert detail["daemon_pid"] == pid
     assert Path(detail["changed_path"]).name == hostd_copy.name
     assert detail["active_clients"] >= 1  # `a` is still working
-    assert daemon_bridge._pid_alive(pid)
+    assert daemon_bridge._process_running(pid)
 
     # --status reports the running, draining daemon, not "no running instance".
     assert a.call("ping").get("ok") is True  # keep `a` inside the pin window

@@ -985,6 +985,9 @@ def _await_state(job_id: str, wanted=("done", "failed", "cancelled"), timeout_s:
 def _proc_gone(pid: int) -> bool:
     """True when the kernel has no LIVE process at `pid` — a zombie (already dead, merely
     unreaped) counts as gone, a running process does not."""
+    if os.name == "nt":
+        from services.windows_process import process_start
+        return process_start(pid) is None
     try:
         stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
     except OSError:

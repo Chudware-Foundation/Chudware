@@ -1055,7 +1055,9 @@ finally:
     grandchild.terminate()
     grandchild.wait()
 """
-child = subprocess.Popen([sys.executable, "-c", child_code],
+# The Windows venv launcher adds a proxy process for every invocation.
+# Use the base interpreter for this stdlib-only child and its grandchild.
+child = subprocess.Popen([sys._base_executable, "-c", child_code],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 try:
     grandchild_pid = int(child.stdout.readline())

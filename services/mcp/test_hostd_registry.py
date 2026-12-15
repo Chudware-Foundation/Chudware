@@ -69,7 +69,7 @@ def _box_ops(name: str) -> list:
 
 
 @pytest.fixture()
-def scratch_daemon(monkeypatch):
+def scratch_daemon(monkeypatch, scratch_hostd_state):
     """Fresh instance key + fast linger/hold/autosave; kills the daemon on teardown."""
     key = "pytest-reg-" + uuid.uuid4().hex[:8]
     monkeypatch.setenv("CHUDWARE_INSTANCE_KEY", key)
@@ -1506,7 +1506,7 @@ def test_no_python_autosave_timer_in_daemon_mode(scratch_daemon, monkeypatch):
     assert cad_tools._PERIODIC_TIMER[0] is None
 
 
-def test_instance_key_parity_with_cpp(monkeypatch):
+def test_instance_key_parity_with_cpp(monkeypatch, tmp_path, scratch_hostd_state):
     """The default (no CHUDWARE_INSTANCE_KEY) rendezvous: Python must hash the hostd
     path to the SAME instance key the C++ daemon computes for itself, or the MCP
     and the GUI split into two engines and live doc mirroring silently dies.
@@ -1518,7 +1518,12 @@ def test_instance_key_parity_with_cpp(monkeypatch):
     monkeypatch.delenv("CHUDWARE_HOSTD_SOCKET", raising=False)
     # pytest's runtime directory can exceed AF_UNIX's 108-byte path limit on
     # CI. Use a short, private namespace without changing the derived key.
-    with tempfile.TemporaryDirectory(prefix="cw-reg-", dir="/tmp") as runtime_dir:
+    if os.name == "nt":
+        # The pipe key depends on the binary path, not XDG_RUNTIME_DIR.
+        copy = tmp_path / "chudware-hostd.exe"
+        shutil.copy2(HOSTD, copy)
+        monkeypatch.setenv("CHUDWARE_HOSTD_BIN", str(copy))
+    with tempfile.TemporaryDirectory(prefix="cw-reg-", dir=None if os.name == "nt" else "/tmp") as runtime_dir:
         monkeypatch.setenv("XDG_RUNTIME_DIR", runtime_dir)
         monkeypatch.setenv("CHUDWARE_HOSTD_LINGER_SECS", "3")
         c = DaemonClient()

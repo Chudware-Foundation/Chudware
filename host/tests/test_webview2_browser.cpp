@@ -325,6 +325,9 @@ int main(int argc, char** argv) {
     if (mode == "missing") {
         const fs::path missing = root / "empty-runtime";
         fs::create_directories(missing);
+        check(fs::is_empty(missing), "the fixed runtime folder is empty");
+        check(_wputenv_s(L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", L"") == 0,
+              "the child clears any inherited runtime override");
         testRuntimeFolder = missing.c_str();
         check(!runtimeProblem().empty(), "a missing runtime is reported");
         std::printf("      %s\n", runtimeProblem().c_str());

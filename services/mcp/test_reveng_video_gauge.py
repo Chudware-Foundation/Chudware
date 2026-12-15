@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -194,6 +196,9 @@ def test_dense_fallback_uses_same_dataset_and_labels_approximate(env, monkeypatc
     monkeypatch.setattr("services.vision.dense_backends.run_openmvs",
                         lambda *args, **kwargs: {"ok": False, "reason": "not_installed"})
     monkeypatch.setattr("services.vision.gaussian_pipeline.train_splat_from_dataset", train)
+    if os.name == "nt":
+        # The fake trainer needs no GPU or Linux-only interprocess GPU lock.
+        monkeypatch.setattr("services.reveng.gaussian_jobs.gpu_slot", nullcontext)
     monkeypatch.setattr("services.formats.splat_io.load_splat", lambda path: object())
     monkeypatch.setattr("services.formats.splat_io.splat_to_mesh", mesh)
     monkeypatch.setattr("services.vision.mesh_cleanup.cleanup_mesh", cleanup)

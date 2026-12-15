@@ -165,7 +165,7 @@ def test_cell_document_references_are_sent_workspace_relative():
         {"op": "set_name", "name": "/work/kept"}]}
     got = rel(sent, "/work")
     assert got["path"] == "/work/a.step+"
-    assert got["ops"][0]["source"]["path"] == "case/floor.step+"
+    assert got["ops"][0]["source"]["path"] == os.path.join("case", "floor.step+")
     assert got["ops"][1]["source"]["path"] == "/elsewhere/x.step+"
     assert got["ops"][2]["name"] == "/work/kept"
     assert sent["ops"][0]["source"]["path"] == "/work/case/floor.step+"

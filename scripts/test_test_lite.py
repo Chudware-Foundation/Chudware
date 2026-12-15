@@ -452,6 +452,20 @@ def test_change_plan_identifies_each_test_suite(tmp_path, capsys):
     assert 'scripts/test_infra.py: infra' in output
 
 
+@pytest.mark.parametrize('windows', [False, True])
+def test_only_linux_deployment_suites_are_platform_specific(tmp_path, monkeypatch, windows):
+    configured_core(tmp_path)
+    files = ['web/test_portable.py', 'web/gateway/tests/test_api.py',
+             'web/demo/tests/test_manager.py', 'web/deploy/tests/test_quota.py']
+    for path in files:
+        put(tmp_path, path)
+    suite_manifest(tmp_path, {'infra': ['web']})
+    monkeypatch.setattr(lite, 'WINDOWS', windows)
+    monkeypatch.setattr(lite, 'CORE_TREES', ('core/build-linux',))
+    selection = lite.select_suites(tmp_path, lite.test_suites.load(tmp_path), ('infra',))
+    assert selection.python_tests == (files[:1] if windows else sorted(files))
+
+
 def test_suite_builds_honor_parallelism_setting(tmp_path, monkeypatch):
     suite_root(tmp_path, ('core/build-linux',))
     monkeypatch.setenv('CMAKE_BUILD_PARALLEL_LEVEL', '3')

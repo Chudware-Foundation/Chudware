@@ -23,7 +23,10 @@ from services.mcp.daemon_bridge import DaemonClient
 HOSTD = daemon_bridge.resolve_hostd_bin()
 TOKEN = "a" * 64
 
-pytestmark = pytest.mark.skipif(HOSTD is None, reason="chudware-hostd not built")
+pytestmark = [
+    pytest.mark.skipif(HOSTD is None, reason="chudware-hostd not built"),
+    pytest.mark.skipif(sys.platform == "win32", reason="fake worker requires a shebang and AF_UNIX control socket"),
+]
 
 
 _FAKE_WORKER = r"""
@@ -554,7 +557,6 @@ def test_soft_drain_continues_only_owned_worker_generation(
             client.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="fake worker uses Unix sockets")
 @pytest.mark.parametrize("mode", ["ro", "rw"])
 def test_live_runs_hold_touched_docs_after_tool_disconnect(
     worker_daemon, monkeypatch, tmp_path, mode

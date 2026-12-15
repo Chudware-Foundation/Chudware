@@ -54,6 +54,20 @@ last_failure = ""
 
 def _listener_pid(path: str) -> int:
     """Pid of the process accepting on *path*; 0 while nothing accepts there."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        pid = wintypes.ULONG()
+        try:
+            with open(path, "r+b", buffering=0) as pipe:
+                handle = wintypes.HANDLE(msvcrt.get_osfhandle(pipe.fileno()))
+                if ctypes.windll.kernel32.GetNamedPipeServerProcessId(handle, ctypes.byref(pid)):
+                    return pid.value
+        except OSError:
+            pass
+        return 0
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.settimeout(1.0)
@@ -92,19 +106,19 @@ def spawn_private_daemon(tmp: Path) -> tuple[subprocess.Popen, str, str] | None:
         last_failure = ("no chudware-hostd binary (set CHUDWARE_HOSTD_BIN or build the "
                         f"daemon); resolved {hostd}")
         return None
-    sock = str(tmp / "hostd.sock")
-    if len(os.fsencode(sock)) > _SUN_PATH_MAX:
+    key = f"private-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+    sock = rf"\\.\pipe\chudware-hostd-{key}" if os.name == "nt" else str(tmp / "hostd.sock")
+    if os.name != "nt" and len(os.fsencode(sock)) > _SUN_PATH_MAX:
         last_failure = f"private socket path exceeds AF_UNIX limit: {sock}"
         return None
     # The engine resolves its isolated fillet/shape-build helper beside the loaded
     # binary (core/util/process_isolation.cpp), so the copied payload needs it too.
     for f in os.listdir(hostd.parent):
-        if f.endswith(".so") or ".so." in f or f.startswith("chudware-shape-build-worker"):
+        if f.endswith((".so", ".dll")) or ".so." in f or f.startswith("chudware-shape-build-worker"):
             shutil.copy2(hostd.parent / f, tmp)
-    exe = tmp / "chudware-hostd"
+    exe = tmp / ("chudware-hostd.exe" if os.name == "nt" else "chudware-hostd")
     shutil.copy2(hostd, exe)
     exe.chmod(0o755)
-    key = f"private-{os.getpid()}-{uuid.uuid4().hex[:12]}"
     log = Path(tempfile.gettempdir()) / f"private-hostd-{key}.log"
     roots = {
         "HOME": tmp / "home",
@@ -121,7 +135,10 @@ def spawn_private_daemon(tmp: Path) -> tuple[subprocess.Popen, str, str] | None:
     env = dict(os.environ, LD_LIBRARY_PATH=str(tmp),
                CHUDWARE_INSTANCE_KEY=key, CHUDWARE_HOSTD_SOCKET=sock,
                **{name: str(directory) for name, directory in roots.items()})
-    env.pop("APPDATA", None)
+    if os.name == "nt":
+        env["APPDATA"] = str(roots["XDG_DATA_HOME"])
+    else:
+        env.pop("APPDATA", None)
     env.pop("CHUDWARE_HOSTD_PIPE", None)
     # The manufacturing journal takes an exclusive flock in its state dir
     # (core/hostd/mfg_lane.cpp defaultStateDirectory); without a private override the

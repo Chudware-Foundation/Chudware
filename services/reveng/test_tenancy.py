@@ -278,13 +278,13 @@ def test_run_sidecars_and_progress_callbacks_are_actor_owned(private_state):
         assert common._read_run_record(run.run_id)["_owner"] == list(context.owner_key())
 
 
-def test_desktop_session_symlink_cannot_escape_store(tmp_path, monkeypatch):
+def test_desktop_session_symlink_cannot_escape_store(tmp_path, monkeypatch, make_test_link):
     store = tmp_path / "store"
     outside = tmp_path / "outside"
     store.mkdir()
     outside.mkdir()
     (outside / "session.json").write_text(json.dumps({"session_id": "link"}))
-    (store / "link").symlink_to(outside, target_is_directory=True)
+    make_test_link(store / "link", outside)
     monkeypatch.setenv("CHUDWARE_REVENG_DIR", str(store))
     with context.bind_context(None):
         assert common._load_session("link") is None
@@ -393,9 +393,10 @@ def test_owned_export_reads_back_only_owned_session_and_imported_mesh(private_st
 
 @pytest.mark.parametrize("destination_kind", ["absolute", "relative", "home", "symlink"])
 def test_desktop_bundle_export_keeps_user_selected_destinations(
-        tmp_path, monkeypatch, destination_kind):
+        tmp_path, monkeypatch, destination_kind, make_test_link):
     monkeypatch.setenv("CHUDWARE_REVENG_DIR", str(tmp_path / "store"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
     selected = tmp_path / "selected-delivery"
     if destination_kind == "relative":
@@ -405,7 +406,7 @@ def test_desktop_bundle_export_keeps_user_selected_destinations(
         selected = tmp_path / "home" / "selected-delivery"
     elif destination_kind == "symlink":
         selected.mkdir()
-        (tmp_path / "selected-link").symlink_to(selected, target_is_directory=True)
+        make_test_link(tmp_path / "selected-link", selected)
         raw = str(tmp_path / "selected-link" / "desktop.zip")
     else:
         raw = str(selected / "desktop.zip")

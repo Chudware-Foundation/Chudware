@@ -201,9 +201,16 @@ def test_dry_run_reuses_large_cached_source_without_replay():
             "refs": {"edges": [{"of": "edge", "side": "+z"}]},
         }}]
         prediction = run_preflight(did, "add_features", candidate)
-        assert prediction["verdict"] == "pass", prediction
-        diagnostics = prediction["predicted"]["doc_status"]
-        assert (diagnostics["features_reused"], diagnostics["features_executed"]) == (128, 1)
+        if os.name == "nt":
+            # Bounded preflight needs fork. Check its refusal, then exercise the
+            # same native cache contract through the in-process dry run.
+            assert prediction["verdict"] == "skipped" and prediction["skipped"] == "isolation_unavailable"
+            dry = cb.call("doc_dry_run_ops", {"doc_id": did, "ops": candidate})
+            assert dry["ok"] and _counters(dry) == (128, 1), dry
+        else:
+            assert prediction["verdict"] == "pass", prediction
+            diagnostics = prediction["predicted"]["doc_status"]
+            assert (diagnostics["features_reused"], diagnostics["features_executed"]) == (128, 1)
         assert cb.call("doc_tree", {"doc_id": did}) == before
         # A shared mutable index would now contain the candidate chain. Querying
         # the untouched source must still be a full cache hit, not a prefix rebuild.

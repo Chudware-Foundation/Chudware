@@ -13,9 +13,8 @@
 # The host is built against the pinned CEF SDK, as in a release, and once more with the
 # WebView2 backend of the Microsoft Store build.
 #
-# The `windows` job is the gate: both builds and the full core and host CTest runs.
-# The `suites` job runs WINDOWS_SUITES, the scripts/test_lite.py suites (CTest label
-# plus pytest files), natively beside it and only reports them.
+# Both native jobs must pass. The windows job runs every core and host CTest.
+# The suites job runs the selected CTest labels and their pytest files.
 name: windows-gate
 
 on:
@@ -111,11 +110,9 @@ jobs:
         if: ${{ !cancelled() && steps.webview2.outcome == 'success' }}
         run: ctest --test-dir host/build-webview2 -R test_webview2_browser --output-on-failure --no-tests=error
 
-  # Not yet a gate: the daemon-driven pytest files in these suites have never passed
-  # on a hosted Windows runner. They run in their own job, beside the gate rather than
-  # in front of its CTest steps, and report without failing the workflow.
+  # Keep the Python suites independent so a failure cannot suppress GUI CTest.
   suites:
-    name: Windows suites (Python, reported only)
+    name: Windows suites (Python)
     runs-on: windows-2025
     timeout-minutes: 330
     defaults:
@@ -136,7 +133,6 @@ jobs:
         uses: ./.github/actions/windows-core-build
 
       - name: Run Windows suites
-        continue-on-error: true
         run: |
           .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

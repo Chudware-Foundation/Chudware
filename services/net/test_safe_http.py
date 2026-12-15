@@ -319,10 +319,10 @@ def test_windows_and_posix_filename_traversal_refused(tmp_path, leaf):
         http.safe_download_path(tmp_path, "https://public.fixture/" + leaf)
 
 
-def test_safe_filename_and_symlink_escape(tmp_path):
+def test_safe_filename_and_symlink_escape(tmp_path, make_test_link):
     assert http.safe_download_path(tmp_path, "https://public.fixture/models/part.step?download=1") == tmp_path / "part.step"
     outside = tmp_path.parent / (tmp_path.name + "-outside")
-    (tmp_path / "part.step").symlink_to(outside)
+    make_test_link(tmp_path / "part.step", outside)
     with pytest.raises(http.OutboundPolicyError):
         http.safe_download_path(tmp_path, "https://public.fixture/part.step")
 
