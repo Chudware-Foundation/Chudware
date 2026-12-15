@@ -6,6 +6,7 @@ The real training smoke is run centrally against the actual pipeline.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import subprocess
@@ -22,6 +23,46 @@ from services.reveng import gaussian_jobs as jobs
 _VIEW_CAMERA = {"id": "/old/batch_0001", "eye": [3, -2, 5], "forward": [0, 1, 0],
                 "up": [-1, 0, 0], "focus_distance": 6,
                 "intrinsics": [640, 620, 390, 280, 800, 600]}
+
+
+@patch.object(jobs, "_record_lock", jobs._record_lock or (lambda path: nullcontext()))
+class RecordSharingTests(unittest.TestCase):
+    def test_poller_and_publisher_recover_from_transient_sharing_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.json"
+            jobs._atomic(path, {"step": 1})
+            denied = PermissionError("destination open")
+            denied.winerror = 5
+            replace = os.replace
+
+            def share_once(source, dest):
+                if not conflicts:
+                    conflicts.append(source)
+                    raise denied
+                self.assertEqual(source, conflicts[0])
+                replace(source, dest)
+
+            conflicts = []
+            with patch.object(os, "replace", side_effect=share_once):
+                jobs._atomic(path, {"step": 2})
+            with patch.object(Path, "read_text", side_effect=[
+                    PermissionError("rename in progress"), path.read_text(encoding="utf-8")]):
+                self.assertEqual(jobs._read(path), {"step": 2})
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_failed_publish_preserves_previous_record_and_surfaces_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "splat_job.json"
+            jobs._atomic(path, {"step": 1})
+            with patch.object(os, "replace", side_effect=PermissionError("locked")), \
+                    patch.object(time, "sleep"):
+                with self.assertRaises(PermissionError):
+                    jobs._atomic(path, {"step": 2})
+            self.assertEqual(jobs._read(path), {"step": 1})
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            with patch.object(Path, "read_text", side_effect=FileNotFoundError) as read:
+                self.assertEqual(jobs._read(path), {})
+                read.assert_called_once()
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux process identity and process-group lifecycle")

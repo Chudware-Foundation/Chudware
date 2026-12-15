@@ -4,7 +4,6 @@
 // render. This exercises the now-ported op end to end: the op writes the contracted doc field, and
 // both tessellation paths (compile AICM via the apply-ops tess metadata + doc_tessellate_bodies)
 // bake the colour + RealView material onto the body.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -1817,6 +1816,55 @@ TEST_CASE("persisted assembly cache: a rebuilt component saves its build and the
     INFO(reopened.at("cache").dump());
     CHECK(reopened.at("cache_hit") == true);
     REQUIRE(doc_close(reopened.at("doc_id").get<std::string>()));
+}
+
+TEST_CASE("a component cache refresh preserves an open part's next save but not external changes") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    const auto id = make_box_doc();
+    AppearanceFiles files(id);
+    const auto path = files.dir / "open-component.step+";
+    doc_save(id, path.string());
+    const auto stamp = stepplus_file_stamp(path.string());
+    const auto source = stepplus_open(path.string()).doc;
+    REQUIRE(stamp.valid);
+    // Reproduce the assembly worker winning the race against part verification.
+    // A derived-only replacement must not mark an unsaved edit as saved.
+    const json edit = {{"op", "edit_feature"}, {"id", source.at("features")[0].at("id")},
+                       {"params", {{"length", 51.0}}}};
+    const auto edited = doc_apply_ops(id, -1, json::array({edit}), false);
+    REQUIRE(edited.at("volume").get<double>() == Approx(51.0 * 24.0 * 12.0));
+    json state;
+    const auto built = compile_component_with_build_state(path.string(), source, stamp, state);
+    drain_background_tasks();
+    REQUIRE(built.ok);
+    REQUIRE(state.at("reason") == "scheduled");
+    REQUIRE_FALSE(stepplus_file_stamp(path.string()) == stamp);
+    CHECK(stepplus_open(path.string()).doc == source);
+    bool dirty = false;
+    const auto listed = doc_list();
+    for (const auto& row : listed.at("docs"))
+        if (row.at("doc_id") == id) dirty = row.at("dirty").get<bool>();
+    CHECK(dirty);
+    const auto saved = doc_save(id, path.string());
+    INFO(saved.dump());
+    CHECK_FALSE(saved.contains("code"));
+    const auto stored = stepplus_open(path.string()).doc;
+    const auto& length = stored.at("features")[0].at("params").at("length");
+    CHECK((length.is_object() ? length.at("value") : length) == 51.0);
+
+    // A cache update built from an externally changed file must not bless
+    // that change, even when the authored feature history is identical.
+    fs::last_write_time(path, fs::last_write_time(path) + std::chrono::seconds(2));
+    const auto changed = stepplus_file_stamp(path.string());
+    const auto rebuilt = compile_component_with_build_state(path.string(), stored, changed, state);
+    drain_background_tasks();
+    REQUIRE(rebuilt.ok);
+    const auto outside = stepplus_file_stamp(path.string());
+    REQUIRE_FALSE(outside == changed);
+    CHECK(doc_save(id, path.string()).at("code") == "disk_changed");
+    CHECK(stepplus_file_stamp(path.string()) == outside);
+    CHECK(doc_close(id));
 }
 
 TEST_CASE("component build-state drain preserves history analysis across concurrent assembly builds") {

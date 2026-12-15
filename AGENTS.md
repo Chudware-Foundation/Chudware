@@ -74,7 +74,9 @@ scripts/testbox.py --gate                                        # full Linux ga
 - Host only: `cmake -S host -B host/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release &&
   ninja -C host/build-linux Chudware`. CEF defaults ON for native Linux and Windows
   and needs the SDK under `extern/cef/` (`scripts/fetch_cef_posix.sh`);
-  `-DCHUDWARE_ENABLE_CEF=OFF` builds without it. macOS and WASM force CEF off.
+  `-DCHUDWARE_ENABLE_CEF=OFF` builds without it. macOS and WASM force CEF off. The
+  Microsoft Store build adds `-DCHUDWARE_ENABLE_WEBVIEW2=ON` to that
+  ([docs/design/webview2.md](docs/design/webview2.md)).
 - GUI verification: the headless screenshot harness, `CHUDWARE_SHOT=<scenario>` under
   `xvfb-run` (set `CHUDWARE_SHOT_HEADED=1` to see a real window).
 - `requirements.txt` pins the Python runtime.

@@ -17,6 +17,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -100,6 +101,49 @@ std::string read_file(const fs::path& path) {
     std::string data{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     if (in.bad()) throw OpError("io_error", "Cannot read KiCad output", {{"path", text_path(path)}});
     return data;
+}
+
+// KiCad field names are case-sensitive. Request every spelling in one pass so
+// KiCad still resolves hierarchical references, variants and excluded symbols.
+constexpr char kBomPartFields[] = "MPN,MPn,MpN,Mpn,mPN,mPn,mpN,mpn";
+
+void consolidate_bom_part_numbers(const fs::path& path) {
+    // KiCad quotes CSV values and removes embedded line breaks by default.
+    // Keep the original encoded cells, including commas and doubled quotes.
+    std::istringstream csv(read_file(path));
+    std::string line, output;
+    while (std::getline(csv, line)) {
+        const bool crlf = !line.empty() && line.back() == '\r';
+        if (crlf) line.pop_back();
+        std::vector<std::string_view> cells;
+        bool quoted = false;
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (line[i] == '"') quoted = !quoted;
+            if (line[i] == ',' && !quoted) {
+                cells.emplace_back(line.data() + start, i - start);
+                start = i + 1;
+            }
+        }
+        cells.emplace_back(line.data() + start, line.size() - start);
+        constexpr std::size_t standard = 5;
+        if (quoted || cells.size() != standard + 8)
+            throw OpError("kicad_error", "Unexpected KiCad BOM columns");
+        std::string_view mpn = cells[standard];
+        if (!output.empty()) {
+            for (std::size_t i = standard + 1; i < cells.size(); ++i) {
+                if (cells[i].empty() || cells[i] == "\"\"") continue;
+                if (!mpn.empty() && mpn != "\"\"" && mpn != cells[i])
+                    throw OpError("kicad_error", "Conflicting MPN fields for " + std::string(cells[0]));
+                mpn = cells[i];
+            }
+        }
+        output.append(line, 0, cells[standard].data() - line.data());
+        output.append(mpn);
+        output += crlf ? "\r\n" : "\n";
+    }
+    if (output.empty()) throw OpError("kicad_error", "Empty KiCad BOM");
+    write_text(path, output);
 }
 
 void replace_all(std::string& text, const std::string& from, const std::string& to) {
@@ -595,7 +639,9 @@ json ecad_export(const json& params) {
         define = false;
     } else if (kind == "bom") {
         if (input.pcb) source = input.sibling_schematic();
-        args = {"sch", "export", "bom", "-o", text_path(outfile)};
+        args = {"sch", "export", "bom", "-o", text_path(outfile),
+                "--fields", std::string("Reference,Value,Footprint,QUANTITY,DNP,") + kBomPartFields,
+                "--labels", std::string("Refs,Value,Footprint,Qty,DNP,") + kBomPartFields};
         if (opts.value("exclude_dnp", true)) args.push_back("--exclude-dnp");
         define = false;
     } else if (kind == "netlist" || kind == "spice") {
@@ -631,6 +677,7 @@ json ecad_export(const json& params) {
     if (define) input.define_project(args);
     args.push_back(text_path(source));
     collect_warnings(invoke(install, args), warnings);
+    if (kind == "bom" && args.front() == "sch") consolidate_bom_part_numbers(outfile);
     if (spice_output) rebase_spice_includes(outfile, input);
 
     std::vector<fs::path> artifacts;

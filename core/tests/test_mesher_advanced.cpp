@@ -773,6 +773,25 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     CHECK(contact.at("contact_area_mm2").get<double>() > 0.0);
 }
 
+TEST_CASE("a through hole has a conforming mesh across a lattice retry") {
+    // At a 4 mm pitch the graded fill put 32 pairs on the same side of
+    // their common face at the rim, despite positive element Jacobians.
+    auto plate = BRepPrimAPI_MakeBox(gp_Pnt(-100, -50, -2.5), 200, 100, 5).Shape();
+    auto bore = BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(0, 0, -10), gp_Dir(0, 0, 1)), 5, 20).Shape();
+    const auto path = write_step(BRepAlgoAPI_Cut(plate, bore).Shape(), "through_hole");
+    for (int order : {1, 2}) {
+        MeshOptions o;
+        o.target_size_mm = 4.0;
+        o.order = order;
+        auto mesh = mesh_step(path, o);
+        REQUIRE_MESSAGE(mesh.ok, mesh.error);
+        CHECK(mesh.nodes_per_elem == (order == 1 ? 4 : 10));
+        CHECK(mesh.connected_components == 1);
+        CHECK(detail::count_lonely_nodes(mesh) == 0);
+    }
+}
+
 // ── A locally-refined region has to be a MESH, not just a fine interface ─────
 // A hinge-latch study shipped a
 // contact study whose interface size was exactly what was asked for and whose

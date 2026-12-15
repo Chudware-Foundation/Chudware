@@ -168,42 +168,47 @@ TEST_CASE("spice_sweep: big sweep parallel not slower than serial + multi-worker
     chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", nullptr);
     chudware::test::setOrUnsetEnvironment("CHUDWARE_SIM_THREADS", "4");
     (void)chudware::pool::reconfigure_shared(0, "spice_sweep_test_prep");
-    chudware::sim::cache::clear();
-
     json circuit = divider_circuit();
     json study = op_study();
-    // Enough independent OP points that pool dispatch beats a serial loop when
-    // workers > 1. 48 points keeps the test under a second even serially.
     std::vector<double> values;
     values.reserve(48);
     for (int i = 0; i < 48; ++i) values.push_back(500.0 + 250.0 * i);  // 500..12250
+
+    // A single 48-point sweep can be shorter than one scheduler time slice. Time
+    // equal cold batches, alternating which goes first. Include every sample.
+    constexpr int rounds = 6;
+    double serial_ms = 0.0, parallel_ms = 0.0;
     SpiceSweepStats serial_st, parallel_st;
-    auto serial = spice_sweep_serial(circuit, "R1", values, study, &serial_st);
-    chudware::sim::cache::clear();  // cold parallel: measure real solve, not cache hits
-    auto parallel = spice_sweep(circuit, "R1", values, study, &parallel_st);
-
-    REQUIRE(serial.size() == values.size());
-    REQUIRE(parallel.size() == values.size());
-
-    // Order + parity across the full set.
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        CHECK(parallel[i]["value"].get<double>() == doctest::Approx(values[i]));
-        REQUIRE(parallel[i]["convergence"].value("op", false));
-        CHECK(op_equal(parallel[i], serial[i]));
+    for (int round = 0; round < rounds; ++round) {
+        CAPTURE(round);
+        std::vector<json> serial, parallel;
+        for (int pass = 0; pass < 2; ++pass) {
+            chudware::sim::cache::clear();
+            if ((round + pass) % 2 == 0)
+                serial = spice_sweep_serial(circuit, "R1", values, study, &serial_st);
+            else
+                parallel = spice_sweep(circuit, "R1", values, study, &parallel_st);
+        }
+        serial_ms += serial_st.wall_ms;
+        parallel_ms += parallel_st.wall_ms;
+        REQUIRE(serial.size() == values.size());
+        REQUIRE(parallel.size() == values.size());
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            CHECK(parallel[i]["value"].get<double>() == doctest::Approx(values[i]));
+            REQUIRE(parallel[i]["convergence"].value("op", false));
+            CHECK(op_equal(parallel[i], serial[i]));
+        }
+        CHECK(parallel_st.workers > 1);
+        CHECK(chudware::pool::shared().max_workers() >= parallel_st.workers);
     }
 
-    // (b) governor allots >1 worker under CHUDWARE_SIM_THREADS=4.
-    CHECK(parallel_st.workers > 1);
-    CHECK(chudware::pool::shared().max_workers() >= parallel_st.workers);
-
-    // Parallel must not be slower than serial (allow 10% slack for scheduling noise).
-    CHECK(parallel_st.wall_ms <= serial_st.wall_ms * 1.10 + 1.0);
-
+    // Apply the fixed scheduling allowance once to the entire batch.
+    CHECK(parallel_ms <= serial_ms * 1.10 + 1.0);
     std::printf(
         "[spice_sweep] big N=%d serial=%.3f ms parallel=%.3f ms workers=%d "
         "speedup=%.2fx plan='%s'\n",
-        parallel_st.n_points, serial_st.wall_ms, parallel_st.wall_ms, parallel_st.workers,
-        (parallel_st.wall_ms > 0.0) ? (serial_st.wall_ms / parallel_st.wall_ms) : 0.0,
+        rounds * parallel_st.n_points, serial_ms, parallel_ms, parallel_st.workers,
+        (parallel_ms > 0.0) ? (serial_ms / parallel_ms) : 0.0,
         parallel_st.plan_report.c_str());
 
     // Restore a modest shared pool for any later tests in-process.
@@ -235,4 +240,109 @@ TEST_CASE("spice_sweep: empty values returns empty") {
     auto out = spice_sweep(divider_circuit(), "R1", {}, op_study(), &st);
     CHECK(out.empty());
     CHECK(st.n_points == 0);
+}
+
+TEST_CASE("SPICE diode terminal current balances the series load across analyses") {
+    // The diode and resistor carry the same current, including the transient
+    // CJO companion and small-signal displacement current. A nonzero source
+    // phase catches probes that discard the imaginary part.
+    json circuit = json::parse(R"({
+        "nodes":["0","in","out"],
+        "params":{"TEMP":60},
+        "models":{"DX":{"type":"d","IS":2.52e-9,"N":1.752,"RS":15,"CJO":5e-9}},
+        "devices":[
+            {"kind":"V","name":"V1","nodes":["in","0"],"value":5,
+             "params":{"ac":{"mag":1,"phase":25},
+                       "waveform":{"type":"SIN","vo":5,"va":0.5,"f":10000}}},
+            {"kind":"D","name":"D1","nodes":["in","out"],"model":"DX","params":{}},
+            {"kind":"R","name":"R1","nodes":["out","0"],"value":1000,"params":{}}
+        ]})");
+    json study = json::parse(R"study({
+        "probes":["V(out)","I(D1)","I(R1)","I(V1)"],
+        "analyses":[{"type":"op"},
+                    {"type":"dc","source":"V1","start":-1,"stop":5,"step":1},
+                    {"type":"ac","sweep":"lin","points":3,"fstart":1000,"fstop":1000000},
+                    {"type":"tran","tstep":1e-6,"tstop":3e-4}]
+    })study");
+    const auto result = spice_simulate(circuit, study);
+    for (const auto* analysis : {"op", "dc", "ac", "tran"}) {
+        CAPTURE(analysis);
+        REQUIRE_MESSAGE(result.at("convergence").value(analysis, false), result.value("log", json::array()).dump());
+    }
+    const auto& op = result.at("op");
+    REQUIRE(op.at("I(D1)").get<double>() > 0.003);
+    CHECK(std::abs(op.at("I(D1)").get<double>() - op.at("V(out)").get<double>()/1000) < 1e-10);
+    for (const auto* analysis : {"dc", "tran"}) {
+        CAPTURE(analysis);
+        const auto& t = result.at(analysis).at("traces");
+        const auto& diode = t.at("I(D1)");
+        REQUIRE(diode.size() >= 7);
+        for (size_t k = 0; k < diode.size(); ++k) {
+            const double amps = diode.at(k).get<double>();
+            CHECK(std::abs(amps - t.at("I(R1)").at(k).get<double>()) < 1e-10);
+            CHECK(std::abs(amps + t.at("I(V1)").at(k).get<double>()) < 1e-10);
+        }
+    }
+    CHECK(result.at("dc").at("traces").at("I(D1)").at(0).get<double>() < 0.0);
+    for (const auto* field : {"mag", "phase_deg"}) {
+        CAPTURE(field);
+        const auto& values = result.at("ac").at(field);
+        REQUIRE(values.at("I(D1)").size() == 3);
+        for (size_t k = 0; k < 3; ++k)
+            CHECK(values.at("I(D1)").at(k).get<double>() ==
+                  doctest::Approx(values.at("I(R1)").at(k).get<double>()).epsilon(1e-10));
+    }
+    // UIC skips the initial solve. Never reuse a previous analysis's stamp
+    // for its zero-voltage first sample.
+    auto uic = study;
+    uic["analyses"].at(3)["uic"] = true;
+    const auto started = spice_simulate(circuit, uic);
+    REQUIRE(started.at("convergence").value("tran", false));
+    const auto& current = started.at("tran").at("traces").at("I(D1)");
+    CHECK(current.at(0).get<double>() == 0.0);
+    CHECK(current.at(1).get<double>() > 0.003);
+
+    // Probing is observational. It cannot change the next Newton iteration.
+    study["probes"] = json::array({"V(out)"});
+    const auto control = spice_simulate(circuit, study);
+    CHECK(control.at("tran").at("traces").at("V(out)") == result.at("tran").at("traces").at("V(out)"));
+}
+
+TEST_CASE("SPICE forward limiting converges to the diode load line above the critical voltage") {
+    // A fixed clamp on every linearization flattens the final I-V law. Use the
+    // inverse Shockley relation here, independent of the Newton companions.
+    auto circuit = json::parse(R"({
+        "nodes":["0","in","out"],
+        "models":{"DX":{"type":"d","IS":1e-14,"N":1}},
+        "devices":[
+            {"kind":"V","name":"V1","nodes":["in","0"],"value":10,"params":{}},
+            {"kind":"D","name":"D1","nodes":["in","out"],"model":"DX","params":{}},
+            {"kind":"R","name":"R1","nodes":["out","0"],"value":330,"params":{}}
+        ]
+    })");
+    const auto study = json::parse(R"study({
+        "probes":["I(D1)","V(out)"],
+        "options":{"reltol":1e-9,"vntol":1e-10},
+        "analyses":[{"type":"op"},
+                    {"type":"dc","source":"V1","start":1,"stop":10,"step":1},
+                    {"type":"tran","uic":true,"tstep":1e-6,"tstop":2e-6}]
+    })study");
+    constexpr double vt = 1.380649e-23 * 300.15 / 1.602176634e-19;
+    for (double rs : {0.0, 15.0}) {
+        CAPTURE(rs);
+        circuit["models"]["DX"]["RS"] = rs;
+        const auto result = spice_simulate(circuit, study);
+        for (const char* kind : {"op", "dc", "tran"})
+            REQUIRE(result.at("convergence").at(kind).get<bool>());
+        const auto check = [&](double bias, double amps) {
+            CAPTURE(bias);
+            REQUIRE(amps > 0.0);
+            CHECK(std::abs((330 + rs) * amps + vt * std::log1p(amps / 1e-14) - bias) < 1e-7);
+        };
+        check(10.0, result.at("op").at("I(D1)").get<double>());
+        const auto& sweep = result.at("dc").at("traces").at("I(D1)");
+        REQUIRE(sweep.size() == 10);
+        for (size_t i = 0; i < sweep.size(); ++i) check(i + 1.0, sweep.at(i).get<double>());
+        check(10.0, result.at("tran").at("traces").at("I(D1)").at(1).get<double>());
+    }
 }

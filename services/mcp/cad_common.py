@@ -21,11 +21,12 @@ from contextvars import ContextVar
 from weakref import WeakValueDictionary
 from collections.abc import MutableMapping
 from pathlib import Path
-from typing import Any, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Optional, Sequence, Union
 from services import file_lock
 from services.agent.request_context import owner_key, root_value
 
-from mcp.server.fastmcp import FastMCP, Image
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import Image
 
 from . import core_bridge as cb
 from . import simhandoff as sh
@@ -1392,6 +1393,10 @@ def _captioned_render(png: str, doc_id: str, views: list,
     colour key, and what this camera CANNOT see plus the tool to call for it) is appended, so
     the caption alone fully describes the image. `extra` is appended after that. `caption`
     supplies a study's own measured summary instead of inferring faces from named views."""
+    # Turn cancellation and rollback checks share this module. They shouldn't
+    # have to initialize the MCP server stack just to release CAD state.
+    from mcp.server.fastmcp import Image
+
     tail = ""
     if annotations:
         try:

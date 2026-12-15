@@ -133,6 +133,8 @@ inline void wasmBootReady() {
 #ifdef CHUDWARE_ENABLE_CEF
 #include "ui/widgets/cef/cef_app.h" // CEF process lifecycle (init/pump/shutdown)
 #include "ui/widgets/cef/cef_web_view.h"
+#elif defined(CHUDWARE_ENABLE_WEBVIEW2)
+#include "ui/widgets/webview2/webview2_web_view.h"
 #endif
 #include "core/cpp_core.h" // sampling-profiler RPCs (prof_start/prof_stop) via libchudware
 #include "core/jobs.h"
@@ -3490,6 +3492,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   WASM_BOOT_LOG("[wasm-boot] glfwCreateWindow %s\n", win ? "ok" : "FAIL");
 #endif
   if (!win) {
+#ifdef _WIN32
+    if (!shot)
+      MessageBoxW(nullptr,
+                  L"Chudware needs a graphics driver with OpenGL 3.3 or later.\n\n"
+                  L"Install the latest driver from your graphics card or PC maker, then start "
+                  L"Chudware again. If no driver is available, install \"OpenCL, OpenGL, and Vulkan "
+                  L"Compatibility Pack\" from the Microsoft Store.",
+                  L"Chudware cannot start", MB_OK | MB_ICONERROR);
+#endif
     glfwTerminate();
     return 1;
   }
@@ -9329,6 +9340,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     }
 #ifdef CHUDWARE_ENABLE_CEF
     ui::CefWebView::finishFrame();
+#elif defined(CHUDWARE_ENABLE_WEBVIEW2)
+    ui::WebView2View::finishFrame();
 #endif
 
     // ---------- W1-B: consume this frame's cursor request (item 3) ----------
@@ -9619,6 +9632,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     std::fprintf(stderr, "[td] cef.shutdown\n");
   ui::cef::shutdown(); // no-op unless CEF was initialised (browsers close in
                        // their dtors)
+#elif defined(CHUDWARE_ENABLE_WEBVIEW2)
+  ui::WebView2View::shutdown();
 #endif
   if (std::getenv("CHUDWARE_DEBUG_SHUTDOWN"))
     std::fprintf(stderr, "[td] imgui/glfw shutdown\n");

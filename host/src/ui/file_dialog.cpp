@@ -2,6 +2,7 @@
 // Windows: the common dialogs (GetSaveFileNameW / GetOpenFileNameW).
 // Other (Linux/macOS): launch kdialog (KDE) or zenity (GTK) with argv, parsing the
 // same NUL-separated Win32 filter into the chosen tool's syntax. No shell.
+// Linux also supports the XDG file chooser on desktops without either tool.
 // Emscripten: workspace tree browser via /workspace/list (Open/Save/Folder) with an
 //             optional browser <input type=file> upload path for Open; afterFileWritten
 //             triggers a browser download of the server path.
@@ -446,6 +447,9 @@ void revealInFileManager(const std::string& path) {
 
 #include "file_dialog.h"
 #include "../platform/host_tool_env.h"
+#ifdef CHUDWARE_WITH_FILE_PORTAL
+#include <gio/gio.h>
+#endif
 
 namespace ui {
 namespace {
@@ -561,7 +565,11 @@ std::string runCapture(const std::vector<std::string>& args) {
 }
 
 std::string noDialogTool() {
+#ifdef CHUDWARE_WITH_FILE_PORTAL
+    s_dialogError = "No file dialog available. Check the desktop portal or install kdialog or zenity.";
+#else
     s_dialogError = "No file dialog available \xe2\x80\x94 install kdialog or zenity";
+#endif
     return {};
 }
 
@@ -641,6 +649,117 @@ std::vector<FilterEntry> parseFilter(const char* filter) {
     return out;
 }
 
+#ifdef CHUDWARE_WITH_FILE_PORTAL
+// Own the response subscription on a private context. A fast portal can send
+// Response before the method returns the request path. Queue it first, then
+// dispatch only the matching request, without re-entering the GUI event loop.
+struct PortalReply {
+    const char* request = nullptr;
+    bool done = false;
+    bool cancelled = false;
+    std::string path;
+};
+
+void receivePortalReply(GDBusConnection*, const gchar*, const gchar* object,
+                        const gchar*, const gchar*, GVariant* parameters, gpointer data) {
+    auto& reply = *static_cast<PortalReply*>(data);
+    if (reply.done || g_strcmp0(object, reply.request) != 0) return;
+    reply.done = true;
+    if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(ua{sv})"))) return;
+    guint32 code;
+    g_autoptr(GVariant) results = nullptr;
+    g_variant_get(parameters, "(u@a{sv})", &code, &results);
+    g_autoptr(GVariant) uris = g_variant_lookup_value(results, "uris", G_VARIANT_TYPE_STRING_ARRAY);
+    // GTK returns 2 with an empty selection when Escape dismisses the window.
+    reply.cancelled = code == 1 || (code == 2 && uris && g_variant_n_children(uris) == 0);
+    if (code != 0 || !uris || g_variant_n_children(uris) != 1) return;
+    const gchar* uri = nullptr;
+    g_variant_get_child(uris, 0, "&s", &uri);
+    g_autofree gchar* host = nullptr;
+    g_autofree gchar* path = g_filename_from_uri(uri, &host, nullptr);
+    if (!path || !g_path_is_absolute(path) || std::char_traits<char>::length(path) > 64 * 1024)
+        return;
+    if (host && *host && g_ascii_strcasecmp(host, "localhost") != 0) return;
+    reply.path = path;
+}
+
+enum class PortalAction { Open, Save, Folder };
+
+std::string portalDialog(PortalAction action, const std::string& startPath,
+                         const std::vector<FilterEntry>& filters = {}) {
+    constexpr auto service = "org.freedesktop.portal.Desktop";
+    constexpr auto desktop = "/org/freedesktop/portal/desktop";
+    constexpr auto chooser = "org.freedesktop.portal.FileChooser";
+    g_autoptr(GMainContext) context = g_main_context_new();
+    g_autoptr(GMainContextPusher) pushed = g_main_context_pusher_new(context);
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_sync(
+        G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES,
+        nullptr, service, desktop, chooser, nullptr, nullptr);
+    if (!proxy) return noDialogTool();
+    g_autofree gchar* owner = g_dbus_proxy_get_name_owner(proxy);
+    if (!owner) return noDialogTool();
+    GDBusConnection* bus = g_dbus_proxy_get_connection(proxy);
+
+    const bool save = action == PortalAction::Save;
+    const bool folder = action == PortalAction::Folder;
+    const std::filesystem::path start(startPath);
+    const auto directory = save ? start.parent_path() : start;
+    GVariantBuilder options;
+    g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+    g_autofree gchar* token = g_uuid_string_random();
+    g_strdelimit(token, "-", '_');
+    g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
+    g_variant_builder_add(&options, "{sv}", "current_folder", g_variant_new_bytestring(directory.c_str()));
+    if (folder)
+        g_variant_builder_add(&options, "{sv}", "directory", g_variant_new_boolean(true));
+    if (save && start.has_filename() && g_utf8_validate(start.filename().c_str(), -1, nullptr))
+        g_variant_builder_add(&options, "{sv}", "current_name", g_variant_new_string(start.filename().c_str()));
+    if (!filters.empty()) {
+        GVariantBuilder choices;
+        g_variant_builder_init(&choices, G_VARIANT_TYPE("a(sa(us))"));
+        for (const auto& entry : filters) {
+            GVariantBuilder patterns;
+            g_variant_builder_init(&patterns, G_VARIANT_TYPE("a(us)"));
+            std::size_t at = 0;
+            while (at < entry.patterns.size()) {
+                const auto end = entry.patterns.find(';', at);
+                const auto glob = entry.patterns.substr(at, end - at);
+                if (!glob.empty())
+                    g_variant_builder_add(&patterns, "(us)", 0u, glob == "*.*" ? "*" : glob.c_str());
+                if (end == std::string::npos) break;
+                at = end + 1;
+            }
+            g_variant_builder_add(&choices, "(sa(us))", entry.desc.c_str(), &patterns);
+        }
+        g_variant_builder_add(&options, "{sv}", "filters", g_variant_builder_end(&choices));
+    }
+
+    PortalReply reply;
+    const auto subscription = g_dbus_connection_signal_subscribe(
+        bus, owner, "org.freedesktop.portal.Request", "Response", nullptr, nullptr,
+        G_DBUS_SIGNAL_FLAGS_NONE, receivePortalReply, &reply, nullptr);
+    g_autoptr(GVariant) result = g_dbus_connection_call_sync(
+        bus, owner, desktop, chooser, save ? "SaveFile" : "OpenFile",
+        g_variant_new("(ssa{sv})", "", save ? "Save As" : folder ? "Choose Folder" : "Open", &options),
+        G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr);
+    if (result) {
+        g_variant_get(result, "(&o)", &reply.request);
+        // The proxy tracks name changes on this context. A restarted portal
+        // cannot answer a request made to the original owner.
+        while (!reply.done) {
+            g_autofree gchar* current = g_dbus_proxy_get_name_owner(proxy);
+            if (g_strcmp0(owner, current) != 0) break;
+            g_main_context_iteration(context, true);
+        }
+    }
+    g_dbus_connection_signal_unsubscribe(bus, subscription);
+    if (!result) return noDialogTool();
+    if (reply.path.empty() && !reply.cancelled)
+        s_dialogError = "The desktop file chooser did not return a local path";
+    return reply.path;
+}
+#endif
+
 // kdialog filter syntax: "pat1 pat2|desc\npat3|desc2".
 std::string kdialogFilter(const std::vector<FilterEntry>& f) {
     std::string out;
@@ -686,7 +805,11 @@ std::string saveFileDialog(const char* filter, const char* defExt, const char* s
         appendZenityFilters(args, entries);
         res = runCapture(args);
     } else {
+#ifdef CHUDWARE_WITH_FILE_PORTAL
+        res = portalDialog(PortalAction::Save, startPath, entries);
+#else
         return noDialogTool();
+#endif
     }
     if (res.empty()) return {};
     rememberDir(res);
@@ -709,7 +832,11 @@ std::string openFileDialog(const char* filter) {
         appendZenityFilters(args, entries);
         res = runCapture(args);
     } else {
+#ifdef CHUDWARE_WITH_FILE_PORTAL
+        res = portalDialog(PortalAction::Open, startPath, entries);
+#else
         return noDialogTool();
+#endif
     }
     if (res.empty()) return {};
     rememberDir(res);
@@ -726,7 +853,11 @@ std::string openFolderDialog() {
         res = runCapture({"zenity", "--file-selection", "--directory",
                           "--filename=" + startPath + "/"});
     } else {
+#ifdef CHUDWARE_WITH_FILE_PORTAL
+        res = portalDialog(PortalAction::Folder, startPath);
+#else
         return noDialogTool();
+#endif
     }
     if (res.empty()) return {};
     // a directory path won't round-trip through rememberDir's dirname split cleanly;

@@ -220,7 +220,10 @@ def test_signal_savers_sweep_and_then_chain_to_the_previous_handler(monkeypatch)
     assert chained == ["SIGTERM"], "the previous handler was skipped"
 
 
-def test_the_orphan_watchdog_saves_before_its_hard_exit(monkeypatch):
+@pytest.mark.parametrize(("platform", "last_start"), [
+    ("posix", None), ("nt", None), ("nt", 200),
+], ids=["reparented", "windows-exit", "windows-pid-reuse"])
+def test_the_orphan_watchdog_saves_before_its_hard_exit(monkeypatch, platform, last_start):
     """``os._exit(0)`` bypasses atexit entirely, which is precisely why the watchdog used
     to be the one exit path that guaranteed nothing was persisted. It must sweep first,
     and it must still hard-exit afterwards.
@@ -247,17 +250,28 @@ def test_the_orphan_watchdog_saves_before_its_hard_exit(monkeypatch):
         # the terminal-save worker is a real thread; only the poll loop is captured
         return real_thread(*args, target=target, name=name, **kwargs)
 
-    ppids = iter([4242, 1])  # armed with 4242, then reparented to init
+    from services import windows_process
+
+    ppids = iter([4242, 4242, 4242, 1])
+    starts = iter([100, 100, PermissionError(), last_start])
+    polls = []
+
+    def process_start(pid):
+        assert pid == 4242
+        stamp = next(starts)
+        if isinstance(stamp, OSError):
+            raise stamp
+        return stamp
 
     monkeypatch.setattr(C, "save_touched_docs", fake_sweep)
-    monkeypatch.setattr(S.os, "getppid", lambda: next(ppids))
-    monkeypatch.setattr(S.os, "_exit", fake_exit)
+    monkeypatch.setattr(windows_process, "process_start", process_start)
     # Patch server.py's own bindings, not the stdlib modules.
-    monkeypatch.setattr(S, "time", SimpleNamespace(sleep=lambda _s: None))
+    monkeypatch.setattr(S, "os", SimpleNamespace(
+        name=platform, environ={}, getppid=lambda: next(ppids), _exit=fake_exit))
+    monkeypatch.setattr(S, "time", SimpleNamespace(sleep=polls.append))
     monkeypatch.setattr(S, "threading", SimpleNamespace(
         Thread=capture_thread, Lock=threading.Lock, Event=threading.Event,
         current_thread=threading.current_thread, main_thread=threading.main_thread))
-    monkeypatch.delenv("CHUDWARE_ORPHAN_WATCHDOG", raising=False)
 
     S._start_orphan_watchdog()
     assert "target" in captured, "the watchdog never armed"
@@ -265,6 +279,7 @@ def test_the_orphan_watchdog_saves_before_its_hard_exit(monkeypatch):
     with pytest.raises(SystemExit):
         captured["target"]()
 
+    assert len(polls) == 3  # Neither a live parent nor access denied justifies an exit.
     assert order == ["save", "_exit(0)"], order
 
 

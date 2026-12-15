@@ -1,5 +1,6 @@
 // mcp_clients.cpp — see mcp_clients.h.
 #include "core/mcp_clients.h"
+#include "util/platform_paths.h"  // packagedApp
 
 #include <nlohmann/json.hpp>
 
@@ -289,6 +290,12 @@ ServerSpec resolveServer(const std::string& exeDir, const std::string& python,
     const char* mcpName = "chudware-mcp.exe";
     const char* hostdName = "chudware-hostd.exe";
     const char* engineName = "libchudware.dll";
+    if (chudware::platform::packagedApp()) {
+        spec.unavailable = "Not available in the Microsoft Store version, because Windows does "
+                           "not let other programs start files inside it. Use the installer from "
+                           "chudware.com for this.";
+        return spec;
+    }
 #else
     const char* mcpName = "chudware-mcp";
     const char* hostdName = "chudware-hostd";

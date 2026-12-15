@@ -117,6 +117,24 @@ TEST_CASE("thin regions group the thin patch and report its extent") {
     CHECK(all[0].hi[2] == doctest::Approx(10.0));
 }
 
+TEST_CASE("wall coverage uses the original ball even when its own sample is covered") {
+    // Three orthogonal opposing pairs give radii 1, 2 and 3. B lies at the
+    // center of A's ball. C lies at the center of B's ball but outside A's.
+    const std::vector<float> blockers = {2, 0, 0, 1, 4, 0, 1, 2, 6};
+    const std::vector<float> normals = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    chudware::geom::ThicknessOptions opt;
+    opt.coverage_radius_mm = 4;
+    auto query = [&](std::vector<float> pos, std::vector<float> nrm) {
+        return chudware::geom::measure_wall_thickness(blockers, normals, pos, nrm, opt);
+    };
+    const auto abc = query({0, 0, 0, 1, 0, 0, 1, 2, 0}, {-1, 0, 0, 0, -1, 0, 0, 0, -1});
+    const auto cba = query({1, 2, 0, 1, 0, 0, 0, 0, 0}, {0, 0, -1, 0, -1, 0, -1, 0, 0});
+    CHECK((abc.thickness == std::vector<float>{2, 2, 4}));
+    CHECK((cba.thickness == std::vector<float>{4, 2, 2}));
+    CHECK((abc.center == std::vector<float>{1, 0, 0, 1, 0, 0, 1, 2, 0}));
+    CHECK((abc.opposite == std::vector<float>{2, 0, 0, 2, 0, 0, 1, 4, 0}));
+}
+
 TEST_CASE("queries away from the blockers measure the same wall") {
     // The DFAM path: arbitrary samples on the plate measured against its refined surface.
     const ThicknessMesh blockers = chudware::geom::refine_mesh(box(0, 0, 0, 40, 30, 3), 0.5);

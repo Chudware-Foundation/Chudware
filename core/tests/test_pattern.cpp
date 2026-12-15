@@ -14,7 +14,6 @@
 // The two seeds are deliberately DISJOINT (gaps between the patterned cubes), so the
 // fuse is a clean disjoint union: the result keeps each cube's 6 faces (no merged or
 // coplanar faces to collapse) and its volume is exactly N * cube_volume.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

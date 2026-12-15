@@ -1,9 +1,10 @@
 # Build, sign and publish a release when a `v*` tag is pushed.
+# vA.B.C-store.N builds only the Store upload for A.B.C, without a GitHub Release.
 #
 #   plan      derive the version from the tag; stop if the release already exists
 #   linux     AppImage, .deb and .rpm (fedora:44 container)
 #   windows-sidecars  the two compiled Python sidecars, one job each
-#   windows   Inno Setup installer and MSI
+#   windows   Inno Setup installer, MSI, and optional Microsoft Store upload
 #   macos     Apple-silicon app zip (only when vars.CHUDWARE_RELEASE_MACOS is true)
 #   publish   signed update manifests, SHA256SUMS and the GitHub Release
 #
@@ -72,6 +73,9 @@ jobs:
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          STORE_NAME: ${{ vars.MS_STORE_PACKAGE_NAME }}
+          STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER }}
+          STORE_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME }}
         run: |
           set -euo pipefail
           if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
@@ -79,7 +83,14 @@ jobs:
             exit 1
           fi
           version="${TAG#v}"
-          if [[ "${version}" == *-* ]]; then
+          if [[ "${version}" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-store\.[1-9][0-9]*$ ]]; then
+            version="${BASH_REMATCH[1]}"
+            channel=store prerelease=false
+            if [[ -z "$STORE_NAME" || -z "$STORE_PUBLISHER" || -z "$STORE_DISPLAY_NAME" ]]; then
+              echo "::error::Set the three MS_STORE_ identity variables before a Store build"
+              exit 1
+            fi
+          elif [[ "${version}" == *-* ]]; then
             channel=beta prerelease=true
           else
             channel=stable prerelease=false
@@ -109,6 +120,7 @@ jobs:
   linux:
     name: Linux x86_64
     needs: plan
+    if: needs.plan.outputs.channel != 'store'
     # The owner's own Linux build machine (hunter-pc). Its runner refuses every job that is
     # not the owner's push or tag (docs/reference/CI.md), and runs containers rootless.
     runs-on: [self-hosted, chudware-linux]
@@ -360,8 +372,9 @@ jobs:
     name: Windows sidecar (${{ matrix.sidecar }})
     needs: plan
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
-    # moves the Windows jobs there.
-    runs-on: ${{ fromJSON(vars.SIGNPATH_ORGANIZATION_ID != '' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    # moves the Windows jobs there. Store builds always run there: the package comes from a
+    # clean machine and the two sidecars compile side by side.
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 350
     strategy:
       fail-fast: true
@@ -423,8 +436,9 @@ jobs:
     name: Windows x86_64
     needs: [plan, windows-sidecars]
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
-    # moves the Windows jobs there.
-    runs-on: ${{ fromJSON(vars.SIGNPATH_ORGANIZATION_ID != '' && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    # moves the Windows jobs there. Store builds always run there: the package comes from a
+    # clean machine and the two sidecars compile side by side.
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 600
     outputs:
       signed: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || steps.signing.outputs.signed }}
@@ -435,7 +449,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       CORE_PRESET: windows-occt
       # The LTO link alone takes most of a hosted runner's six hours.
-      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && 'ON' || 'OFF' }}
+      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && 'ON' || 'OFF' }}
       HOST_BUILD_DIR: host/build-win
       WIX_VERSION: 5.0.2
     defaults:
@@ -527,6 +541,7 @@ jobs:
 
       - name: Import the code-signing certificate
         id: signing
+        if: needs.plan.outputs.channel != 'store'
         env:
           CERTIFICATE: ${{ secrets.CHUDWARE_WINDOWS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.CHUDWARE_WINDOWS_CERTIFICATE_PASSWORD }}
@@ -551,6 +566,8 @@ jobs:
           'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Build core and host at the release version
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\setup_windows_links.ps1
@@ -564,11 +581,20 @@ jobs:
           cmake --preset $env:CORE_PRESET @releaseFlags
           cmake --build --preset $env:CORE_PRESET
 
-          $cefDestination = Join-Path $env:RUNNER_TEMP 'cef'
-          powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\fetch_cef_windows.ps1 -DestinationRoot $cefDestination
-          $cefRoot = (Get-ChildItem -LiteralPath $cefDestination -Directory -Filter 'cef_binary_*_windows64_minimal' | Select-Object -First 1).FullName
-          if (-not $cefRoot) { throw "No CEF SDK under $cefDestination" }
-          cmake -S host -B $env:HOST_BUILD_DIR -G Ninja -DCMAKE_BUILD_TYPE=Release @releaseFlags "-DCEF_ROOT=$cefRoot"
+          # Store policy 10.2.1 rules out a bundled Chromium that falls behind, so the Store
+          # build uses the WebView2 Runtime that Microsoft keeps current.
+          if ($env:CHANNEL -eq 'store') {
+            $browserFlags = @('-DCHUDWARE_ENABLE_CEF=OFF', '-DCHUDWARE_ENABLE_WEBVIEW2=ON')
+            $browserLicenses = @()
+          } else {
+            $cefDestination = Join-Path $env:RUNNER_TEMP 'cef'
+            powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\fetch_cef_windows.ps1 -DestinationRoot $cefDestination
+            $cefRoot = (Get-ChildItem -LiteralPath $cefDestination -Directory -Filter 'cef_binary_*_windows64_minimal' | Select-Object -First 1).FullName
+            if (-not $cefRoot) { throw "No CEF SDK under $cefDestination" }
+            $browserFlags = @("-DCEF_ROOT=$cefRoot")
+            $browserLicenses = @('--cef-dir', $cefRoot)
+          }
+          cmake -S host -B $env:HOST_BUILD_DIR -G Ninja -DCMAKE_BUILD_TYPE=Release @releaseFlags @browserFlags
           cmake --build $env:HOST_BUILD_DIR
           # The installer ships the whole host bin directory, so the engine, its
           # OCCT DLLs, the daemon and the geometry helper must sit beside chudware.exe.
@@ -583,7 +609,7 @@ jobs:
             Copy-Item -Destination "$env:HOST_BUILD_DIR/bin" -Force
           & $env:CHUDWARE_RELEASE_PYTHON packaging\collect_licenses.py `
             --build-dir "build/$env:CORE_PRESET" --host-build-dir $env:HOST_BUILD_DIR `
-            --cef-dir $cefRoot --out "$env:HOST_BUILD_DIR/bin/licenses"
+            --out "$env:HOST_BUILD_DIR/bin/licenses" @browserLicenses
 
           $header = Get-Content -Raw "$env:HOST_BUILD_DIR/generated/api/chudware_version.h"
           if (-not $header.Contains("`"$env:RELEASE_VERSION`"")) { throw "generated version header does not contain $env:RELEASE_VERSION" }
@@ -614,7 +640,7 @@ jobs:
 
       - name: Collect the programs for signing
         # Only Chudware's own. Third-party DLLs ship as their authors built them.
-        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         run: |
           $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
           $unsigned = Join-Path $env:RUNNER_TEMP 'unsigned-programs'
@@ -629,7 +655,7 @@ jobs:
 
       - name: Upload the programs for signing
         id: unsigned-programs
-        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-programs
@@ -639,7 +665,7 @@ jobs:
 
       - name: Sign the programs
         # Waits for the approver to release the request on signpath.io.
-        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -652,7 +678,7 @@ jobs:
           wait-for-completion-timeout-in-seconds: 5400
 
       - name: Put the signed programs back
-        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         run: |
           $signed = Join-Path $env:RUNNER_TEMP 'signed-programs'
           foreach ($file in Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'unsigned-programs') -File) {
@@ -667,6 +693,7 @@ jobs:
 
       - name: Build the signed payload, installer and MSI
         env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
           CHUDWARE_RELEASE_SIGNING_KEY: ${{ secrets.CHUDWARE_RELEASE_SIGNING_KEY || secrets.CHUDWARE_RELEASE_CI_KEY }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -675,7 +702,8 @@ jobs:
           $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
           $hostBin = "$env:HOST_BUILD_DIR/bin/chudware.exe"
           $hostdBin = "$env:HOST_BUILD_DIR/bin/chudware-hostd.exe"
-          & $python -m services.installer.build_release --prepare-signing --payload-only `
+          $browser = if ($env:CHANNEL -eq 'store') { @('--no-bundled-browser') } else { @() }
+          & $python -m services.installer.build_release --prepare-signing --payload-only @browser `
             --key-id $env:CHUDWARE_RELEASE_KEY_ID --version $env:RELEASE_VERSION --out $out `
             --host-bin $hostBin --hostd-bin $hostdBin `
             --worker-bin "$sidecars/chudware-worker.exe" `
@@ -687,7 +715,12 @@ jobs:
           & $python packaging\ci_sign.py --expect-public-key $env:CHUDWARE_RELEASE_PUBLIC_KEY `
             --output $payloadSig sign payload $request.FullName | Out-Null
 
-          # Embeds the signature, re-verifies every payload byte, then runs Inno Setup.
+          # The Store needs the signed payload only. Skip both standalone installers.
+          if ($env:CHANNEL -eq 'store') {
+            & $python -m services.installer.build_release --finalize-signing $payloadSig --payload-only `
+              --release-public-key $env:CHUDWARE_RELEASE_PUBLIC_KEY --version $env:RELEASE_VERSION --out $out
+            exit $LASTEXITCODE
+          }
           & $python -m services.installer.build_release --finalize-signing $payloadSig `
             --release-public-key $env:CHUDWARE_RELEASE_PUBLIC_KEY --version $env:RELEASE_VERSION --out $out
           $dist = Join-Path $env:RUNNER_TEMP 'dist'
@@ -707,9 +740,35 @@ jobs:
           & $env:CHUDWARE_RELEASE_PYTHON packaging\smoke_sidecars.py `
             --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware')
 
+      # Only the store channel's payload is free of CEF, so no other channel may go to the Store.
+      - name: Build the Microsoft Store MSIX
+        if: needs.plan.outputs.channel == 'store'
+        env:
+          PACKAGE_NAME: ${{ vars.MS_STORE_PACKAGE_NAME }}
+          PUBLISHER: ${{ vars.MS_STORE_PUBLISHER }}
+          PUBLISHER_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          & $env:CHUDWARE_RELEASE_PYTHON -m services.installer.build_msix `
+            --payload (Join-Path $env:RUNNER_TEMP 'installer/Chudware') `
+            --out (Join-Path $env:RUNNER_TEMP 'dist') --version $env:RELEASE_VERSION `
+            --release-public-key $env:CHUDWARE_RELEASE_PUBLIC_KEY `
+            --name $env:PACKAGE_NAME --publisher $env:PUBLISHER `
+            --publisher-display-name $env:PUBLISHER_DISPLAY_NAME
+
+      # The unsigned upload must stay out of the public release-* artifacts.
+      - name: Save the Partner Center upload
+        if: needs.plan.outputs.channel == 'store'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: microsoft-store-msix
+          path: ${{ runner.temp }}/dist/Chudware-*.msix
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
       - name: Upload the installers for signing
         id: unsigned-installers
-        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-installers
@@ -720,7 +779,7 @@ jobs:
           retention-days: 3
 
       - name: Sign the installers
-        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -733,7 +792,7 @@ jobs:
           wait-for-completion-timeout-in-seconds: 5400
 
       - name: Put the signed installers back
-        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: needs.plan.outputs.channel != 'store' && vars.SIGNPATH_ORGANIZATION_ID != ''
         run: |
           $dist = Join-Path $env:RUNNER_TEMP 'dist'
           $expected = Get-ChildItem -LiteralPath $dist -File | Where-Object Extension -in '.exe', '.msi'
@@ -745,6 +804,7 @@ jobs:
           }
 
       - name: Upload Windows artifacts
+        if: needs.plan.outputs.channel != 'store'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows
@@ -754,12 +814,23 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  store-check:
+    name: Microsoft Store package check
+    needs: [plan, windows]
+    if: needs.plan.outputs.channel == 'store'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/store-check.yml
+    with:
+      run-id: ${{ github.run_id }}
+
   # Off unless the repository variable CHUDWARE_RELEASE_MACOS is 'true': the macOS build
   # has never been tested on a Mac. A skipped job publishes a release without macOS files.
   macos:
     name: macOS arm64
     needs: plan
-    if: ${{ vars.CHUDWARE_RELEASE_MACOS == 'true' }}
+    if: ${{ needs.plan.outputs.channel != 'store' && vars.CHUDWARE_RELEASE_MACOS == 'true' }}
     runs-on: macos-15
     timeout-minutes: 330
     outputs:
@@ -957,7 +1028,7 @@ jobs:
     # Linux and Windows are required. A failed macOS job does not hold the release
     # back: it is published without the macOS files, the notes say so, and the run
     # still ends red. docs/reference/RELEASING.md explains how to add them later.
-    if: ${{ !cancelled() && needs.linux-distros.result == 'success' && needs.windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.outputs.channel != 'store' && needs.linux-distros.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

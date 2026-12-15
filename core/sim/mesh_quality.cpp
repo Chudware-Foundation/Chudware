@@ -1,5 +1,6 @@
 #include "sim/mesher.h"
 
+#include <array>
 #include <functional>
 #include <unordered_map>
 #include <algorithm>
@@ -31,59 +32,67 @@ double edge_len(const std::vector<double> &p, int a, int b) {
   return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-double det3(const double j[3][3]) {
-  return j[0][0] * (j[1][1] * j[2][2] - j[1][2] * j[2][1]) -
-         j[0][1] * (j[1][0] * j[2][2] - j[1][2] * j[2][0]) +
-         j[0][2] * (j[1][0] * j[2][1] - j[1][1] * j[2][0]);
-}
+// Chudware's canonical tet10 mid-edge order (mesher.h).
+constexpr int kTet10Edges[6][2] = {{0, 1}, {1, 2}, {2, 0},
+                                   {3, 0}, {3, 2}, {3, 1}};
 
 bool tet10_jacobians_valid(const MeshOut &out, const int *element,
                            double det_tolerance) {
-  constexpr double a = 0.5854101966249685;
-  constexpr double b = 0.1381966011250105;
-  constexpr double kPoints[4][3] = {{b, b, b}, {a, b, b}, {b, a, b}, {b, b, a}};
-  constexpr double kGradients[4][3] = {
-      {-1.0, -1.0, -1.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
-  constexpr int kEdges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {3, 0}, {3, 2}, {3, 1}};
+  // The four integration points miss folds near edges. J is affine in the
+  // barycentric coordinates. Form its columns at the four corners from the
+  // straight tet and each mid-edge departure 4 L_a L_b (mid - chord).
+  const auto point = [&](int i) {
+    return &out.points[3 * static_cast<size_t>(element[i])];
+  };
+  double col[4][3][3];
+  for (auto &corner : col)
+    for (int k = 0; k < 3; ++k)
+      for (int d = 0; d < 3; ++d)
+        corner[k][d] = point(k + 1)[d] - point(0)[d];
 
-  double sign = 0.0;
-  for (const auto &point : kPoints) {
-    const double barycentric[4] = {1.0 - point[0] - point[1] - point[2],
-                                   point[0], point[1], point[2]};
-    double shape_gradient[10][3]{};
-    for (int corner = 0; corner < 4; ++corner)
-      for (int axis = 0; axis < 3; ++axis)
-        shape_gradient[corner][axis] =
-            (4.0 * barycentric[corner] - 1.0) * kGradients[corner][axis];
-    for (int edge = 0; edge < 6; ++edge)
-      for (int axis = 0; axis < 3; ++axis)
-        shape_gradient[4 + edge][axis] =
-            4.0 *
-            (barycentric[kEdges[edge][0]] * kGradients[kEdges[edge][1]][axis] +
-             barycentric[kEdges[edge][1]] * kGradients[kEdges[edge][0]][axis]);
-
-    double jacobian[3][3]{};
-    for (int node = 0; node < 10; ++node)
-      for (int xyz = 0; xyz < 3; ++xyz)
-        for (int axis = 0; axis < 3; ++axis)
-          jacobian[xyz][axis] +=
-              out.points[static_cast<size_t>(element[node]) * 3 + xyz] *
-              shape_gradient[node][axis];
-    const double determinant = det3(jacobian);
-    if (!std::isfinite(determinant) || !(std::abs(determinant) > det_tolerance))
-      return false;
-    if (sign == 0.0)
-      sign = determinant;
-    else if (determinant * sign <= 0.0)
-      return false;
+  constexpr int grad[4][3] = {{-1, -1, -1}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+  bool curved = false;
+  for (int m = 0; m < 6; ++m) {
+    const int a = kTet10Edges[m][0], b = kTet10Edges[m][1];
+    for (int d = 0; d < 3; ++d) {
+      const double offset = 4.0 * (point(4 + m)[d] -
+                                   0.5 * (point(a)[d] + point(b)[d]));
+      if (offset == 0.0) continue;
+      curved = true;
+      for (int k = 0; k < 3; ++k) {
+        col[a][k][d] += offset * grad[b][k];
+        col[b][k][d] += offset * grad[a][k];
+      }
+    }
   }
+  const double volume6 =
+      tet_volume6(out.points, element[0], element[1], element[2], element[3]);
+  if (!std::isfinite(volume6) || std::abs(volume6) <= det_tolerance) return false;
+  if (!curved) return true;
+
+  // By multilinearity, averaging the mixed determinants over permutations
+  // gives the 20 cubic Bernstein coefficients of det J. Their convex hull
+  // bounds det J everywhere, including the boundary. Conservatively keep
+  // straight mids if the bound cannot certify the corner winding.
+  const auto mixed = [&](int i, int j, int k) {
+    const double *a = col[i][0], *b = col[j][1], *c = col[k][2];
+    return a[0] * (b[1] * c[2] - b[2] * c[1]) -
+           a[1] * (b[0] * c[2] - b[2] * c[0]) +
+           a[2] * (b[0] * c[1] - b[1] * c[0]);
+  };
+  const double sign = volume6 > 0.0 ? 1.0 : -1.0;
+  for (int i = 0; i < 4; ++i)
+    for (int j = i; j < 4; ++j)
+      for (int k = j; k < 4; ++k) {
+        const double sum = mixed(i, j, k) + mixed(i, k, j) + mixed(j, i, k) +
+                           mixed(j, k, i) + mixed(k, i, j) + mixed(k, j, i);
+        if (!std::isfinite(sum) || sign * sum <= 6.0 * det_tolerance)
+          return false;
+      }
   return true;
 }
 
-// Chudware's canonical tet10 mid-edge order (mesher.h) and, per corner face,
-// the mid-edge local node sitting on each of its three edges.
-constexpr int kTet10Edges[6][2] = {{0, 1}, {1, 2}, {2, 0},
-                                   {3, 0}, {3, 2}, {3, 1}};
+// Per corner face, the mid-edge local node sitting on each of its three edges.
 constexpr int kTetFaceCorners[4][3] = {
     {0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
 constexpr int kTetFaceMids[4][3] = {
@@ -552,13 +561,14 @@ namespace {
 // both stay flagged so the mechanism is REPORTED rather than half the model
 // deleted (pinned by test_mesh_quality's "refuses to delete the whole mesh").
 struct Fragments {
+  bool valid = true;
   std::vector<int> root;             // element -> fragment root element
   std::vector<int> outside_corners;  // per element root: corners shared outside
   std::vector<int> element_count;    // per element root: elements in fragment
   std::vector<char> is_body;         // per element root: the body, never a flap
 };
 
-Fragments find_fragments(const MeshOut &out, int stride, int node_count,
+Fragments find_fragments(MeshOut &out, int stride, int node_count,
                          const std::vector<int> &corner_valence) {
   const size_t element_count = out.tets.size() / static_cast<size_t>(stride);
   Fragments f;
@@ -581,7 +591,19 @@ Fragments find_fragments(const MeshOut &out, int stride, int node_count,
   };
   // Join elements that share a FACE. Key = the face's three corner ids, sorted.
   static constexpr int kFaces[4][3] = {{0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
-  std::unordered_map<uint64_t, int> face_owner;
+  using Face = std::array<int, 3>;
+  struct FaceHash {
+    size_t operator()(const Face &nodes) const {
+      return (static_cast<uint64_t>(nodes[0]) * 2654435761ull) ^
+             (static_cast<uint64_t>(nodes[1]) * 40503ull) ^
+             (static_cast<uint64_t>(nodes[2]) * 2246822519ull);
+    }
+  };
+  struct Owner {
+    int element;
+    int opposite;
+  };
+  std::unordered_map<Face, Owner, FaceHash> face_owner;
   face_owner.reserve(element_count * 4);
   for (size_t e = 0; e < element_count; ++e) {
     const int *element = &out.tets[e * static_cast<size_t>(stride)];
@@ -594,14 +616,34 @@ Fragments find_fragments(const MeshOut &out, int stride, int node_count,
       if (a > b) std::swap(a, b);
       if (b > c) std::swap(b, c);
       if (a > b) std::swap(a, b);
-      const uint64_t key = (static_cast<uint64_t>(a) * 2654435761ull) ^
-                           (static_cast<uint64_t>(b) * 40503ull) ^
-                           (static_cast<uint64_t>(c) * 2246822519ull);
-      auto found = face_owner.find(key);
-      if (found == face_owner.end())
-        face_owner.emplace(key, static_cast<int>(e));
-      else
-        unite(found->second, static_cast<int>(e));
+      const int opposite = element[3 - face];
+      if (opposite < 0 || opposite >= node_count)
+        continue;
+      auto [it, first] = face_owner.try_emplace(
+          Face{a, b, c}, Owner{static_cast<int>(e), opposite});
+      if (first)
+        continue;
+      // Relabelling a folded cell makes its Jacobian positive but leaves two
+      // cells on the same side of their shared face. Measure both fourth
+      // corners against the same ordered triangle, independent of winding.
+      Owner &owner = it->second;
+      if (owner.opposite < 0) {
+        out.error = "mesh quality: more than two tetrahedra share a face";
+        f.valid = false;
+        return f;
+      }
+      const double v = tet_volume6(out.points, a, b, c, owner.opposite);
+      const double w = tet_volume6(out.points, a, b, c, opposite);
+      if ((v > 0 && w > 0) || (v < 0 && w < 0)) {
+        out.error = "mesh quality: overlapping tetrahedra " +
+                    std::to_string(owner.element) + " and " + std::to_string(e) +
+                    " lie on the same side of their shared face" +
+                    element_location(out.points, element);
+        f.valid = false;
+        return f;
+      }
+      owner.opposite = -1;
+      unite(owner.element, static_cast<int>(e));
     }
   }
   // Per fragment: how many of its corners are ALSO used by an element outside it.
@@ -898,6 +940,8 @@ int count_lonely_nodes(MeshOut &out) {
   if (element_count < 2)
     return 0;  // a one-element mesh is a domain, not a fragment
   const Fragments fragments = find_fragments(out, stride, node_count, valence);
+  if (!fragments.valid)
+    return -1;
   std::vector<char> mechanism_node(static_cast<size_t>(node_count), 0);
   for (size_t e = 0; e < element_count; ++e) {
     const int r = fragments.root[e];
@@ -941,6 +985,8 @@ int repair_lonely_nodes(MeshOut &out) {
   }
   const int node_count = static_cast<int>(out.points.size() / 3);
   const int lonely_before = count_lonely_nodes(out);
+  if (lonely_before < 0)
+    return -1;
   const int components_before =
       element_component_count(out, stride, node_count);
   // The pre-repair element list, captured lazily at the first drop: a fragment
@@ -963,6 +1009,8 @@ int repair_lonely_nodes(MeshOut &out) {
       break;
     const std::vector<int> valence = corner_valences(out, stride, node_count);
     const Fragments fragments = find_fragments(out, stride, node_count, valence);
+    if (!fragments.valid)
+      return -1;
     std::vector<char> drop(element_count, 0);
     size_t dropping = 0;
     for (size_t e = 0; e < element_count; ++e) {
@@ -1042,6 +1090,8 @@ int repair_lonely_nodes(MeshOut &out) {
   out.debris_volume_mm3 = 0.0;
   dissolve_debris_components(out, stride, node_count);
   const int lonely_after = count_lonely_nodes(out);
+  if (lonely_after < 0)
+    return -1;
   out.lonely_nodes_repaired = std::max(0, lonely_before - lonely_after);
   return total_dropped;
 }

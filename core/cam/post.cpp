@@ -4,9 +4,11 @@
 #include "cam/post.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "cam/feeds.h"
@@ -17,9 +19,11 @@ namespace cam {
 // ───────────────────────────────────────────────────── number formatting ──
 static std::string fmt_num(double v, const NumFmt& f) {
     if (std::fabs(v) < 5e-9) v = 0.0;  // kill -0
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "%.*f", f.decimals, v);
-    std::string s(buf);
+    // Controller words need a decimal point even when LC_NUMERIC uses a comma.
+    char buf[64];
+    const auto result = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::fixed, f.decimals);
+    if (result.ec != std::errc{}) throw std::range_error("CAM value exceeds NC format range");
+    std::string s(buf, result.ptr);
     if (!f.trailing_zeros && s.find('.') != std::string::npos) {
         size_t last = s.find_last_not_of('0');
         if (s[last] == '.') --last;
@@ -502,6 +506,17 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         }
         if (!head && rpm > 0 && rpm != g.last_rpm) g.spindle(rpm, op ? op->spindle_dir : 1);
         if (!head && op) g.coolant(op->coolant);
+
+        // Establish milling clearance before traversing to the entry point.
+        // The previous XY may belong to another tool or work offset.
+        if (!g.lathe && !head && op && !tp.moves.empty() &&
+            tp.moves.front().kind == MoveKind::Rapid &&
+            std::fabs(tp.moves.front().to.z - (op->heights.clearance - frame.origin.z)) < 1e-7) {
+            const double z = tp.moves.front().to.z;
+            g.blk(c.rapid + " " + g.axis("Z", z, c.xyz));
+            g.last_motion = c.rapid;
+            g.pos = {1e9, 1e9, z};
+        }
 
         // ── drilling canned cycle path ──
         bool drilled_canned = false;

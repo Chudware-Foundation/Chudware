@@ -87,6 +87,9 @@ GATES = [
 
 
 def main() -> int:
+    # A piped Windows stdout defaults to cp1252, which cannot encode the gate titles.
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     failures: list[tuple[str, int]] = []
     for name, args in GATES:
         print(f"\n=== {name} ===", flush=True)

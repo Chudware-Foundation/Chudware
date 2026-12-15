@@ -9822,7 +9822,7 @@ void drawSettingsModal(AppState& st, bool busy) {
         } else {
             sectionHeader(st.fonts.h1, "Chudware");
         }
-        dimText("Parametric CAD, driven by AI.");
+        dimText("Parametric CAD, CAM and simulation.");
         ImGui::Dummy(ImVec2(0, 4 * sc));
         // Product version + short sha: the first thing a support request needs, and
         // the only place a GUI-only user can read it. Same string `chudware --version`
@@ -9875,7 +9875,7 @@ void drawSettingsModal(AppState& st, bool busy) {
         }
 #endif
         ImGui::Dummy(ImVec2(0, 4 * sc));
-        ImGui::TextUnformatted("build123d + OpenCASCADE kernel");
+        ImGui::TextUnformatted("OpenCASCADE kernel");
         ImGui::TextUnformatted("GLFW / Dear ImGui / OpenGL");
         ImGui::Dummy(ImVec2(0, 8 * sc));
         if (primaryButton("Close", ImVec2(110.0f * sc, 32.0f * sc))) ImGui::CloseCurrentPopup();

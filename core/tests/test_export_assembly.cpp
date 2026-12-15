@@ -18,15 +18,20 @@
 // interchange (STEP) + native (doc_export_step) + mesh (STL) writers all emit the
 // assembled geometry (both component solids), not an empty file — then that a saved
 // .step+ carries a real, re-importable geometry.step for both a part and an assembly.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <thread>
+#include <winerror.h>
+#endif
 
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepGProp.hxx>
@@ -38,6 +43,7 @@
 
 #include "doc/assembly.h"
 #include "doc/formats.h"
+#include "doc/native_policy.h"
 #include "doc/session.h"
 #include "doc/stepplus.h"
 
@@ -47,6 +53,22 @@ namespace fs = std::filesystem;
 namespace {
 fs::path tmp(const std::string& name) {
     return fs::temp_directory_path() / ("chudware_asmexp_" + name);
+}
+
+// A just-replaced source can still be under a transient Windows sharing
+// lock. Retry only the fixture deletion, after all cache assertions. A
+// persistent lock, missing source or other error must still fail the test.
+void remove_cache_source(const fs::path& path) {
+    std::error_code ec;
+    bool removed = fs::remove(path, ec);
+#ifdef _WIN32
+    const std::error_code busy(ERROR_SHARING_VIOLATION, std::system_category());
+    for (int i = 0; i < 20 && ec == busy; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        removed = fs::remove(path, ec);
+    }
+#endif
+    REQUIRE_MESSAGE(removed, path.string() << " " << ec.message());
 }
 
 // Build a two-component assembly: box A at the origin, box B offset along +X so the two
@@ -128,7 +150,7 @@ void save_box_part(const fs::path& path) {
             {"params", {{"length", 10.0}, {"width", 10.0}, {"height", 10.0}}}
         }}}
     }), false);
-    const json saved = doc_save(id, path.string());
+    const json saved = doc_save(id, native_policy::path_utf8(path));
     REQUIRE_MESSAGE(!saved.contains("code"), saved.dump());
     REQUIRE(doc_close(id));
 }
@@ -137,7 +159,7 @@ std::pair<std::string, json> insert_native_source(const fs::path& path) {
     using namespace chudware::doc;
     const std::string id = doc_new("assembly", "nested_parent").at("doc_id").get<std::string>();
     json response = doc_apply_ops(id, -1, json::array({
-        {{"op", "asm_insert_component"}, {"source", {{"path", path.string()}}}, {"fixed", true}}
+        {{"op", "asm_insert_component"}, {"source", {{"path", native_policy::path_utf8(path)}}}, {"fixed", true}}
     }), false);
     return {id, std::move(response)};
 }
@@ -568,6 +590,51 @@ TEST_CASE("nonbinding snapshot preserves live relative sources and unsaved state
     fs::remove_all(directory);
 }
 
+TEST_CASE("UTF-8 paths survive native links, export checks and STEP provenance") {
+    using namespace chudware::doc;
+    using native_policy::path_utf8;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = tmp("export_utf8_" + std::to_string(stamp));
+    const auto folder = root / fs::u8path("Café Ω 工装 #2");
+    const auto part = folder / fs::u8path("板 Ø5.step+");
+    const auto assembly = folder / fs::u8path("組立.step+");
+    const auto step = folder / fs::u8path("検査 Ø5.step");
+    const auto obj = folder / fs::u8path("検査 Ø5.obj");
+    REQUIRE(fs::create_directories(folder));
+    save_box_part(part);
+    const auto [id, response] = insert_native_source(part);
+    REQUIRE_MESSAGE(doc_tessellate_bodies(id).size() == 1, response.dump());
+    doc_save(id, path_utf8(assembly));
+    CHECK(doc_find_open_by_path(path_utf8(assembly)) == id);
+    REQUIRE(doc_close(id));
+
+    const auto reopened = doc_open(path_utf8(assembly)).at("doc_id").get<std::string>();
+    REQUIRE(doc_tessellate_bodies(reopened).size() == 1);
+    const auto report = doc_export_file(reopened, path_utf8(step), "step");
+    REQUIRE(report.at("validated") == true);
+    CHECK(fs::u8path(report.at("path").get<std::string>()) == step);
+    CHECK(report.at("bytes").get<std::uintmax_t>() == fs::file_size(step));
+    const auto provenance = read_step_provenance(path_utf8(step));
+    REQUIRE(provenance);
+    CHECK(fs::u8path(provenance->source) == fs::absolute(assembly).lexically_normal());
+    const auto mesh = doc_export_file(reopened, path_utf8(obj), "obj");
+    CHECK(mesh.at("bytes").get<std::uintmax_t>() == fs::file_size(obj));
+    REQUIRE(doc_close(reopened));
+
+    const auto imported = doc_import_file(path_utf8(step), "", false, "");
+    CHECK_FALSE(imported.contains("stale_export"));
+    const auto restored = imported.at("doc_id").get<std::string>();
+    REQUIRE(doc_tessellate_bodies(restored).size() == 1);
+    REQUIRE(doc_close(restored));
+    const auto solids = import_bodies(path_utf8(step), "step");
+    REQUIRE(solids.size() == 1);
+    CHECK(total_volume({solids[0].second}) == doctest::Approx(1000.0));
+    for (const auto& file : {part, assembly, step, obj}) remove_cache_source(file);
+    // Encoding the parent directory twice used to leave a garbled sibling.
+    REQUIRE(fs::remove(folder));
+    REQUIRE(fs::remove(root));
+}
+
 TEST_CASE("nested load cache follows changed descendant geometry and appearance") {
     using namespace chudware::doc;
     const fs::path part = tmp("cache_descendant_part.step+");
@@ -614,7 +681,8 @@ TEST_CASE("nested load cache follows changed descendant geometry and appearance"
     CHECK(changed.bodies[1].transform[3] == doctest::Approx(100));
     REQUIRE_FALSE(changed.bodies[0].appearance_regions.empty());
     CHECK(changed.bodies[0].appearance_regions[0].color[0] == doctest::Approx(0.2));
-    fs::remove(part); fs::remove(nested);
+    remove_cache_source(part);
+    remove_cache_source(nested);
 }
 
 TEST_CASE("parallel cyclic native roots report failure and recover after descendant repair") {
@@ -705,7 +773,7 @@ TEST_CASE("nested legacy import invalidates cached geometry when only external s
     fs::remove(neutral); fs::remove(part); fs::remove(nested);
 }
 
-TEST_CASE("symlinked native assemblies fingerprint each relative source directory") {
+TEST_CASE("linked native assemblies fingerprint each relative source directory") {
     using namespace chudware::doc;
     const fs::path directory = tmp("cache_symlink_context");
     fs::create_directories(directory / "left");
@@ -722,8 +790,15 @@ TEST_CASE("symlinked native assemblies fingerprint each relative source director
     stepplus_save(shared_doc, shared.string(), {});
     for (const auto* side : {"left", "right"}) {
         std::error_code ec;
-        fs::create_symlink(shared, directory / side / "sub.step+", ec);
-        if (ec) return;  // symlink creation may require privileges on Windows
+        const auto alias = directory / side / "sub.step+";
+        fs::create_symlink(shared, alias, ec);
+#ifdef _WIN32
+        // A standard Windows account may lack symlink privileges. Keep one
+        // backing file and exercise both relative source directories anyway.
+        if (ec) fs::create_hard_link(shared, alias, ec);
+#endif
+        REQUIRE_MESSAGE(!ec, ec.message());
+        REQUIRE(fs::equivalent(shared, alias));
         save_box_part(directory / side / "part.step+");
     }
     const json child{{"schema", "aicad.asm/1"}, {"components", json::array({

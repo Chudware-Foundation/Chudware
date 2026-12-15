@@ -301,6 +301,8 @@ def _check_hole_extraction(cb, check) -> None:  # noqa: ANN001 - cb module + che
                       "a tilted hole (tilt_deg > 5) appears in holes[] "
                       f"(got tilt_deg values {[h.get('tilt_deg') for h in tholes]})")
                 if tilted:
+                    check(tilted[0].get("top_accessible") is False,
+                          "tilted holes stay visible but are excluded from vertical drilling")
                     check(tilted[0]["tilt_deg"] < 18,
                           "tilted hole's tilt_deg is within the new-threshold-accepted range "
                           f"(<18deg, got {tilted[0]['tilt_deg']})")
@@ -745,6 +747,40 @@ def test_cam_simulate_detects_real_part_gouge(monkeypatch):
         assert row["gouge_evaluated"] is True
         assert row["gouges"] > 0 and row["max_gouge_mm"] > 0
         assert row["gouge_hits"]
+    finally:
+        if job:
+            cb.call("cam_close", {"doc_id": job})
+        cb.call("doc_close", {"doc_id": part})
+
+
+@pytest.mark.skipif(not cb.available(), reason="native engine unavailable")
+def test_cam_program_preserves_web_between_opposed_blind_holes(tmp_path, monkeypatch):
+    """An underside bore must not extend the top operation through the web."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    part = cb.call("doc_new", {"kind": "part", "name": "Opposing bores", "internal": True})["doc_id"]
+    job = None
+    try:
+        def add(kind, **params):
+            return {"op": "add_feature", "feature": {
+                "type": kind, "params": {"centered": False, **params}}}
+
+        cb.call("doc_apply_ops", {"doc_id": part, "base_revision": -1, "ops": [
+            add("box", length=60, width=50, height=16, at=[0, 0, 0]),
+            add("cylinder", radius=4, height=6, at=[20, 25, -1], mode="cut"),
+            add("cylinder", radius=4, height=6, at=[20, 25, 11], mode="cut"),
+            add("cylinder", radius=3, height=9, at=[40, 25, -1], mode="cut"),
+        ]})
+        out = cb.call("cam_program", {"doc_id": part, "request": "pocket and drill"})
+        job = out["cam_doc_id"]
+        assert out["hole_count"] == 1
+        assert out["op_count"] == 1  # the blind bore is not also a pocket pass
+        assert out["ops_summary"] == "drill"
+        assert any("+Z" in w["error"] for w in out["warnings"])
+        [path] = cb.call("cam_generate", {"doc_id": job})["toolpaths"]
+        cuts = [m["to"] for m in path["moves"] if "to" in m and m["to"][2] < 16]
+        assert min(p[2] for p in cuts) == pytest.approx(11)
+        assert all(p[:2] == pytest.approx([20, 25]) for p in cuts)
     finally:
         if job:
             cb.call("cam_close", {"doc_id": job})

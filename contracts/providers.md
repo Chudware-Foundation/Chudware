@@ -133,6 +133,15 @@ Credentials (access_token, refresh_token, expires_at_ms, account_id, email) are 
 refreshed automatically before expiry (per-provider skew: Codex none, Anthropic 5min,
 Cursor 5min). Auth retry ladder: retry same → force-refresh → re-login prompt.
 
+At rest (2026-12-15 amendment): on Windows every non-empty credential in `config.json` is
+stored as `dpapi:v1:<base64>`, the DPAPI current-user encryption of its UTF-8 text; Linux and
+macOS store it as is. This covers `api_key`, `legacy_api_key`, `access_token`,
+`refresh_token`, `id_token`, `developer_token`, `client_secret`, `password`, `accesskey` and
+`secretkey` at any depth, and every value in the top-level `keys` map. Read and write the file
+only through `services/config_secrets.py` or `core/util/config_secrets.h`. Plain-text values
+are accepted and encrypted at the next start or save. A value that cannot be decrypted loads as
+an empty string and stays in the file until a new value replaces it or its entry is removed.
+
 These providers are NEVER offline-safe (cloud endpoints, §5).
 
 ## 5. Offline / ITAR mode (frozen invariant)

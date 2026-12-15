@@ -67,6 +67,43 @@ TEST_CASE("KiCad status identifies the installed CLI") {
     CHECK(status["libraries"]["footprint"].is_number());
 }
 
+TEST_CASE("KiCad BOM keeps the manufacturer part number for each populated reference") {
+    if (!kicad_libs::detect().found) {
+        MESSAGE("KiCad CLI unavailable; skipping BOM integration case");
+        return;
+    }
+    Fixture fixture;
+    const auto created = ecad_new("sch", "Parts");
+    const auto id = created.at("doc_id").get<std::string>();
+    auto resistor = [](int n, json fields) {
+        return json{{"op", "sch_add_symbol"}, {"libid", "Device:R"},
+                    {"ref", "R" + std::to_string(n)}, {"value", "1k"},
+                    {"footprint", "Resistor_SMD:R_0603_1608Metric"},
+                    {"pos", {10 * n, 10}}, {"fields", fields}, {"dnp", n == 4}};
+    };
+    const auto changed = ecad_apply_ops(id, created.at("revision").get<long>(),
+        json::array({resistor(1, {{"MPN", "SERIES-A"}}), resistor(2, {{"mpn", "SERIES-B"}}),
+                     resistor(3, {{"MpN", "TEST,C"}}), resistor(4, {{"MPN", "OMIT"}})}));
+    json request{{"doc_id", id}, {"kind", "bom"}};
+    const auto result = ecad_export(request);
+    const auto csv = result.at("files").at(0).at("content").get<std::string>();
+    CHECK(csv.find(R"("Refs","Value","Footprint","Qty","DNP","MPN")") != std::string::npos);
+    CHECK(csv.find(R"("R1","1k","Resistor_SMD:R_0603_1608Metric","1","","SERIES-A")") != std::string::npos);
+    CHECK(csv.find(R"("R2","1k","Resistor_SMD:R_0603_1608Metric","1","","SERIES-B")") != std::string::npos);
+    CHECK(csv.find(R"("TEST,C")") != std::string::npos);
+    CHECK(csv.find("OMIT") == std::string::npos);
+
+    const auto path = fixture.dir / "bom.csv";
+    request["path"] = path.u8string();
+    ecad_export(request);
+    CHECK(contents(path) == csv);
+    ecad_apply_ops(id, changed.at("revision").get<long>(),
+        json::array({resistor(5, {{"MPN", "A"}, {"mpn", "B"}})}));
+    CHECK_THROWS_AS(ecad_export(request), OpError);
+    CHECK(contents(path) == csv);
+    ecad_close(id);
+}
+
 TEST_CASE("KiCad DRC parses violations and converts positions to document coordinates") {
     const fs::path demo = demos() / "ecc83";
     if (!available(demo / "ecc83-pp.kicad_pcb")) return;

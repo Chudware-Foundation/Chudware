@@ -78,7 +78,14 @@ void drawWebBrowserPanel(AppState& st) {
     // black rectangle. Web (WASM) build: the gap table owns the "desktop only" copy.
     // SDK-less desktop CI build → NullWebView: keep the build-flavor message.
     if (!w.web->available()) {
-        if (const char* why = ui::webGapReason("web_browser")) {
+        if (const std::string missing = w.web->unavailableReason(); !missing.empty()) {
+            ImGui::TextWrapped("%s", missing.c_str());
+            if (ImGui::Button("Open in your browser")) ui::openExternalHttpUrl(homeUrl());
+            ImGui::SameLine();
+            if (ImGui::Button("Get the WebView2 Runtime"))
+                ui::openExternalHttpUrl("https://developer.microsoft.com/microsoft-edge/webview2/consumer/");
+            ImGui::SameLine();
+        } else if (const char* why = ui::webGapReason("web_browser")) {
             ImGui::TextWrapped("%s", why);
         } else {
             ImGui::TextWrapped(

@@ -11,6 +11,7 @@
 
 #include "copilot_internal.h"
 #include "subrun_usage.h"
+#include "ui/web_capabilities.h"  // ui::openExternalHttpUrl
 #include "ui/tesseract.h"  // ui::drawTesseractSpinner — the brand mark doubles as the busy art
 
 // ============================ shared small-UI helpers ============================
@@ -733,6 +734,10 @@ void chatCopyContext(const ImRect& rect, const char* popupId,
         }
         copyRow("Copy text", text);
         copyRow("Copy all", all);
+        ImGui::Separator();
+        // Opens the contact page only. The user decides what to send.
+        if (ImGui::MenuItem("Report AI content..."))
+            ui::openExternalHttpUrl("https://chudware.com/contact/#ai-content");
         ImGui::EndPopup();
     }
     ui::popContextMenuStyle();

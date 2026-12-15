@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cctype>
 #include <chrono>
+#include <clocale>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -804,6 +805,54 @@ TEST_CASE("post: extended work offset emits G54.1 P<n>") {
     CHECK_FALSE(has(r.gcode, "G55\n"));
 }
 
+TEST_CASE("post: controller words keep decimal points under the system numeric locale") {
+    const Built b = build_mill_job();
+    struct RestoreNumeric {
+        std::string original = std::setlocale(LC_NUMERIC, nullptr);
+        ~RestoreNumeric() { std::setlocale(LC_NUMERIC, original.c_str()); }
+    } restore;
+    REQUIRE(std::setlocale(LC_NUMERIC, "C") != nullptr);
+    const auto reference = post_setup(b.setup, b.tools, "fanuc", b.tps);
+    REQUIRE(reference.ok);
+    // Minimal build images may have only the C locale installed.
+    for (const auto* name : {"de_DE.UTF-8", "German_Germany.1252", "fr_FR.UTF-8", ""})
+        if (std::setlocale(LC_NUMERIC, name)) break;
+    const auto localized = post_setup(b.setup, b.tools, "fanuc", b.tps);
+    REQUIRE(localized.ok);
+    CHECK(localized.gcode == reference.gcode);
+    CHECK(has(localized.gcode, "X10.000 Y0.000"));
+}
+
+TEST_CASE("post: approach a translated job at clearance without visiting the global origin") {
+    OpContext ctx = mill_ctx(5, ToolType::Drill);
+    ctx.wcs.origin = {1000, -400, 20};
+    Operation op;
+    op.id = "hole"; op.type = OpType::Drill; op.tool_number = 1; op.cycle = "drill";
+    op.heights.clearance = 29; op.heights.retract = 22;
+    op.heights.top = 20; op.heights.bottom = 16;
+    op.geometry["points"] = json::array({json::array({1012, -393, 20})});
+    const auto gen = generate(op, ctx);
+    REQUIRE(gen.ok);
+    REQUIRE_FALSE(gen.path.moves.empty());
+    const auto& start = gen.path.moves.front();
+    CHECK(start.kind == MoveKind::Rapid);
+    CHECK(start.to.x == 1012);
+    CHECK(start.to.y == -393);
+    CHECK(start.to.z == 29);
+    Setup su; su.wcs = ctx.wcs; su.operations = {op};
+    ToolLibrary tools; tools.tools = {ctx.tool};
+    for (const auto* dialect : {"fanuc", "grbl"}) {
+        const auto posted = post_setup(su, tools, dialect, {gen.path});
+        REQUIRE(posted.ok);
+        const auto lift = posted.gcode.find("G0 Z9.000");
+        const auto entry = posted.gcode.find("X12.000 Y7.000");
+        CHECK(lift != std::string::npos);
+        CHECK(entry != std::string::npos);
+        CHECK(lift < entry);
+        CHECK_FALSE(has(posted.gcode, "X-1000"));
+    }
+}
+
 // Canned-cycle drill points must be transformed into a per-op work frame, else the
 // holes land at the wrong XY when the op overrides the setup WCS origin.
 TEST_CASE("post: canned drill points transform through per-op WCS") {
@@ -1076,6 +1125,55 @@ TEST_CASE("sim: backplot classifies moves into colored polylines") {
     CHECK(bp["cut"].size() % 3 == 0);   // flat xyz triples (pairs of points)
 }
 
+TEST_CASE("sim: a vertical plunge clears the bore but a rapid into uncut stock collides") {
+    Setup su;
+    su.stock.type = StockType::Box;
+    su.stock.min = {-8, -8, -8}; su.stock.max = {8, 8, 0};
+    Tool t; t.number = 1; t.type = ToolType::EndmillFlat; t.diameter = 4;
+    t.flute_length = 2.5; t.shank_diameter = 6;
+    ToolLibrary lib; lib.tools = {t};
+    Toolpath tp; tp.tool_number = 1;
+    tp.moves = {{MoveKind::Rapid, {0, 0, 3}}, {MoveKind::Plunge, {0, 0, -4}},
+                {MoveKind::Rapid, {0, 0, 3}}};
+    SimOptions so; so.check_holder = true; so.resolution = 0.5;
+    const auto bore = simulate_setup(su, lib, {tp}, TriMesh{}, so);
+    REQUIRE(bore.ok);
+    CHECK(bore.remaining.height_at(0, 0) == doctest::Approx(-4));
+    CHECK(bore.remaining.height_at(2.5, 0) == doctest::Approx(0));
+    CHECK(bore.removed_volume_mm3 == doctest::Approx(49));  // 49 grid nodes × 0.25 mm² × 4 mm
+    CHECK(bore.rapid_collisions == 0);
+    CHECK(bore.holder_collisions == 1);  // the wider shank reaches the rim
+
+    tp.moves[1].to.z = -2;
+    CHECK(simulate_setup(su, lib, {tp}, TriMesh{}, so).holder_collisions == 0);
+    tp.moves.resize(2);  // stop at depth, so a retract cannot mask a missed rapid
+    tp.moves[1].kind = MoveKind::Rapid;
+    const auto crash = simulate_setup(su, lib, {tp}, TriMesh{}, so);
+    REQUIRE(crash.ok);
+    CHECK(crash.rapid_collisions > 0);
+    CHECK(crash.removed_volume_mm3 == 0);
+}
+
+TEST_CASE("sim: a ramp cuts to the lowest pass of the tool disc in either direction") {
+    Setup su;
+    su.stock.type = StockType::Box;
+    su.stock.min = {-4, -4, -8}; su.stock.max = {12, 4, 0};
+    Tool t; t.number = 1; t.type = ToolType::EndmillFlat; t.diameter = 4;
+    ToolLibrary lib; lib.tools = {t};
+    Toolpath tp; tp.tool_number = 1;
+    tp.moves = {{MoveKind::Rapid, {0, 0, 0}}, {MoveKind::Cut, {8, 0, -4}}};
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto r = simulate_setup(su, lib, {tp}, TriMesh{});
+        REQUIRE(r.ok);
+        // The radius-2 disc covers (4, 0) between x=2 and x=6. At (4, 2)
+        // it is tangent only when the tool centre is at x=4.
+        CHECK(r.remaining.height_at(4, 0) == doctest::Approx(-3));
+        CHECK(r.remaining.height_at(4, 2) == doctest::Approx(-2));
+        CHECK(r.remaining.height_at(4, 2.5) == doctest::Approx(0));
+        std::swap(tp.moves[0].to, tp.moves[1].to);
+    }
+}
+
 TEST_CASE("sim: rapid through stock is flagged") {
     Setup su;
     su.stock.type = StockType::Box;
@@ -1330,6 +1428,21 @@ void cam_zip_u32(std::string& bytes, std::size_t at, std::uint32_t value) {
         bytes[at + i] = static_cast<char>((value >> (8 * i)) & 0xff);
 }
 }  // namespace
+
+TEST_CASE("session: CAM archives reopen from a UTF-8 directory and filename") {
+    CamArchiveFixture fixture;
+    const auto directory = fixture.directory / std::filesystem::u8path(u8"Führung");
+    REQUIRE(std::filesystem::create_directory(directory));
+    const auto file = directory / std::filesystem::u8path(u8"軸.cam+");
+    const std::string path = file.u8string();
+    const std::string doc = cam_new({{"name", "Fixture"}}).at("doc_id");
+    REQUIRE(cam_save(doc, path).at("path") == path);
+    REQUIRE(cam_close(doc));
+    REQUIRE(std::filesystem::is_regular_file(file));
+    const auto reopened = cam_open(path);
+    CHECK(reopened.at("tree").at("name") == "Fixture");
+    CHECK(cam_close(reopened.at("doc_id").get<std::string>()));
+}
 
 TEST_CASE("session: CAM archives admit metadata and bound actual inflate before publication") {
     CamArchiveFixture fixture;

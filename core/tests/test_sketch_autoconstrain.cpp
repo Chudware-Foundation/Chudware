@@ -17,7 +17,6 @@
 //      ON), so a sketch built with touching corners is already coincident-constrained.
 //
 // Sketch entity ids must match e<N>, constraint ids c<N> (doc/validate.cpp).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <array>

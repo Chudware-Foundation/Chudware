@@ -10,7 +10,8 @@
 #   - no LTO: tests need a correct engine, not the release link, and the
 #     Release/LTO link alone takes hours on a hosted runner;
 #   - no version override, signing or packaging.
-# The host is built against the pinned CEF SDK, as in a release.
+# The host is built against the pinned CEF SDK, as in a release, and once more with the
+# WebView2 backend of the Microsoft Store build.
 #
 # Both native jobs must pass. The windows job runs every core and host CTest.
 # The suites job runs the selected CTest labels and their pytest files.
@@ -71,6 +72,17 @@ jobs:
           cmake --build host/build-windows -- -k 0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # The Microsoft Store build's browser backend. The compiler cache already holds
+      # nearly every other object from the build above.
+      - name: Build host GUI with WebView2 instead of CEF
+        id: webview2
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        run: |
+          cmake -S host -B host/build-webview2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_ENABLE_CEF=OFF -DCHUDWARE_ENABLE_WEBVIEW2=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build host/build-webview2 --target Chudware test_webview2_browser -- -k 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # This job builds both trees, so it alone saves the compiler cache: even when a
       # build fails, so the next run reuses whatever compiled.
       - name: Save the compiler cache
@@ -93,6 +105,10 @@ jobs:
       - name: ctest host GUI
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: ctest --test-dir host/build-windows --output-on-failure --no-tests=error
+
+      - name: ctest WebView2 browser
+        if: ${{ !cancelled() && steps.webview2.outcome == 'success' }}
+        run: ctest --test-dir host/build-webview2 -R test_webview2_browser --output-on-failure --no-tests=error
 
   # Keep the Python suites independent so a failure cannot suppress GUI CTest.
   suites:
@@ -121,7 +137,7 @@ jobs:
           .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  # Compiles chudware.iss and chudware.wxs around a stub payload, so a broken
+  # Compiles the installers and Store package around fixtures, so a broken
   # installer script fails here and not at the end of a release build.
   installers:
     name: Windows installer scripts
@@ -165,3 +181,11 @@ jobs:
         run: |
           python packaging\windows\smoke_installers.py --out (Join-Path $env:RUNNER_TEMP 'installers')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Pack and unpack a signed test payload with the Windows SDK
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $packages = Get-Content requirements.txt | Where-Object { $_ -match '^(pillow|cryptography)==' } |
+            ForEach-Object { ($_ -split '\s+')[0] }
+          python -m pip install --disable-pip-version-check pytest @packages
+          python -m pytest -q services/installer/test_build_msix.py

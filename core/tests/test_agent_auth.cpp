@@ -9,6 +9,7 @@
 #include "environment_test_support.h"
 #include "agent/auth.h"
 #include "agent/paths.h"
+#include "util/config_secrets.h"
 
 #ifdef _WIN32
 #include <process.h>
@@ -80,7 +81,7 @@ struct ScratchConfig {
         std::ifstream fh(cfg_path(), std::ios::binary);
         std::ostringstream ss;
         ss << fh.rdbuf();
-        return json::parse(ss.str());
+        return chudware::config_secrets::reveal(json::parse(ss.str()));
     }
 };
 

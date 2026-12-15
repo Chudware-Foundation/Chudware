@@ -2,11 +2,13 @@
 // Resolves the same <appdata>/Chudware root as agent/paths.cpp so the C++ providers read
 // the SAME config.json the rest of the engine reads. Never hard-fails.
 #include "sourcing/sourcing.h"
+#include "util/config_secrets.h"
 
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -62,7 +64,7 @@ json load_config() {
         std::stringstream ss;
         ss << in.rdbuf();
         json data = json::parse(ss.str());
-        return data.is_object() ? data : json::object();
+        return data.is_object() ? config_secrets::reveal(std::move(data)) : json::object();
     } catch (...) {  // user-editable config; never hard-fail on parse
         return json::object();
     }

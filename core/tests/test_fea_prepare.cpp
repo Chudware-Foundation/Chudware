@@ -266,6 +266,19 @@ TEST_CASE("prepare: one conforming tet4 box is a single referenced domain") {
                     [](std::uint8_t r) { return r == 1; }));
 }
 
+TEST_CASE("prepare: refuse two cells on the same side of an interior face") {
+  Box b;
+  b.points = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, .25, .25, .5};
+  b.tets = {0, 1, 2, 3, 0, 1, 2, 4};
+  const Tet10 quadratic = to_tet10(b);
+  for (const json &study :
+       {box_study(b), inline_study(quadratic.points, quadratic.tets, 10)}) {
+    std::string error;
+    CHECK_FALSE(chudware::sim::prepare_fea_mesh(study, error));
+    CHECK(error.find("overlapping tetrahedra") != std::string::npos);
+  }
+}
+
 TEST_CASE("prepare: an orphan node is eliminated, never selected or loaded") {
   Box b = make_box(1, 1, 1, 1.0, 1.0, 1.0);
   // Lies exactly ON the top face plane, inside the face: a pure geometric
@@ -303,9 +316,17 @@ TEST_CASE("prepare: an orphan node is eliminated, never selected or loaded") {
                   error);
   for (int c = 0; c < 3; ++c)
     CHECK(loads.forces[static_cast<std::size_t>(orphan) * 3 + c] == 0.0);
-  for (int n : sel.nodes)
-    CHECK(loads.forces[static_cast<std::size_t>(n) * 3 + 2] ==
-          doctest::Approx(-2.0));
+  // Each of the two half-area triangles carries 4 N. The two ends of
+  // their shared diagonal each receive a third of both triangles' loads.
+  for (int n : sel.nodes) {
+    const bool shared = n == b.node(0, 0, 1) || n == b.node(1, 1, 1);
+    const auto offset = static_cast<std::size_t>(n) * 3;
+    CHECK(loads.forces[offset] == 0.0);
+    CHECK(loads.forces[offset + 1] == 0.0);
+    CHECK(loads.forces[offset + 2] ==
+          doctest::Approx(shared ? -8.0 / 3.0 : -4.0 / 3.0));
+  }
+  check_vec(loads.resultant_n, {0.0, 0.0, -8.0});
 }
 
 TEST_CASE("prepare: disconnected and merely touching bodies are refused") {
@@ -581,6 +602,53 @@ TEST_CASE("selection: the reach the app sends takes the face and nothing beside 
   }
 }
 
+TEST_CASE("selection: planar trims exclude other coplanar faces and holes") {
+  const Box b = make_box(8, 6, 1, 1.0, 1.0, 0.5);
+  const auto linear = prepare(box_study(b));
+  const Tet10 t = to_tet10(b);
+  const auto mesh = prepare(inline_study(t.points, t.tets, 10));
+  json face = plane_faceset(b, 2, b.lz, 1.5);
+  // One face on a larger, flat top. The sample radius reaches the entire
+  // mesh and the edges intentionally have mixed directions.
+  face["points"] = {{1, 1, b.lz}, {5, 1, b.lz}, {5, 5, b.lz}, {1, 5, b.lz}};
+  face["plane_edges"] = {{{1, 1, b.lz}, {5, 1, b.lz}}, {{5, 5, b.lz}, {5, 1, b.lz}},
+                         {{5, 5, b.lz}, {1, 5, b.lz}}, {{1, 1, b.lz}, {1, 5, b.lz}}};
+  for (bool hole : {false, true}) {
+    if (hole)
+      face["plane_edges"].push_back({{2, 2, b.lz}, {4, 2, b.lz}, {4, 4, b.lz},
+                                     {2, 4, b.lz}, {2, 2, b.lz}});
+    for (const json &selector : {face, json{{"facesets", json::array({face})}}}) {
+      BoundarySelection sel;
+      std::string error;
+      REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                          selector, *linear, "trim", sel, error),
+                      error);
+      CHECK(sel.nodes.size() == (hole ? 24 : 25));
+      CHECK(sel.area_mm2 == doctest::Approx(hole ? 12.0 : 16.0));
+      REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                          selector, *mesh, "trim", sel, error),
+                      error);
+      // Half-millimetre grid on the top, retaining the trim itself.
+      CHECK(sel.nodes.size() == (hole ? 72 : 81));
+      CHECK(sel.area_mm2 == doctest::Approx(hole ? 12.0 : 16.0));
+      for (int n : sel.nodes) {
+        const auto p = coord(t.points, n);
+        CHECK(p[2] == doctest::Approx(b.lz));
+        CHECK(p[0] >= 1.0);
+        CHECK(p[0] <= 5.0);
+        CHECK(p[1] >= 1.0);
+        CHECK(p[1] <= 5.0);
+        if (hole) CHECK_FALSE((p[0] > 2.0 && p[0] < 4.0 && p[1] > 2.0 && p[1] < 4.0));
+      }
+    }
+  }
+  face["plane_edges"][0] = {{0, 1, b.lz}};
+  BoundarySelection sel;
+  std::string error;
+  CHECK_FALSE(chudware::sim::resolve_boundary_selection(face, *mesh, "trim", sel, error));
+  CHECK(error.find("plane_edges") != std::string::npos);
+}
+
 TEST_CASE("selection: straight tet10 faces integrate to mid-side tributaries") {
   const Box b = make_box(2, 1, 1, 1.0, 2.0, 1.5); // 2 x 2 x 1.5 mm
   const Tet10 t = to_tet10(b);
@@ -800,8 +868,7 @@ TEST_CASE(
     sum[i % 3] += out.forces[i];
   check_vec(sum, out.resultant_n);
 
-  // Equal split over the 9 top nodes acts at their mean (the face centroid);
-  // the consistent pressure acts at the end-face centroid.
+  // Uniform traction and pressure act at the respective face centroids.
   const Vec3 m_force = cross({2.0, 1.0, 2.0}, force);
   const Vec3 m_push = cross({4.0, 1.0, 1.0}, push);
   check_vec(
@@ -837,6 +904,24 @@ TEST_CASE(
           doctest::Approx(-pressure * sel.node_area_mm2[i]));
     CHECK(alone.forces[n * 3 + 1] == 0.0);
     CHECK(alone.forces[n * 3 + 2] == 0.0);
+  }
+
+  // The resultant and moment alone miss redistribution between corners,
+  // edge nodes and the centre. Check both force components at every node.
+  REQUIRE_MESSAGE(
+      chudware::sim::resolve_boundary_selection(top, *mesh, "top", sel, error),
+      error);
+  REQUIRE_MESSAGE(chudware::sim::resolve_mechanical_load_case(
+                      json::array({loads[0]}), *mesh, alone, error),
+                  error);
+  REQUIRE(sel.area_mm2 == doctest::Approx(8.0));
+  REQUIRE(alone.selections.size() == 1u);
+  CHECK(alone.selections[0].nodes == sel.nodes);
+  for (std::size_t i = 0; i < sel.nodes.size(); ++i) {
+    const auto n = static_cast<std::size_t>(sel.nodes[i]);
+    const double share = sel.node_area_mm2[i] / sel.area_mm2;
+    for (int c = 0; c < 3; ++c)
+      CHECK(alone.forces[n * 3 + c] == doctest::Approx(force[c] * share));
   }
 }
 

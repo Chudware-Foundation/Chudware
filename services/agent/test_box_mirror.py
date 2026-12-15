@@ -17,6 +17,7 @@ import urllib.request
 
 import pytest
 
+from services import config_secrets
 from services import paths as engine_paths
 from services.plm import box_mirror
 
@@ -411,7 +412,7 @@ def test_oauth_refresh_rotates_and_persists_tokens(env):
         "access_token_expires_at": time.time() - 10}})
     tok = box_mirror._access_token()
     assert tok == "tok-oauth-1"
-    on_disk = json.loads((tmp / "config.json").read_text())["box"]["auth"]
+    on_disk = config_secrets.loads((tmp / "config.json").read_text())["box"]["auth"]
     assert on_disk["access_token"] == "tok-oauth-1"
     assert on_disk["refresh_token"] == "refresh-1"       # Box rotates: MUST persist
     assert on_disk["access_token_expires_at"] > time.time()

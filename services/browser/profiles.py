@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from services import paths
+from services import config_secrets, paths
 from services.agent import request_context
 
 # ---------------------------------------------------------------------------
@@ -319,8 +319,8 @@ def delete_profile(site: str) -> bool:
 # cache layout AND a different OSCrypt key than Playwright's user-data-dir), so
 # raw profile sharing can never work. Instead the GUI exports the cookie jar
 # after a verified sign-in and the worker stages it here as a TRANSIENT sidecar
-# (`<site>.cookies.json`, chmod 600). The next Playwright persistent context
-# opened for the site consumes it via ``context.add_cookies`` — after which the
+# (`<site>.cookies.json`, chmod 600, encrypted on Windows). The next Playwright
+# persistent context opened for the site consumes it via ``context.add_cookies`` — after which the
 # cookies live natively in the Playwright profile and the sidecar is deleted.
 # Unlike the metadata sidecar this file DOES hold secrets; it exists only
 # between "GUI login finished" and "first headless use of the session".
@@ -339,7 +339,7 @@ def save_session_cookies(site: str, cookies: list[dict[str, Any]]) -> int:
     data: Any = list(cookies)
     if request_context.in_cell():
         data = {"tenant_owner": list(request_context.owner_key()), "cookies": data}
-    p.write_text(json.dumps(data), encoding="utf-8")
+    p.write_text(config_secrets.encrypt(json.dumps(data)), encoding="utf-8")
     try:
         p.chmod(0o600)
     except OSError:
@@ -358,7 +358,7 @@ def consume_session_cookies(site: str) -> list[dict[str, Any]]:
             raise KeyError("not_found")
         return []
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(config_secrets.decrypt(p.read_text(encoding="utf-8")) or "[]")
     except Exception:  # noqa: BLE001 — a corrupt staging file is just discarded
         data = []
     if request_context.in_cell():

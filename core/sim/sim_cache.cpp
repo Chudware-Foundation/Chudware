@@ -1,6 +1,7 @@
 // sim_cache.cpp — see sim_cache.h.
 #include "sim/sim_cache.h"
 
+#include "doc/native_policy.h"
 #include "util/resource_governor.h"
 #include "util/sha256.h"
 
@@ -53,7 +54,12 @@ constexpr const char* kBlobMagic = "AICRES1";
 // evidence are part of the result; a /5 packet cannot certify this discretization.
 // /7: the LEB-region quality pass runs to convergence (no 5-pass cap) over canonically
 // ordered boundary faces, so refined regions mesh differently; a /6 entry is another mesh.
-constexpr const char* kCacheSchema = "chudware-simcache/7";
+// /8: planar loads respect trimmed boundaries, curved tets require a full
+// Jacobian bound and flat circular plates retain their rims. A /7 hit can
+// restore a different loaded area or a folded mesh without a fresh solve.
+// /9: swept through-bores and adaptive rim refinement change peak stresses
+// and the node layout. Solve again before returning a current result.
+constexpr const char* kCacheSchema = "chudware-simcache/9";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 
@@ -146,20 +152,28 @@ long long process_id() {
 }
 
 std::string default_sidecar_dir() {
-    if (const char* env = std::getenv("CHUDWARE_SIM_CACHE_DIR")) {
-        if (env[0]) return std::string(env);
-    }
-    fs::path base;
-    if (const char* t = std::getenv("TMPDIR")) base = t;
-    else if (const char* t = std::getenv("TEMP")) base = t;
-    else base = "/tmp";
-    return (base / ("chudware-sim-cache-" + std::to_string(process_id()))).string();
+    auto directory = [](const char* name) -> fs::path {
+#ifdef _WIN32
+        const std::wstring wide(name, name + std::strlen(name));
+        const wchar_t* value = _wgetenv(wide.c_str());
+#else
+        const char* value = std::getenv(name);
+#endif
+        return value && *value ? fs::path(value) : fs::path();
+    };
+    const fs::path configured = directory("CHUDWARE_SIM_CACHE_DIR");
+    if (!configured.empty()) return doc::native_policy::path_utf8(configured);
+    fs::path base = directory("TMPDIR");
+    if (base.empty()) base = directory("TEMP");
+    if (base.empty()) base = "/tmp";
+    return doc::native_policy::path_utf8(
+        base / ("chudware-sim-cache-" + std::to_string(process_id())));
 }
 
 // STEP content fingerprint. Failure returns empty so callers disable cache reuse
 // instead of trusting a path that can later name different geometry.
 std::string step_content_fingerprint(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(fs::u8path(path), std::ios::binary);
     if (!f) return {};
     util::Sha256 sha;
     std::array<char, 64 * 1024> buf{};
@@ -175,7 +189,7 @@ std::string step_content_fingerprint(const std::string& path) {
 }
 
 fs::path sidecar_file(const std::string& dir, Kind kind, const std::string& input_hash) {
-    return fs::path(dir) / (kind_tag(kind) + "_" + input_hash + ".json");
+    return fs::u8path(dir) / (kind_tag(kind) + "_" + input_hash + ".json");
 }
 
 bool atomic_replace(const fs::path& from, const fs::path& to) {
@@ -202,13 +216,12 @@ bool write_sidecar(const std::string& dir, Kind kind, const std::string& input_h
 
     std::lock_guard<std::mutex> io_lock(sidecar_io_mutex());
     std::error_code ec;
-    fs::create_directories(dir, ec);
+    fs::create_directories(fs::u8path(dir), ec);
     if (ec) return false;
     const fs::path p = sidecar_file(dir, kind, input_hash);
     const unsigned long long seq = sidecar_tmp_sequence().fetch_add(1);
-    const fs::path tmp =
-        fs::path(p.string() + ".tmp." + std::to_string(process_id()) +
-                 "." + std::to_string(seq));
+    fs::path tmp = p;
+    tmp += ".tmp." + std::to_string(process_id()) + "." + std::to_string(seq);
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) return false;

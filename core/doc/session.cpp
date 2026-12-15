@@ -387,6 +387,9 @@ struct Session {
     // touched while holding g_registry_mtx (pin-then-lock). Non-copyable/non-movable
     // because of the mutex — sessions live behind shared_ptr in g_sessions.
     std::mutex mtx;
+    // Only source refresh and close take this gate. A close can wait for a
+    // refresh to finish without ever blocking on an ordinary document edit.
+    std::mutex source_refresh_mtx;
     // Last committed summary stays readable while a long operation owns mtx.
     // Never acquire mtx while holding summary_mtx.
     std::mutex summary_mtx;
@@ -646,7 +649,7 @@ void Session::refresh_summary() {
             const json& p = f.contains("params") && f["params"].is_object() ? f["params"] : f;
             const std::string src = p.contains("source_path") && p["source_path"].is_string()
                                         ? p["source_path"].get<std::string>() : std::string();
-            if (src.empty() || !std::filesystem::path(src).is_absolute()) {
+            if (src.empty() || !std::filesystem::u8path(src).is_absolute()) {
                 reproducible_from.clear();
                 break;
             }
@@ -949,7 +952,7 @@ std::string canonical_source_path(const std::string& path) {
     auto absolute = std::filesystem::absolute(std::filesystem::u8path(path), ec);
     if (ec) absolute = std::filesystem::u8path(path).lexically_normal();
     auto canonical = std::filesystem::weakly_canonical(absolute, ec);
-    return (ec ? absolute.lexically_normal() : canonical).string();
+    return native_policy::path_utf8(ec ? absolute.lexically_normal() : canonical);
 }
 
 static json source_file_stamp(const NativeFileStamp& stamp) {
@@ -1130,7 +1133,7 @@ void update_assembly_dependencies(const Session& s, const json& sources,
         if (path.empty() || !rows.insert(path).second) continue;
         auto full = std::filesystem::u8path(path);
         if (full.is_relative()) full = std::filesystem::u8path(base_dir) / full;
-        paths.insert(canonical_source_path(full.string()));
+        paths.insert(canonical_source_path(native_policy::path_utf8(full)));
     }
     std::lock_guard<std::mutex> lock(g_assembly_sources_mtx);
     auto& previous = g_assembly_dependencies[s.doc_id];
@@ -1271,6 +1274,29 @@ public:
     DocLock(const DocLock&) = delete;
     DocLock& operator=(const DocLock&) = delete;
 
+    // Always take the gate first. std::lock may reverse the order on contention
+    // and briefly make a queued refresh look like a foreground edit to close.
+    Session* acquire_source_refresh(const std::string& id) {
+        auto pin = pin_session(id);
+        if (!pin) return nullptr;
+        std::unique_lock<std::mutex> gate(pin->source_refresh_mtx);
+        std::unique_lock<std::mutex> doc(pin->mtx, std::defer_lock);
+        while (!doc.try_lock()) {
+            // Let close observe the busy foreground operation immediately.
+            gate.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            gate.lock();
+        }
+        // Close may have won after the pin. Never republish a removed source
+        // or re-register dependencies for a session that no longer exists.
+        if (pin_session(id) != pin) return nullptr;
+        held_.push_back(Held{id, pin});
+        doc.release();  // release_all owns the session lock from here
+        source_refresh_ = std::move(gate);
+        mark_owner();
+        return pin.get();
+    }
+
     // Lock `doc_id` (no-op if already held). Multi-doc: unlocks + relocks all
     // held ids in sorted order so the lock order invariant holds.
     Session& acquire(const std::string& doc_id) {
@@ -1329,6 +1355,7 @@ public:
             } catch (...) {
             }
         }
+        if (source_refresh_.owns_lock()) source_refresh_.unlock();
         held_.clear();
         clear_owner_if_idle();
     }
@@ -1387,6 +1414,9 @@ private:
             h.pin->refresh_summary();
             h.pin->mtx.unlock();
         }
+        // A refresh sink can call back into hostd's registry, which may
+        // already be closing this document. Never wait on it with the gate.
+        if (source_refresh_.owns_lock()) source_refresh_.unlock();
         held_.clear();
         clear_owner_if_idle();
     }
@@ -1404,6 +1434,7 @@ private:
     }
 
     std::vector<Held> held_;
+    std::unique_lock<std::mutex> source_refresh_;
     std::vector<std::pair<std::string, json>> refreshes_;
     std::vector<std::string> source_changes_;
     DocLock* prev_ = nullptr;
@@ -8332,7 +8363,7 @@ void rebuild_assembly(Session& s) {
                     auto path = std::filesystem::u8path(row.value("path", std::string()));
                     if (path.empty()) continue;
                     if (path.is_relative()) path = std::filesystem::u8path(base_dir) / path;
-                    t_current_doc_lock->defer_source_change(canonical_source_path(path.string()));
+                    t_current_doc_lock->defer_source_change(canonical_source_path(native_policy::path_utf8(path)));
                 }
         }
     }
@@ -8448,8 +8479,8 @@ void flush_assembly_source_changes(std::vector<std::string> paths) {
                     // document. This DocLock also delivers the refresh sink
                     // after unlocking and queues any nested dependents.
                     DocLock lock;
-                    Session& s = lock.acquire(id);
-                    if (s.is_assembly()) ensure_assembly_current(s);
+                    Session* s = lock.acquire_source_refresh(id);
+                    if (s && s->is_assembly()) ensure_assembly_current(*s);
                 } catch (const OpError& e) {
                     if (e.code != "unknown_doc")
                         std::fprintf(stderr, "assembly source refresh failed: %s\n", e.what());
@@ -10483,8 +10514,8 @@ static std::string fold_doc_name(const std::string& s) {
 // True when `file` lies inside `dir` (both made absolute and normalized; no symlink walk).
 static bool path_within(const std::string& file, const std::string& dir) {
     namespace fs = std::filesystem;
-    const auto rel = fs::absolute(fs::path(file)).lexically_normal().lexically_relative(
-        fs::absolute(fs::path(dir)).lexically_normal());
+    const auto rel = fs::absolute(fs::u8path(file)).lexically_normal().lexically_relative(
+        fs::absolute(fs::u8path(dir)).lexically_normal());
     return !rel.empty() && *rel.begin() != "..";
 }
 
@@ -11149,12 +11180,13 @@ json doc_live_source(const std::string& doc_id) {
                                : std::string()}};
 }
 
-static std::string find_open_by_path_except(const std::string& path, const std::string& exclude) {
-    if (path.empty()) return {};
+template<class Visit>
+static void visit_open_by_path(const std::string& path, const std::string& exclude, Visit&& visit) {
+    if (path.empty()) return;
     namespace fs = std::filesystem;
     std::error_code wanted_ec;
-    fs::path wanted = fs::weakly_canonical(fs::path(path), wanted_ec);
-    if (wanted_ec) wanted = fs::path(path).lexically_normal();
+    fs::path wanted = fs::weakly_canonical(fs::u8path(path), wanted_ec);
+    if (wanted_ec) wanted = fs::u8path(path).lexically_normal();
 
     std::vector<std::pair<std::string, std::shared_ptr<Session>>> pins;
     {
@@ -11172,13 +11204,37 @@ static std::string find_open_by_path_except(const std::string& path, const std::
         if (bound.empty()) continue;
         std::error_code equivalent_ec;
         if (fs::equivalent(fs::u8path(bound), fs::u8path(path), equivalent_ec) &&
-            !equivalent_ec) return id;  // inode/file index, including hard links
+            !equivalent_ec) {  // inode/file index, including hard links
+            if (!visit(id)) return;
+            continue;
+        }
         std::error_code have_ec;
         fs::path have = fs::weakly_canonical(fs::u8path(bound), have_ec);
         if (have_ec) have = fs::absolute(fs::u8path(bound), have_ec).lexically_normal();
-        if (have == wanted) return id;
+        if (have == wanted && !visit(id)) return;
     }
-    return {};
+}
+
+static std::string find_open_by_path_except(const std::string& path, const std::string& exclude) {
+    std::string match;
+    visit_open_by_path(path, exclude, [&](const std::string& id) {
+        match = id;
+        return false;
+    });
+    return match;
+}
+
+// The worker holds PathLocks from publication through this handoff. Only
+// advance sessions that opened the exact version we just replaced. An edit
+// may have landed in memory meanwhile; leave it and its dirty flag alone.
+static void acknowledge_cache_writeback(const std::string& path, const NativeFileStamp& before,
+                                        const NativeFileStamp& published) {
+    visit_open_by_path(path, {}, [&](const std::string& id) {
+        DocLock lock;
+        Session& live = require_session(id);
+        if (live.file_stamp == before) live.file_stamp = published;
+        return true;
+    });
 }
 
 std::string doc_find_open_by_path(const std::string& path) {
@@ -11404,10 +11460,8 @@ json doc_asm_source_status(const std::string& doc_id) {
         if (i < components.size()) row["component"] = components[i];
         const std::string path = row["path"].get<std::string>();
         if (!path.empty() && sources) {
-            std::error_code ec;
-            const auto full = std::filesystem::absolute(std::filesystem::path(base) / path);
-            const auto canonical = std::filesystem::weakly_canonical(full, ec);
-            const auto it = sources->find(ec ? full.lexically_normal().string() : canonical.string());
+            const auto full = std::filesystem::u8path(base) / std::filesystem::u8path(path);
+            const auto it = sources->find(canonical_source_path(native_policy::path_utf8(full)));
             if (it != sources->end() && it->second) {
                 row["open"] = true;
                 row["dirty"] = it->second->unsaved;
@@ -12361,7 +12415,8 @@ json doc_asm_bom_components(const std::string& doc_id) {
 
 // The caller holds the PathLocks of the doc's bound file so reuse-open cannot select a
 // closing session.
-static bool doc_close_with_path_lock(const std::string& doc_id) {
+static bool doc_close_with_path_lock(const std::string& doc_id, long expected_revision = -1,
+                                     long expected_metadata_revision = -1) {
     // Pin the session WITHOUT erasing it yet — the erase only happens once we know the
     // session isn't mid-operation (see try_lock below).
     std::shared_ptr<Session> pin;
@@ -12378,10 +12433,17 @@ static bool doc_close_with_path_lock(const std::string& doc_id) {
     // the caller's just-finished work was destroyed anyway. try_lock instead: if the session
     // is busy, doc_close makes NO change (never erases, never tears down) and reports a
     // typed error so the caller can treat this doc as still open.
+    std::unique_lock<std::mutex> gate(pin->source_refresh_mtx);
     std::unique_lock<std::mutex> doc(pin->mtx, std::try_to_lock);
+    gate.unlock();
     if (!doc.owns_lock())
         throw OpError("doc_busy", "document " + doc_id + " has an operation in flight",
                       {{"doc_id", doc_id}});
+    // A refresh can commit a new revision after hostd checked its recovery
+    // snapshot. Let it preserve that revision before attempting removal again.
+    if ((expected_revision >= 0 && pin->revision != expected_revision) ||
+        (expected_metadata_revision >= 0 && pin->metadata_revision != expected_metadata_revision))
+        throw OpError("stale_revision", "document changed before close", {{"doc_id", doc_id}});
     // Capture the final committed source while it is pinned. Never acquire DrawingLock
     // here: drawing_get holds it while acquiring a source DocLock (opposite order).
     json source_tree = pin->doc;
@@ -12435,13 +12497,13 @@ static std::string session_bound_path(const std::string& doc_id) {
     return pin->path_index;
 }
 
-bool doc_close(const std::string& doc_id) {
+bool doc_close(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
     // A save-as can rebind the doc between the read and the lock: retry on the new file.
     for (;;) {
         const std::string bound = session_bound_path(doc_id);
         PathLocks paths({bound});
         if (session_bound_path(doc_id) != bound) continue;
-        const bool closed = doc_close_with_path_lock(doc_id);
+        const bool closed = doc_close_with_path_lock(doc_id, expected_revision, expected_metadata_revision);
         if (closed) {
             // Components first: a mesh goes once nothing else holds its shape.
             trim_component_caches();
@@ -13122,7 +13184,7 @@ json doc_export_step(const std::string& doc_id, const std::string& path) {
     // The resolved absolute path is always returned in the response so callers can seed step_path.
     std::string use_path = path;
     {
-        const std::filesystem::path p(use_path);
+        const auto p = std::filesystem::u8path(use_path);
         if (use_path.empty() || !p.is_absolute()) {
             std::filesystem::path dir =
                 std::filesystem::temp_directory_path() / "chudware_cpp_docs";
@@ -13130,7 +13192,7 @@ json doc_export_step(const std::string& doc_id, const std::string& path) {
             std::filesystem::create_directories(dir, ec);
             std::string ext = ".step";
             if (!use_path.empty()) {
-                std::string e = p.extension().string();
+                std::string e = native_policy::path_utf8(p.extension());
                 if (!e.empty()) ext = e;
             }
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -13142,13 +13204,14 @@ json doc_export_step(const std::string& doc_id, const std::string& path) {
                 if (c == '/' || c == '\\' || c == ':' || c == ' ') c = '_';
             }
             use_path =
-                (dir / ("export_" + safe + "_" + std::to_string(ms) + ext)).string();
+                native_policy::path_utf8(dir / std::filesystem::u8path(
+                    "export_" + safe + "_" + std::to_string(ms) + ext));
         }
     }
     // Format follows the extension: .stl (case-insensitive) -> binary STL, else STEP.
     // export_bodies handles single-body-as-is / multi-body-compound (as_compound) and
     // parent-dir creation, matching bridge.py::export_step.
-    std::string suffix = std::filesystem::path(use_path).extension().string();
+    std::string suffix = native_policy::path_utf8(std::filesystem::u8path(use_path).extension());
     std::transform(suffix.begin(), suffix.end(), suffix.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const std::string fmt = (suffix == ".stl") ? "stl" : "step";
@@ -16691,6 +16754,7 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
 
     if (!selector.is_object() || selector.value("kind", std::string()) != "face")
         throw OpError("invalid_op", "face_points requires a face selector");
+    if (max_n <= 0) throw OpError("invalid_op", "face_points requires a positive max_n");
 
     // Resolve against the WHOLE document (asm-fea) — every body of a multi-body/assembly
     // doc, not bodies[-1]. Selector centroid/area scoring pins the exact face, so a GUI
@@ -16762,28 +16826,10 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
         }
     }
 
-    // Z1 FIX: For flat (planar) faces, OCCT's BRepMesh_IncrementalMesh only produces
-    // the 4 boundary corners as triangulation nodes (chord deviation on a plane is 0 for
-    // any interior point, so the mesher adds no interior nodes). When these 4 corners are
-    // the only sample points, the proximity search in nodes_in_faceset uses a tol based on
-    // the body diagonal (~2mm for a 101mm bar) — too small to reach the face center
-    // (7.07mm away for a 10×10mm face) — so most gmsh mesh nodes on the end face are
-    // EXCLUDED. With only 4 corner sample nodes picked, the work-consistent force
-    // distribution concentrates the full 10000N into 4 instead of ~300 nodes → ~21×
-    // stress spike (original bug), or with add_midside_face_nodes it still gives
-    // corner-biased BCs → wrong stress.
-    //
-    // FIX: For planar faces, export the face normal vector alongside the sample points.
-    // The solver (nodes_in_faceset_with_normal in fea_run.cpp) splits the proximity check
-    // into (a) normal-direction distance < perp_tol_mm (tight: 1.5mm — any gmsh node
-    // ON this face passes; a node on the OPPOSITE face of a 5mm plate is 5mm away →
-    // rejected) and (b) in-plane distance < tol_mm (large: half of face diagonal — covers
-    // the entire face surface). This is the ONLY correct fix for the thin-plate case
-    // (Z2): a 100×100mm face with 100/2 = 50mm in-plane tol but only 1.5mm normal tol
-    // correctly includes the 100×100 fixture face but excludes the top face 5mm away.
-    // The face normal vector is added as "face_normal": [nx, ny, nz] in the response and
-    // read by fea_run.cpp's resolve_faceset_samples(). Falls back to old Euclidean tol
-    // when no normal is present (backward compat — e.g. manually-constructed studies).
+    // Planar triangulations can contain hundreds of points, all on the rim.
+    // Pass the plane independently of sample count and keep its trims so a
+    // broad in-plane reach cannot include a different coplanar patch.
+    json plane_edges = json::array();
     std::optional<std::array<double, 3>> face_normal;
     json surface_desc;  // analytic surface for CURVED faces (C2 fix — see fea_run.h)
     double tol_mm = std::max(0.5, diag * 0.02);  // default: old formula for curved faces
@@ -16869,26 +16915,36 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
             // bleed deep into the sibling face. The tight analytic perp test carries the
             // off-surface rejection either way.
             tol_mm = std::max(tol_mm, 1.25 * max_step);
-        } else if (stype == GeomAbs_Plane && static_cast<int>(pts.size()) <= 8) {
-            // Planar face with few triangulation nodes (just the 4 boundary corners).
-            // Use a dense UV-parametric grid so the face is well-sampled in-plane.
+        } else if (stype == GeomAbs_Plane) {
+            // Include interior samples for point-cloud consumers. A UV bounding
+            // box may also contain holes or lie partly outside the face.
             double u0, u1, v0, v1;
             BRepTools::UVBounds(face, u0, u1, v0, v1);
             Handle(Geom_Surface) surf = BRep_Tool::Surface(face);
-            const int N = 7;  // 7×7 = 49 interior points for good in-plane coverage
+            BRepTopAdaptor_FClass2d trim_classifier(face, 1e-7);
+            const int N = 7;
             const double du = (u1 - u0) / (N + 1);
             const double dv = (v1 - v0) / (N + 1);
             for (int ii = 1; ii <= N; ++ii) {
                 for (int jj = 1; jj <= N; ++jj) {
-                    gp_Pnt p = surf->Value(u0 + ii * du, v0 + jj * dv);
+                    const double u = u0 + ii * du, v = v0 + jj * dv;
+                    const TopAbs_State state = trim_classifier.Perform(gp_Pnt2d(u, v));
+                    if (state != TopAbs_IN && state != TopAbs_ON) continue;
+                    const gp_Pnt p = surf->Value(u, v);
                     pts.push_back({p.X(), p.Y(), p.Z()});
                 }
             }
-            // The in-plane tol = half the face diagonal: covers the full face plane.
-            // For a 10×10 face: sqrt(10²+10²)/2 = 7.07mm — reaches any interior node.
-            // For a 100×100 face: sqrt(100²+100²)/2 = 70.7mm — covers full face.
-            // This is safe because the PERPENDICULAR check (via face_normal + perp_tol)
-            // in nodes_in_faceset rejects any node not on the face plane.
+            // Each polyline belongs to one edge. The even-odd rule in the
+            // solver works for either orientation and for inner wires too.
+            for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+                const auto edge = TopoDS::Edge(ex.Current());
+                if (BRep_Tool::Degenerated(edge)) continue;
+                auto line = sample_edge_polyline(edge, 0.001);
+                if (line.points.size() < 2)
+                    throw OpError("invalid_op", "cannot sample planar face boundary");
+                if (line.closed) line.points.push_back(line.points.front());
+                plane_edges.push_back(std::move(line.points));
+            }
             gp_Pnt p_corner0 = surf->Value(u0, v0);
             gp_Pnt p_corner1 = surf->Value(u1, v1);
             const double face_diag_2d = p_corner0.Distance(p_corner1);
@@ -16926,6 +16982,7 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     }
     if (face_normal) {
         result["face_normal"] = {(*face_normal)[0], (*face_normal)[1], (*face_normal)[2]};
+        if (!plane_edges.empty()) result["plane_edges"] = std::move(plane_edges);
         // perp_tol: how far a mesh that missed the CAD plane may sit from it. It is not what
         // keeps the sides beside the face, or the far side of a thin sheet, out of the
         // selection: the solver requires facets that lie on the face (facet_fit in
@@ -23441,7 +23498,7 @@ static std::string export_source_hash(const json& doc, const std::string& doc_pa
     const std::string own = stepplus_doc_hash(doc);
     const json components = doc.value("components", json::array());
     if (!components.is_array() || components.empty()) return own;
-    const std::filesystem::path base = std::filesystem::path(doc_path).parent_path();
+    const auto base = std::filesystem::u8path(doc_path).parent_path();
     std::set<std::string> sources;
     for (const json& component : components) {
         if (!component.is_object() || !component.contains("source") ||
@@ -23451,10 +23508,10 @@ static std::string export_source_hash(const json& doc, const std::string& doc_pa
         if (path.empty()) continue;
         try {
             if (native_policy::rooted()) {
-                sources.insert(native_policy::resolve_reference(path, base.string()));
+                sources.insert(native_policy::resolve_reference(path, native_policy::path_utf8(base)));
             } else {
-                const std::filesystem::path p(path);
-                sources.insert((p.is_absolute() ? p : base / p).lexically_normal().string());
+                const auto p = std::filesystem::u8path(path);
+                sources.insert(native_policy::path_utf8((p.is_absolute() ? p : base / p).lexically_normal()));
             }
         } catch (...) {
             sources.insert(path);
@@ -23574,17 +23631,16 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
     ExportProvenance provenance;
     if (!s.path.empty() && fmt == "step") {
         std::error_code aec;
-        const auto abs = std::filesystem::absolute(s.path, aec);
-        provenance.source = aec ? s.path : abs.lexically_normal().string();
+        const auto abs = std::filesystem::absolute(std::filesystem::u8path(s.path), aec);
+        provenance.source = aec ? s.path : native_policy::path_utf8(abs.lexically_normal());
         provenance.doc_hash = export_source_hash(s.doc, provenance.source);
     }
     std::string out = export_bodies(shapes, path, fmt, tess, provenance);  // throws on a writer error
 
     // Real metadata + a flush check: never report success on a missing/empty (truncated) file.
     std::error_code fec;
-    const std::uintmax_t bytes = std::filesystem::exists(out, fec)
-                                     ? std::filesystem::file_size(out, fec) : 0;
-    if (bytes == 0)
+    const auto bytes = std::filesystem::file_size(std::filesystem::u8path(out), fec);
+    if (fec || bytes == 0)
         throw OpError("export_failed", "export_file: wrote 0 bytes (file missing or truncated)",
                       {{"path", out}, {"format", fmt}});
 
@@ -23868,7 +23924,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
                 try { doc_close(id); } catch (...) { }
             }
         } close_imported{tmp_id};
-        const std::string stem = std::filesystem::path(path).stem().string();
+        const std::string stem = native_policy::path_utf8(std::filesystem::u8path(path).stem());
         std::string blob;
         std::size_t n = 0;
         {
@@ -23905,7 +23961,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         throw OpError("invalid_op", "import_file: 'path' is required", {{"reason", "missing path"}});
     // Resolve the format up front so a bad extension errors before we touch a session.
     std::string f = fmt.empty() ? detect_format(path) : fmt;
-    const std::string stem = std::filesystem::path(path).stem().string();
+    const std::string stem = native_policy::path_utf8(std::filesystem::u8path(path).stem());
     if (f == "scad") {
         json params = scad::import_project(authored_path);
         Session& target = into.empty()
@@ -24200,7 +24256,7 @@ json mesh_read_raw(const std::string& path, const std::string& fmt) {
     if (path.empty())
         throw OpError("invalid_op", "mesh_read_raw: 'path' is required",
                       {{"reason", "missing path"}});
-    if (!std::filesystem::exists(path))
+    if (!std::filesystem::exists(std::filesystem::u8path(path)))
         throw OpError("import_failed", "mesh_read_raw: file not found: " + path, {{"path", path}});
     const std::string f = fmt.empty() ? detect_format(path) : fmt;
     json objects = json::array();
@@ -24253,7 +24309,7 @@ static int bake_import_features(json& doc) {
             return std::string();
         };
         const std::string src = get_str("source_path");
-        if (src.empty() || !std::filesystem::exists(src)) continue;
+        if (src.empty() || !std::filesystem::exists(std::filesystem::u8path(src))) continue;
         std::string ifmt = get_str("format");
         try {
             if (ifmt.empty()) ifmt = detect_format(src);
@@ -24569,7 +24625,7 @@ static json capture_recovery_assembly_sources(Session& snapshot, const std::stri
         auto path = std::filesystem::u8path(fingerprint.value("path", std::string()));
         if (path.empty()) continue;
         if (path.is_relative()) path = std::filesystem::u8path(base) / path;
-        const std::string canonical = canonical_source_path(path.string());
+        const std::string canonical = canonical_source_path(native_policy::path_utf8(path));
         auto found = sources.find(canonical);
         if (included.count(canonical)) continue;
         if (found == sources.end() || !found->second || !found->second->document ||
@@ -25509,7 +25565,7 @@ static json write_back_build_state(Session& s, const std::string& path,
             auto component = std::filesystem::u8path(row.value("path", std::string()));
             if (component.empty()) continue;
             if (component.is_relative()) component = base / component;
-            const auto key = canonical_source_path(component.string());
+            const auto key = canonical_source_path(native_policy::path_utf8(component));
             const auto live = active->find(key);
             if (live == active->end() || !live->second->unsaved) continue;
             const auto saved = s.recovery_sources->find(key);
@@ -25664,12 +25720,17 @@ CompileResult compile_component_with_build_state(const std::string& path, const 
                 }
             } finish{component_writebacks(), key, *part};
             try {
-                std::lock_guard<std::mutex> lock(component_writebacks().persist_mutex);
-                const json report = write_back_build_state(
-                    *part, path, stamp, part->source_doc_hash, std::string(),
-                    part->compiled->features_executed);
-                if (!report.value("written", false) &&
-                    report.value("reason", std::string()) != "file_changed")
+                PathLocks paths({path});
+                json report;
+                {
+                    std::lock_guard<std::mutex> lock(component_writebacks().persist_mutex);
+                    report = write_back_build_state(
+                        *part, path, stamp, part->source_doc_hash, std::string(),
+                        part->compiled->features_executed);
+                }
+                if (report.value("written", false))
+                    acknowledge_cache_writeback(path, stamp, part->file_stamp);
+                else if (report.value("reason", std::string()) != "file_changed")
                     std::fprintf(stderr, "component build-state writeback failed for %s: %s\n",
                                  path.c_str(), report.dump().c_str());
             } catch (const std::exception& e) {
@@ -25908,13 +25969,14 @@ static void schedule_cache_verification(Session& live) {
             if (writeback) {
                 const std::string& disk_hash = scratch->source_doc_hash.empty()
                     ? hash : scratch->source_doc_hash;
+                PathLocks paths({scratch->path});
                 const auto wb = stepplus_write_build_state(scratch->path, stamp, disk_hash, entries);
+                if (wb.written) acknowledge_cache_writeback(scratch->path, stamp, wb.stamp);
                 DocLock lock;
                 Session& s = require_session(id);
                 if (s.revision == revision && s.path == scratch->path &&
                     (s.is_assembly() ? s.asm_result == scratch->asm_result
                                      : s.compiled == scratch->compiled)) {
-                    if (wb.written && s.file_stamp == stamp) s.file_stamp = wb.stamp;
                     s.cache_verification["writeback"] = {{"written", wb.written}, {"reason", wb.reason}};
                     cache_response_fields(s, response);
                 }

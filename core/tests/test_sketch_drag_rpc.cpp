@@ -16,7 +16,6 @@
 //     circle's radius tracks newR (the centre never drifts);
 //   * doc_sketch_drag_commit persists the new radius into the document;
 //   * a drag with a BOGUS handle still returns entities (the sketch is never wiped).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

@@ -21,7 +21,6 @@
 // drill-plane path drives a real bore. The orientation WATCH-POINT: a wrong outward-
 // normal would point the drill OUT of the solid, the cut would remove nothing, and the
 // material-removed guard would throw — every case below verifies material was removed.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

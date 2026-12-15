@@ -12,7 +12,6 @@
 // rectangular/cylindrical calculation — no sketch/extrude machinery needed. `params.mode`
 // ("boss"/"cut") and `params.merge` (false -> a standalone new body) drive the ADD/CUT
 // ToolRec role that doc_eval_feature_overlap classifies pairs on (session.cpp ~L6712).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <string>
@@ -1212,9 +1211,10 @@ TEST_CASE("assembly readers invalidate saved descendant geometry without a paren
             right = std::max(right, double(bodies[0].pos[i]));
         CHECK(right == doctest::Approx(20.0));
     }
-    doc_close(parent);
-    doc_close(child);
-    doc_close(source.id);
+    SUBCASE("close immediately after save with no intervening read") {}
+    CHECK(doc_close(parent));
+    CHECK(doc_close(child));
+    CHECK(doc_close(source.id));
 }
 
 TEST_CASE("cached assembly activation does not hide a deleted descendant source") {

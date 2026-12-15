@@ -136,13 +136,6 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "sim/spice.h"
 
 using nlohmann::json;
-namespace chudware::doc {
-nlohmann::json export_drawing_selected(const std::string& doc_id,
-                                       const std::string& path,
-                                       const std::string& fmt,
-                                       const nlohmann::json& sheet);
-}
-
 
 namespace {
 
@@ -720,36 +713,59 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     const double xspan = boxSrc["max"][0].get<double>() - boxSrc["min"][0].get<double>();
     const double yspan = boxSrc["max"][1].get<double>() - boxSrc["min"][1].get<double>();
     const double clearance = zmax + 15.0, retract = zmax + 5.0;
+    if (!turning) stockBox["max"][2] = zmax + 1.0;  // what facing takes off; the part itself ends at zmax
 
     // planar section regions (2.5D ops), drill points, mesh (3D), turning profile — lazily.
-    json regions, holePoints = json::array(), mesh, profile;
+    json regions, pockets, holes = json::array(), mesh, profile;
     auto needRegions = [&]() -> bool {
         if (regions.is_null()) { json s = extract("section", 0.5 * (zmin + zmax), true);
-            regions = s.contains("regions") ? s["regions"] : json::array(); }
+            regions = s.contains("regions") ? s["regions"] : json::array();
+            // The outline only: a wall inside it can stop at a pocket floor, above zmin.
+            for (auto& r : regions) r["holes"] = json::array(); }
         return regions.is_array() && !regions.empty();
     };
-    if (wDrill) { json h = extract("holes", 0, false);
-        if (h.contains("points") && h["points"].is_array()) holePoints = h["points"]; }
-    const bool hasHoles = !holePoints.empty();
+    int skippedHoles = 0;
+    if (wDrill && ex.contains("holes")) {
+        for (const auto& h : ex["holes"]) {
+            if (h.value("top_accessible", false)) holes.push_back(h);
+            else ++skippedHoles;
+        }
+    }
+    // A blind bore also looks like a round pocket. When drilling it, do not
+    // additionally try to clear the same floor with the general pocket tool.
+    auto alreadyDrilled = [&](const json& pocket) {
+        if (!pocket["holes"].empty() || pocket["outer"].empty()) return false;
+        for (const auto& h : holes) {
+            const double bottom = h["z"].get<double>() - h["depth"].get<double>();
+            if (std::fabs(bottom - pocket["z"].get<double>()) > 1e-5) continue;
+            const double x = h["x"], y = h["y"], r = h["dia"].get<double>() / 2;
+            const auto& loop = pocket["outer"];
+            if (std::all_of(loop.begin(), loop.end(), [&](const json& p) {
+                    return std::fabs(std::hypot(p[0].get<double>() - x, p[1].get<double>() - y) - r) < 1e-5;
+                })) return true;
+        }
+        return false;
+    };
+    auto needPockets = [&]() -> bool {
+        if (pockets.is_null()) { json s = extract("pockets", 0, false);
+            pockets = json::array();
+            if (s.contains("pockets"))
+                for (const auto& p : s["pockets"])
+                    if (!alreadyDrilled(p)) pockets.push_back(p);
+        }
+        return pockets.is_array() && !pockets.empty();
+    };
+    // (diameter, bottom Z) -> points: each size gets its own tool, and a blind hole stays blind.
+    std::map<std::pair<double, double>, json> drillGroups;
+    auto mm3 = [](double v) { return std::round(v * 1e3) / 1e3; };
+    for (auto& h : holes)
+        if (h.contains("z") && h.contains("depth") && h.contains("dia"))
+            drillGroups[{mm3(h["dia"].get<double>()), mm3(h["z"].get<double>() - h["depth"].get<double>())}]
+                .push_back(json::array({h["x"], h["y"], h["z"]}));
+    const bool hasHoles = !drillGroups.empty();
     if (w3d) { json m = extract("mesh", 0, false); if (m.contains("mesh")) mesh = m["mesh"]; }
     if (turning) { json pr = extract("profile", 0, false);
         if (pr.contains("profile")) profile = pr["profile"]; }
-
-    // --- create the job ------------------------------------------------------------
-    std::string partName;
-    try {
-        json t = chudware::doc::doc_tree(part_doc_id);
-        if (t.contains("tree")) partName = t["tree"].value("name", std::string());
-    } catch (...) {}
-    if (partName.empty()) partName = "Part";
-    std::string cam_id;
-    try {
-        json nj = chudware::cam::cam_new(json{{"name", partName + " CAM"}, {"post", dialect}});
-        cam_id = nj.value("doc_id", std::string());
-    } catch (const std::exception& e) {
-        return json{{"ok", false}, {"error", std::string("cam_new: ") + e.what()}};
-    }
-    if (cam_id.empty()) return json{{"ok", false}, {"error", "cam_new returned no doc_id"}};
 
     // --- tool registry: add a tool of each kind on demand, sized to the part --------
     const double minspan = (xspan > 0 && yspan > 0) ? std::min(xspan, yspan) : 60.0;
@@ -759,21 +775,25 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     json toolBatch = json::array();
     std::map<std::string, int> toolNo;
     auto tool = [&](const std::string& type, double dia) -> int {
-        auto it = toolNo.find(type);
+        std::string key = type;  // one tool of each kind, but a drill for every hole size
+        char size[24];
+        std::snprintf(size, sizeof size, "%g", dia);
+        if (type == "drill") key += size;
+        auto it = toolNo.find(key);
         if (it != toolNo.end()) return it->second;
         int n = nextTool++;
         json t = {{"number", n}, {"type", type}, {"diameter", dia}, {"flutes", 3}};
         std::string nm = std::to_string((int)dia) + "mm " + type;
         if (type == "endmill_flat") nm = std::to_string((int)dia) + "mm flat endmill";
         else if (type == "endmill_ball") { nm = std::to_string((int)dia) + "mm ball endmill"; t["flutes"] = 2; }
-        else if (type == "drill") { nm = std::to_string((int)dia) + "mm drill"; t["flutes"] = 2; }
+        else if (type == "drill") { nm = std::string(size) + "mm drill"; t["flutes"] = 2; }
         else if (type == "chamfer_mill") { nm = "chamfer mill"; t["tip_angle"] = 90.0; }
         else if (type == "vbit") { nm = "60deg V-bit"; t["tip_angle"] = 60.0; t["flutes"] = 1; }
         else if (type == "turning_general") nm = "turning tool";
         else if (type == "parting_tool") nm = "parting tool";
         t["name"] = nm;
         toolBatch.push_back(json{{"op", "add_tool"}, {"tool", t}});
-        toolNo[type] = n;
+        toolNo[key] = n;
         return n;
     };
 
@@ -789,7 +809,7 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
                    {"heights", {{"top", top}, {"bottom", bottom},
                                 {"clearance", clearance}, {"retract", retract}}}};
         if (geom.is_object() && !geom.empty()) op["geometry"] = geom;
-        if (params.is_object() && !params.empty()) op["params"] = params;
+        if (params.is_object()) op.update(params);  // stepover, stepdown, cycle: plain operation fields
         opBatch.push_back(json{{"op", "add_operation"}, {"setup_id", "$S"}, {"operation", op}});
         summary.push_back(type);
     };
@@ -808,12 +828,16 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
             addOp("turn_part", tool("parting_tool", 3.0), geom, zmax, zmin, json::object());
     } else {
         if (wFace)
-            addOp("face", tool("endmill_flat", flatDia), json::object(), zmax, zmax - 1.0, json::object());
-        if (wAdaptive && needRegions())
-            addOp("adaptive2d", tool("endmill_flat", flatDia), json{{"regions", regions}}, zmax, zmin,
-                  json{{"stepover", flatDia * 0.4}, {"stepdown", flatDia}});
-        if (wPocket && needRegions())
-            addOp("pocket2d", tool("endmill_flat", flatDia), json{{"regions", regions}}, zmax, zmin, json::object());
+            addOp("face", tool("endmill_flat", flatDia), json::object(), zmax + 1.0, zmax, json::object());
+        // One operation per pocket: each stops at its own floor.
+        if (wAdaptive && needPockets())
+            for (auto& p : pockets)
+                addOp("adaptive2d", tool("endmill_flat", flatDia), json{{"regions", json::array({p})}},
+                      zmax, p["z"].get<double>(), json{{"stepover", flatDia * 0.4}, {"stepdown", flatDia}});
+        if (wPocket && needPockets())
+            for (auto& p : pockets)
+                addOp("pocket2d", tool("endmill_flat", flatDia), json{{"regions", json::array({p})}},
+                      zmax, p["z"].get<double>(), json::object());
         if (wSlot && needRegions())
             addOp("slot", tool("endmill_flat", flatDia), json{{"regions", regions}}, zmax, zmin, json::object());
         if (wContour && needRegions())
@@ -828,13 +852,39 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
         if (wEngrave && needRegions())
             addOp("engrave", tool("vbit", 6.0), json{{"regions", regions}}, zmax, zmax - 0.5, json::object());
         if (wDrill && hasHoles)
-            addOp("drill", tool("drill", 5.0), json{{"points", holePoints}}, zmax, zmin, json{{"cycle", "peck"}});
+            for (auto& [key, points] : drillGroups) {
+                const auto& [dia, bottom] = key;
+                if (dia <= 13.0)  // mm; a wider hole is bored with an end mill
+                    addOp("drill", tool("drill", dia), json{{"points", points}}, zmax, bottom, json{{"cycle", "peck"}});
+                else
+                    addOp("bore2d", tool("endmill_flat", flatDia),
+                          json{{"points", points}, {"diameter", dia}}, zmax, bottom, json::object());
+            }
     }
 
+    if (opBatch.empty() && skippedHoles)
+        return json{{"ok", false}, {"error", "No hole can be drilled from +Z in this setup. "
+                                              "Reorient the part and check the approach."}};
     if (opBatch.empty())
         return json{{"ok", false},
                     {"error", "the requested operations need geometry this part doesn't expose "
                               "(e.g. drilling but no holes, or a profile/section that came back empty)"}};
+
+    // --- create the job ------------------------------------------------------------
+    std::string partName;
+    try {
+        json t = chudware::doc::doc_tree(part_doc_id);
+        if (t.contains("tree")) partName = t["tree"].value("name", std::string());
+    } catch (...) {}
+    if (partName.empty()) partName = "Part";
+    std::string cam_id;
+    try {
+        json nj = chudware::cam::cam_new(json{{"name", partName + " CAM"}, {"post", dialect}});
+        cam_id = nj.value("doc_id", std::string());
+    } catch (const std::exception& e) {
+        return json{{"ok", false}, {"error", std::string("cam_new: ") + e.what()}};
+    }
+    if (cam_id.empty()) return json{{"ok", false}, {"error", "cam_new returned no doc_id"}};
 
     // --- apply tools + setup (toolBatch is now fully populated by planning), resolve the setup id --
     json setupStock = stockBox;
@@ -910,12 +960,16 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
                 {"strategy", turning ? "turning" : "milling"},
                 {"op_count", opCount},
                 {"ops_summary", opsCsv},
-                {"hole_count", (int)holePoints.size()},
+                {"hole_count", (int)holes.size()},
                 {"tree", tree.contains("tree") ? tree["tree"] : json::object()},
                 {"gcode", gcode},
                 {"gcode_path", ncPath},
                 {"line_count", post.value("line_count", 0)},
                 {"warnings", gen.contains("warnings") ? gen["warnings"] : json::array()}};
+    if (skippedHoles)
+        out["warnings"].push_back({{"op", "drill"},
+            {"error", "Skipped " + std::to_string(skippedHoles) +
+                      " hole(s) without a clear vertical approach from +Z. Check the setup."}});
     if (sim.is_object() && sim.contains("_sim_error"))
         out["sim_error"] = sim["_sim_error"];
     else if (sim.is_object() && sim.contains("results"))
@@ -1552,6 +1606,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     if (provider == "xai") root = "https://api.x.ai/v1";
                     else if (provider == "freellmapi") root = "http://localhost:3001/v1";
                     else root = "https://api.openai.com/v1";
+                    // These reject every request without a key, and the app probes the default
+                    // provider before the user has set one up. Stay off the network.
+                    if (api_key.empty() && provider != "freellmapi")
+                        return emit(json{{"ok", false}, {"models", models},
+                                         {"model_rows", model_rows},
+                                         {"error", "No API key is set for this provider"}},
+                                    out_json, 0);
                 }
                 std::vector<std::pair<std::string, std::string>> hdrs;
                 if (!api_key.empty()) hdrs.push_back({"Authorization", "Bearer " + api_key});
@@ -2096,7 +2157,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (res.value("ok", false) && study.contains("step_path") &&
                 study["step_path"].is_string()) {
                 const std::string step_path = study["step_path"].get<std::string>();
-                if (std::filesystem::exists(step_path) && res.contains("von_mises")) {
+                if (std::filesystem::exists(std::filesystem::u8path(step_path)) &&
+                    res.contains("von_mises")) {
                     // A STEP-backed solve always meshes the STEP with the active options;
                     // caller-supplied inline points/tets are intentionally ignored by
                     // resolve_mesh. Recover that exact cached mesh for the overlay too.
@@ -2175,7 +2237,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (res.value("ok", false) && study.contains("step_path") &&
                 study["step_path"].is_string()) {
                 const std::string step_path = study["step_path"].get<std::string>();
-                if (std::filesystem::exists(step_path) && res.contains("mode_shapes") &&
+                if (std::filesystem::exists(std::filesystem::u8path(step_path)) &&
+                    res.contains("mode_shapes") &&
                     res["mode_shapes"].is_array() && !res["mode_shapes"].empty() &&
                     res.contains("freqs_hz") && res["freqs_hz"].is_array() &&
                     !res["freqs_hz"].empty()) {
@@ -2442,7 +2505,10 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                             out_json, 0);
             }
             if (m == "doc_close")
-                return emit(json{{"closed", chudware::doc::doc_close(params.value("doc_id", std::string()))}},
+                return emit(json{{"closed", chudware::doc::doc_close(
+                                params.value("doc_id", std::string()),
+                                params.value("expected_revision", -1L),
+                                params.value("expected_metadata_revision", -1L))}},
                             out_json, 0);
             if (m == "doc_list")
                 return emit(chudware::doc::doc_list(), out_json, 0);

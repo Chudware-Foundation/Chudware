@@ -9,7 +9,6 @@
 //   - a HALF section differs from a full section (more visible geometry + the new division
 //     boundary line, D11).
 // Gated on OCCT like the other doc tests (the source compiles through the kernel).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -29,6 +28,7 @@
 #include "doc/drawing_session.h"
 #include "doc/annot_draw.h"
 #include "doc/export2d.h"
+#include "doc/native_policy.h"
 #include "doc/session.h"
 #include "doc/stepplus.h"
 
@@ -1426,6 +1426,41 @@ TEST_CASE("Multi-sheet drawing tables and extended title data survive and export
         std::filesystem::remove(output.get<std::string>(), ec);
     doc::drawing_close(restored.at("doc_id").get<std::string>());
     doc::drawing_close(did);
+}
+
+TEST_CASE("Drawing exports write to the requested UTF-8 folder and filenames") {
+    namespace fs = std::filesystem;
+    using doc::native_policy::path_utf8;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = fs::temp_directory_path() / ("chudware_drawing_" + std::to_string(stamp));
+    const auto folder = root / fs::u8path("Café Ω 工装");
+    const auto src = make_block();
+    const auto did = doc::drawing_new(json::object(), json::object(), "Plate", src)
+                         .at("doc_id").get<std::string>();
+    doc::drawing_add_view(did, "base", "front", "s1", json(1.0),
+                          json::array({120.0, 140.0}), json(false));
+    for (const std::string fmt : {"dxf", "dwg", "pdf", "svg"}) {
+        CAPTURE(fmt);
+        const auto file = folder / fs::u8path("板 Ø5 #2." + fmt);
+        const auto result = doc::export_drawing(did, path_utf8(file), fmt);
+        CHECK(result.at("path") == path_utf8(file));
+        REQUIRE(fs::is_regular_file(file));
+        CHECK(fs::file_size(file) > 0);
+    }
+    doc::drawing_add_sheet(did, "A4", "Details");
+    const auto svg = folder / fs::u8path("組立.svg");
+    const auto pages = doc::export_drawing(did, path_utf8(svg), "svg").at("paths");
+    REQUIRE(pages.size() == 2);
+    for (int i = 0; i < 2; ++i) {
+        const auto page = folder / fs::u8path("組立_s" + std::to_string(i + 1) + ".svg");
+        CHECK(pages.at(i) == path_utf8(page));
+        REQUIRE(fs::is_regular_file(page));
+        CHECK(fs::file_size(page) > 0);
+    }
+    doc::drawing_close(did);
+    doc::doc_close(src);
+    std::error_code ec;
+    fs::remove_all(root, ec);
 }
 
 TEST_CASE("Jogged multi-plane section cut is refused instead of approximated") {

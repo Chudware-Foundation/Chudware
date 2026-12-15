@@ -1198,8 +1198,14 @@ library and a material-aware feeds-&-speeds engine, posted to controller G-code.
 TYPICAL LOOP
   1. cam_new_job("Bracket", post="grbl")            create the job (pick a post dialect).
   2. cam_add_tool(number=1, type="endmill_flat", diameter=6, flutes=3)   build a tool library.
-  3. cam_extract(kind="all")  OR  cam_extract(kind="stock"|"holes"|"section"|"mesh")
+  3. cam_extract(kind="all")  OR  cam_extract(kind="stock"|"holes"|"pockets"|"section"|"mesh")
      pull stock bounds, a mesh, planar regions, and drill points FROM THE CURRENT PART.
+     For drilling from +Z, use only holes with top_accessible=true. Group them by diameter
+     and bottom Z (z - depth). The points list excludes blocked and tilted holes. Review
+     tool reach, holder and fixture clearance separately. Reorient for other setups.
+     For pocket2d/adaptive2d use kind="pockets", one operation per entry: regions=[entry],
+     heights.bottom = the entry's z (its floor). A section's regions are the part's MATERIAL,
+     so pocketing one would machine the part away.
   4. cam_add_setup(name="Op1", machine="mill3", stock=<from extract>, material="aluminum").
   5. cam_add_operation(setup_id, type=..., tool_number=..., geometry=<from extract>, ...).
         2.5D mill: face, contour2d, pocket2d (islands), slot, chamfer2d, bore2d, engrave, adaptive2d
@@ -1293,6 +1299,9 @@ DELIVERABLES (export_drawing)
   - DWG (AutoCAD R2000, written natively): the same layers/colors/text, DASHED/CENTER
     linetypes and aligned text.
   - SVG: editable paths and real text. PNG review raster via review_drawing.
+  - If a model reference breaks, the sheet shows STALE in place of the measurement.
+    Export stops on that sheet. Restore the reference or remove and recreate the annotation
+    using its sheet, view and annotation IDs. Review the corrected drawing before retrying.
   - A non-release draft may be exported after review without audit; identify it as a draft.
     For release, audit_drawing against real manufacturing requirements; empty specs refuse.
     It also derives bore and feature-dimension requirements from the live model, audits every
@@ -2128,7 +2137,10 @@ def cad_guide_text(topic: str = "") -> str:
             "board without overwriting an existing file.\n"
             "ecad_run_erc and ecad_run_drc use KiCad's authoritative checks; "
             "ecad_export, ecad_bom, ecad_plot, netlist file export and ecad_to_3d "
-            "use kicad-cli for outputs. Chudware retains circuit and bus simulation, "
+            "use kicad-cli for outputs. Schematic BOMs include MPN. Resolve conflicting "
+            "MPN fields on a symbol before export and verify blank part numbers before "
+            "ordering. A board without a sibling schematic gives a position list. "
+            "Chudware retains circuit and bus simulation, "
             "autorouting, placement, AI design and engineering analyses. "
             "ecad_simulate defaults to netlist_source='native'; select "
             "netlist_source='kicad' for KiCad-exported SPICE models and includes "

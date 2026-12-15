@@ -40,9 +40,54 @@ def worker_activity() -> dict:
     return {"by_kind": {"gaussian_jobs": len(children)}, "processes": children}
 
 
+@contextmanager
+def _windows_record_lock(path: Path):
+    # An open poller can deny os.replace and an open during replacement can
+    # itself fail. Coordinate across workers without writing to read-only
+    # session directories. Keep JSON conversion and fsync outside this lock.
+    import _winapi
+    import hashlib
+
+    key = os.fsencode(os.path.normcase(os.path.abspath(path)))
+    name = "Local\\Chudware.Record." + hashlib.sha256(key).hexdigest()
+    handle = _winapi.CreateMutexW(0, False, name)
+    try:
+        wait = _winapi.WaitForSingleObject(handle, 5000)
+        if wait not in (_winapi.WAIT_OBJECT_0, _winapi.WAIT_ABANDONED_0):
+            raise TimeoutError("Timed out waiting for the session record")
+        try:
+            yield
+        finally:
+            _winapi.ReleaseMutex(handle)
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+_record_lock = _windows_record_lock if os.name == "nt" else None
+
+
+def _record_io(path: Path, operation, *args, **kwargs):
+    if _record_lock is None:
+        return operation(*args, **kwargs)
+    for attempt in range(9):
+        try:
+            with _record_lock(path):
+                return operation(*args, **kwargs)
+        except PermissionError as exc:
+            # External viewers can still be reading. CRT opens report errno
+            # without a winerror, while replace reports access denied or sharing.
+            if attempt == 8 or getattr(exc, "winerror", None) not in (None, 5, 32):
+                raise
+            time.sleep(0.001 * (2 ** attempt))
+
+
+def _read_record(path: Path):
+    return json.loads(_record_io(path, path.read_text, encoding="utf-8"))
+
+
 def _read(path: Path) -> dict:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = _read_record(path)
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -56,7 +101,7 @@ def _atomic(path: Path, value: dict) -> None:
             json.dump(value, stream, allow_nan=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
+        _record_io(path, os.replace, tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)
 

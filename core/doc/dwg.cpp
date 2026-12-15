@@ -27,6 +27,7 @@
 
 #include "doc/dwg_write.h"  // build_dwg: the native R2000 encoder
 #include "doc/formats.h"    // dxf_entity_count: re-read check of the written DWG
+#include "doc/native_policy.h"
 
 namespace chudware::doc {
 
@@ -98,8 +99,10 @@ bool is_executable(const fs::path& p) {
 fs::path unique_sibling(const fs::path& target, const std::string& tag) {
     std::random_device random;
     const auto nonce = (static_cast<std::uint64_t>(random()) << 32) ^ random();
-    return target.parent_path() /
-           ("." + target.filename().string() + "." + tag + "-" + std::to_string(nonce));
+    fs::path name(".");
+    name += target.filename();
+    name += "." + tag + "-" + std::to_string(nonce);
+    return target.parent_path() / name;
 }
 
 }  // namespace
@@ -114,7 +117,7 @@ std::string libredwg_tool(const std::string& name) {
             if (end == std::string::npos) end = dirs.size();
             if (end > start) {
                 const fs::path candidate = fs::path(dirs.substr(start, end - start)) / exe;
-                if (is_executable(candidate)) return candidate.string();
+                if (is_executable(candidate)) return native_policy::path_utf8(candidate);
             }
             start = end + 1;
         }
@@ -122,7 +125,7 @@ std::string libredwg_tool(const std::string& name) {
     const fs::path root = chudware_data_root();
     if (!root.empty()) {
         const fs::path managed = root / "tools" / "libredwg" / "bin" / exe;
-        if (is_executable(managed)) return managed.string();
+        if (is_executable(managed)) return native_policy::path_utf8(managed);
     }
     return std::string();
 }
@@ -195,7 +198,8 @@ std::string write_dwg(const std::string& path, const DxfDocument& doc) {
     if (image.entities == 0)
         throw std::runtime_error("write_dwg: no geometry to export (all layers empty)");
 
-    const fs::path target = fs::absolute(fs::path(path));
+    using native_policy::path_utf8;
+    const fs::path target = fs::absolute(fs::u8path(path));
     std::error_code ec;
     if (target.has_parent_path()) fs::create_directories(target.parent_path(), ec);
     const fs::path staged = unique_sibling(target, "dwg");
@@ -212,16 +216,16 @@ std::string write_dwg(const std::string& path, const DxfDocument& doc) {
         out.close();
         if (!out) {
             cleanup();
-            throw std::runtime_error("write_dwg: cannot write " + staged.string());
+            throw std::runtime_error("write_dwg: cannot write " + path_utf8(staged));
         }
     }
     // Independent re-read when LibreDWG's reader is installed: every entity must come back.
     // Writing itself never depends on it.
     if (!libredwg_tool("dwg2dxf").empty()) {
         std::size_t read_back = 0;
-        if (run_libredwg("dwg2dxf", {"-y", "-o", check.string(), staged.string()})) {
+        if (run_libredwg("dwg2dxf", {"-y", "-o", path_utf8(check), path_utf8(staged)})) {
             try {
-                read_back = dxf_entity_count(check.string());
+                read_back = dxf_entity_count(path_utf8(check));
             } catch (const std::exception&) {
                 read_back = 0;
             }
@@ -231,7 +235,7 @@ std::string write_dwg(const std::string& path, const DxfDocument& doc) {
             throw std::runtime_error("write_dwg: the written DWG re-reads (LibreDWG dwg2dxf) with " +
                                      std::to_string(read_back) + " of " +
                                      std::to_string(image.entities) + " entities; refusing " +
-                                     target.string());
+                                     path_utf8(target));
         }
     }
 #ifdef _WIN32
@@ -245,7 +249,7 @@ std::string write_dwg(const std::string& path, const DxfDocument& doc) {
     }
     std::error_code e;
     fs::remove(check, e);
-    return target.string();
+    return path_utf8(target);
 }
 
 }  // namespace chudware::doc

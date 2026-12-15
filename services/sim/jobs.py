@@ -70,6 +70,8 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -162,8 +164,17 @@ def _db_path() -> Path:
     return jobs_dir() / "jobs.sqlite"
 
 
-def _db() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(_db_path()), timeout=15.0)
+@contextmanager
+def _db() -> Iterator[sqlite3.Connection]:
+    # The connection context manager commits or rolls back but doesn't close.
+    # Close even on setup errors so Windows can release the registry and WAL.
+    with closing(sqlite3.connect(str(_db_path()), timeout=15.0)) as conn:
+        _prepare_registry(conn)
+        with conn:
+            yield conn
+
+
+def _prepare_registry(conn: sqlite3.Connection) -> None:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=15000")
@@ -182,7 +193,6 @@ def _db() -> sqlite3.Connection:
             for name in ("owner", "storage_dir"):
                 if name not in columns:
                     conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT")
-    return conn
 
 
 def _set(job_id: str, **cols: Any) -> None:
@@ -1027,7 +1037,7 @@ def worker_activity() -> dict:
         return {"by_kind": {"simulation_jobs": 0}, "processes": []}
     if database.is_symlink():
         raise RuntimeError("simulation_registry_unsafe")
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.1) as conn:
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT state,pid,pgid,proc_key FROM jobs WHERE owner IS ?",

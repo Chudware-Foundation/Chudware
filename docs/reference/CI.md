@@ -15,11 +15,12 @@ the complete application image through its own Fedora-based Dockerfile.
 |---|---|---|
 | `fast-gate.yml` | Every pull request, push to `master`, manual | Runs `scripts/check.py` (source-level audits) on Linux and Windows with the audit packages pinned in `requirements.txt`. |
 | `linux-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Runs the strict Linux gate in Fedora 44. It builds the core and host GUI with the pinned CEF SDK, checks CTest labels, runs core CTest by suite, the service suites, modeling battery and smokes, then host GUI CTest and gateway, demo and deployment pytest. |
-| `windows-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Builds `windows-occt` without LTO and the host GUI against the pinned CEF SDK, then runs every core and host CTest. The parallel `Windows suites (Python)` job runs `scripts/test_lite.py --suite` for `sim,platform,mesh_fea,geom` against `libchudware.dll` and `chudware-hostd.exe`. Either job failing fails the workflow. A separate job compiles the installer scripts with a stub payload. |
+| `windows-gate.yml` | Pull request or push to `master` that changes anything outside `website/`, manual | Builds `windows-occt` without LTO and the host GUI with both CEF and WebView2. Runs the core and host CTest suites and the WebView2 browser test. The parallel `Windows suites (Python)` job runs `scripts/test_lite.py --suite` for `sim,platform,mesh_fea,geom` against `libchudware.dll` and `chudware-hostd.exe`. A separate job checks the installer scripts and Store packaging. All three jobs must pass. |
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release. See [RELEASING.md](RELEASING.md). |
-| `self-host.yml` | Pull request or push to `master` that changes anything outside `website/`, push of a `v*` tag, manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
+| `store-check.yml` | Called by `release.yml` for `v*-store.N` tags, manual for an existing run | Installs a signed copy of the `microsoft-store-msix` artifact on a clean `windows-2025` machine, starts and uninstalls it, and runs the Windows App Certification Kit. |
+| `self-host.yml` | Pull request or push to `master` that changes anything outside `website/`, push of a `v*` tag excluding `v*-store.*`, manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
 The Windows native and Python jobs build the core independently. The native
 gates omit release packaging and signing. `release.yml` packages
@@ -99,6 +100,7 @@ read-only token and cannot reach any of the values below.
 |---|---|---|---|
 | `CHUDWARE_RELEASE_SIGNING_KEY` | Secret (required for releases) | `release.yml` | Base64 32-byte Ed25519 seed of release key `release-ci-v1`. Signs payload manifests and update manifests. `release.yml` also accepts the same seed under its earlier name, `CHUDWARE_RELEASE_CI_KEY`. |
 | `CHUDWARE_WINDOWS_CERTIFICATE`, `CHUDWARE_WINDOWS_CERTIFICATE_PASSWORD` | Secrets (optional) | `release.yml` | Base64 PFX and its password for Authenticode signing of the installer and MSI. |
+| `MS_STORE_PACKAGE_NAME`, `MS_STORE_PUBLISHER`, `MS_STORE_PUBLISHER_DISPLAY_NAME` | Variables (optional) | `release.yml` | Partner Center [product identity](PACKAGING_WINDOWS.md#microsoft-store-releases). Required by `v*-store.N` tags, which build the MSIX upload artifact. |
 | `CHUDWARE_MACOS_CERTIFICATE`, `CHUDWARE_MACOS_CERTIFICATE_PASSWORD` | Secrets (optional) | `release.yml` | Base64 `.p12` with a Developer ID Application identity, and its password. |
 | `CHUDWARE_NOTARY_APPLE_ID`, `CHUDWARE_NOTARY_TEAM_ID`, `CHUDWARE_NOTARY_PASSWORD` | Secrets (optional) | `release.yml` | Apple ID, team ID and app-specific password for notarization. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Secrets | `site-build.yml` | Cloudflare Pages deployment of chudware.com. |
@@ -177,6 +179,8 @@ local isolated suite runs use testbox.
 The gates build Windows without LTO; only `release.yml` links the Windows engine
 with LTO, on the owner's build machine. `release.yml` compiles the two Windows
 Python sidecars as their own jobs, and the Windows job stages them.
+Microsoft Store tags (`v*-store.N`) are the exception: their Windows jobs run on
+`windows-2025` without LTO, and `store-check.yml` then tests the package.
 
 ## Release build machines
 

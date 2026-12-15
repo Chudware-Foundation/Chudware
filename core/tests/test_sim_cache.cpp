@@ -220,7 +220,7 @@ struct CacheSidecarGuard {
     explicit CacheSidecarGuard(const fs::path& path) : dir(path) {
         std::error_code ec;
         fs::remove_all(dir, ec);
-        chudware::sim::cache::set_sidecar_dir(dir.string());
+        chudware::sim::cache::set_sidecar_dir(chudware::doc::native_policy::path_utf8(dir));
         chudware::sim::cache::clear();
     }
     ~CacheSidecarGuard() {
@@ -319,14 +319,15 @@ TEST_CASE("sim_cache: FEA static HIT / MISS / wall-times") {
 // reported peak is evidence only if the file it ships with can reproduce it.
 TEST_CASE("static evidence: the .vtu carries the mask that produced the reported peak") {
     chudware::sim::cache::clear();
-    const fs::path vtu = tmp_path("reduction_evidence.vtu");
+    const fs::path vtu = fs::temp_directory_path() / fs::u8path(u8"chudware_reduction_力-λ.vtu");
     std::error_code ec;
     fs::remove(vtu, ec);
 
-    const json study = beam_static_study(vtu.string());
+    const auto requested = chudware::doc::native_policy::path_utf8(vtu);
+    const json study = beam_static_study(requested);
     const json result = chudware::sim::fea_run_static(study);
     REQUIRE_MESSAGE(result.value("ok", false), result.value("error", std::string()));
-    REQUIRE(result.value("vtu_path", std::string()) == vtu.string());
+    REQUIRE(result.value("vtu_path", std::string()) == requested);
     REQUIRE(fs::exists(vtu));
 
     std::ifstream in(vtu);
@@ -1150,6 +1151,33 @@ TEST_CASE("sim_cache: hash is stable and kind-scoped") {
     CHECK(chudware::sim::cache::hash_fea_study(Kind::FeaStatic, s) != a);
 }
 
+TEST_CASE("sim_cache: geometry identity and disk reuse survive UTF-8 paths") {
+    namespace cache = chudware::sim::cache;
+    using chudware::doc::native_policy::path_utf8;
+    NativeFileFixture fixture;
+    CacheSidecarGuard sidecars(fixture.root / fs::u8path(u8"cache-測定"));
+    const auto plain = fixture.root / "plain.step";
+    const auto other = fixture.root / fs::u8path(u8"éprouvette-工装.step");
+    { std::ofstream(plain) << "first geometry"; }
+    fs::copy_file(plain, other);
+    auto key = [&](const fs::path& path) {
+        return cache::hash_fea_study(Kind::FeaStatic, {{"step_path", path_utf8(path)}});
+    };
+    const auto hash = key(plain);
+    REQUIRE_FALSE(hash.empty());
+    CHECK(key(other) == hash);
+    REQUIRE(cache::store(Kind::FeaStatic, hash, json{{"value", 17}}));
+    cache::clear();
+    REQUIRE(fs::is_directory(sidecars.dir));
+    const auto hit = cache::lookup(Kind::FeaStatic, key(other));
+    REQUIRE(hit.hit);
+    CHECK(hit.result.at("value") == 17);
+    { std::ofstream(other) << "second geometry"; }
+    CHECK_FALSE(key(other).empty());
+    CHECK(key(other) != hash);
+    CHECK_FALSE(cache::lookup(Kind::FeaStatic, key(other)).hit);
+}
+
 TEST_CASE("sim_cache: selected solver and iterative limits cannot reuse another result") {
     EnvGuard backend("CHUDWARE_FEA_SOLVER");
     EnvGuard limit("CHUDWARE_FEA_ICCG_MAX_ITERATIONS");
@@ -1397,9 +1425,9 @@ TEST_CASE("FEA system exports enforce root references before warm result-cache r
     REQUIRE(fs::create_directory(work));
     NumericalRootPolicyGuard policy("");
     CacheSidecarGuard sidecars(fixture.root / "cache");
-    const fs::path desktop_export = work / "desktop.json";
+    const fs::path desktop_export = work / fs::u8path(u8"desk-解析.json");
     json study = cube_static_study();
-    study["export_system_path"] = desktop_export.string();
+    study["export_system_path"] = chudware::doc::native_policy::path_utf8(desktop_export);
     const auto desktop = chudware::sim::fea_run_static(study);
     REQUIRE_MESSAGE(desktop.value("ok", false), desktop.dump());
     const std::string desktop_bytes = native_file_bytes(desktop_export);

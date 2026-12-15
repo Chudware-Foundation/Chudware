@@ -114,6 +114,7 @@
     ],
     "cam_mfg": [
       "cam",
+      "cam_extract",
       "cam_processes",
       "dfm",
       "test_device_lane",
@@ -168,7 +169,8 @@
     ],
     "agent": [
       "agent",
-      "agent_auth"
+      "agent_auth",
+      "config_secrets"
     ],
     "parts": [
       "materials",
@@ -256,10 +258,12 @@
       "test_cef_trace_disabled",
       "test_cef_trace_explicit_opt_in",
       "test_external_open",
+      "test_file_portal",
       "test_mcp_clients",
       "test_security",
       "test_updater",
       "test_updater_https",
+      "test_webview2_browser",
       "test_worker_control",
       "test_worker_long_run"
     ],

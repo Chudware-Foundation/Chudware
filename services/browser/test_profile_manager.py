@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import json
+import os
+
 import pytest
 
 
@@ -149,6 +152,20 @@ def test_status_probe_holds_lock_through_metadata_commit(
     finally:
         lock.release()
     assert profiles.load_meta("vendor") == {}
+
+
+def test_staged_cookies_are_encrypted_on_windows_and_read_back(profile_store):
+    from services.browser import profiles
+
+    jar = [{"name": "sid", "value": "fake-cookie-secret"}]
+    profiles.save_session_cookies("vendor", jar)
+    sidecar = profiles._cookie_sidecar_path("vendor")
+    assert ("fake-cookie-secret" in sidecar.read_text(encoding="utf-8")) == (os.name != "nt")
+    assert profiles.consume_session_cookies("vendor") == jar
+    assert not sidecar.exists()
+
+    sidecar.write_text(json.dumps(jar), encoding="utf-8")  # left by an earlier version
+    assert profiles.consume_session_cookies("vendor") == jar
 
 
 def test_dot_slugs_are_rejected_before_profile_storage_is_touched(profile_store):

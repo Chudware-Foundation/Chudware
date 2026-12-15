@@ -1,5 +1,4 @@
 // Document-native mesh references are display-only, self-contained attachments.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>

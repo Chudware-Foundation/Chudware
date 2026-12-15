@@ -19,7 +19,7 @@ import time
 import uuid
 from urllib.parse import parse_qs, urlparse
 
-from services import file_lock, paths
+from services import config_secrets, file_lock, paths
 
 
 # ── PKCE (96-byte verifier to match reference clients) ──────────────────────
@@ -267,7 +267,7 @@ def _load_cfg() -> dict:
     if paths.CONFIG.exists():
         _secure_perms(paths.CONFIG)
         try:
-            return json.loads(file_lock.read_text(paths.CONFIG))
+            return config_secrets.loads(file_lock.read_text(paths.CONFIG))
         except Exception:
             return {}
     return {}
@@ -280,7 +280,7 @@ def _write_cfg(cfg: dict) -> None:
     # lock is ever unavailable a shared ".tmp" lets two writers publish each other's
     # half-written file — with OAuth tokens in it.
     tmp = paths.CONFIG.with_name("%s.tmp.%d" % (paths.CONFIG.name, os.getpid()))
-    data = json.dumps(cfg, indent=2)
+    data = config_secrets.dumps(cfg, paths.CONFIG, indent=2)
     tmp.write_text(data, encoding="utf-8")
     # OAuth tokens for every provider live in here — never world/group readable.
     _secure_perms(tmp)

@@ -7,6 +7,7 @@ harmless CMake markers stay inside disposable temporary directories.
 """
 
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -115,11 +116,14 @@ class NativeArchiveTests(unittest.TestCase):
             marker = directory / "executed.marker"
             tracked = source / "CMakeLists.txt"
             tracked.write_text(f'file(WRITE {cmake_quote(marker)} "reviewed fixture")\n')
+            header = source / "include" / "sample.h"
+            header.parent.mkdir()
+            header.write_text("static const int value = 1;\n")
             def git(*args):
                 return subprocess.run(["git", "-c", "commit.gpgsign=false", "-C", str(source), *args],
                                       check=True, capture_output=True, text=True, timeout=20).stdout.strip()
             git("init")
-            git("add", "CMakeLists.txt")
+            git("add", "CMakeLists.txt", "include/sample.h")
             git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                 "commit", "-m", "Disposable inert source")
             commit = git("rev-parse", "HEAD")
@@ -131,6 +135,20 @@ class NativeArchiveTests(unittest.TestCase):
             result = self.run_cmake(directory, script)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(marker.read_text(), "reviewed fixture")
+            published = materialized / "include" / "sample.h"
+            self.assertEqual(published.read_bytes(), header.read_bytes())
+            # A warm configure must preserve timestamps of verified headers, but
+            # repair a changed file even when its length and timestamp match.
+            os.utime(published, (1000000000, 1000000000))
+            stamp = published.stat().st_mtime_ns
+            result = self.run_cmake(directory, script)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(published.stat().st_mtime_ns, stamp)
+            published.write_bytes(header.read_bytes().replace(b"1", b"2"))
+            os.utime(published, ns=(stamp, stamp))
+            result = self.run_cmake(directory, script)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(published.read_bytes(), header.read_bytes())
             marker.unlink()
             tracked.write_text(f'file(WRITE {cmake_quote(marker)} "untrusted source")\n')
             result = self.run_cmake(directory, script)
@@ -191,10 +209,13 @@ class PowerShellCefTests(unittest.TestCase):
             dll = directory / "cef_binary_149.0.6+g0d0eeb6+chromium-149.0.7827.201_windows64_minimal/Release/libcef.dll"
             dll.parent.mkdir(parents=True)
             dll.write_bytes(b"do not load")
+            # Let the selected shell load its own built-in modules. Python may
+            # have inherited PowerShell 7's module path for Windows PowerShell 5.
+            env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
             result = subprocess.run([POWERSHELL, "-NoProfile", "-File",
                                      str(ROOT / "scripts/fetch_cef_windows.ps1"),
                                      "-DestinationRoot", str(directory), "-Offline"],
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, text=True, timeout=30, env=env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("SHA-256 mismatch", result.stderr)
             self.assertEqual(dll.read_bytes(), b"do not load")

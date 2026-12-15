@@ -6,6 +6,8 @@ Run with the release Python, whose installed packages are the ones inside the si
     collect_licenses.py --build-dir build/windows-occt --host-build-dir host/build-win \\
         --cef-dir <CEF SDK> --out <host bin>/licenses
 
+Leave --cef-dir out for a host built with WebView2 instead of CEF (the Microsoft Store build).
+
 The Linux packages also carry libraries of the build host's distribution. List the files they
 were copied from in --system-libs, one path per line; the RPM database names their licences.
 
@@ -26,7 +28,7 @@ LICENSE_NAME = re.compile(r"^(licen[cs]e|copying|notice|thirdpartynotices|occt_l
 SOURCE_SUFFIXES = {".py", ".pyc", ".c", ".h", ".cpp", ".hpp", ".js", ".ts"}
 # The only members of the OCCT third-party pack the installer ships.
 OCCT_PACK = ("ffmpeg", "freeimage", "freetype", "jemalloc", "openvr", "tbb")
-REQUIRED = ("cef", "opencascade", "lib3mf", "onnxruntime", "imgui", "glfw", "eigen", "opennurbs",
+REQUIRED = ("opencascade", "lib3mf", "onnxruntime", "imgui", "glfw", "eigen", "opennurbs",
             "python/numpy")
 REQUIRED_WINDOWS = ("freeimage", "freetype", "tbb", "ffmpeg", "jemalloc", "openvr")
 # Upstream's OCCT pack and lib3mf archive leave these texts out, so they are kept here.
@@ -96,7 +98,7 @@ def collect_system(libraries: list[Path], out: Path) -> None:
                          "install them with their documentation (dnf --setopt=tsflags=)")
 
 
-def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path,
+def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path | None, out: Path,
             system_libraries: list[Path] | None = None) -> None:
     if out.exists():
         shutil.rmtree(out)
@@ -111,8 +113,9 @@ def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path,
             copy_texts(directory, out / name)
             for text in directory.glob("license-*.txt"):  # FreeImage's naming
                 add_text(text, out / name)
-    for name in ("LICENSE.txt", "CREDITS.html"):
-        add_text(cef_dir / name, out / "cef")
+    if cef_dir is not None:
+        for name in ("LICENSE.txt", "CREDITS.html"):
+            add_text(cef_dir / name, out / "cef")
     if system_libraries is not None:
         collect_system(system_libraries, out)
     for directory in sorted(REPO_TEXTS.iterdir()):
@@ -132,6 +135,7 @@ def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path,
                     and "_vendor" not in entry.parts):
                 add_text(path, out / "python" / name)
     required = REQUIRED if system_libraries is not None else REQUIRED + REQUIRED_WINDOWS
+    required += ("webview2" if cef_dir is None else "cef",)
     missing = [name for name in required if not any((out / name).glob("*"))]
     if missing:
         raise SystemExit(f"no licence text found for: {', '.join(missing)}")
@@ -140,8 +144,9 @@ def collect(build_dir: Path, host_build_dir: Path, cef_dir: Path, out: Path,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("--build-dir", "--host-build-dir", "--cef-dir", "--out"):
+    for option in ("--build-dir", "--host-build-dir", "--out"):
         parser.add_argument(option, type=Path, required=True)
+    parser.add_argument("--cef-dir", type=Path)
     parser.add_argument("--system-libs", type=Path)
     args = parser.parse_args()
     libraries = None if args.system_libs is None else [

@@ -28,11 +28,13 @@
 
 #include "geom/booleans.h"  // unify_same_domain (merge the flat blank's coplanar faces)
 
+#include "doc/annot_draw.h"
 #include "doc/document.h"
 #include "doc/drawing.h"
 #include "doc/drawing_session.h"  // drawing_get (stateful export_drawing)
 #include "doc/dwg.h"
 #include "doc/dxf.h"
+#include "doc/native_policy.h"
 #include "doc/pdfvec.h"
 #include "doc/svgvec.h"
 #include "doc/session.h"  // OpError, doc_flat_export_snapshot
@@ -448,7 +450,27 @@ json export_drawing_selected(const std::string& doc_id, const std::string& path,
     json sheet_ids = json::array();
     json sheet_sizes = json::array();
     for (const json* sheet : selected) {
-        SheetPage page{sheet->value("id", std::string()), pool_drawing_sheet(*sheet)};
+        // Check every selected page before opening any output, including multi-file SVG.
+        const std::string sheet_id = sheet->value("id", std::string());
+        if (auto views = sheet->find("views"); views != sheet->end() && views->is_array()) {
+            for (const json& view : *views) {
+                auto anns = view.find("annotations");
+                if (anns == view.end() || !anns->is_array()) continue;
+                for (const json& ann : *anns) {
+                    if (!lost_annotation_reference(ann)) continue;
+                    const std::string view_id = view.value("view_id", std::string());
+                    const std::string id = ann.value("id", std::string());
+                    throw OpError("export_failed",
+                                  "Stale drawing annotation " + id + " in " + view_id +
+                                      " on sheet " + sheet_id + ". Restore its model reference "
+                                      "or remove and recreate the annotation before exporting.",
+                                  {{"doc_id", doc_id}, {"sheet_id", sheet_id}, {"view_id", view_id},
+                                   {"annotation_id", id}, {"reason", ann.value("stale_reason",
+                                                                               "unresolved reference")}});
+                }
+            }
+        }
+        SheetPage page{sheet_id, pool_drawing_sheet(*sheet)};
         visible_count += static_cast<int>(page.ink.visible.thick.size());
         hidden_count += static_cast<int>(page.ink.hidden.dashed.size());
         annotation_count += page.ink.annotation_count;
@@ -466,18 +488,18 @@ json export_drawing_selected(const std::string& doc_id, const std::string& path,
         if (fmt == "pdf") {
             out_path = write_pdf(path, inks);
         } else if (fmt == "svg") {
-            const std::filesystem::path requested(path);
+            const auto requested = std::filesystem::u8path(path);
             for (std::size_t i = 0; i < pages.size(); ++i) {
                 std::filesystem::path target = requested;
                 if (pages.size() > 1) {
-                    std::string stem =
-                        requested.extension() == ".svg" ? requested.stem().string()
-                                                         : requested.filename().string();
+                    auto stem = requested.extension() == ".svg" ? requested.stem()
+                                                                : requested.filename();
                     std::string sheet_id =
                         pages[i].id.empty() ? "s" + std::to_string(i + 1) : pages[i].id;
-                    target = requested.parent_path() / (stem + "_" + sheet_id + ".svg");
+                    stem += std::filesystem::u8path("_" + sheet_id + ".svg");
+                    target = requested.parent_path() / stem;
                 }
-                out_paths.push_back(write_svg(target.string(), pages[i].ink));
+                out_paths.push_back(write_svg(native_policy::path_utf8(target), pages[i].ink));
             }
             out_path = out_paths.front().get<std::string>();
         } else {

@@ -78,16 +78,8 @@ FORBIDDEN_RUNTIME_DIRS = {
 }
 REQUIRED_WINDOWS_RUNTIME = (
     "chudware.exe",
-    "chudware_cef_helper.exe",
     # Runs fillets and self-intersection checks outside the engine's process.
     "chudware-shape-build-worker.exe",
-    "libcef.dll",
-    "chrome_elf.dll",
-    "icudtl.dat",
-    "v8_context_snapshot.bin",
-    "resources.pak",
-    "chrome_100_percent.pak",
-    "chrome_200_percent.pak",
     # The Visual C++ runtime; a clean Windows does not have it.
     "msvcp140.dll",
     "msvcp140_1.dll",
@@ -95,6 +87,30 @@ REQUIRED_WINDOWS_RUNTIME = (
     "vcomp140.dll",
     "vcruntime140.dll",
     "vcruntime140_1.dll",
+)
+# The bundled Chromium (CEF), with its locales/ folder. Every payload must contain it except
+# the Microsoft Store's, which uses the system's WebView2 runtime (--no-bundled-browser).
+REQUIRED_WINDOWS_BROWSER = (
+    "chudware_cef_helper.exe",
+    "libcef.dll",
+    "chrome_elf.dll",
+    "icudtl.dat",
+    "v8_context_snapshot.bin",
+    "resources.pak",
+    "chrome_100_percent.pak",
+    "chrome_200_percent.pak",
+)
+# What else a CEF build puts beside the program.
+OPTIONAL_WINDOWS_BROWSER = (
+    "d3dcompiler_47.dll",
+    "dxcompiler.dll",
+    "dxil.dll",
+    "libegl.dll",
+    "libglesv2.dll",
+    "snapshot_blob.bin",
+    "vk_swiftshader.dll",
+    "vk_swiftshader_icd.json",
+    "vulkan-1.dll",
 )
 HOSTD_EXE_CANDIDATES = (
     REPO / "build" / "windows-occt" / "bin" / "chudware-hostd.exe",
@@ -157,24 +173,34 @@ def stage_compiled_payload(
     worker_bin: Path,
     mcp_bin: Path,
     uninstall_helper_bin: Path,
+    bundled_browser: bool = True,
 ) -> None:
     """Stage the complete CMake-produced GUI runtime plus protected sidecars."""
     runtime_root = host_bin.parent
-    missing = [
-        name for name in REQUIRED_WINDOWS_RUNTIME if not (runtime_root / name).is_file()
-    ]
+    required = REQUIRED_WINDOWS_RUNTIME + (REQUIRED_WINDOWS_BROWSER if bundled_browser else ())
+    missing = [name for name in required if not (runtime_root / name).is_file()]
     locales = runtime_root / "locales"
     assets = runtime_root / "assets"
     if (
         missing
         or not assets.is_dir()
-        or not locales.is_dir()
-        or not any(locales.glob("*.pak"))
+        or (bundled_browser and not any(locales.glob("*.pak")))
     ):
         details = ", ".join(missing) or "assets/locales closure"
         raise RuntimeError(
             f"incomplete Windows GUI runtime beside {host_bin}: {details}"
         )
+    if not bundled_browser:
+        names = {*REQUIRED_WINDOWS_BROWSER, *OPTIONAL_WINDOWS_BROWSER, "locales", "swiftshader"}
+        found = sorted(
+            path.relative_to(runtime_root).as_posix()
+            for path in runtime_root.rglob("*")
+            if path.name.lower() in names
+        )
+        if found:
+            raise RuntimeError(
+                f"bundled browser files beside {host_bin}: {', '.join(found)}"
+            )
     for source in sorted(runtime_root.rglob("*")):
         relative = source.relative_to(runtime_root)
         if source.is_symlink():
@@ -216,6 +242,7 @@ def build(
     worker_bin: Path | None,
     mcp_bin: Path | None,
     uninstall_helper_bin: Path | None,
+    bundled_browser: bool = True,
     platform: str = "windows",
     arch: str = "x86_64",
 ) -> dict[str, Any]:
@@ -253,6 +280,7 @@ def build(
         worker_bin=worker_bin,
         uninstall_helper_bin=uninstall_helper_bin,
         mcp_bin=mcp_bin,
+        bundled_browser=bundled_browser,
     )
     shutil.copy2(REPO / "services" / "installer" / "install.ps1", dst / "install.ps1")
 
@@ -533,6 +561,11 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="stage/finalize the payload without invoking Inno Setup",
     )
+    ap.add_argument(
+        "--no-bundled-browser",
+        action="store_true",
+        help="stage a WebView2 host (Microsoft Store); fails if any CEF file is present",
+    )
     phase = ap.add_mutually_exclusive_group()
     phase.add_argument(
         "--prepare-signing",
@@ -623,6 +656,7 @@ def main(argv: list[str]) -> int:
                 worker_bin=args.worker_bin,
                 mcp_bin=args.mcp_bin,
                 uninstall_helper_bin=args.uninstall_helper_bin,
+                bundled_browser=not args.no_bundled_browser,
             )
             res["version"] = version
         if not args.payload_only:

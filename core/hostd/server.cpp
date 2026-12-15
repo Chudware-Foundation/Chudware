@@ -1287,7 +1287,12 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
             }
             if (!matches) { changed = true; return false; }
             json result;
-            return core::cpp_core().call("doc_close", json{{"doc_id", docId}}, result, err);
+            const bool ok = core::cpp_core().call("doc_close",
+                json{{"doc_id", docId}, {"expected_revision", revision},
+                     {"expected_metadata_revision", metadataRevision}}, result, err);
+            if (!ok && result.is_object() && result.value("code", "") == "stale_revision")
+                changed = true;
+            return ok;
         });
         if (closed) {
             if (autosave_) autosave_->onDocClosed(docId);

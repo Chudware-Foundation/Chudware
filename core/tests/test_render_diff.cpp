@@ -11,7 +11,6 @@
 // so the colour-semantics assertions are made on REAL pixels: added must show green-dominant
 // pixels, removed must show red-dominant ones. That is the only way to prove the render actually
 // drew the diff sets rather than just returning plausible volumes.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cstdint>

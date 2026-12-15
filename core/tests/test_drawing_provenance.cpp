@@ -4,7 +4,6 @@
 // projection. Built on a 100x10x40 upright plate with four identical Ø6 holes drilled along Y:
 // the four holes project as four EQUAL circles in the front view, the case a size match cannot
 // tell apart.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -14,6 +13,7 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -24,7 +24,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "doc/annot_draw.h"
 #include "doc/drawing_session.h"
+#include "doc/export2d.h"
 #include "doc/session.h"
 #include "doc/stepplus.h"
 
@@ -174,8 +176,68 @@ TEST_CASE("drawing diameter follows its model edge and reports deletion as stale
     REQUIRE(deleted.is_object());
     CHECK(deleted.at("stale").get<bool>());
     CHECK(deleted.contains("stale_reason"));
+    const auto& draw = deleted.at("draw");
+    REQUIRE(draw.at("texts").size() == 1);
+    CHECK(draw.at("texts").at(0).at("text") == "STALE");
+    CHECK(draw.at("pick").size() == 2);
+    CHECK(draw.at("segments").empty());
+    CHECK(draw.at("tris").empty());
+    CHECK(draw.at("arcs").empty());
+
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / ("stale-annotation-" + did + "-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(dir));
+    const auto existing = dir / "drawing.pdf";
+    { std::ofstream(existing) << "preserve"; }
+    for (const std::string fmt : {"pdf", "dxf", "dwg", "svg"}) {
+        CAPTURE(fmt);
+        const auto target = dir / ("drawing." + fmt);
+        try {
+            doc::export_drawing(did, target.u8string(), fmt);
+            FAIL_CHECK("export accepted a lost annotation");
+        } catch (const doc::OpError& error) {
+            CHECK(error.code == "export_failed");
+            CHECK(error.detail.at("sheet_id") == "s1");
+            CHECK(error.detail.at("view_id") == vid);
+            CHECK(error.detail.at("annotation_id") == ann_id);
+            CHECK(error.detail.at("reason") == deleted.at("stale_reason"));
+        }
+        if (fmt != "pdf") CHECK_FALSE(fs::exists(target));
+    }
+    std::string previous;
+    std::ifstream(existing) >> previous;
+    CHECK(previous == "preserve");
+
+    doc::drawing_add_sheet(did, "A3", "Independent");
+    doc::drawing_add_view(did, "base", "top", "s2", 1.0,
+                          json::array({150.0, 150.0}), nullptr);
+    const auto svg = (dir / "drawing.svg").u8string();
+    CHECK_THROWS_AS(doc::export_drawing(did, svg, "svg"), doc::OpError);
+    CHECK_FALSE(fs::exists(dir / "drawing_s1.svg"));
+    CHECK_FALSE(fs::exists(dir / "drawing_s2.svg"));
+    CHECK(doc::export_drawing_selected(did, svg, "svg", "s2").at("page_count") == 1);
+    CHECK(fs::file_size(dir / "drawing.svg") > 0);
+    doc::drawing_remove_annotation(did, vid, ann_id);
+    CHECK(doc::export_drawing(did, existing.u8string(), "pdf").at("page_count") == 2);
+    CHECK(fs::file_size(existing) > previous.size());
+    fs::remove(existing);
+    fs::remove(dir / "drawing.svg");
+    fs::remove(dir);
     CHECK(doc::drawing_close(did));
     CHECK(doc::doc_close(src));
+}
+
+TEST_CASE("free paper dimensions remain printable when they have no model reference") {
+    const json paper{{"kind", "linear_dim"}, {"stale", true}, {"text", "25"},
+                     {"a", {10, 10}}, {"b", {35, 10}}, {"pos", {22, 20}}};
+    CHECK_FALSE(doc::lost_annotation_reference(paper));
+    const auto draw = doc::compile_annotation(paper, "MMGS");
+    REQUIRE_FALSE(draw.at("texts").empty());
+    CHECK(draw.at("texts").at(0).at("text") == "25");
+    json linked = paper;
+    linked["feature_ref"] = "hole1";
+    CHECK(doc::lost_annotation_reference(linked));
 }
 
 TEST_CASE("a section view's cut pieces keep the source edge they were cut from") {

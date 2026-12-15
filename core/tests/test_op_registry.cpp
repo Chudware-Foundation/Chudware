@@ -8,7 +8,6 @@
 //
 // If you add a handler in session.cpp / ops.cpp without updating the registry,
 // the "registry ⊆ dispatch" assertion fails here.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>

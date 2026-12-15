@@ -18,6 +18,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -41,6 +42,7 @@
 #endif
 
 #include "../bootstrap.h"
+#include "util/config_secrets.h"
 #include "util/platform_paths.h"
 #include "cpp_core.h"  // in-process C++ core (libchudware) — the backend when no Python runtime
 #include "engine_backend.h"
@@ -389,13 +391,22 @@ static void copyStr(char* dst, size_t cap, const std::string& v) {
 static const char* kGlassGroupKey[] = {"global", "feature_manager", "copilot", "hud"};
 
 namespace {
+// Settings pages read this every frame and decrypting costs a system call per credential, so
+// an unchanged file returns the last result. Native callers hold ConfigWriter's mutex.
 nlohmann::json readConfigFile() {
+    static std::string lastText;
+    static nlohmann::json last;
     try {
         std::ifstream in(configPath());
-        nlohmann::json config;
         if (in) {
-            in >> config;
-            if (config.is_object()) return config;
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (text == lastText && last.is_object()) return last;
+            nlohmann::json config = nlohmann::json::parse(text);
+            if (config.is_object()) {
+                last = chudware::config_secrets::reveal(std::move(config));
+                lastText = std::move(text);
+                return last;
+            }
         }
     } catch (...) {
     }
@@ -403,7 +414,10 @@ nlohmann::json readConfigFile() {
 }
 }  // namespace
 
+static void encryptSavedCredentials();
+
 void loadSettings(Settings& s) {
+    encryptSavedCredentials();
     nlohmann::json j = readConfigJson();
     if (j.empty()) {
 #ifdef __EMSCRIPTEN__
@@ -864,6 +878,7 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
     ConfigFileLock lock(path + ".lock");
     // Re-read INSIDE the lock: anything we parsed earlier may be stale by now.
     nlohmann::json j = nlohmann::json::object();
+    nlohmann::json stored;  // the document on disk, credentials still encrypted
     bool corrupt = false;
     {
         std::ifstream in(path);
@@ -872,8 +887,10 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
                 nlohmann::json old;
                 in >> old;
                 if (in.bad()) return false;  // I/O failure is not a parse failure.
-                if (old.is_object()) j = std::move(old);
-                else corrupt = true;  // a config root must be an object
+                if (old.is_object()) {
+                    stored = std::move(old);
+                    j = chudware::config_secrets::reveal(stored);
+                } else corrupt = true;  // a config root must be an object
             } catch (const nlohmann::json::parse_error&) {
                 corrupt = true;
             } catch (...) {
@@ -920,6 +937,7 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
         appstatePersistSync();  // persist the backup itself if a subsequent write fails (IDBFS)
     }
     try {
+        const std::string data = chudware::config_secrets::seal(std::move(j), stored).dump(2);
         // Per-process tmp name: the lock already serializes well-behaved writers, but a
         // shared ".tmp" means any writer that skips the lock races us into renaming a file
         // we already moved, or publishes our half-written one.
@@ -933,7 +951,6 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
         const int tmpFd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (tmpFd < 0) return false;
-        const std::string data = j.dump(2);
         size_t written = 0;
         while (written < data.size()) {
             const ssize_t n = ::write(tmpFd, data.data() + written, data.size() - written);
@@ -948,7 +965,7 @@ static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
         {
             std::ofstream out(tmp, std::ios::trunc);
             if (!out) return false;
-            out << j.dump(2);
+            out << data;
             if (!out) return false;
         }
 #endif
@@ -1136,6 +1153,19 @@ bool flushConfigWrites() {
 #else
     return true;
 #endif
+}
+
+// Credentials that an earlier version left as plain text are encrypted once, at startup.
+static void encryptSavedCredentials() {
+    bool plaintext = false;
+    try {
+        std::ifstream in(configPath());
+        nlohmann::json stored;
+        if (in) in >> stored;
+        plaintext = chudware::config_secrets::hasPlaintext(stored);
+    } catch (...) {
+    }
+    if (plaintext) (void)writeConfigJson([](nlohmann::json&) {});
 }
 
 // j[key] as a string, or `def` when the key is absent, null or not a string. nlohmann's

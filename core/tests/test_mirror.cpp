@@ -19,7 +19,6 @@
 // The orientation WATCH-POINT: a mirror trsf is a reflection (negative determinant);
 // the mesh_volume helper uses fabs and a clean fuse confirms the reflected solid is
 // not inside-out (a bad orientation would make the fuse fail or the volume wrong).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

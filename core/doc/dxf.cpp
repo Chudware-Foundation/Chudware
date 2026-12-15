@@ -15,6 +15,7 @@
 #include <stdexcept>
 
 #include "doc/acis_write.h"  // encrypt_dxf_sat
+#include "doc/native_policy.h"
 #include "doc/sheet_ink.h"   // ink_utf8_next, ink_expand_callouts
 
 namespace chudware::doc {
@@ -1085,14 +1086,14 @@ std::string write_dxf(const std::string& path, const DxfDocument& doc) {
     const std::string text = build_dxf(doc, &n);
     if (n == 0)
         throw std::runtime_error("write_dxf: no geometry to export (all layers empty)");
-    std::filesystem::path p(path);
+    const auto p = std::filesystem::u8path(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
     if (!f) throw std::runtime_error("write_dxf: cannot open output: " + path);
     f.write(text.data(), static_cast<std::streamsize>(text.size()));
     f.close();
     if (!f) throw std::runtime_error("write_dxf: failed writing output: " + path);
-    return std::filesystem::absolute(p).string();
+    return native_policy::path_utf8(std::filesystem::absolute(p));
 }
 
 }  // namespace chudware::doc

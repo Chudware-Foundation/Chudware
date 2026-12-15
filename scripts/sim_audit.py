@@ -725,11 +725,18 @@ def audit_fatigue() -> None:
         return
     CoreError = cb.CoreError
     study = _CANTILEVER_CTX.get("static_study")
-    vm = (_CANTILEVER_CTX.get("static_summary") or {}).get("max_von_mises_mpa")
-    if not study or vm is None:
+    summary = _CANTILEVER_CTX.get("static_summary") or {}
+    if not study:
         _skip("run_fea_fatigue [live]",
               "no live static solve available (see run_fea_static row) — "
               "fatigue reuses that stress field")
+        return
+    # Fatigue evaluates every node. The filtered static summary excludes nodes
+    # near restraints and loads, so it is not a reference for this maximum.
+    vm = summary.get("max_von_mises_raw_mpa")
+    if vm is None:
+        _record("run_fea_fatigue [live]", "BROKEN",
+                "static solve omitted the unmasked nodal peak")
         return
     try:
         fat_study = dict(study)
@@ -748,7 +755,7 @@ def audit_fatigue() -> None:
         anchor_err = (_pct_err(goodman, anchor["sa_eq_mpa"])
                       if (goodman is not None and anchor) else 1e9)
         note = (f"reversed load: engine Goodman sa_eq={goodman} MPa vs static "
-                f"peak vM={vm} MPa (err={err:.3f}%) and vs fatigue_anchor "
+                f"unmasked peak vM={vm} MPa (err={err:.3f}%) and vs fatigue_anchor "
                 f"(err={anchor_err:.3f}%)")
         if err < 1.0 and anchor_err < 1.0:
             _record("run_fea_fatigue [live]", "VALIDATED", note)
@@ -1525,7 +1532,6 @@ def audit_motion() -> None:
         faces = cb.call("doc_query", {
             "doc_id": part, "query": {"of": "face"}}).get("matches") or []
         x_face = max(faces, key=lambda row: abs(row.get("centroid", [0, 0, 0])[0]))
-        z_face = max(faces, key=lambda row: abs(row.get("centroid", [0, 0, 0])[2]))
         path = os.path.join(sidecar, "bar.step+")
         saved = cb.call("doc_save", {"doc_id": part, "path": path})
         if not saved.get("ok", True):
@@ -1538,8 +1544,10 @@ def audit_motion() -> None:
         def revision() -> int:
             return int(cb.call("doc_tree", {"doc_id": assembly}).get("revision", 0))
 
-        ground_xf = [1, 0, 0, 0, 0, 1, 0, 200,
-                     0, 0, 1, 0, 0, 0, 0, 1]
+        # The bars meet at their flat faces. Drive the arm through its centre
+        # about the common Z axis, with only the damping torque to balance.
+        ground_xf = [1, 0, 0, 0, 0, 1, 0, 0,
+                     0, 0, 1, -4, 0, 0, 0, 1]
         cb.call("doc_apply_ops", {
             "doc_id": assembly, "base_revision": revision(), "with_tess": False,
             "ops": [
@@ -1556,12 +1564,7 @@ def audit_motion() -> None:
                     "type": "angle", "align": "aligned", "suppressed": False,
                     "refs": [{"component": "k1", "selector": x_face},
                              {"component": "k2", "selector": x_face}],
-                    "value": {"value": 0.0, "expr": None},
-                }},
-                {"op": "asm_add_mate", "mate": {
-                    "type": "parallel", "align": "aligned", "suppressed": False,
-                    "refs": [{"component": "k1", "selector": z_face},
-                             {"component": "k2", "selector": z_face}],
+                    "value": {"value": 0.0, "axis": [0, 0, 1], "axis_point": [0, 0, 0]},
                 }},
             ],
         })
@@ -1583,15 +1586,23 @@ def audit_motion() -> None:
                         if body.get("component") == "k2"), None)
             if arm:
                 transforms.append(arm.get("transform") or [])
-        moved = (len(transforms) == 8 and
-                 max(abs(float(a) - float(b))
-                     for a, b in zip(transforms[0], transforms[-1])) > 0.5)
+        # The trajectory carries column-major transforms. Check all frames
+        # against the commanded angular speed, including the rotation sign.
+        def on_path(i: int, transform: list[float]) -> bool:
+            angle = i * math.pi / 14
+            c, s = math.cos(angle), math.sin(angle)
+            expected = (c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+            return len(transform) == 16 and all(
+                abs(a - b) < 1e-8 for a, b in zip(transform, expected))
+
+        on_track = len(transforms) == 8 and all(
+            on_path(i, transform) for i, transform in enumerate(transforms))
         converged = len(trajectory) == 8 and all(
             bool(frame.get("converged")) for frame in trajectory)
         _record("simulate_motion [kinematics]",
-                "VALIDATED" if result.get("ok") and moved and converged else "BROKEN",
-                f"8-frame 0→90 deg sweep: moved={moved}, converged={converged}, "
-                f"driver={result.get('driver')}")
+                "VALIDATED" if result.get("ok") and on_track and converged else "BROKEN",
+                f"8-frame 0→90 deg sweep: on_track={on_track}, converged={converged}, "
+                f"driver={result.get('driver')}, error={result.get('error')}")
 
         dynamics = result.get("dynamics") or {}
         arm_body = next((body for body in dynamics.get("bodies", [])
@@ -1601,34 +1612,36 @@ def audit_motion() -> None:
         frames = dynamics.get("frames") or []
         duration_ok = (len(frames) == 8
                        and abs(float(frames[-1].get("t_s", -1.0)) - 0.8) < 1e-9)
-        reactions_ok = bool(dynamics.get("per_joint_worst")) and bool(
-            dynamics.get("worst_case"))
+        torque = 0.1 * (math.pi / 2) / 0.8  # M = c * omega, N·m
+        reactions_ok = (dynamics.get("ok") and dynamics.get("force_path_resolved")
+                        and dynamics.get("per_joint_worst") and dynamics.get("worst_case")
+                        and len(frames) == 8 and all(
+                            frame.get("balanced") and any(
+                                r.get("mate_id") == mate_id and
+                                abs(r.get("moment_mag_nm", -1) - torque) < 1e-8
+                                for r in frame.get("reactions", []))
+                            for frame in frames))
         mass_err = _pct_err(mass, expected_mass) if mass is not None else math.inf
         _record("simulate_motion [dynamics]",
                 "VALIDATED" if mass_err < 0.1 and duration_ok and reactions_ok
                 else "BROKEN",
                 f"geometry×density mass={mass} kg vs {expected_mass:.9f} kg "
                 f"(err={mass_err:.4f}%); duration_ok={duration_ok}, "
-                f"joint_reactions={reactions_ok}")
+                f"balanced at {torque:.9f} N·m={bool(reactions_ok)}")
 
         try:
-            normalized_result = cb.call("simulate_motion", {
+            cb.call("simulate_motion", {
                 "doc_id": assembly, "mate_id": mate_id, "start": 0.0, "stop": 1.0,
                 "steps": 1, "check_interference": False,
             })
-            normalized_driver = normalized_result.get("driver") or {}
-            normalized_frames = normalized_result.get("trajectory") or []
-            normalized = (normalized_result.get("ok")
-                          and int(normalized_driver.get("steps", 0)) == 2
-                          and len(normalized_frames) == 2)
-            _record("simulate_motion [input normalization]",
-                    "VALIDATED" if normalized else "BROKEN",
-                    f"public RPC steps=1 normalized to "
-                    f"{normalized_driver.get('steps')} steps and "
-                    f"{len(normalized_frames)} frames")
         except cb.CoreError as exc:
-            _record("simulate_motion [input normalization]", "BROKEN",
-                    f"public RPC rejected steps=1 instead of normalizing to 2: {exc}")
+            rejected = exc.code == "invalid_op" and "steps must be >= 2" in str(exc)
+            _record("simulate_motion [input guard]",
+                    "VALIDATED" if rejected else "BROKEN",
+                    f"steps=1 returned {exc.code}: {exc}")
+        else:
+            _record("simulate_motion [input guard]", "BROKEN",
+                    "public RPC accepted steps=1")
     except cb.CoreError as exc:
         if "unknown method" in str(exc):
             _skip("simulate_motion [kinematics]",

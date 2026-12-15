@@ -84,6 +84,7 @@ website/node_modules/
 website/dist/
 website/.astro/
 website/.wrangler/
+/.wrangler/
 
 # Web deployment credentials and per-deployment env files
 web/Cloudflare-info.txt

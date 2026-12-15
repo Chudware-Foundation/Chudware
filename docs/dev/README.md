@@ -15,5 +15,6 @@ repository layout; reference material lives in [`docs/reference/`](../reference/
 | [evaluate-tools.md](evaluate-tools.md) | Measurement, mass properties and interference tools shared by agents and the Evaluate tab |
 | [engineering-checks.md](engineering-checks.md) | Agent DFM, stress, assemblability and harness checks, evidence and registration |
 | [website-request-logging.md](website-request-logging.md) | chudware.com request logging: live tail, Analytics Engine dataset columns and queries |
+| [support-email.md](support-email.md) | Turning private support email into reviewed, redacted GitHub issues |
 | [SolidWorks interop](../reference/cad-file-formats.md#solidworks-and-parasolid-interop) | Native SLDPRT/Parasolid import lanes, the vendored sldprt reader, feature recovery and `export_solidworks`; agent guidance: `cad_guide('solidworks')` |
 | [SCAD file formats](../reference/cad-file-formats.md#openscad-source-and-native-documents) | SCAD import/rendering and native documents; [document operations contract](../../contracts/doc_ops.md#36-openscad-source-and-managed-conversion-append-only); agent guidance: `cad_guide('scad')` |

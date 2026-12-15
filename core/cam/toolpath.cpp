@@ -46,6 +46,9 @@ double dist3(const Vec3& a, const Vec3& b) {
 void PathBuilder::set_spindle(int rpm) { rpm_ = rpm; }
 
 void PathBuilder::rapid_to_clearance() {
+    // Until the first position is known there is no XY to retract from.
+    // Emitting cur_ here would add a trip to the part's global origin.
+    if (tp_.moves.empty()) return;
     if (cur_.z >= h_.clearance - 1e-9 && cur_.z < 1e8) { at_clear_ = true; return; }
     Move m;
     m.kind = MoveKind::Rapid;

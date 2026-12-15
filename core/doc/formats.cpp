@@ -64,6 +64,7 @@
 #endif
 
 #include "doc/formats.h"
+#include "doc/native_policy.h"
 #include "doc/acis_read.h"
 #include "doc/acis_write.h"
 #include "doc/dwg.h"
@@ -465,8 +466,12 @@ TopoDS_Shape mesh_shape(const TopoDS_Shape& source, const TessOptions& tess = Te
 
 std::string abs_path(const std::string& path) {
     std::error_code ec;
-    std::filesystem::path p = std::filesystem::absolute(path, ec);
-    return ec ? path : p.string();
+    const auto p = std::filesystem::absolute(std::filesystem::u8path(path), ec);
+    return ec ? path : native_policy::path_utf8(p);
+}
+
+std::string file_stem(const std::string& path) {
+    return native_policy::path_utf8(std::filesystem::u8path(path).stem());
 }
 
 #ifdef CHUDWARE_WITH_LIB3MF
@@ -546,7 +551,7 @@ std::vector<NamedMesh> read_3mf_objects(const std::string& path) {
             throw OpError("import_failed", "3MF: unsupported model length unit", {{"path", path}});
     }
 
-    const std::string stem = std::filesystem::path(path).stem().string();
+    const std::string stem = file_stem(path);
     std::vector<NamedMesh> out;
     Lib3MF::PMeshObjectIterator it = model->GetMeshObjects();
     int idx = 0;
@@ -670,7 +675,7 @@ std::string trim(const std::string& s) {
 // Read the whole file as a flat (code, value) tag stream. Tolerant: a short trailing line
 // (a code with no following value) just ends the stream early rather than throwing.
 std::vector<Tag> read_tags(const std::string& path) {
-    std::ifstream is(path, std::ios::in | std::ios::binary);
+    std::ifstream is(std::filesystem::u8path(path), std::ios::in | std::ios::binary);
     if (!is) throw OpError("import_failed", "DXF: cannot open input", {{"path", path}});
     std::vector<Tag> tags;
     std::string code_line, value_line;
@@ -1694,7 +1699,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> dxf_bodies(
     const DwgNativeInfo* native = nullptr) {
     const DxfImport r = read_dxf(dxf_path, native);
     if (source_units) *source_units = r.insunits;
-    std::string stem = std::filesystem::path(source_path).stem().string();
+    std::string stem = file_stem(source_path);
     if (stem.empty()) stem = fmt;
     std::vector<std::pair<std::string, TopoDS_Shape>> out;
     const std::size_t total = (r.profile.IsNull() ? 0 : 1) + r.meshes.size() + r.acis_bodies.size();
@@ -1759,7 +1764,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> name_acis_bodies(
 std::vector<std::pair<std::string, TopoDS_Shape>> sat_bodies(const std::string& path,
                                                              std::vector<std::string>* warnings,
                                                              int* source_units) {
-    std::ifstream is(path, std::ios::binary);
+    std::ifstream is(std::filesystem::u8path(path), std::ios::binary);
     if (!is) throw OpError("import_failed", "SAT: cannot open input", {{"path", path}});
     const std::string data((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
     AcisReadResult r;
@@ -1772,7 +1777,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> sat_bodies(const std::string& 
     if (warnings)
         for (const std::string& w : r.warnings) warnings->push_back("ACIS: " + w);
     if (source_units) *source_units = insunits_for_mm_per_unit(r.mm_per_unit);
-    auto out = name_acis_bodies(r.bodies, r.mm_per_unit, std::filesystem::path(path).stem().string());
+    auto out = name_acis_bodies(r.bodies, r.mm_per_unit, file_stem(path));
     if (out.empty())
         throw OpError("import_failed", "ACIS file '" + path + "' holds no body",
                       {{"path", path}, {"format", "sat"}});
@@ -1810,7 +1815,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> dwg_native_only_bodies(
         }
     }
     if (source_units) *source_units = insunits_for_mm_per_unit(mm_per_unit);
-    auto out = name_acis_bodies(bodies, mm_per_unit, std::filesystem::path(path).stem().string());
+    auto out = name_acis_bodies(bodies, mm_per_unit, file_stem(path));
     if (out.empty())
         throw OpError("import_failed",
                       std::string("DWG import needs LibreDWG's `dwg2dxf` for this file's 2D "
@@ -2057,7 +2062,7 @@ std::vector<OnNamedMesh> read_3dm_objects(const std::string& path) {
                           (res->error != nullptr ? res->error : "unknown error"),
                       {{"path", path}, {"format", "3dm"}});
 
-    const std::string stem = std::filesystem::path(path).stem().string();
+    const std::string stem = file_stem(path);
     std::vector<OnNamedMesh> out;
     out.reserve(static_cast<std::size_t>(res->mesh_count));
     for (uint64_t k = 0; k < res->mesh_count; ++k) {
@@ -2128,7 +2133,7 @@ void write_3dm_meshes(const std::vector<OnNamedMesh>& meshes, const std::string&
 }  // namespace
 
 std::string detect_format(const std::string& path) {
-    std::string ext = lower(std::filesystem::path(path).extension().string());
+    std::string ext = lower(native_policy::path_utf8(std::filesystem::u8path(path).extension()));
     static const std::pair<const char*, const char*> kMap[] = {
         {".step", "step"}, {".stp", "step"}, {".igs", "iges"}, {".iges", "iges"},
         {".brep", "brep"}, {".stl", "stl"},  {".3mf", "3mf"},  {".obj", "obj"},
@@ -2760,7 +2765,7 @@ MeshData shape_triangulations_to_mesh(const TopoDS_Shape& shape) {
 // we write OBJ/PLY ourselves; trimesh (the oracle) reads both robustly for the gate.
 
 void write_obj(const MeshData& mesh, const std::string& path) {
-    std::ofstream os(path, std::ios::out | std::ios::trunc);
+    std::ofstream os(std::filesystem::u8path(path), std::ios::out | std::ios::trunc);
     if (!os) throw OpError("export_failed", "OBJ: cannot open output", {{"path", path}});
     os << "# chudware OBJ export\n";
     os.setf(std::ios::fixed);
@@ -2777,7 +2782,7 @@ void write_obj(const MeshData& mesh, const std::string& path) {
 }
 
 void write_ply(const MeshData& mesh, const std::string& path) {
-    std::ofstream os(path, std::ios::out | std::ios::trunc);
+    std::ofstream os(std::filesystem::u8path(path), std::ios::out | std::ios::trunc);
     if (!os) throw OpError("export_failed", "PLY: cannot open output", {{"path", path}});
     const std::size_t nv = mesh.vertex_count();
     const std::size_t nt = mesh.triangle_count();
@@ -2926,7 +2931,7 @@ std::vector<std::pair<std::string, MeshData>> read_mesh_raw(const std::string& p
 #endif
     }
     // Other mesh formats are single-soup: one entry named after the file stem.
-    const std::string stem = std::filesystem::path(path).stem().string();
+    const std::string stem = file_stem(path);
     out.emplace_back(stem, read_mesh(path, fmt));
     return out;
 }
@@ -3821,7 +3826,7 @@ TopoDS_Shape without_micro_edges(const TopoDS_Shape& body) {
 }  // namespace
 
 std::optional<ExportProvenance> read_step_provenance(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     if (!in) return std::nullopt;
     // The token lives in the HEADER section; the writer may wrap a long string across lines.
     std::string header;
@@ -3851,7 +3856,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
     if (bodies.empty())
         throw OpError("export_failed", "export: no bodies to write", {{"format", fmt}});
     const std::string out = abs_path(path);
-    std::filesystem::path parent = std::filesystem::path(out).parent_path();
+    const auto parent = std::filesystem::u8path(out).parent_path();
     if (!parent.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(parent, ec);
@@ -4098,7 +4103,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
                 throw OpError("export_failed", std::string("SAT export: ") + e.what(),
                               {{"path", out}, {"format", fmt}});
             }
-            const std::filesystem::path staged = out + ".partial";
+            const auto staged = std::filesystem::u8path(out + ".partial");
             {
                 std::ofstream os(staged, std::ios::binary | std::ios::trunc);
                 os.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -4107,7 +4112,7 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
                                   {{"path", out}, {"format", fmt}});
             }
             std::error_code ec;
-            std::filesystem::rename(staged, out, ec);
+            std::filesystem::rename(staged, std::filesystem::u8path(out), ec);
             if (ec)
                 throw OpError("export_failed", "SAT export: cannot move into place: " + ec.message(),
                               {{"path", out}, {"format", fmt}});
@@ -4191,7 +4196,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
     const std::string& path, const std::string& fmt, std::vector<std::string>* warnings,
     int* source_units) {
     if (source_units) *source_units = 0;
-    if (!std::filesystem::exists(path))
+    if (!std::filesystem::exists(std::filesystem::u8path(path)))
         throw OpError("import_failed", "import: file not found: " + path, {{"path", path}});
     try {
         if (fmt == "step") {

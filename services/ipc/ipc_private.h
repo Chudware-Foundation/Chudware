@@ -38,6 +38,7 @@ public:
         const bool ok = size && GetTokenInformation(token, TokenUser, user_.data(), size, &size);
         CloseHandle(token);
         if (!ok) return;
+        mayAdopt_ = !defaultOwner(userSid());
         LPWSTR sid = nullptr;
         if (!ConvertSidToStringSidW(userSid(), &sid)) return;
         // Elevated tokens can default to Administrators as object owner. Keep
@@ -52,6 +53,21 @@ public:
     }
     ~PrivateSecurity() { if (descriptor_) LocalFree(descriptor_); }
     bool valid() const { return descriptor_ != nullptr; }
+    // ReOpenFile can fail for directories even when the account has WRITE_OWNER.
+    // Request it on the original handle when the token can create group-owned
+    // objects. A user-owned object may permit DACL changes but not owner changes.
+    HANDLE openForProtection(const std::filesystem::path& path, DWORD access, DWORD sharing,
+                             LPSECURITY_ATTRIBUTES creation, DWORD disposition, DWORD flags) const {
+        const auto open = [&](DWORD extra) {
+            return CreateFileW(path.c_str(), access | READ_CONTROL | WRITE_DAC | extra,
+                               sharing, creation, disposition, flags, nullptr);
+        };
+        if (mayAdopt_) {
+            HANDLE h = open(WRITE_OWNER);
+            if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_ACCESS_DENIED) return h;
+        }
+        return open(0);
+    }
     bool protect(HANDLE handle) const {
         PSID owner = nullptr;
         PSECURITY_DESCRIPTOR existing = nullptr;
@@ -59,23 +75,39 @@ public:
                                        &owner, nullptr, nullptr, nullptr, &existing) != ERROR_SUCCESS)
             return false;
         const bool ours = owner && EqualSid(owner, userSid());
+        // An administrator's other programs, the GUI included, create files owned by the
+        // Administrators group. Take those over; any other owner is refused.
+        const bool adopt = !ours && owner && defaultOwner(owner);
         LocalFree(existing);
-        if (!ours) return false;
+        if (!ours && !adopt) return false;
         PACL acl = nullptr;
         BOOL present = FALSE, defaulted = FALSE;
         if (!GetSecurityDescriptorDacl(descriptor_, &present, &acl, &defaulted) || !present)
             return false;
         return SetSecurityInfo(handle, SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS;
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION |
+                (adopt ? OWNER_SECURITY_INFORMATION : 0),
+            adopt ? userSid() : nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS;
     }
     SECURITY_ATTRIBUTES attributes{};
 private:
+    // The owner Windows gives to what this process creates: Administrators when elevated.
+    static bool defaultOwner(PSID owner) {
+        HANDLE token = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+        alignas(TOKEN_OWNER) unsigned char buffer[sizeof(TOKEN_OWNER) + SECURITY_MAX_SID_SIZE];
+        DWORD size = 0;
+        const bool same = GetTokenInformation(token, TokenOwner, buffer, sizeof buffer, &size) &&
+            EqualSid(owner, reinterpret_cast<TOKEN_OWNER*>(buffer)->Owner);
+        CloseHandle(token);
+        return same;
+    }
     PSID userSid() const {
         return user_.empty() ? nullptr : reinterpret_cast<const TOKEN_USER*>(user_.data())->User.Sid;
     }
     std::vector<unsigned char> user_;
     PSECURITY_DESCRIPTOR descriptor_ = nullptr;
+    bool mayAdopt_ = false;
 };
 
 inline PrivateSecurity& privateSecurity() {
@@ -102,9 +134,9 @@ inline bool privateDir(const std::string& path) {
         if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
             (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
     }
-    HANDLE dir = CreateFileW(target.c_str(), READ_CONTROL | WRITE_DAC,
+    HANDLE dir = security.openForProtection(target, 0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     if (dir == INVALID_HANDLE_VALUE) return false;
     FILE_ATTRIBUTE_TAG_INFO info{};
     const bool ok = GetFileInformationByHandleEx(dir, FileAttributeTagInfo, &info, sizeof info) &&
@@ -140,9 +172,9 @@ inline FILE* privateFile(const std::string& path, bool append = false, bool excl
 #ifdef _WIN32
     auto& security = privateSecurity();
     if (!security.valid()) return nullptr;
-    HANDLE handle = CreateFileW(std::filesystem::u8path(path).c_str(),
-        GENERIC_WRITE | READ_CONTROL | WRITE_DAC, FILE_SHARE_READ, &security.attributes,
-        exclusive ? CREATE_NEW : OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    HANDLE handle = security.openForProtection(std::filesystem::u8path(path),
+        GENERIC_WRITE, FILE_SHARE_READ, &security.attributes,
+        exclusive ? CREATE_NEW : OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT);
     if (handle == INVALID_HANDLE_VALUE) return nullptr;
     FILE_ATTRIBUTE_TAG_INFO info{};
     BY_HANDLE_FILE_INFORMATION fileInfo{};

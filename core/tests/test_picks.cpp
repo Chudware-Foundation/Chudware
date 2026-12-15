@@ -12,7 +12,6 @@
 // TIGHT, ANALYTIC, OCCT-version-INDEPENDENT invariants (cylindrical-face count, bbox
 // extents) plus the CompileResult bookkeeping (status ok/error, surviving body_count).
 // The assertions ARE the product — they are NOT weakened to pass.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -57,6 +56,7 @@
 #include "doc/document.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
+#include "doc/session.h"
 #include "geom/booleans.h"  // cut / fuse (build a tube + compound for inner/outer tests)
 #include "geom/dress.h"     // fillet_edges (C5: convex fillet vs concave bore)
 #include "geom/features.h"  // make_cone_centered/make_sphere/make_torus/loft_sections (I1/I3)
@@ -1483,6 +1483,39 @@ TEST_CASE("edge ref elements keep which element named which edges") {
     CHECK_FALSE(rows[5].error.empty());
     CHECK(resolve_edge_ref_elements(box, refs[0]).size() == 1);  // one object is one element
     CHECK(resolve_edge_ref_elements(box, json(nullptr)).empty());
+}
+
+TEST_CASE("face samples: a disk and its bored face both include the planar interior") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "LoadedDisk").at("doc_id");
+    auto cylinder = [&](double radius, double height, double z, const char* mode) {
+        const json params{{"radius", radius}, {"height", height}, {"at", {0, 0, z}},
+                          {"centered", false}, {"mode", mode}};
+        const json feature{{"type", "cylinder"}, {"params", params}};
+        doc_apply_ops(id, -1, json::array({{{"op", "add_feature"}, {"feature", feature}}}), false);
+        const json query = doc_query(id, {{"of", "face"}, {"side", "top"}});
+        CHECK_THROWS(doc_face_points(id, query.at("matches").at(0), 0));
+        return doc_face_points(id, query.at("matches").at(0));
+    };
+    const auto disk = cylinder(24.0, 2.0, 0.0, "new");
+    const auto ring = cylinder(6.0, 4.0, -1.0, "cut");
+    doc_close(id);
+
+    for (const auto* face : {&disk, &ring}) {
+        REQUIRE(face->contains("face_normal"));
+        CHECK(face->at("face_normal").at(2).get<double>() == doctest::Approx(1.0));
+        CHECK(face->at("tol_mm").get<double>() >= 24.0);
+        bool interior = false;
+        for (const auto& p : face->at("points")) {
+            const double r = std::hypot(p.at(0).get<double>(), p.at(1).get<double>());
+            CHECK(r <= 24.0 + 1e-6);
+            if (face == &ring) CHECK(r >= 6.0 - 1e-6);
+            CHECK(p.at(2).get<double>() == doctest::Approx(2.0));
+            if (r < 18.0 && (face == &disk || r > 7.0)) interior = true;
+        }
+        CHECK(interior);
+    }
+    CHECK(ring.at("plane_edges").size() >= 2);
 }
 
 TEST_CASE("edge polylines: a line is two points, a circle a closed loop on its radius") {

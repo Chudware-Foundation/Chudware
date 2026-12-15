@@ -10,6 +10,7 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <appmodel.h>
 #else
 #  include <cerrno>
 #  include <climits>
@@ -130,6 +131,15 @@ std::filesystem::path developerSourceRoot() {
         }
     }
     return {};
+#endif
+}
+
+bool packagedApp() {
+#if defined(_WIN32)
+    UINT32 length = 0;
+    return ::GetCurrentPackageFullName(&length, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
+#else
+    return false;
 #endif
 }
 

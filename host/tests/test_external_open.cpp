@@ -12,13 +12,17 @@
 #include <thread>
 #include <vector>
 
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-#include <unistd.h>
+#ifndef __EMSCRIPTEN__
+#include "platform/desktop_launch.h"
 namespace fs = std::filesystem;
 
 static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
+#endif
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <unistd.h>
 static void set(const char* name, const std::string& value) {
     require(::setenv(name, value.c_str(), 1) == 0, "set fixture environment");
 }
@@ -104,9 +108,31 @@ static std::string uri(const std::string& path) {
 #endif
 
 int main(int argc, char** argv) {
-#if defined(_WIN32) || defined(__EMSCRIPTEN__)
-    std::cout << "SKIP: this PATH-recorder fixture cannot intercept native Windows OS APIs or WASM window.open\n";
+#if defined(__EMSCRIPTEN__)
+    std::cout << "SKIP: this PATH-recorder fixture cannot intercept WASM window.open\n";
     return 77;
+#elif defined(_WIN32)
+    try {
+        const auto root = fs::temp_directory_path() /
+                          ("chudware-open-" + std::to_string(GetCurrentProcessId()));
+        require(fs::create_directory(root), "private scratch root");
+        const auto file = root / L"Placa \u00d85 #3 \u5de5\u88c5.step+";
+        struct Cleanup {
+            fs::path file;
+            ~Cleanup() { std::error_code ec; fs::remove(file, ec); fs::remove(file.parent_path(), ec); }
+        } cleanup{file};
+        const std::wstring exe = L"\"C:\\Program Files\\Chudware\\chudware.exe\"";
+        const auto command = exe + L" \"" + file.wstring() + L"\"";
+        require(platform::windowsDocumentArg(exe.c_str()).empty(), "plain launch");
+        require(platform::windowsDocumentArg(command.c_str()).empty(), "missing document");
+        std::ofstream(file) << "test";
+        require(platform::windowsDocumentArg(command.c_str()) == file.u8string(),
+                "non-ANSI Explorer path reaches the UTF-8 open queue");
+        require(platform::windowsDocumentArg((exe + L" --render \"" + file.wstring() + L"\"").c_str()).empty(),
+                "CLI mode is not an open request");
+        std::cout << "Windows shell document arguments passed\n";
+        return 0;
+    } catch (const std::exception& error) { std::cerr << "FAILED: " << error.what() << '\n'; return 1; }
 #else
     try {
         if (fs::path(argv[0]).filename() == "dbus-send" ||
@@ -125,6 +151,24 @@ int main(int argc, char** argv) {
             fs::path root, cwd;
             ~Cleanup() { std::error_code ec; fs::current_path(cwd, ec); fs::remove_all(root, ec); }
         } cleanup{root, fs::current_path()};
+#ifdef __linux__
+        const fs::path image = root / "Chudware test.AppImage";
+        std::ofstream(image) << "fixture";
+        set("APPIMAGE", image.string());
+        for (const char* mount : {"mount-a", "mount-b"}) {
+            const auto dir = root / mount;
+            const auto gui = dir / "usr/bin/chudware";
+            fs::create_directories(gui.parent_path());
+            std::ofstream(gui) << "fixture";
+            set("APPDIR", dir.string());
+            require(platform::guiInstallPath(gui.string()) == image.string(),
+                    "different mounts of the same AppImage share the GUI lock");
+            require(platform::guiInstallPath(executable.string()) == executable.string(),
+                    "native GUI ignores an inherited AppImage environment");
+        }
+        ::unsetenv("APPDIR");
+        ::unsetenv("APPIMAGE");
+#endif
         fs::create_directory(root / "bin"); fs::create_directory(root / "empty");
         for (const char* tool : {"dbus-send", "xdg-open", "open", "kdialog", "zenity", "touch"})
             fs::copy_file(executable, root / "bin" / tool);
@@ -222,6 +266,8 @@ int main(int argc, char** argv) {
         require(!fs::exists(root / "SENTINEL"), "dialog filename cannot execute shell substitution");
         require(!fs::exists(root / "LIBPATH"), "host tools run without the bundled library path");
         set("PATH", (root / "empty").string());
+        // The missing-backend case must never invoke the user's desktop portal.
+        set("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + (root / "absent-bus").string());
         require(ui::openFileDialog("All\0*.*\0").empty() && !ui::takeFileDialogError().empty(),
                 "missing dialog tool is reported");
         require(!ui::openExternalFile(names.front()) && !ui::openExternalHttpUrl("https://example.invalid"),

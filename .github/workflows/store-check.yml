@@ -1,0 +1,76 @@
+# Install a microsoft-store-msix artifact on a disposable Windows machine, start it, and run
+# the Windows App Certification Kit. The test certificate it trusts dies with the machine.
+name: store-check
+
+on:
+  workflow_call:
+    inputs:
+      run-id:
+        description: The release run that built the package
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: The release run that built the package
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    name: Install, start and certify
+    # Trusting a test certificate needs an administrator, so never a self-hosted machine.
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: microsoft-store-msix
+          path: ${{ runner.temp }}/msix
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+
+      # Hosted machines have only Windows' OpenGL 1.1. Mesa's software driver, registered
+      # for the whole machine, gives the installed app the OpenGL 3.3 it needs.
+      - name: Install a software OpenGL driver
+        env:
+          MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
+          MESA_SHA256: 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
+          $mesa = Join-Path $env:RUNNER_TEMP 'mesa'
+          Invoke-WebRequest -Uri $env:MESA_URL -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne $env:MESA_SHA256) { throw 'The Mesa archive does not match its pinned hash' }
+          7z x $archive "-o$mesa" 'x64\opengl32.dll' 'x64\libgallium_wgl.dll' | Out-Null
+          Copy-Item -LiteralPath "$mesa\x64\opengl32.dll" -Destination "$env:SystemRoot\System32\mesadrv.dll"
+          Copy-Item -LiteralPath "$mesa\x64\libgallium_wgl.dll" -Destination "$env:SystemRoot\System32"
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\MSOGL'
+          New-Item -Path $key -Force | Out-Null
+          Set-ItemProperty -Path $key -Name DLL -Value 'mesadrv.dll'
+          foreach ($pair in @{ DriverVersion = 1; Flags = 1; Version = 2 }.GetEnumerator()) {
+            Set-ItemProperty -Path $key -Name $pair.Key -Value $pair.Value -Type DWord
+          }
+          [Environment]::SetEnvironmentVariable('GALLIUM_DRIVER', 'llvmpipe', 'Machine')
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      - name: Check the package
+        run: packaging\windows\check_store_package.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'msix') -Out (Join-Path $env:RUNNER_TEMP 'report')
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: store-check-report
+          path: ${{ runner.temp }}/report
+          retention-days: 30

@@ -134,7 +134,8 @@ def _search_page(monkeypatch, session, html):
 
 def _downloads_at(monkeypatch, tmp_path):
     from services.browser import adapters
-    monkeypatch.setattr(adapters.paths, "BROWSER_DOWNLOADS", tmp_path / "downloads")
+    # Reload removes dynamic path overrides before monkeypatch teardown.
+    monkeypatch.setitem(vars(adapters.paths), "BROWSER_DOWNLOADS", tmp_path / "downloads")
 
 
 def test_search_encodes_query_and_rejects_placeholder(grabcad_mod, monkeypatch):
@@ -306,9 +307,18 @@ def test_acquire_refuses_existing_symlink_escape(grabcad_mod, monkeypatch, tmp_p
     _downloads_at(monkeypatch, tmp_path)
     root = tmp_path / "downloads" / "grabcad"
     root.mkdir(parents=True)
-    outside = tmp_path / "outside.step"
+    outside = tmp_path / "outside" / "model.step"
+    outside.parent.mkdir()
     outside.write_bytes(b"preserve")
-    (root / "widget.step").symlink_to(outside)
+    link = root / "widget.step"
+    try:
+        link.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # A directory junction exercises real redirection without Developer Mode.
+        import _winapi
+        _winapi.CreateJunction(str(outside.parent), str(link))
     _search_page(monkeypatch, session, '<a href="/downloads/widget.step">file</a>')
     monkeypatch.setattr(session, "browser_download", lambda *_: pytest.fail("escaped download"))
     out = grabcad.ADAPTER.acquire({"url": MODEL})

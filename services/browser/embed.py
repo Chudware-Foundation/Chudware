@@ -781,7 +781,10 @@ class EmbedManager:
         """
         client_mode = (mode == "client")
         with self._wizard_lock:
-            if self._wizard is not None:
+            # A client wizard holds no browser, so one still here was left by a panel that
+            # went away without stopping it (the app was closed); the new one replaces it.
+            stale = client_mode and self._wizard is not None and self._wizard["mode"] == "client"
+            if self._wizard is not None and not stale:
                 return fail("wizard_active", "a login wizard is already running — "
                                              "login_wizard_stop it first")
             explicit = bool(sites)

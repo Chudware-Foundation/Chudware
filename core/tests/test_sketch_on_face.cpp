@@ -23,7 +23,6 @@
 // is the face's centroid (z ≈ H, the FACE OFFSET), NOT the z=0 base-plane fallback (the
 // bug). The assertion is on the OFFSET, never an OCCT-version-specific face index, so it is
 // kernel-version-independent. Drives the in-process session API only (no AICM round-trip).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

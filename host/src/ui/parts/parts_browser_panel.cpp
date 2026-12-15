@@ -61,8 +61,14 @@ std::string jstr(const nlohmann::json& j, const char* key,
 // headless browser_fetch / CEF daemon can reuse the session.
 // External linkage for the same reason as jstr: parts_vendors.cpp's vendor rows
 // forward-declare it so this bot-check rule has exactly one definition.
+// WebView2 is a regular on-screen browser, so the rule does not concern it.
 bool sitePrefersDesktopLogin(const std::string& site) {
+#ifdef CHUDWARE_ENABLE_WEBVIEW2
+    (void)site;
+    return false;
+#else
     return site == "anaheimautomation";
+#endif
 }
 
 namespace {
@@ -478,9 +484,14 @@ void startLoginWizard(AppState& st, const std::string& site) {
         // stale daemon, or GPU init), do NOT open the panel — a second
         // CefInitialize used to SIGTRAP. Fall back to headed/native desktop login.
         if (!w.web->usesWorkerEmbed() && !w.web->available()) {
-            S().browserWizardRequested = false;
             w.active = false;
             clearWizardBusy();   // must precede the !loginInProgress guards below
+            if (!w.web->unavailableReason().empty()) {
+                // The user can fix this one: keep the panel up, it says what is missing.
+                st.rpc.call("login_wizard_stop", {}, [](const core::RpcResult&) {});
+                return;
+            }
+            S().browserWizardRequested = false;
             std::string fallback = !w.currentSite.empty() ? w.currentSite : site;
             if (fallback.empty() && r.result.contains("sites") && r.result["sites"].is_array()
                 && !r.result["sites"].empty() && r.result["sites"][0].is_string())
@@ -754,6 +765,24 @@ void drawBrowserPanel(AppState& st) {
         dl->AddText(ImVec2(midX - ts.x * 0.5f, topY + mark + gap),
                     Palette::toU32(palette.textDisabled), msg);
         ImGui::Dummy(avail);
+        return;
+    }
+    if (const std::string missing = w.web->unavailableReason(); !missing.empty()) {
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", missing.c_str());
+        ImGui::TextWrapped("Install it to sign in here. The vendor's site also opens in your normal "
+                           "browser, but signing in there does not sign Chudware in.");
+        ImGui::BeginDisabled(w.currentSite.empty());
+        if (ImGui::Button("Open in your browser"))
+            st.rpc.call("browser_start_url", {{"site", w.currentSite}}, [&st](const core::RpcResult& r) {
+                const std::string url = r.ok && r.result.is_object() ? jstr(r.result, "url", "") : "";
+                if (!ui::openExternalHttpUrl(url))
+                    st.toast(ui::ToastLevel::Error, "Couldn't open the vendor's site in your browser.");
+            });
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Get the WebView2 Runtime"))
+            ui::openExternalHttpUrl("https://developer.microsoft.com/microsoft-edge/webview2/consumer/");
         return;
     }
     if (!w.setupError.empty()) {

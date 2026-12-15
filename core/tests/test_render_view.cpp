@@ -3,7 +3,6 @@
 // genuinely differ). We can't pixel-diff with a vision model in CI, so instead we assert the camera
 // actually changed by proving the encoded PNGs differ between distinct views and are byte-identical
 // for equivalent / repeated specs — i.e. the view spec drives the render deterministically.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>

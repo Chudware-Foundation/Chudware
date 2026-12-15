@@ -23,6 +23,11 @@ namespace chudware::platform {
 //   Wasm     always "" — a browser tab has no executable image
 std::string executablePath();
 
+// True when Windows started this process from an installed MSIX package (the Microsoft Store
+// build). Windows then owns updates, the install folder is read-only and versioned, and other
+// programs cannot run anything inside it. Always false on other systems.
+bool packagedApp();
+
 // True while `pid` names a live, non-zombie process. pid <= 1 is always false:
 // no caller means init, and every caller here is asking about a peer it spawned
 // or recorded. A pid owned by another user counts as alive (kill(2) reports

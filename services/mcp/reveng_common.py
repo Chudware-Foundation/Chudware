@@ -19,6 +19,7 @@ import tempfile as _tempfile
 import hashlib as _hashlib
 
 from services.agent import request_context as _rc
+from services.reveng.gaussian_jobs import _read_record
 
 from mcp.server.fastmcp import FastMCP
 
@@ -176,7 +177,7 @@ def _session_path(session_id: str, *, create: bool = False) -> _Path:
     manifest = path / "session.json"
     if manifest.is_file():
         try:
-            _require_record_owner(_json.loads(manifest.read_text(encoding="utf-8")))
+            _require_record_owner(_read_record(manifest))
         except (OSError, ValueError, TypeError, AttributeError):
             raise KeyError("not_found") from None
     return path
@@ -193,7 +194,7 @@ def _list_sessions(project_dir: Optional[str] = None) -> list[dict]:
     sessions = []
     for path in sorted(base.glob("*/session.json")):
         try:
-            manifest = _json.loads(path.read_text(encoding="utf-8"))
+            manifest = _read_record(path)
             _require_record_owner(manifest)
             session = _load_session(manifest["session_id"])
             if (session is not None and
@@ -269,7 +270,7 @@ def _make_session(session_id: str, name: str, part_ref: Optional[str],
 def _load_session(session_id: str, *, merge_gaussian: bool = True) -> Optional[dict]:
     try:
         p = _session_json_path(session_id)
-        session = _json.loads(p.read_text(encoding="utf-8"))
+        session = _read_record(p)
         if not isinstance(session, dict) or session.get("session_id") != session_id:
             raise KeyError("not_found")
         _require_record_owner(session)

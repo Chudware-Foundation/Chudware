@@ -4,7 +4,10 @@
 // (cef/cef_web_view.h). The old worker-side JPEG-screencast backend
 // (ScreencastWebView) was removed when the migration to CEF landed (2026-07-07).
 //
-// A build WITHOUT CHUDWARE_ENABLE_CEF has no browser engine at all, so makeWebView
+// The Microsoft Store build uses the system's WebView2 runtime instead
+// (webview2/webview2_web_view.h, CHUDWARE_ENABLE_WEBVIEW2; docs/design/webview2.md).
+//
+// A build with neither option has no browser engine at all, so makeWebView
 // returns a NullWebView that renders an honest "requires the CEF build" message
 // instead of failing to compile — the CEF SDK is a heavy, provisioned dependency
 // (docs/design/cef_webview.md), so SDK-less dev/CI builds still link, they just don't
@@ -13,6 +16,8 @@
 
 #ifdef CHUDWARE_ENABLE_CEF
 #include "cef/cef_web_view.h"  // CefWebView
+#elif defined(CHUDWARE_ENABLE_WEBVIEW2)
+#include "webview2/webview2_web_view.h"  // WebView2View
 #else
 #include "imgui.h"
 #include "ui_theme.h"
@@ -20,9 +25,9 @@
 
 namespace ui {
 
-#ifndef CHUDWARE_ENABLE_CEF
+#if !defined(CHUDWARE_ENABLE_CEF) && !defined(CHUDWARE_ENABLE_WEBVIEW2)
 namespace {
-// Build guard: compiled without the CEF backend → no embedded browser. Draw a
+// Build guard: compiled without a browser backend → no embedded browser. Draw a
 // clear message rather than a black panel; every accessor is inert.
 class NullWebView final : public IWebViewBackend {
 public:
@@ -58,6 +63,8 @@ private:
 std::unique_ptr<IWebViewBackend> makeWebView() {
 #ifdef CHUDWARE_ENABLE_CEF
     return std::make_unique<CefWebView>();
+#elif defined(CHUDWARE_ENABLE_WEBVIEW2)
+    return std::make_unique<WebView2View>();
 #else
     return std::make_unique<NullWebView>();
 #endif

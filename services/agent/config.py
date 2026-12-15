@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import logging
 import os
 import threading
 from collections.abc import Iterable
@@ -27,11 +28,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from services import file_lock, paths
+from services import config_secrets, file_lock, paths
 from services.agent.request_context import in_cell
 
 from . import model_catalog
 from .providers.base import Provider
+
+_LOG = logging.getLogger("chudware.config")
 
 
 # --------------------------------------------------------------------------- load/save cache
@@ -71,7 +74,7 @@ def _load_config_locked() -> dict:
     cfg: dict = {}
     if mtime_ns is not None:
         try:
-            cfg = json.loads(file_lock.read_text(path))
+            cfg = config_secrets.loads(file_lock.read_text(path))
         except OSError:
             return {}  # unreadable right now: caching this would look signed out until the next save
         except Exception:  # noqa: BLE001
@@ -137,7 +140,7 @@ def read_config_uncached() -> dict:
     file is quiescent, so one honest read is both correct and cheap.
     """
     try:
-        return json.loads(file_lock.read_text(paths.CONFIG))
+        return config_secrets.loads(file_lock.read_text(paths.CONFIG))
     except Exception:  # noqa: BLE001 — missing/corrupt config starts empty, as load_config does
         return {}
 
@@ -181,27 +184,45 @@ def save_config(cfg: dict, *, replace: Iterable[str] = ()) -> None:
         for key in replace:
             current.pop(key, None)
         _deep_merge(current, cfg)
-        paths.CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _write_config(current)
+
+
+def protect_saved_secrets() -> None:
+    """Encrypt credentials that an earlier version left as plain text in config.json."""
+    try:
+        if (not paths.CONFIG.exists()
+                or not config_secrets.has_plaintext(file_lock.read_text(paths.CONFIG))):
+            return
+        with config_lock():
+            _write_config(config_secrets.loads(file_lock.read_text(paths.CONFIG)))
+    except (OSError, ValueError) as exc:  # the next save encrypts them
+        _LOG.warning("saved credentials were not encrypted: %s", type(exc).__name__)
+
+
+def _write_config(current: dict) -> None:
+    """Atomically replace config.json with *current* (caller holds the lock)."""
+    data = config_secrets.dumps(current, paths.CONFIG, indent=2)
+    paths.CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(paths.CONFIG.parent, 0o700)
+    # Per-process tmp name: the lock already serializes well-behaved writers, but a
+    # shared ".tmp" means any writer that skips the lock races us into a rename of a
+    # file we already moved (FileNotFoundError) or, worse, publishes our half-file.
+    tmp = paths.CONFIG.with_name("%s.tmp.%d" % (paths.CONFIG.name, os.getpid()))
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
         with contextlib.suppress(OSError):
-            os.chmod(paths.CONFIG.parent, 0o700)
-        # Per-process tmp name: the lock already serializes well-behaved writers, but a
-        # shared ".tmp" means any writer that skips the lock races us into a rename of a
-        # file we already moved (FileNotFoundError) or, worse, publishes our half-file.
-        tmp = paths.CONFIG.with_name("%s.tmp.%d" % (paths.CONFIG.name, os.getpid()))
-        try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(current, indent=2))
-                fh.flush()
-                os.fsync(fh.fileno())
-            with contextlib.suppress(OSError):
-                os.chmod(tmp, 0o600)
-            file_lock.replace(tmp, paths.CONFIG)
-            with contextlib.suppress(OSError):
-                os.chmod(paths.CONFIG, 0o600)
-        finally:
-            with contextlib.suppress(OSError):
-                tmp.unlink()  # no-op after a successful replace; cleans up a failed write
+            os.chmod(tmp, 0o600)
+        file_lock.replace(tmp, paths.CONFIG)
+        with contextlib.suppress(OSError):
+            os.chmod(paths.CONFIG, 0o600)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()  # no-op after a successful replace; cleans up a failed write
 
 
 def workspace_dir(cfg: dict | None = None) -> "Path":

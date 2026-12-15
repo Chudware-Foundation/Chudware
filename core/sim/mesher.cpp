@@ -41,7 +41,12 @@
 #endif
 #endif // CHUDWARE_WITH_POLYMESH_ADVISOR
 
+#include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -3169,6 +3174,366 @@ int repair_degenerate_tets(pm::fea::NodalMesh &nodal, double h,
 }
 
 
+// A lattice cutting across a plate rim can lose load area and incline an
+// insulated wall. A swept section shares the same rim between wall and cap.
+// Recognize the full analytic surfaces and check the volume. Keep tubes,
+// partial revolutions and hard local sizing on the general fill path.
+struct FlatPlate {
+  gp_Ax3 axes;
+  double base = 0.0, height = 0.0, outer = 0.0, inner = 0.0;
+  // outer == 0 indicates a rectangle. Measure each side from the bore.
+  std::array<double, 4> side{}; // -X, +X, -Y, +Y
+};
+
+constexpr double kPlateTurn = 6.283185307179586;
+
+bool plain_plate(const LoadedModel &loaded, FlatPlate &plate) {
+  if (!loaded.model.cad || !loaded.model.cad->shape_handle()) return false;
+  const auto &shape =
+      *static_cast<const TopoDS_Shape *>(loaded.model.cad->shape_handle());
+  TopExp_Explorer solid(shape, TopAbs_SOLID);
+  if (!solid.More()) return false;
+  solid.Next();
+  if (solid.More()) return false;
+
+  gp_Cylinder walls[2];
+  gp_Pln planes[6];
+  int nwall = 0, nplane = 0;
+  for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+    const BRepAdaptor_Surface face(TopoDS::Face(it.Current()));
+    if (face.GetType() == GeomAbs_Plane && nplane < 6) {
+      planes[nplane++] = face.Plane();
+    } else if (face.GetType() == GeomAbs_Cylinder && nwall < 2 &&
+               std::abs(face.LastUParameter() - face.FirstUParameter() -
+                        kPlateTurn) < 1e-9) {
+      walls[nwall++] = face.Cylinder();
+    } else {
+      return false;
+    }
+  }
+  const bool rectangle = nplane == 6 && nwall == 1;
+  if (!rectangle && (nplane != 2 || nwall == 0)) return false;
+  if (nwall == 2 && walls[1].Radius() > walls[0].Radius())
+    std::swap(walls[0], walls[1]);
+  plate.axes = walls[0].Position();
+  const gp_Dir axis = plate.axes.Direction();
+  if (rectangle) {
+    plate.inner = walls[0].Radius();
+    int side = 0;
+    while (side < nplane && axis.IsParallel(planes[side].Axis().Direction(), 1e-10))
+      ++side;
+    if (side == nplane || !axis.IsNormal(planes[side].Axis().Direction(), 1e-10))
+      return false;
+    plate.axes = gp_Ax3(plate.axes.Location(), axis, planes[side].Axis().Direction());
+  } else {
+    plate.outer = walls[0].Radius();
+    if (nwall == 2) {
+      if (!axis.IsParallel(walls[1].Axis().Direction(), 1e-10) ||
+          gp_Lin(plate.axes.Axis()).Distance(walls[1].Location()) > 1e-7)
+        return false;
+      plate.inner = walls[1].Radius();
+    }
+  }
+  double z[2];
+  int nz = 0;
+  for (int i = 0; i < nplane; ++i) {
+    const gp_Dir normal = planes[i].Axis().Direction();
+    const gp_Vec offset(plate.axes.Location(), planes[i].Location());
+    if (axis.IsParallel(normal, 1e-10)) {
+      if (nz == 2) return false;
+      z[nz++] = offset.Dot(gp_Vec(axis));
+    } else if (rectangle) {
+      const bool x = plate.axes.XDirection().IsParallel(normal, 1e-10);
+      if (!x && !plate.axes.YDirection().IsParallel(normal, 1e-10)) return false;
+      const gp_Dir &dir = x ? plate.axes.XDirection() : plate.axes.YDirection();
+      const double d = offset.Dot(gp_Vec(dir));
+      plate.side[(x ? 0 : 2) + (d > 0 ? 1 : 0)] = std::abs(d);
+    } else {
+      return false;
+    }
+  }
+  if (nz != 2) return false;
+  plate.base = std::min(z[0], z[1]);
+  plate.height = std::abs(z[1] - z[0]);
+  double area = 0.0;
+  if (rectangle) {
+    const auto &s = plate.side;
+    const double nearest = *std::min_element(s.begin(), s.end());
+    if (nearest < 2 * plate.inner || plate.height > nearest) return false;
+    area = (s[0] + s[1]) * (s[2] + s[3]) - 0.5 * kPlateTurn * plate.inner * plate.inner;
+  } else {
+    if (plate.height > plate.outer - plate.inner) return false;
+    area = 0.5 * kPlateTurn * (plate.outer - plate.inner) * (plate.outer + plate.inner);
+  }
+  if (!(plate.height > 0 && area > 0)) return false;
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(shape, props);
+  const double expected = area * plate.height;
+  return std::abs(props.Mass() - expected) <= 1e-8 * expected;
+}
+
+using Section = std::vector<std::array<uint32_t, 3>>;
+
+bool fits_plate(const FlatPlate &plate, double layers, double vertices, double triangles,
+                int order, const pm::pipeline::ResolvedMeshSize &limits) {
+  // Euler's formula on a planar section with at most one through hole.
+  const double edges = triangles + vertices - (plate.inner == 0.0 ? 1 : 0);
+  const double elements = 3 * layers * triangles;
+  const double nodes = order == 2 ? (2 * layers + 1) * (vertices + edges)
+                                  : (layers + 1) * vertices;
+  return elements <= limits.element_ceiling && 3 * nodes <= limits.dof_ceiling &&
+         10 * elements <= std::numeric_limits<int>::max() &&
+         nodes <= std::numeric_limits<int>::max();
+}
+
+Eigen::Vector3d xyz(const gp_XYZ &v) { return {v.X(), v.Y(), v.Z()}; }
+
+bool circular_section(const FlatPlate &plate, double pitch, double layers, int order,
+                      const pm::pipeline::ResolvedMeshSize &limits,
+                      pm::fea::NodalMesh &mesh, Section &section) {
+  const double width = plate.outer - plate.inner;
+  const double rows = std::max(2.0, std::ceil(width / pitch));
+  const double bore = plate.inner > 0.0
+                          ? std::max(12.0, std::ceil(kPlateTurn * plate.inner / pitch))
+                          : 0.0;
+  // Each ring adds six sectors, keeping the chord near the radial step.
+  // Count the section's vertices and triangles before allocating.
+  const double vertices = (rows + 1) * (bore + 3 * rows) + (bore == 0 ? 1 : 0);
+  const double triangles = 2 * rows * (bore + 3 * rows);
+  if (!fits_plate(plate, layers, vertices, triangles, order, limits)) return false;
+  const auto nr = static_cast<uint32_t>(rows);
+  section.reserve(static_cast<size_t>(triangles));
+  mesh.nodes.reserve(static_cast<size_t>((layers + 1) * vertices));
+  const gp_Ax3 &axes = plate.axes;
+  const Eigen::Vector3d axis = xyz(axes.Direction().XYZ());
+  const Eigen::Vector3d center = xyz(axes.Location().XYZ()) + plate.base * axis;
+  uint32_t prev = 0, nprev = 0;
+  for (uint32_t i = 0; i <= nr; ++i) {
+    const double r = plate.inner + width * i / nr;
+    const auto start = static_cast<uint32_t>(mesh.nodes.size());
+    const auto n = std::max(1u, static_cast<uint32_t>(bore) + 6 * i);
+    for (uint32_t j = 0; j < n; ++j) {
+      const double a = kPlateTurn * j / n;
+      mesh.nodes.push_back(center + (r * std::cos(a)) * xyz(axes.XDirection().XYZ()) +
+                            (r * std::sin(a)) * xyz(axes.YDirection().XYZ()));
+    }
+    if (nprev == 1) {
+      for (uint32_t j = 0; j < n; ++j)
+        section.push_back({prev, start + j, start + (j + 1) % n});
+    } else if (nprev > 1) {
+      // Walk the two rings in increasing edge-midpoint angle. Each edge
+      // belongs to exactly one triangle on this side of its ring.
+      uint32_t a = 0, b = 0;
+      while (a < nprev || b < n) {
+        const uint32_t u = prev + a % nprev, v = start + b % n;
+        if ((2ULL * a + 1) * n < (2ULL * b + 1) * nprev) {
+          ++a;
+          section.push_back({u, v, prev + a % nprev});
+        } else {
+          ++b;
+          section.push_back({u, v, start + b % n});
+        }
+      }
+    }
+    prev = start;
+    nprev = n;
+  }
+  return mesh.nodes.size() == static_cast<size_t>(vertices) &&
+         section.size() == static_cast<size_t>(triangles);
+}
+
+// Carry the bore to a square collar, then continue with straight grid
+// lines to the four side planes. The smallest cells surround the bore.
+bool bored_section(const FlatPlate &plate, double pitch, double layers, int order,
+                   const pm::pipeline::ResolvedMeshSize &limits,
+                   pm::fea::NodalMesh &mesh, Section &section) {
+  const auto &side = plate.side;
+  const double r = plate.inner;
+  // Keep room for a transition cell on all sides. At least six edges
+  // per quadrant put the cardinal points on the true circle. Grow the
+  // spacing from the wall to the grid over at least five radial steps.
+  const double nearest = *std::min_element(side.begin(), side.end());
+  const double b = std::min(2.5 * r, 0.75 * nearest);
+  const double across = 2 * std::max(3.0, std::ceil(b / pitch));
+  const double radial = 2 + across / 2;
+  const double step = std::min(pitch, 4 * b / across);
+  double spans[4];
+  for (int i = 0; i < 4; ++i) spans[i] = std::ceil((side[i] - b) / step);
+  const double sx = spans[0] + across + spans[1];
+  const double sy = spans[2] + across + spans[3];
+  const double collar = 4 * across * radial;
+  const double vertices = (sx + 1) * (sy + 1) - (across - 1) * (across - 1) + collar;
+  const double triangles = 2 * (sx * sy - across * across + collar);
+  if (!fits_plate(plate, layers, vertices, triangles, order, limits)) return false;
+  const auto nx = static_cast<uint32_t>(sx), ny = static_cast<uint32_t>(sy);
+  const auto x0 = static_cast<uint32_t>(spans[0]), y0 = static_cast<uint32_t>(spans[2]);
+  const auto n = static_cast<uint32_t>(across), nr = static_cast<uint32_t>(radial);
+  section.reserve(static_cast<size_t>(triangles));
+  mesh.nodes.reserve(static_cast<size_t>((layers + 1) * vertices));
+  const gp_Ax3 &axes = plate.axes;
+  const Eigen::Vector3d center = xyz(axes.Location().XYZ()) +
+                                 plate.base * xyz(axes.Direction().XYZ());
+  const Eigen::Vector3d u = xyz(axes.XDirection().XYZ());
+  const Eigen::Vector3d v = xyz(axes.YDirection().XYZ());
+  const auto point = [&](double x, double y) {
+    mesh.nodes.push_back(center + x * u + y * v);
+    return static_cast<uint32_t>(mesh.nodes.size() - 1);
+  };
+  const auto quad = [&](uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3) {
+    const auto &p = mesh.nodes;
+    if ((p[p0] - p[p2]).squaredNorm() <= (p[p1] - p[p3]).squaredNorm() * (1 + 1e-12)) {
+      section.push_back({p0, p1, p2});
+      section.push_back({p2, p3, p0});
+    } else {
+      section.push_back({p1, p2, p3});
+      section.push_back({p3, p0, p1});
+    }
+  };
+  std::vector<uint32_t> grid((nx + 1) * (ny + 1));
+  const auto at = [&](uint32_t i, uint32_t j) -> uint32_t & {
+    return grid[j * (nx + 1) + i];
+  };
+  const auto coord = [&](uint32_t i, int dir, uint32_t begin, uint32_t end) {
+    if (i < begin) return -side[dir] + (side[dir] - b) * i / begin;
+    if (i > begin + n) return b + (side[dir + 1] - b) * (i - begin - n) /
+                                     (end - begin - n);
+    return b * (2.0 * (i - begin) / n - 1.0);
+  };
+  for (uint32_t j = 0; j <= ny; ++j)
+    for (uint32_t i = 0; i <= nx; ++i) {
+      if (i > x0 && i < x0 + n && j > y0 && j < y0 + n) continue;
+      at(i, j) = point(coord(i, 0, x0, nx), coord(j, 2, y0, ny));
+    }
+  for (uint32_t j = 0; j < ny; ++j)
+    for (uint32_t i = 0; i < nx; ++i) {
+      if (i >= x0 && i < x0 + n && j >= y0 && j < y0 + n) continue;
+      quad(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+    }
+
+  // Match the radial growth to the ratio of the square and circular arcs.
+  const double growth = std::log(8 * b / (kPlateTurn * r));
+  std::vector<uint32_t> prev(4 * n), curr(4 * n);
+  for (uint32_t i = 0; i <= nr; ++i) {
+    const double t = std::expm1(growth * i / nr) / std::expm1(growth);
+    for (uint32_t j = 0; j < n; ++j) {
+      if (i == nr) {
+        curr[j] = at(x0 + n, y0 + j);
+        curr[n + j] = at(x0 + n - j, y0 + n);
+        curr[2 * n + j] = at(x0, y0 + n - j);
+        curr[3 * n + j] = at(x0 + j, y0);
+      } else {
+        const double s = 2.0 * j / n - 1.0;
+        const double theta = s * kPlateTurn / 8;
+        const double x = (1 - t) * r * std::cos(theta) + t * b;
+        const double y = (1 - t) * r * std::sin(theta) + t * b * s;
+        curr[j] = point(x, y);
+        curr[n + j] = point(-y, x);
+        curr[2 * n + j] = point(-x, -y);
+        curr[3 * n + j] = point(y, -x);
+      }
+    }
+    if (i > 0)
+      for (uint32_t j = 0; j < 4 * n; ++j) {
+        const uint32_t next = (j + 1) % (4 * n);
+        quad(prev[j], curr[j], curr[next], prev[next]);
+      }
+    curr.swap(prev);
+  }
+  return mesh.nodes.size() == static_cast<size_t>(vertices) &&
+         section.size() == static_cast<size_t>(triangles);
+}
+
+// The prism diagonal spans one in-plane pitch and one axial interval.
+// Keep two layers through the thickness even on a coarse bending study.
+bool sweep_plate(const FlatPlate &plate, double h, int order,
+                 const pm::pipeline::ResolvedMeshSize &limits,
+                 pm::fea::NodalMesh &mesh) {
+  const double pitch = h / std::sqrt(2.0);
+  const double layers = std::max(2.0, std::ceil(plate.height / pitch));
+  Section section;
+  if (plate.outer > 0.0) {
+    if (!circular_section(plate, pitch, layers, order, limits, mesh, section))
+      return false;
+  } else if (!bored_section(plate, pitch, layers, order, limits, mesh, section)) {
+    return false;
+  }
+  const gp_Ax3 &axes = plate.axes;
+  const Eigen::Vector3d axis = xyz(axes.Direction().XYZ());
+  const auto nz = static_cast<uint32_t>(layers);
+  const auto stride = static_cast<uint32_t>(mesh.nodes.size());
+  mesh.elements.reserve(3 * section.size() * nz);
+  for (auto &tri : section) {
+    // A very narrow annulus at coarse pitch can put the outer chord
+    // inside the bore. Reject the section before relabelling any tets.
+    const auto &a = mesh.nodes[tri[0]];
+    const Eigen::Vector3d normal =
+        (mesh.nodes[tri[1]] - a).cross(mesh.nodes[tri[2]] - a);
+    if (normal.dot(axis) * (axes.Direct() ? 1.0 : -1.0) <= 0.0) return false;
+    // A global vertex order gives adjacent prisms the same diagonal.
+    std::sort(tri.begin(), tri.end());
+  }
+  const auto add = [&](Tet indices) {
+    const Tet t = oriented(mesh, indices);
+    mesh.elements.push_back({pm::fea::ElementType::kTet4, {t[0], t[1], t[2], t[3]}});
+  };
+  for (uint32_t k = 1; k <= nz; ++k) {
+    const Eigen::Vector3d rise = (plate.height * k / nz) * axis;
+    for (uint32_t i = 0; i < stride; ++i)
+      mesh.nodes.push_back(mesh.nodes[i] + rise);
+    for (const auto &tri : section) {
+      const uint32_t offset = (k - 1) * stride;
+      const uint32_t a = tri[0] + offset, b = tri[1] + offset, c = tri[2] + offset;
+      add({a, b, c, c + stride});
+      add({a, b, b + stride, c + stride});
+      add({a, a + stride, b + stride, c + stride});
+    }
+  }
+  return true;
+}
+
+// A later adaptive pass still starts from the fitted section. Refine the
+// cells near the error marks on that background, without switching back to
+// a lattice with different rims. The hard interface-size contract keeps
+// its own fill path.
+void adapt_plate(const pm::mesh::SizeFieldFn &field, double h, int order,
+                 const pm::pipeline::ResolvedMeshSize &limits,
+                 const pm::geom::TriSurface &surface,
+                 pm::fea::NodalMesh &mesh) {
+  if (!field) return;
+  std::vector<Tet> cells;
+  std::vector<size_t> marks;
+  cells.reserve(mesh.elements.size());
+  for (const auto &cell : mesh.elements) {
+    const auto &n = cell.nodes;
+    const Eigen::Vector3d centre = 0.25 * (mesh.nodes[n[0]] + mesh.nodes[n[1]] +
+                                          mesh.nodes[n[2]] + mesh.nodes[n[3]]);
+    if (field(centre) < h / 2) marks.push_back(cells.size());
+    cells.push_back({n[0], n[1], n[2], n[3]});
+  }
+  if (marks.empty() || cells.size() + marks.size() > limits.element_ceiling)
+    return;
+  auto refined = pm::mesh::local_refine_tets(
+      mesh.nodes, std::move(cells), marks, nullptr, &surface, nullptr,
+      kMaxProjectionSagFraction);
+  // A tetrahedron has at most six previously unseen edges.
+  const size_t nodes =
+      refined.nodes.size() + (order == 2 ? 6 * refined.tets.size() : 0);
+  if (refined.tets.size() <= mesh.elements.size() ||
+      refined.tets.size() > limits.element_ceiling || nodes > limits.dof_ceiling / 3)
+    return;
+  for (const auto &t : refined.tets) {
+    const auto &p = refined.nodes;
+    if (!(pm::mesh::validity::tet_shape_quality(p[t[0]], p[t[1]], p[t[2]], p[t[3]])
+          >= kWaveDegenerateFloor))
+      return;
+  }
+  mesh.nodes = std::move(refined.nodes);
+  mesh.elements.clear();
+  mesh.elements.reserve(refined.tets.size());
+  for (const auto &t : refined.tets)
+    mesh.elements.push_back({pm::fea::ElementType::kTet4, {t[0], t[1], t[2], t[3]}});
+}
+
 // Fill at coarse element size `h`, optionally under a spatial size field h(x),
 // promote to tet10 when asked, and normalize into MeshOut. `feature_refine` is
 // an explicit caller decision rather than a re-derivation of the fineness gate,
@@ -3206,6 +3571,18 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   }
   const pm::pipeline::VolumeMeshOutput volume = [&] {
     chudware::prof::phases::PhaseScope phase("generate");
+    FlatPlate plate;
+    if (!options.local_refine.active() && plain_plate(loaded, plate)) {
+      pm::pipeline::VolumeMeshOutput swept;
+      if (sweep_plate(plate, h, options.order, resolved, swept.mesh)) {
+        adapt_plate(effective_field, h, options.order, resolved,
+                    loaded.model.surface, swept.mesh);
+        swept.mesher_note = plate.outer > 0
+                                ? "swept circular plate with conforming rims"
+                                : "swept rectangular plate with conforming bore";
+        return swept;
+      }
+    }
     if (options.local_refine.active())
       report_progress("mesh_interface_band_fill");
     return pm::pipeline::volume_mesh(
@@ -3516,7 +3893,12 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   // element is judged on its final shape, and before fill_quality so the reported
   // metrics describe the mesh that will actually be solved.
   const int elems_before_repair = out.n_elems;
-  if (detail::repair_lonely_nodes(out) > 0) {
+  const int dropped = detail::repair_lonely_nodes(out);
+  if (dropped < 0) {
+    out.ok = false;
+    return false;
+  }
+  if (dropped > 0) {
     append_note(out.note,
                 "dissolved " + std::to_string(out.hanging_elems_dropped) +
                     " hanging element(s) attached to the body by two corners or "
@@ -3593,7 +3975,9 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
 }
 
 bool retryable_lattice_guard(const std::string &error) {
-  return error.find("geometry fill-stage guard failed") != std::string::npos;
+  return error.find("geometry fill-stage guard failed") != std::string::npos ||
+         error.find("mesh quality: overlapping tetrahedra") != std::string::npos ||
+         error.find("mesh quality: more than two tetrahedra") != std::string::npos;
 }
 
 // Polymesh refuses the whole fill (GeometryVolumeLimitError) when a CAD feature
@@ -4549,8 +4933,8 @@ bool mesh_separate_solids(const std::vector<BodyGroup> &bodies,
                   "nodes: each is its own stiffness system)");
   // Each part was repaired on its own; the merge cannot create a new hanging
   // element (parts share no nodes), so only the count needs refreshing.
-  detail::count_lonely_nodes(combined);
-  if (!detail::fill_quality(combined)) {
+  if (detail::count_lonely_nodes(combined) < 0 ||
+      !detail::fill_quality(combined)) {
     out = std::move(combined);
     out.ok = false;
     return false;

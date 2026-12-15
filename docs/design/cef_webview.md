@@ -2,7 +2,8 @@
 
 Status: **implemented native backend, conditional on the CEF build.**
 `host/src/ui/widgets/web_view_backend.cpp::makeWebView` selects `CefWebView` when
-`CHUDWARE_ENABLE_CEF` is enabled, otherwise `NullWebView`. The host CMake option
+`CHUDWARE_ENABLE_CEF` is enabled, `WebView2View` in the Microsoft Store build
+([webview2.md](webview2.md)), otherwise `NullWebView`. The host CMake option
 defaults ON for native Linux/Windows and is forced OFF for macOS/Web/WASM.
 These source facts are not a current Windows interactive-acceptance result.
 
@@ -27,8 +28,9 @@ All UI talks to the browser through one interface:
 host/src/ui/widgets/
   web_view_backend.h    IWebViewBackend (open/attach/close/update/draw/url/loginState/…)
                         + makeWebView() factory  ← single backend-selection point
-  web_view_backend.cpp  CefWebView when CHUDWARE_ENABLE_CEF, otherwise NullWebView
+  web_view_backend.cpp  CefWebView, WebView2View or NullWebView, by build option
   cef/                  CefWebView : IWebViewBackend
+  webview2/             WebView2View : IWebViewBackend (Microsoft Store build)
 ```
 
 There is no runtime backend selector.

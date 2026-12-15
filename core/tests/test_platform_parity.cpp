@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -289,12 +290,151 @@ int parity_dump(const char* out_path) {
     }
 }
 
+// Independent mass properties from the dimensions in corpora/platform_parity.
+// Use signed volumes for cutouts. These fixtures have mirror symmetry in at
+// least two coordinate planes except for the quarter-circle cut (nonzero xy).
+using Triple = std::array<double, 3>;
+struct Primitive {
+    double volume;
+    Triple center;
+    Triple variance; // mean squared distance from the centroid along x, y, z
+    double xy = 0.0; // covariance about the centroid
+};
+
+constexpr double pi = 3.14159265358979323846;
+Primitive block(double x, double y, double z, Triple center) {
+    return {x * y * z, center, {x * x / 12, y * y / 12, z * z / 12}};
+}
+
+Primitive cylinder(double r, double h, double z) {
+    return {pi * r * r * h, {0, 0, z}, {r * r / 4, r * r / 4, h * h / 12}};
+}
+
+// Three-point Gauss integration is exact through degree five. All the section
+// area, first and second moment integrands below are at most quartic.
+template <class F> double integrate(double length, F f) {
+    const double m = length / 2;
+    const double d = m * std::sqrt(3.0 / 5);
+    return m / 9 * (5 * f(m - d) + 8 * f(m) + 5 * f(m + d));
+}
+
+Primitive chamfered_shaft() {
+    // On each end the radius drops from 10 to 8.5 over 1.5 mm.
+    const double a = 38.5;
+    const auto r2 = [](double u) { return (10 - u) * (10 - u); };
+    const double v = 2 * pi * (100 * a + integrate(1.5, r2));
+    const double xx = pi / 2 * (10000 * a + integrate(1.5, [&](double u) { return r2(u) * r2(u); }));
+    const double zz =
+        2 * pi *
+        (100 * a * a * a / 3 + integrate(1.5, [&](double u) { return (a + u) * (a + u) * r2(u); }));
+    return {v, {0, 0, 0}, {xx / v, xx / v, zz / v}};
+}
+
+Primitive loft() {
+    // The radius-2 sweep lies inside the entire tapered rectangular section.
+    const auto x = [](double z) { return 16 - 8 * z / 30; };
+    const auto y = [](double z) { return 12 - 4 * z / 30; };
+    const auto area = [&](double z) { return x(z) * y(z); };
+    const double v = integrate(30, area);
+    const double c = integrate(30, [&](double z) { return area(z) * z; }) / v;
+    const double xx = integrate(30, [&](double z) { return area(z) * x(z) * x(z) / 12; });
+    const double yy = integrate(30, [&](double z) { return area(z) * y(z) * y(z) / 12; });
+    const double zz = integrate(30, [&](double z) { return area(z) * (z - c) * (z - c); });
+    return {v, {0, 0, c}, {xx / v, yy / v, zz / v}};
+}
+
+Primitive filleted_block() {
+    // Replace each corner square by a quarter disk, translated to the arc center.
+    constexpr double r = 5;
+    constexpr double area = 40 * 30 - (4 - pi) * r * r;
+    const auto variance = [=](double extent) {
+        const double b = extent / 2 - r;
+        const double square = r * r * ((b + r / 2) * (b + r / 2) + r * r / 12);
+        const double quadrant = pi * r * r * b * b / 4 + 2 * b * r * r * r / 3 + pi * r * r * r * r / 16;
+        return (40 * 30 * extent * extent / 12 - 4 * (square - quadrant)) / area;
+    };
+    return {area * 20, {20, 15, 10}, {variance(40), variance(30), 400.0 / 12}};
+}
+
+std::vector<Primitive> reference_parts(const std::string& name) {
+    if (name == "extrude_block") return {block(40, 30, 20, {20, 15, 10})};
+    if (name == "revolved_shaft") return {cylinder(12, 30, 15)};
+    if (name == "filleted_block") return {filleted_block()};
+    if (name == "chamfered_shaft") return {chamfered_shaft()};
+    if (name == "boolean_union") return {block(30, 20, 10, {5, 0, 0})};
+    if (name == "boolean_subtract") {
+        // The tool axis sits on a corner, removing one quarter of a cylinder.
+        const double r = 6, d = 4 * r / (3 * pi), var = r * r / 4 - d * d;
+        return {block(40, 30, 20, {}),
+                {-pi * r * r * 20 / 4,
+                 {20 - d, 15 - d, 0},
+                 {var, var, 400.0 / 12},
+                 r * r / (2 * pi) - d * d}};
+    }
+    if (name == "swept_loft") return {loft()};
+    if (name == "linear_pattern")
+        return {block(10, 10, 10, {5, 5, 5}), block(10, 10, 10, {25, 5, 5}),
+                block(10, 10, 10, {45, 5, 5})};
+    if (name == "circular_pattern")
+        return {block(6, 6, 6, {20, 0, 3}), block(6, 6, 6, {-20, 0, 3}), block(6, 6, 6, {0, 20, 3}),
+                block(6, 6, 6, {0, -20, 3})};
+    if (name == "fully_constrained_sketch") return {block(32, 18, 4, {16, 9, 2})};
+    if (name == "assembly_three_mates")
+        return {block(30, 30, 5, {}), cylinder(4, 20, 5)}; // separate bodies
+    if (name == "netgen_fea_bracket") return {block(60, 10, 10, {})};
+    throw std::runtime_error("missing dimensional reference for " + name);
+}
+
+void check_mass_properties(const json& document) {
+    const auto name = document.at("doc").get<std::string>();
+    CAPTURE(name);
+    const auto parts = reference_parts(name);
+    const auto& props = document.at("mass_props");
+    const double density = name == "fully_constrained_sketch" ? 2.7e-6 : 7.85e-6;
+    Triple c{}, q{};
+    double v = 0, xy = 0;
+    for (const auto& p : parts) {
+        v += p.volume;
+        for (int i = 0; i < 3; ++i)
+            c[i] += p.volume * p.center[i];
+    }
+    for (double& x : c)
+        x /= v;
+    for (const auto& p : parts) {
+        for (int i = 0; i < 3; ++i) {
+            const double offset = p.center[i] - c[i];
+            q[i] += p.volume * (p.variance[i] + offset * offset);
+        }
+        xy += p.volume * (p.xy + (p.center[0] - c[0]) * (p.center[1] - c[1]));
+    }
+    // Zero by symmetry has no relative scale. Check its absolute residual in
+    // mm or kg mm². Preserve the raw values in --parity-dump for comparisons.
+    const auto check = [](const json& actual, double expected) {
+        const double value = actual.get<double>();
+        CAPTURE(value);
+        CAPTURE(expected);
+        CHECK(std::abs(value - expected) <= (expected == 0 ? 1e-12 : 1e-11 * std::abs(expected)));
+    };
+    check(props.at("volume"), v);
+    check(props.at("mass"), v * density);
+    for (int i = 0; i < 3; ++i) {
+        CAPTURE(i);
+        check(props.at("com").at(i), c[i]);
+        for (int j = 0; j < 3; ++j) {
+            CAPTURE(j);
+            const double moment = i == j ? q[(i + 1) % 3] + q[(i + 2) % 3] : (i + j == 1 ? -xy : 0);
+            check(props.at("inertia").at(3 * i + j), moment * density);
+        }
+    }
+}
+
 }  // namespace
 
 TEST_CASE("canonical platform parity corpus builds") {
     const json dump = build_dump();
     CHECK(dump.at("schema") == kSchema);
     CHECK(dump.at("documents").size() == 12);
+    for (const auto& document : dump.at("documents")) check_mass_properties(document);
 }
 
 int main(int argc, char** argv) {

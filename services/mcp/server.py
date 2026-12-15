@@ -564,6 +564,8 @@ _FULL_INSTRUCTIONS = (
         "to pick sane defaults, and use cam_check_feeds_envelope() AFTER to flag risky params before "
         "simulation. Materials: same ids as cam_materials() / cam_add_setup() (alu_6061, steel_1018, "
         "ti_6al4v, abs, pla, nylon_pa12, cast_iron_gray, inconel_718, …). "
+        "When drilling from +Z, use only cam_extract holes with top_accessible=true. "
+        "Check depth, tool reach and fixture clearance for the chosen setup.\n"
         "cam_audit — deterministic G-code verification; run after cam_post.\n"
         "DOMAIN TOOLS: cam_* (machining toolpaths — cad_guide('cam')), ecad_* (schematic/PCB), "
         "piping_* (pipe networks: piping_route obstacle-avoiding routing -> piping_solve -> "
@@ -650,7 +652,9 @@ _FULL_INSTRUCTIONS = (
         "edit in KiCad and agent ecad_* edits save to bound files. ecad_open(path) opens "
         "a project or file, ecad_kicad_status() checks the installation, and "
         "ecad_find_footprint(query='', limit=30) searches footprints. KiCad CLI is "
-        "authoritative for ERC/DRC and fabrication/STEP outputs; Chudware retains "
+        "authoritative for ERC/DRC and fabrication/STEP outputs. Check the schematic "
+        "BOM's MPN column before ordering. A board alone yields a position list. "
+        "Chudware retains "
         "simulation, bus simulation, autorouting, placement, AI design and analyses "
         "(cad_guide('ecad')). Respect locks and external changes. Pre-fab checks: "
         "ecad_run_hostcheck / ecad_run_sicheck / ecad_fpga_check / ecad_run_pdn; "
@@ -751,7 +755,9 @@ mcp = FastMCP(
         "Linear/aligned dimensions accept one line edge SID or two parallel planar face SIDs "
         "in a view that exposes their true separation. "
         "Check make_drawing auto_dimensions_added, sections_added and warnings; model "
-        "dimensions whose anchors cannot resolve are stale. Audit all sheets and inspect "
+        "dimensions whose anchors cannot resolve are stale. A lost model reference blocks "
+        "export of that sheet. Restore the reference or recreate the annotation, then "
+        "review again. Audit all sheets and inspect "
         "model-derived missing dimensions, hole callouts, and mismatched text overrides. "
         "Unevaluated assembly component schemes and equation-driven feature nominals remain "
         "missing critical requirements, not release evidence. "
@@ -1808,14 +1814,18 @@ def _remove_dead_native_logs(directory: str) -> None:
     for path in glob.glob(os.path.join(glob.escape(directory), "chudware-mcp-native-*.log")):
         try:
             pid = int(os.path.basename(path)[len("chudware-mcp-native-"):-len(".log")])
-            if os.name != "nt":
+            if os.name == "nt":
+                from services.windows_process import process_start
+                if process_start(pid) is not None:
+                    continue
+            else:
                 try:
                     os.kill(pid, 0)
                 except ProcessLookupError:
                     pass
                 else:
                     continue
-            os.unlink(path)  # Windows refuses while the owner has it open
+            os.unlink(path)
         except (OSError, ValueError, OverflowError):
             continue
 
@@ -2057,8 +2067,9 @@ def _start_orphan_watchdog() -> None:
     holding a live connection into chudware-hostd: the daemon never idle-exited,
     its docs never GC'd, and orphaned bridges piled up one per dead session
     (observed: 5 on one box). The parent can't be relied on to clean us up, so
-    we watch it ourselves: if our ppid changes (parent died; we were reparented
-    to init/a subreaper), exit. Opt out with CHUDWARE_ORPHAN_WATCHDOG=0.
+    we watch it ourselves. POSIX reparents the child to init/a subreaper.
+    Windows retains the original parent PID, so check its creation time to
+    distinguish PID reuse. Opt out with CHUDWARE_ORPHAN_WATCHDOG=0.
 
     ``os._exit(0)`` is kept — it is the whole point of the watchdog that nothing,
     including a wedged transport or a stuck atexit handler, can stop us from going
@@ -2066,16 +2077,31 @@ def _start_orphan_watchdog() -> None:
     path that guaranteed the client's work was never persisted. So it is no longer
     the FIRST thing we do: we run the bounded terminal sweep, then hard-exit
     regardless of whether the sweep finished. A save that hangs still exits."""
-    if os.name == "nt" or os.environ.get("CHUDWARE_ORPHAN_WATCHDOG") == "0":
-        return  # Windows has no reparenting signal; Job Objects handle teardown
+    if os.environ.get("CHUDWARE_ORPHAN_WATCHDOG") == "0":
+        return
     parent = os.getppid()
     if parent <= 1:
         return  # already init-parented (launched by a supervisor) — no signal to watch
+    if os.name == "nt":
+        from services.windows_process import process_start
+        try:
+            started = process_start(parent)
+        except OSError:
+            return  # Cannot attest this parent. Rely on transport disconnect.
+
+        def parent_gone() -> bool:
+            try:
+                return started is None or process_start(parent) != started
+            except OSError:
+                return False  # A failed query isn't evidence of an exit.
+    else:
+        def parent_gone() -> bool:
+            return os.getppid() != parent
 
     def _watch() -> None:
         while True:
             time.sleep(15.0)
-            if os.getppid() != parent:
+            if parent_gone():
                 print("[services.mcp] parent client died — saving, then exiting "
                       "orphan bridge", file=sys.stderr, flush=True)
                 terminal_save("orphan_watchdog")

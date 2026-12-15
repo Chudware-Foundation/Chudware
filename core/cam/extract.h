@@ -17,9 +17,13 @@ namespace cam {
 //   kind:
 //     "stock"    -> {box:{min,max}, cylinder:{base,radius,height}, bbox}
 //     "mesh"     -> {mesh:{verts,tris}}                  (for 3D ops)
-//     "section"  -> {regions:[Region...]}  at params.z   (planar pocket/silhouette)
+//     "section"  -> {regions:[Region...]}  at params.z   (planar silhouette), or at
+//                   params.z_rel, a 0..1 fraction of the part height
+//     "pockets"  -> {pockets:[{outer, holes, z}...]}     enclosed pockets open to +Z; z = floor
 //     "sections" -> {levels:[{z, regions}...]} at params.z_levels (waterline)
-//     "holes"    -> {points:[[x,y,z]...], holes:[{x,y,z,dia,depth}...]} (Z-axis cyl faces)
+//     "holes"    -> {points:[[x,y,z]...], holes:[{x,y,z,dia,depth,top_accessible}...]}
+//                   points contains only round bores clear for a vertical approach from +Z.
+//                   holes also describes features that require a different setup.
 //     "profile"  -> {profile:[[z,x]...]}  the +X turning silhouette
 //     "all"      -> stock + mesh + holes in one call
 // `path` is a STEP/IGES/BREP/STL/OBJ/PLY/glTF file; tessellation deflection via

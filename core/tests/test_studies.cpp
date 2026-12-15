@@ -10,7 +10,6 @@
 //   delete -> the array empties.
 // doc_new / doc_open compile the (empty) document through OCCT, so this target is
 // gated on CHUDWARE_WITH_OCCT exactly like test_document.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <chrono>

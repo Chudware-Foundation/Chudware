@@ -117,6 +117,7 @@ TEST_CASE("Polyhedral-FEA tet10 solves a cantilever in the analytic band") {
 
   const json result = fea_run_static(beam_study(step, 0.6, 2, force));
   REQUIRE_MESSAGE(result.value("ok", false), result.dump());
+  CHECK(result.at("solver_notes").dump().find("Linear tetrahedra") == std::string::npos);
   const double displacement = result["summary"]["max_disp_mm"].get<double>();
   CHECK(displacement > 0.0);
   CHECK(std::abs(displacement - expected) / expected < 0.30);
@@ -165,6 +166,9 @@ TEST_CASE("adaptive refinement spends elements and lowers estimated error") {
 
   const json result = fea_run_adaptive(study);
   REQUIRE_MESSAGE(result.value("ok", false), result.dump().substr(0, 900));
+  const auto notes = result.at("solver_notes").dump();
+  CHECK(notes.find("Linear tetrahedra (tet4)") != std::string::npos);
+  CHECK(notes.find("understate peaks") != std::string::npos);
   const json &passes = result.at("adapt").at("passes");
   REQUIRE(passes.is_array());
   REQUIRE(passes.size() >= 2);
@@ -172,6 +176,16 @@ TEST_CASE("adaptive refinement spends elements and lowers estimated error") {
         passes.front().at("global_eta").get<double>());
   CHECK(passes.back().at("n_elems").get<int>() >
         passes.front().at("n_elems").get<int>());
+
+  // A global estimator can meet its target while the peak at a hole is still low.
+  // Repeat the first mesh with a target just above its measured indicator.
+  study["adapt"]["eta_target"] = passes.front().at("global_eta").get<double>() + 1e-6;
+  const auto met = fea_run_adaptive(study);
+  REQUIRE(met.value("ok", false));
+  REQUIRE(met.at("adapt").at("eta_target_met").get<bool>());
+  CHECK(met.at("adapt").at("passes_run").get<int>() == 1);
+  CHECK(met.at("solver_notes").dump().find("Local peak stress") != std::string::npos);
+  CHECK(met.at("solver_notes").dump().find("Linear tetrahedra") != std::string::npos);
 }
 
 TEST_CASE("learned advice never changes the fixed-stride mesh contract") {

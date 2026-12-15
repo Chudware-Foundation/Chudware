@@ -71,6 +71,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | TweetNaCl | not recorded in the vendored file | LicenseRef-PublicDomain | vendored (`core/util/tweetnacl.{c,h}`) | https://tweetnacl.cr.yp.to/ |
 | Chromium Embedded Framework (CEF) | 149.0.6+g0d0eeb6 | BSD-3-Clause | prebuilt, fetched at build; native desktop builds only | https://bitbucket.org/chromiumembedded/cef |
 | Chromium (inside CEF) | 149.0.7827.201 | BSD-3-Clause, plus the licenses listed in the CEF distribution's `CREDITS.html` | prebuilt, fetched at build with CEF | https://www.chromium.org/ |
+| Microsoft Edge WebView2 SDK (static loader) | 1.0.4314.35 | BSD-3-Clause | prebuilt, fetched at build; Microsoft Store build only | https://www.nuget.org/packages/Microsoft.Web.WebView2 |
 | coi-serviceworker | 0.1.7 | MIT | vendored (`host/wasm/coi-serviceworker.js`) | https://github.com/gzuidhof/coi-serviceworker |
 | Microsoft Visual C++ runtime | release toolchain version | LicenseRef-Microsoft-Visual-Studio-Redistributable | unmodified redistributable DLLs beside the application; Windows packages only | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |
 | libcurl | build-host version | curl | system library | https://curl.se/ |
