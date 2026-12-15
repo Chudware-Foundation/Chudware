@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "sim/fea_prepare.h"
 #include "sim/fea_run.h"
 #include "sim/mesher.h"
 
@@ -251,6 +252,42 @@ TEST_CASE("a swept plate follows a tilted bore and leaves eccentric holes alone"
     for (const auto &ring : rim)
       for (int count : ring)
         CHECK(count >= 24);
+  }
+}
+
+TEST_CASE("pressure covers a tube bore from rim to rim") {
+  const auto stock = BRepPrimAPI_MakeCylinder(30., 90.).Shape();
+  const auto hole = BRepPrimAPI_MakeCylinder(
+      gp_Ax2(gp_Pnt(0, 0, -1), gp_Dir(0, 0, 1)), 15., 92.).Shape();
+  const auto path = std::filesystem::temp_directory_path() / "chudware_mq_tube.step";
+  STEPControl_Writer writer;
+  REQUIRE(writer.Transfer(BRepAlgoAPI_Cut(stock, hole).Shape(), STEPControl_AsIs) ==
+          IFSelect_RetDone);
+  REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+
+  using nlohmann::json;
+  const json bore{
+      {"points", {{15., 0., 45.}}}, {"tol_mm", 60.}, {"perp_tol_mm", 1e-5},
+      {"surface", {{"type", "cylinder"}, {"radius", 15.},
+                   {"origin", {0., 0., 0.}}, {"axis", {0., 0., 1.}}}}};
+  // A cut lattice truncated the pressure surface near the end caps. On
+  // a quadratic mesh the incomplete wall carried a spurious lateral load.
+  for (int order : {1, 2}) {
+    const json study{{"step_path", path.string()}, {"mesh_order", order},
+                     {"target_size_mm", 9.5}};
+    std::string error;
+    const auto mesh = prepare_fea_mesh(study, error);
+    REQUIRE_MESSAGE(mesh, error);
+    BoundarySelection selected;
+    REQUIRE_MESSAGE(resolve_boundary_selection(bore, *mesh, "bore", selected, error), error);
+    const double exact = kTwoPi * 15 * 90;
+    CHECK(std::abs(selected.area_mm2 / exact - 1) < (order == 1 ? .002 : .00001));
+    MechanicalLoadVector loads;
+    REQUIRE_MESSAGE(resolve_mechanical_load_case(
+        json::array({{{"type", "pressure"}, {"faces", bore}, {"magnitude", 20.}}}),
+        *mesh, loads, error), error);
+    for (double f : loads.resultant_n)
+      CHECK(std::abs(f) < 1e-6);
   }
 }
 

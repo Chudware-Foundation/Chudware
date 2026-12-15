@@ -649,6 +649,33 @@ TEST_CASE("selection: planar trims exclude other coplanar faces and holes") {
   CHECK(error.find("plane_edges") != std::string::npos);
 }
 
+TEST_CASE("selection: pressure follows the winding of a curved tet10 face") {
+  // (r,s,t) -> (r,s,t + 6rs) has unit Jacobian. The centroid of the
+  // four corners is below the curved bottom, outside this valid element.
+  // On t=0 the outward area vector is (6s,6r,-1) dr ds.
+  const std::vector<double> points = {
+      0, 0, 0,    1, 0, 0,    0, 1, 0,      0, 0, 1,
+      .5, 0, 0,   .5, .5, 1.5, 0, .5, 0,    0, 0, .5,
+      0, .5, .5,  .5, 0, .5};
+  const json bottom = point_faceset({{0, 0, 0}, {1, 0, 0}, {0, 1, 0}});
+  for (const auto &tet : {std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+                          std::vector<int>{0, 2, 1, 3, 6, 5, 4, 7, 9, 8}}) {
+    const auto mesh = prepare(inline_study(points, tet, 10));
+    MechanicalLoadVector loads;
+    std::string error;
+    REQUIRE_MESSAGE(
+        chudware::sim::resolve_mechanical_load_case(
+            json::array({{{"faces", bottom},
+                          {"type", "pressure"},
+                          {"magnitude", 2.0}}}),
+            *mesh, loads, error),
+        error);
+    check_vec(loads.resultant_n, {-2.0, -2.0, 1.0});
+    check_vec(moment_about_origin(mesh->points, loads.forces),
+              {23.0 / 15.0, -23.0 / 15.0, 0.0});
+  }
+}
+
 TEST_CASE("selection: straight tet10 faces integrate to mid-side tributaries") {
   const Box b = make_box(2, 1, 1, 1.0, 2.0, 1.5); // 2 x 2 x 1.5 mm
   const Tet10 t = to_tet10(b);

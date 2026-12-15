@@ -59,7 +59,9 @@ constexpr const char* kBlobMagic = "AICRES1";
 // restore a different loaded area or a folded mesh without a fresh solve.
 // /9: swept through-bores and adaptive rim refinement change peak stresses
 // and the node layout. Solve again before returning a current result.
-constexpr const char* kCacheSchema = "chudware-simcache/9";
+// /10: curved tet10 pressure follows the local volume map. Recompute loads
+// that could have been reversed by the old corner-centroid orientation.
+constexpr const char* kCacheSchema = "chudware-simcache/10";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

@@ -1263,11 +1263,6 @@ bool tri6_face_weights(const std::vector<double>& points, const int* el,
             }
         }
     };
-    double center[3] = {0.0, 0.0, 0.0};
-    for (int i = 0; i < 4; ++i)
-        for (int c = 0; c < 3; ++c)
-            center[c] +=
-                points[static_cast<size_t>(el[i]) * 3 + c] / 4.0;
     double N0[6], dr0[6], ds0[6], face_center[3], xr0[3], xs0[3];
     eval(1.0 / 3.0, 1.0 / 3.0, N0, dr0, ds0, face_center, xr0, xs0);
     const double reference_normal[3] = {
@@ -1280,10 +1275,24 @@ bool tri6_face_weights(const std::vector<double>& points, const int* el,
         reference_normal[2] * reference_normal[2];
     if (!(reference_norm2 > 0.0) || !std::isfinite(reference_norm2))
         return false;
-    const double outward_dot =
-        reference_normal[0] * (face_center[0] - center[0]) +
-        reference_normal[1] * (face_center[1] - center[1]) +
-        reference_normal[2] * (face_center[2] - center[2]);
+    // The four-corner centroid can lie outside a curved tet. Orient the
+    // normal against the local inward tangent of the quadratic volume map.
+    // For barycentrics ((1-t)/3, (1-t)/3, (1-t)/3, t) in face-first order,
+    // X'(0) = X_face - X_opposite + 4/3 (sum of spoke mids - sum of face mids).
+    const int opposite = 6 - ft.corner[0] - ft.corner[1] - ft.corner[2];
+    double outward_dot = 0.0;
+    for (int c = 0; c < 3; ++c) {
+        double mid_delta = 0.0;
+        for (int i = 4; i < 10; ++i) {
+            const bool on_face = i == ft.mid[0] || i == ft.mid[1] || i == ft.mid[2];
+            const double offset =
+                points[static_cast<size_t>(el[i]) * 3 + c] - face_center[c];
+            mid_delta += on_face ? -offset : offset;
+        }
+        const double inward = face_center[c] -
+            points[static_cast<size_t>(el[opposite]) * 3 + c] + (4.0 / 3.0) * mid_delta;
+        outward_dot -= reference_normal[c] * inward;
+    }
     if (outward_dot == 0.0 || !std::isfinite(outward_dot)) return false;
     const double orientation = outward_dot > 0.0 ? 1.0 : -1.0;
     static constexpr double gx[5] = {

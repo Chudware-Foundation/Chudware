@@ -3174,15 +3174,17 @@ int repair_degenerate_tets(pm::fea::NodalMesh &nodal, double h,
 }
 
 
-// A lattice cutting across a plate rim can lose load area and incline an
-// insulated wall. A swept section shares the same rim between wall and cap.
-// Recognize the full analytic surfaces and check the volume. Keep tubes,
-// partial revolutions and hard local sizing on the general fill path.
+// A lattice cutting across a rim can lose load area and incline an insulated
+// wall. Sweep plain plates and concentric tubes so each cap shares a complete
+// rim with the wall. Keep partial revolutions and local sizing on the general
+// fill path.
 struct FlatPlate {
   gp_Ax3 axes;
   double base = 0.0, height = 0.0, outer = 0.0, inner = 0.0;
   // outer == 0 indicates a rectangle. Measure each side from the bore.
   std::array<double, 4> side{}; // -X, +X, -Y, +Y
+
+  bool tube() const { return outer > inner && inner > 0 && height > outer - inner; }
 };
 
 constexpr double kPlateTurn = 6.283185307179586;
@@ -3262,7 +3264,7 @@ bool plain_plate(const LoadedModel &loaded, FlatPlate &plate) {
     if (nearest < 2 * plate.inner || plate.height > nearest) return false;
     area = (s[0] + s[1]) * (s[2] + s[3]) - 0.5 * kPlateTurn * plate.inner * plate.inner;
   } else {
-    if (plate.height > plate.outer - plate.inner) return false;
+    if (plate.inner == 0 && plate.height > plate.outer) return false;
     area = 0.5 * kPlateTurn * (plate.outer - plate.inner) * (plate.outer + plate.inner);
   }
   if (!(plate.height > 0 && area > 0)) return false;
@@ -3292,9 +3294,13 @@ bool circular_section(const FlatPlate &plate, double pitch, double layers, int o
                       const pm::pipeline::ResolvedMeshSize &limits,
                       pm::fea::NodalMesh &mesh, Section &section) {
   const double width = plate.outer - plate.inner;
-  const double rows = std::max(2.0, std::ceil(width / pitch));
+  // Hoop stress changes fastest near the bore. Add two radial intervals
+  // and grade toward the inside. With 32 sides even the linear perimeter
+  // differs from the circle by less than 0.2%.
+  const bool tube = plate.tube();
+  const double rows = std::max(2.0, std::ceil(width / pitch)) + (tube ? 2 : 0);
   const double bore = plate.inner > 0.0
-                          ? std::max(12.0, std::ceil(kPlateTurn * plate.inner / pitch))
+                          ? std::max(tube ? 32.0 : 12.0, std::ceil(kPlateTurn * plate.inner / pitch))
                           : 0.0;
   // Each ring adds six sectors, keeping the chord near the radial step.
   // Count the section's vertices and triangles before allocating.
@@ -3309,7 +3315,8 @@ bool circular_section(const FlatPlate &plate, double pitch, double layers, int o
   const Eigen::Vector3d center = xyz(axes.Location().XYZ()) + plate.base * axis;
   uint32_t prev = 0, nprev = 0;
   for (uint32_t i = 0; i <= nr; ++i) {
-    const double r = plate.inner + width * i / nr;
+    const double t = static_cast<double>(i) / nr;
+    const double r = plate.inner + (tube ? width * t * (1 + 2 * t) / 3 : width * i / nr);
     const auto start = static_cast<uint32_t>(mesh.nodes.size());
     const auto n = std::max(1u, static_cast<uint32_t>(bore) + 6 * i);
     for (uint32_t j = 0; j < n; ++j) {
@@ -3448,6 +3455,9 @@ bool bored_section(const FlatPlate &plate, double pitch, double layers, int orde
 bool sweep_plate(const FlatPlate &plate, double h, int order,
                  const pm::pipeline::ResolvedMeshSize &limits,
                  pm::fea::NodalMesh &mesh) {
+  // An axial interval much longer than the radial steps produces slivers.
+  // Keep the graded volume fill for requests coarser than the wall or bore.
+  if (plate.tube() && h > std::min(plate.inner, plate.outer - plate.inner)) return false;
   const double pitch = h / std::sqrt(2.0);
   const double layers = std::max(2.0, std::ceil(plate.height / pitch));
   Section section;
@@ -3577,9 +3587,12 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
       if (sweep_plate(plate, h, options.order, resolved, swept.mesh)) {
         adapt_plate(effective_field, h, options.order, resolved,
                     loaded.model.surface, swept.mesh);
-        swept.mesher_note = plate.outer > 0
-                                ? "swept circular plate with conforming rims"
-                                : "swept rectangular plate with conforming bore";
+        if (plate.tube())
+          swept.mesher_note = "swept tube with conforming rims";
+        else
+          swept.mesher_note = plate.outer > 0
+                                  ? "swept circular plate with conforming rims"
+                                  : "swept rectangular plate with conforming bore";
         return swept;
       }
     }
