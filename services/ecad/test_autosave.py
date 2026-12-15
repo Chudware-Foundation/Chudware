@@ -17,7 +17,6 @@ import copy
 import json
 import os
 import pathlib
-import tempfile
 import pytest
 
 from services.ecad import autosave, session
@@ -28,6 +27,18 @@ from services.ecad.library.starter import SYMBOLS
 def _isolated_workspace(tmp_path, monkeypatch):
     monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
     monkeypatch.chdir(tmp_path)
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    monkeypatch.setenv("CHUDWARE_ECAD_AUTOSAVE_DIR", str(recovery))
+    # A simulated restart must not change the next test's recovery settings
+    # or leave its recovered boards in the shared session facade.
+    monkeypatch.setattr(autosave, "_STATE", dict(autosave._STATE, snapshots={}))
+    previous = session._REGISTRY.copy()
+    try:
+        yield
+    finally:
+        session._REGISTRY.clear()
+        session._REGISTRY.update(previous)
 
 
 # --------------------------------------------------------------------------- fixtures / helpers
@@ -35,12 +46,10 @@ def _isolated_workspace(tmp_path, monkeypatch):
 
 def _fresh_dir() -> str:
     """A clean autosave dir for one test + reset all autosave/session global state."""
-    d = tempfile.mkdtemp(prefix="ecad-autosave-test-")
-    os.environ["CHUDWARE_ECAD_AUTOSAVE_DIR"] = d
     autosave.disable()
     autosave._STATE["session_id"] = None
     session._REGISTRY.clear()
-    return d
+    return os.environ["CHUDWARE_ECAD_AUTOSAVE_DIR"]
 
 
 def _files(d: str) -> list:

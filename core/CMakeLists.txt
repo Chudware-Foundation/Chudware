@@ -1106,6 +1106,23 @@ set_target_properties(rpc_cli PROPERTIES
 if(CHUDWARE_WITH_OCCT)
   include(ProvisionOCCT)
 
+  # Engraved text is geometry. Keep the same typefaces beside the engine and
+  # its tests even when the build tree is outside the source checkout.
+  if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_font_bins "${CMAKE_BINARY_DIR}/bin")
+    if(CMAKE_CONFIGURATION_TYPES)
+      list(TRANSFORM CMAKE_CONFIGURATION_TYPES PREPEND "${CMAKE_BINARY_DIR}/bin/"
+           OUTPUT_VARIABLE _font_bins)
+    endif()
+    foreach(_bin IN LISTS _font_bins)
+      foreach(_font IN ITEMS Rubik-Regular.ttf Rubik-Medium.ttf Rubik-Bold.ttf
+                             JetBrainsMono-Regular.ttf OFL.txt)
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../assets/fonts/${_font}"
+                       "${_bin}/assets/fonts/${_font}" COPYONLY)
+      endforeach()
+    endforeach()
+  endif()
+
   # --- Optional third-party sub-dependencies ---------------------------------
   file(GLOB _have_lib3mf
        "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/lib3mf/*/lib/lib3mf.so"
