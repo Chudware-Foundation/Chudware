@@ -11180,8 +11180,9 @@ json doc_live_source(const std::string& doc_id) {
                                : std::string()}};
 }
 
-static std::string find_open_by_path_except(const std::string& path, const std::string& exclude) {
-    if (path.empty()) return {};
+template<class Visit>
+static void visit_open_by_path(const std::string& path, const std::string& exclude, Visit&& visit) {
+    if (path.empty()) return;
     namespace fs = std::filesystem;
     std::error_code wanted_ec;
     fs::path wanted = fs::weakly_canonical(fs::u8path(path), wanted_ec);
@@ -11203,13 +11204,37 @@ static std::string find_open_by_path_except(const std::string& path, const std::
         if (bound.empty()) continue;
         std::error_code equivalent_ec;
         if (fs::equivalent(fs::u8path(bound), fs::u8path(path), equivalent_ec) &&
-            !equivalent_ec) return id;  // inode/file index, including hard links
+            !equivalent_ec) {  // inode/file index, including hard links
+            if (!visit(id)) return;
+            continue;
+        }
         std::error_code have_ec;
         fs::path have = fs::weakly_canonical(fs::u8path(bound), have_ec);
         if (have_ec) have = fs::absolute(fs::u8path(bound), have_ec).lexically_normal();
-        if (have == wanted) return id;
+        if (have == wanted && !visit(id)) return;
     }
-    return {};
+}
+
+static std::string find_open_by_path_except(const std::string& path, const std::string& exclude) {
+    std::string match;
+    visit_open_by_path(path, exclude, [&](const std::string& id) {
+        match = id;
+        return false;
+    });
+    return match;
+}
+
+// The worker holds PathLocks from publication through this handoff. Only
+// advance sessions that opened the exact version we just replaced. An edit
+// may have landed in memory meanwhile; leave it and its dirty flag alone.
+static void acknowledge_cache_writeback(const std::string& path, const NativeFileStamp& before,
+                                        const NativeFileStamp& published) {
+    visit_open_by_path(path, {}, [&](const std::string& id) {
+        DocLock lock;
+        Session& live = require_session(id);
+        if (live.file_stamp == before) live.file_stamp = published;
+        return true;
+    });
 }
 
 std::string doc_find_open_by_path(const std::string& path) {
@@ -25701,12 +25726,17 @@ CompileResult compile_component_with_build_state(const std::string& path, const 
                 }
             } finish{component_writebacks(), key, *part};
             try {
-                std::lock_guard<std::mutex> lock(component_writebacks().persist_mutex);
-                const json report = write_back_build_state(
-                    *part, path, stamp, part->source_doc_hash, std::string(),
-                    part->compiled->features_executed);
-                if (!report.value("written", false) &&
-                    report.value("reason", std::string()) != "file_changed")
+                PathLocks paths({path});
+                json report;
+                {
+                    std::lock_guard<std::mutex> lock(component_writebacks().persist_mutex);
+                    report = write_back_build_state(
+                        *part, path, stamp, part->source_doc_hash, std::string(),
+                        part->compiled->features_executed);
+                }
+                if (report.value("written", false))
+                    acknowledge_cache_writeback(path, stamp, part->file_stamp);
+                else if (report.value("reason", std::string()) != "file_changed")
                     std::fprintf(stderr, "component build-state writeback failed for %s: %s\n",
                                  path.c_str(), report.dump().c_str());
             } catch (const std::exception& e) {
@@ -25945,13 +25975,14 @@ static void schedule_cache_verification(Session& live) {
             if (writeback) {
                 const std::string& disk_hash = scratch->source_doc_hash.empty()
                     ? hash : scratch->source_doc_hash;
+                PathLocks paths({scratch->path});
                 const auto wb = stepplus_write_build_state(scratch->path, stamp, disk_hash, entries);
+                if (wb.written) acknowledge_cache_writeback(scratch->path, stamp, wb.stamp);
                 DocLock lock;
                 Session& s = require_session(id);
                 if (s.revision == revision && s.path == scratch->path &&
                     (s.is_assembly() ? s.asm_result == scratch->asm_result
                                      : s.compiled == scratch->compiled)) {
-                    if (wb.written && s.file_stamp == stamp) s.file_stamp = wb.stamp;
                     s.cache_verification["writeback"] = {{"written", wb.written}, {"reason", wb.reason}};
                     cache_response_fields(s, response);
                 }
