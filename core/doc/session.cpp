@@ -649,7 +649,7 @@ void Session::refresh_summary() {
             const json& p = f.contains("params") && f["params"].is_object() ? f["params"] : f;
             const std::string src = p.contains("source_path") && p["source_path"].is_string()
                                         ? p["source_path"].get<std::string>() : std::string();
-            if (src.empty() || !std::filesystem::path(src).is_absolute()) {
+            if (src.empty() || !std::filesystem::u8path(src).is_absolute()) {
                 reproducible_from.clear();
                 break;
             }
@@ -952,7 +952,7 @@ std::string canonical_source_path(const std::string& path) {
     auto absolute = std::filesystem::absolute(std::filesystem::u8path(path), ec);
     if (ec) absolute = std::filesystem::u8path(path).lexically_normal();
     auto canonical = std::filesystem::weakly_canonical(absolute, ec);
-    return (ec ? absolute.lexically_normal() : canonical).string();
+    return native_policy::path_utf8(ec ? absolute.lexically_normal() : canonical);
 }
 
 static json source_file_stamp(const NativeFileStamp& stamp) {
@@ -1133,7 +1133,7 @@ void update_assembly_dependencies(const Session& s, const json& sources,
         if (path.empty() || !rows.insert(path).second) continue;
         auto full = std::filesystem::u8path(path);
         if (full.is_relative()) full = std::filesystem::u8path(base_dir) / full;
-        paths.insert(canonical_source_path(full.string()));
+        paths.insert(canonical_source_path(native_policy::path_utf8(full)));
     }
     std::lock_guard<std::mutex> lock(g_assembly_sources_mtx);
     auto& previous = g_assembly_dependencies[s.doc_id];
@@ -8363,7 +8363,7 @@ void rebuild_assembly(Session& s) {
                     auto path = std::filesystem::u8path(row.value("path", std::string()));
                     if (path.empty()) continue;
                     if (path.is_relative()) path = std::filesystem::u8path(base_dir) / path;
-                    t_current_doc_lock->defer_source_change(canonical_source_path(path.string()));
+                    t_current_doc_lock->defer_source_change(canonical_source_path(native_policy::path_utf8(path)));
                 }
         }
     }
@@ -10514,8 +10514,8 @@ static std::string fold_doc_name(const std::string& s) {
 // True when `file` lies inside `dir` (both made absolute and normalized; no symlink walk).
 static bool path_within(const std::string& file, const std::string& dir) {
     namespace fs = std::filesystem;
-    const auto rel = fs::absolute(fs::path(file)).lexically_normal().lexically_relative(
-        fs::absolute(fs::path(dir)).lexically_normal());
+    const auto rel = fs::absolute(fs::u8path(file)).lexically_normal().lexically_relative(
+        fs::absolute(fs::u8path(dir)).lexically_normal());
     return !rel.empty() && *rel.begin() != "..";
 }
 
@@ -11184,8 +11184,8 @@ static std::string find_open_by_path_except(const std::string& path, const std::
     if (path.empty()) return {};
     namespace fs = std::filesystem;
     std::error_code wanted_ec;
-    fs::path wanted = fs::weakly_canonical(fs::path(path), wanted_ec);
-    if (wanted_ec) wanted = fs::path(path).lexically_normal();
+    fs::path wanted = fs::weakly_canonical(fs::u8path(path), wanted_ec);
+    if (wanted_ec) wanted = fs::u8path(path).lexically_normal();
 
     std::vector<std::pair<std::string, std::shared_ptr<Session>>> pins;
     {
@@ -11435,10 +11435,8 @@ json doc_asm_source_status(const std::string& doc_id) {
         if (i < components.size()) row["component"] = components[i];
         const std::string path = row["path"].get<std::string>();
         if (!path.empty() && sources) {
-            std::error_code ec;
-            const auto full = std::filesystem::absolute(std::filesystem::path(base) / path);
-            const auto canonical = std::filesystem::weakly_canonical(full, ec);
-            const auto it = sources->find(ec ? full.lexically_normal().string() : canonical.string());
+            const auto full = std::filesystem::u8path(base) / std::filesystem::u8path(path);
+            const auto it = sources->find(canonical_source_path(native_policy::path_utf8(full)));
             if (it != sources->end() && it->second) {
                 row["open"] = true;
                 row["dirty"] = it->second->unsaved;
@@ -13161,7 +13159,7 @@ json doc_export_step(const std::string& doc_id, const std::string& path) {
     // The resolved absolute path is always returned in the response so callers can seed step_path.
     std::string use_path = path;
     {
-        const std::filesystem::path p(use_path);
+        const auto p = std::filesystem::u8path(use_path);
         if (use_path.empty() || !p.is_absolute()) {
             std::filesystem::path dir =
                 std::filesystem::temp_directory_path() / "chudware_cpp_docs";
@@ -13169,7 +13167,7 @@ json doc_export_step(const std::string& doc_id, const std::string& path) {
             std::filesystem::create_directories(dir, ec);
             std::string ext = ".step";
             if (!use_path.empty()) {
-                std::string e = p.extension().string();
+                std::string e = native_policy::path_utf8(p.extension());
                 if (!e.empty()) ext = e;
             }
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -13181,13 +13179,14 @@ json doc_export_step(const std::string& doc_id, const std::string& path) {
                 if (c == '/' || c == '\\' || c == ':' || c == ' ') c = '_';
             }
             use_path =
-                (dir / ("export_" + safe + "_" + std::to_string(ms) + ext)).string();
+                native_policy::path_utf8(dir / std::filesystem::u8path(
+                    "export_" + safe + "_" + std::to_string(ms) + ext));
         }
     }
     // Format follows the extension: .stl (case-insensitive) -> binary STL, else STEP.
     // export_bodies handles single-body-as-is / multi-body-compound (as_compound) and
     // parent-dir creation, matching bridge.py::export_step.
-    std::string suffix = std::filesystem::path(use_path).extension().string();
+    std::string suffix = native_policy::path_utf8(std::filesystem::u8path(use_path).extension());
     std::transform(suffix.begin(), suffix.end(), suffix.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const std::string fmt = (suffix == ".stl") ? "stl" : "step";
@@ -23480,7 +23479,7 @@ static std::string export_source_hash(const json& doc, const std::string& doc_pa
     const std::string own = stepplus_doc_hash(doc);
     const json components = doc.value("components", json::array());
     if (!components.is_array() || components.empty()) return own;
-    const std::filesystem::path base = std::filesystem::path(doc_path).parent_path();
+    const auto base = std::filesystem::u8path(doc_path).parent_path();
     std::set<std::string> sources;
     for (const json& component : components) {
         if (!component.is_object() || !component.contains("source") ||
@@ -23490,10 +23489,10 @@ static std::string export_source_hash(const json& doc, const std::string& doc_pa
         if (path.empty()) continue;
         try {
             if (native_policy::rooted()) {
-                sources.insert(native_policy::resolve_reference(path, base.string()));
+                sources.insert(native_policy::resolve_reference(path, native_policy::path_utf8(base)));
             } else {
-                const std::filesystem::path p(path);
-                sources.insert((p.is_absolute() ? p : base / p).lexically_normal().string());
+                const auto p = std::filesystem::u8path(path);
+                sources.insert(native_policy::path_utf8((p.is_absolute() ? p : base / p).lexically_normal()));
             }
         } catch (...) {
             sources.insert(path);
@@ -23613,17 +23612,16 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
     ExportProvenance provenance;
     if (!s.path.empty() && fmt == "step") {
         std::error_code aec;
-        const auto abs = std::filesystem::absolute(s.path, aec);
-        provenance.source = aec ? s.path : abs.lexically_normal().string();
+        const auto abs = std::filesystem::absolute(std::filesystem::u8path(s.path), aec);
+        provenance.source = aec ? s.path : native_policy::path_utf8(abs.lexically_normal());
         provenance.doc_hash = export_source_hash(s.doc, provenance.source);
     }
     std::string out = export_bodies(shapes, path, fmt, tess, provenance);  // throws on a writer error
 
     // Real metadata + a flush check: never report success on a missing/empty (truncated) file.
     std::error_code fec;
-    const std::uintmax_t bytes = std::filesystem::exists(out, fec)
-                                     ? std::filesystem::file_size(out, fec) : 0;
-    if (bytes == 0)
+    const auto bytes = std::filesystem::file_size(std::filesystem::u8path(out), fec);
+    if (fec || bytes == 0)
         throw OpError("export_failed", "export_file: wrote 0 bytes (file missing or truncated)",
                       {{"path", out}, {"format", fmt}});
 
@@ -23907,7 +23905,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
                 try { doc_close(id); } catch (...) { }
             }
         } close_imported{tmp_id};
-        const std::string stem = std::filesystem::path(path).stem().string();
+        const std::string stem = native_policy::path_utf8(std::filesystem::u8path(path).stem());
         std::string blob;
         std::size_t n = 0;
         {
@@ -23944,7 +23942,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         throw OpError("invalid_op", "import_file: 'path' is required", {{"reason", "missing path"}});
     // Resolve the format up front so a bad extension errors before we touch a session.
     std::string f = fmt.empty() ? detect_format(path) : fmt;
-    const std::string stem = std::filesystem::path(path).stem().string();
+    const std::string stem = native_policy::path_utf8(std::filesystem::u8path(path).stem());
     if (f == "scad") {
         json params = scad::import_project(authored_path);
         Session& target = into.empty()
@@ -24239,7 +24237,7 @@ json mesh_read_raw(const std::string& path, const std::string& fmt) {
     if (path.empty())
         throw OpError("invalid_op", "mesh_read_raw: 'path' is required",
                       {{"reason", "missing path"}});
-    if (!std::filesystem::exists(path))
+    if (!std::filesystem::exists(std::filesystem::u8path(path)))
         throw OpError("import_failed", "mesh_read_raw: file not found: " + path, {{"path", path}});
     const std::string f = fmt.empty() ? detect_format(path) : fmt;
     json objects = json::array();
@@ -24292,7 +24290,7 @@ static int bake_import_features(json& doc) {
             return std::string();
         };
         const std::string src = get_str("source_path");
-        if (src.empty() || !std::filesystem::exists(src)) continue;
+        if (src.empty() || !std::filesystem::exists(std::filesystem::u8path(src))) continue;
         std::string ifmt = get_str("format");
         try {
             if (ifmt.empty()) ifmt = detect_format(src);
@@ -24608,7 +24606,7 @@ static json capture_recovery_assembly_sources(Session& snapshot, const std::stri
         auto path = std::filesystem::u8path(fingerprint.value("path", std::string()));
         if (path.empty()) continue;
         if (path.is_relative()) path = std::filesystem::u8path(base) / path;
-        const std::string canonical = canonical_source_path(path.string());
+        const std::string canonical = canonical_source_path(native_policy::path_utf8(path));
         auto found = sources.find(canonical);
         if (included.count(canonical)) continue;
         if (found == sources.end() || !found->second || !found->second->document ||
@@ -25548,7 +25546,7 @@ static json write_back_build_state(Session& s, const std::string& path,
             auto component = std::filesystem::u8path(row.value("path", std::string()));
             if (component.empty()) continue;
             if (component.is_relative()) component = base / component;
-            const auto key = canonical_source_path(component.string());
+            const auto key = canonical_source_path(native_policy::path_utf8(component));
             const auto live = active->find(key);
             if (live == active->end() || !live->second->unsaved) continue;
             const auto saved = s.recovery_sources->find(key);

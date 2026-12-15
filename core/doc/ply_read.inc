@@ -108,7 +108,7 @@ double read_ascii_scalar(std::istringstream& input, const std::string& t) {
 }  // namespace ply
 
 MeshData read_ply(const std::string& path) {
-    std::ifstream is(path, std::ios::in | std::ios::binary);
+    std::ifstream is(std::filesystem::u8path(path), std::ios::in | std::ios::binary);
     if (!is) throw OpError("import_failed", "PLY: cannot open input", {{"path", path}});
     auto reject = [&](const std::string& message) {
         throw OpError("import_failed", "PLY: " + message, {{"path", path}});

@@ -20,6 +20,7 @@
 // .step+ carries a real, re-importable geometry.step for both a part and an assembly.
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -28,7 +29,6 @@
 #include <vector>
 
 #ifdef _WIN32
-#include <chrono>
 #include <thread>
 #include <winerror.h>
 #endif
@@ -43,6 +43,7 @@
 
 #include "doc/assembly.h"
 #include "doc/formats.h"
+#include "doc/native_policy.h"
 #include "doc/session.h"
 #include "doc/stepplus.h"
 
@@ -149,7 +150,7 @@ void save_box_part(const fs::path& path) {
             {"params", {{"length", 10.0}, {"width", 10.0}, {"height", 10.0}}}
         }}}
     }), false);
-    const json saved = doc_save(id, path.string());
+    const json saved = doc_save(id, native_policy::path_utf8(path));
     REQUIRE_MESSAGE(!saved.contains("code"), saved.dump());
     REQUIRE(doc_close(id));
 }
@@ -158,7 +159,7 @@ std::pair<std::string, json> insert_native_source(const fs::path& path) {
     using namespace chudware::doc;
     const std::string id = doc_new("assembly", "nested_parent").at("doc_id").get<std::string>();
     json response = doc_apply_ops(id, -1, json::array({
-        {{"op", "asm_insert_component"}, {"source", {{"path", path.string()}}}, {"fixed", true}}
+        {{"op", "asm_insert_component"}, {"source", {{"path", native_policy::path_utf8(path)}}}, {"fixed", true}}
     }), false);
     return {id, std::move(response)};
 }
@@ -587,6 +588,51 @@ TEST_CASE("nonbinding snapshot preserves live relative sources and unsaved state
     CHECK(doc_bbox(reopened).at("max").at(0).get<double>() == doctest::Approx(60.0));
     doc_close(reopened);
     fs::remove_all(directory);
+}
+
+TEST_CASE("UTF-8 paths survive native links, export checks and STEP provenance") {
+    using namespace chudware::doc;
+    using native_policy::path_utf8;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = tmp("export_utf8_" + std::to_string(stamp));
+    const auto folder = root / fs::u8path("Café Ω 工装 #2");
+    const auto part = folder / fs::u8path("板 Ø5.step+");
+    const auto assembly = folder / fs::u8path("組立.step+");
+    const auto step = folder / fs::u8path("検査 Ø5.step");
+    const auto obj = folder / fs::u8path("検査 Ø5.obj");
+    REQUIRE(fs::create_directories(folder));
+    save_box_part(part);
+    const auto [id, response] = insert_native_source(part);
+    REQUIRE_MESSAGE(doc_tessellate_bodies(id).size() == 1, response.dump());
+    doc_save(id, path_utf8(assembly));
+    CHECK(doc_find_open_by_path(path_utf8(assembly)) == id);
+    REQUIRE(doc_close(id));
+
+    const auto reopened = doc_open(path_utf8(assembly)).at("doc_id").get<std::string>();
+    REQUIRE(doc_tessellate_bodies(reopened).size() == 1);
+    const auto report = doc_export_file(reopened, path_utf8(step), "step");
+    REQUIRE(report.at("validated") == true);
+    CHECK(fs::u8path(report.at("path").get<std::string>()) == step);
+    CHECK(report.at("bytes").get<std::uintmax_t>() == fs::file_size(step));
+    const auto provenance = read_step_provenance(path_utf8(step));
+    REQUIRE(provenance);
+    CHECK(fs::u8path(provenance->source) == fs::absolute(assembly).lexically_normal());
+    const auto mesh = doc_export_file(reopened, path_utf8(obj), "obj");
+    CHECK(mesh.at("bytes").get<std::uintmax_t>() == fs::file_size(obj));
+    REQUIRE(doc_close(reopened));
+
+    const auto imported = doc_import_file(path_utf8(step), "", false, "");
+    CHECK_FALSE(imported.contains("stale_export"));
+    const auto restored = imported.at("doc_id").get<std::string>();
+    REQUIRE(doc_tessellate_bodies(restored).size() == 1);
+    REQUIRE(doc_close(restored));
+    const auto solids = import_bodies(path_utf8(step), "step");
+    REQUIRE(solids.size() == 1);
+    CHECK(total_volume({solids[0].second}) == doctest::Approx(1000.0));
+    for (const auto& file : {part, assembly, step, obj}) remove_cache_source(file);
+    // Encoding the parent directory twice used to leave a garbled sibling.
+    REQUIRE(fs::remove(folder));
+    REQUIRE(fs::remove(root));
 }
 
 TEST_CASE("nested load cache follows changed descendant geometry and appearance") {

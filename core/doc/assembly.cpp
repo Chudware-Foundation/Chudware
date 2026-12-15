@@ -230,16 +230,27 @@ void trim_load_cache(const std::string& path) {
 
 std::string resolve_source_path(const std::string& path, const std::string& base_dir) {
     if (native_policy::rooted()) return native_policy::resolve_reference(path, base_dir);
-    std::filesystem::path p(path);
+    const auto p = std::filesystem::u8path(path);
     std::error_code ec;
-    if (p.is_relative() && base_dir.empty()) return std::filesystem::absolute(p, ec).string();
-    const auto resolved = p.is_absolute() ? p : (std::filesystem::path(base_dir) / p).lexically_normal();
+    if (p.is_relative() && base_dir.empty())
+        return native_policy::path_utf8(std::filesystem::absolute(p, ec));
+    const auto base = std::filesystem::u8path(base_dir);
+    const auto resolved = p.is_absolute() ? p : (base / p).lexically_normal();
     // A nested sub-assembly saved on another machine: re-root its dead references.
     if (!base_dir.empty() && !std::filesystem::exists(resolved, ec)) {
-        const auto moved = chudware::util::relocateComponentRef(path, std::filesystem::path(base_dir));
-        if (!moved.empty()) return moved.string();
+        const auto moved = chudware::util::relocateComponentRef(path, base);
+        if (!moved.empty()) return native_policy::path_utf8(moved);
     }
-    return resolved.string();
+    return native_policy::path_utf8(resolved);
+}
+
+std::string absolute_source_path(const std::string& path, const std::string& base_dir) {
+    const auto source = std::filesystem::u8path(resolve_source_path(path, base_dir));
+    return native_policy::path_utf8(std::filesystem::absolute(source));
+}
+
+std::string canonical_component_path(const std::string& path) {
+    return native_policy::path_utf8(std::filesystem::weakly_canonical(std::filesystem::u8path(path)));
 }
 
 std::string lower(std::string s) {
@@ -416,7 +427,7 @@ std::vector<TopoDS_Shape> load_bodies(
     bool& identified, std::string& error, json& build_state,
     json& owner_map, const std::shared_ptr<const AssemblyLiveSource>& live,
     std::vector<std::shared_ptr<const void>>& descendant_pins) {
-    const std::string canonical = std::filesystem::weakly_canonical(abspath).string();
+    const std::string canonical = canonical_component_path(abspath);
     if (std::find(loading_paths.begin(), loading_paths.end(), canonical) != loading_paths.end())
         throw OpError("import_failed", "cyclic component reference: " + canonical,
                       {{"path", canonical}});
@@ -445,7 +456,7 @@ std::vector<TopoDS_Shape> load_bodies(
                 mesh_keys.clear();
             }
             AssemblyResult ar = compile_assembly(
-                source_doc, std::filesystem::path(abspath).parent_path().string());
+                source_doc, native_policy::path_utf8(std::filesystem::u8path(abspath).parent_path()));
             descendant_pins = std::move(ar.component_cache_pins);
             for (const AsmComponentStatus& st : ar.component_status) {
                 if (!st.ok)
@@ -713,7 +724,7 @@ std::shared_ptr<LoadedComponent> describe_component(
     constexpr std::size_t kBytesPerFace = 16 * 1024;
     lc.bytes = static_cast<std::size_t>(compound_faces.Extent()) * kBytesPerFace;
     std::error_code ec;
-    const auto file_bytes = std::filesystem::file_size(lc.source_path, ec);
+    const auto file_bytes = std::filesystem::file_size(std::filesystem::u8path(lc.source_path), ec);
     if (!ec) lc.bytes += static_cast<std::size_t>(file_bytes);
     if (lc.source_document) lc.bytes += json_bytes(*lc.source_document);
     return result;
@@ -790,11 +801,12 @@ void ensure_component_topology(const LoadedComponent& lc, const std::string& kin
 
 std::string component_file_stamp(const std::string& abspath) {
     std::error_code ec;
-    const auto time = std::filesystem::last_write_time(abspath, ec);
+    const auto file = std::filesystem::u8path(abspath);
+    const auto time = std::filesystem::last_write_time(file, ec);
     // Explicit widths: file_time_type's rep and uintmax_t are `long long`/`unsigned long long`
     // on libc++ but not always the exact types std::to_string overloads on (ambiguous there).
     const long long mtime = ec ? 0 : static_cast<long long>(time.time_since_epoch().count());
-    const auto bytes = std::filesystem::file_size(abspath, ec);
+    const auto bytes = std::filesystem::file_size(file, ec);
     return std::to_string(mtime) + ":" +
            std::to_string(ec ? 0ULL : static_cast<unsigned long long>(bytes));
 }
@@ -973,7 +985,7 @@ std::string component_cache_key(
         if (is_assembly ||
             !external_import_paths(*doc).empty()) {
             json sources = asm_live_component_fingerprints(
-                *doc, std::filesystem::path(abspath).parent_path().string());
+                *doc, native_policy::path_utf8(std::filesystem::u8path(abspath).parent_path()));
             // A native document's hash is its identity across a save/build-state
             // rewrite. Keep non-native file stamps and all descendant identities.
             // Repeated rows (instances of one file with one document hash) share
@@ -982,15 +994,15 @@ std::string component_cache_key(
             for (auto& row : sources) {
                 row.erase("live_unsaved");
                 if (row.contains("doc_hash")) {
-                    const auto full = (std::filesystem::path(abspath).parent_path() /
-                        std::filesystem::path(row.at("path").get<std::string>())).lexically_normal();
-                    const std::string child_path = std::filesystem::absolute(full).string();
+                    const auto full = (std::filesystem::u8path(abspath).parent_path() /
+                        std::filesystem::u8path(row.at("path").get<std::string>())).lexically_normal();
+                    const auto child_path = native_policy::path_utf8(std::filesystem::absolute(full));
                     auto [verdict, fresh] = invalid_stamps.try_emplace(
                         std::make_pair(child_path, row.at("doc_hash").dump()));
                     if (fresh) {
                         try {
                             const std::string child_hash = row.at("doc_hash").get<std::string>();
-                            const std::string canonical = std::filesystem::weakly_canonical(child_path).string();
+                            const std::string canonical = canonical_component_path(child_path);
                             const auto child_live = native_policy::recomputing_cache
                                                         ? nullptr : current_assembly_source(canonical);
                             if (!child_live)
@@ -1016,7 +1028,7 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
                                                      const std::string& base_dir) {
     // A relative desktop source needs a document/project base. In a rooted cell
     // the configured workspace supplies that base without consulting process cwd.
-    if (std::filesystem::path(path).is_relative() && base_dir.empty() && !native_policy::rooted())
+    if (std::filesystem::u8path(path).is_relative() && base_dir.empty() && !native_policy::rooted())
         throw OpError("component_source_unresolved",
                       "component source '" + path + "' is a relative path. The assembly has "
                       "no file and no project folder to resolve it. Give an absolute path, "
@@ -1024,13 +1036,12 @@ std::shared_ptr<const LoadedComponent> load_component(const std::string& path,
                       {{"path", path}, {"reason", "no base folder"}});
     // Preserve the caller's directory when resolving a symlinked assembly's
     // relative children. Canonical identity is only for cycle detection.
-    const std::string abspath = std::filesystem::absolute(
-        resolve_source_path(path, base_dir)).string();
-    const std::string canonical = std::filesystem::weakly_canonical(abspath).string();
+    const std::string abspath = absolute_source_path(path, base_dir);
+    const std::string canonical = canonical_component_path(abspath);
     const auto live = native_policy::recomputing_cache ? nullptr : current_assembly_source(canonical);
-    if (!live && !std::filesystem::exists(abspath)) {
+    if (!live && !std::filesystem::exists(std::filesystem::u8path(abspath))) {
         std::string message = "component source file does not exist: " + abspath + ".";
-        if (std::filesystem::path(path).is_relative())
+        if (std::filesystem::u8path(path).is_relative())
             message += " The stored path '" + path + "' is relative to the base folder '" +
                        base_dir + "'.";
         message += " Give the absolute path of an existing file.";
@@ -2138,19 +2149,19 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
 // ancestor is the filesystem root, keeps its absolute path.
 std::string asm_fingerprint_path(const std::filesystem::path& absolute,
                                  const std::filesystem::path& root) {
-    if (root.empty()) return absolute.string();
+    if (root.empty()) return native_policy::path_utf8(absolute);
     const auto local = absolute.lexically_relative(root);
-    if (local.empty() || *local.begin() == ".") return absolute.string();
+    if (local.empty() || *local.begin() == ".") return native_policy::path_utf8(absolute);
     std::size_t up = 0, depth = 0;
     for (const auto& part : local) if (part == "..") ++up;
     for (const auto& part : root.relative_path()) if (!part.empty()) ++depth;
-    return up < depth ? local.generic_string() : absolute.string();
+    return up < depth ? native_policy::generic_path_utf8(local) : native_policy::path_utf8(absolute);
 }
 
 static json component_fingerprints(const json& doc, const std::string& base_dir, bool use_live) {
     json fp = json::array();
     const auto root = base_dir.empty() ? std::filesystem::path()
-        : std::filesystem::absolute(base_dir).lexically_normal();
+        : std::filesystem::absolute(std::filesystem::u8path(base_dir)).lexically_normal();
     // Instances of one source file share its stat and document identity. Both memos
     // live for this call only: every call still observes the files on disk afresh.
     std::map<std::string, json> stat_rows;
@@ -2163,7 +2174,7 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
         }
         auto [row, fresh] = stat_rows.try_emplace(source_path);
         if (fresh) {
-            const auto absolute = std::filesystem::absolute(source_path).lexically_normal();
+            const auto absolute = std::filesystem::absolute(std::filesystem::u8path(source_path)).lexically_normal();
             const std::string stored = asm_fingerprint_path(absolute, root);
             uint64_t size = 0;
             long long mtime = 0;
@@ -2204,9 +2215,9 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
         // Rows are generated above from already validated, resolved paths, not
         // document-authored references. Reconstruct their OS path without passing
         // an absolute internal path back through the rooted reference policy.
-        const std::string path =
-            (root / std::filesystem::path(fp[i].at("path").get<std::string>()))
-                .lexically_normal().string();
+        const auto file = (root / std::filesystem::u8path(fp[i].at("path").get<std::string>()))
+                              .lexically_normal();
+        const auto path = native_policy::path_utf8(file);
         const std::string low = lower(path);
         if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) continue;
         auto [known, fresh] = identities.try_emplace(path);
@@ -2216,13 +2227,12 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
             continue;
         }
         std::error_code ec;
-        const auto canonical = std::filesystem::weakly_canonical(path, ec);
-        const std::string identity = ec ? path : canonical.string();
-        const auto parent = std::filesystem::weakly_canonical(
-            std::filesystem::path(path).parent_path(), ec);
+        const auto canonical = std::filesystem::weakly_canonical(file, ec);
+        const std::string identity = ec ? path : native_policy::path_utf8(canonical);
+        const auto directory = file.parent_path();
+        const auto parent = std::filesystem::weakly_canonical(directory, ec);
         const bool first_visit =
-            visited.emplace(identity, ec ? std::filesystem::path(path).parent_path().string()
-                                         : parent.string()).second;
+            visited.emplace(identity, native_policy::path_utf8(ec ? directory : parent)).second;
         try {
             const auto live = use_live && !native_policy::recomputing_cache
                                   ? current_assembly_source(identity) : nullptr;
@@ -2232,7 +2242,7 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
             known->second.doc_hash = fp[i]["doc_hash"];
             if (live && live->unsaved) fp[i]["live_unsaved"] = known->second.live_unsaved = true;
             if (first_visit)
-                append_components(*child, std::filesystem::path(path).parent_path().string());
+                append_components(*child, native_policy::path_utf8(directory));
         } catch (...) {
             // Missing/unreadable sources retain their direct row (including zero size/mtime).
             // Compilation reports their component error; fingerprinting never hides them.
@@ -2565,7 +2575,7 @@ std::map<std::string, std::pair<std::uint64_t, std::shared_ptr<const ComponentOw
 std::uint64_t g_owner_clock = 0;  // protected by g_owner_mtx
 
 std::shared_ptr<const ComponentOwners> component_owners(const std::string& abspath) {
-    const std::string canonical = std::filesystem::weakly_canonical(abspath).string();
+    const std::string canonical = canonical_component_path(abspath);
     const auto live = native_policy::recomputing_cache ? nullptr : current_assembly_source(canonical);
     const std::string key = component_cache_key(abspath, live);
     {
@@ -2655,8 +2665,7 @@ std::string component_pick_owner(const json& asm_doc, const std::string& base_di
                 path = c["source"].value("path", std::string());
     if (path.empty()) return {};
     try {
-        const std::string abspath =
-            std::filesystem::absolute(resolve_source_path(path, base_dir)).string();
+        const std::string abspath = absolute_source_path(path, base_dir);
         const std::string low = lower(abspath);
         if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) return {};
         const auto owners = component_owners(abspath);
