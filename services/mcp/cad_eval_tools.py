@@ -416,6 +416,10 @@ def _mass_warnings(mass: dict) -> list:
             out.append(f"{who}no material is applied, so 7.85 g/cm^3 (steel) was ASSUMED — mass "
                        f"and inertia scale with it; set_material(...) or pass density_g_cm3= / "
                        f"material=")
+        elif material.get("template_default"):
+            out.append(f"{who}no material has been set: {material.get('density_g_cm3')} g/cm^3 "
+                       f"({material.get('key')}) is only what every new part starts with — mass "
+                       f"and inertia scale with it; set_material(...) or pass density_g_cm3=")
         elif material.get("density_known") is False:
             out.append(f"{who}material {material.get('key')!r} has no registry density (a "
                        f"visual-only or identity-only material), so its "
@@ -429,7 +433,8 @@ def _mass_warnings(mass: dict) -> list:
         if (isinstance(material, dict) and material.get("key")
                 and material.get("source") not in ("explicit", "default")
                 and not material.get("unresolved_key")):
-            material["density_known"] = _material_registry_density(material["key"]) is not None
+            material["density_known"] = (not material.get("template_default") and
+                                         _material_registry_density(material["key"]) is not None)
 
     bodies = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)]
     _mark(mass.get("material"))
@@ -1727,7 +1732,9 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         component_material | default | explicit; `per_body` with `mixed:true` when bodies
         differ). An applied material whose registry entry carries no density (visual-only or
         identity-only) is marked `density_known: false` and named in `warnings`: its density
-        is a fallback, not material-backed. density_g_cm3 overrides every body for this readout. It is also accepted as
+        is a fallback, not material-backed. A part whose material nobody set is weighed as the
+        6061 it starts with and marked `template_default: true`, `density_known: false`.
+        density_g_cm3 overrides every body for this readout. It is also accepted as
         density= / density_g_cc= / material_density= / rho=, or as a NAME: material="aluminum"
         resolves its registry density, including density-only and orthotropic records. The
         density is g/cm^3 and a value above 25 (osmium, the densest element, is 22.6) is

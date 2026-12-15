@@ -353,7 +353,8 @@ points?:[…]} `· `eval_mass {doc_id, body?, density_g_cm3?}` → `{volume_mm3,
 inertia:[9], material:{density_g_cm3, source, key?, mixed?}}` (no density = each body's applied
 material: `body_materials` override, document material, assembly component source material;
 7.85 only where none resolves; `source` ∈ explicit|body_material|document_material|
-component_material|default|per_body) · `eval_section_props {doc_id, plane: Selector|datum-id}` · `eval_interference
+component_material|default|per_body; `material.template_default: true` = the key a new part
+starts with, nobody set it, appended 2026-12-15) · `eval_section_props {doc_id, plane: Selector|datum-id}` · `eval_interference
 {doc_id}` → fit-report shape (kernel `_fit_report`) · `eval_draft {doc_id, pull:[3], angle_deg}`
 · `eval_thickness {doc_id, body?, resolution?, min_wall_mm?}` (appended 2026-10-26) → inscribed-sphere wall thickness
 at every vertex of the display mesh refined to `resolution` mm (auto when absent): `{aicm_path`

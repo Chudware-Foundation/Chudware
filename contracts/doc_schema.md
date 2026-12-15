@@ -58,6 +58,8 @@
 ```
 
 - `material` may be `null`. `key` indexes `services/sim/materials.json`.
+  `default: true` (optional) marks the key a new part starts with, before anyone set one;
+  `set_material` replaces the whole object.
 - `features` array order **is** the history; the rollback bar is an index into it.
 - `equations.globals` evaluate in dependency order; cycles are a document error.
 - `rollback_after` (optional, C35-overhaul): the rollback bar. `null`/absent = bar at the end

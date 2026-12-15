@@ -1502,7 +1502,8 @@ json blank_part(const std::string& doc_id, const std::string& name) {
         // (engine/sim/materials.json + kPhysicalMaterials) — the old `aluminum_6061_t6`
         // resolved NOWHERE, so mass fell back to 7.85 g/cm^3 steel and the FeatureManager
         // showed the raw key instead of "Aluminum 6061-T6".
-        {"material", {{"key", "alu_6061"}}},
+        // `default` marks it as nobody's choice; set_material replaces the whole object.
+        {"material", {{"key", "alu_6061"}, {"default", true}}},
         {"equations", {{"globals", json::array()}}},
         {"features", json::array()},
     };
@@ -17177,9 +17178,13 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
             const uint32_t body_num = static_cast<uint32_t>(i + 1);
             const bool overridden =
                 body_materials.is_object() && body_materials.contains("b" + std::to_string(body_num));
-            add_exploded(part.shapes[i],
-                         material_for(doc_body_material_key(s.doc, body_num),
-                                      overridden ? "body_material" : "document_material"));
+            json material = material_for(doc_body_material_key(s.doc, body_num),
+                                         overridden ? "body_material" : "document_material");
+            const json doc_material = s.doc.value("material", json());
+            if (!overridden && material.at("source") == "document_material" &&
+                doc_material.is_object() && doc_material.value("default", false))
+                material["template_default"] = true;
+            add_exploded(part.shapes[i], material);
         }
     }
 

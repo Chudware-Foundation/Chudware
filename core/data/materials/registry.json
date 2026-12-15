@@ -1544,6 +1544,37 @@
         "url": "https://www.plasticsintl.com/media/bf1geqtj/hdpe-data-sheet.pdf"
       }
     },
+    "asa_generic": {
+      "name": "ASA acrylonitrile styrene acrylate (generic)",
+      "category": "plastic",
+      "aliases": [
+        "ASA",
+        "ASA plastic",
+        "ASA filament",
+        "Acrylonitrile styrene acrylate"
+      ],
+      "condition": "Generic unfilled ASA for 3D printing; moulded-specimen density from the filament makers' datasheets",
+      "constitutive_model": "polymer_incomplete",
+      "mechanical": {
+        "density_g_cm3": 1.07
+      },
+      "property_basis": {
+        "density_g_cm3": "colorFabb ASA v1.0 and 3DXMAX ASA Rev 3.0, both ISO 1183, 1.07; not the effective density of a partially filled print",
+        "printed_tensile_modulus_mpa": 2100,
+        "printed_tensile_strength_mpa": 45,
+        "elongation_at_break_pct": 6.5,
+        "value_class": "Manufacturer typical values for printed specimens, not guaranteed minima; no yield point or Poisson's ratio published."
+      },
+      "constitutive_gaps": [
+        "Yield stress, Poisson's ratio and print-direction (layer bond) strength"
+      ],
+      "selection_status": "Density for mass only; name the actual filament or resin when known.",
+      "provenance": {
+        "source": "colorFabb ASA technical datasheet v1.0, 20 November 2023",
+        "source_type": "manufacturer",
+        "url": "https://colorfabb.com/media/datasheets/tds/colorfabb/TDS_E_ColorFabb_ASA.pdf"
+      }
+    },
     "tpu_95a_generic": {
       "name": "TPU thermoplastic polyurethane, Shore 95A (generic)",
       "category": "plastic",

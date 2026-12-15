@@ -56,7 +56,7 @@ def test_registry_aliases_are_unique_and_sourced():
                 "steel_52100", "steel_astm_a500_grade_b_round",
                 "steel_astm_a500_grade_b_shaped", "steel_astm_a500_grade_c_round",
                 "steel_astm_a500_grade_c_shaped", "zinc_zamak3_die_cast",
-                "hdpe_generic_sheet", "tpu_95a_generic", "rubber_nr_60a",
+                "hdpe_generic_sheet", "tpu_95a_generic", "asa_generic", "rubber_nr_60a",
                 "rubber_neoprene_cr_60a"):
         prov = mats[key]["provenance"]
         assert str(prov.get("url", "")).startswith("https://"), key
@@ -92,6 +92,7 @@ def _key(name: str):
     ("gray cast iron", "cast_iron_gray", 7.2),
     ("Zamak 3", "zinc_zamak3_die_cast", 6.6),
     ("TPU", "tpu_95a_generic", 1.15),
+    ("ASA", "asa_generic", 1.07),
     ("rubber", "rubber_nr_60a", 1.12),
     ("neoprene", "rubber_neoprene_cr_60a", 1.4),
     ("AISI 1045", "steel_1045", 7.85),
@@ -149,3 +150,17 @@ def test_set_material_reports_density_known():
     assert visual["ok"] and visual["material_key"] is None, visual
     assert visual["density_known"] is False, visual
     assert "density_g_cm3" in visual["warning"], visual
+
+
+@needs_engine
+def test_measure_part_says_when_nobody_set_the_material():
+    doc = _call("new_part", {"name": "template_material_probe", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Solid", "params": {"length": 10, "width": 10, "height": 10}}]})
+    before = _call("measure_part", {"doc_id": doc})
+    assert before["mass"]["material"]["density_known"] is False, before
+    assert any("no material has been set" in w for w in before["warnings"]), before
+    assert _call("set_material", {"doc_id": doc, "material": "ASA"})["density_known"] is True
+    after = _call("measure_part", {"doc_id": doc})
+    assert after["mass"]["material"]["density_known"] is True, after
+    assert after["mass"]["mass_g"] == pytest.approx(1.07, rel=1e-3), after

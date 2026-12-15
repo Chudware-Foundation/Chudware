@@ -1561,6 +1561,20 @@ TEST_CASE("a delete batch naming a sketch before its extrude deletes both") {
                       doctest::Contains("referenced by other features"));
 }
 
+TEST_CASE("eval_mass marks the material a new part starts with until one is set") {
+    const std::string id =
+        chudware::doc::doc_new("part", "TemplateMaterial").at("doc_id").get<std::string>();
+    auto dimv = [](double v) { return json{{"value", v}, {"expr", nullptr}}; };
+    chudware::doc::doc_apply_ops(id, -1, json::array({json{{"op", "add_feature"}, {"feature",
+        {{"type", "box"}, {"name", "A"}, {"params", {{"length", dimv(10)}, {"width", dimv(10)},
+            {"height", dimv(10)}, {"mode", "new"}}}}}}}), false);
+    CHECK(chudware::doc::doc_eval_mass(id, 0)["material"].value("template_default", false));
+    // Choosing the same alloy on purpose clears the mark.
+    chudware::doc::doc_apply_ops(
+        id, -1, json::array({json{{"op", "set_material"}, {"key", "alu_6061"}}}), false);
+    CHECK_FALSE(chudware::doc::doc_eval_mass(id, 0)["material"].contains("template_default"));
+}
+
 // Mass uses the material applied to the model: a body_materials override, else the document
 // material, steel only where nothing resolves; an explicit density overrides every body.
 TEST_CASE("eval_mass weighs each body with its applied material") {
