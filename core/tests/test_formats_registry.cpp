@@ -7,7 +7,6 @@
 //  print(json.dumps(formats.list_formats()))"`) and lock the detect_format
 // extension map to the registry. If formats.py's registry changes, regenerate
 // the oracle dump below.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cctype>

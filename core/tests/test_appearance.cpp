@@ -4,7 +4,6 @@
 // render. This exercises the now-ported op end to end: the op writes the contracted doc field, and
 // both tessellation paths (compile AICM via the apply-ops tess metadata + doc_tessellate_bodies)
 // bake the colour + RealView material onto the body.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>

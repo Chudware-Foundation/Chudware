@@ -1654,6 +1654,9 @@ if(CHUDWARE_WITH_OCCT)
       endif()
     endif()
     target_sources(${target} PRIVATE tests/test_${name}.cpp)
+    if(ARGN)
+      target_link_libraries(${target} PRIVATE ${ARGN})
+    endif()
     if(target STREQUAL "test_doc_suites")
       # Preserve direct builds and the tests-<suite> dependencies.
       add_custom_target(test_${name})
@@ -1811,32 +1814,17 @@ if(CHUDWARE_WITH_OCCT)
   # Verification: compile a document -> write_aicm -> the GUI's render::parseAicm, with
   # the parametric-rebuild case (same doc, two envs -> two solids). Same wiring as
   # test_ops; chudware_doc carries the OCCT toolkits transitively via chudware_geom_occt.
-  add_executable(test_document
-    tests/test_document.cpp)
-  target_include_directories(test_document PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_document PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader
-    chudware_ecad)
-  set_target_properties(test_document PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME document COMMAND test_document)
+  chudware_doc_test(document chudware_host_aicm_loader chudware_ecad)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(document PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # Document-native mesh references remain separate from the modeled solids.
-  add_executable(test_mesh_reference tests/test_mesh_reference.cpp)
-  target_include_directories(test_mesh_reference PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_mesh_reference PRIVATE chudware_doc)
-  set_target_properties(test_mesh_reference PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME mesh_reference COMMAND test_mesh_reference)
+  chudware_doc_test(mesh_reference)
   set_tests_properties(mesh_reference PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
-  set(_scad_tests scad scad_process scad_projection scad_integration)
+  chudware_doc_test(scad_integration)
+  set_tests_properties(scad_integration PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+  set(_scad_tests scad scad_process scad_projection)
   if(WIN32)
     list(APPEND _scad_tests scad_process_windows)
   elseif(APPLE)
@@ -1890,30 +1878,12 @@ if(CHUDWARE_WITH_OCCT)
   # --- Op vocabulary registry lockstep (mega-8 OpVocab) -----------------------
   # Fails if someone adds an apply_one handler without updating op_registry, or
   # if unknown-op errors lose their closest-suggestion text.
-  add_executable(test_op_registry
-    tests/test_op_registry.cpp)
-  target_include_directories(test_op_registry PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_op_registry PRIVATE
-    chudware_doc chudware_ecad chudware_geom_occt chudware_sketch chudware_geom chudware_util)
-  set_target_properties(test_op_registry PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME op_registry COMMAND test_op_registry)
+  chudware_doc_test(op_registry chudware_ecad chudware_util)
   set_tests_properties(op_registry PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- Format-registry lockstep: doc_formats payload vs the frozen dump of the
   # retired Python engine's list_formats + detect_format. ---------------------------
-  add_executable(test_formats_registry
-    tests/test_formats_registry.cpp)
-  target_include_directories(test_formats_registry PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_formats_registry PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_util)
-  set_target_properties(test_formats_registry PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME formats_registry COMMAND test_formats_registry)
+  chudware_doc_test(formats_registry chudware_util)
   set_tests_properties(formats_registry PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- sketch3d document layer: wire chaining, sweep spine/guide from a 3D
@@ -2016,16 +1986,7 @@ if(CHUDWARE_WITH_OCCT)
   # --- Per-body appearance (task 04: set_appearance op + AICM colour/material bake) ---
   # Ports the set_appearance op into the C++ core and bakes doc["appearances"] onto tessellated
   # bodies; the test drives the op end to end (doc field + both tess paths + .step+ round-trip).
-  add_executable(test_appearance
-    tests/test_appearance.cpp)
-  target_include_directories(test_appearance PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_appearance PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader)
-  set_target_properties(test_appearance PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME appearance COMMAND test_appearance)
+  chudware_doc_test(appearance chudware_host_aicm_loader)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(appearance PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2066,16 +2027,7 @@ if(CHUDWARE_WITH_OCCT)
   # pattern document through the GUI's AICM loader and asserts analytic,
   # OCCT-version-independent invariants (face counts, bbox, mesh volume). Same wiring as
   # test_document; chudware_doc carries the OCCT toolkits transitively via chudware_geom_occt.
-  add_executable(test_pattern
-    tests/test_pattern.cpp)
-  target_include_directories(test_pattern PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_pattern PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader)
-  set_target_properties(test_pattern PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME pattern COMMAND test_pattern)
+  chudware_doc_test(pattern chudware_host_aicm_loader)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(pattern PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2088,16 +2040,7 @@ if(CHUDWARE_WITH_OCCT)
   # document through the GUI's AICM loader and asserts analytic,
   # OCCT-version-independent invariants (face counts, bbox, mesh volume). Same wiring
   # as test_pattern; chudware_doc carries the OCCT toolkits transitively via chudware_geom_occt.
-  add_executable(test_mirror
-    tests/test_mirror.cpp)
-  target_include_directories(test_mirror PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_mirror PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader)
-  set_target_properties(test_mirror PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME mirror COMMAND test_mirror)
+  chudware_doc_test(mirror chudware_host_aicm_loader)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(mirror PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2143,15 +2086,7 @@ if(CHUDWARE_WITH_OCCT)
   # decoded PNG pixels (miniz inflate of encode_png_rgb's filter-none RGB), so the red/green
   # colour semantics and the lowered min_painted floor for a sparse changes_only render are
   # both proven. No host AICM loader needed, like test_interference.
-  add_executable(test_render_diff
-    tests/test_render_diff.cpp)
-  target_include_directories(test_render_diff PRIVATE
-    ${doctest_SOURCE_DIR})
-  target_link_libraries(test_render_diff PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_miniz)
-  set_target_properties(test_render_diff PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME render_diff COMMAND test_render_diff)
+  chudware_doc_test(render_diff chudware_miniz)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(render_diff PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2166,16 +2101,7 @@ if(CHUDWARE_WITH_OCCT)
   # and asserts analytic, OCCT-version-independent invariants
   # (face counts incl. the bore cylinder / csink cone, bbox, mesh volume). Same wiring
   # as test_mirror; chudware_doc carries the OCCT toolkits transitively via chudware_geom_occt.
-  add_executable(test_hole
-    tests/test_hole.cpp)
-  target_include_directories(test_hole PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_hole PRIVATE
-    chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_host_aicm_loader)
-  set_target_properties(test_hole PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME hole COMMAND test_hole)
+  chudware_doc_test(hole chudware_host_aicm_loader)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(hole PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
@@ -2207,32 +2133,14 @@ if(CHUDWARE_WITH_OCCT)
   # SELECTOR (not just the dir filter), and a dangling selector becomes a per-feature
   # error status. The test round-trips a fillet-by-selector document through the GUI's
   # AICM loader, exactly like test_document. Same wiring.
-  add_executable(test_picks
-    tests/test_picks.cpp)
-  target_include_directories(test_picks PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_picks PRIVATE
-    chudware_doc chudware_geom_occt chudware_geom chudware_host_aicm_loader)
-  set_target_properties(test_picks PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME picks COMMAND test_picks)
+  chudware_doc_test(picks chudware_host_aicm_loader)
   # Same OCCT DLL PATH prepend so the test can load TKernel et al.
   set_tests_properties(picks PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # Ruled/fill/boundary surface ops must accept body-edge selectors (the
   # K_EDGE-well refs the ribbon emits), not just sketch refs. Drives compile_document
   # directly (no host loader needed — asserts on CompileResult status/body_count).
-  add_executable(test_surfacing
-    tests/test_surfacing.cpp)
-  target_include_directories(test_surfacing PRIVATE
-    ${doctest_SOURCE_DIR}
-    ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_surfacing PRIVATE
-    chudware_doc chudware_geom_occt chudware_geom)
-  set_target_properties(test_surfacing PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  add_test(NAME surfacing COMMAND test_surfacing)
+  chudware_doc_test(surfacing)
   set_tests_properties(surfacing PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- libchudware: the C ABI SHARED library (the host-integration seam) ---------

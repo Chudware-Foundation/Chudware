@@ -12,7 +12,6 @@
 // Case 4 is the payoff: the SAME document, whose rectangle width and extrude depth
 // are EXPRESSIONS in env vars, compiled twice with different env -> two different
 // solids. A parameter edit re-runs the whole tree into new geometry.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>

@@ -9,7 +9,6 @@
 // live topology via describe_edges, exactly like test_picks.cpp's fillet-by-selector
 // case. They assert the op now builds a surface body, AND that the pre-existing
 // sketch-ref path still works (the fix is additive, not a swap).
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>

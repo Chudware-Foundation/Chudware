@@ -12,7 +12,6 @@
 // TIGHT, ANALYTIC, OCCT-version-INDEPENDENT invariants (cylindrical-face count, bbox
 // extents) plus the CompileResult bookkeeping (status ok/error, surviving body_count).
 // The assertions ARE the product — they are NOT weakened to pass.
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <cmath>
