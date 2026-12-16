@@ -648,6 +648,14 @@ static void initField(PMField& f, const PMFieldDef& d, bool ips) {
 void PropertyManager::loadFromTree(const nlohmann::json& feature) {
     nlohmann::json params = feature.value("params", nlohmann::json::object());
     nlohmann::json refs   = feature.value("refs",   nlohmann::json::object());
+    // Both old trim labels selected the kernel's negative branch. Preserve that
+    // geometry on edit. "mid" is the alternate spelling for symmetric thickness.
+    if (form_ && std::strcmp(form_->type, "surf_trim") == 0 && params.contains("keep") &&
+        (params["keep"] == "inside" || params["keep"] == "outside"))
+        params["keep"] = "negative";
+    if (form_ && std::strcmp(form_->type, "surf_thicken") == 0 && params.contains("side") &&
+        params["side"] == "mid")
+        params["side"] = "both";
     legacyFillet_ = form_ && std::strcmp(form_->type, "fillet") == 0 &&
         (!params.contains("type") || params["type"].is_null() ||
          (params["type"].is_string() && params["type"].get<std::string>().empty()));
@@ -1333,6 +1341,7 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
         return picksFor("base") > 0;
     }
     if (t == "csys") return true; // origin and axes have legitimate engine defaults
+    if (t == "surf_trim") return picksFor("surface") && picksFor("tool");
 
     // Mirror is ready as soon as it opens — the plane is a DatumRef (always set) and an empty
     // feature list is a valid whole-body mirror.
@@ -1405,7 +1414,6 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
     else if (t == "surf_fill")          needWell = "edges";     // bounding edge loop
     else if (t == "surf_knit")          needWell = "surfaces";  // surface bodies to knit
     else if (t == "surf_thicken")       needWell = "surface";   // the surface to thicken
-    else if (t == "surf_trim")          needWell = "surface";   // the surface being trimmed
     else if (t == "surf_untrim" || t == "surf_delete_face" ||
              t == "surf_replace_face")  needWell = "faces";     // target faces
     if (needWell) {

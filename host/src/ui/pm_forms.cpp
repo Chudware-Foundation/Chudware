@@ -727,18 +727,20 @@ static const std::vector<PMFormDef>& forms() {
         { "surf_knit", "Knit Surface", "combine", {
             Well ("surfaces", "Surfaces to Knit", "Selections", K_FACE, true),
         }},
-        // --- surf_thicken --- refs.surface (one surface body); params thickness.
+        // Symmetric thickening grows half the total thickness on each side.
         { "surf_thicken", "Thicken", "extrude_boss", {
-            Well ("surface",   "Surface",   "Thicken Parameters", K_FACE, false),
-            Dim  ("thickness", "Thickness", "Thicken Parameters", 2.0),
+            Well    ("surface",   "Surface",           "Thicken Parameters", K_FACE, false),
+            Dim     ("thickness", "Thickness",         "Thicken Parameters", 2.0),
+            ComboL  ("side",      "Direction",         "Thicken Parameters",
+                      "one|both", "One side|Symmetric"),
+            CheckIf ("flip",      "Reverse direction", "Thicken Parameters", false, "side", "one"),
         }},
-        // --- surf_trim --- refs.surface/tool; params keep. Trim a surface with a
-        //   tool surface, keeping the inside or outside piece.
+        // Trim sides follow the tool normal. The original default kept the negative side.
         { "surf_trim", "Trim Surface", "trim", {
             Well   ("surface", "Surface to Trim", "Trim", K_FACE, false),
             Well   ("tool",    "Trim Tool",       "Trim", K_FACE, false),
-            Seg    (ComboL("keep",    "Keep Selection",  "Trim",
-                    "inside|outside", "Keep Inside|Keep Outside")),
+            ComboL ("keep",    "Keep",            "Trim",
+                    "negative|positive|both", "Negative side|Positive side|Both sides"),
         }},
         // --- surf_untrim --- refs.faces[]; no params. Restore a face's natural
         //   (untrimmed) underlying surface.

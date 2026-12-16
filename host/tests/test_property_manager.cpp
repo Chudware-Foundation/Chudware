@@ -227,6 +227,43 @@ void readiness_tracks_all_visible_fields_and_references() {
     assert(Access::ready(thread));
 }
 
+void surface_controls_round_trip_the_kernel_sides() {
+    const json surface = {{"kind", "body"}, {"owner_feature", "f2"}};
+    const json tool = {{"kind", "region"}, {"sketch", "f3"}};
+    PropertyManager trim; Access::open(trim, "surf_trim");
+    pick(Access::field(trim, "surface", PMFieldKind::SelectorWell), surface);
+    assert(!Access::ready(trim));
+    pick(Access::field(trim, "tool", PMFieldKind::SelectorWell), tool);
+    assert(Access::ready(trim));
+    assert(Access::feature(trim)["params"]["keep"] == "negative");
+    for (const char* keep : {"inside", "outside", "negative", "positive", "both"}) {
+        PropertyManager edit; Access::open(edit, "surf_trim", true);
+        const json refs = {{"surface", surface}, {"tool", tool}};
+        Access::load(edit, {{"params", {{"keep", keep}}}, {"refs", refs}});
+        assert(Access::ready(edit));
+        const auto result = Access::feature(edit, true);
+        const std::string side = keep;
+        assert(result.at("params").at("keep") ==
+               (side == "inside" || side == "outside" ? "negative" : side));
+        assert(result.at("refs") == refs);
+    }
+
+    PropertyManager thicken; Access::open(thicken, "surf_thicken", true);
+    Access::load(thicken, {{"params", {{"thickness", 3.0}, {"side", "mid"}, {"flip", true}}},
+                           {"refs", {{"surface", surface}}}});
+    auto& flip = Access::field(thicken, "flip", PMFieldKind::Check);
+    assert(!Access::visible(thicken, flip) && Access::ready(thicken));
+    const auto symmetric = Access::feature(thicken, true);
+    assert(symmetric.at("params").at("side") == "both");
+    assert(symmetric.at("params").at("flip").is_null());
+    choose(Access::field(thicken, "side", PMFieldKind::Combo), "one");
+    assert(Access::visible(thicken, flip));
+    const auto reversed = Access::feature(thicken, true);
+    assert(reversed.at("params").at("side") == "one");
+    assert(reversed.at("params").at("flip") == true);
+    assert(reversed.at("refs").at("surface") == surface);
+}
+
 void visibility_is_transitive_and_cycle_safe() {
     PropertyManager ext; Access::open(ext, "extrude", true);
     Access::load(ext, {{"params", {{"end", "blind"}, {"draft_outward", false},
@@ -691,6 +728,7 @@ int main() {
     parse_units_and_boundaries();
     pending_text_flushes_into_the_feature();
     readiness_tracks_all_visible_fields_and_references();
+    surface_controls_round_trip_the_kernel_sides();
     visibility_is_transitive_and_cycle_safe();
     edit_patch_removes_only_form_owned_inactive_values();
     fillet_expression_evidence_preserves_authored_values();
