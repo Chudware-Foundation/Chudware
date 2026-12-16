@@ -1479,21 +1479,22 @@ static void drawQuickQuote(AppState& st) {
         });
     };
     if (active && ImGui::Button(pcb ? "Export active PCB" : "Export active part")) prepare("");
-    if (pcb) {
-        // The worker reads an open board's layers and size; only a ZIP needs them typed.
-        ImGui::TextWrapped("%s", active
-            ? "Layers and size come from the active board. For a Gerber ZIP instead, enter them here."
-            : "Enter the layers of the board in the Gerber ZIP.");
-        changed |= ImGui::InputInt("Copper layers", &q.layers);
-        changed |= ImGui::InputFloat2("Size (mm)", q.size, "%.2f");
-        ImGui::TextWrapped("Optional width and height give a prototype estimate for a rectangular board.");
+    // The worker reads an open board's layers and size; only a ZIP needs them typed.
+    if (pcb && active) ImGui::TextWrapped("Layers and size come from the active board.");
+    if (!pcb || !active || ImGui::CollapsingHeader("Quote a Gerber ZIP instead")) {
+        if (pcb) {
+            ImGui::TextWrapped("Enter the layers of the board in the Gerber ZIP.");
+            changed |= ImGui::InputInt("Copper layers", &q.layers);
+            changed |= ImGui::InputFloat2("Size (mm)", q.size, "%.2f");
+            ImGui::TextWrapped("Optional width and height give a prototype estimate for a rectangular board.");
+        }
+        if (ImGui::Button(pcb ? "Choose Gerber ZIP..." : sheet ? "Choose DXF or STEP..." : "Choose STEP...")) {
+            const auto path = ui::openFileDialog(pcb ? "Gerber ZIP\0*.zip\0" :
+                sheet ? "DXF or STEP\0*.dxf;*.step;*.stp\0" : "STEP\0*.step;*.stp\0");
+            if (!path.empty()) prepare(path);
+        }
     }
     if (changed) q.reset();
-    if (ImGui::Button(pcb ? "Choose Gerber ZIP..." : sheet ? "Choose DXF or STEP..." : "Choose STEP...")) {
-        const auto path = ui::openFileDialog(pcb ? "Gerber ZIP\0*.zip\0" :
-            sheet ? "DXF or STEP\0*.dxf;*.step;*.stp\0" : "STEP\0*.step;*.stp\0");
-        if (!path.empty()) prepare(path);
-    }
     if (!q.error.empty()) ImGui::TextWrapped("%s", q.error.c_str());
     if (!q.packet.is_object()) {
         ImGui::TextWrapped("Prepare a file to see supplier options. You choose whether to share it.");
