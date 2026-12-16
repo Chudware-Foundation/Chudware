@@ -8197,6 +8197,7 @@ void uxQualityTick(AppState& st) {
                 {"legacy_variable", 3400}, {"legacy_equal_expression", 3410},
                 {"fillet_reopen", 3500},
                 {"thread_autosize", 3600}, {"surface_through_all", 3700},
+                {"surface_sides", 3750},
                 {"presented_motion", 3800}, {"sketch2d_cancel", 3900},
                 {"equation_rejection", 4000}, {"study_identity", 4100},
                 {"sketch3d_cancel", 4200}, {"sketch3d_foreign", 4250},
@@ -10454,8 +10455,99 @@ void uxQualityTick(AppState& st) {
                      status.is_object() && status.value("ok", false) && st.hasDocMesh,
                      {{"feature", f}, {"status", status}, {"preview_error", pm()->previewError()}}))
             return;
-        uxRegressionDone("surface_through_all", 3800); return;
+        uxRegressionDone("surface_through_all", 3750); return;
     }
+    case 3750: {
+        // Offset the trim tool so picking the wrong side changes the downstream solid's mass.
+        using json = nlohmann::json;
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.settings.units = Units::MMGS;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("surface_sides_part", st.docMirror.newPart(st.worker, error),
+                     {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        auto rectangle = [](const char* plane, double z, double w, double h) {
+            const json pts = {{-w, -h}, {w, -h}, {w, h}, {-w, h}};
+            json edges = json::array();
+            for (int i = 0; i < 4; ++i)
+                edges.push_back({{"id", "e" + std::to_string(i + 1)}, {"type", "line"},
+                                 {"p1", pts[i]}, {"p2", pts[(i + 1) % 4]}});
+            return json{{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Profile"},
+                {"params", {{"entities", edges}, {"constraints", json::array()}, {"offset", z}}},
+                {"refs", {{"plane", plane}}}}}};
+        };
+        const auto plate = st.docMirror.applyOps(st.worker, json::array({
+            rectangle("plane.top", 0, 20, 15),
+            {{"op", "add_feature"}, {"feature", {{"type", "surf_planar"}, {"name", "Sheet"},
+                {"params", json::object()}, {"refs", {{"profile", json::array({
+                    {{"kind", "region"}, {"sketch", "$0"}, {"centroid", {0, 0}}}})}}}}}},
+            rectangle("plane.front", 5, 40, 40),
+            {{"op", "add_feature"}, {"feature", {{"type", "surf_trim"}, {"name", "Trim"},
+                {"params", {{"keep", "outside"}}},
+                {"refs", {{"surface", {{"kind", "body"}, {"owner_feature", "$1"}}},
+                          {"tool", {{"kind", "region"}, {"sketch", "$2"}}}}}}}},
+            {{"op", "add_feature"}, {"feature", {{"type", "surf_thicken"}, {"name", "Thicken"},
+                {"params", {{"thickness", 2.0}}},
+                {"refs", {{"surface", {{"kind", "body"}, {"owner_feature", "$3"}}}}}}}}
+        }));
+        s.feature = plate.id_map.is_object() ? plate.id_map.value("$3", "") : "";
+        s.secondary = plate.id_map.is_object() ? plate.id_map.value("$4", "") : "";
+        const auto mass = uxMass(st);
+        if (!uxCheck("surface_legacy_trim", plate.ok && st.loadDocMesh(plate.aicm_path, error) &&
+                     uxSolid(mass) && std::abs(mass.value("volume_mm3", 0.0) - 1600) < 1e-4 &&
+                     pm()->openForEdit(st, s.feature),
+                     {{"status", plate.feature_status}, {"mass", mass}, {"error", error}})) return;
+        uxNext(3751, 6); return;
+    }
+    case 3751:
+        if (uxFieldClick("surf_trim", "keep", "##combo")) uxNext(3752);
+        return;
+    case 3752:
+        shoot("surface_trim_choices"); uxNext(3753); return;
+    case 3753:
+        if (uxClick("Positive side", "##Combo")) uxNext(3754, 0);
+        return;
+    case 3754:
+    case 3757:
+    case 3760:
+        if (clickOk()) uxNext(s.step + 1, 4);
+        return;
+    case 3755:
+    case 3758:
+    case 3761: {
+        if (st.rpc.documentLaneBusy() || st.rebuildsInFlight ||
+            pm()->previewPending() || pm()->acceptPending()) return;
+        const auto mass = uxMass(st);
+        const auto feature = current();
+        const bool trim = s.step == 3755, reverse = s.step == 3758;
+        const auto params = feature.value("params", nlohmann::json::object());
+        const bool saved = trim ? params.value("keep", "") == "positive" :
+            reverse ? params.value("flip", false) : params.value("side", "") == "both";
+        const double z = trim ? 1.0 : reverse ? -1.0 : 0.0;
+        if (!uxCheck(trim ? "trim_positive" : reverse ? "thicken_reversed" : "thicken_symmetric",
+                     saved && !pm()->active() && uxSolid(mass) &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 800) < 1e-4 &&
+                     mass.contains("com") && mass["com"].size() == 3 &&
+                     std::abs(uxNumber(mass["com"][2]) - z) < 1e-5,
+                     {{"mass", mass}, {"feature", feature}, {"error", pm()->previewError()}})) return;
+        if (s.step == 3761) { uxRegressionDone("surface_sides", 3800); return; }
+        s.feature = s.secondary;
+        if (!uxCheck(reverse ? "reopen_thicken" : "edit_thicken",
+                     pm()->openForEdit(st, s.feature), {{"feature", s.feature}})) return;
+        uxNext(s.step + 1, 6); return;
+    }
+    case 3756:
+        if (uxFieldClick("surf_thicken", "flip", "##chk")) uxNext(3757, 0);
+        return;
+    case 3759:
+        shoot("surface_reverse"); uxNext(37591); return;
+    case 37591:
+        if (uxFieldClick("surf_thicken", "side", "##combo")) uxNext(37592);
+        return;
+    case 37592:
+        if (uxClick("Symmetric", "##Combo")) uxNext(3760, 0);
+        return;
     case 3800: {
         st.shotWorkspacePin = -1;
         st.activeWorkspace = AppState::Workspace::Model;

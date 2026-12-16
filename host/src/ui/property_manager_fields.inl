@@ -660,7 +660,15 @@ void PropertyManager::loadFromTree(const nlohmann::json& feature) {
         const char* key = f.def->key;
         if (f.def->kind == PMFieldKind::Combo && params.contains(key) && params[key].is_string() &&
             !(legacyFillet_ && std::strcmp(key, "type") == 0)) {
-            const std::string value = params[key].get<std::string>();
+            // Both old trim labels kept the kernel's negative side. Preserve its
+            // geometry on edit. "mid" is the alias for symmetric thickness.
+            std::string value = params[key].get<std::string>();
+            if (form_ && std::strcmp(form_->type, "surf_trim") == 0 &&
+                std::strcmp(key, "keep") == 0 && (value == "inside" || value == "outside"))
+                value = "negative";
+            if (form_ && std::strcmp(form_->type, "surf_thicken") == 0 &&
+                std::strcmp(key, "side") == 0 && value == "mid")
+                value = "both";
             f.comboIndex = pmComboIndexOf(*f.def, value);
             f.comboUnsupported = f.comboIndex < 0 ? value : std::string();
         } else if (f.def->kind == PMFieldKind::Check && params.contains(key) &&
@@ -1333,6 +1341,7 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
         return picksFor("base") > 0;
     }
     if (t == "csys") return true; // origin and axes have legitimate engine defaults
+    if (t == "surf_trim") return picksFor("surface") && picksFor("tool");
 
     // Mirror is ready as soon as it opens — the plane is a DatumRef (always set) and an empty
     // feature list is a valid whole-body mirror.
@@ -1405,7 +1414,6 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
     else if (t == "surf_fill")          needWell = "edges";     // bounding edge loop
     else if (t == "surf_knit")          needWell = "surfaces";  // surface bodies to knit
     else if (t == "surf_thicken")       needWell = "surface";   // the surface to thicken
-    else if (t == "surf_trim")          needWell = "surface";   // the surface being trimmed
     else if (t == "surf_untrim" || t == "surf_delete_face" ||
              t == "surf_replace_face")  needWell = "faces";     // target faces
     if (needWell) {
