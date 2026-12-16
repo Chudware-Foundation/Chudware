@@ -62,8 +62,12 @@ std::set<std::string> via_copper_layers(const nlohmann::json& via, int copper_la
 // geometry: world endpoint of a symbol pin (the connection tip away from the body)
 std::pair<double, double> pin_world(const nlohmann::json& symbol, const nlohmann::json& pin);
 
-// geometry: world position of a footprint pad (bottom-side footprints mirror across x)
+// geometry: world position of a footprint pad (bottom-side footprints turn over the x axis,
+// as KiCad flips them)
 std::pair<double, double> pad_world(const nlohmann::json& footprint, const nlohmann::json& pad);
+// Direction of a pad's width on the board, degrees CCW. pad.angle is footprint-local; every
+// consumer of a pad's shape takes the world angle from here.
+double pad_world_angle(const nlohmann::json& footprint, const nlohmann::json& pad);
 // World ends of an oval pad's centre line; the copper is everything within half the short side.
 std::pair<std::pair<double, double>, std::pair<double, double>> oval_pad_axis(
     const nlohmann::json& footprint, const nlohmann::json& pad);

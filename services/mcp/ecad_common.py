@@ -116,8 +116,8 @@ def _pin_world(symbol: dict, pin: dict) -> tuple[float, float]:
 
 
 def _pad_world(footprint: dict, pad: dict) -> tuple[float, float]:
-    """World position of a footprint pad. Bottom-side footprints are mirrored across x."""
-    mirror = "x" if footprint.get("side") == "bottom" else "none"
+    """World position of a footprint pad. Bottom-side footprints are turned over the x axis."""
+    mirror = "y" if footprint.get("side") == "bottom" else "none"
     return _local_to_world(pad["pos"], footprint["pos"], footprint.get("angle", 0.0), mirror)
 
 

@@ -23,6 +23,7 @@ from typing import Any, Iterable, Optional, Sequence
 
 from mcp.server.fastmcp import FastMCP
 
+from services.ecad import schema as ecad_schema
 from services.mcp._envelopes import error_payload
 
 # Compact auto-readback caps (mutation tool responses). Full render tools keep
@@ -553,8 +554,8 @@ def _board_bbox(board: dict) -> tuple[float, float, float, float]:
         xs.append(float(pos[0])); ys.append(float(pos[1]))
         for pad in fp.get("pads") or []:
             try:
-                px, py = _xy(pad.get("pos") or [0, 0])
-                xs.append(float(pos[0]) + px); ys.append(float(pos[1]) + py)
+                px, py = _fp_point(fp, pad.get("pos") or [0, 0])
+                xs.append(px); ys.append(py)
             except Exception:
                 pass
     for tr in board.get("tracks") or []:
@@ -589,12 +590,22 @@ def _copper_layers(board: dict) -> list[str]:
     return layers
 
 
+def _fp_point(fp: dict, p: Any) -> tuple[float, float]:
+    """Board position of a point in a footprint's own frame (pads, graphics)."""
+    return ecad_schema.pad_world({**fp, "pos": fp.get("pos") or [0.0, 0.0]}, {"pos": _xy(p)})
+
+
 def _world_fp_aabb(fp: dict) -> tuple[float, float, float, float]:
     """World AABB of courtyard (graphics) or pads; mirrors place._fp_extent_local."""
     pos = fp.get("pos") or [0.0, 0.0]
     ox, oy = float(pos[0]), float(pos[1])
     xs: list[float] = []
     ys: list[float] = []
+
+    def add(x: float, y: float, r: float = 0.0) -> None:
+        wx, wy = _fp_point(fp, [x, y])
+        xs.extend([wx - r, wx + r]); ys.extend([wy - r, wy + r])
+
     for g in fp.get("graphics") or []:
         if g.get("layer") not in ("F.CrtYd", "B.CrtYd", None):
             # only courtyard layers when present; if graphics lack layer, still use
@@ -605,31 +616,30 @@ def _world_fp_aabb(fp: dict) -> tuple[float, float, float, float]:
             for key in ("p1", "p2"):
                 p = g.get(key)
                 if p and len(p) >= 2:
-                    xs.append(ox + float(p[0])); ys.append(oy + float(p[1]))
+                    add(float(p[0]), float(p[1]))
         elif gtype == "rect":
             p1 = g.get("p1") or g.get("start")
             p2 = g.get("p2") or g.get("end")
             if p1 and p2:
-                xs.extend([ox + float(p1[0]), ox + float(p2[0])])
-                ys.extend([oy + float(p1[1]), oy + float(p2[1])])
+                for x in (float(p1[0]), float(p2[0])):
+                    for y in (float(p1[1]), float(p2[1])):
+                        add(x, y)
         elif gtype == "circle":
             c = g.get("center") or [0.0, 0.0]
-            r = float(g.get("radius", 0.0))
-            xs.extend([ox + float(c[0]) - r, ox + float(c[0]) + r])
-            ys.extend([oy + float(c[1]) - r, oy + float(c[1]) + r])
+            add(float(c[0]), float(c[1]), float(g.get("radius", 0.0)))
         elif gtype == "poly" and g.get("points"):
             for p in g["points"]:
-                xs.append(ox + float(p[0])); ys.append(oy + float(p[1]))
+                add(float(p[0]), float(p[1]))
     if not xs:
         for pad in fp.get("pads") or []:
             try:
                 px, py = _xy(pad.get("pos") or [0, 0])
             except Exception:
                 px = py = 0.0
-            size = pad.get("size") or [1.0, 1.0]
-            w = float(size[0]); h = float(size[1] if len(size) > 1 else size[0])
-            xs.extend([ox + px - w / 2.0, ox + px + w / 2.0])
-            ys.extend([oy + py - h / 2.0, oy + py + h / 2.0])
+            hx, hy = ecad_schema.pad_local_half(pad, 1.0)
+            for x in (px - hx, px + hx):
+                for y in (py - hy, py + hy):
+                    add(x, y)
     if not xs:
         return (ox - 1.0, oy - 1.0, ox + 1.0, oy + 1.0)
     # small courtyard margin so bare pads still occupy a cell
@@ -881,10 +891,10 @@ def render_board_layer_ascii(board: dict, layer: str = "F.Cu",
                 if pad.get("layers"):
                     continue
             try:
-                px, py = _xy(pad.get("pos") or [0, 0])
+                px, py = _fp_point(fp, pad.get("pos") or [0, 0])
             except Exception:
-                px = py = 0.0
-            cx, cy = _to_cell(ox + px, oy + py, xmin, ymax, pitch, w, h)
+                px, py = ox, oy
+            cx, cy = _to_cell(px, py, xmin, ymax, pitch, w, h)
             _paint(grid, cx, cy, _PCB_PAD, net_grid, pad.get("net"))
             n_pads += 1
             ident = _fp_pad_ident(ref, pad)

@@ -406,7 +406,7 @@ def _pad_world(fp: dict, pad: dict) -> tuple[float, float] | None:
         px, py = _xy(pad["pos"])  # type: ignore[misc]
         ox, oy = _xy(fp["pos"])  # type: ignore[misc]
         if fp.get("side") == "bottom":
-            px = -px
+            py = -py
         a = math.radians(_num(fp.get("angle")))
         return ox + px * math.cos(a) - py * math.sin(a), oy + px * math.sin(a) + py * math.cos(a)
 
@@ -479,7 +479,8 @@ def _ecad_strokes(doc: Any) -> list:
             else:
                 if w <= 0 and h <= 0:
                     continue
-                angle = _num(pad.get("angle")) + _num(fp.get("angle"))
+                turn = _num(pad.get("angle"))
+                angle = _num(fp.get("angle")) + (-turn if fp.get("side") == "bottom" else turn)
                 _add(strokes, "pad",
                      _pts(_rect_pts(world[0], world[1], w / 2.0, h / 2.0, angle)), shape)
     return strokes

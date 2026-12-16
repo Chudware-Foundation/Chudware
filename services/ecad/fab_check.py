@@ -142,7 +142,7 @@ def _v(rule, severity, locs, items, message) -> dict:
 def _pad_world(fp: dict, pad: dict) -> tuple[float, float]:
     x, y = (float(c) for c in pad.get("pos") or (0.0, 0.0))
     if fp.get("side") == "bottom":
-        x = -x
+        y = -y
     a = math.radians(float(fp.get("angle") or 0.0))
     px, py = (float(c) for c in fp.get("pos") or (0.0, 0.0))
     return px + x * math.cos(a) - y * math.sin(a), py + x * math.sin(a) + y * math.cos(a)

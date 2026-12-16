@@ -527,7 +527,8 @@ void EcadMirror::parsePcb(const nlohmann::json& tree, const nlohmann::json& comp
         efp.pos   = jptKey(fp, "pos");
         efp.angle = (float)jnum(fp, "angle");
         efp.side  = jstr(fp, "side", "top");
-        const std::string fpMirror = (efp.side == "bottom") ? "x" : "none";  // schema.py::pad_world
+        const bool back = efp.side == "bottom";
+        const std::string fpMirror = back ? "y" : "none";  // schema.py::pad_world
 
         bool haveBox = false;
         EcadPt bmin{}, bmax{};
@@ -542,7 +543,8 @@ void EcadMirror::parsePcb(const nlohmann::json& tree, const nlohmann::json& comp
             ep.number = jstr(pad, "number");
             const EcadPt localPos = jptKey(pad, "pos");
             ep.pos = localToWorld(localPos, efp.pos, efp.angle, fpMirror);
-            ep.angle = efp.angle + (float)jnum(pad, "angle");
+            const float turn = (float)jnum(pad, "angle");
+            ep.angle = efp.angle + (back ? -turn : turn);  // schema.py::pad_world_angle
             ep.shape = jstr(pad, "shape", "rect");
             const EcadPt size = jptKey(pad, "size");
             ep.w = size.x; ep.h = size.y;

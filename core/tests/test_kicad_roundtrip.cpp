@@ -2,6 +2,8 @@
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#include "ecad/dfm.h"
+#include "ecad/drc.h"
 #include "ecad/kicad.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/ops.h"
@@ -640,4 +642,243 @@ TEST_CASE("a slotted hole keeps both sizes from a library footprint to a new boa
         {"ref", "J1"}, {"pos", {5, 5}}, {"pads", fp["pads"]}}}))["doc"];
     ki::assign_uuids(board);
     CHECK(ki::write_kicad_pcb(board).find("(drill oval 0.6 1.7") != std::string::npos);
+}
+
+namespace {
+// Two pads of one part as KiCad stores them: positions relative to the part but flipped for the
+// back, angles absolute. In the library pad 1 is at (-1.5, 2) unturned, pad 2 at (1, -0.5) at 90.
+std::string kicad_part(double angle, bool back, double text_angle, double pad1, double pad2,
+                       const std::string& order = "layer at") {
+    const auto num = [](double v) { std::ostringstream s; s << v; return s.str(); };
+    const std::string y = back ? "-" : "", y2 = back ? "" : "-", side = back ? "B" : "F";
+    const std::string layer = "(layer \"" + side + ".Cu\")", at = "(at 10 20 " + num(angle) + ")";
+    const auto pad = [&](const char* n, const std::string& pos, double a) {
+        return std::string("(pad \"") + n + "\" smd roundrect (at " + pos + " " + num(a) +
+               ") (size 0.6 1.55) (layers \"" + side + ".Cu\" \"" + side + ".Mask\") (roundrect_rratio 0.25))";
+    };
+    return "(footprint \"T:NoSuchPart\" " + (order == "layer at" ? layer + " " + at : at + " " + layer) +
+           "(property \"Reference\" \"J1\" (at 0 " + y + "3 " + num(text_angle) + ") (layer \"" + side + ".SilkS\"))" +
+           "(fp_line (start -3 " + y + "1) (end 3 " + y + "1) (stroke (width 0.1) (type solid)) (layer \"" + side + ".CrtYd\"))" +
+           pad("1", "-1.5 " + y2 + "2", pad1) + pad("2", "1 " + y + "0.5", pad2) + ")";
+}
+std::string board_text(const std::string& parts, const std::string& generator = "\"pcbnew\"",
+                       const std::string& version = "10.0") {
+    return "(kicad_pcb (version 20260206) (generator " + generator + ") (generator_version \"" + version +
+           "\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) (setup)" + parts + ")";
+}
+double turn(double degrees) {
+    const double a = std::fmod(std::fmod(degrees, 360.0) + 360.0, 360.0);
+    return a;
+}
+// The (at ...) of pad `number` in the first footprint of a written board.
+json pad_place(const std::string& text, const std::string& number) {
+    for (const json& node : ki::sexpr_parse(text)) {
+        if (!node.is_array() || node[0] != "footprint") continue;
+        for (const json& part : node) {
+            if (!part.is_array() || part[0] != "pad" || part[1] != number) continue;
+            for (const json& field : part)
+                if (field.is_array() && field[0] == "at")
+                    return json::array({field[1], field[2], field.size() > 3 ? field[3] : json(0)});
+        }
+    }
+    return json();
+}
+void check_library_frame(const json& fp) {
+    REQUIRE(fp["pads"].size() == 2);
+    CHECK(fp["pads"][0]["pos"] == json::array({-1.5, 2.0}));
+    CHECK(fp["pads"][1]["pos"] == json::array({1.0, -0.5}));
+    CHECK(fp["pads"][0]["angle"].get<double>() == doctest::Approx(0.0));
+    CHECK(fp["pads"][1]["angle"].get<double>() == doctest::Approx(90.0));
+    CHECK(fp["graphics"][0]["p1"] == json::array({-3.0, -1.0}));
+}
+}  // namespace
+
+TEST_CASE("a KiCad pad angle is footprint-local in the document and exact again in the file") {
+    for (const bool back : {false, true})
+        for (const double angle : {0.0, 90.0, 180.0, 270.0, 45.0}) {
+            CAPTURE(back);
+            CAPTURE(angle);
+            const double pad1 = turn(angle), pad2 = turn(angle + (back ? -90 : 90));
+            const std::string text = board_text(kicad_part(angle, back, 0, pad1, pad2));
+            json doc = ki::import_kicad_pcb(text);
+            json& fp = doc["footprints"][0];
+            check_library_frame(fp);
+            CHECK(schema::pad_world_angle(fp, fp["pads"][1]) ==
+                  doctest::Approx(angle + (back ? -90 : 90)));
+            // KiCad: part origin + the stored offset turned by the part's angle (y down).
+            const double r = angle * std::acos(-1.0) / 180.0, px = -1.5, py = back ? -2.0 : 2.0;
+            const auto [x, y] = schema::pad_world(fp, fp["pads"][0]);
+            CHECK(x == doctest::Approx(10 + px * std::cos(r) - py * std::sin(r)));
+            CHECK(y == doctest::Approx(-20 + px * std::sin(r) + py * std::cos(r)));
+
+            ki::assign_uuids(doc);
+            const std::string saved = ki::write_kicad_pcb(doc);
+            CHECK(pad_place(saved, "1") == pad_place(text, "1"));
+            CHECK(pad_place(saved, "2") == pad_place(text, "2"));
+
+            // Turned in Chudware, its pads and its text turn with it in the file.
+            fp["angle"] = angle + 90;
+            const std::string turned = ki::write_kicad_pcb(doc);
+            CHECK(pad_place(turned, "1")[2].get<double>() == doctest::Approx(turn(pad1 + 90)));
+            CHECK(pad_place(turned, "2")[2].get<double>() == doctest::Approx(turn(pad2 + 90)));
+            check_library_frame(ki::import_kicad_pcb(turned)["footprints"][0]);
+
+            // Moved to the other side and back, it is the same part.
+            fp["angle"] = angle;
+            json flipped = chudware::ecad::apply_ops(doc, json::array({{{"op", "pcb_edit_footprint"},
+                {"id", "fp1"}, {"side", back ? "top" : "bottom"}}}))["doc"];
+            CHECK(flipped["footprints"][0]["pads"][0]["layers"][0] == (back ? "F.Cu" : "B.Cu"));
+            const std::string other = ki::write_kicad_pcb(flipped);
+            CHECK(pad_place(other, "1")[1] == -pad_place(text, "1")[1].get<double>());
+            CHECK(other.find(back ? "B.CrtYd" : "F.CrtYd") == std::string::npos);
+            const json again = ki::import_kicad_pcb(other);
+            check_library_frame(again["footprints"][0]);
+            json returned = again;
+            returned["footprints"][0]["side"] = back ? "bottom" : "top";
+            for (auto& pad : returned["footprints"][0]["pads"]) pad["layers"] = fp["pads"][0]["layers"];
+            CHECK(pad_place(ki::write_kicad_pcb(returned), "2") == pad_place(text, "2"));
+        }
+}
+
+TEST_CASE("checks see a turned KiCad part as they see the same part unturned") {
+    // Four 0.6 mm pads at 1 mm pitch: 0.4 mm apart. Turned twice they would overlap.
+    for (const bool back : {false, true})
+        for (const double angle : {0.0, 90.0, 180.0, 270.0}) {
+            CAPTURE(back);
+            CAPTURE(angle);
+            std::ostringstream part;
+            const char side = back ? 'B' : 'F';
+            part << "(footprint \"T:P\" (layer \"" << side << ".Cu\") (at 10 20 " << angle << ")";
+            for (int i = 0; i < 4; ++i)
+                part << "(pad \"" << i + 1 << "\" smd rect (at " << i - 1.5 << " 2 " << angle
+                     << ") (size 0.6 1.55) (layers \"" << side << ".Cu\" \"" << side << ".Mask\"))";
+            part << ")";
+            json doc = ki::import_kicad_pcb(board_text(part.str()));
+            for (const json& v : chudware::ecad::run_dfm(doc)) CHECK(v["rule"] != "mask_sliver");
+            for (int i = 0; i < 4; ++i) {
+                const std::string net = "N" + std::to_string(i);
+                doc["nets"].push_back({{"name", net}, {"class", "default"}});
+                doc["footprints"][0]["pads"][i]["net"] = net;
+            }
+            for (const json& v : chudware::ecad::run_drc(doc)) CHECK(v["rule"] != "clearance");
+        }
+}
+
+TEST_CASE("a part placed in Chudware has absolute pad angles and KiCad's back side in the file") {
+    const json pads = json::array({
+        {{"id", "p1"}, {"number", "1"}, {"pos", {-1.5, 2}}, {"angle", 0}, {"shape", "rect"}, {"size", {0.6, 1.55}},
+         {"type", "smd"}, {"layers", {"F.Cu", "F.Mask"}}, {"drill", nullptr}},
+        {{"id", "p2"}, {"number", "2"}, {"pos", {1, -0.5}}, {"angle", 90}, {"shape", "rect"}, {"size", {0.6, 1.55}},
+         {"type", "smd"}, {"layers", {"F.Cu", "F.Mask"}}, {"drill", nullptr}}});
+    const json def{{"pads", pads}, {"graphics", json::array({{{"type", "line"}, {"p1", {-3, -1}}, {"p2", {3, -1}},
+                                                             {"layer", "F.CrtYd"}}})}};
+    for (const bool back : {false, true}) {
+        CAPTURE(back);
+        json board = chudware::ecad::apply_ops(schema::new_board("Native"), json::array({{{"op", "pcb_add_footprint"},
+            {"fpid", "T:NoSuchPart"}, {"ref", "J1"}, {"pos", {10, -20}}, {"angle", 45},
+            {"side", back ? "bottom" : "top"}, {"def", def}}}))["doc"];
+        CHECK(board["footprints"][0]["pads"][0]["layers"][0] == (back ? "B.Cu" : "F.Cu"));
+        CHECK(board["footprints"][0]["graphics"][0]["layer"] == (back ? "B.CrtYd" : "F.CrtYd"));
+        ki::assign_uuids(board);
+        const std::string text = ki::write_kicad_pcb(board);
+        CHECK(pad_place(text, "1") == json::array({-1.5, back ? 2.0 : -2.0, 45.0}));
+        CHECK(pad_place(text, "2") == json::array({1.0, back ? -0.5 : 0.5, back ? 315.0 : 135.0}));
+        const json again = ki::import_kicad_pcb(text);
+        check_library_frame(again["footprints"][0]);
+        CHECK(schema::pad_world(again["footprints"][0], again["footprints"][0]["pads"][0]) ==
+              schema::pad_world(board["footprints"][0], board["footprints"][0]["pads"][0]));
+    }
+}
+
+TEST_CASE("boards saved by an older Chudware open with correct pads") {
+    const auto open = [](const std::string& part, const std::string& version, ki::BoardUpgrade& upgrade) {
+        return ki::import_kicad_pcb(board_text(part, "\"chudware\"", version), &upgrade);
+    };
+    ki::BoardUpgrade upgrade;
+    SUBCASE("a KiCad part keeps its absolute angles") {
+        check_library_frame(open(kicad_part(90, false, 90, 90, 180), "10.0", upgrade)["footprints"][0]);
+        CHECK_FALSE(upgrade.changed);
+        CHECK(upgrade.warnings.empty());
+        check_library_frame(open(kicad_part(90, true, 270, 90, 0), "10.0", upgrade)["footprints"][0]);
+        CHECK_FALSE(upgrade.changed);
+    }
+    SUBCASE("a KiCad part the older version turned without its pads") {
+        check_library_frame(open(kicad_part(90, false, 0, 0, 90), "10.0", upgrade)["footprints"][0]);
+        CHECK(upgrade.changed);
+        REQUIRE(upgrade.warnings.size() == 1);  // the part is in no library to compare with
+        CHECK(upgrade.warnings[0].find("J1") != std::string::npos);
+    }
+    SUBCASE("a part the older version placed, with local angles") {
+        const json front = open(kicad_part(90, false, 0, 0, 90, "at layer"), "10.0", upgrade)["footprints"][0];
+        check_library_frame(front);
+        CHECK(upgrade.changed);
+        CHECK(upgrade.warnings.empty());
+        // On the back it wrote unflipped positions but showed and routed them mirrored.
+        std::string part = kicad_part(30, false, 0, 0, 90, "at layer");
+        part.replace(part.find("(layer \"F.Cu\")"), 14, "(layer \"B.Cu\")");
+        const json back = open(part, "10.0", upgrade)["footprints"][0];
+        check_library_frame(back);
+        const double r = 30 * std::acos(-1.0) / 180.0, px = 1.5, py = 2.0;
+        const auto [x, y] = schema::pad_world(back, back["pads"][0]);
+        CHECK(x == doctest::Approx(10 + px * std::cos(r) - py * std::sin(r)));
+        CHECK(y == doctest::Approx(-20 + px * std::sin(r) + py * std::cos(r)));
+        CHECK(upgrade.warnings.size() == 1);  // its pads were left on the front copper
+    }
+    SUBCASE("a KiCad part the older version moved to the back, leaving all else on the front") {
+        std::string part = kicad_part(30, false, 30, 30, 120);
+        part.replace(part.find("(layer \"F.Cu\")"), 14, "(layer \"B.Cu\")");
+        json doc = open(part, "10.0", upgrade);
+        const json& fp = doc["footprints"][0];
+        check_library_frame(fp);
+        CHECK(upgrade.changed);
+        CHECK(fp["angle"] == 210.0);  // where it was shown
+        CHECK(fp["graphics"][0]["layer"] == "B.CrtYd");
+        CHECK(fp["pads"][0]["layers"][0] == "F.Cu");  // tracks may end there; the warning says so
+        REQUIRE(upgrade.warnings.size() == 1);
+        doc = chudware::ecad::apply_ops(doc, json::array({{{"op", "pcb_edit_footprint"},
+            {"id", "fp1"}, {"side", "bottom"}}}))["doc"];
+        CHECK(doc["footprints"][0]["pads"][0]["layers"][0] == "B.Cu");
+        CHECK(doc["footprints"][0]["graphics"][0]["layer"] == "B.CrtYd");
+        ki::assign_uuids(doc);
+        const std::string text = ki::write_kicad_pcb(doc);
+        CHECK(text.find("\"F.Mask\"", text.find("(footprint")) == std::string::npos);
+        check_library_frame(ki::import_kicad_pcb(text)["footprints"][0]);
+    }
+    SUBCASE("boards by this version are taken as they are") {
+        const json doc = open(kicad_part(90, false, 0, 0, 90), "10.1", upgrade);
+        CHECK_FALSE(upgrade.changed);
+        CHECK(doc["footprints"][0]["pads"][0]["angle"] == 270.0);
+    }
+    SUBCASE("saving writes the corrected pads, and only the first opening corrects them") {
+        OracleFixture fixture;
+        const fs::path file = fixture.dir / "old.kicad_pcb";
+        { std::ofstream out(file); out << board_text(kicad_part(90, false, 0, 0, 90, "at layer"), "\"chudware\""); }
+        const json opened = chudware::ecad::ecad_open(file.u8string());
+        const std::string id = opened["doc_id"];
+        CHECK(opened["warnings"].size() == 1);
+        CHECK(chudware::ecad::session_file_info(id, false)["dirty"] == true);
+        chudware::ecad::ecad_save(id, "", nullptr);
+        const std::string saved = read_file(file);
+        CHECK(pad_place(saved, "1")[2] == 90);
+        CHECK(pad_place(saved, "2")[2] == 180);
+        const json again = chudware::ecad::ecad_open(file.u8string());
+        check_library_frame(again["tree"]["footprints"][0]);
+        CHECK(again["warnings"].empty());
+        CHECK(chudware::ecad::session_file_info(again["doc_id"], false)["dirty"] == false);
+    }
+    SUBCASE("a pre-KiCad document with an imported part") {
+        OracleFixture fixture;
+        const fs::path file = fixture.dir / "old.json";
+        json doc = schema::new_board("Old");
+        doc["footprints"] = ki::import_kicad_pcb(board_text(kicad_part(90, true, 270, 90, 0)))["footprints"];
+        json& fp = doc["footprints"][0];
+        for (json* holder : {&fp, &fp["pads"][0], &fp["pads"][1], &fp["graphics"][0]})
+            for (const char* key : {"kicad_tag", "kicad_extra", "kicad_original"}) holder->erase(key);
+        // As that importer stored it: the file's values with only y turned up.
+        fp["pads"][0]["pos"] = {-1.5, -2.0}; fp["pads"][0]["angle"] = 90;
+        fp["pads"][1]["pos"] = {1.0, 0.5};   fp["pads"][1]["angle"] = 0;
+        fp["graphics"][0]["p1"] = {-3.0, 1.0}; fp["graphics"][0]["p2"] = {3.0, 1.0};
+        { std::ofstream out(file); out << doc.dump(); }
+        check_library_frame(chudware::ecad::ecad_open(file.u8string())["tree"]["footprints"][0]);
+    }
 }

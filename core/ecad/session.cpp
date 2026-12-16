@@ -45,6 +45,7 @@ namespace fs = std::filesystem;
 #include "ecad/impedance.h"
 #include "ecad/kicad.h"
 #include "ecad/kicad_cli.h"
+#include "ecad/kicad_frame.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/netlist.h"
 #include "ecad/recipes.h"
@@ -698,12 +699,12 @@ json merge_project_settings(json project, const json& current, const json& basel
     return project;
 }
 
-json import_file(const fs::path& path) {
+json import_file(const fs::path& path, kicad::BoardUpgrade* upgrade = nullptr) {
     const std::string ext = extension(path);
     const char* which = ext == ".kicad_sch" ? "import_kicad_sch" : "import_kicad_pcb";
     try {
         return ext == ".kicad_sch" ? kicad::import_kicad_sch(path.u8string())
-                                    : kicad::import_kicad_pcb(path.u8string());
+                                    : kicad::import_kicad_pcb(path.u8string(), upgrade);
     } catch (const std::exception& exc) {
         throw OpError("io_error", std::string(which) + " failed for '" + path.u8string() +
                       "': " + exc.what(), {{"path", path.u8string()}});
@@ -808,7 +809,8 @@ json reload_locked(Session& s) {
     const fs::path path = fs::u8path(s.path);
     const FileStamp before = file_stamp(path);
     if (!before.exists) file_error("ECAD file does not exist", path);
-    json doc = import_file(path);
+    kicad::BoardUpgrade upgrade;
+    json doc = import_file(path, &upgrade);
     const FileStamp after = file_stamp(path);
     if (before != after)
         throw OpError("external_change", "ECAD file changed while reloading", {{"path", s.path}});
@@ -824,11 +826,11 @@ json reload_locked(Session& s) {
     s.project_document = project.stamp.exists ? std::move(project.data) : json(nullptr);
     s.custom_rules = std::move(project.rules);
     s.saved_settings = schema::is_board(s.doc) ? board_settings(s.doc) : json(nullptr);
-    s.dirty = false;
+    s.dirty = upgrade.changed;
     s.undo_stack.clear();
     s.redo_stack.clear();
     ++s.revision;
-    json result = ops_response(s, json::object(), json::array(), false);
+    json result = ops_response(s, json::object(), upgrade.warnings, false);
     result["doc_id"] = s.doc_id;
     result["path"] = s.path;
     result["project"] = project_path(s.path);
@@ -1476,10 +1478,11 @@ json ecad_open(const std::string& path) {
     json doc, metadata;
     FileStamp stamp;
     std::vector<std::string> load_warnings;
+    kicad::BoardUpgrade upgrade;
     if (kicad_file) {
         const FileStamp before = file_stamp(input);
         if (!before.exists) file_error("ECAD file does not exist", input);
-        doc = import_file(input);
+        doc = import_file(input, &upgrade);
         stamp = file_stamp(input);
         if (before != stamp)
             throw OpError("external_change", "ECAD file changed while opening", {{"path", path}});
@@ -1529,11 +1532,16 @@ json ecad_open(const std::string& path) {
             }
         }
         load_warnings.push_back("Legacy ECAD document imported for migration; save to a KiCad file.");
+        if (schema::is_board(doc)) kicad::upgrade_board_document(doc, upgrade.warnings);
     } else {
         throw OpError("invalid_op", "ecad_open: unsupported ECAD file extension", {{"path", path}});
     }
     if (!(schema::is_schematic(doc) || schema::is_board(doc)))
         throw OpError("invalid_op", "not an ECAD document", {{"path", path}});
+    load_warnings.insert(load_warnings.end(), upgrade.warnings.begin(), upgrade.warnings.end());
+    if (upgrade.changed)
+        load_warnings.push_back("Pad directions saved by an older Chudware were corrected; save the "
+                                "board so its file has them too.");
     const bool recovered = metadata.is_object() && metadata.value("human_dirty", false);
     ProjectSnapshot project;
     if (recovered && schema::is_board(doc) && metadata.contains("board_settings"))
@@ -1570,7 +1578,7 @@ json ecad_open(const std::string& path) {
         }
         // A snapshot of work that had already reached its file reopens clean, unless
         // that file is gone and the snapshot is the only copy left.
-        s.dirty = metadata.value("unsaved", true) || s.path.empty() ||
+        s.dirty = metadata.value("unsaved", true) || s.path.empty() || upgrade.changed ||
                   !file_stamp(fs::u8path(s.path)).exists;
         if (s.dirty) load_warnings.push_back("Recovered unsaved ECAD work.");
     } else if (kicad_file) {
@@ -1581,6 +1589,7 @@ json ecad_open(const std::string& path) {
         s.project_document = project.stamp.exists ? std::move(project.data) : json(nullptr);
         s.custom_rules = std::move(project.rules);
         if (schema::is_board(s.doc)) s.saved_settings = board_settings(s.doc);
+        s.dirty = upgrade.changed;  // exports and KiCad's checks must not read the uncorrected file
     }
     const std::string id = s.doc_id;
     Session& stored = g_sessions[id] = std::move(s);
@@ -1639,7 +1648,11 @@ json ecad_open_project(const std::string& path) {
         if (pcb.is_object()) ecad_close(pcb.value("doc_id", std::string()));
         throw;
     }
-    return {{"project", project.u8string()}, {"sch", sch}, {"pcb", pcb}};
+    json warnings = json::array();
+    for (const json* opened : {&sch, &pcb})
+        if (opened->is_object())
+            for (const json& warning : opened->value("warnings", json::array())) warnings.push_back(warning);
+    return {{"project", project.u8string()}, {"sch", sch}, {"pcb", pcb}, {"warnings", warnings}};
 }
 
 // ------------------------------------------------------------- update_from_sch

@@ -272,13 +272,21 @@ std::pair<double, double> pin_world(const json& symbol, const json& pin) {
 
 std::pair<double, double> pad_world(const json& footprint, const json& pad) {
     std::string mirror =
-        (footprint.value("side", std::string()) == "bottom") ? "x" : "none";
+        (footprint.value("side", std::string()) == "bottom") ? "y" : "none";
     const json& pos = require_pos(pad, "pad");
     double px = pos[0].get<double>(), py = pos[1].get<double>();
     double angle = (footprint.contains("angle") && footprint["angle"].is_number())
                        ? footprint["angle"].get<double>()
                        : 0.0;
     return local_to_world(px, py, require_pos(footprint, "footprint"), angle, mirror);
+}
+
+double pad_world_angle(const json& footprint, const json& pad) {
+    const auto angle = [](const json& j) {
+        return j.contains("angle") && j["angle"].is_number() ? j["angle"].get<double>() : 0.0;
+    };
+    const bool back = footprint.value("side", std::string()) == "bottom";
+    return angle(footprint) + (back ? -angle(pad) : angle(pad));
 }
 
 std::pair<std::pair<double, double>, std::pair<double, double>> oval_pad_axis(

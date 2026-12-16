@@ -279,8 +279,7 @@ def _pad_shape(fp: dict, pad: dict, n_cu: int) -> _Shape | None:
         radius = max(w, h) / 2.0
         return _Shape("circle", net, layers, pid, center=(wx, wy), margin=radius, loc=(wx, wy))
     # rect / roundrect / trapezoid / custom -> bounding box, folding pad+footprint rotation in.
-    pad_angle = float(pad.get("angle", 0.0)) + float(fp.get("angle", 0.0))
-    hx, hy = _rotated_aabb_half(w, h, pad_angle)
+    hx, hy = _rotated_aabb_half(w, h, schema.pad_world_angle(fp, pad))
     return _Shape("box", net, layers, pid, center=(wx, wy), half=(hx, hy), loc=(wx, wy))
 
 

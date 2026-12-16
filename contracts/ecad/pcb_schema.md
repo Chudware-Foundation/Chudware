@@ -167,3 +167,30 @@ Two nets of different classes keep the larger of their classes' clearances, as i
 zone fill and autorouting. Analysis replies carry `unchecked`: rules the board gave no data for,
 which are never a pass. `field2d.solve`, `board_em` and `fab_check` are pure functions over this
 document.
+
+## Pad frame and the back side — contract revision v4
+
+Clarifies section 4; no key changes. `pad.pos`, `pad.angle` and `footprint.graphics` are in the
+library footprint's own frame: front side, unturned, on both sides of the board. A footprint
+with `"side":"bottom"` is turned over the **x axis** (y negated), as KiCad flips parts.
+With footprint position `P` and angle `F`:
+
+| | front | back |
+|---|---|---|
+| world point of local `(x, y)` | `P + R(F)·(x, y)` | `P + R(F)·(x, -y)` |
+| world angle of local `a` | `F + a` | `F - a` |
+
+Consumers take these from `schema::pad_world` / `pad_world_angle` (C++) or the functions of the
+same names in `services/ecad/schema.py`; they never add the two angles themselves. `pad.layers`
+and graphic layers name the layers the copper is really on, so `pcb_add_footprint` and
+`pcb_edit_footprint` exchange front and back layers when the side changes.
+
+A KiCad file holds absolute pad angles and back-side positions already flipped; the importer and
+the writer convert, and nothing else does. Retained raw nodes stay in the file's own frame.
+
+Boards are now written with generator version `10.1` (schematics stay `10.0`). A board by generator
+`chudware` at an earlier version may hold pad angles that the older writer left footprint-local;
+opening it corrects them, reports what it did in `warnings`, and leaves the document dirty until
+it is saved. Parts an older version moved to the other side keep their pads on the first side's
+copper until the side is set again; `warnings` names them, and names parts whose pad direction
+could not be checked. Files by any other generator are taken as they are.

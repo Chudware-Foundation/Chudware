@@ -226,9 +226,7 @@ bool pad_shape(const json& fp, const json& pad, int n_cu, Shape& out) {
         out.margin = std::max(w, h) / 2.0;
         return true;
     }
-    double pad_angle = getf(pad.contains("angle") ? pad["angle"] : json(0.0)) +
-                       getf(fp.contains("angle") ? fp["angle"] : json(0.0));
-    Point hh = rotated_aabb_half(w, h, pad_angle);
+    Point hh = rotated_aabb_half(w, h, schema::pad_world_angle(fp, pad));
     out.kind = "box";
     out.center = {wx, wy};
     out.half = hh;

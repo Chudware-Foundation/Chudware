@@ -1,6 +1,7 @@
 // KiCad 10 serialization.  KiCad remains an external process; this module
 // reads and writes its documented S-expression interchange format only.
 #include "ecad/kicad.h"
+#include "ecad/kicad_frame.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/schema.h"
 
@@ -504,10 +505,25 @@ int net_code(const json& object, const NetCodes& nets) {
     const auto it = nets.find(name);
     return it == nets.end() ? 0 : it->second;
 }
-json pad_node(const json& object, json base, const NetCodes& nets, bool named_nets) {
+bool contains(const json& list, const char* value) {
+    return std::find(list.begin(), list.end(), value) != list.end();
+}
+// A document point of a footprint child, in the frame the board file uses.
+json framed_xy(const char* key, const json& p, const FootprintFrame& frame) {
+    return xy(key, p, !frame.back);
+}
+// `from` is the frame the pad's retained or library node is in, `to` where the footprint is now.
+json pad_node(const json& object, json base, const NetCodes& nets, bool named_nets,
+              const FootprintFrame& from, const FootprintFrame& to) {
     json n = raw_node(object);
     const bool fresh = n.is_null();
     if (fresh) n = base.is_array() ? std::move(base) : json::array({"pad", "", "smd", "rect"});
+    if (fresh || object.contains("kicad_original")) reframe(n, from, to, true);
+    else {
+        // Copied from another part: its model is written below, the rest only changes side.
+        const json* layers = child(n, "layers");
+        reframe(n, {to.angle, layers && contains(*layers, "B.Cu") && !contains(*layers, "F.Cu")}, to, true);
+    }
     while (n.size() < 4) n.push_back("");
     if (fresh || changed(object, "number")) n[1] = string_at(object, "number");
     if (fresh || changed(object, "type")) {
@@ -516,7 +532,11 @@ json pad_node(const json& object, json base, const NetCodes& nets, bool named_ne
                type == "connector" ? "connect" : type;
     }
     if (fresh || changed(object, "shape")) n[3] = string_at(object, "shape", "rect");
-    if (fresh || changed(object, "pos") || changed(object, "angle")) replace_child(n, at(object));
+    if (fresh || changed(object, "pos") || changed(object, "angle")) {
+        json place = framed_xy("at", object.value("pos", json::array({0, 0})), to);
+        place.push_back(pad_file_angle(number_at(object, "angle", 0), to));
+        replace_child(n, std::move(place));
+    }
     if (fresh || changed(object, "size")) replace_child(n, xy("size", object.value("size", json::array({1, 1})), false));
     if (fresh || changed(object, "layers")) {
         json layers = json::array({"layers"});
@@ -540,7 +560,7 @@ json pad_node(const json& object, json base, const NetCodes& nets, bool named_ne
                 if (string_at(d, "shape") == "oval") drill.push_back("oval");
                 drill.push_back(number_at(d, "diameter", 0.6));
                 if (d.contains("width") && d["width"].is_number()) drill.push_back(d["width"]);
-                if (d.contains("offset")) drill.push_back(xy("offset", d["offset"]));
+                if (d.contains("offset")) drill.push_back(framed_xy("offset", d["offset"], to));
                 n.push_back(std::move(drill));
             }
         }
@@ -605,9 +625,19 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
         remove_children(n, "generator_version");
     }
     if (fresh || changed(object, "fpid")) n[1] = string_at(object, "fpid", "Unknown");
-    if (fresh || changed(object, "pos") || changed(object, "angle")) replace_child(n, at(object));
-    if (fresh || changed(object, "side"))
-        replace_child(n, json::array({"layer", string_at(object, "side", "top") == "bottom" ? "B.Cu" : "F.Cu"}));
+    FootprintFrame from;
+    if (!fresh) from = footprint_frame(n);
+    const FootprintFrame to{number_at(object, "angle", 0), string_at(object, "side", "top") == "bottom"};
+    if (fresh) {
+        // Where KiCad puts them: the layer, then the placement, ahead of everything else.
+        remove_children(n, "layer");
+        remove_children(n, "at");
+        n.insert(n.begin() + 2, {json::array({"layer", to.back ? "B.Cu" : "F.Cu"}), at(object)});
+    } else {
+        if (changed(object, "pos") || changed(object, "angle")) replace_child(n, at(object));
+        if (changed(object, "side"))
+            replace_child(n, json::array({"layer", to.back ? "B.Cu" : "F.Cu"}));
+    }
     const json pos = object.value("pos", json::array({0, 0}));
     if (fresh || changed(object, "ref")) set_property(n, "Reference", string_at(object, "ref", "U?"), pos, true);
     if (fresh || changed(object, "value")) set_property(n, "Value", string_at(object, "value"), pos, true);
@@ -635,7 +665,7 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
     for (auto& part : n) {
         if (node_tag(part) == "pad") {
             if (pads.is_array() && pad_index < pads.size())
-                rebuilt.push_back(pad_node(pads[pad_index++], part, nets, named_nets));
+                rebuilt.push_back(pad_node(pads[pad_index++], part, nets, named_nets, from, to));
         } else {
             if (footprint_graphic(node_tag(part)) && graphics.is_array() && graphic_index < graphics.size()) {
                 // The native importer recognizes this same set, but may reject
@@ -647,13 +677,17 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
                     ++graphic_index;
                 }
             }
+            reframe(part, from, to, true);
             rebuilt.push_back(std::move(part));
         }
     }
     if (pads.is_array()) while (pad_index < pads.size())
-        rebuilt.push_back(pad_node(pads[pad_index++], json(), nets, named_nets));
-    if (fresh && graphics.is_array()) while (graphic_index < graphics.size())
-        rebuilt.push_back(synthesize_footprint_graphic(graphics[graphic_index++]));
+        rebuilt.push_back(pad_node(pads[pad_index++], json(), nets, named_nets, {}, to));
+    if (fresh && graphics.is_array()) while (graphic_index < graphics.size()) {
+        json graphic = synthesize_footprint_graphic(graphics[graphic_index++]);
+        reframe(graphic, {}, to, false);  // its layer is already the document's
+        rebuilt.push_back(std::move(graphic));
+    }
     n = std::move(rebuilt);
     if ((fresh || changed(object, "model_3d")) && object.contains("model_3d")) {
         if (!object["model_3d"].is_string() || object["model_3d"].get<std::string>().empty())
@@ -1115,7 +1149,8 @@ std::string write_kicad_sch(const json& doc) {
 std::string write_kicad_pcb(const json& doc) {
     if (!schema::is_board(doc)) throw std::runtime_error("Expected aicad.pcb/1 document");
     json root = json::array({"kicad_pcb", json::array({"version", 20260206}),
-        json::array({"generator", "chudware"}), json::array({"generator_version", "10.0"})});
+        json::array({"generator", "chudware"}),
+        json::array({"generator_version", kBoardGeneratorVersion})});
     json extra = root_extra(doc);
     const bool imported = doc.contains("kicad") && doc["kicad"].is_object() &&
                           doc["kicad"].contains("version") &&

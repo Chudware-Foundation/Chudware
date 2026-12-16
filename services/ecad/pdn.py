@@ -50,7 +50,7 @@ import scipy.sparse.linalg as spla
 from scipy.sparse.csgraph import connected_components
 
 from . import metadata
-from .schema import copper_layer_ids, pad_world, via_copper_layers
+from .schema import copper_layer_ids, pad_world, pad_world_angle, via_copper_layers
 from .zonefill import _points_in_polygon, fill_zone
 
 # ── physical constants / defaults ────────────────────────────────────────────────
@@ -315,7 +315,7 @@ def _rasterise(board: dict, items: dict, grid: _Grid) -> None:
                                float(t.get("width", 0.25)))
     for fp, pad, (wx, wy), layers in items["pads"]:
         size = pad.get("size", [1.0, 1.0])
-        angle = float(fp.get("angle", 0.0)) + float(pad.get("angle", 0.0))
+        angle = pad_world_angle(fp, pad)
         for layer in layers:
             if layer not in grid.masks:
                 continue

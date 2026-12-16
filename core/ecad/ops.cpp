@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "ecad/kicad.h"
+#include "ecad/kicad_frame.h"
 #include "ecad/schema.h"
 #include "ecad/symlib.h"
 
@@ -1945,6 +1946,31 @@ json resolve_fp_def(const json&, const std::string& fpid, const json& caller_def
     return json{{"fpid", fpid}, {"pads", json::array()}};
 }
 
+// The side a footprint's copper is on: that of its first one-sided pad, if it has one.
+bool copper_on_back(const json& fp, bool otherwise) {
+    if (fp["pads"].is_array())
+        for (const json& pad : fp["pads"]) {
+            if (!pad.contains("layers") || !pad["layers"].is_array()) continue;
+            const json& layers = pad["layers"];
+            const bool f = std::find(layers.begin(), layers.end(), "F.Cu") != layers.end();
+            const bool b = std::find(layers.begin(), layers.end(), "B.Cu") != layers.end();
+            if (f != b) return b;
+        }
+    return otherwise;
+}
+
+// Exchange the front and back layers of a footprint's pads or graphics, as KiCad's flip does.
+void swap_sides(json& items, const char* key) {
+    const auto swap = [](json& layer) {
+        if (layer.is_string()) layer = kicad::opposite_layer(layer.get<std::string>());
+    };
+    if (!items.is_array()) return;
+    for (json& item : items) {
+        if (!item.contains(key)) continue;
+        if (item[key].is_array()) for (json& layer : item[key]) swap(layer);
+        else swap(item[key]);
+    }
+}
 
 void op_pcb_add_footprint(json& doc, const json& op, int index, json& id_map) {
     require_pcb(doc, index);
@@ -1969,6 +1995,13 @@ void op_pcb_add_footprint(json& doc, const json& op, int index, json& id_map) {
     if (fpdef.value("_chudware_custom", false)) fp["_chudware_custom"] = true;
     clear_copy_uuids(fp["pads"]);
     clear_copy_uuids(fp["graphics"]);
+    // Copied pads no longer sit in the part their snapshot describes.
+    if (fp["pads"].is_array())
+        for (json& pad : fp["pads"]) if (pad.is_object()) pad.erase("kicad_original");
+    if (copper_on_back(fp, false) != (fp["side"] == "bottom")) {
+        swap_sides(fp["pads"], "layers");
+        swap_sides(fp["graphics"], "layer");
+    }
     if (op.contains("linked_symbol") && !op["linked_symbol"].is_null())
         fp["linked_symbol"] = resolve_placeholder(op["linked_symbol"], id_map, index);
     doc["footprints"].push_back(fp);
@@ -1989,7 +2022,13 @@ void op_pcb_edit_footprint(json& doc, const json& op, int index, json& id_map) {
     json p = json::object();
     for (const char* k : {"pos", "angle", "side", "ref", "value"})
         if (op.contains(k)) p[k] = op[k];
+    const bool was_back = fp->value("side", std::string()) == "bottom";
     patch(*fp, p);
+    if (op.contains("side")) {
+        const bool back = fp->value("side", std::string()) == "bottom";
+        if (copper_on_back(*fp, was_back) != back) swap_sides((*fp)["pads"], "layers");
+        if (was_back != back) swap_sides((*fp)["graphics"], "layer");
+    }
 }
 
 void op_pcb_delete_footprint(json& doc, const json& op, int index, json& id_map) {

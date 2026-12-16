@@ -170,9 +170,10 @@ json make_v(const std::string& rule, const std::string& severity,
                 {"items", items}, {"message", message}};
 }
 
-// world rotate: rotate (x,y) about origin, optional mirror in X, then translate.
-Point world_rotate(double x, double y, double cx, double cy, double angle_deg, bool mirror_x) {
-    if (mirror_x) x = -x;
+// world rotate: turn a back-side point over the x axis, rotate about origin, then translate
+// (schema::pad_world).
+Point world_rotate(double x, double y, double cx, double cy, double angle_deg, bool back) {
+    if (back) y = -y;
     double r = angle_deg * kPi / 180.0;
     double rx = x * std::cos(r) - y * std::sin(r);
     double ry = x * std::sin(r) + y * std::cos(r);
@@ -206,10 +207,8 @@ PadCopper pad_copper(const json& fp, const json& pad) {
         pc.radius = std::max(w, h) / 2.0;
         return pc;
     }
-    double pad_angle = getf(pad.contains("angle") ? pad["angle"] : json(0.0)) +
-                       getf(fp.contains("angle") ? fp["angle"] : json(0.0));
     pc.kind = "box";
-    pc.half = rotated_aabb_half(w, h, pad_angle);
+    pc.half = rotated_aabb_half(w, h, schema::pad_world_angle(fp, pad));
     return pc;
 }
 
@@ -242,8 +241,8 @@ std::vector<std::pair<Point, Point>> courtyard_segments(const json& fp,
         cy = getf(fp["pos"][1]);
     }
     double angle = getf(fp.contains("angle") ? fp["angle"] : json(0.0));
-    bool mirror_x = fp.value("side", std::string("top")) == "bottom";
-    auto W = [&](double x, double y) { return world_rotate(x, y, cx, cy, angle, mirror_x); };
+    const bool back = fp.value("side", std::string("top")) == "bottom";
+    auto W = [&](double x, double y) { return world_rotate(x, y, cx, cy, angle, back); };
 
     if (!fp.contains("graphics") || !fp["graphics"].is_array()) return segs;
     for (const auto& g : fp["graphics"]) {
@@ -380,8 +379,8 @@ void check_silk_over_pad(const json& board, const json& rules, json& out) {
                 cy = getf((*fp_host)["pos"][1]);
             }
             double angle = getf(fp_host->contains("angle") ? (*fp_host)["angle"] : json(0.0));
-            bool mirror_x = fp_host->value("side", std::string("top")) == "bottom";
-            return world_rotate(x, y, cx, cy, angle, mirror_x);
+            const bool back = fp_host->value("side", std::string("top")) == "bottom";
+            return world_rotate(x, y, cx, cy, angle, back);
         };
 
         std::vector<std::pair<Point, Point>> w_segs;

@@ -984,10 +984,10 @@ void ecadOpenPath(AppState &st, const std::string &path) {
   if (!ecadCall(st, ext == ".kicad_pro" ? "ecad_open_project" : "ecad_open",
                 {{"path", path}}, res)) return;
   bool opened = false;
+  ecadReportWarnings(st, res, "Open");
   if (ext == ".kicad_pro") {
     opened = ecadAddProject(st, res);
   } else {
-    ecadReportWarnings(st, res, "Open");
     if (ecadResponseSucceeded(st, res, "Open"))
       opened = ecadAddResponseTab(st, res, std::filesystem::u8path(path).filename().u8string());
   }

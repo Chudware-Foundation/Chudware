@@ -386,6 +386,7 @@ add_library(chudware_ecad STATIC
   ecad/sync.cpp
   ecad/container.cpp
   ecad/kicad.cpp
+  ecad/kicad_frame.cpp
   ecad/kicad_write.cpp
   ecad/kicad_libs.cpp
   ecad/kicad_cli.cpp
