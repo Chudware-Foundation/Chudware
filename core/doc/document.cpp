@@ -10139,9 +10139,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 st.ok = true;
 
             } else if (type == "surf_planar") {
-                // The bounding sketch FACE is the surface body (no thickness).
                 std::vector<TopoDS_Face> faces = surf_profile_faces(feat);
-                results[id] = SolidResult{faces.front()};
+                TopoDS_Shape sheet = faces.front();
+                if (faces.size() > 1) {
+                    TopoDS_Compound panels;
+                    BRep_Builder builder;
+                    builder.MakeCompound(panels);
+                    for (const auto& face : faces) builder.Add(panels, face);
+                    sheet = panels;
+                }
+                results[id] = SolidResult{sheet};
                 solid_order.push_back(id);
                 body_kinds[id] = "surface";
                 st.ok = true;
@@ -10222,10 +10229,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 std::vector<TopoDS_Wire> wires;
                 for (const json& s : *sit) {
                     const std::string sk = selector_owner_id(s);
-                    const SketchResult& src = require_sketch(results, sk, sk.c_str());
-                    if (src.faces.empty())
-                        throw std::runtime_error("surf_loft: section '" + sk + "' has no face");
-                    TopoDS_Wire w = BRepTools::OuterWire(src.faces.front());
+                    const auto faces = surf_profile_faces(json{{"profile", s}});
+                    if (faces.size() != 1)
+                        throw std::runtime_error("surf_loft: pick one region for section '" + sk + "'");
+                    TopoDS_Wire w = BRepTools::OuterWire(faces.front());
                     if (w.IsNull())
                         throw std::runtime_error("surf_loft: section '" + sk + "' has no wire");
                     wires.push_back(w);

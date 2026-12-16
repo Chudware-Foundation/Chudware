@@ -1117,3 +1117,14 @@ Amends "Explicit queries and selectors":
   be rounded selects the latter; `data.fillet.seams_left_out` counts the others. So "the vertical
   edges" of a drilled block are its corners, not the seams of its holes. A query that matches only
   seams, and a selector naming one, still fail.
+
+## Surface regions and disconnected panels (append-only, 2026-12-16)
+
+- `surf_planar` keeps every selected profile region in one surface body.
+  `surf_loft` uses the outer wire of one region per section. An unqualified
+  section with several material faces requires a more specific selection.
+- `surf_knit` keeps the whole sewn surface if any panel is loose or any
+  shell is open. Separate watertight shells become solids together. Nested
+  or intersecting shells remain a surface when a union would lose a shell.
+- `surf_thicken` offsets each component of a compound sheet and combines
+  the material. A failed component leaves the input surface in place.
