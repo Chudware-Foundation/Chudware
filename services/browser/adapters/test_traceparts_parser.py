@@ -214,7 +214,12 @@ def test_acquire_refuses_existing_symlink_escape(monkeypatch, tmp_path):
     root.mkdir(parents=True)
     outside = tmp_path / "outside.step"
     outside.write_bytes(b"preserve")
-    (root / "bearing.step").symlink_to(outside)
+    try:
+        (root / "bearing.step").symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Creating symbolic links requires Windows Developer Mode or privilege")
+        raise
     _page(monkeypatch, '<a href="/downloads/bearing.step">CAD</a>')
     monkeypatch.setattr(session, "browser_download", lambda *_: pytest.fail("escaped download"))
     out = traceparts.ADAPTER.acquire({"url": MODEL})

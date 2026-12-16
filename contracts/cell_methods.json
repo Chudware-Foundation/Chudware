@@ -2264,6 +2264,16 @@
     "right": "read",
     "scope": "workspace"
   },
+  "parts_quote_prepare": {
+    "cell": "refuse",
+    "right": "write",
+    "scope": "actor"
+  },
+  "parts_quote_status": {
+    "cell": "refuse",
+    "right": "run",
+    "scope": "actor"
+  },
   "parts_search": {
     "cell": "allow",
     "right": "read",

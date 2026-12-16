@@ -30,6 +30,7 @@ const PartsItem* selectedItem() {
 }
 
 const char* disabledReason(const PartsItem& item, Action action) {
+    if (item.domain == "reference") return "Open the reference from its details.";
     const auto op = S().itemOperations.find(item.id);
     if (op != S().itemOperations.end() && op->second.busy)
         return "Another action for this part is in progress.";
@@ -66,13 +67,16 @@ void runAction(AppState& st, const PartsItem& item, Action action) {
     }
 }
 
-std::string priceLabel(const PartsItem& item) {
-    if (item.price <= 0.0) return kMissing;
+std::string formatPrice(double price, const std::string& currency) {
+    if (price <= 0.0) return kMissing;
     char value[64];
-    if (item.currency == "USD") std::snprintf(value, sizeof(value), "$%.2f", item.price);
-    else if (item.currency.empty()) std::snprintf(value, sizeof(value), "%.2f (currency unknown)", item.price);
-    else std::snprintf(value, sizeof(value), "%.2f %s", item.price, item.currency.c_str());
-    return value;
+    std::snprintf(value, sizeof(value), price < 1.0 ? "%.6g" : "%.2f", price);
+    if (currency == "USD") return std::string("$") + value;
+    return std::string(value) + (currency.empty() ? " (currency unknown)" : " " + currency);
+}
+
+std::string priceLabel(const PartsItem& item) {
+    return formatPrice(item.price, item.currency);
 }
 
 std::string sourceLabel(const PartsItem& item) {
@@ -509,6 +513,17 @@ void drawPartDetails(AppState& st) {
             break;
         }
     }
+    if (part.domain == "reference") {
+        detailField("Reference", part.designation);
+        if (!part.datasheet.empty() && ImGui::Button("Open reference", ImVec2(-1, 0))) {
+            const bool remote = part.datasheet.rfind("https://", 0) == 0;
+            if (!(remote ? ui::openExternalHttpUrl(part.datasheet) : ui::openExternalFile(part.datasheet)))
+                st.toast(ui::ToastLevel::Warn, "Could not open reference");
+        }
+        ImGui::TextWrapped("Check the required revision and publication status before use.");
+        ImGui::PopID();
+        return;
+    }
     detailAction(st, part, "Download", Action::Download);
     detailAction(st, part, "Insert", Action::Insert);
     detailAction(st, part, "Reverse-engineer", Action::Reverse);
@@ -528,12 +543,22 @@ void drawPartDetails(AppState& st) {
     detailField("Part ID", part.id);
     detailField("Source", sourceLabel(part));
     detailField("Manufacturer / vendor", !part.manufacturer.empty() ? part.manufacturer : part.vendor);
+    if (!part.shipFromCountry.empty())
+        detailField("Ships from", part.shipFromCountry + " (check arrival at checkout)");
+    else if (part.shippingStatus == "us_distribution")
+        detailField("Shipping", "US distribution available. Verify this item.");
+    else if (part.shippingStatus == "unverified")
+        detailField("Ships from", "Unknown. Check seller and delivery date.");
     detailField("Family", part.family);
     detailField("Designation", part.designation);
     detailField("MPN", part.mpn);
     detailField("Part number / SKU", part.partNumber);
     detailField("Material", part.material);
-    detailField("Price", priceLabel(part));
+    detailField("Unit price", priceLabel(part));
+    for (const auto& tier : part.priceBreaks) {
+        const std::string label = std::to_string(tier.qty) + "+ units";
+        detailField(label.c_str(), formatPrice(tier.unitPrice, part.currency) + " each");
+    }
     detailField("Stock", part.stock >= 0 ? std::to_string(part.stock) : std::string());
     std::string formats;
     for (const auto& format : part.modelFormats) {

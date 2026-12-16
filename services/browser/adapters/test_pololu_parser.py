@@ -50,7 +50,7 @@ def test_pololu_capabilities_and_query_encoding(pololu_mod):
     _, pololu = pololu_mod
     assert pololu.ADAPTER.hosts == ("pololu.com",)
     assert pololu.ADAPTER.result_kinds == ("product",)
-    assert not pololu.ADAPTER.cad_acquisition and not pololu.ADAPTER.login_required and not pololu.ADAPTER.api
+    assert pololu.ADAPTER.cad_acquisition and not pololu.ADAPTER.login_required and not pololu.ADAPTER.api
     assert pololu.ADAPTER.search_url("motor & A/B #1") == (
         "https://www.pololu.com/search?query=motor+%26+A%2FB+%231")
 
@@ -91,7 +91,7 @@ def test_pololu_datasheet_is_a_document(pololu_mod, monkeypatch, tmp_path):
     session, pololu = pololu_mod
     from services.browser.adapters import _retail
     monkeypatch.setattr(session, "browser_fetch", lambda url, site: {
-        "ok": True, "content": '<a href="/file/datasheet.pdf">Datasheet</a>'})
+        "ok": True, "content": 'Pololu item #:</span><span>5111</span><a href="/file/datasheet.pdf">Datasheet</a>'})
     dest = tmp_path / "datasheet.pdf"
     monkeypatch.setattr(_retail, "download_path", lambda *args, **kwargs: (dest, None))
 
@@ -112,3 +112,36 @@ def test_pololu_datasheet_is_a_document(pololu_mod, monkeypatch, tmp_path):
     rejected = pololu.ADAPTER.acquire({"title": "Motor", "url": pololu.BASE_URL + "/product/5111"})
     assert not rejected["ok"] and rejected["reason"] == "parse_failed"
     assert "artifact_path" not in rejected
+
+
+def test_exact_item_prices_then_validated_step(pololu_mod, monkeypatch, tmp_path):
+    from services.browser.adapters.parts_provider import BrowserCatalogAdapter
+    session, pololu = pololu_mod
+    content = """
+    <h1>Driver</h1><span>Pololu item #:</span><span class="value">2993</span>
+    <table class="pricing"><tr><th>Price break </th><th>Unit price (US$)</th></tr>
+    <tr><td>1</td><td>4.32</td></tr><tr><td>10</td><td>3.20</td></tr></table>
+    <a href="/file/abc/driver.step">Model</a>"""
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": content})
+    dest = tmp_path / "driver.step"
+    monkeypatch.setattr(pololu, "download_path", lambda *args, **kwargs: (dest, None))
+
+    def download(link, path, requested_format):
+        assert link == "https://www.pololu.com/file/abc/driver.step"
+        assert requested_format == "step"
+        path.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;")
+        return {"ok": True}
+
+    monkeypatch.setattr(pololu, "download_public_cad", download)
+    provider = BrowserCatalogAdapter(pololu.ADAPTER)
+    record, = provider.search("2993")
+    assert not dest.exists()
+    assert record["params"]["model_formats"] == ["step"]
+    assert record["sourcing"][0]["price_breaks"][1] == {"qty": 10, "unit_price": 3.2}
+    assert provider.get(record["part_id"])["geometry_ref"]["path"] == str(dest)
+    assert pololu.ADAPTER.search("2994")[0]["reason"] == "parse_failed"
+    content += '<a href="/file/abc/other.step">Other</a>'
+    choice = pololu.ADAPTER.acquire({"url": record["params"]["url"]})
+    assert choice["selection_field"] == "download_url" and len(choice["candidates"]) == 2
+    assert pololu.ADAPTER.acquire({"url": record["params"]["url"],
+                                   "download_url": "https://example.org/unsafe.step"})["ok"] is False

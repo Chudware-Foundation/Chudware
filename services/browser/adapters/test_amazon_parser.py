@@ -136,7 +136,77 @@ def test_image_encoding_and_challenges(amazon_mod, monkeypatch):
     monkeypatch.setattr(session, "browser_fetch",
                         lambda url, site: {"ok": True, "content": "Robot Check"})
     assert amazon.ADAPTER.search("bolt")[0]["reason"] == "captcha"
-    assert amazon.ADAPTER.acquire({"url": "https://www.amazon.com/dp/X"})["reason"] == "captcha"
+    assert amazon.ADAPTER.acquire({"url": "https://www.amazon.com/dp/B00WIDGET1"})["reason"] == "captcha"
     monkeypatch.setattr(session, "browser_fetch",
                         lambda url, site: {"ok": True, "content": "<html>unknown</html>"})
     assert amazon.ADAPTER.search("bolt")[0]["reason"] == "parse_failed"
+
+
+_PRODUCT = """
+<input value="B00WIDGET1" type="hidden" id="ASIN">
+<span id="productTitle">Bolt &amp; nut pack</span>
+<script>{"asin":"B00RECOMM1"}</script>
+<span class="a-offscreen">$0.12</span>
+<span class="a-price priceToPay"><span class="a-offscreen">$19.95</span></span>
+<div id="availability"><span>In Stock.</span></div>
+<span aria-label="Amazon Prime">Prime</span>
+"""
+
+
+@pytest.mark.parametrize("query", ["b00widget1", "https://amazon.com/gp/product/B00WIDGET1?ref=foo",
+                                   "https://www.amazon.com/bolt/dp/B00WIDGET1/ref=123?tag=x"])
+def test_direct_selection(amazon_mod, monkeypatch, query):
+    amazon, session = amazon_mod
+    urls = []
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: urls.append(url) or
+                        {"ok": True, "content": _PRODUCT, "fetched_ts": "2026-01-01T00:00:00Z"})
+    hit, = amazon.ADAPTER.search(query)
+    assert urls == ["https://www.amazon.com/dp/B00WIDGET1"]
+    assert hit["title"] == "Bolt & nut pack"
+    assert hit["sku"] == "B00WIDGET1" and hit["price"] == 19.95
+    assert hit["fetched_ts"] == "2026-01-01T00:00:00Z"
+    assert hit["stock"] is None and not hit.get("ship_from_country")
+
+
+def test_reject_unverified_variant_and_foreign_url(amazon_mod, monkeypatch):
+    amazon, session = amazon_mod
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: pytest.fail("unexpected request"))
+    url = "https://amazon.com.example.org/dp/B00WIDGET1"
+    assert amazon.ADAPTER.search(url)[0]["reason"] == "bad_result"
+    assert amazon.ADAPTER.acquire({"url": url})["reason"] == "bad_result"
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": _PRODUCT})
+    assert amazon.ADAPTER.search("B00WIDGET2")[0]["reason"] == "unsupported"
+
+
+def test_ambiguous_or_unavailable_prices_and_user_review(amazon_mod, monkeypatch):
+    amazon, session = amazon_mod
+    for content in (_PRODUCT.replace("priceToPay", "a-text-price"),
+                    _PRODUCT.replace("In Stock.", "Currently unavailable."),
+                    _PRODUCT + _PRODUCT.replace("$19.95", "$9.99")):
+        monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": content})
+        hit, = amazon.ADAPTER.search("B00WIDGET1")
+        assert hit["price"] is None
+        if "unavailable" in content:
+            assert hit["stock"] == 0
+    calls = []
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: calls.append(url) or
+                        {"ok": False, "reason": "http_429", "retry_after_s": 60})
+    failure, = amazon.ADAPTER.search("M3 nut")
+    assert calls == ["https://www.amazon.com/s?k=M3+nut"]
+    assert failure["retry_after_s"] == 60 and failure["ask_user"]["suggested"] is False
+    assert failure["url"] in failure["hint"]
+
+
+@pytest.mark.parametrize("origin,expected", [
+    ('<span id="shipFromCountry">United States</span>', "US"),
+    ('<span id="shipFromCountry">Canada</span>', "CA"),
+    ('<span id="shipFromCountry">Amazon.com</span>', None),
+    ('<span id="countryOfOrigin">United States</span>', None),
+    ('<span id="shipFromCountry">US</span><span id="shipFromCountry">Mexico</span>', None),
+])
+def test_ship_from_needs_explicit_unambiguous_country(amazon_mod, monkeypatch, origin, expected):
+    amazon, session = amazon_mod
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": _PRODUCT + origin})
+    hit, = amazon.ADAPTER.search("B00WIDGET1")
+    assert hit["ship_from_country"] == expected
+    assert hit["ship_from_source"] == (hit["url"] if expected else None)

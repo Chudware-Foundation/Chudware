@@ -484,3 +484,47 @@ unless a material is supplied. Fitting identity, including reducer secondary
 NPS and flange class, comes from the catalog ID; conflicting overrides fail. Hydraulic schema
 placement likewise uses the ISO 1219 component identity, rather than defaulting
 an unspecified component type to a pump.
+
+## 11. Catalog price breaks and order quantity (additive)
+
+`services/parts/pricing.py` projects one sourcing offer at a time.
+`part_search(quantity=1)` accepts a positive integer. The compact result
+adds quantity, price (unit), ext_price (merchandise subtotal), currency
+and price_breaks (ascending {qty, unit_price}). Full records carry the same
+projection in offer. A stock count also supplies sufficient_stock, and
+in_stock excludes known shortages. Unknown stock still passes. price_max
+compares known USD unit prices only. The GUI displays the one-unit price and
+the available breaks. Supplier, offer_url, moq and fetched_ts are optional.
+
+Browser quantity thresholds normalize from quantity to qty. The first tier
+is a floor, even when its price is repeated in a search hit. A registered
+independent unit_price can cover smaller orders. Unknown, malformed,
+conflicting or mixed-currency prices have no numeric quote. No currency
+conversion, tax, shipping, pack rounding or availability guarantee is implied.
+An explicit CSV of registered adapter keys targets only those suppliers,
+intersected with an explicit category's routes.
+
+## 12. Reference records (additive)
+
+The reference domain uses the same index with geometry_ref=null, no sourcing
+and kind=document. The references taxonomy has mil, standards and drawings
+children. The provider in services/parts/adapters/references_adapter.py
+indexes public record metadata and local PDF/DWG/DXF paths under
+PARTS_LIBRARY/References/{MIL,Standards,Drawings}. A full record uses
+params.datasheet_url and params.reference_category. A compact search row
+uses reference and category. Explicit reference browsing is offline. Opening
+a reference is a separate human action. Verify the required edition at the
+publisher or against document control. A library hit grants no license.
+
+## 13. Dispatch evidence and supplier routing
+
+On live offers, `shipping_status` is one of `us_dispatch`, `us_distribution`,
+`unverified`, or `international_dispatch`. Only the two dispatch statuses
+have an explicit two-letter `ship_from_country` with an HTTPS
+`ship_from_source`. The distribution status is a search preference and
+does not certify dispatch for a particular listing. A manufacturer address,
+currency, storefront country, or seller name cannot establish shipment origin.
+Exact part relevance and size take precedence. Preserve worldwide matches and
+respect explicit supplier selections. Verify delivery dates separately.
+Amazon product URLs are reduced to an ASIN before lookup. A challenge returns
+a handoff, never a guessed price, stock count, or download.

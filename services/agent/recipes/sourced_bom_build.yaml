@@ -14,6 +14,6 @@ steps:
   - tool: bom_rollup
     note: Structure.
   - tool: bom_price
-    note: Cost; request_quote if missing.
+    note: Check missing catalog prices with part_search at the BOM quantity.
 verify:
   - every buy part has part_id

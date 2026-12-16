@@ -346,7 +346,7 @@ def test_truncated_blob_degrades_to_a_miss(cache_mods):
 def test_unwritable_cache_dir_is_not_fatal(cache_mods, monkeypatch):
     page_cache, _session, _rl = cache_mods
     from services import paths as engine_paths
-    monkeypatch.setattr(engine_paths, "ROOT", engine_paths.ROOT / "nope" / "\0bad")
+    monkeypatch.setattr(page_cache, "cache_dir", lambda: engine_paths.ROOT / "nope" / "\0bad")
     page_cache.reset_state()
     page_cache.put("https://x/1", "grabcad", _payload())   # no raise
     assert page_cache.get("https://x/1", "grabcad") is None

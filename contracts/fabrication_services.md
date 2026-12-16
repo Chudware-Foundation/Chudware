@@ -235,3 +235,69 @@ catalog SKU.
   a per-service capability (`instant_quote_api` flag in §2.1), not a global mode.
 - Add real **DXF flat-pattern export** in `formats.py` for laser/waterjet.
 - Add DFM pre-validation (§4) so quotes are only requested for manufacturable geometry.
+
+## 6. Desktop MCP quote handoff (implementation update)
+
+The existing request_quote MCP entry point implements the user upload
+handoff in §2.2. It accepts doc_path, vendor, quantity, material, layers,
+finish and optional open_browser (default false). Supported web destinations
+are maintained in services/mcp/cost_tools.py. An existing STEP, DXF or
+Gerber ZIP goes through format checks. A native .step+ is exported using
+the engine. The result has ok=false and reason=upload_handoff_required.
+The nested quote includes geometry_export, upload_url, browser_opened,
+the requested specifications and ask_user. This is a pending handoff.
+Only an explicit open_browser request opens a fixed supplier page. No
+design bytes, local paths or credentials are sent. The legacy native
+request_quote RPC is separate. The proposed fab_* names and instant quote
+API in earlier sections remain design work.
+
+## 7. Quick quote in the desktop Parts Library
+
+The worker method `parts_quote_prepare` accepts a leaf `category_id` under
+`custom_fab`, positive integer `quantity`, and an active `doc_id` or an
+existing local `path`. Board requests accept `layers`, `width_mm` and
+`height_mm`. The process list comes from the taxonomy. Destination labels,
+HTTPS links and acceptable formats for both interfaces live in
+`services/parts/fabrication.py`, superseding the location in §6.
+
+An active PCB runs separate Gerber and Excellon exports in a fresh directory.
+Only the reported outputs enter the ZIP. Active mechanical parts use STEP.
+The successful local result contains `ok=true`, `status=upload_handoff_required`,
+`path`, `process`, `quantity`, and an ordered `suppliers` list. For supported
+board dimensions and layers, the optional `oshpark_prototype` field includes
+rate source, date, estimated USD subtotal and board count in sets of three.
+No price in this estimate is a supplier response. No automatic network
+submission, purchase, or acceptance of terms occurs. Shared cells refuse
+the method. File and export failures return `ok=false` and a reason.
+
+## 8. Desktop instant prices
+
+`parts_quote_prepare` can also return `live_token` and `live_consent` for a
+supported preset or a `live_hint` explaining a limitation. Preparation remains
+local. Only an explicit user action after showing the destination, preset
+and data to share may call `parts_quote_status` with the opaque `token` and
+boolean `approved=true`. Poll with just `token`. An approval after completion
+requests a fresh check. A poll never restarts a job. Shared cells are refused.
+
+The worker keeps up to 16 preparations for 30 minutes, with one comparison
+running at once. The token binds the quantity, board dimensions or file
+digests and the fixed recipients. Files up to 10 MiB each are checked again
+before giving the same bytes to the forms. Changing the input requires
+preparing again. The request accepts no destination or file override.
+
+A valid status has `ok`, `running`, `rows` and a job-level `error` string.
+Each supplier row contains `supplier`, `url` and either `error` or all of
+`quantity`, `currency`, `subtotal`, `unit_price`, `lead`, `terms` and
+`verified_at` (UTC). Results may arrive independently. The subtotal is the
+supplier's displayed fabrication amount, including applicable minimums.
+Unit price divides this amount by quantity. Compare only within a currency.
+Prices can change and do not guarantee acceptance, freight, tax or delivery.
+Invalid requests return `ok=false` and `reason`. No cart, account, bid
+solicitation, payment or ordering operations are exposed.
+
+For an active metal-printing document, only the exported STL can go to
+Calloy. The local STEP file remains available for manual supplier review.
+This preset requires a single solid and passing serialized-facet and
+incidence/orientation checks. For CNC the same mesh checks determine
+whether a second estimate can accompany the STEP estimate. A skipped
+B-rep round trip alone gives no evidence about mesh validity.

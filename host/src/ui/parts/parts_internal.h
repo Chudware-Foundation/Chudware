@@ -40,10 +40,13 @@ struct PartsItem {
     std::string imageUrl;
     std::string license;
     std::string currency, kind, mpn, manufacturer, family, designation;
+    std::string shippingStatus, shipFromCountry;
     std::vector<std::string> modelFormats;
     std::vector<std::string> sizes;  // available parametric sizes from the core catalog
     int         score      = 0;     // backend identity relevance (0–100)
     double      lengthMm   = 0.0;   // search-resolved standard screw length
+    struct PriceBreak { int qty; double unitPrice; };
+    std::vector<PriceBreak> priceBreaks;
     double      priceUsd   = 0.0;
     double      price      = 0.0;
     int         stock      = -1;

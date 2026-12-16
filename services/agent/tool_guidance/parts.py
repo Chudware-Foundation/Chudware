@@ -117,9 +117,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "request_quote": {
         "prompt_note": (
-            "No configured API key (XOMETRY_API_KEY / JLCPCB_KEY) → ok=false "
-            "without any network call. xometry takes a mechanical doc "
-            "(auto-exports STEP), jlcpcb the Gerber bundle."
+            "Prepare a supplier handoff. Only open the website on request. "
+            "The user signs in and uploads. Never treat a handoff as a price."
         ),
         "timeout_s": 180,
     },

@@ -60,6 +60,8 @@ REFUSED_EXACT = {
     "__hostd_test_stall", "agent_test_stall",
     "principal_update", "principal_revoke",
     "start_capture_session", "stop_capture_session",
+    # Desktop quotes can export a local design and start a supplier upload.
+    "parts_quote_prepare", "parts_quote_status",
     # Provider credentials never enter or change inside a cell, and the model probe dials a
     # caller-supplied base_url from the engine's network namespace (SSRF).
     "agent_list_models", "omp_set_key", "omp_login", "omp_logout", "omp_remove_key",
