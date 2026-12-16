@@ -454,6 +454,28 @@ def test_kicad_bound_board_saves_and_refuses_locked_mutation(tmp_path) -> None:
         core_bridge.call("ecad_close", {"doc_id": reopened["doc_id"]})
 
 
+def test_overlapping_pours_of_two_nets_stay_apart(tmp_path) -> None:
+    from services.mcp import core_bridge
+
+    tools = _tools()
+    board = _call(tools, "ecad_new_pcb", name="pours", path=str(tmp_path / "pours.kicad_pcb"))
+    assert board["ok"], board
+    doc_id = board["doc_id"]
+    tree = core_bridge.call("ecad_tree", {"doc_id": doc_id})
+    doc = {**tree["tree"], "nets": [*tree["tree"]["nets"], {"name": "VCC", "class": "default"}]}
+    core_bridge.call("ecad_swap_doc", {
+        "doc_id": doc_id, "base_revision": tree["revision"], "doc": doc})
+    small = _call(tools, "ecad_add_zone", net="VCC", rect_or_polygon=[10, 10, 20, 20], doc_id=doc_id)
+    plane = _call(tools, "ecad_add_zone", net="GND", rect_or_polygon=[2, 2, 40, 30], doc_id=doc_id)
+    assert small["ok"] and plane["ok"] and plane["priority"] == 0, (small, plane)
+    filled = _call(tools, "ecad_fill_zones", doc_id=doc_id)
+    assert filled["zones_filled"] == 2 and not filled["warnings"], filled
+    result = core_bridge.call("ecad_tree", {"doc_id": doc_id})
+    assert [z.get("priority", 0) for z in result["tree"]["zones"]] == [1, 0]
+    assert not [v for v in core_bridge.call("ecad_rebuild", {"doc_id": doc_id})["compile"]["drc"]
+                if v["rule"] == "zone_clearance"]
+
+
 def test_kicad_external_change_conflict_is_not_overwritten(tmp_path) -> None:
     from services.mcp import core_bridge
 

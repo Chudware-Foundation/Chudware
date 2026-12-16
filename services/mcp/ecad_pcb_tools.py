@@ -989,13 +989,17 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def ecad_add_zone(net: str, layer: str = "F.Cu",
-                      rect_or_polygon: Optional[Union[list, str]] = None, doc_id: str = "") -> str:
+                      rect_or_polygon: Optional[Union[list, str]] = None, doc_id: str = "",
+                      priority: Optional[int] = None) -> str:
         """Add a copper pour (zone) bound to ``net`` on ``layer`` — usually a ground/power plane.
 
         ``rect_or_polygon`` is either a rectangle ``[x0, y0, x1, y1]`` (auto-expanded to 4 corners)
         or an explicit polygon ``[[x, y], ...]`` (>=3 points). Omit it to flood the whole board
         outline bounding box (a full-board GND pour, the common case). The pour is not filled until
         ecad_fill_zones runs (compile fills a coarse preview automatically after this edit).
+
+        Pours of different nets on one layer may overlap: the higher ``priority`` keeps its copper
+        and the other pours around it. Leave it out and the smaller pour goes on top.
 
         AUTO-READBACK: compact layer ASCII + findings after the zone is added. READ it before
         fill/DRC. Call render_board_ascii before declaring the board done.
@@ -1034,8 +1038,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                                       "ecad_update_from_sch()  # bind schematic nets to the board"],
                         board_nets=existing)
         try:
-            resp = _apply(session, [{"op": "pcb_add_zone", "net": net, "layer": layer,
-                                     "polygon": polygon}])
+            op = {"op": "pcb_add_zone", "net": net, "layer": layer, "polygon": polygon}
+            if priority is not None:
+                op["priority"] = priority
+            resp = _apply(session, [op])
         except OpError as e:
             return _err(f"could not add zone on {net!r}/{layer}: {e.message}", hint=e.message,
                         next_actions=["ecad_status()"], code=e.code, detail=e.detail)
@@ -1043,6 +1049,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         payload = {
             "ok": True, "doc_id": session.doc_id, "revision": session.revision,
             "net": net, "layer": layer, "polygon": polygon,
+            "priority": zones[-1].get("priority", 0) if zones else 0,
             "zone_count": len(zones),
             "warnings": list(resp.get("warnings", [])),
             "hint": (f"Added a {net} copper pour on {layer} ({len(polygon)} vertices). "
