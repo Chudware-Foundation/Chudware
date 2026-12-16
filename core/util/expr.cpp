@@ -58,7 +58,7 @@ class Lexer {
                 if (pos_ + 1 < s_.size() && s_[pos_ + 1] == '*') {
                     out.push_back({Tok::Op, 0.0, "**"}); pos_ += 2;
                 } else { out.push_back({Tok::Op, 0.0, "*"}); ++pos_; }
-            } else if (c == '+' || c == '-' || c == '/') {
+            } else if (c == '+' || c == '-' || c == '/' || c == '%') {
                 out.push_back({Tok::Op, 0.0, std::string(1, c)}); ++pos_;
             } else {
                 throw ExprError("syntax error in '" + orig_ + "': unexpected '" +
@@ -112,14 +112,16 @@ class Lexer {
 class Parser {
  public:
     Parser(std::vector<Token> toks, const std::map<std::string, double>& env,
-           const std::string& orig)
-        : toks_(std::move(toks)), env_(env), orig_(orig) {}
+           const std::string& orig, bool curve = false)
+        : toks_(std::move(toks)), env_(env), orig_(orig), curve_(curve) {}
 
     double parse() {
+        i_ = 0;
         double v = parse_add();
         if (cur().kind != Tok::End) {
             throw ExprError("syntax error in '" + orig_ + "': trailing tokens");
         }
+        if (!std::isfinite(v)) throw ExprError("non-finite result from '" + orig_ + "'");
         return v;
     }
 
@@ -144,7 +146,7 @@ class Parser {
 
     double parse_mul() {
         double v = parse_unary();
-        while (is_op("*") || is_op("/")) {
+        while (is_op("*") || is_op("/") || (curve_ && is_op("%"))) {
             std::string op = cur().text;
             advance();
             double rhs = parse_unary();
@@ -154,7 +156,12 @@ class Parser {
                 if (rhs == 0.0) {
                     throw ExprError("division by zero in '" + orig_ + "'");
                 }
-                v = v / rhs;
+                if (op == "%") {
+                    v = std::fmod(v, rhs);
+                    if (v != 0.0 && std::signbit(v) != std::signbit(rhs)) v += rhs;
+                } else {
+                    v /= rhs;
+                }
             }
         }
         return v;
@@ -231,25 +238,26 @@ class Parser {
                                 "() takes 1 argument");
             }
         };
-        // Whitelisted function set, matching equations._FUNCS exactly.
-        if (fn == "sin") { need1(); return std::sin(radians(a[0])); }
-        if (fn == "cos") { need1(); return std::cos(radians(a[0])); }
-        if (fn == "tan") { need1(); return std::tan(radians(a[0])); }
+        auto angle_in = [&](double x) { return curve_ ? x : radians(x); };
+        auto angle_out = [&](double x) { return curve_ ? x : degrees(x); };
+        if (fn == "sin") { need1(); return std::sin(angle_in(a[0])); }
+        if (fn == "cos") { need1(); return std::cos(angle_in(a[0])); }
+        if (fn == "tan") { need1(); return std::tan(angle_in(a[0])); }
         if (fn == "asin") {
             need1();
             if (a[0] < -1.0 || a[0] > 1.0) {
                 throw ExprError("math error in '" + orig_ + "': asin domain");
             }
-            return degrees(std::asin(a[0]));
+            return angle_out(std::asin(a[0]));
         }
         if (fn == "acos") {
             need1();
             if (a[0] < -1.0 || a[0] > 1.0) {
                 throw ExprError("math error in '" + orig_ + "': acos domain");
             }
-            return degrees(std::acos(a[0]));
+            return angle_out(std::acos(a[0]));
         }
-        if (fn == "atan") { need1(); return degrees(std::atan(a[0])); }
+        if (fn == "atan") { need1(); return angle_out(std::atan(a[0])); }
         if (fn == "sqrt") {
             need1();
             if (a[0] < 0.0) {
@@ -258,6 +266,19 @@ class Parser {
             return std::sqrt(a[0]);
         }
         if (fn == "abs") { need1(); return std::fabs(a[0]); }
+        if (curve_) {
+            if (fn == "pow" || fn == "atan2") {
+                if (a.size() != 2) throw ExprError(fn + "() takes 2 arguments");
+                return fn == "pow" ? std::pow(a[0], a[1]) : std::atan2(a[0], a[1]);
+            }
+            need1();
+            if (fn == "exp") return std::exp(a[0]);
+            if (fn == "log") return std::log(a[0]);
+            if (fn == "sinh") return std::sinh(a[0]);
+            if (fn == "cosh") return std::cosh(a[0]);
+            if (fn == "tanh") return std::tanh(a[0]);
+            throw ExprError("unknown curve function '" + fn + "'");
+        }
         if (fn == "floor") { need1(); return std::floor(a[0]); }
         if (fn == "ceil") { need1(); return std::ceil(a[0]); }
         if (fn == "min" || fn == "max") {
@@ -278,6 +299,7 @@ class Parser {
     std::vector<Token> toks_;
     const std::map<std::string, double>& env_;
     const std::string& orig_;
+    bool curve_;
     size_t i_ = 0;
 };
 
@@ -305,9 +327,21 @@ double evaluate(const std::string& expr, const std::map<std::string, double>& en
     std::string norm = normalize(expr);
     Lexer lex(norm, expr);
     Parser parser(lex.tokenize(), env, expr);
-    double result = parser.parse();
-    if (!std::isfinite(result)) {
-        throw ExprError("non-finite result from '" + expr + "'");
+    return parser.parse();
+}
+
+std::vector<double> evaluate_curve(const std::string& expr, const std::string& parameter,
+                                   const std::vector<double>& values) {
+    const std::string norm = normalize(expr);
+    Lexer lex(norm, expr);
+    std::map<std::string, double> env{{"e", std::exp(1.0)}};
+    double& t = env[parameter];
+    Parser parser(lex.tokenize(), env, expr, /*curve=*/true);
+    std::vector<double> result;
+    result.reserve(values.size());
+    for (double value : values) {
+        t = value;
+        result.push_back(parser.parse());
     }
     return result;
 }

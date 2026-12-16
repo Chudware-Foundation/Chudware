@@ -533,11 +533,7 @@ def _pad_terminals(board: dict) -> list[dict]:
             if not net:
                 continue
             at = schema.pad_world(fp, pad)
-            ptype = pad.get("type", "smd")
-            if ptype in ("tht", "np_tht", "connector"):
-                layers = set(all_cu)
-            else:
-                layers = {ly for ly in pad.get("layers", []) if ly in all_cu} or {"F.Cu"}
+            layers = drc._pad_layers(pad, n_cu) or {"F.Cu"}
             size = pad.get("size") or [1.0, 1.0]
             out.append({
                 "id": pad.get("id") or f"{fp.get('id')}:{pad.get('number')}",
