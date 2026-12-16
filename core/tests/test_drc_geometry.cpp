@@ -793,6 +793,12 @@ TEST_CASE("KiCad pad layer sets resolve in validation, DRC, ratsnest, and DFM") 
     outer["layers"] = json::array({"F&B.Cu", "*.Mask"});
     CHECK((schema::pad_copper_layers(outer, 4) == std::set<std::string>{"F.Cu", "B.Cu"}));
     CHECK_FALSE(schema::pad_has_layer(outer, "In1.Cu"));
+    json contact = front;
+    contact["type"] = "connector";
+    contact["layers"] = json::array({"B.Cu", "B.Mask"});
+    CHECK((schema::pad_copper_layers(contact, 4) == std::set<std::string>{"B.Cu"}));
+    contact["layers"] = json::array({"B.Mask"});
+    CHECK(schema::pad_copper_layers(contact, 4) == all);
 
     b["tracks"].push_back(json{{"id", "t1"}, {"net", "A"}, {"layer", "B.Cu"},
                                 {"width", 0.25}, {"kind", "segment"},
