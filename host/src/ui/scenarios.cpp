@@ -8198,6 +8198,7 @@ void uxQualityTick(AppState& st) {
                 {"fillet_reopen", 3500},
                 {"thread_autosize", 3600}, {"surface_through_all", 3700},
                 {"presented_motion", 3800}, {"sketch2d_cancel", 3900},
+                {"sketch_framing", 3950},
                 {"equation_rejection", 4000}, {"study_identity", 4100},
                 {"sketch3d_cancel", 4200}, {"sketch3d_foreign", 4250},
                 {"study_lifecycle", 4300}, {"feature_rejection", 4400},
@@ -10616,8 +10617,10 @@ void uxQualityTick(AppState& st) {
                     constructionPoint = entity.value("construction", false);
         if (!uxCheck("sketch2d_accepted_edit", handled && constructionPoint,
                      {{"tree", st.docMirror.tree()}, {"revision", st.docMirror.revision()}})) return;
+        // A whole circle may become construction while its extrusion is rolled back.
+        // A sub-element cannot be toggled on its own and must fail validation.
         const auto refused = st.docMirror.applyOps(st.worker, nlohmann::json::array({
-            {{"op", "sketch_toggle_construction"}, {"sketch", s.secondary}, {"id", "e1"}}
+            {{"op", "sketch_toggle_construction"}, {"sketch", s.secondary}, {"id", "e1.center"}}
         }));
         if (!uxCheck("sketch2d_native_atomic_refusal", !refused.ok && refused.rejected &&
                      refused.unchanged && st.docMirror.revision() == s.baseline["accepted_revision"] &&
@@ -10627,7 +10630,7 @@ void uxQualityTick(AppState& st) {
         uxNext(3902, 0); return;
     }
     case 3902: {
-        st.sketchMode->selectEntities({"e1"});
+        st.sketchMode->selectEntities({"e1.center"});
         const bool handled = st.sketchMode->onRibbonCommand(st, "sk_construction");
         nlohmann::json toasts = nlohmann::json::array();
         {
@@ -10645,6 +10648,9 @@ void uxQualityTick(AppState& st) {
         shoot("sketch2d_refusal"); uxNext(3903); return;
     }
     case 3903:
+        // Reopening the active sketch from the tree must preserve the original Cancel target.
+        if (!uxCheck("sketch2d_cancel_refresh", st.sketchMode->enterForFeature(st, s.secondary), {}))
+            return;
         if (!uxCheck("sketch2d_cancel_command", st.sketchMode->onRibbonCommand(st, "sketch_cancel"), {}))
             return;
         uxNext(3904, 4); return;
@@ -10659,7 +10665,97 @@ void uxQualityTick(AppState& st) {
                               s.baseline["mass"].value("volume_mm3", 0.0)) < 1e-6,
                      {{"before", s.baseline["tree"]}, {"after", tree},
                       {"before_mass", s.baseline["mass"]}, {"after_mass", mass}})) return;
-        uxRegressionDone("sketch2d_cancel", 4000); return;
+        uxNext(3905, 4); return;
+    }
+    case 3905: {
+        if (ui::cameraAnimating()) return;
+        if (!uxCheck("sketch2d_external_enter", st.sketchMode->enterForFeature(st, s.secondary), {}))
+            return;
+        // This edit bypasses the sketch session. A refresh must not give Cancel
+        // permission to undo another editor's change.
+        const auto external = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "sketch_toggle_construction"}, {"sketch", s.secondary}, {"id", "e2"}}
+        }));
+        if (!uxCheck("sketch2d_external_refresh", external.ok &&
+                     st.sketchMode->enterForFeature(st, s.secondary),
+                     {{"error", external.error_message}})) return;
+        const bool canceled = st.sketchMode->onRibbonCommand(st, "sketch_cancel");
+        const auto& after = st.docMirror.tree();
+        if (!uxCheck("sketch2d_cancel_preserves_external_edit",
+                     canceled && !st.sketchMode->active() && after.contains("features") &&
+                     after["features"] == s.baseline["accepted_tree"]["features"],
+                     {{"after", after}})) return;
+        uxRegressionDone("sketch2d_cancel", 3950); return;
+    }
+    case 3950: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("sketch_framing_part", st.docMirror.newPart(st.worker, error),
+                     {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        // Both construction curves lie inside the profile. Their unswept circle
+        // or a square enclosing the ellipse would shift the pivot off the part.
+        const auto built = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Offset circle"},
+                {"refs", {{"plane", "plane.top"}}},
+                {"params", {{"entities", {{{"id", "e1"}, {"type", "circle"},
+                    {"center", {80.0, 50.0}}, {"radius", 12.0}},
+                    {{"id", "e2"}, {"type", "arc"}, {"construction", true},
+                     {"center", {40.0, 50.0}}, {"radius", 40.0}, {"start", 350.0}, {"end", 10.0}, {"ccw", true}},
+                    {{"id", "e3"}, {"type", "ellipse"}, {"construction", true},
+                     {"center", {87.0, 50.0}}, {"rx", 8.0}, {"ry", 2.0}, {"rot", 90.0}}}},
+                    {"constraints", nlohmann::json::array()}}}}}}
+        }));
+        s.feature = built.id_map.is_object() ? built.id_map.value("$0", std::string()) : "";
+        ui::cancelCameraAnimation();
+        st.yaw = 35; st.pitch = 28; st.zoom = 1.0f;
+        st.pan[0] = st.pan[1] = st.pan[2] = 0;
+        if (!uxCheck("sketch_framing_enter", built.ok && !s.feature.empty() &&
+                     (built.aicm_path.empty() || st.loadDocMesh(built.aicm_path, error)) &&
+                     st.sketchMode->enterForFeature(st, s.feature),
+                     {{"status", built.feature_status}, {"error", built.error_message},
+                      {"mesh_error", error}})) return;
+        uxNext(3951, 6); return;
+    }
+    case 3951: {
+        Vec3 pivot;
+        const bool centered = st.sketchMode->sketchOrbitCenter(pivot);
+        if (!uxCheck("sketch_framing_top", centered && std::abs(pivot.x - 80) < 0.01f &&
+                     std::abs(pivot.y - 50) < 0.01f && std::abs(st.yaw) < 0.01f && st.pitch > 88,
+                     {{"center", {pivot.x, pivot.y}}, {"yaw", st.yaw}, {"pitch", st.pitch}})) return;
+        shoot("sketch_framing_circle");
+        uxNext(3952); return;
+    }
+    case 3952: {
+        // Refresh the same sketch, finish and extrude before another viewport frame.
+        st.pan[0] = 0.12f;
+        const bool refreshed = st.sketchMode->enterForFeature(st, s.feature);
+        if (!uxCheck("sketch_framing_refresh", refreshed && std::abs(st.pan[0] - 0.12f) < 1e-5f,
+                     {{"pan", st.pan[0]}})) return;
+        st.sketchMode->exitSketch(st, true);
+        const auto profile = nlohmann::json::array({{{"kind", "region"}, {"sketch", s.feature}}});
+        const auto solid = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+                {"params", {{"depth", 10.0}, {"mode", "boss"}, {"end", "blind"}}},
+                {"refs", {{"profile", profile}}}}}}
+        }));
+        if (!uxCheck("sketch_framing_extrude", solid.ok && !solid.aicm_path.empty() &&
+                     st.loadDocMesh(solid.aicm_path, error),
+                     {{"status", solid.feature_status}, {"error", solid.error_message},
+                      {"mesh_error", error}})) return;
+        uxNext(3953, 6); return;
+    }
+    case 3953: {
+        if (ui::cameraAnimating() || st.rpc.documentLaneBusy() || st.rebuildsInFlight) return;
+        const Vec3 center = st.renderer->modelCenter();
+        if (!uxCheck("sketch_framing_return", st.hasDocMesh && st.renderer->bodyCount() == 1 &&
+                     std::abs(center.x - 80) < 0.05f && std::abs(center.y - 50) < 0.05f &&
+                     std::abs(center.z - 5) < 0.05f && std::abs(st.yaw - 35) < 0.01f &&
+                     std::abs(st.pitch - 28) < 0.01f && std::abs(st.pan[0]) < 1e-5f && uxSolid(uxMass(st)),
+                     {{"center", {center.x, center.y, center.z}},
+                      {"yaw", st.yaw}, {"pitch", st.pitch}, {"pan", st.pan[0]}})) return;
+        uxRegressionDone("sketch_framing", 4000); return;
     }
     case 4000: {
         st.shotWorkspacePin = -1;
@@ -21623,6 +21719,8 @@ void ScenarioRunner::tick(AppState& st) {
                         std::printf("sketch: new_part FAILED: %s\n", err.c_str()); std::fflush(stdout);
                         st.sketchShotDone = true; break;
                     }
+                    st.clearViewportForNewDoc();
+                    st.addDocTab(false);
                     auto r = applyOne({{"op","add_feature"},{"feature",{
                         {"type","sketch"},{"name","Sketch1"},
                         {"refs",{{"plane","plane.top"}}},
@@ -21708,12 +21806,6 @@ void ScenarioRunner::tick(AppState& st) {
                     bool exok = false;
                     if (r.feature_status.is_array() && !r.feature_status.empty())
                         exok = r.feature_status.back().value("ok",false);
-                    st.yaw = 35; st.pitch = 28; st.zoom = 1.0f;
-                    // Reset residual pan before the headless capture. Entering the sketch
-                    // animates a Normal-To that leaves st.pan offset, so zoom=1 alone frames the
-                    // scene radius but off-CENTRE -> the solid falls outside the shot. ZoomFit fixes
-                    // this via kZeroPan; do the same directly here. Capture-only, platform-agnostic.
-                    st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
                     std::printf("sketch: exit + extrude region depth 10 ok=%d\n", (int)exok);
                     std::fflush(stdout);
                     sketchCapture = skSavePath + "/sketch_03_solid.png"; skSettle = kSettle;
@@ -21796,7 +21888,8 @@ void ScenarioRunner::tick(AppState& st) {
                 }
                 case 6: {  // the popup's batches: collinear to the edge, pierce, vertex coincident
                     st.selection.clear();
-                    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);   // dismiss the popup
+                    // Refreshing the sketch below closes the popup. A queued Escape
+                    // would be delivered to the refreshed sketch on the next frame.
                     auto batch = [&](const nlohmann::json& ref, const nlohmann::json& con) {
                         auto r = st.docMirror.applyOps(st.worker, nlohmann::json::array({
                             {{"op","sketch_convert"},{"sketch",skRelFid},{"refs",nlohmann::json::array({ref})},
@@ -21834,7 +21927,6 @@ void ScenarioRunner::tick(AppState& st) {
                     break;
                 }
                 case 7: {  // Fully Define + Display/Delete Relations panel
-                    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
                     if (sk) {
                         sk->clearEntitySelection();
                         sk->onRibbonCommand(st, "sk_fully_define");
@@ -24101,7 +24193,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     // C18 sketch scenario: identical per-step capture mechanism.
     if (st.wantSketch) {
         ++st.frame;
-        if (!sketchCapture.empty()) {
+        // Capture the rendered result after settling, including the animated
+        // return from the sketch normal to the pre-sketch 3D camera.
+        if (!sketchCapture.empty() && skSettle == 0 && !ui::cameraAnimating()) {
             const char* mirror = sketchCapture.find("sketch_03_solid") != std::string::npos
                                ? screenshotPath : nullptr;
             writeBackbufferPng(sketchCapture.c_str(), dw, dh, mirror);
