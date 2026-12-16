@@ -9,17 +9,17 @@ Two callers, one code path:
 
 * the installers run ``chudware-worker --module prewarm`` as their last step, so setup is
   finished when the installer is;
-* the app's worker runs :func:`start_background` at start. It finishes what an interrupted,
-  offline or silent install left. In the Microsoft Store version it is the whole setup, and it
-  downloads nothing until the user has agreed to it in the app.
+* the app's worker runs :func:`start_background` at start. Windows does not let a Microsoft
+  Store package run anything while it installs, so there this is the whole setup; everywhere
+  else it finishes what an interrupted, offline or silent install left.
 
 The programs are never linked or imported; Chudware starts them as separate processes
 (contracts/licenses.md). :func:`expose` and ``core/util/managed_tools.cpp`` put their folders
 at the end of PATH, after those of the copies the user already has.
 
-Progress goes to ``tools/setup-status.json``, which the GUI's status bar shows. The GUI also
-writes two marker files there: ``setup-off`` pauses setup, and ``setup-agreed`` is the Store
-version user's consent. ``CHUDWARE_NO_AUTO_SETUP=1`` turns all of it off.
+Progress goes to ``tools/setup-status.json``, which the GUI's status bar shows. The file
+``tools/setup-off`` pauses setup; the GUI creates and removes it. ``CHUDWARE_NO_AUTO_SETUP=1``
+turns all of it off.
 """
 from __future__ import annotations
 
@@ -47,7 +47,6 @@ _LOG = logging.getLogger(__name__)
 LOCK_FILE = Path(__file__).with_name("tools.lock.json")
 STATUS_NAME = "setup-status.json"
 PAUSE_NAME = "setup-off"
-CONSENT_NAME = "setup-agreed"
 MARKER_NAME = ".chudware-tool.json"
 #: Left free on the disk after a tool is unpacked.
 _SPARE_BYTES = 2 << 30
@@ -145,7 +144,7 @@ def not_ready(title: str, elsewhere: str, override: str | None = None) -> str:
         return (f'{title} cannot start: {override} is set to "{value}", which is not a working copy of it. '
                 "Correct or remove that setting.")
     if any(tool["title"] == title for tool in catalogue()):
-        return f"{title} is not ready yet. Chudware can set it up for you; the status bar shows the progress or starts it."
+        return f"{title} is not ready yet. Chudware sets it up by itself; the status bar shows the progress."
     return elsewhere
 
 
@@ -173,12 +172,8 @@ def switched_off() -> bool:
 
 
 def paused() -> bool:
-    """Whether nothing may be downloaded now: the user paused setup, or this is the Microsoft
-    Store version (``exposeManagedTools`` sets the variable) and the user has not agreed yet."""
-    root = tools_root()
-    if os.environ.get("CHUDWARE_STORE_PACKAGE") and not (root / CONSENT_NAME).exists():
-        return True
-    return (root / PAUSE_NAME).exists()
+    """Whether the user paused setup from the status bar."""
+    return (tools_root() / PAUSE_NAME).exists()
 
 
 @contextlib.contextmanager
@@ -360,7 +355,9 @@ def _long(path: Path) -> str:
 
 def _run(command: list[str] | str, timeout: float = 1800, expected: int = 0, cwd: Path | None = None,
          env: dict[str, str] | None = None) -> str:
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    # Below normal priority, so unpacking in the background never slows the app down.
+    flags = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+             if os.name == "nt" else {})
     try:
         done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=timeout, cwd=cwd,
@@ -509,8 +506,8 @@ def run(*, deadline: float | None = None,
 
 
 def start_background() -> threading.Thread | None:
-    """Finish setup on a daemon thread, once the user lets it. Does nothing in a web cell or
-    when switched off."""
+    """Do or finish setup on a daemon thread, the copilot runtime first. Does nothing in a web
+    cell or when switched off."""
     from services.agent import request_context
 
     if request_context.in_cell() or switched_off():

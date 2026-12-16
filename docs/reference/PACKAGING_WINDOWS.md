@@ -166,7 +166,7 @@ their own files.
    Keep it out of public downloads. The workflow never submits or publishes it.
 3. Before submitting, follow the [MSIX readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist).
    Read the `store-check-report` of the run. Then check by hand on an isolated Windows machine
-   the setup prompt (both answers), standard-user launch, offline modeling, opening and
+   background setup at first launch (pause and resume it from the status bar), standard-user launch, offline modeling, opening and
    saving a sample STEP+ file, hostd and worker startup, optional features, upgrades
    and uninstall. Confirm there is no GitHub self-update. The SDK test in
    `services/installer/test_build_msix.py` only packs and unpacks a fixture.
@@ -367,12 +367,11 @@ See `docs/reference/HOSTD.md` for the daemon reference.
 - **What setup could not finish, the app finishes.** The worker continues setup at start, which
   covers an offline or silent install and an MSI deployed by the SYSTEM account. The status bar
   shows it and can pause it.
-- **The Microsoft Store version asks first.** Windows runs no package code during that install,
-  so the app does the whole setup, and it downloads nothing, the copilot runtime included,
-  until the user presses **Set up everything**. The prompt opens once at the first launch; the
-  status bar and **Settings > General** open it again. The answer is kept in
-  `%APPDATA%\Chudware\tools`: `setup-agreed` is the consent, `setup-off` is "Not now" or a
-  pause. `packaging/windows/check_store_package.ps1` checks that nothing arrives before
-  `setup-agreed` exists and that setup finishes after it does.
+- **The Microsoft Store version sets itself up at first launch.** Windows runs no package code
+  during that install, so the app does the whole setup in the background: it downloads the
+  copilot runtime and the helper programs, about 3 GB and 11.4 GB on disk, automatically and
+  without asking. The status bar shows the progress and can pause it, which creates
+  `%APPDATA%\Chudware\tools\setup-off`. `packaging/windows/check_store_package.ps1` checks that
+  setup finishes by itself after the first start.
 - **Managed machines.** `CHUDWARE_NO_AUTO_SETUP=1` turns setup off in the installers and in the
-  app. Nothing is downloaded and nobody is asked.
+  app.

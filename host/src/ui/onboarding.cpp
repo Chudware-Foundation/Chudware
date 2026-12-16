@@ -21,10 +21,6 @@
 #include "metrics.h"
 #include "widgets/kit.h"
 #include "omp_descriptors.h"
-#ifndef __EMSCRIPTEN__
-#include "util/managed_tools.h"
-#include "util/platform_paths.h"
-#endif
 
 namespace ui {
 namespace {
@@ -63,14 +59,6 @@ struct WizardState {
 };
 
 WizardState s_wizard;
-
-struct SetupPrompt {
-    bool requestOpen = false;
-    bool open = false;
-    std::string error;
-};
-
-SetupPrompt s_setup;
 
 bool runtimeSettingUp() {
     return s_wizard.runtimeState == "installing" || s_wizard.runtimeState == "updating";
@@ -507,74 +495,7 @@ void drawFooter(AppState& st) {
         finishWizard(st);
 }
 
-#ifndef __EMSCRIPTEN__
-// exposeManagedTools sets the variable in the Microsoft Store package; the worker reads it too.
-bool storePackage() {
-    return !chudware::platform::environmentUtf8("CHUDWARE_STORE_PACKAGE").empty();
-}
-
-chudware::platform::SetupChoice currentSetupChoice() {
-    if (!chudware::platform::environmentUtf8("CHUDWARE_NO_AUTO_SETUP").empty())
-        return chudware::platform::SetupChoice::Running;
-    return chudware::platform::setupChoice(chudware::platform::managedToolsRoot(), storePackage());
-}
-
-void drawSetupPrompt() {
-    if (s_setup.requestOpen) {
-        ImGui::OpenPopup("Set up Chudware");
-        s_setup = {false, true, {}};
-    }
-    if (!s_setup.open) return;
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float width = std::min(560.0f * uiScale, viewport->WorkSize.x - 40.0f * uiScale);
-    ImGui::SetNextWindowSize(ImVec2(width, 0), ImGuiCond_Always);
-    ImGui::SetNextWindowPos(viewport->GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal("Set up Chudware", nullptr,
-                                ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
-        s_setup.open = ImGui::IsPopupOpen("Set up Chudware");  // another dialog can replace it
-        return;
-    }
-    ImGui::TextWrapped("Some features use separate free programs. Chudware can download them from "
-                       "their official sites and set them up for you:");
-    ImGui::Bullet();
-    ImGui::TextWrapped("Oh My Pi, which runs the AI copilot");
-    ImGui::Bullet();
-    ImGui::TextWrapped("Helper programs such as KiCad for circuit boards, OpenFOAM and CalculiX for "
-                       "simulation, LibreOffice for documents and PrusaSlicer for 3D printing");
-    ImGui::Dummy(ImVec2(0, 4.0f * uiScale));
-    ImGui::TextWrapped("This downloads about 3 GB and uses about 11.4 GB of disk space. It runs in "
-                       "the background while you work.");
-    dimWrapped("Nothing is downloaded if you choose Not now. You can start it later from the "
-               "status bar or Settings > General.");
-    if (!s_setup.error.empty()) ImGui::TextWrapped("%s", s_setup.error.c_str());
-    ImGui::Dummy(ImVec2(0, 8.0f * uiScale));
-    const bool later = kit::secondaryButton("Not now");
-    ImGui::SameLine();
-    const bool run = kit::primaryButton("Set up everything");
-    if (later || run) {
-        if (chudware::platform::chooseSetup(chudware::platform::managedToolsRoot(), storePackage(), run)) {
-            s_setup.open = false;
-            ImGui::CloseCurrentPopup();
-        } else {
-            s_setup.error = "Your choice could not be saved. Check that there is free disk space, "
-                            "then try again.";
-        }
-    }
-    ImGui::EndPopup();
-}
-#endif
-
 }  // namespace
-
-void openSetupPrompt() { s_setup.requestOpen = true; }
-
-bool setupWaitsForUser() {
-#ifdef __EMSCRIPTEN__
-    return false;
-#else
-    return currentSetupChoice() != chudware::platform::SetupChoice::Running;
-#endif
-}
 
 bool persistOnboardingCompletion() {
     return queueOnboardingCompletion() && flushConfigWrites();
@@ -603,20 +524,12 @@ void drawOnboarding(AppState& st, bool appBusy) {
         // config's completed version is stale, which covered two thirds of every PLM/graph
         // shot with a setup step nobody was verifying. Scenarios that DO want it call
         // forceOnboardingForScenario, which sets requestOpen directly and is unaffected.
-        // The setup_prompt scenario walks the real first launch, so it opens as for a user.
         const char* shot = std::getenv("CHUDWARE_SHOT");
-        const bool headlessShot = shot && *shot && std::strcmp(shot, "setup_prompt") != 0;
+        const bool headlessShot = shot && *shot;
         if (s_wizard.completedVersion < kOnboardingVersion && !headlessShot)
             s_wizard.requestOpen = true;
-#ifndef __EMSCRIPTEN__
-        if (!headlessShot && currentSetupChoice() == chudware::platform::SetupChoice::NotAsked)
-            openSetupPrompt();
-#endif
     }
-#ifndef __EMSCRIPTEN__
-    drawSetupPrompt();
-#endif
-    if (s_wizard.requestOpen && !s_setup.open) {
+    if (s_wizard.requestOpen) {
         ImGui::OpenPopup("Welcome to Chudware");
         s_wizard.requestOpen = false;
         s_wizard.open = true;

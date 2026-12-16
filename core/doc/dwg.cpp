@@ -35,7 +35,7 @@ namespace fs = std::filesystem;
 
 const char* const kLibredwgInstallHint =
 #ifdef _WIN32
-    "Chudware can set it up for you; the status bar shows the progress or starts it. DWG export does not need it.";
+    "Chudware sets it up by itself; the status bar shows the progress. DWG export does not need it.";
 #else
     "Install LibreDWG (GPL-3.0, run as a separate program) for DWG 2D-entity import: put its "
     "`dwg2dxf` on PATH, or run `python3 scripts/provision_libredwg.py` to build the pinned "

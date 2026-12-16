@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "imgui.h"
-#include "imgui_internal.h"  // IMGUI_TEST_ENGINE_ITEM_INFO: the setup chip in scenarios
 
 #include "metrics.h"
 #include "model_registry.h"
@@ -30,7 +29,6 @@
 #include <nlohmann/json.hpp>
 
 #include "util/managed_tools.h"
-#include "onboarding.h"  // the setup prompt
 #include "../update/updater.h"
 #include "web_capabilities.h"
 #endif
@@ -67,13 +65,12 @@ static const char* kWsName[] = {"Model", "Drawing", "Simulate", "Electronics",
 #ifndef __EMSCRIPTEN__
 // Background setup of the helper programs (services/installer/tool_setup.py). The process that
 // installs them writes the status file; the chip says what is being fetched, and a click
-// pauses or resumes it through the marker file that process watches, or, when the user has not
-// agreed to the downloads, opens the prompt that asks.
+// pauses or resumes it through the marker file that process watches.
 static void drawToolSetupChip(AppState& st) {
     namespace fs = std::filesystem;
     static double nextRead = 0.0;
     static std::string text, details;
-    static bool paused = false, ask = false;
+    static bool paused = false;
     static std::string step;
     const double now = ImGui::GetTime();
     const fs::path root = chudware::platform::managedToolsRoot();
@@ -84,7 +81,6 @@ static void drawToolSetupChip(AppState& st) {
         text.clear();
         details.clear();
         paused = fs::exists(marker, ec);
-        ask = false;
         std::ifstream in(root / "setup-status.json", std::ios::binary);
         const auto status = nlohmann::json::parse(in, nullptr, false);
         if (status.is_object()) {
@@ -115,26 +111,16 @@ static void drawToolSetupChip(AppState& st) {
                 details += "Chudware tries again by itself.";
             }
         }
-        if (text.empty() && ui::setupWaitsForUser()) {
-            ask = true;
-            text = "Some features are not set up";
-            details = "They need free programs that Chudware can download for you.\nClick to choose.";
-        }
     }
     if (text.empty()) return;
     const auto& pal = ui::palette;
     ImGui::SameLine();
     ImGui::TextColored(ImVec4(pal.consoleDim[0], pal.consoleDim[1], pal.consoleDim[2], 1), "|  %s",
                        text.c_str());
-    {
-        ImGuiContext& g = *GImGui;
-        IMGUI_TEST_ENGINE_ITEM_INFO(0, text.c_str(), g.LastItemData.StatusFlags);
-    }
     if (!ImGui::IsItemHovered()) return;
     ImGui::SetTooltip("%s", details.c_str());
     if (text == "Setup continues at the next start" || !ImGui::IsItemClicked()) return;
-    if (ask) ui::openSetupPrompt();
-    else if (paused) fs::remove(marker, ec);
+    if (paused) fs::remove(marker, ec);
     else std::ofstream(marker).flush();
     nextRead = 0.0;
 }

@@ -429,7 +429,6 @@ set_property(SOURCE
   src/ui/sim/sim_manager_flow.cpp
   src/ui/sim/sim_manager_motion.cpp
   src/ui/sim/sim_manager_electronics.cpp
-  src/ui/status_bar.cpp
   src/ui/ui_audit.cpp
   APPEND PROPERTY COMPILE_DEFINITIONS IMGUI_ENABLE_TEST_ENGINE)
 

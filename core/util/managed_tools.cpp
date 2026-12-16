@@ -62,13 +62,6 @@ std::vector<unsigned long> versionNumbers(const fs::path& folder) {
     return numbers;
 }
 
-bool touch(const fs::path& file) {
-    std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
-    std::ofstream out(file);
-    return static_cast<bool>(out.flush());
-}
-
 }  // namespace
 
 fs::path managedToolsRoot() {
@@ -137,7 +130,6 @@ std::vector<fs::path> managedToolDirs(const fs::path& lockFile, const fs::path& 
 }
 
 void exposeManagedTools(const fs::path& executable) {
-    if (packagedApp()) setEnvironment("CHUDWARE_STORE_PACKAGE", fs::path("1").native());
     const fs::path root = managedToolsRoot();
     if (root.empty()) return;
     const auto dirs =
@@ -156,22 +148,6 @@ void exposeManagedTools(const fs::path& executable) {
         path += dir.native();
     }
     setEnvironment("PATH", path);
-}
-
-SetupChoice setupChoice(const fs::path& root, bool packaged) {
-    std::error_code ec;
-    const bool off = fs::exists(root / "setup-off", ec);
-    if (packaged && !fs::exists(root / "setup-agreed", ec))
-        return off ? SetupChoice::Declined : SetupChoice::NotAsked;
-    return off ? SetupChoice::Paused : SetupChoice::Running;
-}
-
-bool chooseSetup(const fs::path& root, bool packaged, bool run) {
-    if (!run) return touch(root / "setup-off");
-    if (packaged && !touch(root / "setup-agreed")) return false;
-    std::error_code ec;
-    fs::remove(root / "setup-off", ec);
-    return !ec;
 }
 
 std::string toolNotReady(const std::string& tool, const std::string& elsewhere,

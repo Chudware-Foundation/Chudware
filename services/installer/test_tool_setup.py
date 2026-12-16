@@ -246,32 +246,69 @@ def test_an_old_copy_left_by_a_crash_is_restored(world, monkeypatch):
     assert (folder / "bin/mine.txt").read_text() == "old"
 
 
-def test_the_store_version_downloads_nothing_before_consent(world, monkeypatch):
+@pytest.fixture
+def prepared(monkeypatch):
+    """The copilot runtime's setup, replaced by a list that records each call."""
     from services.agent import omp_runtime
 
-    world.add("alpha")
-    world.requests.clear()
-    monkeypatch.setenv("CHUDWARE_STORE_PACKAGE", "1")
+    calls: list[bool] = []
     monkeypatch.delenv("CHUDWARE_NO_AUTO_SETUP", raising=False)
-    prepared, waits = [], []
-    monkeypatch.setattr(omp_runtime, "prepare", lambda: prepared.append(True))
-    assert tool_setup.run()["state"] == "paused"
+    monkeypatch.setattr(omp_runtime, "prepare", lambda: calls.append(True) or {"state": "ready"})
+    return calls
 
-    agreed = tool_setup.tools_root() / tool_setup.CONSENT_NAME
 
-    def sleep(_seconds):
-        if agreed.exists():
-            return
-        assert not prepared and not world.requests
-        waits.append(True)
-        if len(waits) == 3:  # the user presses "Set up everything"
-            agreed.touch()
-
-    monkeypatch.setattr(tool_setup.time, "sleep", sleep)
+def _background() -> None:
     thread = tool_setup.start_background()
     thread.join(30)
-    assert not thread.is_alive() and len(waits) == 3 and prepared
+    assert not thread.is_alive()
+
+
+def test_the_app_sets_everything_up_by_itself(world, prepared):
+    """The Microsoft Store version's whole setup: an empty folder, and nobody clicks anything."""
+    tool = world.add("alpha")
+    _background()
+    assert prepared == [True] and tool_setup.installed(tool)
     assert tool_setup.status()["state"] == "ready"
+
+
+def test_a_paused_setup_waits_and_goes_on(world, prepared, monkeypatch):
+    world.add("alpha")
+    world.requests.clear()
+    pause = tool_setup.tools_root() / tool_setup.PAUSE_NAME
+    pause.parent.mkdir(parents=True)
+    pause.touch()
+
+    def resume(_seconds):
+        if not pause.exists():  # subprocess sleeps too, once setup goes on
+            return
+        assert not prepared and not world.requests
+        pause.unlink()
+
+    monkeypatch.setattr(tool_setup.time, "sleep", resume)
+    _background()
+    assert prepared and tool_setup.status()["state"] == "ready"
+
+
+def test_a_start_without_space_says_so_and_the_next_start_tries_again(world, prepared, monkeypatch):
+    tool = world.add("alpha")
+    monkeypatch.setattr(tool_setup, "_SPARE_BYTES", 1 << 60)
+    _background()
+    assert tool_setup.status()["state"] == "incomplete"
+    assert "free disk space" in tool_setup.status()["failed"]["Alpha"]
+    monkeypatch.setattr(tool_setup, "_SPARE_BYTES", 0)
+    _background()
+    assert tool_setup.installed(tool) and tool_setup.status()["state"] == "ready"
+
+
+def test_a_start_without_network_says_so_and_the_next_start_tries_again(world, prepared):
+    tool = world.add("alpha")
+    online, tool["url"] = tool["url"], "http://127.0.0.1:1/alpha.zip"
+    _background()
+    assert tool_setup.status()["state"] == "incomplete"
+    assert "could not download" in tool_setup.status()["failed"]["Alpha"]
+    tool["url"] = online
+    _background()
+    assert tool_setup.installed(tool) and tool_setup.status()["state"] == "ready"
 
 
 def test_managed_machines_can_switch_setup_off(world, monkeypatch):

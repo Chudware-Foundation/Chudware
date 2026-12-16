@@ -1,4 +1,4 @@
-// The helper programs' folders on PATH and the user's setup choice (util/managed_tools.h).
+// The helper programs' folders on PATH and the "not ready" message (util/managed_tools.h).
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -70,22 +70,6 @@ TEST_CASE("the user's newest installed copy goes before ours") {
     CHECK(dirs[1] == root / "kicad" / "bin");
     CHECK(dirs[2] == root / "ninja");
     CHECK(platform::managedToolDirs(temp.path / "missing.json", root).empty());
-}
-
-TEST_CASE("the Store version waits for the user's answer, the others do not") {
-    using platform::SetupChoice;
-    TempDir temp;
-    const fs::path root = temp.path / "tools";
-    CHECK(platform::setupChoice(root, false) == SetupChoice::Running);
-    CHECK(platform::setupChoice(root, true) == SetupChoice::NotAsked);
-    REQUIRE(platform::chooseSetup(root, true, false));
-    CHECK(platform::setupChoice(root, true) == SetupChoice::Declined);
-    REQUIRE(platform::chooseSetup(root, true, true));
-    CHECK(platform::setupChoice(root, true) == SetupChoice::Running);
-    REQUIRE(platform::chooseSetup(root, true, false));
-    CHECK(platform::setupChoice(root, true) == SetupChoice::Paused);
-    write(temp.path / "file");
-    CHECK_FALSE(platform::chooseSetup(temp.path / "file", true, true));
 }
 
 TEST_CASE("a bad override is named") {

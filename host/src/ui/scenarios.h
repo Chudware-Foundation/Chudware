@@ -172,13 +172,6 @@
 // command-search activation across the AI tabs and sections, checking rendered section windows.
 // Use private HOME/XDG paths and CHUDWARE_ENGINE_DAEMON=0; failures exit non-zero and write
 // scratch/settings_routes_shots/report.json with observed items/windows.
-// CHUDWARE_SHOT=setup_prompt answers the Microsoft Store version's setup question
-// (onboarding.cpp) with real clicks. Set CHUDWARE_STORE_PACKAGE=1 and private HOME/XDG paths, and
-// run it three times with the same paths: the first launch asks, then shows Welcome, and "Not now"
-// leaves the status-bar chip and the Settings section, which open the prompt again; the second
-// must not ask, and agrees through the chip; the third must show nothing. It checks the marker
-// files after each answer. Captures and report.json land in scratch/setup_prompt_shots/run<N>; a
-// failure exits non-zero. Nothing is downloaded: only the packaged worker runs setup.
 // CHUDWARE_SHOT=model_settings requires APPDATA=$PWD/scratch/model_settings_private,
 // CHUDWARE_SESSIONS_DIR=$APPDATA/sessions and CHUDWARE_ENGINE_DAEMON=0. It exercises model
 // assignments, simulated provider sign-out with explicit synthetic catalog rows, private-config

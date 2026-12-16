@@ -698,7 +698,6 @@ const nlohmann::json& observedItems() {
                                       std::strcmp(shot, "copilot_ui") == 0 ||
                                       std::strcmp(shot, "copilot_showcase") == 0 ||
                                       std::strcmp(shot, "settings_routes") == 0 ||
-                                      std::strcmp(shot, "setup_prompt") == 0 ||
                                       std::strcmp(shot, "model_settings") == 0 ||
                                       std::strcmp(shot, "model_history") == 0 ||
                                       std::strcmp(shot, "dwgopen") == 0);

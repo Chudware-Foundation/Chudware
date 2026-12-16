@@ -81,19 +81,9 @@ foreach ($name in $wanted) {
   }
 }
 
-# Nothing may download a helper program or the copilot runtime before the user agrees
-# (AGENTS.md, "Releases").
-function Find-CopilotRuntime {
-  Get-ChildItem -Path $env:LOCALAPPDATA, $env:USERPROFILE\.omp -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue
-}
-$tools = Join-Path $data 'Roaming\Chudware\tools'
-$setup = Join-Path $tools 'setup-status.json'
-$early = @(Find-CopilotRuntime) + @(Get-ChildItem -LiteralPath $tools -Recurse -File -Force -ErrorAction SilentlyContinue)
-if ($early.Count) { $failures += "Downloaded without being asked for: $($early[0].FullName)" }
-
-# This file is what "Set up everything" writes. The running app must then finish by itself.
-New-Item -ItemType Directory -Force -Path $tools | Out-Null
-New-Item -ItemType File -Force -Path (Join-Path $tools 'setup-agreed') | Out-Null
+# A Store package cannot run anything while it installs, so the first start must set up the
+# copilot runtime and every helper program by itself (AGENTS.md, "Releases").
+$setup = Join-Path $data 'Roaming\Chudware\tools\setup-status.json'
 $deadline = (Get-Date).AddMinutes(75)
 do {
   Start-Sleep -Seconds 15
@@ -102,10 +92,10 @@ do {
 } until (($state -and $state.state -in 'ready', 'incomplete', 'idle') -or (Get-Date) -gt $deadline)
 if (Test-Path $setup) { Copy-Item -LiteralPath $setup -Destination $Out -Force }
 if (-not $state -or $state.state -notin 'ready', 'idle') {
-  $failures += "Setup did not finish after the user agreed: $($state | ConvertTo-Json -Compress -Depth 5)"
+  $failures += "The first start did not finish setup: $($state | ConvertTo-Json -Compress -Depth 5)"
 }
-if (-not @(Find-CopilotRuntime).Count) {
-  $failures += 'Setup did not install the copilot runtime after the user agreed'
+if (-not @(Get-ChildItem -Path $env:LOCALAPPDATA, $env:USERPROFILE\.omp -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue).Count) {
+  $failures += 'The first start did not install the copilot runtime'
 }
 Save-Screen 'after-setup'
 Get-ChildItem -LiteralPath $data -Recurse -File -ErrorAction SilentlyContinue |

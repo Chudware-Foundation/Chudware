@@ -96,10 +96,10 @@ does not know what a dependency is.
   are never linked or imported into a Chudware process.
 - Setup runs **during the install**. A silent install, which the in-app updater uses, leaves
   the helper programs to the app, which sets them up in the background.
-- The Microsoft Store runs no package code while it installs, and its version must ask before
-  it downloads other programs. At the first launch it names the programs and the size, with
-  one button, "Set up everything". Until the user agrees, a packaged app downloads nothing:
-  no helper program and no copilot runtime (`packaging/windows/check_store_package.ps1`).
+- The Microsoft Store runs no package code while it installs, so its version does the same
+  setup by itself at the first launch, in the background and with no clicks: the copilot
+  runtime and every helper program, about 3 GB to download and 11.4 GB on disk. The status bar
+  shows it and can pause it (checked by `packaging/windows/check_store_package.ps1`).
 - A change that makes the app use a new outside program adds it to the lock file in the same
   change. `scripts/release_tools_audit.py` (part of `scripts/check.py`) fails otherwise.
   Its `gaps` list in `scripts/release_tools.json` is work still to do, never a permanent
