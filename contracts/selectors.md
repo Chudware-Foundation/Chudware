@@ -170,3 +170,12 @@ conditions. They AND with the others and apply before `side`/`pick`/`near`:
 On an object that carries `sid` or `centroid` they stay descriptive and are ignored, as before.
 Earlier engines ignored them everywhere, so `{"normal":[0,0,1],"near":p}` picked the face
 nearest `p` whichever way it faced.
+
+## 9. Whole-body viewport picks (additive)
+
+For a part, `doc_resolve_pick` with `kind: "body"` addresses the displayed 1-based
+`body_id`. The selector carries the surviving solid's id in `owner_feature`, including
+any piece suffix such as `f2#1`, and its zero-based display ordinal in `hint_index`.
+Picking any face, edge or vertex of that body gives the same selector. The clicked
+subshape's `topo_id` is ignored. An obsolete document revision or an out-of-range
+body id fails before the pick can be used as a Boolean or Mirror reference.

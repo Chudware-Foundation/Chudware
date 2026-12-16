@@ -11693,6 +11693,14 @@ nlohmann::json resolve_pick(const CompileResult& r, int body_id,
     if (body_id < 1 || body_id > static_cast<int>(r.shapes.size()))
         return json(nullptr);
     const TopoDS_Shape& shape = r.shapes[body_id - 1];
+    if (kind == "body") {
+        // The host passes the clicked face/edge/vertex index. A whole-body reference
+        // needs the surviving solid id (including a split suffix), not that face's creator.
+        if (r.bodies_info.size() != r.shapes.size() || shape.IsNull()) return nullptr;
+        const std::string& id = r.bodies_info[body_id - 1].name;
+        if (id.empty()) return nullptr;
+        return json{{"kind", "body"}, {"owner_feature", id}, {"hint_index", body_id - 1}};
+    }
 
     // Owner = the feature that owns (body_id, topo_id) of this kind, from the map.
     std::optional<std::string> owner;

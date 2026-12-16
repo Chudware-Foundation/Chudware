@@ -357,7 +357,8 @@ PushPullPlan plan_push_pull(const nlohmann::json& doc, const nlohmann::json& env
                             int body_id, int topo_id, double distance);
 
 // Resolve a host PICK into a re-resolvable selector: compile `doc`, take the surviving
-// body at 1-based `body_id`, and describe its `kind` ("face"/"edge"/"vertex") sub-shape
+// body at 1-based `body_id`. A "body" pick returns the surviving body id and ignores
+// `topo_id`. Other picks describe the `kind` ("face"/"edge"/"vertex") sub-shape
 // at 1-based `topo_id` (TopExp::MapShapes numbering = the host's pick ids), tagging the
 // owning feature from the owner map. Returns the selector json, or null if out of range.
 // Port of engine/doc/session.py::resolve_pick.
