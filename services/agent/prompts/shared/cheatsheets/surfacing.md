@@ -25,7 +25,9 @@ FEATURE TYPES (required params ; required refs):
   surf_replace_face  refs.faces, surface              -> swap a solid's face for a surface (BOP
                   heal); the replacement must FULLY SPAN the target face or you get an open shell.
 
-Native surface sweep/loft do not implement guide or centerline references; omit them.
+For surf_sweep, refs.path accepts a 2D sketch, a 3D sketch chain, a helix or spiral, a picked
+edge (retain owner_feature) or a query matching one edge. See cad_guide("sweep") for placement.
+Omit guides and centerlines for surface sweeps and lofts.
 
 INVOCATION:
   - One batch: "$N" = an earlier op's 0-based index; a separate batch uses the assigned "fN".

@@ -7,6 +7,8 @@
 
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -34,6 +36,7 @@
 #include <GeomAbs_JoinType.hxx>
 #include <GProp_GProps.hxx>
 #include <BRepGProp.hxx>
+#include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -45,6 +48,7 @@
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
@@ -493,6 +497,40 @@ static TopoDS_Shape sweep_wire_solid(const TopoDS_Wire& profile, const TopoDS_Wi
     }
 }
 
+// Two straight rails with identical travel and a guide touching the rim
+// translate the section without rotating or scaling it. ContactOnBorder
+// becomes unstable at constant separation and can return a valid but
+// distorted solid. A prism preserves the section, including its holes.
+static bool translating_rails(const TopoDS_Face& profile, const TopoDS_Wire& outer,
+                              const TopoDS_Wire& spine, const TopoDS_Wire& guide,
+                              gp_Vec& travel) {
+    auto line = [](const TopoDS_Wire& wire, TopoDS_Vertex& start, gp_Vec& delta) {
+        TopExp_Explorer ex(wire, TopAbs_EDGE);
+        if (!ex.More()) return false;
+        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+        ex.Next();
+        if (ex.More() || BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line) return false;
+        TopoDS_Vertex end;
+        TopExp::Vertices(edge, start, end, true);
+        if (start.IsNull() || end.IsNull()) return false;
+        delta = gp_Vec(BRep_Tool::Pnt(start), BRep_Tool::Pnt(end));
+        return delta.Magnitude() > Precision::Confusion();
+    };
+    TopoDS_Vertex a, b;
+    gp_Vec other;
+    if (!line(spine, a, travel) || !line(guide, b, other) ||
+        (travel - other).Magnitude() > Precision::Confusion())
+        return false;
+    BRepAdaptor_Surface section(profile);
+    if (section.GetType() != GeomAbs_Plane ||
+        !section.Plane().Axis().Direction().IsParallel(gp_Dir(travel), Precision::Angular()) ||
+        section.Plane().Distance(BRep_Tool::Pnt(a)) > Precision::Confusion() ||
+        BRep_Tool::Pnt(a).Distance(BRep_Tool::Pnt(b)) <= Precision::Confusion())
+        return false;
+    BRepExtrema_DistShapeShape contact(outer, b);
+    return contact.IsDone() && contact.Value() <= Precision::Confusion();
+}
+
 // Sweep a planar profile FACE (outer boundary + any hole wires) along a spine.
 // The outer wire sweeps to a solid; each hole wire sweeps to a solid that is cut
 // out, so a washer cross-section becomes a hollow tube (essential for threads /
@@ -506,6 +544,15 @@ TopoDS_Shape sweep_profile(const TopoDS_Face& profile, const TopoDS_Wire& spine,
 
     // MakePipeShell drives a single auxiliary spine; honour the first guide.
     const TopoDS_Wire guide = guides.empty() ? TopoDS_Wire() : guides.front();
+    if (!guide.IsNull()) {
+        try {
+            gp_Vec travel;
+            if (translating_rails(profile, outer, spine, guide, travel))
+                return BRepPrimAPI_MakePrism(profile, travel, true).Shape();
+        } catch (const Standard_Failure&) {
+            return TopoDS_Shape();
+        }
+    }
 
     TopoDS_Shape solid = sweep_wire_solid(outer, spine, orientation, guide);
     if (solid.IsNull()) {

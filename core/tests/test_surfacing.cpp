@@ -20,6 +20,8 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 
 #include "doc/document.h"
 #include "doc/picks.h"
@@ -214,4 +216,62 @@ TEST_CASE("surf_boundary from body edges builds a patch") {
     }
     CHECK(found);
     CHECK(r.body_count == 2);  // box + the boundary patch
+}
+
+TEST_CASE("solid and surface sweeps follow a picked edge on its own body") {
+    constexpr double pi = 3.141592653589793;
+    json rail = vertical_edge_selector_at(40, 30, 20, 0, 0);
+    REQUIRE_FALSE(rail.is_null());
+    rail["owner_feature"] = "box";
+    json section = {{"id", "section"}, {"type", "sketch"}, {"plane", "top"},
+                    {"entities", json::array({json{{"id", "e1"}, {"type", "circle"},
+                        {"construction", false}, {"center", {0, 0}}, {"radius", 2.0}}})},
+                    {"constraints", json::array()}};
+    json sweep = {{"id", "tube"}, {"type", "sweep"}, {"mode", "new"},
+                  {"profile", "section"}, {"path", rail}};
+    json other = corner_box("other", 10, 10, 17);
+    other["mode"] = "new";
+    json doc;
+    doc["features"] = json::array({corner_box("box", 40, 30, 20), section, other, sweep});
+    auto& op = doc["features"].back();
+    SUBCASE("start at the lower endpoint") { doc["features"][1]["offset"] = 0.0; }
+    SUBCASE("open walls") { op["type"] = "surf_sweep"; }
+    SUBCASE("two edges of the same body as path and guide") {
+        doc["features"][0]["width"] = 2.0;
+        rail = vertical_edge_selector_at(40, 2, 20, 0, 0);
+        rail["owner_feature"] = "box";
+        json guide = vertical_edge_selector_at(40, 2, 20, 0, 2);
+        guide["owner_feature"] = "box";
+        op["path"] = rail;
+        op["guides"] = json::array({guide});
+    }
+    SUBCASE("start at the upper endpoint") { doc["features"][1]["offset"] = 20.0; }
+    SUBCASE("missing owner cannot fall back to a similar edge") {
+        op["path"]["owner_feature"] = "missing";
+        CHECK_FALSE(compile_document(doc, json::object()).ok);
+        return;
+    }
+    SUBCASE("ambiguous edge query") {
+        op["path"] = json{{"of", "edge"}, {"surf", "line"}};
+        CHECK_FALSE(compile_document(doc, json::object()).ok);
+        return;
+    }
+    SUBCASE("guide and path must differ") {
+        op["guides"] = json::array({rail});
+        CHECK_FALSE(compile_document(doc, json::object()).ok);
+        return;
+    }
+    CompileResult r = compile_document(doc, json::object());
+    for (const auto& s : r.statuses) CHECK_MESSAGE(s.ok, s.error);
+    REQUIRE(r.ok);
+    REQUIRE(r.shapes.size() == 3);
+    GProp_GProps props;
+    if (op["type"] == "sweep")
+        BRepGProp::VolumeProperties(r.shapes.back(), props);
+    else
+        BRepGProp::SurfaceProperties(r.shapes.back(), props);
+    // r = 2, so the area of the open tube and the volume of the solid
+    // are both 4*pi times the length. Reversing the rail must not move either.
+    CHECK(props.Mass() == doctest::Approx(80 * pi));
+    CHECK(props.CentreOfMass().Z() == doctest::Approx(10.0));
 }

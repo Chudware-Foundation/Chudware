@@ -2982,7 +2982,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     // superseded_by an in-place move). A secondary merge operand is recorded in neither, so
     // its owner falls back to the newest live body whose bounds hold the consumed body's
     // centre (and its consumer stays unknown). Empty strings when nothing resolves.
-    auto live_owner_of = [&](const std::string& gone) -> std::pair<std::string, std::string> {
+    auto live_owner_of = [&](const std::string& gone, bool infer_merge = true)
+        -> std::pair<std::string, std::string> {
         std::map<std::string, std::vector<std::string>> consumers;
         for (const auto& kv : source_of) consumers[kv.second].push_back(kv.first);
         for (const auto& kv : superseded_by) consumers[kv.first].push_back(kv.second);
@@ -3004,7 +3005,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 stack.insert(stack.end(), c->second.begin(), c->second.end());
         }
         auto git = results.find(gone);
-        if (owner.empty() && git != results.end() &&
+        if (infer_merge && owner.empty() && git != results.end() &&
             std::holds_alternative<SolidResult>(*git->second)) {
             Bnd_Box cb;
             BRepBndLib::Add(std::get<SolidResult>(*git->second).shape, cb);
@@ -3260,15 +3261,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         return fp.faces.front();
     };
-    // Resolve an EDGE selector against the running body -> the unique TopoDS_Edge.
-    auto resolve_edge_sel = [&](const json& sel, const char* slot) -> TopoDS_Edge {
-        const TopoDS_Shape& body = last_body_shape(slot);
+    auto resolve_edge_on = [&](const TopoDS_Shape& body, const json& sel, const char* slot,
+                               bool require_single) -> TopoDS_Edge {
         if (chudware::doc::is_geom_query(sel)) {  // word-vocabulary query (see resolve_face_sel)
             chudware::doc::QueryPicks qp = chudware::doc::resolve_geom_query(body, sel);
             if (!qp.error.empty())
                 throw std::runtime_error(std::string(slot) + ": " + qp.error);
             if (qp.edges.empty())
                 throw std::runtime_error(std::string(slot) + ": query matched no edge");
+            if (require_single && qp.edges.size() != 1)
+                throw std::runtime_error(std::string(slot) + ": select a single edge");
             return qp.edges.front();
         }
         chudware::doc::EdgePicks ep = chudware::doc::resolve_edge_picks(body, sel);
@@ -3278,6 +3280,61 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             throw std::runtime_error(std::string(slot) + ": edge selector dangling — " + reason);
         }
         return ep.edges.front();
+    };
+    auto resolve_edge_sel = [&](const json& sel, const char* slot) -> TopoDS_Edge {
+        return resolve_edge_on(last_body_shape(slot), sel, slot, false);
+    };
+    // The path and guide wells accept a picked edge, a tree curve, or a sketch.
+    // Only ownerless picks refer to the running body. An intervening feature can
+    // replace the named body, but a nearby unrelated solid is never a substitute.
+    auto edge_ref = [](const json& ref) {
+        return ref.is_object() && (ref.value("kind", "") == "edge" ||
+                                   chudware::doc::is_geom_query(ref));
+    };
+    auto sweep_wire = [&](const json& ref, const char* slot, const gp_Pnt& center) -> TopoDS_Wire {
+        std::string owner = selector_owner_id(ref);
+        if (edge_ref(ref)) {
+            if (consumed.count(owner)) {
+                owner = live_owner_of(owner, false).second;
+                if (owner.empty())
+                    throw std::runtime_error(std::string(slot) + ": picked body no longer exists");
+            }
+            const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot)
+                                                    : require_solid(results, owner, slot);
+            TopoDS_Edge edge = resolve_edge_on(body, ref, slot, true);
+            if (BRep_Tool::Degenerated(edge))
+                throw std::runtime_error(std::string(slot) + ": degenerate edge");
+            // The same edge may be visited in either direction depending on the
+            // incident face. Start at the endpoint nearest the section.
+            TopoDS_Vertex a, b;
+            TopExp::Vertices(edge, a, b, true);
+            if (!a.IsNull() && !b.IsNull() &&
+                center.SquareDistance(BRep_Tool::Pnt(b)) < center.SquareDistance(BRep_Tool::Pnt(a)))
+                edge.Reverse();
+            BRepBuilderAPI_MakeWire builder(edge);
+            if (!builder.IsDone())
+                throw std::runtime_error(std::string(slot) + ": edge produced no wire");
+            return builder.Wire();
+        }
+        if (owner.empty())
+            throw std::runtime_error(std::string("sweep: malformed ") + slot + " ref");
+        auto it = results.find(owner);
+        if (it != results.end()) {
+            if (auto* cr = std::get_if<CurveResult>(it->second.get())) {
+                // Lift local (x,y,z) through the curve's base plane.
+                const auto& b = cr->base;
+                gp_Trsf lift;
+                lift.SetValues(
+                    b.uAxis.x(), b.vAxis.x(), b.normal.x(), b.origin.x(),
+                    b.uAxis.y(), b.vAxis.y(), b.normal.y(), b.origin.y(),
+                    b.uAxis.z(), b.vAxis.z(), b.normal.z(), b.origin.z());
+                return TopoDS::Wire(BRepBuilderAPI_Transform(cr->wire, lift, true).Shape());
+            }
+            if (auto* s3 = std::get_if<Sketch3DResult>(it->second.get()))
+                return sketch3d_ref_wire(*s3, ref, slot);
+        }
+        const SketchResult& sk = require_sketch(results, owner, slot);
+        return chudware::geom::wire_from_solved_sketch(sk.entities, sk.plane);
     };
     // Resolve a curve ref for the ruled/fill/boundary surface forms to a wire. Two ref
     // shapes are accepted:
@@ -3958,17 +4015,22 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                        same_input(plane->get<std::string>()) &&
                        std::holds_alternative<SketchResult>(*saved);
         } else if (type == "sweep" && solid_mode(feat, "boss") == "new") {
+            // An edge can now resolve against a different live descendant even if
+            // the picked ancestor is unchanged. Resolve it again on prefix edits.
+            auto same_wire = [&](const json& ref) {
+                return !edge_ref(ref) && same_input(selector_owner_id(ref));
+            };
             auto path = feat.find("path");
             auto profile = feat.find("profile");
             eligible = before && path != feat.end() && profile != feat.end() &&
-                       same_input(selector_owner_id(*path)) &&
+                       same_wire(*path) &&
                        same_input(profile_sketch_id(*profile)) &&
                        standalone_solid() && after.tool_body_of.count(id) &&
                        after.feature_op_of.count(id);
             auto guides = feat.find("guides");
             if (eligible && guides != feat.end() && guides->is_array())
                 for (const json& guide : *guides)
-                    if (!same_input(selector_owner_id(guide))) eligible = false;
+                    if (!same_wire(guide)) eligible = false;
             restore_solid = eligible;
         } else if ((type == "extrude" || type == "revolve") && solid_mode(feat, "new") == "new") {
             auto profile = feat.find("profile");
@@ -6323,34 +6385,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto pit = feat.find("path");
                 if (pit == feat.end())
                     throw std::runtime_error("sweep: a 'path' ref is required");
-                const std::string path_id = selector_owner_id(*pit);
-                if (path_id.empty())
-                    throw std::runtime_error("sweep: malformed path ref");
-                // The path may be a SKETCH (raw wire) OR a CURVE feature (a helix /
-                // spiral, lifted from its local frame through the curve's base plane).
-                TopoDS_Wire spine;
-                auto path_it = results.find(path_id);
-                if (path_it != results.end() &&
-                    std::holds_alternative<CurveResult>(*path_it->second)) {
-                    const CurveResult& cr = std::get<CurveResult>(*path_it->second);
-                    // Lift local (x,y,z) -> origin + x*u + y*v + z*n (the base frame).
-                    const chudware::geom::SketchPlane& b = cr.base;
-                    gp_Trsf lift;
-                    lift.SetValues(
-                        b.uAxis.x(), b.vAxis.x(), b.normal.x(), b.origin.x(),
-                        b.uAxis.y(), b.vAxis.y(), b.normal.y(), b.origin.y(),
-                        b.uAxis.z(), b.vAxis.z(), b.normal.z(), b.origin.z());
-                    spine = TopoDS::Wire(BRepBuilderAPI_Transform(cr.wire, lift, true).Shape());
-                } else if (path_it != results.end() &&
-                           std::holds_alternative<Sketch3DResult>(*path_it->second)) {
-                    // A 3D free-space sketch: its wires are already in world
-                    // coordinates — no lift. Wire choice per sketch3d_ref_wire.
-                    spine = sketch3d_ref_wire(std::get<Sketch3DResult>(*path_it->second),
-                                              *pit, "path");
-                } else {
-                    const SketchResult& pathsk = require_sketch(results, path_id, "path");
-                    spine = chudware::geom::wire_from_solved_sketch(pathsk.entities, pathsk.plane);
-                }
+                GProp_GProps pg;
+                BRepGProp::SurfaceProperties(sw_faces.front(), pg);
+                TopoDS_Wire spine = sweep_wire(*pit, "path", pg.CentreOfMass());
                 if (spine.IsNull())
                     throw std::runtime_error(
                         "sweep: path sketch produced no wire — the path edges do not "
@@ -6367,9 +6404,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     else if (o == "keep_normal") orient = 2;
                 }
 
-                // Optional guide curve(s): each resolves to a wire the SAME way the
-                // path does — a whole sketch's raw wire, or a curve/helix datum lifted
-                // from its local frame through its base plane. A guide is an auxiliary
+                // A guide resolves the same way as the path. It is an auxiliary
                 // spine that steers the profile's orientation + scaling as it sweeps
                 // (SolidWorks "Guide Curves"). MakePipeShell drives ONE auxiliary
                 // spine, so a single guide is supported; more than one is rejected
@@ -6382,46 +6417,23 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             "sweep: only a single guide curve is supported — remove the "
                             "extra guide(s) (multi-guide sweeps are not implemented yet)");
                     const nlohmann::json& gsel = git->front();
-                    const std::string gid = selector_owner_id(gsel);
-                    if (gid.empty())
-                        throw std::runtime_error("sweep: malformed guide-curve ref");
-                    if (gid == path_id)
-                        throw std::runtime_error(
-                            "sweep: the guide curve must be a different sketch/curve "
-                            "than the path");
-                    TopoDS_Wire gw;
-                    auto git2 = results.find(gid);
-                    if (git2 != results.end() &&
-                        std::holds_alternative<CurveResult>(*git2->second)) {
-                        const CurveResult& cr = std::get<CurveResult>(*git2->second);
-                        const chudware::geom::SketchPlane& b = cr.base;
-                        gp_Trsf lift;
-                        lift.SetValues(
-                            b.uAxis.x(), b.vAxis.x(), b.normal.x(), b.origin.x(),
-                            b.uAxis.y(), b.vAxis.y(), b.normal.y(), b.origin.y(),
-                            b.uAxis.z(), b.vAxis.z(), b.normal.z(), b.origin.z());
-                        gw = TopoDS::Wire(BRepBuilderAPI_Transform(cr.wire, lift, true).Shape());
-                    } else if (git2 != results.end() &&
-                               std::holds_alternative<Sketch3DResult>(*git2->second)) {
-                        gw = sketch3d_ref_wire(std::get<Sketch3DResult>(*git2->second),
-                                               gsel, "guide");
-                    } else {
-                        const SketchResult& gsk = require_sketch(results, gid, "guide");
-                        gw = chudware::geom::wire_from_solved_sketch(gsk.entities, gsk.plane);
-                    }
+                    TopoDS_Wire gw = sweep_wire(gsel, "guide", pg.CentreOfMass());
                     if (gw.IsNull())
                         throw std::runtime_error(
                             "sweep: guide-curve sketch produced no wire — its edges must "
                             "form a single connected chain (check consecutive entities "
                             "share endpoints)");
+                    const bool same_path = edge_ref(gsel) && edge_ref(*pit)
+                        ? BRepTools_WireExplorer(gw).Current().IsSame(
+                              BRepTools_WireExplorer(spine).Current())
+                        : selector_owner_id(gsel) == selector_owner_id(*pit);
+                    if (same_path)
+                        throw std::runtime_error(
+                            "sweep: the guide curve must be different from the path");
                     guides.push_back(gw);
                 }
 
-                if (!sw_faces.empty()) {
-                    GProp_GProps pg;
-                    BRepGProp::SurfaceProperties(sw_faces.front(), pg);
-                    spine = start_closed_path_at(spine, pg.CentreOfMass(), 1e-4);
-                }
+                spine = start_closed_path_at(spine, pg.CentreOfMass(), 1e-4);
                 TopoDS_Shape solid;
                 for (const TopoDS_Face& f : sw_faces) {
                     TopoDS_Shape pipe = ::geom::sweep_profile(f, spine, orient, guides);
@@ -10201,12 +10213,15 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto pit = feat.find("path");
                 if (pit == feat.end())
                     throw std::runtime_error("surf_sweep: a 'path' ref is required");
-                const std::string path_id = selector_owner_id(*pit);
-                const SketchResult& pathsk = require_sketch(results, path_id, "path");
-                TopoDS_Wire spine =
-                    chudware::geom::wire_from_solved_sketch(pathsk.entities, pathsk.plane);
+                if (faces.empty())
+                    throw std::runtime_error("surf_sweep: profile sketch has no closed face");
+                GProp_GProps pg;
+                BRepGProp::SurfaceProperties(faces.front(), pg);
+                TopoDS_Wire spine = sweep_wire(*pit, "path", pg.CentreOfMass());
                 if (spine.IsNull())
                     throw std::runtime_error("surf_sweep: path produced no wire");
+                if (edge_ref(*pit))
+                    spine = start_closed_path_at(spine, pg.CentreOfMass(), 1e-4);
                 TopoDS_Shape shell = ::geom::surf_sweep_walls(faces, spine);
                 if (shell.IsNull())
                     throw std::runtime_error("surf_sweep: build failed");

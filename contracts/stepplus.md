@@ -530,3 +530,9 @@ assembly's folder with POSIX separators whenever the two share a folder
 save. Only a source on another drive, or one whose sole common ancestor is the filesystem
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
+
+## 30. Parallel sweep guides (additive)
+
+The geometry key is `chudware-geomcache/31` with the OCCT version from §29.
+Snapshots with parallel straight guides can contain an incorrectly scaled
+profile. A miss rebuilds those sweeps from the original inputs under §17.
