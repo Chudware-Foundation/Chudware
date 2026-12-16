@@ -8200,7 +8200,7 @@ void uxQualityTick(AppState& st) {
                 {"presented_motion", 3800}, {"sketch2d_cancel", 3900},
                 {"equation_rejection", 4000}, {"study_identity", 4100},
                 {"sketch3d_cancel", 4200}, {"sketch3d_foreign", 4250},
-                {"study_lifecycle", 4300}, {"feature_rejection", 4400},
+                {"study_lifecycle", 4300}, {"sketch_fitted", 4370}, {"feature_rejection", 4400},
                 {"flatten_rejection", 4500}, {"assembly_failed_component", 4600},
                 {"copy_failed_history", 4700}, {"copy_resync_race", 4800},
                 {"obsolete_rejection", 4900}, {"ecad_queued_origin", 5000},
@@ -11332,6 +11332,64 @@ void uxQualityTick(AppState& st) {
                       {"field", modes ? *modes : nlohmann::json()}})) return;
         uxRegressionDone("study_lifecycle", 4400); return;
     }
+    case 4370: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("fitted_new_part", st.docMirror.newPart(st.worker, error), {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        // Four closed profiles. Each curved edge can be picked well away
+        // from the closing segment and from the spline control polygon.
+        const auto entities = nlohmann::json::array({
+            {{"id","e1"}, {"type","ellipse_arc"}, {"center",{-15,5}}, {"rx",10}, {"ry",8},
+             {"rot",0}, {"a0",0}, {"a1",180}},
+            {{"id","e2"}, {"type","line"}, {"p1",{-25,5}}, {"p2",{-5,5}}},
+            {{"id","e3"}, {"type","parabola"}, {"vertex",{15,5}}, {"focus",{15,8.125}},
+             {"t0",-10}, {"t1",10}},
+            {{"id","e4"}, {"type","line"}, {"p1",{5,13}}, {"p2",{25,13}}},
+            {{"id","e5"}, {"type","conic"}, {"p0",{-25,-14}}, {"p1",{-5,-14}},
+             {"apex",{-15,2}}, {"rho",0.5}},
+            {{"id","e6"}, {"type","line"}, {"p1",{-5,-14}}, {"p2",{-25,-14}}},
+            {{"id","e7"}, {"type","style_spline"}, {"points",{{5,-14},{5,-2},{25,-2},{25,-14}}}},
+            {{"id","e8"}, {"type","line"}, {"p1",{25,-14}}, {"p2",{5,-14}}}
+        });
+        const auto made = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Fitted curves"},
+                {"params", {{"entities", entities}, {"constraints", nlohmann::json::array()}}},
+                {"refs", {{"plane", "plane.top"}}}}}}
+        }));
+        s.feature = made.id_map.is_object() ? made.id_map.value("$0", std::string()) : "";
+        if (!made.aicm_path.empty()) st.loadDocMesh(made.aicm_path, error);
+        if (!uxCheck("fitted_open_sketch", made.ok && !s.feature.empty() &&
+                     st.sketchMode->enterForFeature(st, s.feature), {{"error", made.error_message}})) return;
+        uxNext(4371, 12); return;
+    }
+    case 4371:
+        if (ui::cameraAnimating() || st.rpc.busy() || st.rebuildsInFlight) return;
+        shoot("sketch_fitted_curves");
+        uxNext(4372, 1); return;
+    case 4372: case 4373: case 4374: case 4375: {
+        const float midpoints[][3] = {{-15,13,0}, {15,5,0}, {-15,-6,0}, {15,-5,0}};
+        const int i = s.step - 4372;
+        ImVec2 screen;
+        if (!sceneShotPoint(st, midpoints[i], screen)) {
+            uxCheck("fitted_curve_in_view", false, {{"curve", i}}); return;
+        }
+        if (!s.input.click(screen)) return;
+        const bool copied = st.sketchMode->sketchCopySelection(st);
+        const auto selected = copied ? st.clipboard.payload.at("entities") : nlohmann::json::array();
+        const auto id = "e" + std::to_string(2 * i + 1);
+        if (!uxCheck("fitted_pick_" + id, copied && selected.size() == 1 && selected[0].at("id") == id,
+                     {{"x", screen.x}, {"y", screen.y}, {"selected", selected}})) return;
+        if (!uxCheck("fitted_copy_anchor_" + id,
+                     std::abs(st.clipboard.copyOriginU - (i % 2 ? 5 : -25)) < 1e-3 &&
+                     std::abs(st.clipboard.copyOriginV - (i < 2 ? 5 : -14)) < 1e-3,
+                     {{"u", st.clipboard.copyOriginU}, {"v", st.clipboard.copyOriginV}})) return;
+        st.sketchMode->clearEntitySelection();
+        uxNext(s.step + 1, 1); return;
+    }
+    case 4376:
+        uxRegressionDone("sketch_fitted", 0); return;
     case 4400: {
         if (!uxSheetFixture(st, false)) return;
         const auto refused = st.docMirror.applyOps(st.worker, nlohmann::json::array({

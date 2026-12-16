@@ -62,30 +62,40 @@ nlohmann::json modelPickReference(AppState& st, const render::PickHit& hit, std:
                                   nlohmann::json();
 }
 
-// M-1: an interpolating "spline" entity passes THROUGH its points, so drawing straight
-// segments between them makes a smooth curve look sharp-cornered — and a smooth swept/
-// revolved path then doesn't match what the viewport showed. Densify the through-points
-// with a centripetal Catmull-Rom so the viewport shows the ACTUAL curve. (style_spline is
-// a by-poles curve whose points are control poles — keep showing its control polygon, the
-// SolidWorks convention.) Returns UV points (same space as the input through-points).
-inline const std::vector<ImVec2>& catmullRomUV(const SketchEntity& e) {
-    const auto& p = e.pts;
-    if (p.size() < 3) return p;  // 2 points = a straight line already
+// Keep the solved curve separate from its editable handles. Sample once per
+// solve in sketch space, then use that path for drawing, picking and shading.
+static std::vector<ImVec2> splineUV(const std::vector<ImVec2>& p, bool byPoles) {
+    if (p.size() < 3) return p;
     constexpr int perSeg = 16;
-    uint64_t hash = 14695981039346656037ull;
-    for (const auto& point : p)
-        for (float value : {point.x, point.y}) {
-            uint32_t bits;
-            std::memcpy(&bits, &value, sizeof(bits));
-            hash = (hash ^ bits) * 1099511628211ull;
-        }
-    if (e.splineHash == hash && e.splineControls.size() == p.size() &&
-        std::equal(p.begin(), p.end(), e.splineControls.begin(),
-                   [](const ImVec2& a, const ImVec2& b) { return a.x == b.x && a.y == b.y; }))
-        return e.splineSamples;
-    auto& out = e.splineSamples;
-    out.clear();
+    std::vector<ImVec2> out;
     out.reserve((p.size() - 1) * perSeg + 1);
+    if (byPoles) {
+        // Clamped uniform B-spline as in sketch::bspline_poles. Work in knot
+        // spans so each de Boor evaluation needs at most four control points.
+        const int degree = std::min(3, int(p.size()) - 1);
+        const int spans = int(p.size()) - degree;
+        const int steps = spans == 1 ? 32 : perSeg;
+        auto knot = [&](int i) { return std::clamp(i - degree, 0, spans); };
+        for (int span = 0; span < spans; ++span) {
+            for (int s = 0; s < steps; ++s) {
+                const float t = span + float(s) / steps;
+                ImVec2 d[4];
+                for (int j = 0; j <= degree; ++j) d[j] = p[span + j];
+                for (int r = 1; r <= degree; ++r) {
+                    for (int j = degree; j >= r; --j) {
+                        const int lo = knot(span + j);
+                        const int hi = knot(span + j + degree + 1 - r);
+                        const float a = (t - lo) / (hi - lo);
+                        d[j] = ImVec2((1 - a) * d[j - 1].x + a * d[j].x,
+                                      (1 - a) * d[j - 1].y + a * d[j].y);
+                    }
+                }
+                out.push_back(d[degree]);
+            }
+        }
+        out.push_back(p.back());
+        return out;
+    }
     auto at = [&](int i) -> ImVec2 {
         return p[(size_t)std::min(std::max(i, 0), (int)p.size() - 1)];
     };
@@ -104,9 +114,64 @@ inline const std::vector<ImVec2>& catmullRomUV(const SketchEntity& e) {
         }
     }
     out.push_back(p.back());
-    e.splineControls = p;
-    e.splineHash = hash;
     return out;
+}
+
+static std::vector<ImVec2> ellipseArcUV(ImVec2 c, float rx, float ry, float rot, float a0, float a1) {
+    const float ca = std::cos(rot), sa = std::sin(rot);
+    if (a1 <= a0) a1 += 6.2831853f;
+    std::vector<ImVec2> pts;
+    pts.reserve(65);
+    for (int i = 0; i <= 64; ++i) {
+        const float a = a0 + (a1 - a0) * (i / 64.0f);
+        const float x = rx * std::cos(a), y = ry * std::sin(a);
+        pts.emplace_back(c.x + x * ca - y * sa, c.y + x * sa + y * ca);
+    }
+    return pts;
+}
+
+static std::vector<ImVec2> parabolaUV(ImVec2 vertex, ImVec2 focus, float t0, float t1) {
+    const float dx = focus.x - vertex.x, dy = focus.y - vertex.y;
+    const float f = std::hypot(dx, dy);
+    if (f < 1e-12f) return {};
+    const float ux = dx / f, uy = dy / f;
+    std::vector<ImVec2> pts;
+    pts.reserve(49);
+    for (int i = 0; i <= 48; ++i) {
+        const float t = t0 + (t1 - t0) * (i / 48.0f);
+        const float d = t * t / (4 * f);
+        pts.emplace_back(vertex.x + ux * d - uy * t, vertex.y + uy * d + ux * t);
+    }
+    return pts;
+}
+
+static std::vector<ImVec2> conicUV(ImVec2 p0, ImVec2 p1, ImVec2 apex, float rho) {
+    rho = std::clamp(rho, 1e-6f, 1.0f - 1e-6f);
+    const float w = rho / (1 - rho);
+    std::vector<ImVec2> pts;
+    pts.reserve(49);
+    for (int i = 0; i <= 48; ++i) {
+        const float t = i / 48.0f, mt = 1 - t;
+        const float b0 = mt * mt, b1 = 2 * mt * t * w, b2 = t * t;
+        const float den = b0 + b1 + b2;
+        pts.emplace_back((b0 * p0.x + b1 * apex.x + b2 * p1.x) / den,
+                         (b0 * p0.y + b1 * apex.y + b2 * p1.y) / den);
+    }
+    return pts;
+}
+
+template<class Fn>
+static void curveHandles(const SketchEntity& e, Fn&& fn) {
+    if (!e.controls.empty()) {
+        for (size_t i = 0; i < e.controls.size(); ++i)
+            fn(e.id + ".p" + std::to_string(i), e.controls[i].x, e.controls[i].y);
+    } else if (e.pts.size() >= 2) {
+        fn(e.id + ".start", e.pts.front().x, e.pts.front().y);
+        fn(e.id + ".end", e.pts.back().x, e.pts.back().y);
+        if (e.type == "ellipse_arc") fn(e.id + ".center", e.center[0], e.center[1]);
+        if (e.type == "parabola") fn(e.id + ".vertex", e.center[0], e.center[1]);
+        if (e.type == "conic") fn(e.id + ".apex", e.center[0], e.center[1]);
+    }
 }
 
 constexpr float kSnapPx = 6.0f;        // endpoint coincident snap radius (screen px)
@@ -610,12 +675,29 @@ static void parseEntities(const nlohmann::json& res, std::vector<SketchEntity>& 
         se.rx = e.value("rx", 0.0f);          // C42: ellipse
         se.ry = e.value("ry", 0.0f);
         se.rot = e.value("rot", 0.0f);
-        se.pts.clear();                       // C42: spline through-points
-        if (e.contains("points") && e["points"].is_array())
+        if ((se.type == "spline" || se.type == "style_spline") &&
+            e.contains("points") && e["points"].is_array()) {
             for (const auto& q : e["points"])
                 if (q.is_array() && q.size() == 2)
-                    se.pts.push_back(ImVec2(q[0].get<float>(), q[1].get<float>()));
-        if (se.type == "arc_slot") {   // arc_slot stores spine angles as a0/a1 (CCW)
+                    se.controls.emplace_back(q[0].get<float>(), q[1].get<float>());
+            se.pts = splineUV(se.controls, se.type == "style_spline");
+        } else if (se.type == "ellipse_arc") {
+            constexpr float rad = 3.14159265f / 180.0f;
+            se.pts = ellipseArcUV({se.center[0], se.center[1]}, se.rx, se.ry, se.rot * rad,
+                                  e.value("a0", 0.0f) * rad, e.value("a1", 0.0f) * rad);
+        } else if (se.type == "parabola") {
+            v2("vertex", se.center);
+            float focus[2] = {};
+            v2("focus", focus);
+            se.pts = parabolaUV({se.center[0], se.center[1]}, {focus[0], focus[1]},
+                                e.value("t0", 0.0f), e.value("t1", 0.0f));
+        } else if (se.type == "conic") {
+            float p0[2] = {};
+            v2("p0", p0);
+            v2("apex", se.center);
+            se.pts = conicUV({p0[0], p0[1]}, {se.p1[0], se.p1[1]},
+                             {se.center[0], se.center[1]}, e.value("rho", 0.5f));
+        } else if (se.type == "arc_slot") {   // arc_slot stores spine angles as a0/a1 (CCW)
             se.start = e.value("a0", 0.0f);
             se.end = e.value("a1", 0.0f);
             se.ccw = true;
@@ -688,6 +770,7 @@ void SketchMode::applyEnterResult(const nlohmann::json& res) {
                     if (base == "origin") { p.u = 0; p.v = 0; return false; }
                     const SketchEntity* e = entById(base);
                     if (!e) return true;
+                    if (!e->pts.empty()) return !relationPointUV(p.handle, p.u, p.v);
                     if (p.handle.find(".p1") != std::string::npos)      { p.u = e->p1[0]; p.v = e->p1[1]; }
                     else if (p.handle.find(".p2") != std::string::npos) { p.u = e->p2[0]; p.v = e->p2[1]; }
                     else if (p.handle.find(".center") != std::string::npos) { p.u = e->center[0]; p.v = e->center[1]; }
@@ -741,37 +824,46 @@ bool SketchMode::relationPointUV(const std::string& h, float& u, float& v) const
     const auto* e = entById(h.substr(0, dot));
     if (!e) return false;
     const auto sub = dot == std::string::npos ? std::string() : h.substr(dot + 1);
-    if (e->type == "spline" || e->type == "style_spline") {
-        if (e->pts.empty()) return false;
-        size_t i = e->pts.size() / 2;
-        if (sub == "start") i = 0;
-        else if (sub == "end") i = e->pts.size() - 1;
-        else if (sub.size() > 1 && sub[0] == 'p') {
-            i = 0;
-            for (size_t k = 1; k < sub.size(); ++k) {
-                if (sub[k] < '0' || sub[k] > '9') return false;
-                i = i * 10 + size_t(sub[k] - '0');
-                if (i >= e->pts.size()) return false;
-            }
+    if (!e->pts.empty()) {
+        if (sub.empty() || sub == "mid") {
+            const auto& mid = e->pts[e->pts.size() / 2];
+            u = mid.x; v = mid.y;
+            return true;
         }
-        u = e->pts[i].x; v = e->pts[i].y;
+        if (sub == "start" || (e->type == "conic" && sub == "p0")) {
+            u = e->pts.front().x; v = e->pts.front().y;
+            return true;
+        }
+        if (sub == "end" || (e->type == "conic" && sub == "p1")) {
+            u = e->pts.back().x; v = e->pts.back().y;
+            return true;
+        }
+        if (sub == "center" || sub == "vertex" || sub == "apex") {
+            u = e->center[0]; v = e->center[1];
+            return true;
+        }
+        if (sub.size() < 2 || sub[0] != 'p') return false;
+        size_t i = 0;
+        for (size_t k = 1; k < sub.size(); ++k) {
+            if (sub[k] < '0' || sub[k] > '9') return false;
+            i = i * 10 + size_t(sub[k] - '0');
+            if (i >= e->controls.size()) return false;
+        }
+        u = e->controls[i].x; v = e->controls[i].y;
     } else if (e->type == "point" || sub == "p" ||
                ((e->type == "line" || e->type == "slot") && (sub == "p1" || sub == "start"))) {
         u = e->p1[0]; v = e->p1[1];
     } else if ((e->type == "line" || e->type == "slot") && (sub == "p2" || sub == "end")) {
         u = e->p2[0]; v = e->p2[1];
-    } else if ((e->type == "arc" || e->type == "ellipse_arc") &&
+    } else if (e->type == "arc" &&
                (sub == "start" || sub == "end" || sub == "mid")) {
         float sweep = e->end - e->start;
         if (e->ccw) { while (sweep < 0) sweep += 360; }
         else { while (sweep > 0) sweep -= 360; }
         const float a = (sub == "start" ? e->start : sub == "end" ? e->end :
                          e->start + sweep * 0.5f) * 3.14159265f / 180.0f;
-        const float x = (e->type == "arc" ? e->radius : e->rx) * std::cos(a);
-        const float y = (e->type == "arc" ? e->radius : e->ry) * std::sin(a);
-        const float r = e->rot * 3.14159265f / 180.0f;
-        u = e->center[0] + x * std::cos(r) - y * std::sin(r);
-        v = e->center[1] + x * std::sin(r) + y * std::cos(r);
+        u = e->center[0] + e->radius * std::cos(a);
+        v = e->center[1] + e->radius * std::sin(a);
     } else if (e->type == "line" || e->type == "slot") {
         u = (e->p1[0] + e->p2[0]) * 0.5f; v = (e->p1[1] + e->p2[1]) * 0.5f;
     } else {
@@ -944,9 +1036,10 @@ bool SketchMode::sketchCopySelection(AppState& st) {
     };
     for (const auto& e : ents_) {
         if (!wanted.count(e.id)) continue;
-        acc(e.p1[0], e.p1[1]); acc(e.p2[0], e.p2[1]);
-        acc(e.center[0], e.center[1]);
-        for (const auto& q : e.pts) acc(q.x, q.y);
+        bool closed;
+        entityBoundaryUV(e, boundaryScratch_, closed);
+        if (boundaryScratch_.empty()) acc(e.p1[0], e.p1[1]);
+        for (const auto& q : boundaryScratch_) acc(q.x, q.y);
     }
 
     st.clipboard.clear();
@@ -1424,7 +1517,7 @@ SketchMode::RelationTarget SketchMode::makeRelationTarget(const std::string& h,
     t.point = h == "origin" || (e && (e->type == "point" || !sub.empty()));
     if (e && (e->type == "spline" || e->type == "style_spline"))
         t.splineEnd = sub == "start" || sub == "end" || sub == "p0" ||
-                      (!e->pts.empty() && sub == "p" + std::to_string(e->pts.size()-1));
+                      (!e->controls.empty() && sub == "p" + std::to_string(e->controls.size()-1));
     return t;
 }
 
@@ -3005,6 +3098,7 @@ bool SketchMode::computeSelCentroid(ImVec2& out) const {
         const SketchEntity* e = entById(id);
         if (!e) continue;
         if (e->type == "line") { acc(e->p1[0], e->p1[1]); acc(e->p2[0], e->p2[1]); }
+        else if (!e->pts.empty()) { for (const auto& p : e->pts) acc(p.x, p.y); }
         else { acc(e->center[0] - e->radius, e->center[1] - e->radius);
                acc(e->center[0] + e->radius, e->center[1] + e->radius); }
     }
@@ -3221,9 +3315,8 @@ void SketchMode::snapPoint(float& u, float& v, std::string& snapHandle, SnapInfe
                 fn(e.id + ".center", e.center[0], e.center[1]);
             } else if (e.type == "point") {
                 fn(e.id + ".p", e.p1[0], e.p1[1]);
-            } else if (e.type == "spline" || e.type == "style_spline") {  // C42: sub-handles p0..pN (sketch_solver convention; style_spline = control poles)
-                for (size_t i = 0; i < e.pts.size(); ++i)
-                    fn(e.id + ".p" + std::to_string(i), e.pts[i].x, e.pts[i].y);
+            } else if (!e.pts.empty()) {
+                curveHandles(e, fn);
             }
         }
     };
@@ -3522,9 +3615,8 @@ int SketchMode::hitTestHandle(const ImVec2& s, std::string& handleOut, float& uO
             }
         } else if (e.type == "point") {
             consider(e.id + ".p", e.p1[0], e.p1[1]);
-        } else if (e.type == "spline" || e.type == "style_spline") {   // C42: draggable through-points / control poles p0..pN
-            for (size_t i = 0; i < e.pts.size(); ++i)
-                consider(e.id + ".p" + std::to_string(i), e.pts[i].x, e.pts[i].y);
+        } else if (!e.pts.empty()) {
+            curveHandles(e, consider);
         }
     }
     // The sketch origin (0,0) is a real, pickable point handle so it can be selected and given
@@ -3581,9 +3673,8 @@ int SketchMode::hitTestEntity(const ImVec2& s, float maxPx) const {
         } else if (e.type == "point") {                       // C42: distance to the point itself
             ImVec2 p = uvToScreen(e.p1[0], e.p1[1]);
             d2 = (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y);
-        } else if (e.type == "ellipse" || e.type == "spline" || e.type == "style_spline") {
-            // C42: min distance to a sampled polyline (32-seg ellipse / spline through-points /
-            // style_spline control polygon — the displayed editable polyline, SW-style).
+        } else if (e.type == "ellipse" || !e.pts.empty()) {
+            // Distance to the displayed curve, independent of its editing handles.
             auto seg2 = [&](ImVec2 a, ImVec2 b) {
                 float vx = b.x - a.x, vy = b.y - a.y;
                 float wx = s.x - a.x, wy = s.y - a.y;
@@ -3816,8 +3907,8 @@ void SketchMode::entityBoundaryUV(const SketchEntity& e, std::vector<ImVec2>& ou
             out.push_back(ImVec2(e.center[0] + (e.radius - hw) * std::cos(a),
                                  e.center[1] + (e.radius - hw) * std::sin(a)));
         }
-    } else if (e.type == "spline" || e.type == "style_spline") {
-        for (const auto& q : e.pts) out.push_back(q);
+    } else if (!e.pts.empty()) {
+        out = e.pts;
     }
 }
 
@@ -3873,13 +3964,13 @@ void SketchMode::rebuildRegions() {
         }
     }
 
-    // 2) chainable line/arc edges -> connectivity walk.
+    // 2) Chain lines, arcs and fitted curves by their actual endpoints.
     struct Edge { int idx; std::vector<ImVec2> pts; };   // pts: boundary, pts.front()/back() = ends
     std::vector<Edge> edges;
     for (size_t i = 0; i < ents_.size(); ++i) {
         const auto& e = ents_[i];
         if (e.construction) continue;
-        if (e.type != "line" && e.type != "arc") continue;
+        if (e.type != "line" && e.type != "arc" && e.pts.empty()) continue;
         Edge ed; ed.idx = (int)i; bool cl;
         entityBoundaryUV(e, ed.pts, cl);
         if (ed.pts.size() >= 2) edges.push_back(std::move(ed));
@@ -3893,8 +3984,8 @@ void SketchMode::rebuildRegions() {
         r.poly = edges[s].pts;                       // a..b in natural order
         ImVec2 head = edges[s].pts.front();
         ImVec2 tip = edges[s].pts.back();
-        bool closedLoop = false;
-        while (true) {
+        bool closedLoop = r.poly.size() >= 4 && near2(tip, head);
+        while (!closedLoop) {
             int found = -1; bool rev = false;
             for (size_t j = 0; j < edges.size(); ++j) {
                 if (used[j]) continue;
@@ -4068,9 +4159,12 @@ void SketchMode::entityDragHandles(const SketchEntity& e,
         out.emplace_back(e.id + ".center", ImVec2(e.center[0], e.center[1]));
     } else if (e.type == "point") {
         out.emplace_back(e.id + ".p", ImVec2(e.p1[0], e.p1[1]));
-    } else if (e.type == "spline" || e.type == "style_spline") {
-        for (size_t i = 0; i < e.pts.size(); ++i)
-            out.emplace_back(e.id + ".p" + std::to_string(i), e.pts[i]);
+    } else if (e.type == "ellipse_arc") {
+        out.emplace_back(e.id + ".center", ImVec2(e.center[0], e.center[1]));
+    } else if (!e.pts.empty()) {
+        curveHandles(e, [&](const std::string& id, float u, float v) {
+            out.emplace_back(id, ImVec2(u, v));
+        });
     }
 }
 
@@ -4166,9 +4260,10 @@ void SketchMode::groupDragSnap(float& gu, float& gv) {
             tgts.push_back({e.id + ".center", e.center[0], e.center[1]});
         } else if (e.type == "point") {
             tgts.push_back({e.id + ".p", e.p1[0], e.p1[1]});
-        } else if (e.type == "spline" || e.type == "style_spline") {
-            for (size_t i = 0; i < e.pts.size(); ++i)
-                tgts.push_back({e.id + ".p" + std::to_string(i), e.pts[i].x, e.pts[i].y});
+        } else if (!e.pts.empty()) {
+            curveHandles(e, [&](const std::string& id, float u, float v) {
+                tgts.push_back({id, u, v});
+            });
         }
     }
     // 1) Keypoint coincident snap: closest (dragged keypoint, target) pair in screen space.
@@ -4376,9 +4471,8 @@ void SketchMode::rimDragSnap(const SketchEntity& e, float& r) {
             considerPoint(oe.id + ".center", oe.center[0], oe.center[1]);
         } else if (oe.type == "point") {
             considerPoint(oe.id + ".p", oe.p1[0], oe.p1[1]);
-        } else if (oe.type == "spline" || oe.type == "style_spline") {
-            for (size_t i = 0; i < oe.pts.size(); ++i)
-                considerPoint(oe.id + ".p" + std::to_string(i), oe.pts[i].x, oe.pts[i].y);
+        } else if (!oe.pts.empty()) {
+            curveHandles(oe, considerPoint);
         }
     }
     for (const auto& oe : ents_) {
@@ -5120,6 +5214,8 @@ bool SketchMode::dimHitTest(const ImVec2& s, DimPick& out) const {
             consider(e.id + ".center", e.center[0], e.center[1]);
         } else if (e.type == "point") {
             consider(e.id + ".p", e.p1[0], e.p1[1]);
+        } else if (!e.pts.empty()) {
+            curveHandles(e, consider);
         }
     }
     if (got) return true;
@@ -5803,14 +5899,10 @@ void SketchMode::drawGhosts(AppState& st, const ImVec2& imgMin, const ImVec2& im
                     u = e.center[0] + lx * ca - ly * sa;
                     v = e.center[1] + lx * sa + ly * ca;
                 }, 48);
-            } else if ((e.type == "spline" || e.type == "style_spline") && e.pts.size() >= 2) {
-                // C42/M-1: a "spline" ghosts its SMOOTH curve (Catmull-Rom through-points) so it
-                // doesn't read as sharp-cornered; a "style_spline" ghosts its control polygon.
-                const std::vector<ImVec2>& gp =
-                    (e.type == "spline") ? catmullRomUV(e) : e.pts;
-                for (size_t i = 1; i < gp.size(); ++i) {
+            } else if (e.pts.size() >= 2) {
+                for (size_t i = 1; i < e.pts.size(); ++i) {
                     ImVec2 a, b;
-                    if (uv2s(gp[i - 1].x, gp[i - 1].y, a) && uv2s(gp[i].x, gp[i].y, b))
+                    if (uv2s(e.pts[i - 1].x, e.pts[i - 1].y, a) && uv2s(e.pts[i].x, e.pts[i].y, b))
                         dl->AddLine(a, b, col(pal.sketchInk, 0.55f), 1.5f * ui::uiScale);
                 }
             } else if (e.type == "point") {
@@ -5881,7 +5973,7 @@ void SketchMode::drawGhosts(AppState& st, const ImVec2& imgMin, const ImVec2& im
                             float lx = e.rx * std::cos(a), ly = e.ry * std::sin(a);
                             u = e.center[0] + lx * ca - ly * sa;
                             v = e.center[1] + lx * sa + ly * ca; }, 48);
-                    } else if ((e.type == "spline" || e.type == "style_spline") && e.pts.size() >= 2) {
+                    } else if (e.pts.size() >= 2) {
                         for (size_t i = 1; i < e.pts.size(); ++i) {
                             ImVec2 a, b;
                             if (uv2s(e.pts[i - 1].x, e.pts[i - 1].y, a) && uv2s(e.pts[i].x, e.pts[i].y, b))
@@ -6755,7 +6847,7 @@ bool SketchMode::drawCurvePathPicker(AppState& st, ImGuiIO& io, const ImVec2& im
                     u = e.center[0] + lx * ca - ly * sa;
                     v = e.center[1] + lx * sa + ly * ca;
                 }, 48);
-            } else if ((e.type == "spline" || e.type == "style_spline") && e.pts.size() >= 2) {
+            } else if (e.pts.size() >= 2) {
                 for (size_t i = 1; i < e.pts.size(); ++i) {
                     ImVec2 a, b;
                     if (uv2s(e.pts[i - 1].x, e.pts[i - 1].y, a) && uv2s(e.pts[i].x, e.pts[i].y, b)) {
@@ -7716,17 +7808,18 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             }
             strokePoly(pts);
             dl->AddCircleFilled(uvToScreen(e.center[0], e.center[1]), ctrR, cc);
-        } else if (e.type == "spline" || e.type == "style_spline") {
-            // C42/M-1: an interpolating "spline" draws the SMOOTH curve through its points
-            // (Catmull-Rom), so the viewport matches the geometry the engine sweeps/revolves.
-            // A "style_spline" is a by-poles curve — keep showing its control polygon (the
-            // SolidWorks convention) plus its pole markers.
-            const std::vector<ImVec2>& src =
-                (e.type == "spline") ? catmullRomUV(e) : e.pts;
-            pts.clear(); pts.reserve(src.size());
-            for (const auto& q : src) pts.push_back(uvToScreen(q.x, q.y));
-            strokePoly(pts);
-            for (const auto& q : e.pts) dl->AddCircleFilled(uvToScreen(q.x, q.y), ctrR, cc);
+        } else if (!e.pts.empty()) {
+            pts.clear(); pts.reserve(e.pts.size());
+            for (const auto& q : e.pts) pts.push_back(uvToScreen(q.x, q.y));
+            if (construction) strokePoly(pts);
+            else dl->AddPolyline(pts.data(), (int)pts.size(), cc, ImDrawFlags_None, th);
+            if (!e.controls.empty()) {
+                for (const auto& q : e.controls) dl->AddCircleFilled(uvToScreen(q.x, q.y), ctrR, cc);
+            } else {
+                dl->AddCircleFilled(pts.front(), ctrR, cc);
+                dl->AddCircleFilled(pts.back(), ctrR, cc);
+                dl->AddCircleFilled(uvToScreen(e.center[0], e.center[1]), ctrR, cc);
+            }
         }
     }
 
@@ -7739,7 +7832,12 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         if (!e) continue;
         std::string sub = selh.substr(dot + 1);
         ImVec2 p;
-        if (sub == "p1")          p = uvToScreen(e->p1[0], e->p1[1]);
+        if (!e->pts.empty()) {
+            float u, v;
+            if (!relationPointUV(selh, u, v)) continue;
+            p = uvToScreen(u, v);
+        }
+        else if (sub == "p1")     p = uvToScreen(e->p1[0], e->p1[1]);
         else if (sub == "p2")     p = uvToScreen(e->p2[0], e->p2[1]);
         else if (sub == "center") p = uvToScreen(e->center[0], e->center[1]);
         else if (sub == "p")      p = uvToScreen(e->p1[0], e->p1[1]);
@@ -9554,14 +9652,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     };
                     float a0 = (n >= 4) ? angOf(toolUV_[3]) : 0.0f;
                     float a1 = (n >= 4) ? angOf(ImVec2(su, sv)) : 6.2831853f;
-                    if (a1 < a0) a1 += 6.2831853f;
-                    ImVec2 prev;
-                    for (int i = 0; i <= 64; ++i) {
-                        float t = a0 + (a1 - a0) * (i / 64.0f);
-                        float lx = rx * std::cos(t), ly = ry * std::sin(t);
-                        ImVec2 q = uvToScreen(ctr.x + lx * ca - ly * sa, ctr.y + lx * sa + ly * ca);
-                        if (i) dl->AddLine(prev, q, uCol, pth); prev = q;
-                    }
+                    pl(ellipseArcUV(ctr, rx, ry, rot, a0, a1));
                 }
             } else if (tool_ == SketchTool::Parabola && n >= 1) {
                 ImVec2 focus = toolUV_[0];
@@ -9578,13 +9669,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     auto tOf = [&](ImVec2 q) { return (q.x - vertex.x) * px + (q.y - vertex.y) * py; };
                     float t0 = (n >= 3) ? tOf(toolUV_[2]) : -2.0f * f;
                     float t1 = (n >= 3) ? tOf(ImVec2(su, sv)) : 2.0f * f;
-                    ImVec2 prev;
-                    for (int i = 0; i <= 48; ++i) {
-                        float t = t0 + (t1 - t0) * (i / 48.0f);
-                        float d = t * t / (4.0f * f);    // distance along axis from vertex
-                        ImVec2 q = uvToScreen(vertex.x + ux * d + px * t, vertex.y + uy * d + py * t);
-                        if (i) dl->AddLine(prev, q, uCol, pth); prev = q;
-                    }
+                    pl(parabolaUV(vertex, focus, t0, t1));
                 }
             } else if (tool_ == SketchTool::Conic && n >= 1) {
                 ImVec2 P0 = toolUV_[0];
@@ -9602,19 +9687,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                         rho = L2 > 1e-9f ? ((su - mid.x) * dx + (sv - mid.y) * dy) / L2 : 0.5f;
                         rho = std::fmax(0.01f, std::fmin(0.99f, rho));
                     }
-                    // Rational Bezier conic: B(t)=((1-t)^2 P0 + 2(1-t)t w Apex + t^2 P1)/den,
-                    // den=(1-t)^2 + 2(1-t)t w + t^2, with w = rho/(1-rho).
-                    float w = rho / std::fmax(1e-3f, 1.0f - rho);
-                    ImVec2 prev;
-                    for (int i = 0; i <= 48; ++i) {
-                        float t = i / 48.0f, mt = 1.0f - t;
-                        float b0 = mt * mt, b1 = 2.0f * mt * t * w, b2 = t * t;
-                        float den = b0 + b1 + b2;
-                        float qx = (b0 * P0.x + b1 * apex.x + b2 * P1.x) / den;
-                        float qy = (b0 * P0.y + b1 * apex.y + b2 * P1.y) / den;
-                        ImVec2 q = uvToScreen(qx, qy);
-                        if (i) dl->AddLine(prev, q, uCol, pth); prev = q;
-                    }
+                    pl(conicUV(P0, P1, apex, rho));
                     dl->AddCircle(uvToScreen(apex.x, apex.y), 4.0f, uCol, 12, 1.2f);
                 }
 
@@ -9740,7 +9813,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             } else if ((tool_ == SketchTool::Spline || tool_ == SketchTool::StyleSpline) && n >= 1) {
                 std::vector<ImVec2> pts(toolUV_.begin(), toolUV_.end());
                 pts.push_back(ImVec2(su, sv));
-                pl(pts);
+                pl(splineUV(pts, tool_ == SketchTool::StyleSpline));
                 for (auto& q : pts) dl->AddCircleFilled(uvToScreen(q.x, q.y), toolDotR, uCol);
             }
         }

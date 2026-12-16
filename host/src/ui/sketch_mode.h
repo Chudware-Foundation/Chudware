@@ -113,16 +113,14 @@ struct SketchEntity {
     bool externalPierce = false;
     // Coordinate payload (sketch-plane u,v). Only the fields for `type` are populated.
     float p1[2] = {0, 0}, p2[2] = {0, 0};   // line/slot endpoints; point reuses p1 for "p"
-    float center[2] = {0, 0};               // circle/arc/ellipse/arc_slot
+    float center[2] = {0, 0};               // center, parabola vertex or conic apex
     float radius = 0;
     float start = 0, end = 0;               // arc angles (deg); arc_slot reuses these for a0/a1
     bool ccw = true;
     float width = 0;                        // slot/arc_slot
     float rx = 0, ry = 0, rot = 0;          // ellipse (rot in degrees)
-    std::vector<ImVec2> pts;                // spline solved through-points
-    // Curve cache lives with the entity; source equality guards hash collisions.
-    mutable uint64_t splineHash = 0;
-    mutable std::vector<ImVec2> splineControls, splineSamples;
+    std::vector<ImVec2> pts;                // sampled curve in sketch coordinates
+    std::vector<ImVec2> controls;           // spline through-points or control poles
 };
 
 class SketchMode {
