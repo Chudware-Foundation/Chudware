@@ -67,6 +67,29 @@ TEST_CASE("KiCad status identifies the installed CLI") {
     CHECK(status["libraries"]["footprint"].is_number());
 }
 
+TEST_CASE("fabrication refuses touching saved pours before running KiCad") {
+    Fixture fixture;
+    const auto path = fixture.dir / "short.kicad_pcb";
+    std::ofstream(path) << R"((kicad_pcb (version 20260206) (generator "pcbnew")
+      (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (zone (net "GND") (layer "F.Cu")
+        (polygon (pts (xy 0 0) (xy 4 0) (xy 4 4) (xy 0 4)))
+        (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 4 0) (xy 4 4) (xy 0 4))))
+      (zone (net "VCC") (layer "F.Cu")
+        (polygon (pts (xy 4 0) (xy 8 0) (xy 8 4) (xy 4 4)))
+        (filled_polygon (layer "F.Cu") (pts (xy 4 0) (xy 8 0) (xy 8 4) (xy 4 4))))))";
+    SessionGuard board(path);
+    for (const char* kind : {"gerber", "odb", "ipc2581"}) {
+        try {
+            ecad_export({{"doc_id", board.id}, {"kind", kind}});
+            FAIL("export accepted a short between filled zones");
+        } catch (const OpError& e) {
+            CHECK(e.code == "invalid_op");
+            CHECK(std::string(e.what()).find("touch on different nets") != std::string::npos);
+        }
+    }
+}
+
 TEST_CASE("KiCad BOM keeps the manufacturer part number for each populated reference") {
     if (!kicad_libs::detect().found) {
         MESSAGE("KiCad CLI unavailable; skipping BOM integration case");

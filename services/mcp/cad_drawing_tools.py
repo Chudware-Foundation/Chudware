@@ -1162,6 +1162,29 @@ def _material_matches(source: str, printed: str) -> bool:
     return bool(meaningful) and any(t in printed_norm for t in meaningful)
 
 
+def _text_warning(sheet_id: str, finding: dict, minimum: float) -> str:
+    def location(item: dict) -> str:
+        view = item.get("view_id")
+        ann = item.get("annotation_id")
+        if not view:
+            return "frame"
+        return f"{view}/{ann}" if ann else view
+
+    def label(item: dict) -> str:
+        return f"{location(item)} {item['text']!r}"
+
+    first = f"sheet {sheet_id}: {label(finding['a'])}"
+    if finding["code"] == "text_crossed":
+        line = finding["line"]
+        return f"{first} crossed by {location(line)} line ({line['layer']})"
+    other = label(finding["b"])
+    if finding["code"] == "text_overlap":
+        x, y = finding["overlap_mm"]
+        return f"{first} overlaps {other} by {x:.3g} × {y:.3g} mm"
+    return (f"{first} too tight against {other} "
+            f"({finding['gap_mm']:.3g} mm gap, minimum {minimum:g} mm)")
+
+
 def _drawing_review_summary(full: dict, render: dict,
                             audit_result: Optional[Any] = None) -> dict:
     """Compact sheet-mm inspection payload paired with review_drawing's pixels.
@@ -1170,6 +1193,14 @@ def _drawing_review_summary(full: dict, render: dict,
     true only when the caller supplies a successful ``audit_drawing`` result for this drawing.
     """
     warnings: list[str] = []
+    text_findings = []
+    for page in full.get("sheets") or []:
+        report = page.get("text_clearance") or {}
+        for finding in report.get("findings", []):
+            text_findings.append({"sheet_id": page["id"], **finding})
+            warnings.append(_text_warning(page["id"], finding, report["min_gap_mm"]))
+        if report.get("truncated"):
+            warnings.append(f"sheet {page['id']}: showing the first 100 text conflicts")
     views: list[dict] = []
     seen_warnings: set[str] = set()
     for view in _views_of(full):
@@ -1263,6 +1294,10 @@ def _drawing_review_summary(full: dict, render: dict,
     else:
         ready_reason = "layout, manufacturing coverage, and standards audit all passed"
     next_actions = []
+    if text_findings:
+        next_actions.append(
+            "Use text_findings bbox_mm to separate labels and clear crossing lines. "
+            "Move annotations with edit_drawing_annotation using view_id and annotation_id.")
     if warnings:
         next_actions.append("Fix every layout/title warning, then review_drawing again.")
     if not audit_passed:
@@ -1283,6 +1318,7 @@ def _drawing_review_summary(full: dict, render: dict,
                    ("visible", "hidden", "annotations", "title_block") if k in render},
         "views": views,
         "title_block": title_block,
+        "text_findings": text_findings,
         "warnings": warnings,
         "layout_clean": layout_clean,
         "manufacturing_ready": manufacturing_ready,
@@ -3016,7 +3052,8 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
         try:
             d = _doc(doc_id)
             png = _tmp(".png")
-            rd = cb.call("drawing_render_png", {"doc_id": d, "out_path": png})
+            rd = cb.call("drawing_render_png", {"doc_id": d, "out_path": png,
+                                                  "highlight_text": True})
             if not rd.get("ok") or not os.path.exists(png):
                 raise ValueError(f"Drawing render failed: {rd.get('reason', 'not a drawing doc?')}")
             full = cb.call("drawing_get", {"doc_id": d})
@@ -3089,6 +3126,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 "ambiguous": [row for row in missing if row["status"] == "ambiguous"],
                 "missing_critical": missing_critical,
                 "layout_warnings": layout_warnings,
+                "text_findings": layout["text_findings"],
                 "layout_clean": not layout_warnings,
                 "verdict": "release_ready" if release_ready else "not_release_ready",
             })

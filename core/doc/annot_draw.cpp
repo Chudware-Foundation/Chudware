@@ -1,6 +1,7 @@
 // Shared annotation -> draw-primitives compiler — see annot_draw.h.
 
 #include "doc/annot_draw.h"
+#include "doc/sheet_ink.h"
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,7 @@ struct Draw {
     json arcs = json::array();
     json tris = json::array();
     json texts = json::array();
+    json rich_label;
     json pick;
 
     void seg(P2 a, P2 b) { segments.push_back(pts_json({a, b})); }
@@ -79,10 +81,12 @@ struct Draw {
                              {"align", align}, {"valign", valign}});
     }
     json finish() {
-        return json{{"segments", segments}, {"thick", thick},   {"dashed", dashed},
+        json out = {{"segments", segments}, {"thick", thick},   {"dashed", dashed},
                     {"chain", chain},       {"chain_thick", chain_thick},
                     {"arcs", arcs},         {"tris", tris},     {"texts", texts},
                     {"pick", pick.is_null() ? json(nullptr) : pick}};
+        if (!rich_label.is_null()) out["rich_label"] = rich_label;
+        return out;
     }
 };
 
@@ -256,6 +260,10 @@ void rich_text(Draw& d, P2 pos, const std::string& t, double h, const char* alig
     const double w = text_width(t, h);
     double x = pos[0] - (a == "center" ? w * 0.5 : a == "right" ? w : 0.0);
     const double base = pos[1] - (v == "mid" ? h * 0.5 : v == "top" ? h : 0.0);
+    // A dimension has one value. Keep its unsplit label for clearance checks:
+    // the plain runs below omit stroked symbols such as the leading diameter sign.
+    d.rich_label = {{"pos", {x, base}}, {"h", h}, {"text", t},
+                    {"glyph_start", d.segments.size()}};
     for (const Run& r : runs) {
         if (r.glyph != G_NONE) {
             draw_glyph(d, r.glyph, {x, base}, h);
@@ -1066,8 +1074,10 @@ json build_sheet_frame(const json& sheet, const std::string& units, int sheet_in
     d.rect(fx0, fy0, fx1, fy1, true);
     const double zone_band = 5.0;
     d.rect(fx0 - zone_band, fy0 - zone_band, fx1 + zone_band, fy1 + zone_band);
-    const int nx = std::max(2, (int)std::lround((fx1 - fx0) / 50.0));
-    const int ny = std::max(2, (int)std::lround((fy1 - fy0) / 50.0));
+    // Use pairs of zones so each centring mark falls on a division, never
+    // through the middle number or letter (e.g. zone 3 on landscape A4).
+    const int nx = 2 * std::max(1, (int)std::lround((fx1 - fx0) / 100.0));
+    const int ny = 2 * std::max(1, (int)std::lround((fy1 - fy0) / 100.0));
     const double zw = (fx1 - fx0) / nx, zh = (fy1 - fy0) / ny;
     const double zt = 2.5;  // zone label height
     for (int i = 0; i < nx; ++i) {
@@ -1093,14 +1103,15 @@ json build_sheet_frame(const json& sheet, const std::string& units, int sheet_in
         d.text({fx1 + zone_band * 0.5, ya - zh * 0.5}, letter, zt, "center", "mid");
     }
     const double cxm = (fx0 + fx1) * 0.5, cym = (fy0 + fy1) * 0.5;
+    const auto r = sheet_title_block_rect(W, H);
     d.thick_seg({cxm, fy1 + zone_band}, {cxm, fy1 - 5.0});
-    d.thick_seg({cxm, fy0 - zone_band}, {cxm, fy0 + 5.0});
+    // On narrow sheets the title cell straddles the bottom centring mark.
+    d.thick_seg({cxm, fy0 - zone_band}, {cxm, cxm >= r[0] ? fy0 : fy0 + 5.0});
     d.thick_seg({fx0 - zone_band, cym}, {fx0 + 5.0, cym});
     d.thick_seg({fx1 + zone_band, cym}, {fx1 - 5.0, cym});
 
     // Title block (ISO 7200 field set), lower-right corner inside the frame.
     const json& tb = sheet.value("title_block", json::object());
-    const auto r = sheet_title_block_rect(W, H);
     const double bx = r[0], by = r[1], bw = r[2] - r[0];
     const double k = bw / TB_W;  // narrow sheets compress the block horizontally
     d.rect(r[0], r[1], r[2], r[3], true);
@@ -1426,6 +1437,189 @@ json compile_view_decorations(const json& view) {
 }
 
 double annot_text_width(const std::string& text, double h) { return text_width(text, h); }
+
+// Clip the actual stroke to the open cap rectangle. A diagonal can miss even
+// when its bounding box overlaps. A point contact at the edge is not a crossing.
+static bool crosses_text(P2 p, P2 q, const std::array<double, 4>& box,
+                         const double* pattern, double offset, double length) {
+    if (p == q) return false;
+    double enter = 0, leave = 1;
+    for (size_t axis = 0; axis < 2; ++axis) {
+        const double lo = box[axis] + 1e-8, hi = box[axis + 2] - 1e-8;
+        const double delta = q[axis] - p[axis];
+        if (delta == 0) {
+            if (p[axis] <= lo || p[axis] >= hi) return false;
+            continue;
+        }
+        const double a = (lo - p[axis]) / delta, b = (hi - p[axis]) / delta;
+        enter = std::max(enter, std::min(a, b));
+        leave = std::min(leave, std::max(a, b));
+        if (leave <= enter) return false;
+    }
+    if (!pattern) return true;
+    // Only a painted portion of a dash counts. The phase continues across
+    // polyline vertices, just as in the sheet rasterizer.
+    const bool chain = pattern == kInkChain;
+    const double period = pattern[0] + pattern[1] + (chain ? pattern[2] + pattern[3] : 0);
+    double phase = std::fmod(offset + enter * length, period);
+    for (int i = 0; i < (chain ? 4 : 2); ++i) {
+        if (phase < pattern[i])
+            return i % 2 == 0 || (leave - enter) * length > pattern[i] - phase;
+        phase -= pattern[i];
+    }
+    return true;
+}
+
+json sheet_text_clearance(const json& sheet) {
+    struct Label {
+        std::array<double, 4> box;
+        std::string view, annotation, text;
+        const json* group;
+        bool crossed = false;
+
+        json describe() const {
+            return {{"view_id", view}, {"annotation_id", annotation},
+                    {"text", text}, {"bbox_mm", box}};
+        }
+    };
+    struct Strokes {
+        const json* block;
+        std::string view, annotation;
+    };
+    std::vector<Label> labels;
+    std::vector<Strokes> strokes;
+    double max_width = 0.0;
+    auto collect = [&](const json& owner, const char* key, const std::string& vid,
+                       const std::string& aid, bool grouped) {
+        auto block = owner.find(key);
+        if (block == owner.end()) return;
+        strokes.push_back({&*block, vid, aid});
+        auto add_label = [&](const json& run) {
+            P2 p{};
+            if (!rd2(run, "pos", p) || !run.contains("h") || !run["h"].is_number()) return;
+            const double h = run["h"].get<double>();
+            const std::string text = field_text(run, "text");
+            if (h <= 0 || text.find_first_not_of(" \t\r\n") == std::string::npos) return;
+            const double w = annot_text_width(text, h);
+            max_width = std::max(max_width, w);
+            const auto a = field_text(run, "align"), v = field_text(run, "valign");
+            const double x = p[0] - (a == "center" ? w * 0.5 : a == "right" ? w : 0.0);
+            const double y = p[1] - (v == "mid" ? h * 0.5 : v == "top" ? h : 0.0);
+            labels.push_back({{x, y, x + w, y + h}, vid, aid, text, grouped ? &*block : nullptr});
+        };
+        if (auto rich = block->find("rich_label"); rich != block->end())
+            add_label(*rich);
+        else if (auto runs = block->find("texts"); runs != block->end() && runs->is_array())
+            for (const auto& run : *runs) add_label(run);
+    };
+
+    // The frame and compound symbols control their own internal typography. Table
+    // cells, ordinate values and view markers are independent even within one block.
+    collect(sheet, "frame", "", "", true);
+    if (auto views = sheet.find("views"); views != sheet.end() && views->is_array()) {
+        for (const auto& view : *views) {
+            const auto vid = field_text(view, "view_id");
+            strokes.push_back({&view, vid, ""});
+            collect(view, "draw", vid, "", false);
+            auto anns = view.find("annotations");
+            if (anns == view.end() || !anns->is_array()) continue;
+            for (const auto& ann : *anns) {
+                auto kind = field_text(ann, "kind");
+                if (kind.empty()) kind = field_text(ann, "type");
+                const bool grouped = field_text(ann, "type") != "table" &&
+                                     kind != "ordinate" && kind != "ordinate_dim";
+                collect(ann, "draw", vid, field_text(ann, "id"), grouped);
+            }
+        }
+    }
+
+    // Sweep in paper space. A corner-to-corner gap is Euclidean, so inflating
+    // both axes by the threshold would flag sufficiently separated diagonals.
+    std::stable_sort(labels.begin(), labels.end(), [](const Label& a, const Label& b) {
+        return a.box[0] < b.box[0];
+    });
+    constexpr double eps = 1e-8;
+    constexpr size_t limit = 100;
+    json report = {{"min_gap_mm", TEXT_GAP}, {"findings", json::array()}, {"truncated", false}};
+    auto& findings = report["findings"];
+    for (size_t i = 0; i < labels.size(); ++i) {
+        const auto& a = labels[i];
+        for (size_t j = i + 1; j < labels.size(); ++j) {
+            const auto& b = labels[j];
+            if (b.box[0] - a.box[2] >= TEXT_GAP - eps) break;
+            if (a.group && a.group == b.group) continue;
+            const double dx = std::min(a.box[2], b.box[2]) - b.box[0];
+            const double dy = std::min(a.box[3], b.box[3]) - std::max(a.box[1], b.box[1]);
+            const double gap = std::hypot(std::max(0.0, -dx), std::max(0.0, -dy));
+            if (gap >= TEXT_GAP - eps) continue;
+            // Bound the RPC payload even for thousands of coincident labels.
+            if (findings.size() == limit) {
+                report["truncated"] = true;
+                return report;
+            }
+            const bool overlap = dx > eps && dy > eps;
+            json finding = {{"code", overlap ? "text_overlap" : "text_tight"},
+                            {"gap_mm", gap}, {"a", a.describe()}, {"b", b.describe()}};
+            if (overlap) finding["overlap_mm"] = {dx, dy};
+            findings.push_back(std::move(finding));
+        }
+    }
+    // One representative crossing per label, even for dense projected outlines.
+    // Search only labels whose horizontal extent can reach this segment.
+    auto check_segment = [&](const Strokes& source, const char* key, size_t index,
+                             P2 p, P2 q, const double* pattern, double offset, double length) {
+        auto it = std::lower_bound(labels.begin(), labels.end(),
+            std::min(p[0], q[0]) - max_width,
+            [](const Label& l, double x) { return l.box[0] < x; });
+        for (; it != labels.end() && it->box[0] < std::max(p[0], q[0]); ++it) {
+            if (it->crossed || it->box[2] <= std::min(p[0], q[0]) ||
+                it->box[3] <= std::min(p[1], q[1]) || it->box[1] >= std::max(p[1], q[1]) ||
+                !crosses_text(p, q, it->box, pattern, offset, length)) continue;
+            // Diameter slashes and other symbol strokes belong to the label.
+            if (it->group == source.block && it->group->contains("rich_label") &&
+                index >= it->group->at("rich_label").value("glyph_start", size_t(0))) continue;
+            if (findings.size() == limit) {
+                report["truncated"] = true;
+                return false;
+            }
+            it->crossed = true;
+            findings.push_back({{"code", "text_crossed"}, {"a", it->describe()},
+                {"line", {{"view_id", source.view}, {"annotation_id", source.annotation},
+                          {"layer", key}, {"segment_mm", {p, q}}}}});
+        }
+        return true;
+    };
+    for (const auto& source : strokes) {
+        const json& block = *source.block;
+        for (const char* key : {"visible", "thick", "segments", "hatch",
+                                "hidden", "dashed", "chain", "chain_thick"}) {
+            auto lines = block.find(key);
+            if (lines == block.end() || !lines->is_array()) continue;
+            const std::string layer(key);
+            const double* pattern = layer == "hidden" || layer == "dashed" ? kInkDash :
+                layer == "chain" || layer == "chain_thick" ? kInkChain : nullptr;
+            for (size_t index = 0; index < lines->size(); ++index) {
+                const auto& line = (*lines)[index];
+                if (!line.is_array()) continue;
+                P2 p{};
+                bool have_point = false;
+                double offset = 0;
+                for (const auto& pt : line) {
+                    if (!pt.is_array() || pt.size() < 2 || !pt[0].is_number() ||
+                        !pt[1].is_number()) continue;
+                    const P2 q{pt[0].get<double>(), pt[1].get<double>()};
+                    if (!have_point) { p = q; have_point = true; continue; }
+                    const double length = pattern ? len(sub(q, p)) : 0;
+                    if (!check_segment(source, key, index, p, q, pattern, offset, length))
+                        return report;
+                    offset += length;
+                    p = q;
+                }
+            }
+        }
+    }
+    return report;
+}
 
 json compile_hatch(const json& polygon, const json& style) {
     Draw d;

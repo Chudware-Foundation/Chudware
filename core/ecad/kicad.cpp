@@ -1925,6 +1925,11 @@ json import_kicad_pcb(const std::string& source) {
                      {"fill", fill_style},
                      {"thermal", {{"gap", thermal_gap}, {"spoke_width", thermal_width}}},
                      {"filled_polys", filled}});
+            if (const json* priority = find(child, "priority"); priority && priority->size() > 1) {
+                const double value = f64((*priority)[1]);
+                if (value >= 0 && value <= 2147483647 && std::floor(value) == value)
+                    doc["zones"].back()["priority"] = static_cast<int>(value);
+            }
         } else if (ct == "gr_line") {
             std::string layer = "Dwgs.User";
             if (const json* ln = find(child, "layer"); ln && ln->size() > 1)

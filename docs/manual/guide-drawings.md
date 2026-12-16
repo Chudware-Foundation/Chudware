@@ -49,6 +49,16 @@ DELIVERABLES (export_drawing)
   - DWG (AutoCAD R2000, written natively): the same layers/colors/text, DASHED/CENTER
     linetypes and aligned text.
   - SVG: editable paths and real text. PNG review raster via review_drawing.
+  - review_drawing highlights overlaps and crossed text in red and tight gaps in amber.
+    review_drawing and audit_drawing return text_findings for every sheet. text_overlap
+    reports the shared width and height, text_tight reports a gap under 1 mm (including
+    touching edges), and text_crossed identifies a straight stroke through the lettering.
+    Use bbox_mm [left, bottom, right, top] and the sheet, view and annotation IDs to
+    reposition labels with edit_drawing_annotation, then review again. Frame and view
+    labels have no annotation ID. These estimates use the drawing's paper font metrics.
+  - If a model reference breaks, the sheet shows STALE in place of the measurement.
+    Export stops on that sheet. Restore the reference or remove and recreate the annotation
+    using its sheet, view and annotation IDs. Review the corrected drawing before retrying.
   - A non-release draft may be exported after review without audit; identify it as a draft.
     For release, audit_drawing against real manufacturing requirements; empty specs refuse.
     It also derives bore and feature-dimension requirements from the live model, audits every

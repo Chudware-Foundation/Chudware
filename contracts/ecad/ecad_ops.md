@@ -148,3 +148,11 @@ The earlier `sch_import_kicad` import-as-foreign-format description is supersede
 KiCad schematic files are the document of record and normal project/file access uses
 `ecad_open` / `ecad_save`. The MCP import/export tools follow those open/save semantics;
 the in-house canvas is a read-only preview, not an op-submitting editor.
+
+## Native copper pours (additive)
+
+`pcb_add_zone` and `pcb_edit_zone` accept an optional `priority` from 0 to 2147483647.
+The default is 0. On native boards, higher priorities fill first and ties use board
+order. On the same layer, different nets keep the largest applicable board, net-class
+or zone clearance. Refilling discards old copper before applying these rules.
+Gerber, ODB++ and IPC-2581 export refuse touching different-net pours with `invalid_op`.

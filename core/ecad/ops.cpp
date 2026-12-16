@@ -2137,6 +2137,12 @@ void op_pcb_delete_via(json& doc, const json& op, int index, json& id_map) {
     doc["vias"] = kept;
 }
 
+void check_zone_priority(const json& op, int index) {
+    if (op.contains("priority") && (!op["priority"].is_number_integer() ||
+        op["priority"] < 0 || op["priority"] > 2147483647))
+        throw invalid(index, "zone priority must be a nonnegative 32-bit integer");
+}
+
 void op_pcb_add_zone(json& doc, const json& op, int index, json& id_map) {
     require_pcb(doc, index);
     if (!op.contains("net") || !op["net"].is_string() || op["net"].get<std::string>().empty())
@@ -2157,6 +2163,8 @@ void op_pcb_add_zone(json& doc, const json& op, int index, json& id_map) {
     if (!schema::zone_fills().count(zone["fill"].get<std::string>()))
         throw invalid(index, "zone fill must be one of [hatch, solid]");
     if (op.contains("thermal") && !op["thermal"].is_null()) zone["thermal"] = op["thermal"];
+    check_zone_priority(op, index);
+    if (op.contains("priority")) zone["priority"] = op["priority"];
     doc["zones"].push_back(zone);
     id_map["$" + std::to_string(index)] = zid;
 }
@@ -2172,13 +2180,14 @@ void op_pcb_edit_zone(json& doc, const json& op, int index, json& id_map) {
     if (op.contains("patch") && op["patch"].is_object()) {
         p = op["patch"];
     } else {
-        for (const char* k : {"net", "layer", "polygon", "clearance", "fill", "thermal"})
+        for (const char* k : {"net", "layer", "polygon", "clearance", "fill", "thermal", "priority"})
             if (op.contains(k)) p[k] = op[k];
     }
     if (p.contains("net") && !p["net"].is_null()) require_net(doc, p["net"], index);
     if (p.contains("fill") && !p["fill"].is_null() &&
         !schema::zone_fills().count(p["fill"].get<std::string>()))
         throw invalid(index, "zone fill must be one of [hatch, solid]");
+    check_zone_priority(p, index);
     zone->erase("filled_polys");
     patch(*zone, p);
 }

@@ -2035,8 +2035,10 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
                 stored_sheet->value("title_block", json::object());
             cached_sheet["frame"] =
                 compile_sheet_frame(cached_sheet, units, sheet_index, sheet_count);
-            if (!cached_sheet.contains("views") || !cached_sheet["views"].is_array())
+            if (!cached_sheet.contains("views") || !cached_sheet["views"].is_array()) {
+                cached_sheet.erase("text_clearance");
                 continue;
+            }
             for (json& cached_view : cached_sheet["views"]) {
                 const std::string view_id =
                     cached_view.value("view_id", std::string());
@@ -2063,6 +2065,7 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
                         annotation["draw"] = compile_annotation(annotation, units);
                     }
             }
+            cached_sheet["text_clearance"] = sheet_text_clearance(cached_sheet);
         }
         return frozen;
     }
@@ -2149,6 +2152,7 @@ json drawing_get_locked_unsafe(const std::string& doc_id,
                          {"annotations", overlay_annotations}, {"bbox", json(nullptr)}});
             sh_out["tables"] = tables_out;
             sh_out["views"] = views_out;
+            sh_out["text_clearance"] = sheet_text_clearance(sh_out);
             sheets_out.push_back(std::move(sh_out));
         }
     return json{
@@ -3513,6 +3517,15 @@ json drawing_set_annotation(const std::string& doc_id, const std::string& view_i
     std::string ov = updated.value("text_override", std::string());
     std::string type = updated.value("type", std::string());
     std::string kind = updated.value("kind", std::string());
+    // Moving a free note to resolve a conflict must not leave a leader running
+    // back through the old label. Preserve the anchors of actual leadered notes.
+    if (type == "note" && patch.contains("pos") && ann->contains("pos") &&
+        ann->contains("a") && (*ann)["a"] == (*ann)["pos"] &&
+        !ann->contains("model_anchors")) {
+        updated["a"] = updated["pos"];
+        if (ann->contains("b") && (*ann)["b"] == (*ann)["pos"])
+            updated["b"] = updated["pos"];
+    }
     if (is_numeric_dim(type, kind) || kind == "chamfer") {
         updated["overridden"] = !ov.empty();
         updated["text"] = !ov.empty() ? ov :

@@ -3886,6 +3886,21 @@ Worker RPC contract revision 2.10. The wire protocol major remains 2.
 - Verification still rebuilds on a private copy. The foreground edit and
   revision guards in revision 2.9 still apply.
 
+## Drawing text clearance (append-only, 2026-12-15)
+
+Each projected `drawing_get` sheet adds `text_clearance` with `min_gap_mm`,
+`findings` (up to 100 per sheet) and `truncated`. A label carries `view_id`,
+`annotation_id` (empty when inapplicable), `text` and `bbox_mm` in left, bottom,
+right, top order. The draw block may include `rich_label` for an unsplit value
+containing stroked symbols.
+
+- `text_overlap` and `text_tight` identify labels `a` and `b` and their `gap_mm`.
+  An overlap adds `overlap_mm` (width and height). A gap below 1 mm is tight.
+- `text_crossed` identifies label `a` and a representative `line` with view and
+  annotation IDs, layer and `segment_mm` endpoints.
+- `drawing_render_png` accepts optional `highlight_text` (default false) for
+  review overlays. The flag leaves document data and vector exports unchanged.
+
 ## Composite panel analysis (append-only)
 
 `composite_layup` routes to the native mechanical dispatcher. It takes no document
