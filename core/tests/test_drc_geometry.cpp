@@ -179,6 +179,15 @@ TEST_CASE("final zone fill survives response compilation and session state") {
     const json filled = ecad_fill_zones(id, nullptr, placed["revision"].get<long>());
     CHECK(filled["tree"]["zones"][0]["filled_polys"] == expected);
     CHECK(ecad_session_doc(id)["zones"][0]["filled_polys"] == expected);
+    CHECK(!filled.contains("warnings"));
+
+    b["outline"] = json{{"closed", true}, {"shapes", json::array({json{
+        {"type", "circle"}, {"center", json::array({50.0, 50.0})}, {"radius", 5.0}}})}};
+    const json moved = ecad_swap_doc(id, b, filled["revision"].get<long>(), json::array());
+    const json none = ecad_fill_zones(id, nullptr, moved["revision"].get<long>());
+    CHECK(none["fill_summary"]["zones_filled"] == 0);
+    REQUIRE(none["warnings"].size() == 1);
+    CHECK(none["warnings"][0].get<std::string>().find("has no copper") != std::string::npos);
     ecad_close(id);
 }
 

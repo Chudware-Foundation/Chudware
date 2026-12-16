@@ -36,7 +36,7 @@ namespace {
 // These are import budgets, not cache/geometry identity: ordinary KiCad trees are
 // shallow, but libraries and routed boards can contain many nodes.
 constexpr std::size_t kMaxInputBytes = 64 * 1024 * 1024;
-constexpr std::size_t kMaxNodes = 1000000;
+constexpr std::size_t kMaxNodes = 4000000;
 constexpr std::size_t kMaxDepth = 128;
 
 std::vector<std::string> tokenize(const std::string& text) {

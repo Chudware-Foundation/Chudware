@@ -784,8 +784,8 @@ json compile_field(json& doc, bool refresh_zone_fill = true) {
                                         : (doc.contains("zones") && doc["zones"].is_array()
                                                ? static_cast<int>(doc["zones"].size()) : -1);
         if (zfilled >= 0) out["stats"]["zones_filled"] = zfilled;
-        out["drc"] = run_drc(doc);
         out["ratsnest"] = ratsnest(doc);
+        out["drc"] = run_drc(doc, out["ratsnest"]);
         out["stats"]["nets"] = doc.contains("nets") && doc["nets"].is_array() ? doc["nets"].size() : 0;
         out["stats"]["unrouted"] = out["ratsnest"].size();
     }
@@ -1939,6 +1939,7 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
     };
     int zones = 0, filled = 0, polys = 0;
     double area = 0.0;
+    json warnings = json::array();
     if (filled_board.contains("zones") && filled_board["zones"].is_array()) {
         zones = (int)filled_board["zones"].size();
         for (const json& z : filled_board["zones"]) {
@@ -1946,6 +1947,12 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
                                  ? z["filled_polys"]
                                  : json::array();
             if (!fp.empty()) ++filled;
+            else
+                warnings.push_back("zone " + z.value("id", std::string()) + " (net " +
+                                   z.value("net", json()).dump() + ", " +
+                                   z.value("layer", std::string()) +
+                                   ") has no copper: nothing of it is left inside the board "
+                                   "outline and clear of other nets");
             polys += (int)fp.size();
             for (const json& poly : fp) area += poly_area(poly);
         }
@@ -1955,7 +1962,7 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
     json summary = {{"zones", zones}, {"zones_filled", filled}, {"polygons", polys},
                     {"copper_area_mm2", rounded}};
 
-    json resp = swap_doc_locked(s, filled_board, base_revision, json::array(), false);
+    json resp = swap_doc_locked(s, filled_board, base_revision, warnings, false);
     resp["fill_summary"] = summary;
     resp["doc_id"] = doc_id;
     return resp;

@@ -583,7 +583,9 @@ std::vector<FilledZonePolygon> filled_zone_polygons(const json& board) {
 bool point_in_polygon(const Point& point, const FilledZonePolygon& polygon) {
     if (!boxes_near(point, point, polygon.lo, polygon.hi, kEps)) return false;
     for (const PolygonEdge& edge : polygon.edges)
-        if (point_seg_dist(point, edge.first, edge.second) <= kEps) return true;
+        if (boxes_near(point, point, edge_lo(edge), edge_hi(edge), kEps) &&
+            point_seg_dist(point, edge.first, edge.second) <= kEps)
+            return true;
 
     bool inside = false;
     size_t previous = polygon.points.size() - 1;
@@ -645,7 +647,7 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
 
     bool interior_overlap = false;
     for (const Point& point : polygon.points)
-        if (point_in_shape(point, shape)) {
+        if (boxes_near(point, point, lo, hi, reach) && point_in_shape(point, shape)) {
             interior_overlap = true;
             break;
         }
@@ -956,6 +958,7 @@ json ratsnest(const json& board) {
                 const std::string key = "Z:" + std::to_string(i);
                 for (const auto& r : terms)
                     if (r.layers.count(pour.layer) && !r.shape.kind.empty() &&
+                        uf.find("T:" + r.id) != uf.find(key) &&
                         polygon_shape_distance(pour, r.shape, kTouch) <= kTouch)
                         uf.uni("T:" + r.id, key);
                 for (const auto& seg : segs) {
@@ -1076,7 +1079,9 @@ json ratsnest(const json& board) {
     return out;
 }
 
-json run_drc(const json& board) {
+json run_drc(const json& board) { return run_drc(board, ratsnest(board)); }
+
+json run_drc(const json& board, const json& airwires) {
     json out = json::array();
     if (!schema::is_board(board)) return out;
 
@@ -1362,7 +1367,7 @@ json run_drc(const json& board) {
     }
 
     // unrouted (one warning per ratsnest airwire)
-    for (const auto& air : ratsnest(board)) {
+    for (const auto& air : airwires) {
         double p1x = air["p1"][0].get<double>(), p1y = air["p1"][1].get<double>();
         double p2x = air["p2"][0].get<double>(), p2y = air["p2"][1].get<double>();
         std::string net = air["net"].get<std::string>();
