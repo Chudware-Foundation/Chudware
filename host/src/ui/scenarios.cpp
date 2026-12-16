@@ -9306,6 +9306,8 @@ void uxQualityTick(AppState& st) {
         uxNext(209, 8); return;
     }
     case 209:
+        if (!uxCheck("first_sketch_viewport_ready", !ui::tabModelLoading(st),
+                     {{"revision", st.docMirror.revision()}, {"has_mesh", st.hasDocMesh}})) return;
         if (!uxContext(st, "sketch2d", {{"sketch_new", false}, {"sk_line", true},
                 {"sk_fix", false}, {"sk_construction", false}, {"sk_convert_ent", true},
                 {"sk3d_line", false}})) return;

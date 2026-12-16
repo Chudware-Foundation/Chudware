@@ -32,6 +32,7 @@
 #include "widgets/kit.h"     // ui::kit::primaryButton/dangerButton — the one commit/cancel pair
 
 #include "../core/app_state.h"
+#include "../core/engine_events.h"
 
 #include "../renderer.h"
 #include "../render/id_pass.h"
@@ -464,12 +465,8 @@ static void drawAiActivityBadge(ImVec2 vr0, ImVec2 vr1, const std::string& statu
 // ---- Tab-switch loading state ------------------------------------------------------
 // Clicking a document tab whose model isn't loaded yet wipes the scene (unloadDocMesh) and then
 // stays silent while the async doc_activate + aicm mesh load run — the click reads as dropped.
-// tabModelLoading() derives "the ACTIVE part/asm tab's model is still on its way" from existing
-// AppState state only (no new fields), and drawTabLoadingOverlay() dims the 3D band with a frosted
-// glass scrim + centered brand mark and busy label until the real mesh commits. The overlay
-// self-clears the frame drainMeshLoads() commits (hasDocMesh flips true and the session's
-// cachedDocMesh fills).
-static bool tabModelLoading(const AppState& st) {
+// The overlay covers the active tab only during activation or a live mesh load.
+bool tabModelLoading(const AppState& st) {
     if (st.activeTab < 0 || st.activeTab >= (int)st.docTabs.size()) return false;
     const AppState::DocTab& tab = st.docTabs[st.activeTab];
     // Drawing/Schematic/PCB tabs own the central canvas themselves — 3D viewport only.
@@ -491,13 +488,11 @@ static bool tabModelLoading(const AppState& st) {
     // in-flight activation is THIS tab's. A warm/loaded active tab always has a matching mirror,
     // so a background tab's in-flight activation never trips this.
     if (st.activationInFlight && st.docMirror.docId() != tab.docId) return true;
-    // Activation landed (mirror adopted, aicm parked on the session); the loader thread is
-    // parsing and drainMeshLoads hasn't committed yet. Blank/empty docs never reach this: no
-    // aicm is parked for them, and the empty-doc commit fills cachedDocMesh immediately.
-    if (!st.hasDocMesh && st.docMirror.docId() == tab.docId && tab.session &&
-        !tab.session->cachedAicmPath.empty() && !tab.session->cachedDocMesh)
-        return true;
-    return false;
+    // A first sketch can park a tessellation path without scheduling an upload.
+    // A failed or deferred load can also leave that path behind. Only the loader
+    // knows whether a mesh for the displayed revision is actually on its way.
+    return st.docMirror.docId() == tab.docId &&
+           core::docMeshLoading(tab.docId, st.docMirror.revision());
 }
 
 static void drawTabLoadingOverlay(AppState& st, const ImVec2& vr0, const ImVec2& vr1,

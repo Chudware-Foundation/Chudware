@@ -1538,6 +1538,10 @@ void meshCatchupStarted(const std::string& docId, int revision) {
     tessCatchup.loading(docId, revision);
 }
 
+bool docMeshLoading(const std::string& docId, int revision) {
+    return tessCatchup.isLoading(docId, revision);
+}
+
 void forgetDocMesh(const std::string& docId) {
     tessCatchup.forget(docId);
 }

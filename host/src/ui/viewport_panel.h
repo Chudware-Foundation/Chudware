@@ -39,4 +39,7 @@ void claimViewportHoverFace(uint32_t bodyId, uint32_t faceId);
 // false before the viewport has drawn.
 bool viewportClearRect(ImVec2& outMin, ImVec2& outMax);
 
+// Whether the active model tab needs a loading overlay over its empty viewport.
+bool tabModelLoading(const AppState& st);
+
 }  // namespace ui
