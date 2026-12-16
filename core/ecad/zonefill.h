@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 #include <string>
+#include <vector>
 
 namespace chudware::ecad {
 
@@ -19,14 +20,16 @@ nlohmann::json fill_zone(const nlohmann::json& board, const nlohmann::json& zone
                          double resolution = kZoneFillDefaultResolution);
 
 // Deep copy of `board` with every copper zone's filled_polys recomputed.
-// With `keep_kicad`, a zone read from KiCad keeps the fill it has and the others pour around it.
+// With `keep_filled`, zones read from KiCad and zones that have copper keep it, and the others
+// pour around them.
 nlohmann::json fill_zones(const nlohmann::json& board,
                           double resolution = kZoneFillDefaultResolution,
-                          bool keep_kicad = false);
+                          bool keep_filled = false);
 
 // A priority tie goes to the first zone here but not in KiCad, and can bury a small pour under
 // a plane. Raise priorities until `zone_id` ties with no zone of another net that it may
-// overlap, the smaller one on top, keeping every order that was already set.
-void settle_zone_priority(nlohmann::json& board, const std::string& zone_id);
+// overlap, the smaller one on top, keeping every order that was already set. Zones without a net are left out. Returns the ids of
+// the zones it raised.
+std::vector<std::string> settle_zone_priority(nlohmann::json& board, const std::string& zone_id);
 
 }  // namespace chudware::ecad

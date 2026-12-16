@@ -735,15 +735,18 @@ void push_undo(Session& s) {
 // engine/ecad/session.py::_INTERACTIVE_FILL_RESOLUTION.
 constexpr double kInteractiveFillResolution = 0.25;
 
-// Refresh native zones for interactive feedback. Imported KiCad fills stay
-// untouched until an explicit ecad_fill_zones request.
+// Refresh zones for interactive feedback. On a board with KiCad zones, copper stays as it is
+// until an explicit ecad_fill_zones request: KiCad filled it, and this coarser grid would lose
+// narrow pours.
 int fill_zones_into(json& doc, double resolution) {
     if (!doc.contains("zones") || !doc["zones"].is_array() || doc["zones"].empty()) return -1;
     const auto& zones = doc["zones"];
     if (std::all_of(zones.begin(), zones.end(),
                     [](const json& zone) { return zone.contains("kicad_extra"); }))
         return static_cast<int>(zones.size());
-    json filled = fill_zones(doc, resolution, true);
+    const bool kicad = std::any_of(zones.begin(), zones.end(), [](const json& zone) {
+        return zone.contains("kicad_extra"); });
+    json filled = fill_zones(doc, resolution, kicad);
     std::map<json, json> by_id;
     if (filled.contains("zones") && filled["zones"].is_array()) {
         for (const auto& z : filled["zones"])
@@ -1947,7 +1950,7 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
                                  ? z["filled_polys"]
                                  : json::array();
             if (!fp.empty()) ++filled;
-            else
+            else if (z.value("net", json()).is_string() && z["net"] != "")
                 warnings.push_back("zone " + z.value("id", std::string()) + " (net " +
                                    z.value("net", json()).dump() + ", " +
                                    z.value("layer", std::string()) +
