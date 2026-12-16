@@ -348,7 +348,9 @@ int main(int argc, char** argv) {
     const HWND window = testWindow();
     if (mode == "restarted") {
         Browser browser(window, "vendor-one", {});
-        auto jar = cookies(browser);
+        bool ok = false;
+        auto jar = cookies(browser, &ok);
+        check(ok, "the restarted profile exports successfully");
         check(jar.count("kept") == 1 && jar.count("plain") == 1, "cookies survive a restart");
         check(jar.count("session") == 0, "session cookies do not");
         return failures;
@@ -369,6 +371,7 @@ int main(int argc, char** argv) {
         testDownload(browser, site, root / "downloads", path, ok);
         testCrash(browser, site);
     }
+    HANDLE profileProcess = nullptr;
     {
         Browser one(window, "vendor-one", {}), two(window, "vendor-two", {});
         one.navigate(site.url("/cookies"));
@@ -388,6 +391,19 @@ int main(int argc, char** argv) {
               "a session cookie exports as one");
         check(jar["plain"].sameSite == "lax" && !jar["plain"].httpOnly, "an unset policy exports as the browser's default");
         check(profileExists("vendor-one") && !profileExists("vendor-three"), "used profiles are found on disk");
+        // Both profiles share one runtime. Observe this instance while its
+        // controller is still live, before the last page starts closing.
+        UINT32 pid = 0;
+        if (one.impl().top() && SUCCEEDED(one.impl().top()->web->get_BrowserProcessId(&pid)))
+            profileProcess = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        check(profileProcess != nullptr, "the profile process can be observed");
+    }
+    // Closing the last controller is asynchronous. Starting another client
+    // while the old process still owns the folder is not a cold restart.
+    if (profileProcess) {
+        check(waitFor([&] { return WaitForSingleObject(profileProcess, 0) == WAIT_OBJECT_0; }),
+              "the previous browser process exits before restart");
+        CloseHandle(profileProcess);
     }
     check(child(L"restarted") == 0, "restart");
     check(child(L"missing") == 0, "missing runtime");
