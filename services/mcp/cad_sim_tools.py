@@ -36,6 +36,7 @@ from .cad_common import (
     collect_durable,
     collect_durable_terminal,
     register_durable_collector,
+    register_durable_terminal,
     solve_durable_or_handoff,
     _tmp,
     _SID_RE,
@@ -4264,6 +4265,37 @@ def _save_composite_vtu(result: dict, path: str) -> None:
     result["vtu_path"] = path
 
 
+_COMPOSITE_KIND = "fea_composite"
+
+
+def _collect_job_composite(st: dict, raw: dict) -> dict:
+    """COLLECT stage: stamp the CAD source and write the optional VTU in the parent."""
+    meta = st.get("meta") or {}
+    result = dict(raw)
+    result["provenance"] = {**(result.get("provenance") or {}), "geometry": meta.get("geometry")}
+    vtu_path = meta.get("vtu_path")
+    if vtu_path:
+        _save_composite_vtu(result, vtu_path)
+        if not meta.get("detail"):
+            for field in ("nodes", "elements", "interface_points"):
+                result.pop(field, None)
+    return result
+
+
+def _collect_unfinished_composite(st: dict, reply: Optional[dict]) -> dict:
+    """Terminal hook: keep the solver's own refusal (code, failed_factor, history)."""
+    state = str(st.get("state"))
+    if reply is None:
+        return {"ok": False, "job_id": st.get("job_id"), "state": state,
+                "error": st.get("error") or f"composite solve {state}"}
+    return {**reply, "ok": False, "job_id": st.get("job_id"), "state": state,
+            "error": reply.get("error") or st.get("error") or f"composite solve {state}"}
+
+
+register_durable_collector(_COMPOSITE_KIND, _collect_job_composite)
+register_durable_terminal(_COMPOSITE_KIND, _collect_unfinished_composite)
+
+
 def register_cad_sim_tools(mcp: FastMCP) -> None:
     """CAD simulation MCP tools (split out of cad_tools.py): run_fea_* + run_cfd_*."""
 
@@ -4288,7 +4320,6 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         mesh: Optional[dict] = None,
         detail: bool = False,
         vtu_path: Optional[str] = None,
-        job_id: str = "",
     ) -> str:
         """Solve 3D orthotropic solids with progressive ply damage and cohesive delamination.
 
@@ -4300,6 +4331,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         tangent. Constraints and loads use model-frame box_mm. See cad_guide('composite_fea')
         for units, refinement and a complete example. detail adds raw fields. vtu_path
         exports the final ply and interface fields for visualization.
+        The solve runs in its own process. A run longer than the reply budget returns a
+        job_id: poll get_job(job_id) and stop it with sim_cancel(job_id).
         """
         try:
             if sum(x is not None for x in (skin_faces, mesh_size_mm, mesh)) != 1:
@@ -4327,17 +4360,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 source = {"kind": "inline"}
             study = {"mesh": mesh, "plies": plies, "reference": reference, "constraints": constraints,
                      "loads": loads, "interfaces": interfaces, "load_factors": load_factors,
-                     "delta_t_c": delta_t_c, "custom_cards": custom_cards, "detail": detail or bool(vtu_path),
-                     "job_id": job_id}
-            result = cb.call("sim_run_composite", {"study": {k: v for k, v in study.items() if v is not None}})
-            if result.get("ok"):
-                result["provenance"]["geometry"] = source
-                if vtu_path:
-                    _save_composite_vtu(result, vtu_path)
-                    if not detail:
-                        for field in ("nodes", "elements", "interface_points"):
-                            result.pop(field, None)
-            return _dumps(result)
+                     "delta_t_c": delta_t_c, "custom_cards": custom_cards, "detail": detail or bool(vtu_path)}
+            payload = {"method": "sim_run_composite",
+                       "params": {"study": {k: v for k, v in study.items() if v is not None}}}
+            meta = {"analysis": _COMPOSITE_KIND, "geometry": source, "vtu_path": vtu_path,
+                    "detail": detail}
+            return _dumps(solve_durable_or_handoff(_COMPOSITE_KIND, "core_rpc", payload, meta))
         except Exception as e:
             return _err(e)
 

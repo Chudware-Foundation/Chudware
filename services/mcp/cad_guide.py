@@ -2008,6 +2008,8 @@ def cad_guide_text(topic: str = "") -> str:
             "For custom_cards see cad_guide('composites') and add E3_mpa, G13_mpa, G23_mpa, nu13, "
             "nu23, Zt_mpa, Zc_mpa, S13_mpa, S23_mpa and (thermal) alpha3_ppm_k. "
             "Inspect history, reactions, ply_peaks and interface_peaks. detail=True returns fields. "
+            "The solve runs in its own process: a long run returns a job_id for get_job, and "
+            "sim_cancel(job_id) stops it. "
             "Repeat at finer mesh and smaller increments. Check actual ply and interface tests."
         )
     if topic in ("composites", "composite", "composite_layup", "laminate", "layup"):

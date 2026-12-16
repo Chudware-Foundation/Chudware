@@ -60,7 +60,9 @@ Choose exactly one geometry input. The first two take an optional `doc_id`.
   sweep settings inside `mesh` for an explicit tool surface.
 
 Native RPC `sim_run_composite` receives `{"study":{...}}` with the explicit `mesh`
-and solver inputs. The MCP adapter handles CAD conversion and file export. Use
+and solver inputs. The MCP adapter handles CAD conversion and file export, and runs
+the RPC as a durable simulation job in its own process. A solve that outlasts the
+reply budget returns a `job_id` for `get_job`, and `sim_cancel` terminates it. Use
 one face-connected mesh up to 100,000 tet4 cells, subject to the memory budget.
 Inspect offsets for global self-intersection. Local fold and connectivity checks
 cannot detect every overlap. Use a conforming volume for sharp corners, ply
@@ -122,7 +124,7 @@ Each increment reassembles and solves the 3D equilibrium equations until the
 maximum damage change is at most 1e−9 and the normalized free residual is at most
 1e−7. The iteration limit is 100. Check `ok` before using results. Nonconvergence
 and loss of capacity include the failed factor and earlier converged history.
-Use `job_id` for cancellation.
+Native callers pass `job_id` for cancellation through the `sim_cancel` RPC.
 
 Success returns `schema=aicad.composite_fea/1`, mesh counts, mass, material sources,
 solver provenance, reactions per constraint in N, peaks and increment history.

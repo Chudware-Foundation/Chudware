@@ -3913,4 +3913,5 @@ family. No worker protocol major change.
 `sim_run_composite` takes a single `study` object with an explicit mesh. It runs in the
 native simulation lane with actor-scoped run permission, returns
 [`aicad.composite_fea/1`](composite_fea.md), and accepts a `job_id` for `sim_cancel`.
-CAD extraction and optional VTU export belong to the `run_fea_composite` MCP tool.
+CAD extraction and optional VTU export belong to the `run_fea_composite` MCP tool,
+which runs this method as a durable `core_rpc` simulation job.
