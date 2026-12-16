@@ -611,8 +611,9 @@ static void parseEntities(const nlohmann::json& res, std::vector<SketchEntity>& 
         se.ry = e.value("ry", 0.0f);
         se.rot = e.value("rot", 0.0f);
         se.pts.clear();                       // C42: spline through-points
-        if (e.contains("points") && e["points"].is_array())
-            for (const auto& q : e["points"])
+        const char* samples = se.type == "eq_curve" ? "samples" : "points";
+        if (e.contains(samples) && e[samples].is_array())
+            for (const auto& q : e[samples])
                 if (q.is_array() && q.size() == 2)
                     se.pts.push_back(ImVec2(q[0].get<float>(), q[1].get<float>()));
         if (se.type == "arc_slot") {   // arc_slot stores spine angles as a0/a1 (CCW)
@@ -622,6 +623,47 @@ static void parseEntities(const nlohmann::json& res, std::vector<SketchEntity>& 
         }
         out.push_back(std::move(se));
     }
+}
+
+// A sketch is redrawn far more often than it changes. Keep the bounds in
+// sketch coordinates and apply the current plane frame when the view asks.
+static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities) {
+    constexpr float D2R = 3.14159265f / 180.0f;
+    float u0 = 1e30f, v0 = 1e30f, u1 = -1e30f, v1 = -1e30f;
+    auto include = [&](float u, float v, float margin = 0.0f) {
+        u0 = std::min(u0, u - margin); u1 = std::max(u1, u + margin);
+        v0 = std::min(v0, v - margin); v1 = std::max(v1, v + margin);
+    };
+    for (const auto& e : entities) {
+        // p1 and p2 default to (0,0) on curves which do not have endpoints.
+        if (e.type == "line" || e.type == "slot") {
+            const float margin = e.type == "slot" ? 0.5f * e.width : 0.0f;
+            include(e.p1[0], e.p1[1], margin);
+            include(e.p2[0], e.p2[1], margin);
+        } else if (e.type == "point" || e.type == "text") {
+            include(e.p1[0], e.p1[1]);
+        } else if (e.type == "circle") {
+            include(e.center[0], e.center[1], e.radius);
+        } else if (e.type == "arc" || e.type == "arc_slot") {
+            const float margin = e.type == "arc_slot" ? 0.5f * e.width : 0.0f;
+            auto rim = [&](float a) {
+                include(e.center[0] + e.radius * std::cos(a * D2R),
+                        e.center[1] + e.radius * std::sin(a * D2R), margin);
+            };
+            rim(e.start); rim(e.end);
+            for (float a : {0.0f, 90.0f, 180.0f, 270.0f})
+                if (arcSweepContains(e, a)) rim(a);
+        } else if (e.type == "ellipse") {
+            const float ca = std::cos(e.rot * D2R), sa = std::sin(e.rot * D2R);
+            const float du = std::hypot(e.rx * ca, e.ry * sa);
+            const float dv = std::hypot(e.rx * sa, e.ry * ca);
+            include(e.center[0] - du, e.center[1] - dv);
+            include(e.center[0] + du, e.center[1] + dv);
+        } else {
+            for (const auto& p : e.pts) include(p.x, p.y);
+        }
+    }
+    return u0 <= u1 ? ImVec2((u0 + u1) * 0.5f, (v0 + v1) * 0.5f) : ImVec2(0, 0);
 }
 
 void SketchMode::applyEnterResult(const nlohmann::json& res) {
@@ -653,6 +695,7 @@ void SketchMode::applyEnterResult(const nlohmann::json& res) {
     const auto& geometry = res.contains("entities") ? res["entities"] : nlohmann::json();
     if (geometry != entitiesSnapshot_) {
         entitiesSnapshot_ = geometry;
+        orbitCenterUV_ = sketchCenterUV(ents_);
         ++entitiesRevision_;
         regionsDirty_ = true;
     }
@@ -688,6 +731,7 @@ void SketchMode::applyEnterResult(const nlohmann::json& res) {
                     if (base == "origin") { p.u = 0; p.v = 0; return false; }
                     const SketchEntity* e = entById(base);
                     if (!e) return true;
+                    if (e->type == "eq_curve") return !relationPointUV(p.handle, p.u, p.v);
                     if (p.handle.find(".p1") != std::string::npos)      { p.u = e->p1[0]; p.v = e->p1[1]; }
                     else if (p.handle.find(".p2") != std::string::npos) { p.u = e->p2[0]; p.v = e->p2[1]; }
                     else if (p.handle.find(".center") != std::string::npos) { p.u = e->center[0]; p.v = e->center[1]; }
@@ -741,7 +785,7 @@ bool SketchMode::relationPointUV(const std::string& h, float& u, float& v) const
     const auto* e = entById(h.substr(0, dot));
     if (!e) return false;
     const auto sub = dot == std::string::npos ? std::string() : h.substr(dot + 1);
-    if (e->type == "spline" || e->type == "style_spline") {
+    if (e->type == "spline" || e->type == "style_spline" || e->type == "eq_curve") {
         if (e->pts.empty()) return false;
         size_t i = e->pts.size() / 2;
         if (sub == "start") i = 0;
@@ -1072,7 +1116,7 @@ void SketchMode::commitDrag(AppState& st) {
     resolve(st);   // refresh statuses against the committed doc
 }
 
-void SketchMode::addEntity(AppState& st, const nlohmann::json& entity,
+bool SketchMode::addEntity(AppState& st, const nlohmann::json& entity,
                            const nlohmann::json& constraints) {
     // sketch_add_entity goes through the normal ops path (revision bump + undo) via DocMirror.
     nlohmann::json op = {{"op", "sketch_add_entity"}, {"sketch", fid_}, {"entity", entity}};
@@ -1083,10 +1127,11 @@ void SketchMode::addEntity(AppState& st, const nlohmann::json& entity,
     if (!r.ok) {
         st.addLog("[sketch] add_entity failed: " + r.error_message);
         st.toast(ui::ToastLevel::Warn, r.error_message);
-        return;
+        return false;
     }
     if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
     resolve(st);
+    return true;
 }
 
 // Shared snap->constraint translation (see header). The Line tool keeps its own inline variant
@@ -1972,25 +2017,33 @@ bool SketchMode::cameraLock(float& yaw, float& pitch) const {
 
 bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     if (sketchFid.empty()) return false;
+    const bool refresh = active_ && fid_ == sketchFid && docId_ == st.docMirror.docId();
+    const auto previous = fid_;
     fid_ = sketchFid;
     nlohmann::json res;
-    if (!callSketch(st, "sketch_enter", nlohmann::json::object(), res)) { fid_.clear(); return false; }
+    if (!callSketch(st, "sketch_enter", nlohmann::json::object(), res)) {
+        fid_ = previous;
+        return false;
+    }
     sketchSessionId_ = res.value("session_id", uint64_t{0});
     sketchRevision_ = res.value("revision", -1L);
     applyEnterResult(res);
     active_ = true;
     docId_ = st.docMirror.docId();
-    isNewEmpty_ = false;
+    if (!refresh) isNewEmpty_ = false;
     resetTool();
     // C34: remember the pre-sketch camera so exit can restore the user's 3D view
     // (SolidWorks returns to the previous orientation when a sketch closes).
-    prevYaw_ = st.yaw; prevPitch_ = st.pitch; prevZoom_ = st.zoom;
-    prevPan_[0] = st.pan[0]; prevPan_[1] = st.pan[1]; prevPan_[2] = st.pan[2];
-    havePrevCam_ = true;
+    // A refresh of the active sketch is already looking down its normal.
+    if (!havePrevCam_) {
+        prevYaw_ = st.yaw; prevPitch_ = st.pitch; prevZoom_ = st.zoom;
+        prevPan_[0] = st.pan[0]; prevPan_[1] = st.pan[1]; prevPan_[2] = st.pan[2];
+        havePrevCam_ = true;
+    }
     // Recentre on the sketch: zero the pan so the orbit-centre override (the sketch geometry centre,
     // set each frame by the viewport) sits at screen centre — the sketch, not the origin, is framed.
     // prevPan_ is restored on exit, so the 3D view returns to where it was.
-    st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
+    if (!refresh) st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
     // Lock the camera looking down the plane normal (frame_ column 2 = z_dir in world).
     float nz0 = frame_[2], nz1 = frame_[6], nz2 = frame_[10];
     // The renderer's orbit convention (viewport_panel/renderer drawCurrent) is
@@ -2000,9 +2053,18 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     // (The old atan2(ny, nx) put Front/Right plane sketches EDGE-ON: the u-axis projected to
     // ~0 screen px, buildBasis went degenerate, and every sketch tool silently died.)
     camPitch_ = std::asin(std::fmax(-1.0f, std::fmin(1.0f, nz2))) * 57.2957795f;
-    camYaw_ = std::atan2(nz0, -nz1) * 57.2957795f;
+    // At a vertical normal atan2(+0, -0) returns 180°, flipping both axes
+    // relative to the Top view. Use the same yaw as the Top/Bottom presets.
+    camYaw_ = std::hypot(nz0, nz1) < 1e-7f ? 0.0f : std::atan2(nz0, -nz1) * 57.2957795f;
     if (std::fabs(camPitch_) > 88.9f) camPitch_ = camPitch_ > 0 ? 89.0f : -89.0f;
     st.yaw = camYaw_; st.pitch = camPitch_;
+    if (refresh) {
+        // Refresh the solver and overlay without moving the session's Cancel
+        // or Esc baseline. A revision we did not author still blocks a revert.
+        if (cancelRevision_ != sketchRevision_ || cancelRevision_ != st.docMirror.revision())
+            cancelRevision_ = -1;
+        return true;
+    }
     // C37-D: snapshot the doc so the confirmation-corner ✗ (cancel) can revert the whole session.
     // Best-effort: if the worker lacks doc_checkpoint the corner falls back to a plain exit.
     cancelCheckpoint_.clear();
@@ -2174,6 +2236,9 @@ void SketchMode::exitSketch(AppState& st, bool keep) {
         if (!exited)
             st.toast(ui::ToastLevel::Warn, "Sketch changed during editing; current changes were kept.");
     }
+    // The final mesh (or a new extrude) can arrive before the next viewport
+    // frame. Let that upload compute the new 3D bounds immediately.
+    if (st.renderer) st.renderer->setFramingFrozen(false);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
         if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
@@ -2272,6 +2337,7 @@ void SketchMode::cancelSketch(AppState& st) {
         return;
     }
     // The revert response is an ops-style envelope: load its mesh + resync the mirror revision.
+    if (st.renderer) st.renderer->setFramingFrozen(false);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
         if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
@@ -2420,7 +2486,7 @@ bool SketchMode::onRibbonCommand(AppState& st, const std::string& cmdId) {
                                          textPopupOpen_ = false;                           return true; }
     // Equation-Driven Curve — no viewport pick; open the x(t)/y(t)/range popup right away.
     if (cmdId == "sk_spline_equation") { resetTool(); tool_ = SketchTool::EqCurve;
-                                         eqPopupOpen_ = true; eqPopupPos_ = ImGui::GetMousePos();
+                                         eqPopupOpen_ = true;
                                          eqFocus_ = true;                                  return true; }
     // Airfoil calculator — no viewport pick; open the NACA/.dat parameter popup right away.
     if (cmdId == "sk_airfoil")         { resetTool(); tool_ = SketchTool::Airfoil;
@@ -2641,7 +2707,13 @@ void SketchMode::drawTextPopup(AppState& st, bool& escHandled) {
 void SketchMode::drawEqCurvePopup(AppState& st, bool& escHandled) {
     if (!eqPopupOpen_) return;
     const auto& pal = ui::palette;
-    ImGui::SetNextWindowPos(eqPopupPos_, ImGuiCond_Appearing);
+    // A ribbon command or keyboard shortcut can start outside the viewport.
+    // Keep the whole form accessible even when the mouse position is invalid.
+    ImVec2 lo, hi;
+    const ImVec2 anchor = ui::viewportClearRect(lo, hi)
+        ? ImVec2((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f)
+        : ImGui::GetMainViewport()->GetWorkCenter();
+    ImGui::SetNextWindowPos(anchor, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(0.98f);
     if (ImGui::Begin("##SketchEqCurve", nullptr,
                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize |
@@ -2654,24 +2726,24 @@ void SketchMode::drawEqCurvePopup(AppState& st, bool& escHandled) {
         if (ImGui::SmallButton("Circle")) {
             std::snprintf(eqXt_, sizeof(eqXt_), "5*cos(t)");
             std::snprintf(eqYt_, sizeof(eqYt_), "5*sin(t)");
-            eqT1_ = 0.0f; eqT2_ = 6.2831853f;
+            eqT1_ = 0; eqT2_ = 6.283185307179586;
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Sine wave")) {
             std::snprintf(eqXt_, sizeof(eqXt_), "t");
             std::snprintf(eqYt_, sizeof(eqYt_), "5*sin(t)");
-            eqT1_ = 0.0f; eqT2_ = 6.2831853f;
+            eqT1_ = 0; eqT2_ = 6.283185307179586;
         }
         ImGui::Separator();
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(220.0f * ui::uiScale);
         if (eqFocus_) { ImGui::SetKeyboardFocusHere(); eqFocus_ = false; }
         ImGui::InputText("x(t)", eqXt_, sizeof(eqXt_));
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(220.0f * ui::uiScale);
         ImGui::InputText("y(t)", eqYt_, sizeof(eqYt_));
-        ImGui::SetNextItemWidth(120);
-        ImGui::InputFloat("t start", &eqT1_, 0.0f, 0.0f, "%.6f");
-        ImGui::SetNextItemWidth(120);
-        ImGui::InputFloat("t end (rad)", &eqT2_, 0.0f, 0.0f, "%.6f");
+        ImGui::SetNextItemWidth(120.0f * ui::uiScale);
+        ImGui::InputDouble("t start", &eqT1_, 0, 0, "%.9g");
+        ImGui::SetNextItemWidth(120.0f * ui::uiScale);
+        ImGui::InputDouble("t end (rad)", &eqT2_, 0, 0, "%.9g");
         ImGui::Separator();
         const bool empty = (eqXt_[0] == '\0' || eqYt_[0] == '\0');
         const bool badRange = (eqT2_ == eqT1_);
@@ -2685,10 +2757,11 @@ void SketchMode::drawEqCurvePopup(AppState& st, bool& escHandled) {
         if (ok && !empty && !badRange) {
             nlohmann::json ent = {{"type", "eq_curve"}, {"construction", false},
                 {"xt", std::string(eqXt_)}, {"yt", std::string(eqYt_)},
-                {"t1", (double)eqT1_}, {"t2", (double)eqT2_}};
-            addEntity(st, ent, nlohmann::json::array());
-            eqPopupOpen_ = false;
-            resetTool();   // one entity per invocation, like Polygon/Ellipse
+                {"t1", eqT1_}, {"t2", eqT2_}};
+            if (addEntity(st, ent, nlohmann::json::array())) {
+                eqPopupOpen_ = false;
+                resetTool();
+            }
         } else if (cancel) {
             eqPopupOpen_ = false;
             resetTool();
@@ -3221,6 +3294,9 @@ void SketchMode::snapPoint(float& u, float& v, std::string& snapHandle, SnapInfe
                 fn(e.id + ".center", e.center[0], e.center[1]);
             } else if (e.type == "point") {
                 fn(e.id + ".p", e.p1[0], e.p1[1]);
+            } else if (e.type == "eq_curve" && !e.pts.empty()) {
+                fn(e.id + ".start", e.pts.front().x, e.pts.front().y);
+                fn(e.id + ".end", e.pts.back().x, e.pts.back().y);
             } else if (e.type == "spline" || e.type == "style_spline") {  // C42: sub-handles p0..pN (sketch_solver convention; style_spline = control poles)
                 for (size_t i = 0; i < e.pts.size(); ++i)
                     fn(e.id + ".p" + std::to_string(i), e.pts[i].x, e.pts[i].y);
@@ -3522,6 +3598,9 @@ int SketchMode::hitTestHandle(const ImVec2& s, std::string& handleOut, float& uO
             }
         } else if (e.type == "point") {
             consider(e.id + ".p", e.p1[0], e.p1[1]);
+        } else if (e.type == "eq_curve" && !e.pts.empty()) {
+            consider(e.id + ".start", e.pts.front().x, e.pts.front().y);
+            consider(e.id + ".end", e.pts.back().x, e.pts.back().y);
         } else if (e.type == "spline" || e.type == "style_spline") {   // C42: draggable through-points / control poles p0..pN
             for (size_t i = 0; i < e.pts.size(); ++i)
                 consider(e.id + ".p" + std::to_string(i), e.pts[i].x, e.pts[i].y);
@@ -3581,7 +3660,8 @@ int SketchMode::hitTestEntity(const ImVec2& s, float maxPx) const {
         } else if (e.type == "point") {                       // C42: distance to the point itself
             ImVec2 p = uvToScreen(e.p1[0], e.p1[1]);
             d2 = (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y);
-        } else if (e.type == "ellipse" || e.type == "spline" || e.type == "style_spline") {
+        } else if (e.type == "ellipse" || e.type == "spline" || e.type == "style_spline" ||
+                   e.type == "eq_curve") {
             // C42: min distance to a sampled polyline (32-seg ellipse / spline through-points /
             // style_spline control polygon — the displayed editable polyline, SW-style).
             auto seg2 = [&](ImVec2 a, ImVec2 b) {
@@ -3638,48 +3718,6 @@ float polyAreaUV(const std::vector<ImVec2>& p) {
     for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++)
         a += (p[j].x + p[i].x) * (p[j].y - p[i].y);
     return std::fabs(a) * 0.5f;
-}
-
-// ---- C56c: hole-aware polygon triangulation (screen space) ----
-// ImGui's concave tessellator has no hole support, so the profile shading can't "punch" holes
-// with a flat color (the sketch backdrop is the live 3D viewport — no flat color ever matches).
-// mapbox earcut triangulates the outer loop + hole loops into true-hole triangles the canvas
-// shows through. (Validated: 0/2000 fuzz failures on contained disjoint holes.)
-bool skTriangulateWithHoles(const std::vector<ImVec2>& outer,
-                            const std::vector<std::vector<ImVec2>>& holes,
-                            std::vector<ImVec2>& tris) {
-    if (outer.size() < 3) return false;
-    std::vector<std::vector<std::array<float, 2>>> poly;
-    poly.reserve(1 + holes.size());
-    std::vector<std::array<float, 2>> ring;
-    ring.reserve(outer.size());
-    for (const auto& p : outer) ring.push_back({p.x, p.y});
-    poly.push_back(std::move(ring));
-    for (const auto& h : holes) {
-        if (h.size() < 3) continue;
-        ring.clear();
-        ring.reserve(h.size());
-        for (const auto& p : h) ring.push_back({p.x, p.y});
-        poly.push_back(ring);
-    }
-    const std::vector<uint32_t> idx = mapbox::earcut<uint32_t>(poly);
-    if (idx.empty()) return false;
-    tris.reserve(tris.size() + idx.size());
-    for (uint32_t i : idx) {
-        size_t off = 0;
-        const std::array<float, 2>* pt = nullptr;
-        if (i < poly[0].size()) pt = &poly[0][i];
-        else {
-            off = poly[0].size();
-            for (size_t r = 1; r < poly.size(); ++r) {
-                if (i < off + poly[r].size()) { pt = &poly[r][i - off]; break; }
-                off += poly[r].size();
-            }
-        }
-        if (!pt) return false;
-        tris.push_back(ImVec2((*pt)[0], (*pt)[1]));
-    }
-    return !tris.empty();
 }
 
 // Representative interior point: circle centre, else polygon centroid (shoelace).
@@ -3816,7 +3854,7 @@ void SketchMode::entityBoundaryUV(const SketchEntity& e, std::vector<ImVec2>& ou
             out.push_back(ImVec2(e.center[0] + (e.radius - hw) * std::cos(a),
                                  e.center[1] + (e.radius - hw) * std::sin(a)));
         }
-    } else if (e.type == "spline" || e.type == "style_spline") {
+    } else if (e.type == "spline" || e.type == "style_spline" || e.type == "eq_curve") {
         for (const auto& q : e.pts) out.push_back(q);
     }
 }
@@ -3860,7 +3898,8 @@ void SketchMode::rebuildRegions() {
     // 1) self-closed entities -> single-entity regions.
     for (const auto& e : ents_) {
         if (e.construction) continue;
-        if (e.type == "circle" || e.type == "ellipse" || e.type == "slot" || e.type == "arc_slot") {
+        if (e.type == "circle" || e.type == "ellipse" || e.type == "slot" || e.type == "arc_slot" ||
+            (e.type == "eq_curve" && e.pts.size() >= 4 && near2(e.pts.front(), e.pts.back()))) {
             SketchRegion r; r.ids.push_back(e.id);
             if (e.type == "circle" && e.radius > 1e-6f) {
                 r.isCircle = true;
@@ -3879,7 +3918,8 @@ void SketchMode::rebuildRegions() {
     for (size_t i = 0; i < ents_.size(); ++i) {
         const auto& e = ents_[i];
         if (e.construction) continue;
-        if (e.type != "line" && e.type != "arc") continue;
+        if (e.type != "line" && e.type != "arc" && e.type != "eq_curve") continue;
+        if (e.type == "eq_curve" && e.pts.size() >= 4 && near2(e.pts.front(), e.pts.back())) continue;
         Edge ed; ed.idx = (int)i; bool cl;
         entityBoundaryUV(e, ed.pts, cl);
         if (ed.pts.size() >= 2) edges.push_back(std::move(ed));
@@ -3947,6 +3987,29 @@ void SketchMode::rebuildRegions() {
         if (p >= 0 && regions_[p].isMaterial && !regions_[i].isMaterial)
             regions_[p].holeChildren.push_back((int)i);
     }
+
+    // Earcut addresses all rings as one vertex array. Keep its indices so a
+    // camera move projects each boundary point once, even on perforated parts.
+    materialRegions_.clear();
+    for (size_t i = 0; i < n; ++i) {
+        auto& rg = regions_[i];
+        if (!rg.isMaterial) continue;
+        materialRegions_.push_back((int)i);
+        std::vector<std::vector<std::array<float, 2>>> rings;
+        rings.reserve(1 + rg.holeChildren.size());
+        auto addRing = [&](const std::vector<ImVec2>& poly) {
+            auto& ring = rings.emplace_back();
+            ring.reserve(poly.size());
+            for (const auto& p : poly) ring.push_back({p.x, p.y});
+            rg.fillVertices.insert(rg.fillVertices.end(), poly.begin(), poly.end());
+        };
+        addRing(rg.poly);
+        for (int hole : rg.holeChildren) addRing(regions_[hole].poly);
+        rg.fillIndices = mapbox::earcut<uint32_t>(rings);
+    }
+    std::sort(materialRegions_.begin(), materialRegions_.end(), [&](int a, int b) {
+        return regions_[a].depth < regions_[b].depth;
+    });
 }
 
 // Material-region hit under the screen point. Among material loops containing the point, the
@@ -5120,6 +5183,9 @@ bool SketchMode::dimHitTest(const ImVec2& s, DimPick& out) const {
             consider(e.id + ".center", e.center[0], e.center[1]);
         } else if (e.type == "point") {
             consider(e.id + ".p", e.p1[0], e.p1[1]);
+        } else if (e.type == "eq_curve" && !e.pts.empty()) {
+            consider(e.id + ".start", e.pts.front().x, e.pts.front().y);
+            consider(e.id + ".end", e.pts.back().x, e.pts.back().y);
         }
     }
     if (got) return true;
@@ -5803,7 +5869,8 @@ void SketchMode::drawGhosts(AppState& st, const ImVec2& imgMin, const ImVec2& im
                     u = e.center[0] + lx * ca - ly * sa;
                     v = e.center[1] + lx * sa + ly * ca;
                 }, 48);
-            } else if ((e.type == "spline" || e.type == "style_spline") && e.pts.size() >= 2) {
+            } else if ((e.type == "spline" || e.type == "style_spline" || e.type == "eq_curve") &&
+                       e.pts.size() >= 2) {
                 // C42/M-1: a "spline" ghosts its SMOOTH curve (Catmull-Rom through-points) so it
                 // doesn't read as sharp-cornered; a "style_spline" ghosts its control polygon.
                 const std::vector<ImVec2>& gp =
@@ -5881,7 +5948,8 @@ void SketchMode::drawGhosts(AppState& st, const ImVec2& imgMin, const ImVec2& im
                             float lx = e.rx * std::cos(a), ly = e.ry * std::sin(a);
                             u = e.center[0] + lx * ca - ly * sa;
                             v = e.center[1] + lx * sa + ly * ca; }, 48);
-                    } else if ((e.type == "spline" || e.type == "style_spline") && e.pts.size() >= 2) {
+                    } else if ((e.type == "spline" || e.type == "style_spline" || e.type == "eq_curve") &&
+                               e.pts.size() >= 2) {
                         for (size_t i = 1; i < e.pts.size(); ++i) {
                             ImVec2 a, b;
                             if (uv2s(e.pts[i - 1].x, e.pts[i - 1].y, a) && uv2s(e.pts[i].x, e.pts[i].y, b))
@@ -6107,6 +6175,10 @@ bool SketchMode::drawRegionPicker(AppState& st, ImGuiIO& io, const ImVec2& imgMi
             if ((sel || hov) && pr.tris.size() >= 6) {
                 ImU32 fillc = sel ? col(pal.accent, hov ? 0.42f : 0.28f)
                                   : col(pal.hoverHighlight, 0.5f);
+                // The outlines below own edge smoothing. Antialiasing internal
+                // triangle edges leaves visible seams in translucent fills.
+                const ImDrawListFlags flags = dl->Flags;
+                dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
                 for (size_t t = 0; t + 5 < pr.tris.size(); t += 6) {
                     bool ok = true;
                     for (int k = 0; k < 3; ++k) {
@@ -6118,6 +6190,7 @@ bool SketchMode::drawRegionPicker(AppState& st, ImGuiIO& io, const ImVec2& imgMi
                     }
                     if (ok) dl->AddTriangleFilled(tri[0], tri[1], tri[2], fillc);
                 }
+                dl->Flags = flags;
             }
             // Outline: outer + holes. Selected = accent bold, else faint dim line.
             ImU32 lc = sel ? col(pal.accent, 0.95f)
@@ -6755,7 +6828,8 @@ bool SketchMode::drawCurvePathPicker(AppState& st, ImGuiIO& io, const ImVec2& im
                     u = e.center[0] + lx * ca - ly * sa;
                     v = e.center[1] + lx * sa + ly * ca;
                 }, 48);
-            } else if ((e.type == "spline" || e.type == "style_spline") && e.pts.size() >= 2) {
+            } else if ((e.type == "spline" || e.type == "style_spline" || e.type == "eq_curve") &&
+                       e.pts.size() >= 2) {
                 for (size_t i = 1; i < e.pts.size(); ++i) {
                     ImVec2 a, b;
                     if (uv2s(e.pts[i - 1].x, e.pts[i - 1].y, a) && uv2s(e.pts[i].x, e.pts[i].y, b)) {
@@ -6930,25 +7004,7 @@ bool SketchMode::entityDragActive() const {
 
 bool SketchMode::sketchOrbitCenter(Vec3& world) const {
     if (!active_) return false;
-    // 2D bbox over the sketch entities (plane u,v); empty sketch -> plane origin (u=v=0).
-    float mnu = 1e30f, mnv = 1e30f, mxu = -1e30f, mxv = -1e30f;
-    bool any = false;
-    auto inc = [&](float u, float v) {
-        if (u < mnu) mnu = u; if (v < mnv) mnv = v;
-        if (u > mxu) mxu = u; if (v > mxv) mxv = v; any = true;
-    };
-    for (const auto& e : ents_) {
-        inc(e.p1[0], e.p1[1]);
-        if (e.type == "line" || e.type == "slot" || e.type == "arc_slot") inc(e.p2[0], e.p2[1]);
-        if (e.type == "circle" || e.type == "arc" || e.type == "ellipse" || e.type == "arc_slot") {
-            float rr = e.radius > 0 ? e.radius : std::fmax(e.rx, e.ry);
-            inc(e.center[0] - rr, e.center[1] - rr);
-            inc(e.center[0] + rr, e.center[1] + rr);
-        }
-        for (const auto& p : e.pts) inc(p.x, p.y);
-    }
-    float cu = any ? (mnu + mxu) * 0.5f : 0.0f;
-    float cv = any ? (mnv + mxv) * 0.5f : 0.0f;
+    const float cu = orbitCenterUV_.x, cv = orbitCenterUV_.y;
     // Lift (cu,cv,0) to world via frame_ (row-major, sketch(u,v,0)->world) — same pattern as buildBasis.
     const float* fr = frame_;
     world.x = fr[0] * cu + fr[1] * cv + fr[3];
@@ -7328,13 +7384,6 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // fallback for pathological loops the triangulator rejects.
     if (regionsDirty_) {
         rebuildRegions();
-        for (auto& rg : regions_) {
-            std::vector<std::vector<ImVec2>> holes;
-            holes.reserve(rg.holeChildren.size());
-            for (int hi : rg.holeChildren)
-                if (hi >= 0 && hi < (int)regions_.size()) holes.push_back(regions_[(size_t)hi].poly);
-            skTriangulateWithHoles(rg.poly, holes, rg.triangles);
-        }
         regionsDirty_ = false;
     }
     if (hotRegion_ >= (int)regions_.size()) hotRegion_ = -1;
@@ -7342,42 +7391,50 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         const ImU32 fillCol = col(pal.accent, 0.13f);
         const ImU32 hotFill = col(pal.accent, 0.28f);
         const ImU32 hotEdge = col(pal.accent, 0.65f);
-        const ImU32 holePunch = col(pal.viewportTop, 1.0f);   // legacy fallback only
-        // Draw shallow material first so deeper islands land on top of outer holes (triple-nested:
-        // outer ring / void / island).
-        std::vector<int> matOrder;
-        matOrder.reserve(regions_.size());
-        for (size_t ri = 0; ri < regions_.size(); ++ri)
-            if (regions_[ri].isMaterial) matOrder.push_back((int)ri);
-        std::sort(matOrder.begin(), matOrder.end(), [&](int a, int b) {
-            return regions_[(size_t)a].depth < regions_[(size_t)b].depth;
-        });
-        for (int ri : matOrder) {
-            const auto& rg = regions_[(size_t)ri];
-            bool hot = (tool_ == SketchTool::None && ri == hotRegion_);
-            std::vector<ImVec2> sp; sp.reserve(rg.poly.size());
-            for (const auto& p : rg.poly) sp.push_back(uvToScreen(p.x, p.y));
-            std::vector<std::vector<ImVec2>> holePolys;
-            for (int hi : rg.holeChildren) {
-                if (hi < 0 || hi >= (int)regions_.size()) continue;
-                std::vector<ImVec2> hp;
-                for (const auto& p : regions_[(size_t)hi].poly) hp.push_back(uvToScreen(p.x, p.y));
-                if (hp.size() >= 3) holePolys.push_back(std::move(hp));
-            }
+        const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+        std::vector<ImVec2> outline;
+        auto project = [&](const std::vector<ImVec2>& poly) {
+            outline.clear();
+            outline.reserve(poly.size());
+            for (const auto& p : poly) outline.push_back(uvToScreen(p.x, p.y));
+        };
+        for (int ri : materialRegions_) {
+            const auto& rg = regions_[ri];
+            const bool hot = tool_ == SketchTool::None && ri == hotRegion_;
             const ImU32 fill = hot ? hotFill : fillCol;
-            if (!rg.triangles.empty()) {
-                for (size_t t = 0; t + 2 < rg.triangles.size(); t += 3)
-                    dl->AddTriangleFilled(uvToScreen(rg.triangles[t].x, rg.triangles[t].y),
-                                          uvToScreen(rg.triangles[t+1].x, rg.triangles[t+1].y),
-                                          uvToScreen(rg.triangles[t+2].x, rg.triangles[t+2].y), fill);
+            if (rg.fillIndices.empty()) {
+                // Preserve the legacy fallback for loops rejected by earcut.
+                project(rg.poly);
+                dl->AddConcavePolyFilled(outline.data(), (int)outline.size(), fill);
+                for (int hole : rg.holeChildren) {
+                    project(regions_[hole].poly);
+                    dl->AddConcavePolyFilled(outline.data(), (int)outline.size(), col(pal.viewportTop));
+                }
+            } else if (sizeof(ImDrawIdx) == 2 && rg.fillVertices.size() >= 65536) {
+                // A single ring set may exceed the renderer's 16-bit batch size.
+                const ImDrawListFlags flags = dl->Flags;
+                dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+                auto point = [&](size_t i) {
+                    const auto& p = rg.fillVertices[rg.fillIndices[i]];
+                    return uvToScreen(p.x, p.y);
+                };
+                for (size_t i = 0; i + 2 < rg.fillIndices.size(); i += 3)
+                    dl->AddTriangleFilled(point(i), point(i + 1), point(i + 2), fill);
+                dl->Flags = flags;
             } else {
-                // Fallback: fill the outer loop and punch holes with opaque canvas.
-                dl->AddConcavePolyFilled(sp.data(), (int)sp.size(), fill);
-                for (const auto& hp : holePolys)
-                    dl->AddConcavePolyFilled(hp.data(), (int)hp.size(), holePunch);
+                // Share vertices across triangles. Only the entity outlines need
+                // antialiasing, since adjacent triangles have identical color.
+                dl->PrimReserve((int)rg.fillIndices.size(), (int)rg.fillVertices.size());
+                const unsigned int base = dl->_VtxCurrentIdx;  // reserve may split the draw command
+                for (uint32_t i : rg.fillIndices) dl->PrimWriteIdx((ImDrawIdx)(base + i));
+                for (const auto& p : rg.fillVertices)
+                    dl->PrimWriteVtx(uvToScreen(p.x, p.y), white, fill);
             }
-            if (hot) dl->AddPolyline(sp.data(), (int)sp.size(), hotEdge, ImDrawFlags_Closed,
-                                     1.5f * ui::uiScale);
+            if (hot) {
+                project(rg.poly);
+                dl->AddPolyline(outline.data(), (int)outline.size(), hotEdge, ImDrawFlags_Closed,
+                                1.5f * ui::uiScale);
+            }
         }
     }
 
@@ -7716,6 +7773,12 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             }
             strokePoly(pts);
             dl->AddCircleFilled(uvToScreen(e.center[0], e.center[1]), ctrR, cc);
+        } else if (e.type == "eq_curve" && !e.pts.empty()) {
+            pts.clear(); pts.reserve(e.pts.size());
+            for (const auto& q : e.pts) pts.push_back(uvToScreen(q.x, q.y));
+            strokePoly(pts);
+            dl->AddCircleFilled(pts.front(), ctrR, cc);
+            dl->AddCircleFilled(pts.back(), ctrR, cc);
         } else if (e.type == "spline" || e.type == "style_spline") {
             // C42/M-1: an interpolating "spline" draws the SMOOTH curve through its points
             // (Catmull-Rom), so the viewport matches the geometry the engine sweeps/revolves.
@@ -8118,7 +8181,8 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         const float kDragArmPx = 5.0f * ui::uiScale;
         // Armed handle: promote to a real (single-point reshape) drag past the threshold. The
         // origin is fixed at (0,0) — it stays armed (never promotes), so releasing simply selects it.
-        if (dragArmed_ && !dragging_ && pendingHandle_ != "origin" &&
+        const auto* armed = dragArmed_ ? entById(skBaseId(pendingHandle_)) : nullptr;
+        if (dragArmed_ && !dragging_ && pendingHandle_ != "origin" && !(armed && armed->type == "eq_curve") &&
             ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (std::hypot(io.MousePos.x - dragDownPos_.x, io.MousePos.y - dragDownPos_.y) > kDragArmPx) {
                 dragging_ = true; dragHandle_ = pendingHandle_; dragFrame_ = -1; dragArmed_ = false;

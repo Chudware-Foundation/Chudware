@@ -35,11 +35,11 @@ kit::Status stepStatus(int status) {
 
 bool finiteF(double v) { return std::isfinite(v); }
 
-// A Thermal (CFD) study on a backend that definitively reports no OpenFOAM can never run: the
+// A Thermal (CFD) study on a backend that definitively reports no OpenFOAM route can never run: the
 // setup is blocked permanently and the footer offers the Thermal FEA route instead. An unanswered
 // capability probe never reads as "unavailable".
 constexpr const char *kThermalCfdUnavailable =
-    "Setup is complete, but Thermal CFD needs OpenFOAM, which is not installed.";
+    "Setup is complete, but Thermal CFD is not available in this panel.";
 bool thermalCfdUnavailable(AppState &st, const Study &s) {
   if (s.type != StudyType::Thermal || !st.simClient)
     return false;

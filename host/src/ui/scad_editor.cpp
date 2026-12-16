@@ -10,6 +10,7 @@
 #include "../core/app_state.h"
 #include "../core/async_rpc.h"
 #include "../core/doc_mirror.h"
+#include "util/managed_tools.h"
 
 namespace ui {
 namespace {
@@ -246,7 +247,7 @@ void drawScadEditor(AppState& st) {
                 ImGui::TextWrapped("%s", editor.diagnostics.c_str() + split + 1);
         }
         if (ImGui::CollapsingHeader("Renderer availability and installation")) {
-            ImGui::TextWrapped("Install OpenSCAD on the machine running the CAD engine (server/cell for web). A supported sandbox is also required. No software is installed by this action. See https://openscad.org/downloads.html; then recheck.");
+            ImGui::TextWrapped("%s", chudware::platform::toolNotReady("OpenSCAD", "Install OpenSCAD on the machine running the CAD engine (server/cell for web). A supported sandbox is also required. No software is installed by this action. See https://openscad.org/downloads.html; then recheck.").c_str());
             if (ImGui::Button("Recheck renderer")) capability(st);
             ImGui::TextWrapped("%s", editor.capability.c_str());
         }

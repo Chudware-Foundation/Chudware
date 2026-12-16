@@ -587,9 +587,13 @@ void ecadHubTick(AppState &st) {
   if (!st.workerStarted) return;
   static bool statusPending = false;
   static std::chrono::steady_clock::time_point nextStatus{};
+  static unsigned statusSteps = 0;
   const auto now = std::chrono::steady_clock::now();
-  if (!st.ecadKicadStatusKnown && !statusPending && now >= nextStatus) {
+  const bool lookAgain = !st.ecadKicadStatusKnown ||
+      (st.toolSetupSteps != statusSteps && !st.ecadKicadStatus.value("found", false));
+  if (lookAgain && !statusPending && now >= nextStatus) {
     statusPending = true;
+    statusSteps = st.toolSetupSteps;
     st.rpc.call("ecad_kicad_status", nlohmann::json::object(),
                 [&st](const core::RpcResult &r) {
       statusPending = false;
@@ -4550,8 +4554,9 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       return;
 #endif
     // Stop/steer when hostd is already down is a quiet local finalize — log
-    // only, no red Error toast.
-    if (method == "agent_cancel" || method == "agent_steer" ||
+    // only, no red Error toast. The model list is a background poll that retries
+    // in seconds; on a first start its worker is still unpacking and times out.
+    if (method == "omp_models_list" || method == "agent_cancel" || method == "agent_steer" ||
         method == "agent_withdraw_steer" || method == "agent_answer") {
       st.addLog("[worker] " + method + ": " + err);
       return;
