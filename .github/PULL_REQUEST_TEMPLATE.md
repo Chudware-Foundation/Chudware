@@ -2,12 +2,16 @@
 
 <!-- What does this change do, and why? Link related issues with "Fixes #123". -->
 
+## Screenshots
+
+<!-- For anything that changes on screen: the running app, before and after where that helps. Otherwise "None". -->
+
 ## Testing
 
 <!-- How did you verify the change? List the commands you ran and anything you checked by hand. -->
 
 - [ ] `python3 scripts/check.py`
-- [ ] `bash scripts/gate.sh` (or the relevant build and test targets)
+- [ ] `scripts/testbox.py --suite <name>` for the areas touched
 
 ## Checklist
 

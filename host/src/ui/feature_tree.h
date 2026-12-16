@@ -162,6 +162,10 @@ bool featurePasteSelection(AppState& st);
 bool featureDeleteSelection(AppState& st);
 bool featureSelectAll(AppState& st);
 
+// Scripted shots: screen centre of a mate row's suppress (or delete) button, recorded while the
+// row draws. False until that mate's row has been on screen.
+bool featureTreeMateActionPoint(const std::string& mateId, bool remove, ImVec2& out);
+
 // ---- Wave 3: Save/Open helpers, exposed so the File menu (title_bar.cpp) and the File Explorer
 // (file_explorer.cpp) reuse the existing dialog + RPC + mesh-refresh logic instead of duplicating
 // it. All are no-ops / return "" on cancel / failure and never throw.
