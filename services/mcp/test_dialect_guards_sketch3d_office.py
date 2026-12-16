@@ -16,13 +16,15 @@ here by direct read-across:
 
 sketch3d_tools.py is engine-backed (doc feature `sketch3d`); the live-dispatch
 tests below create a real part via the same `_bind_tool` seam a run uses.
-office_tools.py / preflight_tools.py need no engine.
+The preflight dialect tests exercise the native scratch document too.
+The office tests need no engine.
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -143,11 +145,13 @@ class TestCurvesToEntities:
 @pytest.mark.skipif(not _engine_available, reason="engine bridge unavailable")
 class TestSketch3dLiveDispatch:
     @pytest.fixture(scope="class")
-    def doc_id(self):
+    @classmethod
+    def doc_id(cls):
         new_part = _bind()("new_part")
         r = json.loads(new_part(name="dialect_guard_test_part"))
         assert r["ok"], r
-        return r["doc_id"]
+        yield r["doc_id"]
+        cb.call("doc_close", {"doc_id": r["doc_id"]})
 
     def _new_sketch(self, doc_id, name):
         sketch3d_new = _bind()("sketch3d_new")
@@ -357,11 +361,13 @@ class TestOfficeEditPdf:
 @pytest.mark.skipif(not _engine_available, reason="engine bridge unavailable")
 class TestPreflightOpsDialect:
     @pytest.fixture(scope="class")
-    def doc_id(self):
+    @classmethod
+    def doc_id(cls):
         new_part = _bind()("new_part")
         r = json.loads(new_part(name="dialect_guard_preflight_part"))
         assert r["ok"], r
-        return r["doc_id"]
+        yield r["doc_id"]
+        cb.call("doc_close", {"doc_id": r["doc_id"]})
 
     def test_a_bare_single_op_dict_is_wrapped_as_a_one_item_batch_and_actually_validated(self, doc_id):
         """Before this fix, a bare dict (not a list) skipped the local complexity gate
@@ -372,9 +378,26 @@ class TestPreflightOpsDialect:
         preflight_ops = _bind()("preflight_ops")
         op = {"op": "add_feature", "feature": {"type": "cylinder",
                                                 "params": {"radius": 5, "height": 10}}}
-        out = json.loads(preflight_ops(ops=op, doc_id=doc_id))
+        before = cb.call("doc_tree", {"doc_id": doc_id})
+        with patch.object(cb, "call", wraps=cb.call) as calls:
+            out = json.loads(preflight_ops(ops=op, doc_id=doc_id))
         assert "error" not in out
-        assert out["verdict"] in ("pass", "warn")
+        request, = [args[1] for args, _ in calls.call_args_list if args and args[0] == "doc_dry_run_ops"]
+        assert request["doc_id"] == doc_id and request["budget_ms"] > 0
+        candidate, = request["ops"]
+        assert candidate["op"] == "add_feature" and candidate["feature"]["type"] == "cylinder"
+        if os.name == "nt":
+            # Windows has no bounded fork. Verify the refusal, then validate the
+            # exact normalized batch separately in native scratch state.
+            assert out["verdict"] == "skipped" and out["skipped"] == "isolation_unavailable", out
+            dry = cb.call("doc_dry_run_ops", {"doc_id": doc_id, "ops": request["ops"]})
+            assert dry["ok"], dry
+            statuses = dry["rebuild"]["feature_status"]
+        else:
+            assert out["verdict"] in ("pass", "warn"), out
+            statuses = out["predicted"]["feature_status"]
+        assert len(statuses) == 1 and statuses[0]["ok"], statuses
+        assert cb.call("doc_tree", {"doc_id": doc_id}) == before
 
     def test_genuine_garbage_ops_teaches_type_and_shape_distinctly_from_the_dict_case(self, doc_id):
         preflight_ops = _bind()("preflight_ops")
