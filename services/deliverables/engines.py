@@ -50,7 +50,9 @@ def office_to_pdf(src: Path, outdir: Path) -> Path:
     """
     binary = soffice_bin()
     if not binary:
-        raise DeliverableError("converter_missing", "install libreoffice")
+        from services.installer.tool_setup import not_ready
+
+        raise DeliverableError("converter_missing", not_ready("LibreOffice", "install libreoffice"))
     outdir.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [binary, "--headless", "--convert-to", "pdf", "--outdir", str(outdir), str(src)],

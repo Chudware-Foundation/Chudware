@@ -5,6 +5,7 @@
 #include "ecad/kicad_libs.h"
 #include "ecad/ops.h"
 #include "ecad/session.h"
+#include "util/managed_tools.h"
 #include "util/subprocess.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <random>
 #include <set>
@@ -81,12 +83,12 @@ struct TempDir {
     }
 };
 
-const kicad_libs::Install& require_install() {
-    // detect() is cached; keep a copy here so all fields remain valid after return.
-    static const kicad_libs::Install install = kicad_libs::detect();
+kicad_libs::Install require_install() {
+    kicad_libs::Install install = kicad_libs::detect();
     if (!install.found || install.cli.empty())
         throw OpError("kicad_unavailable",
-                      "KiCad CLI is unavailable. Install KiCad 10 or set CHUDWARE_KICAD_CLI.");
+                      chudware::platform::toolNotReady("KiCad", "KiCad CLI is unavailable. Install KiCad 10 or set CHUDWARE_KICAD_CLI.",
+                                                         "CHUDWARE_KICAD_CLI"));
     return install;
 }
 
@@ -212,6 +214,7 @@ struct Input {
     fs::path original_dir;
     bool pcb = false;
     bool staged = false;
+    json zones = json::array();  // the document's, with the ids they have in `file`
 
     explicit Input(const std::string& doc_id) {
         json info = session_file_info(doc_id, false);
@@ -252,6 +255,7 @@ struct Input {
         json doc = std::move(info["doc"]);
         kicad::assign_uuids(doc);
         if (pcb) {
+            zones = doc.value("zones", json::array());
             fs::path settings_path = file;
             settings_path.replace_extension(".kicad_pro");
             json settings{{"meta", {{"version", 1}, {"filename", text_path(settings_path.filename())}}}};
@@ -563,7 +567,7 @@ json ecad_kicad_status() {
 }
 
 json ecad_kicad_check(const std::string& doc_id) {
-    const auto& install = require_install();
+    const auto install = require_install();
     Input input(doc_id);
     const fs::path report = input.scratch.path / "check.json";
     std::vector<std::string> args{input.pcb ? "pcb" : "sch", input.pcb ? "drc" : "erc",
@@ -603,6 +607,49 @@ json ecad_kicad_check(const std::string& doc_id) {
                 {"counts", {{"error", errors}, {"warning", warnings}}}};
 }
 
+json match_kicad_fills(json zones, json filled) {
+    const auto take = [&](const json& zone, std::initializer_list<const char*> keys) {
+        return std::find_if(filled.begin(), filled.end(), [&](const json& other) {
+            return std::all_of(keys.begin(), keys.end(), [&](const char* key) {
+                return zone.value(key, json()) == other.value(key, json());
+            });
+        });
+    };
+    const bool same_count = zones.size() == filled.size();
+    for (auto& zone : zones) {
+        auto match = zone.contains("uuid") ? take(zone, {"uuid", "net", "layer"}) : filled.end();
+        if (match == filled.end()) match = take(zone, {"net", "layer", "polygon"});
+        if (!same_count || match == filled.end())
+            throw OpError("kicad_error", "KiCad returned different pours; the fill is unchanged");
+        zone["filled_polys"] = (*match)["filled_polys"];
+        filled.erase(match);
+    }
+    return zones;
+}
+
+// A via dropped into a plane of another net would take that plane's net from the old fill, so
+// KiCad starts without one. Cuts every `(filled_polygon ...)` outside a string.
+std::string without_fills(const std::string& text) {
+    static const std::string key = "(filled_polygon";
+    std::string out;
+    out.reserve(text.size());
+    bool quoted = false;
+    int depth = 0;  // inside a fill
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (!quoted && !depth && text.compare(i, key.size(), key) == 0) depth = 1;
+        else if (quoted && c == '\\') {
+            if (!depth) out += c;
+            if (++i < text.size() && !depth) out += text[i];
+            continue;
+        } else if (c == '"') quoted = !quoted;
+        else if (depth && !quoted && c == '(') ++depth;
+        else if (depth && !quoted && c == ')' && --depth == 0) continue;
+        if (!depth) out += c;
+    }
+    return out;
+}
+
 json ecad_kicad_fill(const std::string& doc_id) {
     const auto& install = require_install();
     Input input(doc_id);
@@ -618,8 +665,12 @@ json ecad_kicad_fill(const std::string& doc_id) {
                                   "json", "-o", text_path(input.scratch.path / "fill.json")};
     input.define_project(args);
     args.push_back(text_path(board));
+    const std::string text = read_file(board);
+    if (!input.staged) input.zones = kicad::import_kicad_pcb(text).at("zones");
+    write_text(board, without_fills(text));
     invoke(install, args);
-    return kicad::import_kicad_pcb(read_file(board)).at("zones");
+    return match_kicad_fills(input.zones,
+                             kicad::import_kicad_pcb(read_file(board)).at("zones"));
 }
 
 json ecad_export(const json& params) {

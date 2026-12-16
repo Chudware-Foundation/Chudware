@@ -182,6 +182,17 @@ TEST_CASE("sketch3d multi-wire path ref: explicit wire index required") {
         if (!s.ok) MESSAGE("feat " << s.id << ": " << s.error);
     REQUIRE(r2.ok);
     CHECK(r2.volume == doctest::Approx(kPi * R * R * 15.0).epsilon(5e-2));
+
+    // The surface tool accepts the same tree selection, including the wire index.
+    doc["features"].back()["type"] = "surf_sweep";
+    CHECK_FALSE(compile_document(doc, json::object()).ok);
+    doc2["features"].back()["type"] = "surf_sweep";
+    doc2["features"].back()["path"]["kind"] = "datum";
+    CompileResult walls = compile_document(doc2, json::object());
+    REQUIRE(walls.ok);
+    REQUIRE(walls.bodies_info.size() == 1);
+    CHECK(walls.bodies_info.front().kind == "surface");
+    CHECK(walls.bodies_info.front().area == doctest::Approx(2 * kPi * R * 15.0).epsilon(1e-3));
 }
 
 // 3. Sweep with a sketch3d GUIDE: same profile+2D path that sweeps a plain
@@ -230,6 +241,31 @@ TEST_CASE("sketch3d guide curve scales a swept profile end-to-end") {
 // 4. sketch3d_health + sketch3d_drag through the SESSION layer (the RPC surface
 //    the GUI consumes): create a doc via ops, add a sketch3d, read health, drag
 //    a handle, commit via edit_feature, re-read health.
+TEST_CASE("sketch3d sends authored construction flags with live and frozen geometry") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "SketchFlags3D").at("doc_id");
+    json axis = line3("e2", {0, 0, 0}, {0, 0, 7});
+    axis["construction"] = true;
+    const json edges = json::array({axis, line3("e1", {0, 1, 0}, {10, 1, 0})});
+    const json result = doc_apply_ops(doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "sketch3d"},
+            {"params", {{"entities", edges}, {"constraints", json::array()}}}}}}
+    }), false);
+    const std::string fid = result.at("id_map").at("$0");
+    auto check = [](const json& response) {
+        const auto& rows = response.at("entities");
+        REQUIRE(rows.size() == 2);
+        for (const auto& e : rows) CHECK(e.at("construction") == (e.at("id") == "e2"));
+    };
+    check(doc_sketch3d_health(doc, fid));
+    for (const char* handle : {"e1.p2", "e99.p2"}) {
+        const auto drag = doc_sketch3d_drag(doc, fid, handle, json::array({10, 2, 3}), json());
+        CHECK(drag.at("ok") == (std::string(handle) == "e1.p2"));
+        check(drag);
+    }
+    doc_close(doc);
+}
+
 TEST_CASE("sketch3d health + drag RPCs through the session layer") {
     json newdoc = chudware::doc::doc_new("part", "sketch3d-rpc-test");
     const std::string doc_id = newdoc["doc_id"].get<std::string>();

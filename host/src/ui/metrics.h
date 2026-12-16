@@ -188,5 +188,9 @@ inline float camCaptionGap()  { return px(3.0f); }     // row -> its sub-caption
 // it to a fraction of the overlay band so the viewport stays usable on narrow windows; user
 // resizes persist per workspace and "Reset layout" restores this value.
 inline float simManagerPaneW() { return px(380.0f); }
+
+// Frame the model between the inner edges of the two pinned columns.
+inline float viewportGutter()  { return U(3.0f); }
+inline float viewportMinSpan() { return U(40.0f); }
 }  // namespace metrics
 }  // namespace ui

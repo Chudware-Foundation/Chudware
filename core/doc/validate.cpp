@@ -1033,7 +1033,11 @@ vector<string> validate_entity(const json& e, const string& where) {
         errs.push_back(where + ".construction: required bool");
     }
     static const std::set<string> point_like = {"p", "p1", "p2", "p0", "center", "vertex", "focus", "apex"};
-    for (const string& field : fit->second) {
+    static const vector<string> explicit_fields = {"yx", "x1", "x2"};
+    const bool explicit_curve = etype == "eq_curve" && has(e, "yx");
+    if (explicit_curve && (has(e, "xt") || has(e, "yt") || has(e, "t1") || has(e, "t2")))
+        errs.push_back(where + ": use either yx/x1/x2 or xt/yt/t1/t2 for an equation curve");
+    for (const string& field : explicit_curve ? explicit_fields : fit->second) {
         if (!has(e, field)) {
             errs.push_back(where + "." + field + ": required for " + etype);
             continue;
@@ -1053,11 +1057,11 @@ vector<string> validate_entity(const json& e, const string& where) {
             if (!v.is_boolean()) errs.push_back(where + ".ccw: must be bool");
         } else if (field == "text") {
             if (!v.is_string()) errs.push_back(where + ".text: must be string");
-        } else if (field == "xt" || field == "yt") {
+        } else if (field == "xt" || field == "yt" || field == "yx") {
             if (!v.is_string()) {
                 errs.push_back(where + "." + field + ": must be an expression string");
             } else {
-                string err = validate_eq_curve_expr(v.get<string>(), "t");
+                string err = validate_eq_curve_expr(v.get<string>(), explicit_curve ? "x" : "t");
                 if (!err.empty()) errs.push_back(where + "." + field + ": " + err);
             }
         } else {

@@ -43,6 +43,7 @@
 #include "mesh.h"
 #include "renderer.h"
 #include "worker_client.h"
+#include "util/managed_tools.h"
 #include "util/platform_paths.h"  // executablePath (one spelling per OS)
 #include "update/updater.h"
 #include "security/integrity.h"
@@ -682,6 +683,7 @@ int main(int argc, char** argv) {
             std::_Exit(chudware::security::kIntegrityFailureExitCode);
         }
     }
+    chudware::platform::exposeManagedTools(executable);
 #ifdef CHUDWARE_ENABLE_CEF
     // A separate subprocess executable (chudware_cef_helper) is configured via
     // CefSettings.browser_subprocess_path, so this main binary is ALWAYS the

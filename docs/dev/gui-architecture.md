@@ -502,6 +502,12 @@ feature ops consume it. Background tabs keep their parsed mesh on `DocSession::c
 - The sketcher sends ops to `chudware-hostd`, where libchudware owns the constraint solver;
   solved geometry returns through the event drain. Touching endpoints are auto-coincident on
   every edit, so UI flows do not add redundant coincident constraints.
+- The 2D orbit pivot is cached in sketch coordinates when solved entities change.
+  Refreshing the active sketch keeps the entry camera and Cancel checkpoint. Cancel
+  may roll back only edits made in this session. A newer external revision wins.
+  Finish and Cancel unfreeze model framing before the next mesh upload. Exercise
+  these paths with `CHUDWARE_SHOT=uxquality` and `CHU_UXQUALITY_CASE` set to
+  `sketch_framing` or `sketch2d_cancel`.
 - Each tool is a state-machine branch keyed by its ribbon command id; the tool set mirrors the
   Sketch sections of `contracts/icons.md`. New gestures need an appended entry in
   `contracts/interaction.md`.
