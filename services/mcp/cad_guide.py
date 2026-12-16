@@ -887,6 +887,8 @@ PRESENTATION & SAVE DISCIPLINE
   human edits require conflict resolution. Use save_part for an explicit destination;
   close_part(discard=True), also close_part(save=False), discards scratch docs.
   Sharing edits or presenting a document never requires exclusive ownership.
+  An edit refused because the user has a feature form open on that document changed
+  nothing: ask them to finish or close the form, or work on another document meanwhile.
   Relative import_part/save_part/export_part paths (e.g. "parts/redesign/base.step+") use
   the selected workspace: request-scoped CHUDWARE_PROJECT_DIR, then CHUDWARE_FS_ROOT, independent of
   worker cwd or continuation. A selected nested workspace is not widened to a parent
