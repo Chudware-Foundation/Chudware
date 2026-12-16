@@ -1748,6 +1748,7 @@ _OPS_SKETCH_DIVIDER = "---------------------------------------------------------
 
 _MATERIAL_GUIDE = """\
 MATERIAL — engineering identity + appearance for a part or one body.
+For directional plies and layup analysis see cad_guide('composites').
 
 set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `material`)
   material  a registry name/designation ("6061-T6", "A36", "PETG", ...) or an explicit
@@ -1974,6 +1975,37 @@ def cad_guide_text(topic: str = "") -> str:
         return _engine_vocabulary_block().lstrip("\n")
     if topic in ("ops_full", "ops_all"):
         return _OVERVIEW_HEADER + _read_prompt("shared/ops_cheatsheet.md") + _engine_vocabulary_block()
+    if topic in ("composites", "composite", "composite_layup", "laminate", "layup"):
+        return (
+            "COMPOSITES — flat laminate section analysis and vacuum bag planning\n"
+            "Example for a 100 mm wide strip under 500 N axial tension (5 N/mm)\n"
+            "composite_layup(plies=[{'material':'ud_carbon_epoxy_55','angle_deg':0,"
+            "'thickness_mm':0.25}, {'material':'ud_carbon_epoxy_55','angle_deg':90,"
+            "'thickness_mm':0.25}], membrane_n_per_mm=[5,0,0], "
+            "panel={'process':'prepreg','length_mm':300,'width_mm':100,'trim_mm':10,"
+            "'flange_mm':50,'waste_fraction':0.15})\n"
+            "List every ply tool to bag. Angles are CCW from +x (length) toward +y. "
+            "Use cured thickness. Apply [x,y,xy] resultants per width in N/mm and moment_n "
+            "in N mm/mm about the midplane. Positive curvature stretches the bag side. "
+            "delta_t_c is the change from the stress-free temperature. Omitted loads are zero.\n"
+            "research_material_lookup on ud_carbon_epoxy_55, ud_eglass_epoxy_55 or "
+            "ud_aramid_epoxy_55 gives illustrative 55% fiber volume properties. For a specific "
+            "system use custom_cards keyed by a new material ID with source, condition (fiber, "
+            "architecture, resin, volume fraction, cure and environment), reinforcement "
+            "(supplier query) and mechanical {density_g_cm3,E1_mpa,E2_mpa,G12_mpa,nu12,"
+            "Xt_mpa,Xc_mpa,Yt_mpa,Yc_mpa,S12_mpa,alpha1_ppm_k,alpha2_ppm_k}. Use positive "
+            "strength magnitudes. Expansion coefficients are required for temperature changes.\n"
+            "Read both faces of each ply in local 1,2,12 axes. Utilization >=1 reaches a "
+            "maximum-stress limit. This section screen excludes delamination, buckling, "
+            "stress concentrations and progressive failure. Never use isotropic CFRP as proof.\n"
+            "Optional panel uses per-edge trim and flange beyond trim. For wet_layup or "
+            "infusion also give dry_g_m2 per ply and panel.resin (compatible mixed system "
+            "search term). Pair peak_c with tool_limit_c and tool_cte_ppm_k with tool_delta_c "
+            "to check tooling. Pass each part_search object in manufacturing.stock and supplies "
+            "to part_search. cut_polygon_mm gives [along roll,across roll] corners per ply. "
+            "Verify product datasheet, areal weight, width, cure and process "
+            "compatibility against the card before ordering. Search hits are candidates only."
+        )
     if topic in ("material", "set_material", "materials", "material_get"):
         sheet = _read_prompt("shared/cheatsheets/materials.md")
         return _MATERIAL_GUIDE + ("\n" + sheet if sheet else "")

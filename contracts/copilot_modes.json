@@ -206,6 +206,7 @@
       "feeds_speeds",
       "fit_calc",
       "fit_report",
+      "composite_layup",
       "gear_check",
       "get_job",
       "get_part",

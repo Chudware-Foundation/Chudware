@@ -211,6 +211,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "feeds_speeds",
     ],
     "stress": [
+        "composite_layup",
         "find_stress_risers",
         "wall_thickness",
         "query_geometry",
@@ -260,6 +261,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "struct_estimate",
         "struct_check",
         "bearing_life",
+        "composite_layup",
         "gear_check",
         "motion_fea_handoff",
         "motion_fea_handoff_sweep",

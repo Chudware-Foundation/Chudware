@@ -2432,6 +2432,96 @@
         }
       }
     },
+    "ud_carbon_epoxy_55": {
+      "name": "Carbon/epoxy (a) UD, 55% fiber volume",
+      "category": "composite",
+      "aliases": [
+        "UD carbon epoxy 55"
+      ],
+      "condition": "Unidirectional epoxy lamina, 55% fiber volume. Illustrative estimates only. Cure and service environment unspecified.",
+      "constitutive_model": "orthotropic_plane_stress",
+      "reinforcement": "unidirectional carbon fiber",
+      "mechanical": {
+        "density_g_cm3": 1.6,
+        "E1_mpa": 130000,
+        "E2_mpa": 10000,
+        "G12_mpa": 4500,
+        "nu12": 0.28,
+        "alpha1_ppm_k": -0.5,
+        "alpha2_ppm_k": 30,
+        "Xt_mpa": 1800,
+        "Xc_mpa": 1200,
+        "Yt_mpa": 40,
+        "Yc_mpa": 180,
+        "S12_mpa": 70
+      },
+      "provenance": {
+        "source": "NTNU TMM4175, Material properties, Table 1, Carbon/epoxy (a) (comparison estimates only)",
+        "source_type": "reference",
+        "license": "Numerical facts, first-party compilation",
+        "url": "https://nilspv.folk.ntnu.no/TMM4175_LEGACY/material-properties.html"
+      }
+    },
+    "ud_eglass_epoxy_55": {
+      "name": "E-glass/epoxy UD, 55% fiber volume",
+      "category": "composite",
+      "aliases": [
+        "UD eglass epoxy 55"
+      ],
+      "condition": "Unidirectional epoxy lamina, 55% fiber volume. Illustrative estimates only. Cure and service environment unspecified.",
+      "constitutive_model": "orthotropic_plane_stress",
+      "reinforcement": "unidirectional glass fiber E-glass",
+      "mechanical": {
+        "density_g_cm3": 2.0,
+        "E1_mpa": 40000,
+        "E2_mpa": 10000,
+        "G12_mpa": 3800,
+        "nu12": 0.3,
+        "alpha1_ppm_k": 7,
+        "alpha2_ppm_k": 22,
+        "Xt_mpa": 1000,
+        "Xc_mpa": 700,
+        "Yt_mpa": 40,
+        "Yc_mpa": 120,
+        "S12_mpa": 70
+      },
+      "provenance": {
+        "source": "NTNU TMM4175, Material properties, Table 1, E-glass/epoxy (comparison estimates only)",
+        "source_type": "reference",
+        "license": "Numerical facts, first-party compilation",
+        "url": "https://nilspv.folk.ntnu.no/TMM4175_LEGACY/material-properties.html"
+      }
+    },
+    "ud_aramid_epoxy_55": {
+      "name": "Kevlar-49/epoxy UD, 55% fiber volume",
+      "category": "composite",
+      "aliases": [
+        "UD aramid epoxy 55"
+      ],
+      "condition": "Unidirectional epoxy lamina, 55% fiber volume. Illustrative estimates only. Cure and service environment unspecified.",
+      "constitutive_model": "orthotropic_plane_stress",
+      "reinforcement": "unidirectional aramid Kevlar 49",
+      "mechanical": {
+        "density_g_cm3": 1.4,
+        "E1_mpa": 73000,
+        "E2_mpa": 5000,
+        "G12_mpa": 2200,
+        "nu12": 0.35,
+        "alpha1_ppm_k": -1,
+        "alpha2_ppm_k": 50,
+        "Xt_mpa": 1400,
+        "Xc_mpa": 300,
+        "Yt_mpa": 20,
+        "Yc_mpa": 120,
+        "S12_mpa": 40
+      },
+      "provenance": {
+        "source": "NTNU TMM4175, Material properties, Table 1, Kevlar-49/epoxy (comparison estimates only)",
+        "source_type": "reference",
+        "license": "Numerical facts, first-party compilation",
+        "url": "https://nilspv.folk.ntnu.no/TMM4175_LEGACY/material-properties.html"
+      }
+    },
     "carbon_fiber_ud": {
       "name": "Carbon Fiber (UD, iso-equivalent)",
       "category": "composite",

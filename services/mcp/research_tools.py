@@ -1094,7 +1094,9 @@ def register_research_tools(mcp: FastMCP) -> None:
 
         Serves the bundled unified material registry first (`confidence:"bundled"`,
         first-party handbook nominal values) — pass `property` (e.g. "yield", "density")
-        for one SI-normalised quantity, or omit it for the full set. A material not in the
+        for one SI-normalised quantity, or omit it for the full set. For a composite_layup
+        card, query directional fields such as E1_mpa, E2_mpa, Xt_mpa or S12_mpa and
+        check the returned condition before use. A material not in the
         registry falls through to cited web search when online (never fabricates a value,
         never touches MatWeb/MakeItFrom). Quote the returned value verbatim.
 

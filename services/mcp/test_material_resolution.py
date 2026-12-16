@@ -43,6 +43,31 @@ def test_astm_prefix_kept_when_the_alias_spells_it():
     assert cc._material_candidates("ASTM A106 Grade B")[0] == "astm a106 grade b"
 
 
+@pytest.mark.parametrize("key,expected", [
+    ("ud_carbon_epoxy_55", 130000), ("ud_eglass_epoxy_55", 40000), ("ud_aramid_epoxy_55", 73000),
+])
+def test_directional_lookup_keeps_condition_and_refuses_isotropic_analysis(monkeypatch, key, expected):
+    from services.research.material_lookup import material_lookup
+
+    record = json.loads(_REGISTRY.read_text(encoding="utf-8"))["materials"][key]
+
+    def fetch(method, params):
+        assert method == "material_get" and params["name"] == key
+        return {"result": {**record, "key": key}}
+
+    monkeypatch.setattr(cb, "call", fetch)
+    monkeypatch.setattr(cc, "_ensure_materials", lambda: None)
+    for name, value in record["mechanical"].items():
+        found = material_lookup(key, name.lower())
+        assert found["property"] == name and found["value"] == value
+        assert found["source_url"].startswith("https://") and "55%" in found["condition"]
+    assert material_lookup(key)["properties"]["E1_mpa"] == expected
+    assert material_lookup(key, "yield")["ok"] is False
+    assert cc._material_registry_density(key) == record["mechanical"]["density_g_cm3"]
+    with pytest.raises(ValueError, match="composite_layup"):
+        cc._resolve_material(key)
+
+
 def test_registry_aliases_are_unique_and_sourced():
     """Every alias resolves to one row (the engine's index is last-write-wins), and each new
     row names a real source URL."""

@@ -331,6 +331,7 @@ bool routeDocToCpp(const std::string &method, const json &params) {
       "struct_estimate",
       // tolerance / mechanical / materials / dfm
       "stackup_analyze",
+      "composite_layup",
       "gear_check",
       "bearing_life",
       "material_get",

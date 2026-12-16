@@ -120,6 +120,12 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "datasheet."
         ),
     },
+    "composite_layup": {
+        "prompt_note": (
+            "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads "
+            "per unit width. Verify the exact material system before relying on strengths."
+        ),
+    },
     "gear_check": {
         "prompt_note": (
             "SF fields stay null until you pass the allowable stresses — "

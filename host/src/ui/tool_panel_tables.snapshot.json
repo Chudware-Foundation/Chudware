@@ -595,6 +595,7 @@
    "civil_thrust_restraint",
    "civil_water_solve",
    "civil_watershed",
+   "composite_layup",
    "duct_size",
    "fea_probe",
    "gear_check",
@@ -786,6 +787,7 @@
   "close_part": "Close a part document and free it. Clears the current part if it was current.",
   "code_check": "Run building-code compliance checks on a structural document.",
   "compare_parts": "Boolean-compare two documents' solids: how much volume they share and where they differ. The ground-truth check behind reverse_engineer — …",
+  "composite_layup": "Screen a flat laminate and optionally plan its vacuum-bag layup and tooling.",
   "confirm_dimensions": "Close fit-critical demands with TYPED caliper values (the dims we refuse to guess).",
   "contact_sheet": "Render SEVERAL labelled views tiled into ONE image — the fastest multi-angle self-check.",
   "convert_face_to_sketch": "\"Convert entities\": trace a planar face's boundary wires into a NEW editable sketch ON that face — the manual reverse-engineering primitive …",
@@ -1630,6 +1632,9 @@
   },
   "compare_parts": {
    "prompt_note": "Re-prove any manual rebuild/edit against the reference (doc_a). No alignment is done — a moved copy scores low; degraded:true means the boolean itself failed."
+  },
+  "composite_layup": {
+   "prompt_note": "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads per unit width. Verify the exact material system before relying on strengths."
   },
   "confirm_dimensions": {
    "prompt_note": "The only way to close fit-critical demands: typed caliper values, not photo reads. Pass run_id so DAG gates never re-ask."

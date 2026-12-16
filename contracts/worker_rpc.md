@@ -3885,3 +3885,10 @@ Worker RPC contract revision 2.10. The wire protocol major remains 2.
   are serialized. If close wins, the worker discards the late result.
 - Verification still rebuilds on a private copy. The foreground edit and
   revision guards in revision 2.9 still apply.
+
+## Composite panel analysis (append-only)
+
+`composite_layup` routes to the native mechanical dispatcher. It takes no document
+handle, is read-only at workspace scope and returns the [composite v1](composite.md)
+envelope. The same method serves the in-process backend, hostd and the MCP simulation
+family. No worker protocol major change.

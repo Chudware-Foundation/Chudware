@@ -143,10 +143,15 @@ json bearing_life(const json& params) {
 }
 
 bool call(const std::string& method, const json& params, json& result, std::string& err) {
-    if (method != "gear_check" && method != "bearing_life") return false;
+    if (method != "gear_check" && method != "bearing_life" && method != "composite_layup")
+        return false;
     err.clear();
     try {
-        json out = method == "gear_check" ? gear_check(params) : bearing_life(params);
+        json out;
+        if (method == "composite_layup")
+            out = composite_layup(params);
+        else
+            out = method == "gear_check" ? gear_check(params) : bearing_life(params);
         // The MCP wrapper returns {"ok": True, **result.to_dict()}.
         json envelope = {{"ok", true}};
         envelope.update(out);

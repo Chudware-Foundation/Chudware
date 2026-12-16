@@ -439,6 +439,11 @@
     "right": "manage",
     "scope": "workspace"
   },
+  "composite_layup": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "config_activate": {
     "cell": "allow",
     "right": "write",

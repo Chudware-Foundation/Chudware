@@ -66,6 +66,14 @@ Exact designations rank ahead of neighboring sizes. Live searches return partial
 results and a summarized timeout notice when the shared deadline expires
 (15 seconds by default; set `CHUDWARE_PARTS_LIVE_BUDGET_S` to change it).
 
+## Composite panels
+
+Use `cad_guide('composites')` and `composite_layup` to compare flat laminate stacks,
+recover ply stresses and plan blanks, tooling and bagging supplies. The
+[worked panel example](../contracts/composite.md) covers loading, material sources
+and model limitations. Browse **Parts Library → Structural & Stock → Composites and tooling**
+for reinforcement and supplies.
+
 ## Fluid simulation and piping / industrial design
 
 - For fluid setup, solver choices and their limitations, see the generated

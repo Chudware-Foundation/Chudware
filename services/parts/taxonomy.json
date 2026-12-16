@@ -611,6 +611,16 @@
    ],
    "children": [
     {
+     "id": "structural_stock.composites",
+     "label": "Composites and tooling",
+     "description": "Reinforcement, prepreg, laminating resin, mold and vacuum bag supplies.",
+     "query_terms": [
+      "unidirectional carbon", "unidirectional glass", "unidirectional aramid",
+      "prepreg", "fiberglass cloth", "infusion epoxy", "laminating epoxy",
+      "peel ply", "vacuum bag film", "vacuum sealant tape", "infusion mesh", "mold release", "breather fabric"
+     ]
+    },
+    {
      "id": "structural_stock.metal_tube",
      "label": "Metal Tube",
      "description": "Round, square and rectangular metal tubing.",

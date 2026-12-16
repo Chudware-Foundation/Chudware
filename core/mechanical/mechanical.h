@@ -38,8 +38,11 @@ json gear_check(const json& params);
 // Throws MechError on C<=0 / both loads<=0 / unknown type / P<=0 / n_rpm<=0.
 json bearing_life(const json& params);
 
+// Classical laminate theory and flat panel planning. See contracts/composite.md.
+json composite_layup(const json& params);
+
 // ---- single dispatch entry ------------------------------------------------------
-// Owns "gear_check" and "bearing_life". Returns false when the method is not ours.
+// Owns "gear_check", "bearing_life" and "composite_layup". Returns false when the method is not ours.
 // The result envelope is the MCP wrapper's {"ok":true, **to_dict()}; oracle
 // ValueErrors land as _err()'s {"ok":false,"error"} (no code). Missing/untyped
 // required params land as {"ok":false,"error","code":"invalid_input"}. `err` stays

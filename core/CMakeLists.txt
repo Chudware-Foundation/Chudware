@@ -964,9 +964,10 @@ target_include_directories(chudware_tolerance PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(chudware_tolerance PUBLIC nlohmann_json::nlohmann_json)
 
 add_library(chudware_mechanical STATIC
-  mechanical/mechanical.cpp)
+  mechanical/mechanical.cpp
+  mechanical/composite.cpp)
 target_include_directories(chudware_mechanical PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json PRIVATE Eigen3::Eigen chudware_materials)
 
 add_library(chudware_materials STATIC
   materials/materials.cpp)
@@ -992,7 +993,7 @@ set_target_properties(test_tolerance PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME tolerance COMMAND test_tolerance)
 
-add_executable(test_mechanical tests/test_mechanical.cpp)
+add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp)
 target_include_directories(test_mechanical PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_mechanical PRIVATE chudware_mechanical)
 target_compile_definitions(test_mechanical PRIVATE
@@ -1000,6 +1001,8 @@ target_compile_definitions(test_mechanical PRIVATE
 set_target_properties(test_mechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME mechanical COMMAND test_mechanical)
+set_tests_properties(mechanical PROPERTIES
+  ENVIRONMENT "CHUDWARE_MATERIALS_REGISTRY=${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
 
 add_executable(test_materials tests/test_materials.cpp)
 target_include_directories(test_materials PRIVATE ${doctest_SOURCE_DIR})

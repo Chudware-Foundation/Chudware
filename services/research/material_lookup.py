@@ -24,6 +24,17 @@ _PROP_UNITS = {
     "endurance_mpa": ("MPa", "endurance limit"),
     "density_g_cm3": ("g/cm^3", "density"),
     "nu": (None, "Poisson's ratio"),
+    "E1_mpa": ("MPa", "axis 1 modulus"),
+    "E2_mpa": ("MPa", "axis 2 modulus"),
+    "G12_mpa": ("MPa", "in-plane shear modulus"),
+    "nu12": (None, "major Poisson's ratio"),
+    "Xt_mpa": ("MPa", "axis 1 tensile strength"),
+    "Xc_mpa": ("MPa", "axis 1 compressive strength"),
+    "Yt_mpa": ("MPa", "axis 2 tensile strength"),
+    "Yc_mpa": ("MPa", "axis 2 compressive strength"),
+    "S12_mpa": ("MPa", "in-plane shear strength"),
+    "alpha1_ppm_k": ("ppm/K", "axis 1 thermal expansion"),
+    "alpha2_ppm_k": ("ppm/K", "axis 2 thermal expansion"),
 }
 # friendly aliases a caller might pass for a property
 _PROP_ALIASES = {
@@ -41,7 +52,9 @@ def _resolve_prop(property: Optional[str]) -> Optional[str]:
     if not property:
         return None
     p = str(property).strip().lower()
-    return _PROP_ALIASES.get(p, p if p in _PROP_UNITS else None)
+    if p in _PROP_ALIASES:
+        return _PROP_ALIASES[p]
+    return next((key for key in _PROP_UNITS if key.lower() == p), None)
 
 
 def material_lookup(material: str, property: Optional[str] = None) -> dict:
@@ -59,26 +72,30 @@ def material_lookup(material: str, property: Optional[str] = None) -> dict:
         mech = rec.get("mechanical", {})
         prov = rec.get("provenance", {})
         citation = prov.get("source")
+        context = {}
+        if rec.get("constitutive_model") == "orthotropic_plane_stress":
+            context = {"constitutive_model": rec["constitutive_model"], "condition": rec["condition"]}
         if property is not None:
             pk = _resolve_prop(property)
             if pk is None or pk not in mech:
                 return fail("not_found",
-                            f"{rec['name']} has no property {property!r}; known: {sorted(_PROP_UNITS)}.")
+                            f"{rec['name']} has no property {property!r}; known: {sorted(mech.keys() & _PROP_UNITS.keys())}.")
             unit, phrase = _PROP_UNITS[pk]
             val = mech[pk]
             ans = f"{rec['name']} {phrase} is {val}" + (f" {unit}" if unit else "")
             return envelope(
                 ans, units=unit, source_url=prov.get("url"), quote=None,
                 confidence=BUNDLED, material=rec["key"], property=pk, value=val,
-                provenance=prov, citation=citation,
+                provenance=prov, citation=citation, **context,
             )
         # full property set
         ans = f"{rec['name']} ({rec.get('category','material')}): " + ", ".join(
-            f"{k}={mech[k]}" for k in ("E_mpa", "yield_mpa", "ultimate_mpa", "density_g_cm3") if k in mech
+            f"{k}={mech[k]}" for k in ("E_mpa", "yield_mpa", "ultimate_mpa", "density_g_cm3",
+                                        "E1_mpa", "E2_mpa", "G12_mpa") if k in mech
         )
         return envelope(
             ans, units=None, source_url=prov.get("url"), quote=None, confidence=BUNDLED,
-            material=rec["key"], properties=mech, provenance=prov, citation=citation,
+            material=rec["key"], properties=mech, provenance=prov, citation=citation, **context,
         )
 
     # --- miss: bundled data does not have it -----------------------------------------
