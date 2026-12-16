@@ -39,11 +39,15 @@ if ($UserName) {
 # hide what a person's computer lacks.
 $barePath = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 
+# Windows starts the new user's processes with this script's variables, so name the user's own.
+$ownVariables = @()
+
 # Run a command line as the person who installs, and return its process.
 function Start-AsUser([string] $command) {
   $script = Join-Path $stage "$([guid]::NewGuid()).cmd"
-  Set-Content -LiteralPath $script -Encoding oem -Value @(
-    '@echo off', "set PATH=$barePath", 'set GALLIUM_DRIVER=llvmpipe', $command, 'exit /b %ERRORLEVEL%')
+  Set-Content -LiteralPath $script -Encoding oem -Value (@(
+    '@echo off', "set PATH=$barePath", 'set GALLIUM_DRIVER=llvmpipe') + $ownVariables + @(
+    $command, 'exit /b %ERRORLEVEL%'))
   $options = @{
     FilePath = $env:ComSpec; ArgumentList = "/d /c $script"; WorkingDirectory = $stage
     WindowStyle = 'Hidden'; PassThru = $true
@@ -59,6 +63,16 @@ function Wait-Command([string] $command, [int] $minutes) {
   return $process.ExitCode
 }
 
+if ($UserName) {
+  $null = Wait-Command 'exit /b 0' 5  # the first start creates the profile
+  $sid = (Get-LocalUser -Name $UserName).SID.Value
+  $userProfile = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'").LocalPath
+  $ownVariables = @(
+    "set USERNAME=$UserName", "set USERPROFILE=$userProfile", "set HOMEPATH=$($userProfile.Substring(2))"
+    "set APPDATA=$userProfile\AppData\Roaming", "set LOCALAPPDATA=$userProfile\AppData\Local"
+    # Windows gives a profile with a space a short TEMP, such as C:\Users\TESTUS~1\....
+    "for %%I in (`"$userProfile\AppData\Local\Temp`") do set TEMP=%%~sI", 'set TMP=%TEMP%')
+}
 $environmentFile = Join-Path $stage 'environment.txt'
 $null = Wait-Command "set > $environmentFile" 5
 $person = @{}
