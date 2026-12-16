@@ -1,4 +1,5 @@
 #include "scad_process.h"
+#include "managed_tools.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -673,7 +674,7 @@ Result run_windows(const Request& request) {
         if (!request.output_file.empty() && (output.empty() || !valid_name(output))) return fail(Status::invalid_request, "Unsafe SCAD output filename");
         const auto end = Clock::now() + request.deadline;
         const auto program = executable(request.executable);
-        if (program.empty()) return fail(Status::dependency_unavailable, "OpenSCAD executable not found; install OpenSCAD or configure CHUDWARE_OPENSCAD_BIN");
+        if (program.empty()) return fail(Status::dependency_unavailable, chudware::platform::toolNotReady("OpenSCAD", "", "CHUDWARE_OPENSCAD_BIN"));
         std::vector<Handle> work_locks; fs::path work;
         const auto work_w = wide(request.work_dir);
         if (work_w.empty() || !lock_path(fs::path(work_w), work_locks, work)) return fail(Status::invalid_request, "SCAD work directory is unsafe or inaccessible");

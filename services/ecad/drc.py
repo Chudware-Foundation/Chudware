@@ -252,12 +252,14 @@ def _rotated_aabb_half(w: float, h: float, angle_deg: float) -> Point:
 
 
 def _pad_layers(pad: dict, n_cu: int) -> set[str]:
-    """Copper layers a pad sits on. tht/np_tht/connector span all copper; smd uses its layer list."""
+    """Copper layers a pad sits on. tht/np_tht span all copper; smd uses its layer list, and so
+    does a connector (an edge contact has no hole) unless it names no copper."""
     cu = set(schema.copper_layer_ids(n_cu))
     ptype = pad.get("type", "smd")
-    if ptype in ("tht", "np_tht", "connector"):
-        return set(cu)
-    return {lyr for lyr in pad.get("layers", []) if lyr in cu} or set()
+    if ptype in ("tht", "np_tht"):
+        return cu
+    layers = {lyr for lyr in pad.get("layers", []) if lyr in cu}
+    return cu if ptype == "connector" and not layers else layers
 
 
 def _pad_shape(fp: dict, pad: dict, n_cu: int) -> _Shape | None:

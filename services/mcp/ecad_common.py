@@ -1074,7 +1074,7 @@ def _trim_ecad_jobs_locked() -> None:
         _cad_jobs._JOBS.pop(jid, None)
 
 
-def _run_with_budget(fn, budget_s: Optional[float] = None):
+def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = False):
     """Run ``fn()`` on a bounded daemon worker and hand overruns to ``get_job``.
 
     Returns ``(status, value)``:
@@ -1124,6 +1124,11 @@ def _run_with_budget(fn, budget_s: Optional[float] = None):
 
     def _worker() -> None:
         try:
+            # Recovery writes for every open board can take longer than the
+            # solver itself. Keep them ahead of the operation, inside its
+            # time budget, and out of provider-only jobs.
+            if autosave:
+                _autosave_all_open_ecad()
             box["v"] = fn()
             update = {"status": "done", "result": box["v"], "done_at": _time_ecad.time()}
         except Exception as exc:  # noqa: BLE001

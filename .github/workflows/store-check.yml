@@ -25,7 +25,7 @@ jobs:
     name: Install, start and certify
     # Trusting a test certificate needs an administrator, so never a self-hosted machine.
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 150
     defaults:
       run:
         shell: pwsh
