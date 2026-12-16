@@ -63,6 +63,14 @@ tool required by the updater HTTPS regression fixture; its libraries alone
 are insufficient. The `gate` profile also installs the RPM and Debian inspection
 tools exercised by the packaging suite.
 
+### Windows test parallelism
+
+Both Windows core CTest runs allow two tests at a time. CTest still runs
+`RUN_SERIAL` tests alone. The suites job also installs the same pytest-xdist
+and execnet versions as Linux. `test_lite.py` uses the two-worker limit for
+multi-file units and keeps each file on one worker. Single files still run
+in-process. Each MCP worker starts a private daemon.
+
 ### Compiler cache
 
 The core and host CMake projects compile through ccache whenever it is

@@ -100,7 +100,7 @@ jobs:
       # one run reports every failure.
       - name: ctest core
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: ctest --test-dir build/windows-occt/core --output-on-failure --no-tests=error
+        run: ctest --parallel 2 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
 
       - name: ctest host GUI
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
@@ -132,7 +132,14 @@ jobs:
       - name: Build the core
         uses: ./.github/actions/windows-core-build
 
+      # Use the same file-level scheduling as the Linux gate. Bound both CTest
+      # and pytest to two workers since each worker can run its own engine.
+      - name: Install parallel test workers
+        run: .venv-mcp\Scripts\python -m pip install --disable-pip-version-check pytest-xdist==3.8.0 execnet==2.1.2
+
       - name: Run Windows suites
+        env:
+          CTEST_PARALLEL_LEVEL: '2'
         run: |
           .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
