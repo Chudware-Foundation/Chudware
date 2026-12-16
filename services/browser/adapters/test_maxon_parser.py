@@ -151,7 +151,7 @@ def test_maxon_acquire_direct_cad_and_pdf(maxon_mod, monkeypatch):
     ("step", b""), ("pdf", b"<html>error</html>"),
     ("zip", _zip({"readme.txt": b"no geometry"})),
     ("zip", _zip({"../part.step": STEP})),
-])
+], ids=["step-html", "step-pdf", "step-empty", "pdf-html", "zip-no-geometry", "zip-path-escape"])
 def test_maxon_rejects_invalid_artifacts(maxon_mod, monkeypatch, extension, content):
     _fetch(monkeypatch, maxon_mod, f'<a href="/file.{extension}">Datasheet CAD</a>')
     _download(monkeypatch, maxon_mod, content)

@@ -41,6 +41,14 @@ std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>> out
 // net helpers
 bool same_net(const nlohmann::json& a, const nlohmann::json& b);
 
+// Keyhole bridges occur twice and are not copper boundaries.
+using ZonePoint = std::pair<double, double>;
+using PolygonEdge = std::pair<ZonePoint, ZonePoint>;
+std::vector<PolygonEdge> effective_polygon_edges(const std::vector<ZonePoint>& points);
+
+// First pair of touching different-net pours on one layer, or an empty string.
+std::string zone_short(const nlohmann::json& board);
+
 // run_drc(board) -> deterministic sorted list of violations. Never raises.
 nlohmann::json run_drc(const nlohmann::json& board);
 // The same, with the board's ratsnest already at hand.

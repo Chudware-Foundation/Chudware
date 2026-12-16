@@ -5,6 +5,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from .fulfillment import dispatch_rank, shipment
 from .query_norm import canonical_names, singular, strip_bearing_suffix
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -181,7 +182,8 @@ def sort_key(rec: dict, query: str, score: int | None = None) -> tuple:
         asked = set(_WORD.findall(name))
         extra = sum(word not in asked for word in _WORD.findall(title))
     return (-(score_record(rec, query) if score is None else score),
-            error if error is not None else float("inf"), extra)
+            error if error is not None else float("inf"), extra,
+            dispatch_rank(shipment(rec).get("shipping_status", "")) if rec.get("source") == "live" else 0)
 
 
 def unmatched_words(records: list[dict], query: str) -> list[str]:

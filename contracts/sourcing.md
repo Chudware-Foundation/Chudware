@@ -149,3 +149,10 @@ photos), never a traceback.
   contract violation.
 - Every number in a candidate (price, spec values) is copied from a PartRecord /
   vendor row — the fan-out itself computes only scores and unit conversions.
+
+## Catalog prices and supplier handoffs (additive)
+
+The candidate price is a known USD price for one unit. For a different
+quantity or currency, request part_search with quantity and inspect its
+offer as described in parts.md §11. For custom designs the desktop MCP
+request_quote workflow is documented in fabrication_services.md §6.

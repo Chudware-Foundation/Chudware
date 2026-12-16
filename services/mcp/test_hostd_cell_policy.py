@@ -28,6 +28,15 @@ def test_every_native_worker_delegated_and_lifecycle_method_is_classified(policy
 
 
 @pytest.mark.parametrize(("method", "right"), [
+    ("parts_quote_prepare", "write"),
+    ("parts_quote_status", "run"),
+])
+def test_desktop_quotes_are_refused_in_cells(policy, method, right):
+    assert policy[method] == {"cell": "refuse", "right": right, "scope": "actor"}
+    assert method in cell_methods.REFUSED_EXACT
+
+
+@pytest.mark.parametrize(("method", "right"), [
     ("parts_download_select", "write"),
     ("reveng_find_models", "run"),
     ("reveng_use_model", "write"),

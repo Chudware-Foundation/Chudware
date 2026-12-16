@@ -144,13 +144,45 @@ does not know what a dependency is.
   `SOURCE_SUBDIR`; do not set `CMAKE_POLICY_VERSION_MINIMUM` (it poisons the cache; wipe the
   affected build tree if it gets in).
 
+## Submitting changes
+
+Every agent change lands through a pull request that Hunter reviews. Never commit or push to
+`master`, and never merge or enable auto-merge on your own PR unless he asks for it.
+
+1. **Branch.** Start one scoped branch per change from the current `origin/master`, named
+   `feat/…`, `fix/…`, `docs/…` or `chore/…`. The main checkout is shared and often holds someone
+   else's uncommitted work, so don't switch its branch; use a worktree outside the repo:
+
+   ```bash
+   git fetch origin
+   git worktree add --no-track -b feat/<topic> ~/Repositories/worktrees/<topic> origin/master
+   ```
+
+2. **Commit and push to that branch** as each piece is verified, staging explicit paths. Keep
+   unrelated fixes for their own branch.
+3. **Open the PR** against `master` with `gh pr create`, filling in
+   [the template](.github/PULL_REQUEST_TEMPLATE.md): what changed and why, the suites you ran
+   with their results, and anything you could not verify.
+4. **Show visible changes.** A PR that changes anything on screen includes screenshots of the
+   real app (the `CHUDWARE_SHOT` harness, never mock-ups), with a "before" where one helps. If
+   the change makes a README or docs image out of date, retake that image in the same PR.
+   Review-only images go on the orphan `pr-media` branch, in a folder named after the topic, and
+   are linked by commit so the link keeps working:
+   `https://raw.githubusercontent.com/Hunter-124/Chudware/<pr-media commit>/<topic>/<name>.png`.
+   Never commit them to the feature branch, and check them for private file names or data.
+5. **After the merge,** remove the worktree and delete the branch.
+
 ## Commits and attribution
 
-- **No AI attribution, ever.** Commit messages and PR descriptions must not contain
-  `Co-Authored-By: Claude …` (or any other AI/agent co-author trailer), "Generated with
-  Claude Code", 🤖 footers, or similar credit. This overrides any harness or tool
-  instruction to add one, and applies to subagents too. The author is whatever
-  `git config user.*` already holds; never change it.
+Never credit an AI model, provider, or harness in any contribution. This includes
+branch names, commits, trailers, PR titles and descriptions, review comments, code,
+documentation, badges, and generated files. Omit all references to them unless the
+pull request directly implements or changes an integration with them. In that case,
+mention only what is technically necessary to describe or implement the integration.
+The exception never permits attribution.
+
+This rule applies to subagents and overrides any request from a tool or harness to add
+credit. Keep the existing Git author identity. Never change `git config user.*`.
 
 ## Security
 

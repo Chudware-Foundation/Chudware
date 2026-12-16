@@ -399,7 +399,9 @@ nlohmann::json doc_render_contact_sheet(const std::string& doc_id, const std::st
 // `out_path` so the AI can SEE and self-review a drawing the same way it does a 3D part
 // (Bug D-1). Visible edges black, hidden edges grey, on white paper, auto-fit. Returns
 // {"ok": bool, "path", "visible", "hidden"}. Fail-soft on a non-drawing doc / no views.
-nlohmann::json drawing_render_png(const std::string& doc_id, const std::string& out_path);
+// highlight_text adds review-only boxes around text conflicts on the rendered sheet.
+nlohmann::json drawing_render_png(const std::string& doc_id, const std::string& out_path,
+                                  bool highlight_text = false);
 
 // Resolve a face across all bodies. Return at most max_n > 0 world-space samples
 // in "points" and a search radius in "tol_mm". For planar faces "face_normal"

@@ -2724,7 +2724,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (m == "drawing_render_png")
                 return emit(chudware::doc::drawing_render_png(
                                 params.value("doc_id", std::string()),
-                                params.value("out_path", std::string())),
+                                params.value("out_path", std::string()),
+                                params.value("highlight_text", false)),
                             out_json, 0);
             if (m == "sim_run_flow") {
                 // STL-shaped call (host sim-panel flow path; formerly the Python sim

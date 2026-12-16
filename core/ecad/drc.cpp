@@ -493,7 +493,7 @@ class NetRules {
     double global_clearance_ = 0.0;
 };
 
-using PolygonEdge = std::pair<Point, Point>;
+}  // namespace
 
 std::vector<PolygonEdge> effective_polygon_edges(const std::vector<Point>& points) {
     std::map<PolygonEdge, size_t> counts;
@@ -509,6 +509,8 @@ std::vector<PolygonEdge> effective_polygon_edges(const std::vector<Point>& point
         if (count % 2 == 1) edges.push_back(edge);
     return edges;
 }
+
+namespace {
 
 struct FilledZonePolygon {
     std::string zone_id;
@@ -788,6 +790,21 @@ json make_violation(const std::string& rule, const std::string& severity,
 }
 
 }  // namespace
+
+std::string zone_short(const json& board) {
+    const auto polygons = filled_zone_polygons(board);
+    for (size_t i = 0; i < polygons.size(); ++i) {
+        const auto& a = polygons[i];
+        for (size_t j = i + 1; j < polygons.size(); ++j) {
+            const auto& b = polygons[j];
+            if (a.layer != b.layer || same_net(a.net, b.net) || a.zone_id == b.zone_id) continue;
+            if (polygon_polygon_distance(a, b, kTouch) <= kTouch)
+                return "Copper zones " + a.zone_id + " and " + b.zone_id + " on " + a.layer +
+                       " touch on different nets. Refill zones and check the board before export.";
+        }
+    }
+    return {};
+}
 
 json ratsnest(const json& board) {
     json out = json::array();

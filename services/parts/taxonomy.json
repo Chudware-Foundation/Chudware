@@ -3271,10 +3271,24 @@
    ]
   },
   {
+   "id": "references",
+   "label": "Standards & Drawings",
+   "description": "Publisher indexes and local documents in parts_library/References.",
+   "domains": ["reference"],
+   "sites": [],
+   "query_terms": [],
+   "facets": [],
+   "children": [
+    {"id": "references.mil", "label": "MIL standards & handbooks", "children": []},
+    {"id": "references.standards", "label": "Industry standards", "children": []},
+    {"id": "references.drawings", "label": "Drawing prints", "children": []}
+   ]
+  },
+  {
    "id": "custom_fab",
    "label": "Custom Fabrication",
    "icon": "cat_custom_fab",
-   "description": "Instant-quote cut / machine / print services that quote YOUR uploaded geometry (DXF for laser/waterjet, STEP for CNC/3D-print), NOT a stock catalog. These are NOT reachable via part_search (there is nothing to search) \u2014 see contracts/fabrication_services.md and the planned fab_* RPC family. Listed here so the GUI can surface the category; routing uses the fab_services list below, never the search-adapter 'sites' field.",
+   "description": "Quote a custom design on a supplier website. Use request_quote with your design file and quantity. See contracts/fabrication_services.md for supported formats.",
    "domains": [
     "custom_fab"
    ],
@@ -3285,13 +3299,27 @@
     "sendcutsend",
     "oshcut",
     "xometry",
-    "fictiv"
+    "fictiv", "protolabs", "oshpark", "jlcpcb", "pcbway"
    ],
    "children": [
     {
+     "id": "custom_fab.pcb",
+     "label": "PCB Fabrication",
+     "description": "Bare boards from a zipped Gerber and drill package.",
+     "fab_services": ["oshpark", "jlcpcb", "pcbway"],
+     "children": []
+    },
+    {
+     "id": "custom_fab.metal_printing",
+     "label": "Metal 3D Printing",
+     "description": "Direct metal laser sintering from a STEP solid.",
+     "fab_services": ["xometry", "protolabs"],
+     "children": []
+    },
+    {
      "id": "custom_fab.laser_waterjet",
      "label": "Laser / Waterjet Cut",
-     "description": "Flat-pattern cutting from sheet stock; upload a DXF flat pattern (note: DXF export is currently a gap, see contracts/fabrication_services.md).",
+     "description": "Flat-pattern cutting from sheet stock. Prepare a DXF or STEP file for the supplier.",
      "fab_services": [
       "sendcutsend",
       "oshcut"
@@ -3304,6 +3332,7 @@
      "description": "3-axis+ milling / turning from a STEP solid.",
      "fab_services": [
       "xometry",
+      "protolabs",
       "fictiv"
      ],
      "children": []
@@ -3321,9 +3350,10 @@
     {
      "id": "custom_fab.printing_3d",
      "label": "3D Printing",
-     "description": "FDM / SLA / SLS from a STEP or STL.",
+     "description": "Polymer printing from a STEP solid.",
      "fab_services": [
-      "xometry"
+      "xometry",
+      "protolabs"
      ],
      "children": []
     }

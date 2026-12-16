@@ -1,5 +1,6 @@
 #include "ecad/kicad_cli.h"
 
+#include "ecad/drc.h"
 #include "ecad/kicad.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/ops.h"
@@ -623,7 +624,6 @@ json ecad_kicad_fill(const std::string& doc_id) {
 }
 
 json ecad_export(const json& params) {
-    const auto install = require_install();
     const std::string kind = params.value("kind", std::string());
     const json opts = params.contains("opts") && params["opts"].is_object() ? params["opts"] : json::object();
     const std::string output_path = params.value("path", std::string());
@@ -636,6 +636,12 @@ json ecad_export(const json& params) {
     if ((!input.pcb && pcb_only.count(kind)) || (input.pcb && sch_only.count(kind)))
         throw OpError("invalid_op", kind + " export requires a " + (input.pcb ? "schematic" : "PCB"));
 
+    if (kind == "gerber" || kind == "odb" || kind == "ipc2581") {
+        // Inspect the actual staged or saved copper, including stale fills.
+        const auto problem = zone_short(kicad::import_kicad_pcb(read_file(input.file)));
+        if (!problem.empty()) throw OpError("invalid_op", problem);
+    }
+    const auto& install = require_install();
     const bool multi = kind == "gerber" || kind == "drill" || kind == "svg";
     const fs::path outdir = input.scratch.path / "output";
     fs::create_directories(outdir);

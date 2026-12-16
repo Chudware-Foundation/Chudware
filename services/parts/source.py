@@ -261,24 +261,9 @@ _STANDARD_HW_DOMAINS = frozenset({"fastener", "bearing", "mech_family"})
 
 
 def _first_price(rec: dict) -> float:
-    for row in rec.get("sourcing") or []:
-        if isinstance(row, dict):
-            for k in ("price", "unit_price", "price_usd"):
-                try:
-                    v = row.get(k)
-                    if v is not None and float(v) > 0:
-                        return float(v)
-                except (TypeError, ValueError):
-                    continue
-    params = rec.get("params") or {}
-    for k in ("price_usd", "price", "unit_price"):
-        try:
-            v = params.get(k)
-            if v is not None and float(v) > 0:
-                return float(v)
-        except (TypeError, ValueError):
-            continue
-    return 0.0
+    from .pricing import catalog_price
+    offer = catalog_price(rec)
+    return (offer["price"] or 0.0) if offer["currency"] == "USD" else 0.0
 
 
 def _vendor_of(rec: dict) -> str:

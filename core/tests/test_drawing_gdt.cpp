@@ -1624,7 +1624,8 @@ TEST_CASE("Moving and rescaling a parent carries dimensions and derived cuts") {
     REQUIRE(moved["view"]["annotations"].size() == 4);
     CHECK(moved["view"]["annotations"][0]["a"] == json::array({130.0, 155.0}));
     CHECK(moved["view"]["annotations"][0]["b"] == json::array({210.0, 155.0}));
-    CHECK(moved["view"]["annotations"][0]["pos"] == json::array({170.0, 135.0}));
+    // The dimension line keeps its 10 mm gap on paper: text height does not scale with the view.
+    CHECK(moved["view"]["annotations"][0]["pos"] == json::array({170.0, 145.0}));
     CHECK(draw_count(moved["view"]["annotations"][0]) > 0);
     CHECK(moved["view"]["annotations"][1]["line2"] ==
           json::array({json::array({170.0, 175.0}), json::array({170.0, 215.0})}));
@@ -1633,6 +1634,11 @@ TEST_CASE("Moving and rescaling a parent carries dimensions and derived cuts") {
     CHECK(moved["view"]["annotations"][3]["center"] == json::array({170.0, 195.0}));
     CHECK(moved["view"]["annotations"][3]["radius"].get<double>() ==
           doctest::Approx(10.0));
+    {   // The diameter leader also keeps its length beyond the rim (picked 21.2 mm out, rim 5).
+        const json& label = moved["view"]["annotations"][3]["pos"];
+        const double out = std::hypot(label[0].get<double>() - 170.0, label[1].get<double>() - 195.0);
+        CHECK(out - 10.0 == doctest::Approx(std::hypot(15.0, 15.0) - 5.0).epsilon(1e-3));
+    }
     json full = doc::drawing_get(did);
     const json& views = full["sheets"][0]["views"];
     const json* cut = nullptr;
@@ -2040,6 +2046,92 @@ TEST_CASE("Sheet auto-dimension is non-redundant with centre marks, centre lines
             }
     doc::drawing_close(made["doc_id"].get<std::string>());
     doc::doc_close(src);
+}
+
+TEST_CASE("Centring marks keep both zone references and title lettering clear") {
+    for (auto size : {json{297, 210}, json{210, 297}, json{420, 297}, json{279.4, 215.9}}) {
+        CAPTURE(size);
+        json sheet = {{"size_mm", size}, {"title_block", {{"title", "MOUNTING PLATE"}}}};
+        sheet["frame"] = doc::compile_sheet_frame(sheet, "MMGS", 1, 1);
+        const auto inner = doc::sheet_frame_inner(size[0], size[1]);
+        const auto title = doc::sheet_title_block_rect(size[0], size[1]);
+        const double cx = (inner[0] + inner[2]) / 2;
+        for (const auto& t : sheet["frame"]["texts"]) {
+            const double y = t["pos"][1];
+            if (y < inner[1] || y > inner[3])
+                CHECK(std::abs(t["pos"][0].get<double>() - cx) > 2.0);
+        }
+        for (const auto& line : sheet["frame"]["thick"]) {
+            if (line.front()[0] == cx && line.front()[1] < inner[1] && cx >= title[0])
+                CHECK(line.back()[1] == inner[1]);
+        }
+        const auto report = doc::sheet_text_clearance(sheet);
+        CHECK(report["findings"].empty());
+    }
+}
+
+TEST_CASE("Text clearance uses aligned cap rectangles and actual line intersections") {
+    json sheet;
+    auto& view = sheet["views"][0];
+    view["view_id"] = "v1";
+    auto& runs = view["draw"]["texts"];
+    const double w = doc::annot_text_width("A", 3.5);
+    runs = {{{"text", "A"}, {"pos", {10, 10}}, {"align", "right"}, {"valign", "top"}, {"h", 3.5}},
+            {{"text", "A"}, {"pos", {10 + w / 2, 8.25}}, {"align", "center"},
+             {"valign", "mid"}, {"h", 3.5}}};
+    auto check = [&]() { return doc::sheet_text_clearance(sheet).at("findings"); };
+    auto findings = check();
+    REQUIRE(findings.size() == 1);
+    CHECK(findings[0]["code"] == "text_tight");
+    CHECK(findings[0]["gap_mm"].get<double>() == doctest::Approx(0.0));
+    runs[1]["pos"] = {10.6 + w / 2, 12.55}; // 0.6, 0.8 diagonal: exactly 1 mm
+    CHECK(check().empty());
+    runs[1]["pos"] = {10.3 + w / 2, 12.15};
+    findings = check();
+    REQUIRE(findings.size() == 1);
+    CHECK(findings[0]["gap_mm"].get<double>() == doctest::Approx(0.5));
+    runs.erase(1);
+    view["visible"] = {{{9, 11}, {11, 9}}, {{10, 6}, {10, 11}}};
+    CHECK(check().empty()); // corner graze and a tangent
+    view["visible"].push_back({{9, 11}, {9, 7}, {8, 7}});
+    findings = check();
+    REQUIRE(findings.size() == 1);
+    CHECK(findings[0]["code"] == "text_crossed");
+    CHECK(findings[0]["a"]["text"] == "A");
+}
+
+TEST_CASE("A gap in a dashed edge does not cross a label") {
+    json sheet;
+    auto& view = sheet["views"][0];
+    view["draw"]["texts"] = {{{"text", "I"}, {"pos", {3.1, 1}}, {"h", 2.5}}};
+    view["hidden"] = {{{0, 2}, {2, 2}, {6, 2}}};
+    CHECK(doc::sheet_text_clearance(sheet)["findings"].empty());
+    view["draw"]["texts"][0]["pos"] = {4.1, 1};
+    auto findings = doc::sheet_text_clearance(sheet)["findings"];
+    REQUIRE(findings.size() == 1);
+    CHECK(findings[0]["line"]["layer"] == "hidden");
+}
+
+TEST_CASE("Stroked diameter belongs to the value but nearby ordinate labels compete") {
+    json sheet;
+    auto& ann = sheet["views"][0]["annotations"][0];
+    ann = {{"kind", "diameter_dim"}, {"center", {5, 5}}, {"pos", {20, 20}},
+           {"text", "⌀10"}, {"radius", 5}};
+    ann["draw"] = doc::compile_annotation(ann, "MMGS");
+    CHECK(doc::sheet_text_clearance(sheet)["findings"].empty());
+    const auto& pos = ann["draw"]["rich_label"]["pos"];
+    const double x = pos[0], y = pos[1];
+    sheet["views"][0]["visible"] = {{{x + 1, y - 1}, {x + 1, y + 4}}};
+    const auto crossed = doc::sheet_text_clearance(sheet)["findings"];
+    REQUIRE(crossed.size() == 1);
+    CHECK(crossed[0]["a"]["text"] == "⌀10");
+    sheet["views"][0].erase("visible");
+    ann = {{"kind", "ordinate_dim"}, {"axis", "x"}, {"origin", {0, 0}},
+           {"points", {{10, 0}, {11, 0}}}, {"pos", {10, 20}}};
+    ann["draw"] = doc::compile_annotation(ann, "MMGS");
+    const auto findings = doc::sheet_text_clearance(sheet)["findings"];
+    REQUIRE(findings.size() == 1);
+    CHECK(findings[0]["code"] == "text_overlap");
 }
 
 // The compiled sheet frame: thick drawing border, zone references, a filled-in title block

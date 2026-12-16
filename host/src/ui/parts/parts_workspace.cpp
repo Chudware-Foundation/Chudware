@@ -28,6 +28,8 @@
 
 #include "core/app_state.h"
 #include "ui/asm_panels.h"
+#include "ui/file_dialog.h"
+#include "ui/web_capabilities.h"
 #include "ui/icons.h"      // drawIconGlass — the in-field search-clear glyph
 #include "ui_theme.h"
 #include "ui/metrics.h"      // ui::metrics::U — the search input's last-resort floor
@@ -357,6 +359,8 @@ static PartsItem itemFromJson(const nlohmann::json& it) {
     item.imageUrl    = it.value("image_url",   "");
     item.license     = it.value("license",     "");
     item.currency    = it.value("currency",    "");
+    item.shippingStatus  = it.value("shipping_status", "");
+    item.shipFromCountry = it.value("ship_from_country", "");
     item.kind        = it.value("kind",        "");
     item.mpn         = it.value("mpn",         "");
     item.manufacturer = it.value("manufacturer", "");
@@ -375,6 +379,11 @@ static PartsItem itemFromJson(const nlohmann::json& it) {
         item.lengthMm = it["insert_params"].value("length_mm", 0.0);
     item.priceUsd    = it.value("price_usd",   0.0);
     item.price       = it.value("price", item.priceUsd);
+    if (it.contains("price_breaks") && it["price_breaks"].is_array())
+        for (const auto& tier : it["price_breaks"])
+            if (tier.is_object() && tier.contains("qty") && tier["qty"].is_number_integer()
+                && tier.contains("unit_price") && tier["unit_price"].is_number())
+                item.priceBreaks.push_back({tier["qty"].get<int>(), tier["unit_price"].get<double>()});
     item.stock       = it.value("stock", -1);
     item.downloaded  = it.value("downloaded",  false);
     item.downloadable = it.value("downloadable", false);
@@ -464,6 +473,11 @@ void doSearch(AppState& st) {
     S().hasLive = S().liveStarting = S().liveSearching = S().livePolling = false;
     S().liveToken.clear();
     S().liveCursor = 0;
+    if (S().selectedCategory.rfind("custom_fab", 0) == 0) {
+        S().searching = false;
+        S().searchDone = true;
+        return;
+    }
     nlohmann::json p;
     fillSearchParams(p);
     p["offset"] = 0;
@@ -1378,6 +1392,205 @@ void saveApiCreds(AppState& st, ApiProvider& a) {
     });
 }
 
+// A quote packet is a snapshot. Never carry supplier totals across designs,
+// quantity changes or new exports. Opening a site is a separate user action.
+static void drawQuickQuote(AppState& st) {
+    struct Offer { double total = 0; int count = 0; };
+    struct QuoteState {
+        std::string process, error, design;
+        int quantity = 1, layers = 2;
+        float size[2] = {};
+        char material[96] = {}, finish[96] = {};
+        bool busy = false, checking = false, polling = false;
+        double nextPoll = 0;
+        nlohmann::json packet, live;
+        std::map<std::string, Offer> totals;
+        void reset() {
+            packet = live = nullptr;
+            checking = polling = false;
+            totals.clear();
+            error.clear();
+        }
+    };
+    static QuoteState q;
+    const auto* root = findTaxNode(S().taxonomyRoot, "custom_fab");
+    if (ImGui::Button("Back to parts")) {
+        S().selectedCategory.clear();
+        doSearch(st);
+        return;
+    }
+    ImGui::Spacing();
+    sectionHeader("Quick quote", false, "part");
+    if (!root || root->children.empty()) {
+        ImGui::TextWrapped("Waiting for fabrication options.");
+        return;
+    }
+    const auto* tab = st.activeTab >= 0 && st.activeTab < (int)st.docTabs.size()
+        ? &st.docTabs[st.activeTab] : nullptr;
+    const bool board = tab && tab->kind == AppState::DocTab::TabKind::PCB;
+    std::string category = S().selectedCategory;
+    if (category == "custom_fab")
+        category = board ? "custom_fab.pcb" : "custom_fab.cnc_machining";
+    if (q.busy) {
+        ImGui::TextWrapped("Preparing %s...", q.design.c_str());
+        return;
+    }
+    if (category != q.process) { q.reset(); q.process = category; }
+    const auto* process = findTaxNode(*root, category);
+    if (!process) return;
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##quote_process", process->label.c_str())) {
+        for (const auto& child : root->children)
+            if (ImGui::Selectable(child.label.c_str(), category == child.id))
+                S().selectedCategory = child.id;
+        ImGui::EndCombo();
+    }
+    const bool pcb = category == "custom_fab.pcb";
+    const bool sheet = category == "custom_fab.sheet_bending" || category == "custom_fab.laser_waterjet";
+    bool changed = ImGui::InputInt("Quantity", &q.quantity);
+    q.quantity = std::max(1, q.quantity);
+    if (pcb) {
+        changed |= ImGui::InputInt("Copper layers", &q.layers);
+        changed |= ImGui::InputFloat2("Size (mm)", q.size, "%.2f");
+        ImGui::TextWrapped("Optional width and height give a prototype estimate for a rectangular board.");
+    } else {
+        changed |= ImGui::InputText("Material", q.material, sizeof(q.material));
+        changed |= ImGui::InputText("Finish", q.finish, sizeof(q.finish));
+    }
+    if (changed) q.reset();
+    const bool active = tab && (pcb ? board && !tab->ecadDocId.empty() :
+        tab->kind == AppState::DocTab::TabKind::Part && !tab->docId.empty());
+    if (active) ImGui::TextWrapped("Active design: %s", tab->title.c_str());
+    auto prepare = [&](const std::string& path) {
+        q.reset();
+        q.busy = true;
+        nlohmann::json args = {{"category_id", category}, {"quantity", q.quantity},
+            {"layers", q.layers}, {"width_mm", q.size[0]}, {"height_mm", q.size[1]}};
+        if (path.empty()) {
+            args["doc_id"] = pcb ? tab->ecadDocId : tab->docId;
+            q.design = tab->title;
+        } else {
+            args["path"] = path;
+            q.design = path;
+        }
+        st.rpc.call("parts_quote_prepare", args, [](const core::RpcResult& r) {
+            q.busy = false;
+            if (!r.ok || !r.result.is_object() || !r.result.value("ok", false))
+                q.error = !r.ok ? r.err : r.result.is_object()
+                    ? r.result.value("reason", "Export failed") : "Export failed";
+            else q.packet = r.result;
+        });
+    };
+    if (active && ImGui::Button(pcb ? "Export active PCB" : "Export active part")) prepare("");
+    if (ImGui::Button(pcb ? "Choose Gerber ZIP..." : sheet ? "Choose DXF or STEP..." : "Choose STEP...")) {
+        const auto path = ui::openFileDialog(pcb ? "Gerber ZIP\0*.zip\0" :
+            sheet ? "DXF or STEP\0*.dxf;*.step;*.stp\0" : "STEP\0*.step;*.stp\0");
+        if (!path.empty()) prepare(path);
+    }
+    if (!q.error.empty()) ImGui::TextWrapped("%s", q.error.c_str());
+    if (!q.packet.is_object()) {
+        ImGui::TextWrapped("Prepare a file to see supplier options. You choose whether to share it.");
+        return;
+    }
+    ImGui::Separator();
+    const std::string path = q.packet.value("path", "");
+    ImGui::TextWrapped("Prepared: %s", q.design.c_str());
+    if (ImGui::Button("Show file")) ui::revealInFileManager(path);
+    ImGui::SameLine();
+    if (ImGui::Button("Copy path")) ImGui::SetClipboardText(path.c_str());
+    if (ImGui::Button("Copy specifications")) {
+        std::string spec = process->label + ", quantity " + std::to_string(q.quantity);
+        if (pcb) spec += ", " + std::to_string(q.layers) + " copper layers";
+        if (!pcb && *q.material) spec += std::string(", material ") + q.material;
+        if (!pcb && *q.finish) spec += std::string(", finish ") + q.finish;
+        ImGui::SetClipboardText(spec.c_str());
+    }
+    if (q.packet.contains("oshpark_prototype")) {
+        const auto& est = q.packet.at("oshpark_prototype");
+        ImGui::TextWrapped("OSH Park prototype estimate: $%.2f for %d boards, before shipping and tax.",
+            est.value("estimate_usd", 0.0), est.value("board_count", 0));
+        if (ImGui::SmallButton("Check published rates")) ui::openExternalHttpUrl(est.value("source", ""));
+    }
+    if (q.packet.contains("live_hint"))
+        ImGui::TextWrapped("%s", q.packet.value("live_hint", "").c_str());
+    if (q.packet.contains("live_token")) {
+        ImGui::Separator();
+        sectionHeader("Live prices", false, "part");
+        ImGui::TextWrapped("%s", q.packet.value("live_consent", "").c_str());
+        const auto token = q.packet.value("live_token", "");
+        const bool compatible = pcb || (!*q.material && !*q.finish);
+        bool start = false;
+        if (!compatible) {
+            ImGui::TextWrapped("Custom specifications require a supplier review. Clear Material and Finish to use the preset above.");
+        } else if (q.checking) {
+            ImGui::TextDisabled("Checking supplier prices...");
+        } else {
+            start = ImGui::Button(pcb ? "Get PCB prices" : "Share files and get prices");
+        }
+        if (start) {
+            q.checking = true;
+            q.live = nullptr;
+            q.error.clear();
+        }
+        if (q.checking && !q.polling && (start || ImGui::GetTime() >= q.nextPoll)) {
+            q.polling = true;
+            st.rpc.call("parts_quote_status", {{"token", token}, {"approved", start}},
+                [token](const core::RpcResult& r) {
+                    // The user may have switched designs during a browser request.
+                    if (!q.packet.is_object() || q.packet.value("live_token", "") != token) return;
+                    q.polling = false;
+                    q.checking = false;
+                    if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
+                        q.error = !r.ok ? r.err : r.result.is_object()
+                            ? r.result.value("reason", "Supplier check failed") : "Supplier check failed";
+                        return;
+                    }
+                    q.checking = r.result.value("running", false);
+                    q.nextPoll = ImGui::GetTime() + 1.0;
+                    q.error = r.result.value("error", "");
+                    q.live = r.result.at("rows");
+                });
+        }
+        if (q.live.is_array() && !q.live.empty()) {
+            ImGui::TextWrapped("Fabrication totals by currency, before shipping and taxes. Check lead times and specifications.");
+            for (const auto& row : q.live) {
+                const auto supplier = row.value("supplier", "");
+                ImGui::PushID(supplier.c_str());
+                ImGui::Spacing();
+                ImGui::TextUnformatted(supplier.c_str());
+                if (row.contains("subtotal")) {
+                    ImGui::TextWrapped("%s %.2f for %d   /   %.4f each", row.value("currency", "").c_str(),
+                        row.value("subtotal", 0.0), row.value("quantity", 0), row.value("unit_price", 0.0));
+                    ImGui::TextWrapped("%s  %s", row.value("lead", "").c_str(), row.value("terms", "").c_str());
+                    ImGui::TextDisabled("%s", row.value("verified_at", "").c_str());
+                } else ImGui::TextWrapped("%s", row.value("error", "").c_str());
+                if (ImGui::SmallButton("Open supplier")) ui::openExternalHttpUrl(row.value("url", ""));
+                ImGui::PopID();
+            }
+        }
+    }
+    ImGui::Separator();
+    sectionHeader("Other offers", false, "part");
+    ImGui::TextWrapped("Open a supplier and upload the reviewed file. Verify quantity, ship-from location and arrival date. Enter comparable USD totals below.");
+    for (const auto& site : q.packet.at("suppliers")) {
+        const std::string name = site.value("label", "");
+        ImGui::PushID(name.c_str());
+        if (ImGui::Button(name.c_str()) && !ui::openExternalHttpUrl(site.value("url", "")))
+            q.error = "Could not open the supplier site.";
+        auto& offer = q.totals[name];
+        if (!offer.count) offer.count = q.quantity;
+        const float width = ImGui::GetContentRegionAvail().x * 0.48f;
+        ImGui::SetNextItemWidth(width);
+        ImGui::InputInt("Quoted units", &offer.count, 0, 0);
+        offer.count = std::max(1, offer.count);
+        ImGui::SetNextItemWidth(width);
+        ImGui::InputDouble("Total (USD)", &offer.total, 0, 0, "%.2f");
+        if (offer.total > 0 && std::isfinite(offer.total))
+            ImGui::Text("USD %.4f each at %d", offer.total / offer.count, offer.count);
+        ImGui::PopID();
+    }
+}
+
 }  // namespace parts
 
 // ---- public entry point -------------------------------------------------------
@@ -1419,6 +1632,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
             if (const char* view = std::getenv("CHUDWARE_PARTS_SHOT_VIEW")) {
                 if (std::strcmp(view, "grid") == 0) S().gridView = true;
                 else if (std::strcmp(view, "list") == 0) S().gridView = false;
+                else if (std::strcmp(view, "quote") == 0) S().selectedCategory = "custom_fab";
             }
             if (const char* select = std::getenv("CHUDWARE_PARTS_SHOT_SELECT")) {
                 char* end = nullptr;
@@ -1577,7 +1791,10 @@ void drawPartsLibraryWorkspace(AppState& st) {
     const bool  sides = catW > 0.0f;
     if (sides && !S().selectedId.empty())
         filtW = std::min(ui::metrics::partsDetailWidth(), totalW - catW - gapsW - minMidW);
-    const float midW = std::max(1.0f, totalW - catW - filtW - (sides ? gapsW : 0.0f));
+    // Catalog filters do not apply to a quote. Give their space to the form.
+    const bool quoting = !browserPanelActive() && S().selectedCategory.rfind("custom_fab", 0) == 0;
+    const float midW = quoting && sides ? totalW - catW - ImGui::GetStyle().ItemSpacing.x :
+                       std::max(1.0f, totalW - catW - filtW - (sides ? gapsW : 0.0f));
 
     // ---- three-column body (full height — the search bar lives INSIDE the middle
     // column so Categories/Filters start flush at the top, no dead space) ---------
@@ -1594,11 +1811,19 @@ void drawPartsLibraryWorkspace(AppState& st) {
     // every other list column. parts_results.cpp reserves the matching kChatScrollbarLane on
     // the right of its table/grid arithmetic, so rows never slide under the pill.
     ImGui::BeginChild("##parts_results", ImVec2(midW, 0), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar);
+                      quoting ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
     if (browserPanelActive()) {
         drawBrowserPanel(st);
+    } else if (S().selectedCategory.rfind("custom_fab", 0) == 0) {
+        drawQuickQuote(st);
     } else {
+        if (ui::haveOsFileManager() && chipToggle("##quick_quote", "Quick quote", false)) {
+            S().facetValues.clear();
+            S().selectedId.clear();
+            S().selectedCategory = "custom_fab";
+            doSearch(st);
+        }
         // ---- search bar -----------------------------------------------------------
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8 * sc, 5 * sc));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,  ImVec2(6 * sc, 6 * sc));
@@ -1999,7 +2224,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
     }
     ImGui::EndChild();
 
-    if (sides) {
+    if (sides && !quoting) {
         ImGui::SameLine();
         if (S().selectedId.empty()) {
             drawFiltersBlock(st, filtW);
@@ -2009,7 +2234,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
             ImGui::EndChild();
         }
     }
-    if (!sides && !S().selectedId.empty() && !browserPanelActive()) {
+    if (!sides && !quoting && !S().selectedId.empty() && !browserPanelActive()) {
         const float width = std::min(ui::metrics::partsDetailWidth(), totalW);
         ImGui::SetNextWindowPos(ImVec2(bodyPos.x + totalW - width, bodyPos.y), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(width, std::max(1.0f, bodyH)), ImGuiCond_Always);

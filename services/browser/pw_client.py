@@ -89,6 +89,12 @@ class PlaywrightClient:
 
     @staticmethod
     def _launch_context(pw: Any, profile_dir: Path) -> tuple[Any, str, str]:
+        from .driver import system_channel
+        channel = system_channel()
+        if channel:
+            context = pw.chromium.launch_persistent_context(
+                user_data_dir=str(profile_dir), channel=channel, headless=True)
+            return context, "", ""
         version = stealth.chromium_version_sync(pw)
         user_agent = stealth.user_agent(version)
         context = pw.chromium.launch_persistent_context(
@@ -117,7 +123,8 @@ class PlaywrightClient:
                 from .session import _apply_staged_cookies
                 _apply_staged_cookies(context, profile or self._profile or _DEFAULT_PROFILE)
                 page = context.pages[0] if context.pages else context.new_page()
-                stealth.harden_page_sync(context, page, user_agent, version)
+                if user_agent:
+                    stealth.harden_page_sync(context, page, user_agent, version)
                 response = page.goto(
                     url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
                 if settle_ms > 0:
@@ -174,7 +181,8 @@ class PlaywrightClient:
                 from .session import _apply_staged_cookies
                 _apply_staged_cookies(context, profile or self._profile or _DEFAULT_PROFILE)
                 page = context.pages[0] if context.pages else context.new_page()
-                stealth.harden_page_sync(context, page, user_agent, version)
+                if user_agent:
+                    stealth.harden_page_sync(context, page, user_agent, version)
                 remaining = remaining_ms()
                 if remaining <= 0:
                     return timed_out()

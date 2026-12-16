@@ -71,6 +71,10 @@ nlohmann::json compile_view_decorations(const nlohmann::json& view);
 // stroked dimension symbols at their glyph widths) — the same estimate the compiler lays out by.
 double annot_text_width(const std::string& text, double h);
 
+// Check compiled labels on one projected sheet. Findings identify both runs and
+// their paper-space rectangles, including the stroked symbols in dimension values.
+nlohmann::json sheet_text_clearance(const nlohmann::json& sheet);
+
 // Paper rectangles [x0,y0,x1,y1] (sheet mm) of a w x h sheet: the area inside the drawing
 // frame, and the title block the frame draws in its lower-right corner.
 std::array<double, 4> sheet_frame_inner(double w, double h);
