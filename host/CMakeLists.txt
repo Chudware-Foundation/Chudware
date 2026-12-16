@@ -779,7 +779,8 @@ add_executable(test_command_capability
   tests/test_command_capability.cpp
   src/ui/ribbon_def.cpp)
 target_include_directories(test_command_capability PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 set_target_properties(test_command_capability PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_command_capability COMMAND test_command_capability)
