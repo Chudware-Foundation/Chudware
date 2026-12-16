@@ -5648,6 +5648,47 @@ TEST_CASE("multi-body subtract skips distant tools but cuts every overlapping pa
     CHECK_FALSE(build({"tool1", "unknown"}).ok);
 }
 
+TEST_CASE("multi-body subtract keeps a shallow cut into a revolved spline") {
+    // OCCT's box of this tilted dome ends at x = 317.808, inside its real surface.
+    // The tool starts just past that and still removes a sliver of about 1300 mm^3.
+    auto line = [](const char* id, json p1, json p2) {
+        return json{{"id", id}, {"type", "line"}, {"construction", false}, {"p1", p1}, {"p2", p2}};
+    };
+    auto block = [](const char* id, double x, double size) {
+        return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},
+                    {"length", size}, {"width", size}, {"height", size}};
+    };
+    const json profile = json::array({
+        line("e1", {0, 0}, {150, 0}),
+        {{"id", "e2"}, {"type", "spline"}, {"construction", false},
+         {"points", {{150, 0}, {270, 100}, {300, 200}, {240, 300}, {120, 400}}}},
+        line("e3", {120, 400}, {0, 400}), line("e4", {0, 400}, {0, 0})});
+    auto dome = [&](const json& targets, const json& tools) {
+        const auto r = compile_document({{"features", {
+            {{"id", "sk"}, {"type", "sketch"}, {"plane", "front"}, {"entities", profile},
+             {"constraints", json::array()}},
+            {{"id", "rev"}, {"type", "revolve"}, {"profile", "sk"}, {"angle", 360.0},
+             {"axis", {{"kind", "datum"}, {"feature", "axis.z"}}}},
+            {{"id", "dome"}, {"type", "transform"}, {"body", "rev"},
+             {"rotate", {{"axis", {1, 1, 1}}, {"angle", 10.0}}}},
+            block("far", 5000, 10), block("tool", 317.82 + 500, 1000), block("tool2", 5005, 4),
+            {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", "subtract"}}},
+             {"refs", {{"targets", targets}, {"tools", tools}}}}
+        }}}, json::object());
+        REQUIRE(r.ok);
+        for (const auto& body : r.bodies_info)
+            if (body.name.rfind("out", 0) == 0) return body;  // the first target's result
+        FAIL("the subtract made no body");
+        return chudware::doc::BodyInfo{};
+    };
+    const auto one = dome({"dome"}, {"tool"});
+    REQUIRE(one.n_faces == 4);  // the dome's three faces and the new flat
+    for (const auto& body : {dome({"dome", "far"}, {"tool"}), dome({"dome"}, {"tool", "tool2"})}) {
+        CHECK(body.n_faces == one.n_faces);
+        CHECK(body.volume == doctest::Approx(one.volume).epsilon(1e-9));
+    }
+}
+
 TEST_CASE("mirror reflects the picked body, not the latest one") {
     auto build = [](const json& bodies) {
         auto box = [](const char* id, double x, double size) {

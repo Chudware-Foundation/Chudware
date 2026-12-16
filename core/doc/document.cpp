@@ -6737,21 +6737,27 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     operands.insert(operands.empty() ? operands.end() : operands.begin() + 1,
                                     target_ids.begin() + 1, target_ids.end());
                 // A cut can only shrink its target. A tool outside the original
-                // bounds will still miss after any earlier cuts. Use B-rep bounds
-                // with tolerances, independent of display mesh quality.
+                // bounds will still miss after any earlier cuts. Use B-rep bounds,
+                // independent of display mesh quality. OCCT samples a revolved spline, so
+                // its box can come out too small (up to 0.6% of the radius seen, 0.17%
+                // where a cut still found the surface). Widen each box by 1% of its
+                // diagonal so such a shallow cut is not mistaken for a miss.
+                auto widened_bounds = [](const TopoDS_Shape& shape) {
+                    Bnd_Box box;
+                    BRepBndLib::Add(shape, box, Standard_False);
+                    if (!box.IsVoid()) box.Enlarge(0.01 * std::sqrt(box.SquareExtent()));
+                    return box;
+                };
                 std::vector<Bnd_Box> tool_boxes;
-                if (op == "cut" && (result_count > 1 || operands.size() > 1)) {
-                    tool_boxes.resize(operands.size());
-                    for (std::size_t i = 0; i < operands.size(); ++i)
-                        BRepBndLib::Add(require_solid(results, operands[i], "b"),
-                                        tool_boxes[i], Standard_False);
-                }
+                if (op == "cut" && (result_count > 1 || operands.size() > 1))
+                    for (const auto& tool : operands)
+                        tool_boxes.push_back(widened_bounds(require_solid(results, tool, "b")));
                 std::vector<TopoDS_Shape> made;
                 made.reserve(result_count);
                 for (std::size_t k = 0; k < result_count; ++k) {
                     TopoDS_Shape out = require_solid(results, target_ids[k], "a");
                     Bnd_Box target_box;
-                    if (!tool_boxes.empty()) BRepBndLib::Add(out, target_box, Standard_False);
+                    if (!tool_boxes.empty()) target_box = widened_bounds(out);
                     for (std::size_t i = 0; i < operands.size(); ++i) {
                         if (!tool_boxes.empty() && !target_box.IsVoid() && !tool_boxes[i].IsVoid() &&
                             target_box.IsOut(tool_boxes[i])) continue;
