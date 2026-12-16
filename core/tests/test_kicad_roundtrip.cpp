@@ -928,10 +928,19 @@ TEST_CASE("boards saved by an older Chudware open with correct pads") {
         CHECK_FALSE(upgrade.changed);
     }
     SUBCASE("a KiCad part the older version turned without its pads") {
-        check_library_frame(open(kicad_part(90, false, 0, 0, 90), "10.0", upgrade)["footprints"][0]);
+        // It wrote the placement it changed as a decimal, which KiCad never does for 90.
+        std::string part = kicad_part(90, false, 0, 0, 90);
+        part.replace(part.find("(at 10 20 90)"), 13, "(at 10 20 90.0)");
+        check_library_frame(open(part, "10.0", upgrade)["footprints"][0]);
         CHECK(upgrade.changed);
         REQUIRE(upgrade.warnings.size() == 1);  // the part is in no library to compare with
         CHECK(upgrade.warnings[0].find("J1") != std::string::npos);
+    }
+    SUBCASE("a KiCad part the older version did not turn keeps its pads, whatever its texts say") {
+        // The reference turned on its own in KiCad, beside a pad that is turned in the library.
+        check_library_frame(open(kicad_part(0, false, 90, 0, 90), "10.0", upgrade)["footprints"][0]);
+        CHECK_FALSE(upgrade.changed);
+        CHECK(upgrade.warnings.empty());
     }
     SUBCASE("a part the older version placed, with local angles") {
         const json front = open(kicad_part(90, false, 0, 0, 90, "at layer"), "10.0", upgrade)["footprints"][0];

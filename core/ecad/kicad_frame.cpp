@@ -216,6 +216,14 @@ bool placed_by_chudware(const json& footprint) {
     return at && (at < child_index(footprint, "layer") || (pad && at > pad));
 }
 
+// Older versions wrote the placement of a part they moved or turned with a decimal angle
+// ("90.0"); KiCad writes "90", or nothing for 0. A part still placed as KiCad wrote it was not
+// turned here, so its pads are where KiCad left them.
+bool placement_rewritten(const json& footprint) {
+    const json* at = child(footprint, "at");
+    return at && at->size() > 3 && (*at)[3].is_number_float();
+}
+
 // Everything but the pads' copper moves with the part: what the pads connect to is there.
 void reseat(json& footprint, const FootprintFrame& from, const FootprintFrame& to, bool layers) {
     for (json& part : footprint) reframe(part, from, to, layers && node_tag(part) != "pad");
@@ -318,8 +326,8 @@ bool upgrade_board_file(json& tree, std::vector<std::string>& warnings) {
         const bool native = placed_by_chudware(footprint);
         const bool half = half_flipped(footprint, frame.back);
         FootprintFrame from, to = frame;  // a native part's pads are still in the library's frame
-        if (!native) {
-            from.back = half ? !frame.back : frame.back;
+        if (!native) from = {frame.angle, half ? !frame.back : frame.back};
+        if (!native && placement_rewritten(footprint)) {
             const Seat seat = pads_turned_to(pad_seats(footprint), library.pads(text(footprint, 1)),
                                              angle_from_texts(footprint), {frame.angle, from.back});
             if (!seat.confirmed) unconfirmed.push_back(reference(footprint));
