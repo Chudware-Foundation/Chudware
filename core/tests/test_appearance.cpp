@@ -94,8 +94,12 @@ json set_appearance(const std::string& id, const json& op_extra) {
 
 struct AppearanceFiles {
     std::filesystem::path dir;
+    // Document ids restart in every process: the run's own clock keeps concurrent runs of
+    // this suite from writing and removing each other's files.
     explicit AppearanceFiles(const std::string& id)
-        : dir(std::filesystem::temp_directory_path() / ("chudware_appearance_" + id)) {
+        : dir(std::filesystem::temp_directory_path() /
+              ("chudware_appearance_" + id + "-" +
+               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
         std::filesystem::create_directories(dir);
     }
     ~AppearanceFiles() {
@@ -498,7 +502,8 @@ TEST_CASE("set_appearance: appearance round-trips through the native .step+ save
     set_appearance(id, json{{"color", json::array({0.80, 0.62, 0.28})},
                             {"metallic", 0.95}, {"roughness", 0.30}});
 
-    fs::path out = fs::temp_directory_path() / "chudware_appearance_roundtrip.step+";
+    AppearanceFiles files(id);
+    const fs::path out = files.dir / "roundtrip.step+";
     json sv = chudware::doc::doc_save(id, out.string());
     REQUIRE(fs::exists(out));
 
