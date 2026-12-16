@@ -911,7 +911,7 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
                     category_id: str = "", facets=None, price_max: float = 0.0,
                     vendors: str = "", in_stock: bool = False,
                     detail: str = "summary", include_live: bool = True,
-                    doc_id: str = "", **kwargs) -> dict:
+                    doc_id: str = "", quantity: int = 1, **kwargs) -> dict:
     """V2 faceted, taxonomy-routed part search. Backward-compatible envelope
     (ok/count/has_live/results) plus facet_summary + applied.
 
@@ -928,6 +928,8 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
         is echoed in ``interpreted`` and in ``hint``.
     """
     notes: list[str] = []
+    if type(quantity) is not int or not 1 <= quantity <= 2147483647:
+        return {"ok": False, "reason": "invalid_quantity", "hint": "Use a positive whole number."}
     supplied = {"query": query, "domain": domain, "limit": limit,
                 "category_id": category_id, "facets": facets,
                 "price_max": price_max, "vendors": vendors,
@@ -995,13 +997,23 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
         except ValueError:
             return {"ok": False, "reason": "unknown_category",
                     "hint": f"Unknown category {category_id!r}; browse parts_taxonomy()."}
+        query = routing["query"]
         dom = routing["domain"] or (domain or "").strip() or None
         route_sites = routing["route_sites"]
+        wanted_vendors = [v.strip().lower() for v in (vendors or "").split(",") if v.strip()]
+        if include_live and wanted_vendors and dom != "reference" and "://" not in query and not routing.get("site"):
+            # Explicit adapter IDs can resolve bare SKUs that have no taxonomy match.
+            from services.browser.adapters import get_adapter
+            if all(get_adapter(site) for site in wanted_vendors):
+                route_sites = list(dict.fromkeys(site for site in wanted_vendors
+                                                 if not category_id or site in route_sites))
+            else:
+                route_sites = [s for s in route_sites if any(v in s for v in wanted_vendors)]
         facet_defs = routing["facet_defs"]
 
         # Filters are applied below; ask the hub for a bounded candidate pool first.
         pool_limit = min(1000, max(200, limit * 5)) if (
-            facets_q or price_max or vendors or in_stock) else limit
+            facets_q or price_max or vendors or in_stock or category_id.startswith("references.")) else limit
         # One local lookup and one concurrent catalog fan-out share a single wall
         # budget. In particular, a category search must not fan out twice.
         records = list(_local_records({**routing, "query": query, "domain": dom}, pool_limit,
@@ -1060,6 +1072,9 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
             notices.append({"site": "", "reason": "timeout",
                             "hint": f"{len(timed_out)} live source(s) exceeded the search budget.",
                             "sites": site_details})
+        if category_id.startswith("references") or dom == "reference":
+            from services.parts.gui_rpc import _matches_category
+            clean = [r for r in clean if _matches_category(r, routing)]
         records = [r for r in clean if (
             live_relevant(r, query) if r.get("source") == "live"
             else descriptive_relevant(r, query))]
@@ -1077,27 +1092,23 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
                        if _mf(_fpv(r.get("params") or {}, facets_q.keys()),
                               facets_q, facet_defs)]
 
-        from services.parts.source import _first_price, _vendor_of
-        try:
-            price_max = float(price_max or 0.0)
-        except (TypeError, ValueError):
-            price_max = 0.0
-        if price_max > 0:
-            records = [r for r in records
-                       if 0 < _first_price(r) <= price_max]
-        wanted_vendors = [v.strip().lower() for v in (vendors or "").split(",")
-                          if v.strip()]
-        if wanted_vendors:
-            records = [r for r in records
-                       if any(w in _vendor_of(r).lower() for w in wanted_vendors)]
-        if in_stock:
-            # Honest stock filter: drop only records with KNOWN zero stock —
-            # unknown stock (None / no sourcing rows) passes (contract: None != 0).
-            def _known_out_of_stock(rec: dict) -> bool:
-                rows = [row for row in (rec.get("sourcing") or [])
-                        if isinstance(row, dict) and row.get("stock") is not None]
-                return bool(rows) and all(int(row["stock"]) == 0 for row in rows)
-            records = [r for r in records if not _known_out_of_stock(r)]
+        from services.parts.pricing import catalog_price
+        from services.parts.source import _vendor_of
+        price_max = float(price_max or 0.0)
+        matches = []
+        for rec in records:
+            if wanted_vendors and not any(w in _vendor_of(rec).lower() for w in wanted_vendors):
+                continue
+            offer = catalog_price(rec, quantity)
+            if price_max > 0 and (offer["currency"] != "USD" or not offer["price"]
+                                  or offer["price"] > price_max):
+                continue
+            if in_stock and offer.get("sufficient_stock") is False:
+                continue
+            if rec.get("sourcing") or offer["price"] or "stock" in offer or "shipping_status" in offer:
+                rec = {**rec, "offer": offer}
+            matches.append(rec)
+        records = matches
 
         records = [{"index": i, **{k: v for k, v in r.items() if k != "index"}}
                    for i, r in enumerate(records[:limit])]
@@ -1129,7 +1140,7 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
             "applied": {"query": query, "domain": dom, "category_id": category_id,
                         "facets": facets_q, "price_max": price_max,
                         "vendors": wanted_vendors, "in_stock": bool(in_stock),
-                        "sites": route_sites, "doc_id": doc_id},
+                        "sites": route_sites, "doc_id": doc_id, "quantity": quantity},
         }
         if missing:
             payload["unmatched_terms"] = missing
@@ -1827,7 +1838,7 @@ def register_parts_tools(mcp: FastMCP) -> None:
                     category_id: str = "", facets: str = "",
                     price_max: float = 0.0, vendors: str = "",
                     in_stock: bool = False, detail: str = "summary", include_live: bool = True,
-                    doc_id: str = "", previews: bool = True, **kwargs: _VarKw) -> Any:
+                    doc_id: str = "", previews: bool = True, quantity: int = 1, **kwargs: _VarKw) -> Any:
         """Search the unified standard-parts library (all domains federated), with
         V2 taxonomy routing + faceted filtering.
 
@@ -1853,9 +1864,10 @@ def register_parts_tools(mcp: FastMCP) -> None:
         facets      : JSON dict string of facet filters keyed by the category's
                       facet keys, e.g. '{"od_mm": 25.4, "alloy": "4130"}' or
                       '{"bore_mm": {"min": 10, "max": 14}}' (range|enum|text)
-        price_max   : keep only records with a known unit price <= this (0 = off)
+        quantity    : positive order size for published unit and extended prices, default 1
+        price_max   : USD unit price cap at quantity (0 = off). Unknown currencies are excluded.
         vendors     : CSV vendor filter, e.g. "mcmaster,grainger"
-        in_stock    : drop records with KNOWN zero stock (unknown stock passes)
+        in_stock    : drop known insufficient stock for quantity (unknown stock passes)
         detail      : 'summary' (default, compact rows) | 'full' (full PartRecords)
         include_live: false searches local catalogs without vendor requests
         doc_id      : optional ECAD session ID, for its KiCad project libraries
@@ -1882,7 +1894,7 @@ def register_parts_tools(mcp: FastMCP) -> None:
         """
         out = search_parts_v2(query, domain=domain, limit=limit,
                               category_id=category_id, facets=facets,
-                              price_max=price_max, vendors=vendors, doc_id=doc_id,
+                              price_max=price_max, vendors=vendors, doc_id=doc_id, quantity=quantity,
                               in_stock=in_stock, detail=detail, include_live=include_live, **kwargs)
         if not out.get("ok"):
             return _rs.dumps(out)

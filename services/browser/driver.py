@@ -16,7 +16,7 @@ Env
   residual experiments; headless fetch/download remain on CEF.
 
 When the env is unset, Darwin defaults to ``playwright`` because macOS ships
-CEF off. Linux and Windows continue to default to ``cef``. Playwright is an
+CEF off. Windows uses Playwright because the CEF client is POSIX-only. Playwright is an
 intentional platform fallback, not a CEF replacement: challenge detection
 remains detect-never-solve and bot-walled pages fail cleanly.
 
@@ -38,7 +38,7 @@ ENV_PW_BACKEND = "CHUDWARE_PW_BACKEND"
 #: Canonical backend ids. Unknown values fall back to the platform default.
 BACKENDS: tuple[str, ...] = ("cef", "playwright", "patchright", "camoufox")
 
-#: Non-Darwin default. Darwin uses ``playwright`` because its host ships CEF off.
+#: Linux default. Windows and Darwin use Playwright.
 DEFAULT_BACKEND = "cef"
 DARWIN_DEFAULT_BACKEND = "playwright"
 
@@ -108,7 +108,21 @@ BROWSER_DESCRIPTORS: dict[str, dict[str, Any]] = {
 
 def default_backend(platform: str | None = None) -> str:
     """Return the backend default for ``platform`` (or this interpreter)."""
+    if (platform or sys.platform) == "win32":
+        return "playwright"
     return DARWIN_DEFAULT_BACKEND if (platform or sys.platform) == "darwin" else DEFAULT_BACKEND
+
+
+def system_channel() -> str | None:
+    """Use the same installed Windows browser for sign-in, search and downloads."""
+    if sys.platform == "win32" and selected_backend() == "playwright":
+        for channel, exe in (("msedge", r"Microsoft\Edge\Application\msedge.exe"),
+                             ("chrome", r"Google\Chrome\Application\chrome.exe")):
+            for key in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+                root = os.environ.get(key)
+                if root and os.path.isfile(os.path.join(root, exe)):
+                    return channel
+    return None
 
 
 def selected_backend(platform: str | None = None) -> str:

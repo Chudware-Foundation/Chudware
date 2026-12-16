@@ -1,9 +1,15 @@
 # services/browser — user-authenticated headless-browser acquisition
 
 Headless production fetch/download uses the backend selected by
-`services/browser/driver.py`. Linux and Windows default to the host **CEF
-daemon** (`cef_client.py` → `chudware --cef-daemon`); macOS defaults to
-`pw_client.py` because it ships CEF off. The same env also selects residual
+`services/browser/driver.py`. Linux defaults to the host CEF daemon. Windows uses the existing
+[Playwright browser channels](https://playwright.dev/python/docs/browsers)
+with installed Edge, then Chrome if Edge is absent. Without either, the
+standard Playwright Chromium installation is needed. The Store build
+retains WebView2 sign-in and its staged session handoff. Desktop sign-in opens
+a dedicated per-supplier browser profile. Close that window after sign-in
+so the same profile is available for search and downloads. This path does
+not export the installed browser's cookies to CEF. macOS uses `pw_client.py`
+because it ships CEF off. The same env also selects residual
 Playwright-compatible surfaces (headed CLI login, embed, cookie export):
 
 | `CHUDWARE_PW_BACKEND` | Headless fetch/download | Residual PW driver |
@@ -13,7 +19,7 @@ Playwright-compatible surfaces (headed CLI login, embed, cookie export):
 | `patchright` | Patchright | `patchright` (Apache-2 drop-in) |
 | `camoufox` | CEF daemon | import-guarded opt-in |
 
-Unset defaults to `playwright` on macOS and `cef` on Linux/Windows. See the
+Unset defaults to `playwright` on Windows and macOS and `cef` on Linux. See the
 [canonical macOS Parts Library platform note](https://chudware.com/docs/troubleshooting/#macos-parts-library-vendor-access);
 release notes should link there rather than duplicate its wording.
 

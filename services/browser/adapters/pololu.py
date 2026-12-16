@@ -2,9 +2,9 @@
 
 Pololu (pololu.com) is a small-robotics electronics vendor — micro metal
 gearmotors, motor controllers/drivers, wheels, encoders, and other student- and
-hobby-robotics building blocks. Each product carries a per-product page with a
-price/spec record and (often) a manufacturer datasheet PDF; this adapter treats
-Pololu as a commerce + datasheet reference source, never a CAD-model source.
+hobby-robotics building blocks. An exact item number opens its resources
+page for published quantity breaks and STEP links. Only an explicit acquisition
+downloads the selected file. Other queries stay on the lightweight search page.
 
 Unlike most retail sites, Pololu's search page ships NO JSON-LD Product blocks,
 so the default :class:`~._retail.RetailAdapter` JSON-LD flow finds nothing here.
@@ -14,7 +14,7 @@ The catalog is public; challenges are reported and never solved.
 
 Provenance-only: this adapter never redistributes or LLM-generates page content —
 only a small price/spec record copied with provenance (source URL + fetch
-timestamp) and the manufacturer's datasheet saved for the user's own engineering
+timestamp) and the manufacturer's CAD or datasheet saved for the user's own engineering
 reference. See contracts/license_debt.md.
 """
 from __future__ import annotations
@@ -22,7 +22,9 @@ from __future__ import annotations
 import re
 from html import unescape
 
-from . import abs_url, make_hit, register
+from .. import session
+from . import (abs_url, download_path, download_public_cad, fail, make_hit,
+               model_selection_question, provenance_envelope, register, source_failure)
 from ._retail import RetailAdapter, _strip_tags, card_image
 
 SITE = "pololu"
@@ -60,11 +62,31 @@ _PRODUCT_ANCHOR_RE = re.compile(
 _ITEM_PREFIX_RE = re.compile(r"^Pololu item (\d+):\s*(.*)$", re.IGNORECASE)
 
 
+def _price_breaks(content: str) -> list[dict]:
+    table = re.search(r"""<table\s+class=["']pricing["']\s*>(.*?)</table>""", content, re.S)
+    if not table:
+        return []
+    rows = re.findall(r"<tr\b[^>]*>(.*?)</tr>", table[1], re.S)
+    if not rows or " ".join(_strip_tags(rows[0]).split()) != "Price break Unit price (US$)":
+        return []
+    tiers = []
+    for row in rows[1:]:
+        cells = re.findall(r"<td\b[^>]*>\s*([^<]+?)\s*</td>", row, re.S)
+        if (len(cells) != 2 or not re.fullmatch(r"[1-9]\d{0,8}", cells[0])
+                or not re.fullmatch(r"\d{1,8}(?:\.\d+)?", cells[1])):
+            return []
+        qty, price = int(cells[0]), float(cells[1])
+        if price <= 0 or (tiers and qty <= tiers[-1]["quantity"]):
+            return []
+        tiers.append({"quantity": qty, "unit_price": price, "currency": "USD"})
+    return tiers
+
+
 class PololuAdapter(RetailAdapter):
     key = SITE
     hosts = ("pololu.com",)
     result_kinds = ("product",)
-    cad_acquisition = False
+    cad_acquisition = True
     login_required = False
     api = False
     base_url = BASE_URL
@@ -72,6 +94,65 @@ class PololuAdapter(RetailAdapter):
     license_note = LICENSE_NOTE
     login_wall_markers = _LOGIN_WALL_MARKERS
     challenge_markers = _CHALLENGE_MARKERS
+
+    def search(self, query: str) -> list[dict]:
+        exact = re.fullmatch(r"(?:pololu\s*)?#?(\d{1,8})", query.strip(), re.I)
+        if exact:
+            return [self._product(exact[1])]
+        return super().search(query)
+
+    def _product(self, sku: str) -> dict:
+        url = f"{BASE_URL}/product/{sku}/resources"
+        page = session.browser_fetch(url, SITE)
+        if not page.get("ok"):
+            return source_failure(SITE, "search", page, url=url)
+        content = page.get("content", "")
+        identity = re.search(r"Pololu item #:</span>\s*<span[^>]*>(\d+)</span>", content)
+        if not identity or identity[1] != sku or (page.get("final_url") or url).rstrip("/") != url:
+            return fail(SITE, "search", "parse_failed", "Could not verify the Pololu item number.", url=url)
+        heading = re.search(r"<h1\b[^>]*>(.*?)</h1>", content, re.I | re.S)
+        title = unescape(_strip_tags(heading[1])).strip() if heading else ""
+        stock = re.search(r'order_form_stock["\'][^>]*>\s*<span[^>]*>([\d,]+)</span>\s*in stock', content)
+        links = list(dict.fromkeys(BASE_URL + path for path in re.findall(
+            r"""href=["'](/file/[\w./-]+\.(?:step|stp))["']""", content, re.I)
+            if ".." not in path))
+        tiers = _price_breaks(content)
+        return make_hit(SITE, title=title or f"Pololu {sku}", url=f"{BASE_URL}/product/{sku}",
+                        sku=sku, price=tiers[0]["unit_price"] if tiers else None,
+                        currency="USD" if tiers else None,
+                        stock=int(stock[1].replace(",", "")) if stock else None,
+                        model_available=True if links else None, model_formats=["step"] if links else [],
+                        extra={"price_breaks": tiers, "step_urls": links, "fetched_ts": page.get("fetched_ts")})
+
+    def acquire(self, result: dict) -> dict:
+        url = result.get("url", "")
+        match = re.fullmatch(r"https://www\.pololu\.com/product/(\d{1,8})/?", url)
+        if not match or (result.get("sku") and str(result["sku"]) != match[1]):
+            return fail(SITE, "acquire", "unsupported", "Select one matching Pololu product.", url=url)
+        product = self._product(match[1])
+        if product.get("ok") is False:
+            return source_failure(SITE, "acquire", product, url=url)
+        links = product["step_urls"]
+        selected = result.get("download_url")
+        if not links and not selected:
+            return super().acquire(result)
+        if selected and selected not in links:
+            return fail(SITE, "acquire", "unsupported", "Selected model is no longer listed.", url=url)
+        if len(links) > 1 and not selected:
+            return {**fail(SITE, "acquire", "unsupported", "Select a STEP file.", url=url,
+                           ask_user=model_selection_question(SITE, url, links)),
+                    "selection_field": "download_url", "candidates": links}
+        link = selected or links[0]
+        dest, refusal = download_path(SITE, link, filename=match[1] + "-" + link.rsplit("/", 1)[1])
+        if refusal:
+            return source_failure(SITE, "acquire", refusal, url=link)
+        outcome = download_public_cad(link, dest, requested_format="step")
+        if not outcome.get("ok"):
+            return source_failure(SITE, "acquire", outcome, url=link)
+        return provenance_envelope(
+            source_url=url, session_profile_used="public", license_note=LICENSE_NOTE,
+            artifact_path=str(dest), artifact_kind="cad", format="step", raw_url=link,
+            **{k: product[k] for k in ("title", "sku", "price", "currency", "price_breaks", "stock")})
 
     def parse_search(self, content: str) -> list[dict]:
         """Parse only search rows and associate images by their linked product."""

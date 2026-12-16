@@ -113,7 +113,7 @@ def test_socket_path_keyed_by_binary(monkeypatch):
     monkeypatch.delenv("CHUDWARE_CEF_KEY", raising=False)
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
     sp = cef_client.socket_path(Path("/a/Chudware"))
-    assert sp is not None and sp.startswith("/run/user/1000/chudware/cefd-") and sp.endswith(".sock")
+    assert sp is not None and Path(sp).as_posix().startswith("/run/user/1000/chudware/cefd-") and sp.endswith(".sock")
     # Different binaries → different sockets (two checkouts don't collide).
     assert sp != cef_client.socket_path(Path("/b/Chudware"))
 

@@ -136,6 +136,7 @@ def _factory(context: _Context):
 
 
 def _isolated_profile(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("services.browser.driver.system_channel", lambda: None)
     monkeypatch.setattr(pw_client.profiles, "_profile_root", lambda: tmp_path / "profiles")
     monkeypatch.setattr(pw_client.profiles, "ensure_profile", lambda _site: tmp_path)
 
@@ -586,3 +587,16 @@ def test_download_http_date_retry_after(monkeypatch, tmp_path):
     assert result["final_url"] == "https://cdn.vendor.example/file"
     assert result["retry_after_s"] == 120.0
     assert not (tmp_path / "file").exists()
+
+
+def test_installed_browser_uses_private_profile_and_native_defaults(monkeypatch, tmp_path):
+    _isolated_profile(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.browser.driver.system_channel", lambda: "msedge")
+    context = _Context("<html>ok</html>", 200, "https://example.com/")
+    factory = _factory(context)
+    result = pw_client.PlaywrightClient("vendor", sync_playwright=factory).fetch(
+        "https://example.com/", settle_ms=0)
+    assert result["ok"]
+    assert factory.playwright.chromium.launch_kwargs == {
+        "user_data_dir": str(tmp_path), "channel": "msedge", "headless": True}
+    assert not context.init_scripts

@@ -175,6 +175,8 @@ jobs:
           $tools = Join-Path $env:RUNNER_TEMP 'wix'
           dotnet tool install wix --version $env:WIX_VERSION --tool-path $tools
           & (Join-Path $tools 'wix.exe') extension add --global "WixToolset.UI.wixext/$env:WIX_VERSION"
+          if ($LASTEXITCODE) { throw 'The WiX UI extension did not install' }
+          & (Join-Path $tools 'wix.exe') extension add --global "WixToolset.Util.wixext/$env:WIX_VERSION"
           "WIX=$(Join-Path $tools 'wix.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Compile and check the installers

@@ -120,8 +120,11 @@ def _vendor_row_to_record(row: dict) -> dict | None:
         params.setdefault("cad_format", row["cad_format"])
 
     sourcing: list[dict] = []
-    if row.get("unit_price") is not None or row.get("stock") is not None:
+    if row.get("unit_price") is not None or row.get("stock") is not None or row.get("price_breaks"):
         src_row: dict = {"vendor": supplier}
+        for field in ("price_breaks", "moq", "fetched_ts", "currency", "unit_price"):
+            if row.get(field) is not None:
+                src_row[field] = row[field]
         if row.get("unit_price") is not None:
             src_row["price"] = row["unit_price"]
             src_row["currency"] = row.get("currency") or ""

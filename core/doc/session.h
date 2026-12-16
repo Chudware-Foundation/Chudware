@@ -288,9 +288,10 @@ nlohmann::json doc_sim_study_edit(const std::string& doc_id, const std::string& 
 nlohmann::json doc_sim_study_delete(const std::string& doc_id, const std::string& study_id);
 
 // Resolve a viewport pick (1-based body ordinal + kind + 1-based MapShapes topo id)
-// into a selector json {selector: {...}}. Throws OpError("unknown_doc"/...).
+// into a selector json {selector: {...}}. A supplied nonnegative revision must
+// still match the document before looking up the displayed body ordinal.
 nlohmann::json doc_resolve_pick(const std::string& doc_id, int body_id,
-                                const std::string& kind, int topo_id);
+                                const std::string& kind, int topo_id, long revision = -1);
 
 // The edge topo_ids bordering a face (for "fillet a whole face"). Returns {edges:[...]}.
 nlohmann::json doc_face_edges(const std::string& doc_id, int body_id, int face_topo_id);

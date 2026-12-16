@@ -1827,6 +1827,7 @@ class MissionDispatch:
         detail: str = "summary",
         include_live: bool = True,
         previews: bool = True,
+        quantity: int = 1,
         **kwargs: Any,
     ) -> dict:
         """Search the standard-parts library with taxonomy routing + facet filters.
@@ -1850,6 +1851,7 @@ class MissionDispatch:
                 facets=facets,
                 price_max=price_max,
                 vendors=vendors,
+                quantity=quantity,
                 in_stock=in_stock,
                 detail=detail,
                 include_live=include_live,

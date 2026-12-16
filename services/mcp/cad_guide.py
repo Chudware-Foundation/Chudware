@@ -167,10 +167,10 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — HIGH-FIDELITY OpenFOAM RANS (
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
   subprocesses (GPL isolation — never linked). The TRUSTWORTHY absolute Cd/Cl path (validated:
   sphere/cube land in the documented ±10-15%-class experiment bands, see tools/foam_validation.py)
-  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — detected automatically on Linux
-  (sourced env / system / user-space conda env), native Windows blueCFD, or WSL; if absent the
-  tool returns an honest {ok:false} with the provisioning command
-  (`python -m tools.provision_openfoam --install` — user-space on Linux, no sudo). Runs for
+  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — Chudware's setup installs it on
+  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
+  If absent the tool returns an honest {ok:false} with what to do (on Linux
+  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate to certify the chosen design.
@@ -2211,6 +2211,9 @@ def cad_guide_text(topic: str = "") -> str:
             "ordering. A board without a sibling schematic gives a position list. "
             "Chudware retains circuit and bus simulation, "
             "autorouting, placement, AI design and engineering analyses. "
+            "Recovery snapshots count toward the time budget for routing and simulation. "
+            "If status is 'running', poll get_job(job_id) until completion before "
+            "editing the board or starting the operation again. "
             "ecad_simulate defaults to netlist_source='native'; select "
             "netlist_source='kicad' for KiCad-exported SPICE models and includes "
             "with ngspice, without MNA fallback. Inspect the reported source and backend.\n"
@@ -2321,6 +2324,11 @@ def cad_guide_text(topic: str = "") -> str:
             "     use its reference envelope/mount dimensions, and build brackets.\n\n"
             "WORKFLOW:\n"
             "  1. part_search(query, domain?, limit?, doc_id?)\n"
+            "     Use category_id='references' for standards and prints, or references.mil,\n"
+            "     references.standards and references.drawings. Check the publisher revision.\n"
+            "     Use vendors='pololu', query='2993', quantity=25 for one supplier SKU.\n"
+            "     Use vendors='amazon' with an ASIN or Amazon.com product link. Stop at a challenge.\n"
+            "     us_distribution is a routing hint. Verify ship_from_country, seller and delivery date.\n"
             "       Search the federated catalog. Ranked JSON rows have indices;\n"
             "       preview sheet labels match those indices. Previews distinguish\n"
             "       CAD renders, product photos, and unavailable images. Use them to\n"
@@ -2615,7 +2623,9 @@ def cad_guide_text(topic: str = "") -> str:
             "       catalog part_id as part_ref; supplier, MPN and price remain unknown\n"
             "       unless separately available. bom_price resolves live prices via approved\n"
             "       providers (Nexar, DigiKey, Mouser); request_quote(doc_path, vendor, qty)\n"
-            "       for PO decisions;\n"
+            "       prepares a user upload. No price is received until the supplier quotes.\n"
+            "       part_search(quantity=25, vendors='pololu', query='2993') selects a catalog tier.\n"
+            "       Check currency, price_breaks, stock and ext_price before comparing.\n"
             "       cam_cost_estimate for made-part cost seeds.\n\n"
             "VENDOR LOGIN ETIQUETTE:\n"
             "  vendors_health(sites?) runs a canary search per adapter and reports\n"
@@ -2631,15 +2641,17 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("cost", "cost_estimate", "cam_cost", "quote", "request_quote", "pricing"):
         return (
-            "COST-OUT — made-part cost model + approved quote-out APIs\n\n"
+            "COST-OUT — made-part cost model and supplier website handoff\n\n"
             "Tools: cam_cost_estimate(doc_path, material?, process?) / request_quote(doc_path, vendor, qty?)\n\n"
             "  cam_cost_estimate(doc_path)   Material + machining cost seed from the CAM job.\n"
             "                                Returns cost_usd_low/mid/high, cycle_time_min.\n"
             "                                Call AFTER cam_generate so toolpaths exist.\n"
             "  request_quote(doc_path, vendor, quantity)\n"
-            "                                Submit a quote request to an approved provider.\n"
-            "                                Returns quote_id; provider contacts out-of-band.\n\n"
-            "BIAS: cam_cost_estimate first for internal budget; request_quote for PO decisions.\n"
+            "    Choose xometry or fictiv for STEP, sendcutsend or oshcut for STEP/DXF,\n"
+            "    oshpark, pcbway or jlcpcb for Gerber ZIP. xometry or protolabs for CNC or metal printing. Native .step+ exports to STEP. Use open_browser=True\n"
+            "    only when requested. upload_handoff_required is pending, with no price.\n"
+            "    The user signs in and uploads. Compare only supplied quotes for identical\n"
+            "    revision, quantities, finish and material. Check freight, expiry and lead time.\n"
             "  Never invent prices — use these tools; the provenance rule applies here too."
         )
     if topic in ("spec", "spec_sheet", "spec_sheet_match", "match_part_number",

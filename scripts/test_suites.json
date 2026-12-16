@@ -189,6 +189,7 @@
       "hostd_cell_ownership",
       "hostd_worker_bridge_windows",
       "ipc_transport_windows",
+      "managed_tools",
       "platform_parity",
       "probe",
       "prof",

@@ -188,3 +188,25 @@ TEST_CASE("autoroute: a track keeps the larger clearance of a neighbour's net cl
     const json routed = apply_route(b, res);
     CHECK_MESSAGE(clearance_errors(routed) == 0, run_drc(routed).dump());
 }
+
+TEST_CASE("autoroute: an edge contact is reached on its own side") {
+    // KiCad calls it a `connect` pad. It has no hole, so a track on the other side misses it.
+    json b = chudware::ecad::schema::new_board("edge");
+    b["outline"] = rect_outline(30, 20);
+    b["nets"].push_back(json{{"name", "SIG"}, {"class", "default"}});
+    json contact = smd_pad("p2", 0, 0, "SIG", 1.5, 1.5);
+    contact["type"] = "connector";
+    contact["layers"] = json::array({"B.Cu", "B.Mask"});
+    b["footprints"].push_back(fp("R1", 25, 10, json::array({smd_pad("p1", 0, 0, "SIG", 1.5, 1.5)})));
+    b["footprints"].push_back(fp("J1", 5, 10, json::array({contact})));
+    b["tracks"].push_back(json{{"id", "t1"}, {"kind", "segment"}, {"net", "SIG"}, {"layer", "F.Cu"},
+                               {"width", 0.25}, {"p1", {25, 10}}, {"p2", {5, 10}}});
+    CHECK(chudware::ecad::ratsnest(b).size() == 1);
+
+    b["tracks"] = json::array();
+    const json routed = autoroute(b, json::object());
+    REQUIRE(routed["tracks"].size() > 0);
+    bool reached = false;
+    for (const auto& via : routed["vias"]) reached = reached || via["net"] == "SIG";
+    CHECK(reached);
+}

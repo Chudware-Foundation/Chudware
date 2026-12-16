@@ -668,7 +668,14 @@ class TestVendorAcquisitionBridge:
         artifact = tmp_path / "part.step"
         artifact.write_text("ISO-10303-21;\nHEADER;\nENDSEC;\n")
         queued_path = tmp_path / "queued.step"
-        queued_path.symlink_to(artifact)
+        try:
+            queued_path.symlink_to(artifact)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            # Exercise path normalization on Windows without symlink privileges.
+            (tmp_path / "queue").mkdir()
+            queued_path = tmp_path / "queue" / ".." / artifact.name
 
         from services.browser import queue
         monkeypatch.setattr(queue, "queue_status", lambda: _queue_job(
@@ -1372,3 +1379,72 @@ def test_agent_timeout_keeps_partial_hits_and_one_structured_notice(monkeypatch)
         assert {n["site"] for n in timeouts[0]["sites"]} == {"mcmaster", "misumi"}
     finally:
         release.set()
+
+
+def test_quantity_filters_at_selected_site(monkeypatch):
+    from services import parts
+    called = []
+
+    def search(query, **kwargs):
+        if not kwargs.get("include_live", True):
+            return []
+        called.append(kwargs["sites"])
+        return [{"part_id": "catalog:pololu::https://www.pololu.com/product/2993",
+                 "params": {"sku": "2993"}, "title": "Driver", "source": "live",
+                 "sourcing": [{"currency": "USD", "price": 2.0, "stock": 5,
+                               "price_breaks": [{"qty": 1, "unit_price": 2.0},
+                                                {"qty": 5, "unit_price": 0.39}]}]}]
+
+    monkeypatch.setattr(parts, "search", search)
+    result = pt.search_parts_v2("2993", vendors="pololu", quantity=5, price_max=1, in_stock=True)
+    assert called == [["pololu"]]
+    assert result["results"][0]["ext_price"] == 1.95
+    assert result["results"][0]["currency"] == "USD"
+    assert not pt.search_parts_v2("2993", vendors="pololu", quantity=6, in_stock=True)["count"]
+    assert not pt.search_parts_v2("2993", vendors="pololu", quantity=4, price_max=1)["count"]
+    assert not pt.search_parts_v2("2993", quantity=0)["ok"]
+
+
+def test_supplier_quote_handoff_does_not_submit(tmp_path, monkeypatch):
+    from services.mcp import cost_tools as cost
+    import zipfile
+    calls = []
+    monkeypatch.setattr(cost.webbrowser, "open_new_tab", lambda url: calls.append(url) or True)
+    monkeypatch.setattr(cost.cb, "call", lambda *a: pytest.fail("unexpected RPC"))
+    model = tmp_path / "housing.step"
+    model.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;")
+    for site in ("xometry", "fictiv", "sendcutsend", "oshcut"):
+        result = cost._prepare_quote(str(model), site, 5, "aluminum", 2, "deburr", False)
+        assert not result["ok"] and result["reason"] == "upload_handoff_required"
+        assert "unit_price" not in result["quote"] and result["quote"]["quantity"] == 5
+    assert not calls
+    model.write_text("<html>Login</html>")
+    assert cost._prepare_quote(str(model), "xometry", 1, None, 2, None, True)["reason"] == "invalid_geometry"
+    assert not calls
+    bundle = tmp_path / "pcb.zip"
+    with zipfile.ZipFile(bundle, "w") as out:
+        out.writestr("board.gtl", "G04 board*")
+    result = cost._prepare_quote(str(bundle), "jlcpcb", 10, None, 4, None, True)
+    assert result["quote"]["browser_opened"] and result["quote"]["layers"] == 4
+    assert calls == ["https://cart.jlcpcb.com/quote"]
+
+
+def test_amazon_product_link_is_normalized_before_supplier_search(monkeypatch):
+    from services import parts
+    requests = []
+
+    def search(query, **kwargs):
+        requests.append((query, kwargs.get("sites")))
+        if not kwargs.get("force_live"):
+            return []
+        return [{"part_id": "catalog:amazon::https://www.amazon.com/dp/B012345678",
+                 "params": {"site": "amazon", "sku": "B012345678"},
+                 "title": "Bearing pack", "source": "live",
+                 "sourcing": [{"currency": "USD", "price": 12.50}]}]
+
+    monkeypatch.setattr(parts, "search", search)
+    out = pt.search_parts_v2("https://www.amazon.com/dp/B012345678?tag=discard")
+    assert out["ok"] and out["count"] == 1, out
+    assert all(query == "B012345678" for query, _ in requests)
+    assert requests[-1][1] == ["amazon"]
+    assert out["results"][0]["shipping_status"] == "unverified"

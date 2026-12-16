@@ -112,6 +112,7 @@ class PartsIndex:
     def __init__(self, path: str | Path | None = None) -> None:
         self._path: Path | None = Path(path).expanduser() if path else None
         self._conn: sqlite3.Connection = _new_memory_db()
+        self._last_search = None
         self._build_schema()
         self._record_count: int = 0
         self._built_at: float = 0.0
@@ -169,6 +170,7 @@ class PartsIndex:
         # Publish atomically; the outgoing connection is dropped, not closed,
         # so an in-flight search finishes against its own snapshot.
         self._conn = conn
+        self._last_search = None
         self._record_count = count
         self._built_at = time.time()
         self._fingerprint = ""
@@ -231,6 +233,7 @@ class PartsIndex:
         # reader may still be iterating it. Dropping our reference lets sqlite3
         # close it once that last cursor goes away.
         self._conn = fresh
+        self._last_search = None
         self._record_count = count
         self._built_at = _as_float(meta.get("built_at"), time.time())
         self._fingerprint = fingerprint
@@ -300,6 +303,13 @@ class PartsIndex:
             return self._enumerate(domain=domains, limit=limit)
 
         conn = self._conn
+        # The local snapshot is immutable. A repeat lookup (e.g. changing
+        # quantity or a price filter) can reuse the last ranked page. Decode
+        # again because callers annotate records and mutate nested parameters.
+        key = (conn, query, tuple(domains or ()), limit)
+        cached = self._last_search
+        if cached is not None and cached[0] == key:
+            return [json.loads(raw) for raw in cached[1]]
         norm_q = normalize_query(query)
 
         # Build the coverage-aware, quorum-relaxed match plan: an ordered list
@@ -382,6 +392,10 @@ class PartsIndex:
                 results.append(json.loads(record_json))
             except Exception:  # noqa: BLE001
                 pass
+        if len(results) == len(ordered) and len(results) <= 200:
+            raw = tuple(value[1] for _, value in ordered)
+            if sum(map(len, raw)) <= 1_000_000:
+                self._last_search = (key, raw)
         return results
 
     def term_coverage(self, query: str) -> tuple[int, int]:
@@ -423,9 +437,13 @@ class PartsIndex:
                 (*domains, limit)
             ).fetchall()
         else:
-            rows = self._conn.execute("""
+            # Materialize only IDs. The connection belongs to one immutable
+            # snapshot, so rebuild/load replaces both records and browse order.
+            conn = self._conn
+            conn.execute("""
+                CREATE TEMP TABLE IF NOT EXISTS browse_order AS
                 WITH families AS (
-                    SELECT part_id, domain, record_json,
+                    SELECT part_id, domain,
                            COALESCE(json_extract(record_json, '$.geometry_ref.family'),
                                     json_extract(record_json, '$.family'), '') AS family
                     FROM parts_meta
@@ -438,8 +456,13 @@ class PartsIndex:
                         PARTITION BY domain ORDER BY family_rank, family, part_id
                     ) AS domain_rank FROM family_rows
                 )
-                SELECT record_json FROM domain_rows
-                ORDER BY domain_rank, domain, part_id LIMIT ?
+                SELECT part_id FROM domain_rows
+                ORDER BY domain_rank, domain, part_id
+            """)
+            rows = conn.execute("""
+                SELECT m.record_json FROM browse_order b
+                JOIN parts_meta m ON m.part_id = b.part_id
+                ORDER BY b.rowid LIMIT ?
             """, (limit,)).fetchall()
         results = []
         for row in rows:

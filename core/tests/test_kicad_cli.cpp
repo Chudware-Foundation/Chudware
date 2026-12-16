@@ -7,6 +7,7 @@
 #include "util/subprocess.h"
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -347,4 +348,166 @@ TEST_CASE("pours from KiCad are refilled by KiCad, keeping their priorities and 
     }
     CHECK(filled["fill_summary"]["zones_filled"].get<int>() > 0);
     CHECK(contents(board) == before);
+}
+
+TEST_CASE("KiCad agrees that two overlapping pours are apart, and refills them the same way") {
+    if (!ecad_kicad_status().value("found", false)) return;
+    Fixture fixture;
+    const auto created = ecad_new("pcb", "Pours");
+    const auto id = created.at("doc_id").get<std::string>();
+    json doc = ecad_session_doc(id);
+    doc["nets"] = json::array({{{"name", "VCC"}, {"class", "default"}}, {{"name", "GND"}, {"class", "default"}}});
+    doc["outline"] = {{"closed", true}, {"shapes", json::array({{{"type", "rect"}, {"p1", {0, 0}}, {"p2", {40, 30}}}})}};
+    auto revision = ecad_swap_doc(id, doc, created.at("revision").get<long>(), json::array()).at("revision").get<long>();
+    auto zone = [](const char* net, double x0, double y0, double x1, double y1) {
+        return json{{"op", "pcb_add_zone"}, {"net", net}, {"layer", "F.Cu"},
+                    {"polygon", {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}}};
+    };
+    ecad_apply_ops(id, revision, json::array({zone("VCC", 10, 10, 20, 20), zone("GND", 1, 1, 39, 29)}));
+    const auto native = ecad_fill_zones(id, nullptr, -1);
+    CHECK(native["fill_summary"]["zones_filled"] == 2);
+    const auto clean = [](const std::string& doc_id) {
+        for (const auto& violation : ecad_kicad_check(doc_id)["violations"]) {
+            CAPTURE(violation.dump());
+            CHECK(violation.value("type", std::string()) != "clearance");
+            CHECK(violation.value("type", std::string()) != "shorting_items");
+            CHECK(violation.value("type", std::string()) != "zones_intersect");
+        }
+    };
+    clean(id);
+    const auto board = fixture.dir / "pours.kicad_pcb";
+    ecad_save(id, board.string());
+    ecad_close(id);
+
+    SessionGuard session(board);
+    const auto refilled = ecad_fill_zones(session.id, nullptr, -1);
+    CHECK(refilled["fill_summary"]["zones_filled"] == 2);
+    clean(session.id);
+}
+
+TEST_CASE("each pour gets its own copper back from KiCad, whatever order KiCad saves") {
+    auto zone = [](const char* uuid, const char* net, double x, double fill) {
+        return json{{"uuid", uuid}, {"net", net}, {"layer", "F.Cu"},
+                    {"polygon", {{x, 0}, {x + 4, 0}, {x + 4, 4}, {x, 4}}},
+                    {"filled_polys", {{{x, fill}, {x + 4, fill}, {x + 4, 4}}}}};
+    };
+    const json zones = json::array({zone("a", "GND", 0, 0), zone("b", "GND", 10, 0), zone("c", "VCC", 20, 0)});
+    const json poured = json::array({zone("a", "GND", 0, 1), zone("b", "GND", 10, 1), zone("c", "VCC", 20, 1)});
+
+    SUBCASE("another order") {
+        CHECK(match_kicad_fills(zones, json::array({poured[2], poured[0], poured[1]})) == poured);
+    }
+    SUBCASE("two pours swapped on one net and layer") {
+        CHECK(match_kicad_fills(zones, json::array({poured[1], poured[0], poured[2]})) == poured);
+    }
+    SUBCASE("swapped, with ids KiCad had to make up") {
+        json plain = zones, renamed = json::array({poured[1], poured[0], poured[2]});
+        for (auto& item : plain) item.erase("uuid");
+        for (auto& item : renamed) item["uuid"] = "new-" + item["uuid"].get<std::string>();
+        const json matched = match_kicad_fills(plain, renamed);
+        for (std::size_t i = 0; i < poured.size(); ++i)
+            CHECK(matched[i]["filled_polys"] == poured[i]["filled_polys"]);
+    }
+    SUBCASE("a pour that is missing or new is an error") {
+        CHECK_THROWS_AS(match_kicad_fills(zones, json::array({poured[0], poured[1]})), OpError);
+        CHECK_THROWS_AS(match_kicad_fills(json::array({zones[0]}), poured), OpError);
+        CHECK_THROWS_AS(match_kicad_fills(zones, json::array({poured[0], poured[1], zone("d", "VCC", 30, 1)})), OpError);
+    }
+}
+
+TEST_CASE("a refill keeps every layer of a KiCad plane and clears a new via of another net") {
+    if (!ecad_kicad_status().value("found", false)) return;
+    Fixture fixture;
+    const auto path = fixture.dir / "planes.kicad_pcb";
+    std::string fills;
+    for (const char* layer : {"F.Cu", "In1.Cu", "In2.Cu", "B.Cu"})
+        fills += "(filled_polygon (layer \"" + std::string(layer) +
+                 "\") (pts (xy 1 1) (xy 39 1) (xy 39 29) (xy 1 29)))";
+    std::ofstream(path) << R"((kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+      (gr_rect (start 0 0) (end 40 30) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "cccccccc-0000-4000-8000-000000000001"))
+      (via (at 10 15) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "GND") (uuid "cccccccc-0000-4000-8000-000000000002"))
+      (via (at 30 5) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "VCC") (uuid "cccccccc-0000-4000-8000-000000000003"))
+      (zone (net "GND") (layers "F.Cu" "In1.Cu" "In2.Cu" "B.Cu") (uuid "cccccccc-0000-4000-8000-000000000004") (hatch edge 0.5)
+        (connect_pads (clearance 0.3)) (min_thickness 0.25) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+        (polygon (pts (xy 1 1) (xy 39 1) (xy 39 29) (xy 1 29))) )" + fills + R"()
+      (zone (net "") (layers "F.Cu" "B.Cu") (uuid "cccccccc-0000-4000-8000-000000000005") (hatch edge 0.5)
+        (connect_pads (clearance 0)) (min_thickness 0.25)
+        (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+        (fill (thermal_gap 0.3) (thermal_bridge_width 0.3)) (polygon (pts (xy 30 20) (xy 36 20) (xy 36 26))))))";
+    SessionGuard session(path);
+    const long revision = ecad_open(path.string()).at("revision").get<long>();
+    ecad_apply_ops(session.id, revision, json::array({{{"op", "pcb_add_via"}, {"net", "VCC"}, {"at", {20, -15}},
+        {"diameter", 0.8}, {"drill", 0.4}, {"layers", {"F.Cu", "B.Cu"}}}}));
+    const auto filled = ecad_fill_zones(session.id, nullptr, -1);
+    CHECK(filled["fill_summary"]["zones"] == 4);
+    CHECK(filled["fill_summary"]["zones_filled"] == 4);
+    CAPTURE(filled.value("warnings", json()).dump());
+    CHECK(filled.value("warnings", json::array()).empty());
+    for (const auto& item : filled["compile"]["drc"]) {
+        CAPTURE(item.dump());
+        CHECK(item["rule"] != "zone_clearance");
+    }
+    ecad_save(session.id, path.string());
+    const auto saved = contents(path);
+    for (const char* layer : {"F.Cu", "In1.Cu", "In2.Cu", "B.Cu"}) {
+        CAPTURE(layer);
+        bool copper = false;
+        for (auto at = saved.find("(filled_polygon"); at != std::string::npos; at = saved.find("(filled_polygon", at + 1))
+            copper = copper || saved.find("(layer \"" + std::string(layer) + "\")", at) < saved.find("(pts", at);
+        CHECK(copper);
+    }
+    CHECK(saved.find("(keepout") != std::string::npos);
+    for (const auto& item : ecad_kicad_check(session.id)["violations"]) {
+        CAPTURE(item.dump());
+        CHECK(item.value("type", std::string()) != "clearance");
+        CHECK(item.value("type", std::string()) != "shorting_items");
+    }
+}
+
+TEST_CASE("a narrow pour added to a KiCad board keeps its copper through edits, undo and redo") {
+    if (!ecad_kicad_status().value("found", false)) return;
+    Fixture fixture;
+    const auto path = fixture.dir / "strip.kicad_pcb";
+    std::ofstream(path) << R"((kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+      (gr_rect (start 0 0) (end 40 30) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "dddddddd-0000-4000-8000-000000000001"))
+      (via (at 10 15) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "GND") (uuid "dddddddd-0000-4000-8000-000000000002"))
+      (via (at 20.4 10.25) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net "VCC") (uuid "dddddddd-0000-4000-8000-000000000003"))
+      (zone (net "GND") (layer "F.Cu") (uuid "dddddddd-0000-4000-8000-000000000004") (hatch edge 0.5)
+        (connect_pads (clearance 0.3)) (min_thickness 0.25) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+        (polygon (pts (xy 1 1) (xy 39 1) (xy 39 29) (xy 1 29)))
+        (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 39 1) (xy 39 29) (xy 1 29))))))";
+    SessionGuard session(path);
+    auto revision = [&] { return session_file_info(session.id, false).at("revision").get<long>(); };
+    const auto strip = [&] {
+        double area = 0;
+        const json doc = ecad_session_doc(session.id);
+        for (const auto& zone : doc["zones"])
+            if (zone["net"] == "VCC")
+                for (const auto& ring : zone["filled_polys"])
+                    for (std::size_t i = 0; i < ring.size(); ++i) {
+                        const auto& a = ring[i];
+                        const auto& b = ring[(i + 1) % ring.size()];
+                        area += (a[0].get<double>() * b[1].get<double>() - b[0].get<double>() * a[1].get<double>()) / 2;
+                    }
+        return std::abs(area);
+    };
+    ecad_apply_ops(session.id, revision(), json::array({{{"op", "pcb_add_zone"}, {"net", "VCC"}, {"layer", "F.Cu"},
+        {"polygon", {{20, -10}, {25, -10}, {25, -10.5}, {20, -10.5}}}}}));
+    const auto filled = ecad_fill_zones(session.id, nullptr, -1);
+    CHECK(filled["fill_summary"]["zones_filled"] == 2);
+    const double poured = strip();
+    CHECK(poured > 2.4);
+    ecad_apply_ops(session.id, revision(), json::array({{{"op", "pcb_add_via"}, {"net", "GND"}, {"at", {5, -5}},
+        {"diameter", 0.8}, {"drill", 0.4}, {"layers", {"F.Cu", "B.Cu"}}}}));
+    CHECK(strip() == poured);
+    ecad_undo(session.id);
+    CHECK(strip() == poured);
+    ecad_redo(session.id);
+    CHECK(strip() == poured);
+    // Copper of another net placed into it is still reported.
+    const auto hit = ecad_apply_ops(session.id, revision(), json::array({{{"op", "pcb_add_via"}, {"net", "GND"},
+        {"at", {23, -10.25}}, {"diameter", 0.4}, {"drill", 0.2}, {"layers", {"F.Cu", "B.Cu"}}}}));
+    CHECK(hit["compile"]["drc"].dump().find("zone_clearance") != std::string::npos);
 }

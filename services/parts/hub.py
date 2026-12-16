@@ -65,7 +65,7 @@ _DEFAULT_LIVE_BUDGET_S = 15.0
 # Bumped BY HAND whenever adapter code changes the shape/content of emitted
 # PartRecords. It is mixed into the fingerprint, so bumping it invalidates every
 # user's on-disk snapshot without touching their data files.
-_INDEX_CODE_VERSION = 8
+_INDEX_CODE_VERSION = 9
 
 # Default seconds between cheap stat-only revalidations during search().
 _DEFAULT_REVALIDATE_S = 20.0
@@ -139,7 +139,9 @@ class PartsHub:
         self.register(OringsAdapter())
         self.register(RawStockAdapter())
         self.register(ExtrusionAdapter())
+        from .adapters.references_adapter import ReferencesAdapter
         self.register(LocalLibraryAdapter())
+        self.register(ReferencesAdapter())
         self._register_browser_catalog_adapters()
         # Build the index immediately so first search is fast.
         self._ensure_index()
@@ -399,7 +401,8 @@ class PartsHub:
                                                ecad_only=bool(domains) and set(domains) == {"ecad"})
         if results:
             results = _dedupe_related(_merge_native_duplicates(results))
-            results.sort(key=lambda rec: sort_key(rec, query))
+            if query.strip():
+                results.sort(key=lambda rec: sort_key(rec, query))
         local_page = results[:limit]
         # Local-first phase: the caller wants only the instant FTS layer and will
         # fan out to live vendors separately (Parts Library streaming search).

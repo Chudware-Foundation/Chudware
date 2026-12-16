@@ -90,7 +90,9 @@ def _fail(reason: str, hint: str) -> dict:
 
 
 def _git_missing() -> dict:
-    return _fail("git_missing", "Git is not installed on this machine.")
+    from services.installer.tool_setup import not_ready
+
+    return _fail("git_missing", not_ready("Git", "Git is not installed on this machine."))
 
 
 def _gh_missing() -> dict:

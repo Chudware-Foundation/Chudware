@@ -514,3 +514,178 @@ def test_all_parts_browse_defers_native_kicad_scan(monkeypatch):
     assert any(d.get("reason") == "native_browse_deferred" for d in browse["diagnostics"])
     assert hub.search("", domain="ecad", include_live=False) and calls == [""]
     assert hub.search("native", include_live=False) and calls == ["", "native"]
+
+
+def test_plain_browse_projects_only_page_and_refreshes_order(monkeypatch):
+    index = PartsIndex()
+    index.rebuild(iter(_record(f"bearing:{i:03}", "bearing", f"Bearing {i}") for i in range(100)))
+    _use_index(monkeypatch, index)
+    projected = []
+    project = gui_rpc._record_to_item
+    monkeypatch.setattr(gui_rpc, "_record_to_item",
+                        lambda rec: projected.append(rec["part_id"]) or project(rec))
+    page = gui_rpc._parts_search({"offset": 97, "limit": 10}, None)
+    assert projected == ["bearing:097", "bearing:098", "bearing:099"]
+    assert page["total"] == 100 and not page["has_more"]
+    index.rebuild(iter([_record("bearing:new", "bearing", "New")]))
+    assert gui_rpc._parts_search({}, None)["results"][0]["id"] == "bearing:new"
+
+
+def test_reference_browse_and_local_print(monkeypatch, tmp_path):
+    from services.parts.adapters.references_adapter import ReferencesAdapter
+    from services import paths
+    monkeypatch.setattr(paths, "PARTS_LIBRARY", tmp_path)
+    prints = tmp_path / "References" / "Drawings"
+    prints.mkdir(parents=True)
+    (prints / "fixture_A12_rev_C.pdf").touch()
+    (prints / "ignore.exe").touch()
+    index = PartsIndex()
+    index.rebuild(ReferencesAdapter().iter_records())
+    _use_index(monkeypatch, index)
+    page = gui_rpc._parts_search({"category_id": "references.drawings"}, None)
+    assert page["count"] == 1
+    item = page["results"][0]
+    assert item["datasheet"].endswith("fixture_A12_rev_C.pdf")
+    assert not item["placeable"] and not item["downloadable"]
+    for query in ("MILSTD810", "MIL-STD-810", "MIL STD 810"):
+        result = gui_rpc._parts_search({"query": query, "category_id": "references.mil"}, None)
+        assert [row["designation"] for row in result["results"]] == ["MIL-STD-810"]
+        assert result["results"][0]["datasheet"].endswith("ident_number=35978")
+    assert not gui_rpc._compute_routing({"query": "MIL-STD-810"})["route_sites"]
+
+
+def test_catalog_tier_floor_stock_currency_and_ambiguity():
+    from services.parts.pricing import catalog_price
+    offer = {"price": 1.2, "currency": "EUR", "stock": 20,
+             "price_breaks": [{"quantity": 25, "unit_price": 0.33}, {"quantity": 10, "unit_price": 1.2}]}
+    rec = {"sourcing": [offer]}
+    assert catalog_price(rec)["price"] is None
+    assert catalog_price(rec, 24)["price"] == 1.2
+    priced = catalog_price(rec, 25)
+    assert priced["ext_price"] == 8.25 and priced["sufficient_stock"] is False
+    assert gui_rpc._record_to_item(rec)["price_usd"] == 0
+    offer["moq"] = 25
+    assert catalog_price(rec, 24)["price"] is None
+    offer["price_breaks"][0]["currency"] = "USD"
+    assert catalog_price(rec, 25)["price"] is None
+
+
+def test_stock_without_a_price_and_malformed_price_ladder():
+    from services.parts.pricing import catalog_price
+
+    assert catalog_price({"sourcing": [{"stock": 0}]})["sufficient_stock"] is False
+    offer = {"price": 0.15, "currency": "USD", "price_breaks": 25}
+    assert catalog_price({"sourcing": [offer]})["price"] is None
+
+
+def test_dispatch_evidence_breaks_ties_without_hiding_global_matches():
+    from services.parts.search_relevance import sort_key
+
+    sites = gui_rpc._compute_routing({"category_id": "vendors.electronics"})["route_sites"]
+    assert sites.index("digikey") < sites.index("lcsc")
+    assert sites.index("mouser") < sites.index("lcsc")
+    rows = [{"title": "608 bearing", "source": "live", "part_id": "catalog:" + site + "::item",
+             "params": {"site": site, "country_of_origin": "US"}}
+            for site in ("digikey", "amazon", "lcsc", "mcmaster")]
+    for row, country in zip(rows, ("CN", "US", "US", None)):
+        row["params"]["ship_from_country"] = country
+    for row in (rows[0], rows[2]):
+        row["params"]["ship_from_source"] = "https://example.com/offer"
+    rows[2]["params"]["country_of_origin"] = "JP"
+    rows.sort(key=lambda row: sort_key(row, "608", 42))
+    items = [gui_rpc._record_to_item(row) for row in rows]
+    assert [item["shipping_status"] for item in items] == [
+        "us_dispatch", "us_distribution", "unverified", "international_dispatch"]
+    assert [item["ship_from_country"] for item in items] == ["US", "", "", "CN"]
+
+
+def test_shared_cell_only_indexes_publisher_metadata(monkeypatch, tmp_path):
+    from services import paths
+    from services.agent import request_context
+    from services.parts.adapters.references_adapter import ReferencesAdapter
+
+    monkeypatch.setattr(paths, "PARTS_LIBRARY", tmp_path)
+    private = tmp_path / "References" / "Drawings" / "private.pdf"
+    private.parent.mkdir(parents=True)
+    private.write_bytes(b"%PDF")
+    monkeypatch.setattr(request_context, "in_cell", lambda: True)
+    records = list(ReferencesAdapter().iter_records())
+    assert records and all(r["params"]["datasheet_url"].startswith("https://") for r in records)
+
+
+def test_repeated_local_lookup_does_not_share_mutations_or_stale_rows():
+    index = PartsIndex()
+    index.rebuild(iter([_record("bearing:1", "bearing", "Bearing 1")]))
+    first = index.search("bearing")
+    first[0].setdefault("params", {})["sku"] = "changed"
+    assert "sku" not in index.search("bearing")[0]["params"]
+    assert not index.search("bearing", domain="fastener")
+    index.search("bearing")
+    index.rebuild(iter([_record("bearing:2", "bearing", "Bearing 2")]))
+    assert index.search("bearing")[0]["part_id"] == "bearing:2"
+
+
+def test_quick_quote_fabrication_and_machining_export(tmp_path, monkeypatch):
+    from services.parts import fabrication
+    from services.mcp import core_bridge
+    from services.parts.taxonomy import get_node
+    import zipfile
+
+    monkeypatch.setattr(fabrication.tempfile, "tempdir", str(tmp_path))
+    calls = []
+
+    def export(method, params):
+        assert params["doc_id"] == "active"
+        calls.append(method)
+        path = Path(params["path"])
+        if method == "ecad_export":
+            file = path / ("board-F_Cu.gbr" if params["kind"] == "gerber" else "holes.drl")
+            file.write_text("G04 top*" if params["kind"] == "gerber" else "M48")
+            (path / "private.notes").write_text("do not include")
+            return {"paths": [str(file)]}
+        if method == "export_file" and params["format"] == "stl":
+            return {"ok": False}
+        assert method == "export_file" and params["format"] == "step"
+        path.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;")
+        return {"ok": True}
+
+    monkeypatch.setattr(core_bridge, "call", export)
+    prepare = gui_rpc.GUI_WORKER_METHODS["parts_quote_prepare"]
+    request = {"doc_id": "active", "category_id": "custom_fab.pcb", "quantity": 4,
+               "width_mm": 50.8, "height_mm": 25.4, "layers": 4}
+    packet = prepare(request, None)
+    assert packet["ok"], packet
+    assert packet["status"] == "upload_handoff_required" and "unit_price" not in packet
+    assert [site["id"] for site in packet["suppliers"]] == ["oshpark", "jlcpcb", "pcbway"]
+    with zipfile.ZipFile(packet["path"]) as bundle:
+        assert set(bundle.namelist()) == {"board-F_Cu.gbr", "holes.drl"}
+    assert packet["oshpark_prototype"]["board_count"] == 6
+    assert packet["oshpark_prototype"]["estimate_usd"] == 40.0
+    assert not fabrication.pcb_estimate(20, 20, 8, 1)
+    for process in ("metal_printing", "cnc_machining", "laser_waterjet", "sheet_bending", "printing_3d"):
+        packet = prepare({**request, "category_id": "custom_fab." + process}, None)
+        assert packet["ok"] and Path(packet["path"]).suffix == ".step", packet
+        assert len(packet["suppliers"]) >= 2
+    assert calls == ["ecad_export"] * 2 + ["export_file"] * 7
+    for node in get_node("custom_fab")["children"]:
+        assert set(node["fab_services"]) <= fabrication.SITES.keys()
+
+
+def test_quick_quote_rejects_wrong_process_and_incomplete_export(monkeypatch, tmp_path):
+    from services.agent import request_context
+    from services.mcp import core_bridge
+    from services.parts import fabrication
+
+    prepare = fabrication.prepare_packet
+    monkeypatch.setattr(fabrication.tempfile, "tempdir", str(tmp_path))
+    request = {"category_id": "custom_fab.pcb", "doc_id": "pcb"}
+    monkeypatch.setattr(core_bridge, "call", lambda *a: {"paths": []})
+    assert not prepare(request, None)["ok"]
+    foreign = tmp_path / "foreign.gbr"
+    foreign.write_text("G04*")
+    monkeypatch.setattr(core_bridge, "call", lambda *a: {"paths": [str(foreign)]})
+    assert not prepare(request, None)["ok"]
+    assert not prepare({"category_id": "custom_fab.pcb", "path": str(foreign)}, None)["ok"]
+    assert not prepare({**request, "quantity": 0}, None)["ok"]
+    monkeypatch.setattr(request_context, "in_cell", lambda: True)
+    assert prepare(request, None)["reason"] == "cell_refused"

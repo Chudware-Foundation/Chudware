@@ -154,22 +154,6 @@ def _site_domain(site: str) -> str:
 
 # ---- record → GUI item mapping ----------------------------------------------------
 
-def _first_price(rec: dict) -> tuple[float, str]:
-    """Best-effort unit price from sourcing rows, then params."""
-    for row in [*(rec.get("sourcing") or []), rec.get("params") or {}]:
-        if not isinstance(row, dict):
-            continue
-        for key in ("price", "unit_price", "price_usd"):
-            try:
-                value = row.get(key)
-                if value is not None and float(value) > 0:
-                    currency = "USD" if key == "price_usd" else str(row.get("currency") or "").upper()
-                    return float(value), currency
-            except (TypeError, ValueError):
-                continue
-    return 0.0, ""
-
-
 def _params_summary(params: dict, limit: int = 6) -> str:
     bits: list[str] = []
     for k, v in params.items():
@@ -205,7 +189,9 @@ def _material_of(rec: dict) -> str:
 
 
 def _record_to_item(rec: dict) -> dict:
-    price, currency = _first_price(rec)
+    from .pricing import catalog_price
+    offer = catalog_price(rec)
+    price, currency = offer["price"] or 0.0, offer["currency"]
     params = rec.get("params") or {}
     gref = rec.get("geometry_ref") or {}
     desc = _params_summary(params)
@@ -261,6 +247,9 @@ def _record_to_item(rec: dict) -> dict:
         "unit":        "ea",
         "price_usd":   price if currency == "USD" else 0.0,
         "price":       price,
+        "price_breaks": offer["price_breaks"],
+        "shipping_status": offer.get("shipping_status", ""),
+        "ship_from_country": offer.get("ship_from_country", ""),
         "currency":    currency,
         "family":      family,
         "designation": designation,
@@ -340,6 +329,9 @@ _COMMUNITY_SITES = ("printables", "makerworld")
 
 from .search_relevance import (descriptive_relevant as _descriptive_relevant,
                                live_relevant as _live_relevant, score_record as _search_score)
+from .fabrication import prepare_packet
+from . import live_quotes
+from .fulfillment import dispatch_rank, US_DISTRIBUTION
 from .taxonomy import sites_for_query as _routed_sites
 
 
@@ -456,6 +448,9 @@ def _category_terms(node: dict) -> list[list[str]]:
 
 
 def _matches_category(rec: dict, rt: dict) -> bool:
+    if rec.get("domain") == "reference":
+        from .adapters.references_adapter import matches_reference
+        return matches_reference(rec, rt["query"], rt["category_id"])
     terms = rt.get("category_terms") or []
     if not terms:
         return True
@@ -503,7 +498,11 @@ def _compute_routing(p: dict) -> dict:
     elif category:
         domain = category
 
-    if site:
+    if not category_id and not category and re.match(r"^(?:mil[- ]?(?:std|hdbk)|asme\s*y14|iso\s*128-1\b)", query, re.I):
+        domain = "reference"
+    if domain == "reference":
+        route_sites = []
+    elif site:
         route_sites = [site]
     elif query and not category_id:
         route_sites = _routed_sites(query)
@@ -515,6 +514,18 @@ def _compute_routing(p: dict) -> dict:
     elif query and route_sites and domain != "catalog":
         from .taxonomy import prioritize_sites
         route_sites = prioritize_sites(route_sites)
+
+    # Resolve explicit Amazon product URLs before any cross-site fan-out.
+    if ("amazon.com/" in query.lower() or re.fullmatch(r"B0[A-Z0-9]{8}", query, re.I)):
+        from services.browser.adapters.amazon import product_asin
+        asin = product_asin(query)
+        if asin and (not category_id or "amazon" in route_sites) and category in ("", "catalog", "catalog:amazon"):
+            query, site, domain, route_sites = asin, "amazon", "catalog", ["amazon"]
+        elif "://" in query:
+            # Do not forward a mismatched or unsupported product URL to other suppliers.
+            route_sites = []
+    if len(route_sites) > 1:
+        route_sites = sorted(route_sites, key=lambda key: key not in US_DISTRIBUTION)
 
     # Category hints are alternatives for browsing an empty category, not terms
     # to append to an already precise designation search.
@@ -568,7 +579,8 @@ def _split_notices(records: list[dict]) -> tuple[list[dict], list[dict]]:
         if (n_site, n_reason) not in seen_notice:
             seen_notice.add((n_site, n_reason))
             notices.append({"site": n_site, "reason": n_reason,
-                            "hint": str(r.get("hint", "") or "")})
+                            "hint": str(r.get("hint", "") or ""),
+                            **{k: r[k] for k in ("url", "ask_user") if r.get(k)}})
     return clean, notices
 
 
@@ -666,9 +678,10 @@ def _sort_items(items: list[dict], sort: Any, *, query: str, combined: bool) -> 
                                      sign * item["price_usd"], item["id"]))
     elif combined:
         items.sort(key=lambda item: (
-            -item["score"], not (item["source"] == "local" and item["placeable"])))
+            -item["score"], not (item["source"] == "local" and item["placeable"]),
+            dispatch_rank(item.get("shipping_status", ""))))
     elif query:
-        items.sort(key=lambda item: -item["score"])
+        items.sort(key=lambda item: (-item["score"], dispatch_rank(item.get("shipping_status", ""))))
 
 
 def _parts_search(params: dict, _emit: Callable) -> dict:
@@ -696,6 +709,18 @@ def _parts_search(params: dict, _emit: Callable) -> dict:
             prefix = f"catalog:{rt['site']}::"
             records = [r for r in records if str(r.get("part_id", "")).startswith(prefix)]
 
+        # With no filtering or reordering, only materialize the visible page.
+        # Live and native ECAD providers can also return notices, so keep those
+        # on the normal path. The index already interleaves domains and families.
+        plain_browse = (not want_live and not rt["query"] and not rt["domain"]
+                        and not rt["category_id"] and not rt["site"]
+                        and str(p.get("sort") or "0") in ("0", "relevance")
+                        and str(p.get("source") or "").lower() in ("", "local")
+                        and not any(p.get(k) for k in ("facets", "price_min", "price_max",
+                                                       "material", "vendor")))
+        browse_total = len(records)
+        if plain_browse:
+            records = records[offset:offset + limit]
         _family_size_options(records)
         # FTS relaxes terms to synonyms. Exclude visibly unrelated one-token
         # matches and half-matched two-token titles from unfiltered searches.
@@ -761,7 +786,7 @@ def _parts_search(params: dict, _emit: Callable) -> dict:
         if want_live:
             records = [r for r in records if r.get("source") != "live"
                        or _live_relevant(r, rt["query"])]
-        if rt["category_id"]:
+        if rt["category_id"] or rt["domain"] == "reference":
             records = [rec for rec in records if _matches_category(rec, rt)]
         if want_live:
             for rec in records:
@@ -784,8 +809,8 @@ def _parts_search(params: dict, _emit: Callable) -> dict:
         total_exact = (total_exact and not want_live and not native_deferred and not any(
             diagnostic.get("operation") in ("enumeration", "search")
             for diagnostic in diagnostics if isinstance(diagnostic, dict)))
-        total = len(items)
-        page = items[offset:offset + limit]
+        total = browse_total if plain_browse else len(items)
+        page = items if plain_browse else items[offset:offset + limit]
         has_live = any(i["source"] == "live" for i in page)
         return {"ok": True, "count": len(page), "total": total,
                 "total_exact": total_exact, "offset": offset,
@@ -830,7 +855,7 @@ def worker_activity() -> dict:
                      and (_health_thread.is_alive() or _health_thread.ident is None))
     return {"by_kind": {"parts_search": reserved, "parts_search_threads": live,
                         "vendor_login": login, "vendor_health": health,
-                        "parts_thumbnails": thumbnails}}
+                        "parts_thumbnails": thumbnails, "supplier_quotes": live_quotes.active_count()}}
 _LIVE_JOB_CAP = 8  # retain at most this many tokens per client
 # Shared with the hub so concurrent GUI and agent searches obey the same cap.
 from .hub import _LIVE_FETCH_CONCURRENCY, _live_fetch_slots, _live_slot_held
@@ -921,7 +946,7 @@ def _vendor_cache_key(site: str, query: str, limit: int) -> str:
                 state.append("-")
     except Exception:  # optional browser integration
         state.append("profile-unavailable")
-    key = f"v3\n{site}\n{query}\n{limit}\n" + "\n".join(state)
+    key = f"v5\n{site}\n{query}\n{limit}\n" + "\n".join(state)
     return hashlib.blake2b(key.encode("utf-8"), digest_size=16).hexdigest()
 
 
@@ -1721,6 +1746,8 @@ def _parts_match_model(params: dict, _emit: Callable) -> dict:
 GUI_WORKER_METHODS: dict[str, Callable] = {
     "parts_list_categories": _parts_list_categories,
     "parts_taxonomy":        _parts_taxonomy,
+    "parts_quote_prepare":   prepare_packet,
+    "parts_quote_status":    live_quotes.quote_status,
     "parts_search":          _parts_search,
     "parts_index_status":    _parts_index_status,
     "parts_search_live_start": _parts_search_live_start,

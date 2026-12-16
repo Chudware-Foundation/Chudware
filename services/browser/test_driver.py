@@ -30,13 +30,14 @@ def driver_mod(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_default_backend_is_cef_when_env_unset(driver_mod, monkeypatch):
+def test_default_backend_when_env_unset(driver_mod, monkeypatch):
     monkeypatch.delenv("CHUDWARE_PW_BACKEND", raising=False)
-    assert driver_mod.selected_backend() == "cef"
+    assert driver_mod.selected_backend() == ("playwright" if sys.platform in ("win32", "darwin") else "cef")
     assert driver_mod.DEFAULT_BACKEND == "cef"
 
 def test_platform_forced_headless_defaults(driver_mod, monkeypatch):
     monkeypatch.delenv("CHUDWARE_PW_BACKEND", raising=False)
+    assert driver_mod.headless_backend(platform="win32") == "playwright"
     assert driver_mod.selected_backend(platform="linux") == "cef"
     assert driver_mod.headless_backend(platform="linux") == "cef"
     assert driver_mod.selected_backend(platform="darwin") == "playwright"
@@ -102,9 +103,9 @@ def test_backend_env_cef_explicit(driver_mod, monkeypatch):
     assert driver_mod.selected_backend() == "cef"
 
 
-def test_backend_env_unknown_falls_back_to_cef(driver_mod, monkeypatch):
+def test_backend_env_unknown_falls_back_to_platform_default(driver_mod, monkeypatch):
     monkeypatch.setenv("CHUDWARE_PW_BACKEND", "zendriver")
-    assert driver_mod.selected_backend() == "cef"
+    assert driver_mod.selected_backend() == ("playwright" if sys.platform in ("win32", "darwin") else "cef")
 
 
 def test_backend_env_case_and_whitespace(driver_mod, monkeypatch):
@@ -428,8 +429,7 @@ def test_descriptors_schema_valid(driver_mod):
 def test_describe_backends_shape(driver_mod, monkeypatch):
     monkeypatch.delenv("CHUDWARE_PW_BACKEND", raising=False)
     info = driver_mod.describe_backends()
-    assert info["selected"] == "cef"
-    assert info["default"] == "cef"
+    assert info["selected"] == info["default"] == driver_mod.default_backend()
     assert info["env_key"] == "CHUDWARE_PW_BACKEND"
     assert "cef" in info["backends"]
     assert "patchright" in info["backends"]

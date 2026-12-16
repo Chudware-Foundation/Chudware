@@ -61,6 +61,8 @@ class BrowserCatalogAdapter:
         model = hit.get("model") if isinstance(hit.get("model"), dict) else {}
         values = {
             "sku": hit.get("sku"),
+            "ship_from_country": hit.get("ship_from_country"),
+            "ship_from_source": hit.get("ship_from_source"),
             "part_number": hit.get("part_number"),
             "mpn": hit.get("mpn"),
             "manufacturer": hit.get("manufacturer") or hit.get("brand"),
@@ -82,12 +84,19 @@ class BrowserCatalogAdapter:
 
     def _sourcing_from_hit(self, hit: dict) -> list[dict]:
         price = _price(hit.get("price"))
-        if price is None:
+        if price is None and not hit.get("price_breaks"):
             return []
-        currency = hit.get("currency")
-        return [{"vendor": getattr(self._adapter, "label", None) or self._site.replace("_", " ").title(),
-                 "price": price, "currency": currency or "", "stock": _stock(hit.get("stock")),
-                 "url": hit.get("url", "")}]
+        row = {"vendor": getattr(self._adapter, "label", None) or self._site.replace("_", " ").title(),
+               "price": price, "currency": hit.get("currency") or "", "stock": _stock(hit.get("stock")),
+               "url": hit.get("url", "")}
+        for key in ("price_breaks", "moq", "supplier", "offer_url", "fetched_ts"):
+            if hit.get(key) is not None:
+                row[key] = hit[key]
+        if row.get("price_breaks") or row.get("moq"):
+            from services.parts.pricing import catalog_price
+            offer = catalog_price({"sourcing": [row]})
+            row.update(price=offer["price"], price_breaks=offer["price_breaks"])
+        return [row]
 
     def record_from_hit(self, hit: dict) -> dict:
         """Convert a hit to a PartRecord, retaining it for later acquisition."""

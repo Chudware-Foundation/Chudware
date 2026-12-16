@@ -12,6 +12,7 @@ repository layout; reference material lives in [`docs/reference/`](../reference/
 | [ux-quality.md](ux-quality.md) | Finite numeric, command and fillet audit inventory, behavioral acceptance and evidence protocol; not a product certification |
 | [gui-theme-layout.md](gui-theme-layout.md) | Palette and glass, DPI metrics, `ui::kit`/`ui::anim` vocabularies, layout, and the `gui_lint.py` rules |
 | [gui-workspaces.md](gui-workspaces.md) | Workspace tabs (AI, CAM/Manufacture, Reverse Engineering, Simulation, Firmware, ...) and auxiliary panels |
+| [supplier-library.md](supplier-library.md) | Browser sessions, catalog prices, supplier handoffs, reference files and verification |
 | [evaluate-tools.md](evaluate-tools.md) | Measurement, mass properties and interference tools shared by agents and the Evaluate tab |
 | [engineering-checks.md](engineering-checks.md) | Agent DFM, stress, assemblability and harness checks, evidence and registration |
 | [website-request-logging.md](website-request-logging.md) | chudware.com request logging: live tail, Analytics Engine dataset columns and queries |

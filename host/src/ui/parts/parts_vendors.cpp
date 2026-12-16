@@ -355,8 +355,8 @@ void drawVendorSignInList(AppState& st) {
                 if (preferDesktop) {
                     startVendorLogin(st, v);
                     st.toast(ui::ToastLevel::Info,
-                             "System Chrome opened (no automation). Allow cookies, sign in, "
-                             "wait for My Account, then close the window.");
+                             "Sign in to the supplier in the separate browser window, "
+                             "then close it to resume searching.");
                 } else {
                     startLoginWizard(st, v.id);
                 }
