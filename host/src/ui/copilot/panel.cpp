@@ -47,6 +47,9 @@ namespace ui {
 // drawAIPanel's first call (see s_cpInited there) so a collapsed column stays collapsed across
 // restarts.
 static bool s_cpCollapsed = false;
+// A narrow model window can show the chat on demand without changing
+// the saved column width or collapsed state of a wider layout.
+static bool s_drawerOpen = false;
 // The header's tabs are a RADIO set, not independent toggles: exactly one of Chat / Tasks /
 // Artifacts / Sessions / Settings is showing, and Chat is "no overlay". Sessions lives on the
 // second header row but belongs to the same set. AppState carries it as four bools
@@ -191,7 +194,7 @@ static void drawCopilotTabIndicator(int tab, const ImRect& target, bool hovered,
                     held ? 0.0f : 1.0f);
 }
 
-static void drawCopilotHeader(AppState& st, bool busy) {
+static void drawCopilotHeader(AppState& st, bool busy, bool drawer) {
     const auto& pal = ui::palette;
     const CpTab tabIn = cpActiveTab(st);
     CpTab tabOut = tabIn;
@@ -282,7 +285,9 @@ static void drawCopilotHeader(AppState& st, bool busy) {
     const auto gear = hit("##hdr_gear", iconW, navY);
     if (gear.clicked) tabOut = cpTabAfterClick(tabIn, CpTab::Settings);
     const auto collapse = hit("##cp_collapse", iconW, navY);
-    if (collapse.clicked) {
+    if (collapse.clicked && drawer) {
+        s_drawerOpen = false;
+    } else if (collapse.clicked) {
         s_cpCollapsed = !s_cpCollapsed;
         st.settings.copilotCollapsed = s_cpCollapsed;
         saveSettings(st.settings);
@@ -314,7 +319,8 @@ static void drawCopilotHeader(AppState& st, bool busy) {
     headerTextButtonPaint(collapse, "", false, nullptr, false, true);
     const ImVec2 center = collapse.rect.GetCenter();
     const float r = ImGui::GetTextLineHeight() * 0.22f;
-    const float direction = s_cpCollapsed ? 1.0f : -1.0f;
+    const bool collapsed = !drawer && s_cpCollapsed;
+    const float direction = collapsed ? 1.0f : -1.0f;
     const ImVec2 chevron[] = {
         ImVec2(center.x - r, center.y - direction * r * 0.5f),
         ImVec2(center.x, center.y + direction * r * 0.5f),
@@ -323,7 +329,7 @@ static void drawCopilotHeader(AppState& st, bool busy) {
         ImGui::GetColorU32(chatSurf().textSecondary), ImDrawFlags_None,
         ui::metrics::stroke(1.5f));
     if (collapse.hovered)
-        ImGui::SetTooltip("%s", s_cpCollapsed ? "Expand Copilot" : "Collapse Copilot");
+        ImGui::SetTooltip("%s", collapsed ? "Expand Copilot" : "Collapse Copilot");
     if (chat.hovered) ImGui::SetTooltip("Chat \xc2\xb7 the current conversation");
     else if (task.hovered) {
         if (total > 0) ImGui::SetTooltip("Tasks \xc2\xb7 %d of %d complete", done, total);
@@ -2678,7 +2684,7 @@ static void drawArtifactsPanel(AppState& st, bool busy) {
 
 
 void drawAIPanel(AppState& st, bool busy, bool canRun) {
-    if (!st.showAIPanel) return;
+    if (!st.showAIPanel) { s_drawerOpen = false; return; }
 #ifdef __EMSCRIPTEN__
     const bool mobile = ImGui::GetIO().DisplaySize.x <= 900.0f ||
                         EM_ASM_INT({ return window.matchMedia('(pointer: coarse)').matches; });
@@ -2726,6 +2732,8 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
         band.valid = band.maxX > band.minX && band.maxY > band.minY;
     }
     const bool overlay = band.valid;
+    bool drawer = false, showButton = false;
+    const float buttonSize = ui::metrics::px(32.0f);
     float homeBlend = 0.0f;   // workspace home widening (workspace_home.h), overlay columns only
     // ONE bubble radius shared by the window clip and the drawn glass (same rule as drawLeftPane):
     // the resolved Copilot rounding knob wins when set, else the 12dp bubble default.
@@ -2745,6 +2753,7 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
         const float colH = mobile ? availableH : std::max(120.0f * ui::uiScale, availableH);
         // "Reset layout" (slot 1 = Copilot column) restores the default width + expands it.
         if (ui::takeOverlayColumnReset(1)) {
+            s_drawerOpen = false;
             s_paneW = 0.0f;
             st.settings.copilotWidth = 0.0f;       // default width again (saved just below)
             s_cpCollapsed = false;
@@ -2767,14 +2776,27 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
             s_cpAnim.snap(true, colH);  // snap immediately — headless captures must not depend on frame count
         }
         const float availableW = std::max(1.0f, band.maxX - band.minX - marginX * 2.0f);
-        const float maxW = mobile ? availableW
-                                  : std::max((band.maxX - band.minX) * 0.5f,
-                                             ui::metrics::dockRightMin());
+        float maxW = mobile ? availableW
+                            : std::max((band.maxX - band.minX) * 0.5f,
+                                       ui::metrics::dockRightMin());
+        // The left column publishes its actual edge before this panel draws.
+        // On a narrow desktop, leave room for the model and both fit gutters.
+        const float left = ui::overlayColumnEdge(0);
+        if (!mobile && st.activeWorkspace == AppState::Workspace::Model &&
+            !ui::workspaceHomeActive(st) && st.showFeatureTree && left > band.minX && left < band.maxX) {
+            const float room = band.maxX - marginX - left - ui::metrics::viewportMinSpan()
+                               - 2.0f * ui::metrics::viewportGutter();
+            drawer = room < ui::metrics::dockRightMin();
+            if (!drawer) maxW = std::min(maxW, room);
+        }
+        if (!drawer) s_drawerOpen = false;
+        showButton = drawer && !s_drawerOpen;
         const float paneW = mobile ? std::min(availableW, ui::metrics::dockRightTarget())
                                   : std::min(std::max(s_paneW, ui::metrics::dockRightMin()), maxW);
-        if (!mobile) s_paneW = paneW;
-        if (s_savePaneW && !mobile) {
+        // A transient window constraint must not replace the requested width.
+        if (s_savePaneW && !mobile && !drawer) {
             s_savePaneW = false;
+            s_paneW = paneW;
             st.settings.copilotWidth = paneW / ui::uiScale;
             saveSettings(st.settings);
         }
@@ -2790,8 +2812,9 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
         // Vertical collapse — the column rolls UP to its header row (drawCopilotHeader)
         // instead of shrinking to a pill in both axes (mirrors the FeatureManager column; see
         // ui::PanelCollapseAnim). Width is unaffected by collapse.
-        const float animatedH = s_cpAnim.tick(s_cpCollapsed, colH);
-        const float winH = mobile ? std::min(animatedH, colH) : animatedH;
+        const float animatedH = s_cpAnim.tick(!drawer && s_cpCollapsed, colH);
+        const float winH = showButton ? buttonSize : (mobile ? std::min(animatedH, colH) : animatedH);
+        if (showButton) shownW = buttonSize;
         ImGui::SetNextWindowPos(ImVec2(band.maxX - marginX - shownW, colY), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(shownW, winH), ImGuiCond_Always);
         if (mobile)
@@ -2840,7 +2863,7 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
     // FeatureManager column (ui::columnResizeEdge, layout.h). Dragging left widens the column;
     // s_paneW is clamped at the top of the next frame; double-click restores the default width.
     // Submitted before the header; its controls remain inset clear of the resize hit zone.
-    if (overlay) {
+    if (overlay && !drawer) {
         const ui::ColumnResizeResult rz = ui::columnResizeEdge(
             "##copilot_resize", /*rightEdge=*/false, ImGui::GetWindowWidth(),
             !mobile && homeBlend <= 0.0f);
@@ -2870,6 +2893,15 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
     // adopted rather than cleared.
     syncChatToDoc(st);
     maybePersistChatHistoryDebounced(st, /*force=*/false);
+
+    if (showButton) {
+        ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
+        if (ui::kit::iconButton("##show_chat", "ai_panel", "Expand Copilot", true,
+                                busy ? ui::kit::Tone::Accent : ui::kit::Tone::Neutral, buttonSize))
+            s_drawerOpen = true;
+        ImGui::End();
+        return;
+    }
 
     // Screenshot hook: CHUDWARE_COPILOT_VIEW forces a Copilot sub-view (and tops up a couple of
     // demo sessions) so the sessions/settings layouts can be captured headless in both themes. Runs
@@ -2909,7 +2941,7 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                             ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
         ImGui::SetCursorPosY(0.0f);
-        drawCopilotHeader(st, busy);
+        drawCopilotHeader(st, busy, drawer);
         ImGui::PopStyleVar();
     }
     ImGui::Separator();

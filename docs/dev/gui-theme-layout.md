@@ -124,6 +124,12 @@ released by `shutdownBackdropText()` before the GL context is destroyed.
 - One central ImGui dockspace node with no splits; panels are not conventional docked windows.
 - **Pinned overlay columns:** the FeatureManager (left) and Copilot (right) draw over the
   viewport as glass columns. Collapse rolls a column up to a header row plus chevron.
+  In Model, the right column leaves room for the model and both gutters down to its
+  minimum width. If both panels would crowd out the model, the chat button opens the
+  panel on demand. The chevron returns to the model. Resizing preserves the requested width
+  and collapse preference. Zoom to Fit
+  uses the exposed gap and accounts for wrapped view buttons. Check with
+  `CHUDWARE_SHOT=docview` at normal and doubled scale.
 - **Copilot header:** navigation and utility actions use the kit's compact density, chip
   rounding and shared `controlFace()` chrome. Selected tabs have an accent wash and rounded
   outline; hover never paints a native `Selectable` rectangle underneath. Submit hit zones
