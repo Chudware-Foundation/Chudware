@@ -203,11 +203,13 @@ std::set<std::string> pad_copper_layers(const json& pad, int copper_layers) {
                 explicit_set = true;
     // Preserve the native model's through-hole convention for legacy explicit
     // front/back layer lists. KiCad layer sets explicitly distinguish outer-only.
-    if (!explicit_set && (type == "tht" || type == "np_tht" || type == "connector"))
+    if (!explicit_set && (type == "tht" || type == "np_tht"))
         return {copper.begin(), copper.end()};
     std::set<std::string> result;
     for (const auto& layer : copper)
         if (pad_has_layer(pad, layer)) result.insert(layer);
+    // An edge contact has no hole: it is only on the side it names.
+    if (result.empty() && type == "connector") return {copper.begin(), copper.end()};
     return result;
 }
 

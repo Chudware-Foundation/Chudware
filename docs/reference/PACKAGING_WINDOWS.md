@@ -35,13 +35,17 @@ from the same generated version header.
   `install.ps1` or any Python provisioning. After copying it runs
   `chudware-worker.exe --module prewarm` (hidden, as the installing user) so the first launch
   is not where the setup happens: the worker unpacks into its per-build cache, its service
-  modules load, and the copilot runtime (omp) is installed at its official location
-  (`services/agent/omp_runtime.py` `prepare()`). It is best-effort and bounded at 15 minutes;
-  anything it cannot finish, such as an offline omp download, the app still does on first
-  use. The per-machine MSI does not run it: it installs elevated, not as the user.
+  modules load, the copilot runtime (omp) is installed at its official location
+  (`services/agent/omp_runtime.py` `prepare()`) and `services/installer/tool_setup.py`
+  installs every helper program. It starts no new download after 45 minutes and stops after
+  75; the app finishes whatever is left at its next start. A silent install (`/SILENT`, which
+  the in-app updater uses) passes `--skip-tools`: it stops after 15 minutes and leaves the
+  helper programs to the app, so an update never waits for them.
 - **`packaging/windows/chudware.wxs`** — the per-machine MSI, built by
-  `services/installer/build_msi.py`. Needs WiX 5 and its UI extension:
-  `wix extension add --global WixToolset.UI.wixext/5.0.2`.
+  `services/installer/build_msi.py`. Needs WiX 5 and two extensions:
+  `wix extension add --global WixToolset.UI.wixext/5.0.2` and
+  `WixToolset.Util.wixext/5.0.2`. It runs the same first-use setup as the installing user,
+  except when the SYSTEM account deploys it; then the app does it at each user's first start.
 - **Branding** — both installers use `assets/app.ico` and the wizard art in
   `packaging/windows/branding/`, which `assets/make_logo.py` draws, and register the file
   types listed in `services/installer/setup_file_assoc.py`.
@@ -162,7 +166,7 @@ their own files.
    Keep it out of public downloads. The workflow never submits or publishes it.
 3. Before submitting, follow the [MSIX readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist).
    Read the `store-check-report` of the run. Then check by hand on an isolated Windows machine
-   standard-user launch, offline modeling, opening and
+   background setup at first launch (pause and resume it from the status bar), standard-user launch, offline modeling, opening and
    saving a sample STEP+ file, hostd and worker startup, optional features, upgrades
    and uninstall. Confirm there is no GitHub self-update. The SDK test in
    `services/installer/test_build_msix.py` only packs and unpacks a fixture.
@@ -354,7 +358,20 @@ See `docs/reference/HOSTD.md` for the daemon reference.
 - **Chudware is MIT-licensed.** Inno Setup shows the repository-root `LICENSE` before
   installation; the payload also carries `LICENSE` and `THIRD_PARTY_NOTICES.md`.
 - **Installers are one-click and complete**
-  ([rule](../../AGENTS.md#releases-one-click-install-everything-included)). External tools,
-  including GPL ones such as CalculiX, ship inside the package as separate, unmodified
-  programs with their license text and corresponding source, per `contracts/licenses.md`.
-  They are never linked or imported into a Chudware process.
+  ([rule](../../AGENTS.md#releases-one-click-install-everything-included)). `Setup.exe` and
+  the MSI run `chudware-worker.exe --module prewarm` before they finish. It installs the
+  copilot runtime and every program in `services/installer/tools.lock.json`: downloaded from
+  the program's own project, checked against its pinned SHA-256, unpacked into
+  `%APPDATA%\Chudware\tools`, and tried once. No third-party installer runs, nothing needs
+  administrator rights, and PATH, the registry and the user's own copies stay untouched.
+- **What setup could not finish, the app finishes.** The worker continues setup at start, which
+  covers an offline or silent install and an MSI deployed by the SYSTEM account. The status bar
+  shows it and can pause it.
+- **The Microsoft Store version sets itself up at first launch.** Windows runs no package code
+  during that install, so the app does the whole setup in the background: it downloads the
+  copilot runtime and the helper programs, about 3 GB and 11.4 GB on disk, automatically and
+  without asking. The status bar shows the progress and can pause it, which creates
+  `%APPDATA%\Chudware\tools\setup-off`. `packaging/windows/check_store_package.ps1` checks that
+  setup finishes by itself after the first start.
+- **Managed machines.** `CHUDWARE_NO_AUTO_SETUP=1` turns setup off in the installers and in the
+  app.

@@ -15,6 +15,10 @@ All Python packages and fixture corpora are referenced by their canonical
 so a default unelevated Windows checkout needs no Developer Mode, junction setup,
 or `core.symlinks` override.
 
+The managed Git dependency checkout enables long paths for that command only. This
+lets Git extract deeply nested test files under `build/windows-occt/_deps` without
+changing your Git settings.
+
 ## 1. Toolchain
 
 - **Visual Studio 2022 Build Tools** with the *Desktop development with C++* workload

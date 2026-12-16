@@ -60,6 +60,10 @@ public:
     }
 
     void forget(const std::string& docId) { docs_.erase(docId); }
+    bool isLoading(const std::string& docId, long revision) const {
+        const auto it = docs_.find(docId);
+        return revision >= 0 && it != docs_.end() && it->second.loading == revision;
+    }
     bool pending(const std::string& docId) const { return docs_.count(docId) != 0; }
     bool empty() const { return docs_.empty(); }
     long wanted(const std::string& docId) const {

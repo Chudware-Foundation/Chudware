@@ -220,6 +220,7 @@ add_library(chudware_util STATIC
   util/resource_governor.cpp
   util/thread_pool.cpp
   util/platform_paths.cpp
+  util/managed_tools.cpp
   util/config_secrets.cpp
   util/parent_death.cpp
   util/subprocess.cpp
@@ -768,6 +769,13 @@ target_link_libraries(test_plane PRIVATE chudware_geom)
 set_target_properties(test_plane PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME plane COMMAND test_plane)
+
+add_executable(test_managed_tools tests/test_managed_tools.cpp)
+target_include_directories(test_managed_tools PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_managed_tools PRIVATE chudware_util)
+set_target_properties(test_managed_tools PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME managed_tools COMMAND test_managed_tools)
 
 add_executable(test_expr
   tests/test_expr.cpp)
