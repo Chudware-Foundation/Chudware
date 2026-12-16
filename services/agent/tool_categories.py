@@ -973,10 +973,10 @@ MAIN_CHAT_CORE_TOOLS: tuple[str, ...] = (
 
 # What an online main chat also starts with as direct function calls: the build,
 # measure and look loop of ordinary part work. A tool loaded later runs as a shell
-# command without its schema in context, and scripted calls return an image's path
-# rather than the image, so the tools a model uses on nearly every modelling turn
-# must not start there. Rarer domains (assemblies, drawings, ECAD, simulation, CAM)
-# still load on request. The offline lane keeps the compact core alone.
+# command whose schema the model sees only through `--help`, and needs an
+# enable_tools round trip first, so the tools a model uses on nearly every modelling
+# turn must not start there. Rarer domains (assemblies, drawings, ECAD, simulation,
+# CAM) still load on request. The offline lane keeps the compact core alone.
 MAIN_CHAT_MODELING_TOOLS: tuple[str, ...] = (
     # Tool errors and this lane's prompts send the model to cad_guide(topic).
     "cad_guide",
