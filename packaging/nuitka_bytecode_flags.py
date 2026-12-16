@@ -72,6 +72,7 @@ _DATA = (
     "services/ecad/fab/capabilities.json",
     "services/ecad/fab/profiles/*.json",
     "services/ecad/fpga_devices/*.json",
+    "services/installer/tools.lock.json",
     "services/parts/data/bolts/*.yaml",
     "services/parts/taxonomy.json",
     "services/piping/data/*.csv",

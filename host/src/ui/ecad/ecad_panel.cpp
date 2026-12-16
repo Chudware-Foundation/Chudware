@@ -25,6 +25,7 @@
 
 #include "ecad_canvas.h"
 #include "ecad_mirror.h"
+#include "util/managed_tools.h"
 
 namespace ui {
 
@@ -366,7 +367,7 @@ void drawKicadStatus() {
         return;
     }
     if (!g_kicadStatus.value("found", false)) {
-        ui::kit::chip("KiCad not found — install KiCad 10", ui::kit::Tone::Warn, true);
+        ui::kit::chip(chudware::platform::toolNotReady("KiCad", "KiCad not found — install KiCad 10").c_str(), ui::kit::Tone::Warn, true);
         return;
     }
     const std::string version = g_kicadStatus.value("version", std::string());

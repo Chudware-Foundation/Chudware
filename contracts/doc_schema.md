@@ -821,3 +821,43 @@ whose box contains it (its parent) along its mate insertion axis when it has one
 the world axis that clears the parent's face boxes soonest, and then moves with that parent.
 Siblings leaving the same parent stack so their exploded boxes never overlap. A non-empty
 `explode` list replaces the automatic plan entirely.
+
+## Sketch profile boundaries (append-only, 2026-12-16)
+
+The native profile compiler, region picker and material-region count use
+the same loop boundaries. The picker exposes each loop with its direct
+children as holes. Even depths contain material, including an island inside
+a hole. An island is a separate connected region. Equal centroids are
+ordered by increasing region area, matching the profile selector.
+When a region selector supplies both `index` and `centroid`, the indexed
+region wins if its centroid still matches within 0.000001 mm. This covers
+concentric regions and faces whose centroid lies inside a hole. A stale
+index falls back to the existing centroid checks. With a centroid,
+`hint_index` remains a seed.
+
+The native builder preserves full and trimmed ellipses, including a local
+Y major axis. Parabolic segments use an exact quadratic Bézier and conics
+use a weighted quadratic Bézier. A `style_spline` follows its control poles.
+Straight and curved slots contribute their complete outline. The polygon
+samples support winding, containment and picking. The CAD faces themselves
+retain the fitted curves for extrusion, measurement and STEP export.
+
+## Native equation-driven sketch curves (append-only, 2026-12-16)
+
+For a 2D `eq_curve`, supply either `xt`, `yt`, `t1`, `t2` for a parametric
+curve or `yx`, `x1`, `x2` for an explicit function. The former binds `t`
+and the latter binds `x`. Trigonometric functions use radians in these
+expressions. Document equations and 3D sketch curves keep their degree
+convention.
+
+The curve has no movable parameters. Its `start` and `end` references can
+anchor other entities. Reversing the interval reverses the curve. Equal
+bounds, evaluation errors at sample positions and an entirely collapsed
+curve fail the sketch rebuild.
+
+The solved entity includes `samples` as ordered sketch-space points for
+display and picking. A cubic spline interpolates these uniform parameter
+samples. A coincident last point closes the spline periodically. This
+is a sampled approximation, so use a continuous expression and limit the
+range to resolve fine detail. Only the expressions and bounds are authored.
+Finishing a sketch or dragging another entity never writes back the samples.

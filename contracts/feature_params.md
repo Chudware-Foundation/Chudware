@@ -1118,6 +1118,32 @@ Amends "Explicit queries and selectors":
   edges" of a drilled block are its corners, not the seams of its holes. A query that matches only
   seams, and a selector naming one, still fail.
 
+## Sheet metal in multi-body parts (append-only, 2026-12-16)
+
+Amends “Sheet Metal” for parts containing more than one solid.
+
+- Each `sm_base_flange` establishes thickness, K-factor and default bend radius
+  for its own sheet. `sm_edge_flange`, `sm_hem`, `sm_jog` and `sm_flat_pattern`
+  follow the active solid back through its input features, including cuts.
+  An unrelated solid remains ineligible even if it has the same thickness.
+- `sm_flat_pattern` develops only the active sheet's bends. A new bend on the
+  resulting blank starts from the flat outline and inherits the sheet settings.
+  `eval_sheet_metal_bends` still lists all bends in document order, with
+  feature IDs and parent indices preserved across saves and reopens.
+
+## Solid loft sections (append-only, 2026-12-16)
+
+- `loft.refs.sections` follows pick order. Each entry selects one closed
+  sketch region or one planar face. A whole sketch with several material
+  regions needs an explicit region pick.
+- Each section must have the same number of holes. A single bore follows
+  the sections. Multiple bores match by nearest boundary center relative
+  to the outer boundary center, scaled by the outer perimeter. The match
+  must be unique at each step. Add an intermediate section or cut the
+  holes separately if positions are ambiguous.
+- Inner boundaries follow the same `ruled` setting as the outside. A loft
+  cut removes the wall of a hollow profile and leaves its core in place.
+
 ## Weldment plate outlines (append-only, 2026-12-16)
 
 An omitted `params.type` selects the outer end cap or triangular gusset.

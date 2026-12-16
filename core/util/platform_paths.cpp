@@ -1,6 +1,8 @@
 // See util/platform_paths.h.
 #include "util/platform_paths.h"
 
+#include <cstdlib>
+
 #if defined(__EMSCRIPTEN__)
 // Browser: no executable image, no process table. Both queries answer "unknown".
 #elif defined(_WIN32)
@@ -11,11 +13,11 @@
 #  endif
 #  include <windows.h>
 #  include <appmodel.h>
+#  include <cstring>
 #else
 #  include <cerrno>
 #  include <climits>
 #  include <csignal>
-#  include <cstdlib>
 #  include <unistd.h>
 #  if defined(__APPLE__)
 #    include <mach-o/dyld.h>
@@ -31,6 +33,30 @@
 #endif
 
 namespace chudware::platform {
+
+#if defined(_WIN32)
+namespace {
+std::string utf8(const std::wstring& w) {
+    const int len = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0,
+                                          nullptr, nullptr);
+    if (len <= 0) return std::string();
+    std::string out((size_t)len, '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), out.data(), len, nullptr,
+                          nullptr);
+    return out;
+}
+}  // namespace
+#endif
+
+std::string environmentUtf8(const char* name) {
+#if defined(_WIN32)
+    const wchar_t* value = ::_wgetenv(std::wstring(name, name + std::strlen(name)).c_str());
+    return value ? utf8(value) : std::string();
+#else
+    const char* value = std::getenv(name);
+    return value ? value : "";
+#endif
+}
 
 std::string executablePath() {
 #if defined(__EMSCRIPTEN__)
@@ -50,13 +76,7 @@ std::string executablePath() {
         if (w.size() >= 32768) return std::string();  // longest NT path
         w.resize(w.size() * 2);
     }
-    const int len = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0,
-                                          nullptr, nullptr);
-    if (len <= 0) return std::string();
-    std::string out((size_t)len, '\0');
-    ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), out.data(), len, nullptr,
-                          nullptr);
-    return out;
+    return utf8(w);
 #elif defined(__APPLE__)
     uint32_t size = 0;
     ::_NSGetExecutablePath(nullptr, &size);  // size query; the -1 return is expected
