@@ -3,11 +3,13 @@
 # For disposable machines only (.github/workflows/installer-check.yml).
 #
 # Setup.exe is clicked through its wizard: a silent install leaves the helper programs to the
-# app, so it would not show what a person gets. With -UserName it runs as a new standard user.
+# app, so it would not show what a person gets. -Silent tests that install, which the in-app
+# updater uses. With -UserName it runs as a new standard user.
 param(
   [Parameter(Mandatory)] [string] $Installer,
   [Parameter(Mandatory)] [string] $Out,
-  [string] $UserName = ''
+  [string] $UserName = '',
+  [switch] $Silent
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -124,6 +126,12 @@ public static class Desktop {
 }
 '@
 
+function Test-Copilot {
+  if (-not (Get-ChildItem -Path $person.LOCALAPPDATA, "$($person.USERPROFILE)\.omp" -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue)) {
+    $failures.Add('The copilot runtime is missing after the install')
+  }
+}
+
 # Everything must be in place when the installer says it is done, before the app ever ran.
 function Test-SetupFinished {
   $tools = Join-Path $data 'tools'
@@ -158,9 +166,7 @@ function Test-SetupFinished {
     }
     $report | Tee-Object (Join-Path $Out 'helper-programs.txt') | Out-Host
   }
-  if (-not (Get-ChildItem -Path $person.LOCALAPPDATA, "$($person.USERPROFILE)\.omp" -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue)) {
-    $failures.Add('The copilot runtime is missing after the install')
-  }
+  Test-Copilot
 }
 
 $log = Join-Path $stage 'install.log'
@@ -170,6 +176,11 @@ if ($isMsi) {
   $code = Wait-Command "msiexec /i `"$package`" /qn /norestart /l*v `"$log`"" 90
   if ($code -notin 0, 3010) { $failures.Add("The MSI stopped with code $code") }
   Test-SetupFinished
+  $null = Start-AsUser "start `"`" `"$app`""
+} elseif ($Silent) {
+  $code = Wait-Command "`"$package`" /VERYSILENT /NORESTART /LOG=`"$log`"" 30
+  if ($code -ne 0) { $failures.Add("Setup.exe stopped with code $code") }
+  Test-Copilot
   $null = Start-AsUser "start `"`" `"$app`""
 } else {
   $setup = Start-AsUser "`"$package`" /LOG=`"$log`""
@@ -207,6 +218,14 @@ if (-not (Select-String -LiteralPath $engineLog -Pattern 'engine loaded' -Simple
   $failures.Add('The engine log does not say that the engine loaded')
 }
 [Desktop]::Titles() | Where-Object { $_ -like '*System Error*' } | ForEach-Object { $failures.Add("Windows shows: $_") }
+if ($Silent) {
+  # The app takes over the helper programs. That it started is enough here; the other cases
+  # install them all.
+  $status = Join-Path $data 'tools\setup-status.json'
+  for ($i = 0; $i -lt 60 -and -not (Test-Path -LiteralPath $status); $i++) { Start-Sleep -Seconds 5 }
+  if (-not (Test-Path -LiteralPath $status)) { $failures.Add('The app did not start setting up the helper programs') }
+  else { Copy-Item -LiteralPath $status -Destination $Out -Force }
+}
 Get-Installed | Stop-Process -Force
 Start-Sleep -Seconds 5
 
