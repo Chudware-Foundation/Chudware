@@ -2408,6 +2408,22 @@ set_target_properties(test_engine_watchdog PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME engine_watchdog COMMAND test_engine_watchdog)
 
+# hostd's per-connection outbox (hostd/conn_outbox.h) over the real local transport: a
+# client that is not reading its events must not delay the client whose edit caused them.
+add_executable(test_hostd_conn_outbox tests/test_hostd_conn_outbox.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport_win.cpp)
+target_include_directories(test_hostd_conn_outbox PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_hostd_conn_outbox PRIVATE Threads::Threads)
+if(WIN32)
+  target_compile_definitions(test_hostd_conn_outbox PRIVATE _WIN32_WINNT=0x0A00)
+  target_link_libraries(test_hostd_conn_outbox PRIVATE advapi32)
+endif()
+set_target_properties(test_hostd_conn_outbox PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hostd_conn_outbox COMMAND test_hostd_conn_outbox)
+set_tests_properties(hostd_conn_outbox PROPERTIES TIMEOUT 120)
+
 # Exercise the production Windows worker bridge with owned native child processes.
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
