@@ -1,0 +1,62 @@
+# Install Setup.exe and the MSI from a release run's release-windows artifact on clean
+# Windows machines, the way a person does, and check that nothing is left to set up.
+name: installer-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: The release run that built the installers
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    # It creates a user and registers a driver, so never a self-hosted machine.
+    runs-on: windows-2025
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Setup.exe, file: Chudware-Setup-*.exe, user: '' }
+          - { name: Setup.exe for a user name with a space, file: Chudware-Setup-*.exe, user: Test User }
+          - { name: MSI, file: Chudware-*.msi, user: '' }
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: ${{ runner.temp }}/installers
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Install a software OpenGL driver
+        uses: ./.github/actions/software-opengl
+
+      - name: Install, start, use and uninstall
+        env:
+          INSTALLER: ${{ matrix.file }}
+          USER_NAME: ${{ matrix.user }}
+        run: |
+          $found = @(Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'installers') -Recurse -Filter $env:INSTALLER)
+          if ($found.Count -ne 1) { throw "Expected one $env:INSTALLER, found $($found.Count)" }
+          packaging\windows\check_installer.ps1 -Installer $found[0].FullName -UserName $env:USER_NAME -Out (Join-Path $env:RUNNER_TEMP 'report')
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: installer-check-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/report
+          retention-days: 30
