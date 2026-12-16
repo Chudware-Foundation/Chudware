@@ -22,6 +22,7 @@
 #include "property_manager_fields.inl"
 #include "anim.h"
 #include "icons.h"
+#include "metrics.h"
 #include "widgets/kit_form.h"  // display-only dimension formatting for viewport callouts
 #include "sketch_mode.h"   // C38 (P1f): SketchMode::active() — sketch owns Esc while editing
 #include "../ui_theme.h"   // liquid glass v2: adaptivePanel / glassRowBackground / AdaptiveSurface
@@ -2244,53 +2245,25 @@ static const char* formDescription(const char* type) {
     return "";
 }
 
-static bool pmCompactLabel(const char* label, const char* suffix,
-                           const Palette& pal, bool enabled) {
-    (void)pal;
-    const float S = ui::uiScale;
-    const float avail = ImGui::GetContentRegionAvail().x;
-    const bool inlineRow = avail >= 220.0f * S;
-    float labelW = avail * 0.40f;
-    labelW = std::max(112.0f * S, std::min(labelW, 138.0f * S));
+static void pmCompactLabel(const char* label, const char* suffix, bool enabled,
+                           float controlWidth = 0.0f) {
+    const std::string full = std::string(label) + suffix;
+    const float textWidth = ImGui::CalcTextSize(full.c_str()).x;
+    const float offset = pmValueOffset(ImGui::GetContentRegionAvail().x,
+        ui::metrics::pmLabelCol(), textWidth, ImGui::GetStyle().ItemSpacing.x,
+        std::max(controlWidth, 4.0f * ImGui::GetFrameHeight()));
 
-    // Liquid glass v2: labels read against the LIVE column glass tint (adaptive max-contrast text)
-    // instead of theme-static pal.text/pal.textDim. Enabled -> primary, disabled -> dimmer secondary.
     const ui::AdaptiveSurface& surf = pmSurf();
     pushTextColorV(enabled ? surf.textPrimary : surf.textSecondary);
-    std::string full = std::string(label) + (suffix ? suffix : "");
-    if (inlineRow) {
-        ImGui::AlignTextToFramePadding();
-        // The field column starts at SameLine(labelW). If the label text is WIDER than the
-        // column (e.g. "Tangent propagation"), the next widget lands ON TOP of the tail of the text
-        // (the PM-tool-menu overlap). Truncate the drawn label to the column budget with an
-        // ellipsis (full text stays in the hover tooltip, per this row's stated two-column intent)
-        // so the widget at labelW never overlaps.
-        const float gap    = ImGui::GetStyle().ItemInnerSpacing.x;
-        const float budget = labelW - gap;
-        std::string shown = full;
-        bool clipped = false;
-        if (ImGui::CalcTextSize(shown.c_str()).x > budget && budget > 0.0f) {
-            clipped = true;
-            const char* ell = "\xE2\x80\xA6";  // U+2026 ellipsis
-            const float ellW = ImGui::CalcTextSize(ell).x;
-            while (!shown.empty() &&
-                   ImGui::CalcTextSize(shown.c_str()).x + ellW > budget)
-                shown.pop_back();
-            shown += ell;
-        }
-        ImGui::TextUnformatted(shown.c_str());
-        ImGui::PopStyleColor();
-        (void)clipped;
-        if (ImGui::IsItemHovered()) pmTooltip("%s", full.c_str());
-        ImGui::SameLine(labelW);
-        return true;
-    }
-
+    if (offset > 0.0f) ImGui::AlignTextToFramePadding();
+    else ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(full.c_str());
+    if (offset == 0.0f) ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
-    return false;
+    // An absolute SameLine offset starts at the card edge, before its left padding.
+    // Space from the actual end of the label so the last unit character stays clear.
+    if (offset > 0.0f) ImGui::SameLine(0.0f, offset - textWidth);
 }
-
 // Optional / secondary PM groups start collapsed; primary required groups stay open.
 // Matched by group title string from pm_forms.cpp (e.g. "Direction 2", "Options").
 static bool pmGroupDefaultOpen(const char* label) {
@@ -2863,8 +2836,7 @@ void PropertyManager::drawBody(AppState& st) {
         ImGui::BeginGroup();
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                             ImVec2(7.0f * ui::uiScale, 5.0f * ui::uiScale));
-        // Group offset stays at the card edge (SameLine(labelW) columns measure from it, as they
-        // did from the child's origin); new lines start one padding in.
+        // New lines start one padding in from the group origin.
         ImGui::Indent(cardPadX);
         ImGui::SetCursorScreenPos(ImVec2(cardMin.x + cardPadX, cardMin.y + cardPadY));
         groupCardOpen = true;
@@ -2933,7 +2905,7 @@ void PropertyManager::drawBody(AppState& st) {
                 // "[deg]"; an empty override = no suffix).
                 const char* unitSuffix = f.def->unitLabel ? f.def->unitLabel
                                                           : (useIps ? " [in]" : " [mm]");
-                pmCompactLabel(f.def->label, unitSuffix, pal, enabled);
+                pmCompactLabel(f.def->label, unitSuffix, enabled);
                 if (f.def->comingSoon && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     pmTooltip("Not yet supported by engine");
 
@@ -3278,9 +3250,6 @@ void PropertyManager::drawBody(AppState& st) {
                 break;
             }
             case PMFieldKind::Combo: {
-                pmCompactLabel(f.def->label, "", pal, enabled);
-                if (f.def->comingSoon && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    pmTooltip("Not yet supported by engine");
                 const auto& labels = f.comboLabels;
                 const std::string unavailable = "Unsupported: " + f.comboUnsupported;
                 const char* preview = !f.comboUnsupported.empty() ? unavailable.c_str() :
@@ -3288,6 +3257,16 @@ void PropertyManager::drawBody(AppState& st) {
                         ? "Automatic (legacy)"
                         : (f.comboIndex >= 0 && f.comboIndex < (int)labels.size()
                             ? labels[f.comboIndex].c_str() : ""));
+                const bool segmented = f.def->segmented && labels.size() == 2;
+                const float gap = ui::metrics::U();
+                const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
+                const float left = segmented ? ImGui::CalcTextSize(labels[0].c_str()).x + pad : 0.0f;
+                const float right = segmented ? ImGui::CalcTextSize(labels[1].c_str()).x + pad : 0.0f;
+                const float need = segmented ? left + gap + right
+                    : ImGui::CalcTextSize(preview).x + pad + ImGui::GetFrameHeight();
+                pmCompactLabel(f.def->label, "", enabled, need);
+                if (f.def->comingSoon && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    pmTooltip("Not yet supported by engine");
                 // Shared select handler for both render styles.
                 auto selectOption = [&](int n) {
                     if (!enabled) return;
@@ -3319,14 +3298,14 @@ void PropertyManager::drawBody(AppState& st) {
                         suppressWellAutoArm_ = false;
                     }
                 };
-                if (f.def->segmented && labels.size() == 2) {
+                if (segmented) {
                     // Widgets audit: a combo-of-two (Boss|Cut, Both|One Side) renders as a
                     // segmented pill pair — one click to flip, no dropdown popup.
                     const float S = ui::uiScale;
-                    const float gap  = 4.0f * S;
-                    const float segW = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
+                    const auto layout = pmSegmentLayout(ImGui::GetContentRegionAvail().x,
+                                                        gap, left, right);
                     for (int n = 0; n < 2; ++n) {
-                        if (n) ImGui::SameLine(0, gap);
+                        if (n && !layout.stacked) ImGui::SameLine(0, gap);
                         const bool selSeg = (f.comboIndex == n);
                         ImGui::PushID(n);
                         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * S);
@@ -3345,7 +3324,7 @@ void PropertyManager::drawBody(AppState& st) {
                         ImGui::PushStyleColor(ImGuiCol_Text, selSeg
                             ? ImVec4(pal.accent[0], pal.accent[1], pal.accent[2], 1)
                             : surf.textSecondary);
-                        if (ImGui::Button(labels[n].c_str(), ImVec2(segW, 0)) && !selSeg)
+                        if (ImGui::Button(labels[n].c_str(), ImVec2(layout.widths[n], 0)) && !selSeg)
                             selectOption(n);
                         ImGui::PopStyleColor(3);
                         ImGui::PopStyleVar();
@@ -3423,7 +3402,7 @@ void PropertyManager::drawBody(AppState& st) {
                 break;
             }
             case PMFieldKind::Int: {
-                pmCompactLabel(f.def->label, "", pal, enabled);
+                pmCompactLabel(f.def->label, "", enabled);
                 ImGui::SetNextItemWidth(-1);
                 // DragInt bounded to the field's intMin..intMax (AlwaysClamp covers CTRL+click
                 // typed entry too) — a stray "100000 instances" can't reach the engine preview.
@@ -3442,7 +3421,7 @@ void PropertyManager::drawBody(AppState& st) {
                 break;
             }
             case PMFieldKind::Text: {
-                pmCompactLabel(f.def->label, "", pal, enabled);
+                pmCompactLabel(f.def->label, "", enabled);
                 ImGui::SetNextItemWidth(-1);
                 const char* hint = f.def->placeholder ? f.def->placeholder : "";
                 if (ImGui::InputTextWithHint("##text", hint, f.textBuf.data(), f.textBuf.size())) {
@@ -3451,10 +3430,11 @@ void PropertyManager::drawBody(AppState& st) {
                 break;
             }
             case PMFieldKind::DatumRef: {
-                pmCompactLabel(f.def->label, "", pal, enabled);
                 const auto& labels = f.comboLabels;
                 const char* preview = f.comboIndex >= 0 && f.comboIndex < (int)labels.size()
                                           ? labels[f.comboIndex].c_str() : "";
+                pmCompactLabel(f.def->label, "", enabled, ImGui::CalcTextSize(preview).x +
+                               ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight());
                 ImGui::SetNextItemWidth(-1);
                 if (ui::beginCombo("##datum", preview)) {
                     // Light text on the opaque dark popup (see the ##combo note above).

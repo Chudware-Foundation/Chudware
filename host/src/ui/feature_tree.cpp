@@ -740,10 +740,20 @@ static void applyTreeOpsNow(AppState& st, const nlohmann::json& ops, const char*
             --st.rebuildsInFlight;
             if (!current || !st.isActiveMirrorDoc()) return;
             if (resp.ok && resp.auto_rollback.is_object()) {
-                const std::string msg = resp.warning.empty()
-                    ? "Downstream features failed; history was rolled back for repair."
-                    : resp.warning;
-                st.addLog("[warn] " + msg);
+                // Keep the kernel's full diagnostics in the log. The user
+                // can resume history directly from a row's context menu.
+                std::string name;
+                const auto broken = resp.auto_rollback.find("broken");
+                if (broken != resp.auto_rollback.end() && broken->is_array() &&
+                    !broken->empty() && broken->front().is_object()) {
+                    const auto& first = broken->front();
+                    name = first.value("name", std::string());
+                    if (name.empty()) name = first.value("id", std::string());
+                }
+                const std::string msg = "Edit kept. History stopped before " +
+                    (name.empty() ? "a failed feature" : name) +
+                    ". Fix the feature or its inputs, then right-click a feature and choose Roll to End.";
+                st.addLog("[warn] " + (resp.warning.empty() ? msg : resp.warning));
                 st.toast(ui::ToastLevel::Warn, msg);
             }
             if (resp.ok && !resp.aicm_path.empty()) {
@@ -1946,7 +1956,8 @@ static RowResult featureRow(RowCtx& c, AppState& st) {
         } else {
             if (ImGui::MenuItem(c.suppressed ? "Unsuppress" : "Suppress")) {
                 applyTreeOps(st, nlohmann::json::array({
-                    {{"op", "set_suppressed"}, {"id", fid}, {"value", !c.suppressed}}}), "suppress");
+                    {{"op", "set_suppressed"}, {"id", fid}, {"value", !c.suppressed}}}),
+                    c.suppressed ? "unsuppress" : "suppress");
             }
         }
 
