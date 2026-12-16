@@ -11,10 +11,14 @@
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepFill.hxx>
 #include <BRepFill_Filling.hxx>
@@ -32,6 +36,7 @@
 #include <Geom_Surface.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <GProp_GProps.hxx>
+#include <Precision.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <TopAbs.hxx>
@@ -81,8 +86,8 @@ TopoDS_Shape tighten_surface(const TopoDS_Shape& raw) {
 }
 
 GeomAbs_Shape continuity_from_int(int c) {
-    if (c >= 2) return GeomAbs_C2;
-    if (c == 1) return GeomAbs_C1;
+    if (c >= 2) return GeomAbs_G2;
+    if (c == 1) return GeomAbs_G1;
     return GeomAbs_C0;
 }
 
@@ -283,18 +288,59 @@ TopoDS_Shape surf_offset_surface(const std::vector<TopoDS_Face>& faces, double d
 
 // --------------------------------------------------------------------------- surf_fill / surf_boundary
 
-TopoDS_Shape surf_fill_patch(const std::vector<TopoDS_Edge>& edges, int continuity) {
+TopoDS_Shape surf_fill_patch(const std::vector<TopoDS_Edge>& edges, int continuity,
+                             const std::vector<TopoDS_Face>& supports) {
+    if (edges.empty() || (continuity > 0 && supports.size() != edges.size())) return {};
+    // The plate fitter can silently omit disconnected edges, invent closing
+    // curves or fail inside OCCT on a crossing. Assemble the whole perimeter
+    // first. Copy topology so joining vertices and adding planar pcurves
+    // cannot modify edges of a previously compiled solid.
+    TopTools_ListOfShape input;
+    TopTools_IndexedMapOfShape seen;
+    for (const auto& edge : edges) {
+        if (edge.IsNull() || BRep_Tool::Degenerated(edge) || seen.Contains(edge)) return {};
+        seen.Add(edge);
+        BRepBuilderAPI_Copy copy(edge, Standard_False);
+        if (!copy.IsDone()) return {};
+        input.Append(copy.Shape());
+    }
+    BRepBuilderAPI_MakeWire join;
+    join.Add(input);
+    if (!join.IsDone() || join.Error() != BRepBuilderAPI_WireDone) return {};
+    const TopoDS_Wire& wire = join.Wire();
+    if (!wire.Closed() || wire.NbChildren() != seen.Extent()) return {};
+    TopTools_IndexedMapOfShape vertices;
+    TopExp::MapShapes(wire, TopAbs_VERTEX, vertices);
+    if (vertices.Extent() != seen.Extent()) return {};
+
+    BRepBuilderAPI_MakeFace planar(wire, Standard_True);
+    if (planar.IsDone()) {
+        const TopoDS_Face& face = planar.Face();
+        if (!BRepCheck_Analyzer(face).IsValid() || !(shape_area(face) > 1e-9)) return {};
+        if (continuity == 0) return face;
+        const gp_Pln plane = BRepAdaptor_Surface(face).Plane();
+        if (std::all_of(supports.begin(), supports.end(), [&](const TopoDS_Face& support) {
+            BRepAdaptor_Surface surface(support);
+            return surface.GetType() == GeomAbs_Plane && plane.Axis().Direction().IsParallel(
+                surface.Plane().Axis().Direction(), Precision::Angular());
+        })) return face;
+    } else if (planar.Error() != BRepBuilderAPI_NotPlanar) {
+        return {};
+    }
+
+    // Only exact planes can use a single closed edge. The plate solver
+    // requires multiple constraints even for a closed rim.
     if (edges.size() < 2) return {};
     BRepFill_Filling mk;
-    GeomAbs_Shape cont = continuity_from_int(continuity);
-    for (const TopoDS_Edge& e : edges) mk.Add(e, cont);
+    const GeomAbs_Shape cont = continuity_from_int(continuity);
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        if (continuity > 0) mk.Add(edges[i], supports[i], cont);
+        else mk.Add(edges[i], cont);
+    }
     mk.Build();
     if (!mk.IsDone()) return {};
     TopoDS_Face face = mk.Face();
-    if (face.IsNull()) return {};
-    GProp_GProps gp;
-    BRepGProp::SurfaceProperties(face, gp);
-    if (gp.Mass() <= 1e-9) return {};
+    if (face.IsNull() || !BRepCheck_Analyzer(face).IsValid() || !(shape_area(face) > 1e-9)) return {};
     return face;
 }
 

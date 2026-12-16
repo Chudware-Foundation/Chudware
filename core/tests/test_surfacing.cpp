@@ -11,6 +11,12 @@
 // sketch-ref path still works (the fix is additive, not a swap).
 #include <doctest/doctest.h>
 
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <TopoDS.hxx>
+
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -25,6 +31,7 @@
 #include "doc/picks.h"
 #include "doc/selectors.h"
 #include "geom/features.h"  // make_box (harvest the body-edge selectors off raw topology)
+#include "geom/surfacing.h"
 
 using nlohmann::json;
 using chudware::doc::CompileResult;
@@ -214,4 +221,106 @@ TEST_CASE("surf_boundary from body edges builds a patch") {
     }
     CHECK(found);
     CHECK(r.body_count == 2);  // box + the boundary patch
+}
+
+TEST_CASE("a single circular edge fills an exact disc") {
+    json circle = {{"id", "s"}, {"type", "sketch"}, {"plane", "top"},
+                   {"entities", json::array({{{"id", "e1"}, {"type", "circle"},
+                       {"center", {0.0, 0.0}}, {"radius", 10.0}}})},
+                   {"constraints", json::array()}};
+    json patch = {{"id", "p"}, {"type", "surf_fill"}, {"edges", {"s"}}};
+    json features = json::array({circle});
+    std::string error;
+    SUBCASE("fill") {}
+    SUBCASE("boundary") {
+        patch = {{"id", "p"}, {"type", "surf_boundary"}, {"dir1", {"s"}}};
+    }
+    SUBCASE("a sketch has no tangent support") { patch["continuity"] = "g1"; error = "tangent"; }
+    SUBCASE("invalid continuity") { patch["continuity"] = "g7"; error = "continuity"; }
+    SUBCASE("tangent to a flat sheet") {
+        features.push_back({{"id", "base"}, {"type", "surf_planar"}, {"profile", {"s"}}});
+        patch["edges"] = json::array({{{"of", "edge"}, {"surf", "circle"}, {"count", 1}}});
+        patch["continuity"] = "G1";
+    }
+    SUBCASE("a cylinder rim has two possible tangent faces") {
+        features = json::array({{{"id", "base"}, {"type", "cylinder"}, {"radius", 10.0}, {"height", 15.0}}});
+        patch["edges"] = json::array({{{"of", "edge"}, {"surf", "circle"}, {"near", {0,0,15}}, {"count", 1}}});
+        patch["continuity"] = "g1";
+        error = "free edge";
+    }
+    features.push_back(patch);
+    auto r = compile_document({{"features", features}}, json::object());
+    REQUIRE(r.statuses.size() == features.size());
+    REQUIRE(r.statuses.front().ok);
+    if (!error.empty()) {
+        CHECK_FALSE(r.ok);
+        CHECK(r.statuses.back().error.find(error) != std::string::npos);
+        return;
+    }
+    REQUIRE_MESSAGE(r.ok, r.statuses.back().error);
+    REQUIRE(r.shapes.size() == features.size() - 1);
+    const auto& face = r.shapes.back();
+    REQUIRE(face.ShapeType() == TopAbs_FACE);
+    CHECK(BRepAdaptor_Surface(TopoDS::Face(face)).GetType() == GeomAbs_Plane);
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face, props);
+    CHECK(props.Mass() == doctest::Approx(100 * std::acos(-1.0)));
+}
+
+TEST_CASE("surface patches use every edge of a single closed perimeter") {
+    json features = json::array({seg_sketch("a", "top", 40, 0, 0, 0),
+                                 seg_sketch("b", "top", 40, 0, 40, 30),
+                                 seg_sketch("c", "top", 0, 30, 40, 30),
+                                 seg_sketch("d", "top", 0, 30, 0, 0)});
+    json patch = {{"id", "patch"}, {"type", "surf_fill"}, {"edges", {"a", "c", "b", "d"}}};
+    bool valid = false;
+    SUBCASE("shuffled and reversed selections") { valid = true; }
+    SUBCASE("two sets of curves") {
+        patch = {{"id", "patch"}, {"type", "surf_boundary"}, {"dir1", {"a", "c"}}, {"dir2", {"b", "d"}}};
+        valid = true;
+    }
+    SUBCASE("missing side") { patch["edges"].erase(3); }
+    SUBCASE("repeated selection") { patch["edges"].push_back("a"); }
+    SUBCASE("gap") { features[3] = seg_sketch("d", "top", 0, 30, 0, 0.01); }
+    SUBCASE("crossing") {
+        features[0] = seg_sketch("a", "top", 0, 0, 40, 30);
+        features[2] = seg_sketch("c", "top", 0, 30, 40, 0);
+    }
+    SUBCASE("disconnected edge") {
+        features.push_back(seg_sketch("e", "top", 80, 0, 80, 30));
+        patch["edges"].push_back("e");
+    }
+    SUBCASE("two loops touching at a corner") {
+        features.push_back(seg_sketch("e", "top", 0, 0, -10, 0));
+        features.push_back(seg_sketch("f", "top", -10, 0, -10, -10));
+        features.push_back(seg_sketch("g", "top", -10, -10, 0, 0));
+        patch["edges"] = {"a", "b", "c", "d", "e", "f", "g"};
+    }
+    features.push_back(patch);
+    auto r = compile_document({{"features", features}}, json::object());
+    REQUIRE(r.statuses.size() == features.size());
+    if (!valid) {
+        CHECK_FALSE(r.ok);
+        CHECK(r.statuses.back().error.find("closed boundary") != std::string::npos);
+        return;
+    }
+    REQUIRE_MESSAGE(r.ok, r.statuses.back().error);
+    REQUIRE(r.shapes.size() == 1);
+    CHECK(BRepAdaptor_Surface(TopoDS::Face(r.shapes[0])).GetType() == GeomAbs_Plane);
+    CHECK(geom::shape_area(r.shapes[0]) == doctest::Approx(1200.0));
+}
+
+TEST_CASE("a closed nonplanar perimeter still builds a fitted surface") {
+    json edges = json::array();
+    for (const auto& point : json::array({{40,15,20}, {20,30,20}, {0,30,10},
+                                          {0,15,0}, {20,0,0}, {40,0,10}}))
+        edges.push_back({{"of", "edge"}, {"surf", "line"}, {"near", point}, {"count", 1}});
+    json patch = {{"id", "patch"}, {"type", "surf_fill"}, {"edges", edges}};
+    json doc = {{"features", json::array({corner_box("box", 40, 30, 20), patch})}};
+    auto r = compile_document(doc, json::object());
+    REQUIRE(r.statuses.size() == 2);
+    REQUIRE_MESSAGE(r.ok, r.statuses.back().error);
+    REQUIRE(r.shapes.size() == 2);
+    CHECK(BRepCheck_Analyzer(r.shapes[1]).IsValid());
+    CHECK(geom::shape_area(r.shapes[1]) > 1200.0);
 }

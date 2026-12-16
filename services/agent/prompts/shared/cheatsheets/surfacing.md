@@ -13,8 +13,13 @@ FEATURE TYPES (required params ; required refs):
   surf_loft       refs.sections (>=2) ; params ruled(bool) -> blended wall.
   surf_ruled      refs.edge_a, edge_b                 -> the exact ruled face between two edges.
   surf_offset     params distance ; refs.faces        -> offset a solid's face(s) into a surface.
-  surf_fill       refs.edges (>=2) ; params continuity(g0/g1) -> a filled patch inside a boundary.
-  surf_boundary   refs.dir1, [dir2]                   -> a boundary-curve patch (same filler).
+  surf_fill       refs.edges (>=1) ; params continuity(g0/g1) -> a patch inside one closed loop.
+  surf_boundary   refs.dir1, [dir2]                   -> the two lists together form one loop.
+                  A circle alone works. Select all sides of a polygon, in any order. Gaps,
+                  crossings, repeated edges and separate loops fail. Use surf_ruled between
+                  two open rails. Choose g0 for sketch edges or an exact flat patch on a plane.
+                  G1 tangency requires free edges, each with exactly one supporting face.
+                  For a shared edge on a solid, use g0.
   surf_knit       refs.surfaces (>=2)                 -> sew panels; PROMOTES to a SOLID if the
                   sewn result is watertight.
   surf_thicken    params thickness, side(one|both), flip ; refs.surface -> SURFACE -> SOLID. The
