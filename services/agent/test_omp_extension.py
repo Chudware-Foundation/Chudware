@@ -386,12 +386,17 @@ export default function (pi) {
         };
       } finally { await replacement.dispose(); }
       // OMP's persisted-agent reviver supplies its saved enabled names as an
-      // explicit toolNames list without the original mounted partition.
+      // explicit toolNames list without the original mounted partition. Revive
+      // the names of a session with the device enabled: root mirrors the shared
+      // registry only through its own refresh, which can still trail the child's
+      // last enable, so pass through its enable_tools barrier first.
+      await enable(root);
+      const pinnedStartupNames = root.getEnabledToolNames();
       const pinnedCreated = await pi.pi.createAgentSession({
         cwd: ctx.cwd, taskDepth: 1, agentId: "schema-pinned-replacement", parentAgentId: ctx.agent.id,
         sessionManager: pi.pi.SessionManager.inMemory(ctx.cwd), model: prefixModel,
         modelRegistry: ctx.modelRegistry, settings: root.settings.overlay(),
-        toolNames: root.getEnabledToolNames(), preloadedPreparedExtensions: root.preparedExtensions,
+        toolNames: pinnedStartupNames, preloadedPreparedExtensions: root.preparedExtensions,
         disableExtensionDiscovery: true, bindProcessState: false,
       });
       const pinnedReplacement = pinnedCreated.session;
@@ -410,6 +415,7 @@ export default function (pi) {
         let error = "";
         try { await enable(pinnedReplacement); } catch (caught) { error = String(caught); }
         pinnedState = { error, mountedAfterExplicitRestore,
+          startupPinned: pinnedStartupNames.includes("omp_inactive_probe"),
           mounted: pinnedReplacement.getMountedToolCommandNames().includes("omp_inactive_probe"),
           topLevel: pinnedReplacement.agent.state.tools.some(tool => tool.name === "omp_inactive_probe"),
           executable: await dispatchDevice(pinnedReplacement, "omp_inactive_probe", { doc_id: "fixture" }) };
@@ -901,9 +907,11 @@ def test_installed_omp_remounts_devices_after_transition(tmp_path, docs_mode):
     # aborting: omp 19.4.9 pins them top-level, omp 19.4.10 on Linux mounts them
     # as commands. Either is fine; both at once (a duplicate) is not.
     pinned = output["report"]["pinnedState"]
+    assert pinned["startupPinned"], pinned
     assert pinned["error"] == "" and pinned["executable"], pinned
     assert pinned["mounted"] != pinned["topLevel"], pinned
-    assert not pinned["mountedAfterExplicitRestore"]
+    # An explicit restore cannot mount a name OMP pinned top-level at startup.
+    assert not pinned["mountedAfterExplicitRestore"], pinned
     for item in output["report"]["lostMounts"]:
         assert "omp_inactive_probe" in item["originalMounted"]
         assert not any(name.startswith("omp_") for name in item["remaining"])
