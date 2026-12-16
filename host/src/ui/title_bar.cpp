@@ -40,6 +40,7 @@
 #include "widgets/kit.h"       // ui::kit::elide (active-project label capping)
 #include "settings_modal.h"    // SettingsRoute deep links (ConfigurationManager -> Settings General)
 
+#include <algorithm>
 #include <filesystem>      // Recent-files menu labels
 #include <cstdio>          // snprintf
 #include <cstring>        // std::strcmp (workspace raster-tile gate)
@@ -407,7 +408,7 @@ static void openProjectFolderAction(AppState& st) {
 }
 
 static ChipResult drawActiveProjectControl(AppState& st, ImVec2 p0, float h, ImFont* boldFont,
-                                            float& outW) {
+                                            float maxW, float& outW) {
     const float S = ui::uiScale;
     const std::string project = ui::plmProjectName(st);
     const bool hasProject = !project.empty();
@@ -428,12 +429,13 @@ static ChipResult drawActiveProjectControl(AppState& st, ImVec2 p0, float h, ImF
 
     // Hard width cap on the label: see the header comment — the workspace tab strip is
     // what pays for an unbounded project name. The tooltip carries the full string.
+    const float chromeW = padX * 2.0f + dotSz + dotGap + iconSz + iconGap + chevGap + chevW;
     ImGui::PushFont(font);
-    const std::string shown = ui::kit::elide(label, 128.0f * S);
+    const std::string shown = ui::kit::elide(label, std::clamp(maxW - chromeW, 0.0f, 128.0f * S));
     const float textW = ImGui::CalcTextSize(shown.c_str()).x;
     ImGui::PopFont();
 
-    const float w = padX * 2.0f + dotSz + dotGap + iconSz + iconGap + textW + chevGap + chevW;
+    const float w = chromeW + textW;
     outW = w;
 
     ImGui::SetCursorScreenPos(p0);
@@ -741,7 +743,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         // geometry, crisp at every DPI, the same mark the copilot header paints) plus the
         // wordmark set in the app's own medium font. Nothing here samples a texture, so it is
         // resolution-independent. The About dialog still shows the PNG, at a size it suits.
-        float logoEndRelX = 12.0f * s;  // window-relative right edge of the lockup
+        float logoEndRelX = 0.0f;  // window-relative right edge of the lockup
         {
             const float markSz = ImFloor(barH * 0.58f);
             const float markGap = 7.0f * s;
@@ -794,36 +796,48 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         const float iconGap = 5.0f * s;
 
         // Compute widths for all three left chips.
-        const float fileW     = chipMeasureW("File",     padX, boldFont, iconSz, iconGap);
+        float fileW           = chipMeasureW("File",     padX, boldFont, iconSz, iconGap);
+        float moreW           = chipMeasureW("More",     padX, boldFont, iconSz, iconGap);
         const float searchW   = chipMeasureW("Search",   padX, boldFont, iconSz, iconGap);
         const float settingsW = chipMeasureW("Settings", padX, boldFont, iconSz, iconGap);
         const float webW      = chipMeasureW("Web",      padX, boldFont, iconSz, iconGap);
 
         // Start x: just after logo (screen-relative → then convert to screen-absolute for SetCursorScreenPos).
         // logoEndRelX is already window-relative cursor position; convert to screen.
-        const float leftGroupStartScreenX = winX + (mobile ? ui::metrics::px(6.0f)
-                                                                          : logoEndRelX + 14.0f * s);
-        // If logo wasn't drawn, cursor is at 12*s (rel). LogoEndRelX covers both cases.
+        const float leftGroupStartScreenX = winX + (logoEndRelX == 0.0f
+            ? ui::metrics::px(6.0f) : logoEndRelX + 14.0f * s);
 
         float cx = leftGroupStartScreenX;  // current screen x for left group placement
         const float barTopScreenY = ImGui::GetWindowPos().y;
+        // Reserve a workspace picker before spending space on the project name.
+        // The three gaps around the project field are 14, 10 and 14 dp.
+        const float usable = rightGroupStartRelX - (cx - winX);
+        const float pickerMin = chipMeasureW("Model", padX, boldFont, iconSz, iconGap);
+        const float projectRoom = usable - fileW - searchW - settingsW - webW - 4.0f * chipGap
+                                  - ui::metrics::px(38.0f) - pickerMin;
+        const bool compact = mobile || projectRoom < ui::metrics::px(104.0f);
+        const float iconW = chipMeasureW("", padX, boldFont, iconSz, iconGap);
+        const bool shortLabels = compact && usable < fileW + moreW + 3.0f * chipGap + iconW;
+        if (shortLabels) fileW = moreW = iconW;
 
         // -- File chip --
         {
             const ImVec2 chipP0(cx, barTopScreenY + chipVPad);
-            auto res = drawChipAt("##tb_file", "File", chipP0, fileW, chipH,
+            auto res = drawChipAt("##tb_file", shortLabels ? "" : "File", chipP0, fileW, chipH,
                                   false /*never "active"*/, chipRound, boldFont,
                                   TbIcon::File, iconSz, iconGap);
             // Window-relative span for hit-testing (both Windows WndProc and Linux tick use relX).
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + fileW));
             if (res.clicked) ImGui::OpenPopup("##file_popup");
+            if (shortLabels && res.hovered) ImGui::SetTooltip("File");
             cx += fileW + chipGap;
         }
-        if (mobile) {
-            const float moreW = chipMeasureW("More", padX, boldFont, iconSz, iconGap);
-            auto res = drawChipAt("##tb_more", "More", ImVec2(cx, barTopScreenY + chipVPad),
+        if (compact) {
+            auto res = drawChipAt("##tb_more", shortLabels ? "" : "More", ImVec2(cx, barTopScreenY + chipVPad),
                                   moreW, chipH, false, chipRound, boldFont,
                                   TbIcon::Settings, iconSz, iconGap);
+            hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + moreW));
+            if (shortLabels && res.hovered) ImGui::SetTooltip("More");
             if (res.clicked) ImGui::OpenPopup("##toolbar_more");
             ImGui::SetNextWindowPos(ImVec2(cx, barTopScreenY + barH), ImGuiCond_Always);
             ui::pushContextMenuStyle();
@@ -925,7 +939,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         hitLayout.menuLeft  = (int)(leftGroupStartScreenX - winX);
         hitLayout.menuRight = (int)(cx - winX);
 
-        if (!mobile) {
+        if (!compact) {
         // ---- Subtle vertical separator between left group and workspace tabs ----
         {
             ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -944,7 +958,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         {
             const ImVec2 ctrlP0(cx, barTopScreenY + chipVPad);
             float ctrlW = 0.0f;
-            auto res = drawActiveProjectControl(st, ctrlP0, chipH, boldFont, ctrlW);
+            auto res = drawActiveProjectControl(st, ctrlP0, chipH, boldFont, projectRoom, ctrlW);
             hitLayout.addSpan((int)(cx - winX), (int)(cx - winX + ctrlW));
             if (res.clicked) {
                 openProjectFolderAction(st);
@@ -965,7 +979,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         }
 
         // Left group ends here (screen-absolute); convert to window-relative for centering math.
-        const float leftGroupEndRelX = (cx + 14.0f * s) - winX;  // +separator width
+        const float leftGroupEndRelX = (cx + (compact ? chipGap : 14.0f * s)) - winX;
 
         // ---- CENTER GROUP: workspace tabs, centered between left group and caption buttons ----
         // rasterCell: an engine-rendered atlas tile blitted instead of the procedural
@@ -1018,19 +1032,35 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         float totalTabsW = measureStrip(/*iconOnly=*/false);
         const bool iconOnly = (totalTabsW + 8.0f * s > centerZoneW);
         if (iconOnly) totalTabsW = measureStrip(/*iconOnly=*/true);
-        if (mobile) {
+        if (mobile || totalTabsW + 8.0f * s > centerZoneW) {
             const char* workspaceLabel = "Workspace";
+            TbIcon workspaceIcon = TbIcon::Model;
             for (const auto& tab : kTabs)
-                if (tab.ws == st.activeWorkspace) workspaceLabel = tab.label;
-            const float pickerX = cx + chipGap;
+                if (tab.ws == st.activeWorkspace) {
+                    workspaceLabel = tab.label;
+                    workspaceIcon = tab.icon;
+                }
             const float pickerW = std::max(ui::metrics::px(1.0f),
-                                           winX + rightGroupStartRelX - pickerX);
-            const std::string pickerLabel = ui::kit::elide(workspaceLabel,
-                std::max(1.0f, pickerW - padX * 2.0f - iconSz - iconGap));
+                mobile ? centerZoneW : std::min(centerZoneW, ui::metrics::px(180.0f)));
+            const float pickerX = winX + leftGroupEndRelX + (centerZoneW - pickerW) * 0.5f;
+            const float arrow = ui::metrics::px(4.0f);
+            const float labelRoom = pickerW - padX * 2.0f - iconSz - iconGap - 2.0f * arrow;
+            if (boldFont) ImGui::PushFont(boldFont);
+            const std::string pickerLabel = labelRoom > ImGui::CalcTextSize("...").x
+                ? ui::kit::elide(workspaceLabel, labelRoom) : std::string();
+            if (boldFont) ImGui::PopFont();
             auto res = drawChipAt("##workspace_picker", pickerLabel.c_str(),
                                   ImVec2(pickerX, barTopScreenY + chipVPad),
                                   pickerW, chipH, true, chipRound, boldFont,
-                                  TbIcon::Model, iconSz, iconGap);
+                                  workspaceIcon, iconSz, iconGap);
+            hitLayout.addSpan((int)(pickerX - winX), (int)(pickerX - winX + pickerW));
+            if (pickerW >= iconW + 2.0f * arrow) {
+                const float x = pickerX + pickerW - padX, y = barTopScreenY + barH * 0.5f;
+                ImGui::GetWindowDrawList()->AddTriangleFilled(
+                    ImVec2(x - arrow, y - arrow * 0.5f), ImVec2(x + arrow, y - arrow * 0.5f),
+                    ImVec2(x, y + arrow * 0.5f), ui::Palette::toU32(ui::palette.text));
+            }
+            if (res.hovered) ImGui::SetTooltip("Switch workspace (%s)", workspaceLabel);
             if (res.clicked) ImGui::OpenPopup("##workspace_menu");
             ImGui::SetNextWindowPos(ImVec2(pickerX, barTopScreenY + barH), ImGuiCond_Always);
             ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0),
@@ -1051,15 +1081,7 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
         } else {
 
         // Compute where tabs start, window-relative, then convert to screen for drawing.
-        float tabsStartRelX;
-        if (totalTabsW + 8.0f * s <= centerZoneW) {
-            // Centered: equal margin on each side.
-            tabsStartRelX = leftGroupEndRelX + (centerZoneW - totalTabsW) * 0.5f;
-        } else {
-            // Even icon-only overflows (extremely narrow window): start right after the
-            // left group and let the clip below drop the tail.
-            tabsStartRelX = leftGroupEndRelX + 4.0f * s;
-        }
+        const float tabsStartRelX = leftGroupEndRelX + (centerZoneW - totalTabsW) * 0.5f;
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         float tx = winX + tabsStartRelX;  // current tab x, screen-absolute
@@ -1073,9 +1095,6 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
             const bool isActive = (st.activeWorkspace == kTabs[i].ws);
             const char* tabText = tabLabel(i, iconOnly);
             const float chipW = chipMeasureW(tabText, tabPadX, boldFont, iconSz, iconGap);
-
-            // Clip the tab at the build-specific usable right boundary.
-            if ((tx - winX) + chipW > rightGroupStartRelX - 2.0f * s) break;
 
             // Liquid-glass divider centered in the gap before this tab (only between two
             // visible tabs — never before the first drawn tab or after the last).

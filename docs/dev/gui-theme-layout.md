@@ -148,6 +148,10 @@ released by `shutdownBackdropText()` before the GL context is destroyed.
 - "Reset layout" calls `resetOverlayColumns()` to restore default widths.
 - Frame-loop draw order lives in `run_gui()` in `host/src/app.cpp`: title bar, left pane tabs,
   viewport, console, status bar, ribbon dispatch, modals.
+- The title bar reserves the native window controls first. When even the icon tabs would
+  overflow, the current workspace opens a menu of all available workspaces. On smaller
+  windows, More holds command search, settings, Web and the project folder. Register each
+  button in the native hit layout so a click reaches it instead of dragging the window.
 - The status bar keeps opening progress as a single elapsed-time message. Rebuild activity is
   shown separately only when it is not already represented by that opening message; previous
   feature statuses are not a live rebuild progress counter. Long status messages expose their

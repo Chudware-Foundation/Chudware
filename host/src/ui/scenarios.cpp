@@ -44,6 +44,7 @@
 #include "../renderer.h"  // iconpipe: transparent thumbnail render + FBO readback
 #include "../render/splat_renderer.h"  // RE-28: 3DGS splat renderer
 #include "../render/mesh_reference.h"
+#include "../win_chrome.h"
 #include "cam/cam_panel.h"  // camLoadJob (CAM workspace scenario)
 #include "asm_panels.h"
 #include "camera_anim.h"
@@ -2299,6 +2300,7 @@ struct ExplodeShot {
     double started = 0.0, stepStart = 0.0;
     std::string dir, capture, pendingShot;
     Vec3 center0;
+    SceneShotInput titleInput;
     nlohmann::json report;
 };
 ExplodeShot g_explode;
@@ -2373,11 +2375,43 @@ void explodeTick(AppState& st) {
     }
     case 1: {  // the assembly is active and meshed
         if (!st.docMirror.hasDoc() || !st.hasDocMesh || !idle()) return;
+        // Native buttons must stay in order, with at least File, More
+        // and a workspace selector before the caption's own hit span.
+        if (E.viewOnly && st.hitLayout && st.hitLayout->controlsLeft > 0) {
+            const auto& hit = *st.hitLayout;
+            int end = 0;
+            // File + More or four actions + project, followed by a picker or tabs.
+            const int actions = hit.spanCount - 1;
+            bool clear = actions == 3 || actions >= 6;
+            for (int i = 0; i < hit.spanCount - 1; ++i) {
+                const auto& span = hit.spans[i];
+                clear = clear && end <= span.x0 && span.x0 < span.x1 && span.x1 <= hit.controlsLeft;
+                end = span.x1;
+            }
+            if (!check("title_actions_before_caption", clear,
+                       {{"actions", hit.spanCount - 1}, {"end", end}, {"caption", hit.controlsLeft}})) return;
+        }
         st.yaw = 35.0f; st.pitch = 24.0f;
         E.center0 = r.modelCenter();
         E.report["center_collapsed"] = centerJson();
         shoot("collapsed");
-        next(E.viewOnly ? 90 : 2);
+        // The compact menu has exactly three native actions and a caption.
+        const bool picker = st.hitLayout && st.hitLayout->controlsLeft > 0 && st.hitLayout->spanCount == 4;
+        next(!E.viewOnly ? 2 : (picker ? 94 : 90));
+        return;
+    }
+    case 94: {
+        const auto& hit = *st.hitLayout;
+        const ImVec2 origin = ImGui::GetMainViewport()->Pos;
+        if (!E.titleInput.click({origin.x + (hit.spans[2].x0 + hit.spans[2].x1) * 0.5f,
+                                 origin.y + hit.titleBarHeight * 0.5f})) return;
+        if (!check("open_workspace_menu", ImGui::IsPopupOpen(nullptr,
+                   ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel), {})) return;
+        next(95);
+        return;
+    }
+    case 95: {
+        if (E.titleInput.key(ImGuiKey_Escape)) next(90);
         return;
     }
     case 90:  // docview: the collapsed capture is the whole run
