@@ -36,6 +36,7 @@ Run:
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -123,6 +124,7 @@ class Case:
     # expectations (None = don't check)
     expect_rebuild: Optional[bool] = True
     expect_vol: Optional[str] = None    # ">" | "<" | "==" | "!=" (vs seed volume)
+    expect_volume_mm3: Optional[float] = None   # exact mass properties, independent of display mesh
     expect_bodies: Optional[int] = None
     expect_manifold: Optional[bool] = True
     expect_overlap_clean: Optional[bool] = None   # True => check_feature_overlap pairs empty
@@ -287,9 +289,7 @@ add("sm_base_flange", "sheetmetal", "single", ("sm_base_flange",), [],
 
 
 def _sm_edge_flange_test(cb, doc):
-    """Resolve a straight rim edge on the base flange, then bend a 90° edge flange off it.
-    (This slot rejects a bare query — it needs the RESOLVED match, so it can't be a
-    static op list.)"""
+    """Exercise an explicitly resolved rim alongside the query cases below."""
     q = cb.call("doc_query", {"doc_id": doc,
                               "query": {"of": "edge", "surf": "line",
                                         "near": [0, 20, 1], "count": 1}})
@@ -303,6 +303,25 @@ def _sm_edge_flange_test(cb, doc):
 add("sm_edge_flange", "sheetmetal", "sequence", ("sm_base_flange", "sm_edge_flange"),
     _sm_base_ops(), [], build_test=_sm_edge_flange_test,
     expect_vol=">", expect_bodies=1, note="90° bend off a base-flange rim (resolved edge)")
+
+# A 60 x 40 x 2 sheet with R=2 and K=0.45 develops along the 40 mm side.
+# The inside flange sets back 4 mm. A 12 mm jog has 6 mm between its two
+# quarter-turns. An open hem retains the full base and adds a half-turn.
+_QUARTER_BEND = math.pi / 2 * (2 + 0.45 * 2)
+for _op, _params, _length in (
+    ("sm_edge_flange", {"angle": dim(90), "length": dim(20)}, 36 + _QUARTER_BEND + 20),
+    ("sm_jog", {"angle": dim(90), "length": dim(20), "offset": dim(12)},
+     36 + 2 * _QUARTER_BEND + 6 + 20),
+    ("sm_hem", {"type": "open", "length": dim(12)}, 40 + 2 * _QUARTER_BEND + 12),
+):
+    add(f"{_op}_flat", "sheetmetal", "sequence", ("sm_base_flange", _op, "sm_flat_pattern"),
+        _sm_base_ops(), [
+            feat(_op, "Bend", {**_params, "radius": dim(2)},
+                 {"edge": {"of": "edge", "surf": "line", "near": [0, 20, 1], "count": 1}}),
+            feat("sm_flat_pattern", "Blank"),
+        ], expect_bodies=1, expect_volume_mm3=60 * 2 * _length,
+        note="query a rim, bend, unfold and check the developed length")
+
 # weldment (member)
 add("weld_member", "weldment", "single", ("sketch", "weld_member"), [],
     [sketch(0, "plane.top"), ent("$0", {"type": "line", "p1": [0, 0], "p2": [100, 0]}),
@@ -488,7 +507,8 @@ def _engine():
             "CHUDWARE_LIBCHUDWARE not set to an existing libchudware.so — cannot run live geometry")
     try:
         from services.mcp import core_bridge as cb  # noqa: PLC0415
-        cb.call("doc_new", {"kind": "part", "name": "_probe"})
+        probe = cb.call("doc_new", {"kind": "part", "name": "_probe"})
+        cb.call("doc_close", {"doc_id": probe["doc_id"]})
         return cb
     except Exception as e:  # noqa: BLE001
         raise EngineUnavailable(f"core_bridge failed to load the engine: {e}") from e
@@ -496,28 +516,43 @@ def _engine():
 
 def _apply(cb, doc, ops):
     r = cb.call("doc_apply_ops", {"doc_id": doc, "ops": ops})
-    fs = (r.get("rebuild") or {}).get("feature_status") or []
-    ok = all(s.get("ok") for s in fs) if fs else True
+    fs = (r.get("rebuild") or {}).get("feature_status")
+    if not isinstance(fs, list) or not fs or any(
+            not isinstance(s.get("ok"), bool) for s in fs):
+        raise RuntimeError("missing or invalid rebuild.feature_status")
+    ok = all(s["ok"] for s in fs)
     errs = [s.get("error") for s in fs if not s.get("ok") and s.get("error")]
     return ok, r.get("volume"), errs
 
 
-def _body_count(cb, doc):
+def _mass(cb, doc):
     try:
-        return cb.call("eval_mass", {"doc_id": doc, "density_g_cm3": 7.85}).get("body_count")
+        return cb.call("eval_mass", {"doc_id": doc, "density_g_cm3": 7.85})
     except Exception:  # noqa: BLE001
-        return None
+        return {}
 
 
 def _manifold(cb, doc):
     """(is_manifold, issues). Non-manifold = a free-edge issue or any error-severity issue.
     tiny-edge WARNINGS on curved bodies (sphere/revolve poles+seams) are cosmetic."""
     try:
-        r = cb.call("eval_check", {"doc_id": doc})
-        iss = r.get("issues", [])
-        bad = [i for i in iss if i.get("kind") == "free_edges"
-               or i.get("severity") == "error"] or (r.get("free_edges", 0) > 0)
-        return (not bad), iss
+        # The default check targets the last body. Part IDs run from 1 to
+        # that body, even for open surfaces without mass properties.
+        last = cb.call("eval_check", {"doc_id": doc})
+        if last["body_id"] < 1:
+            raise RuntimeError("eval_check returned no surviving part body")
+        issues = []
+        valid = True
+        for body in range(1, last["body_id"] + 1):
+            r = last if body == last["body_id"] else cb.call(
+                "eval_check", {"doc_id": doc, "body": body})
+            if r.get("complete") is False or r["body_id"] != body:
+                raise RuntimeError(f"incomplete eval_check for body {body}")
+            issues.extend({**i, "body_id": body} for i in r["issues"])
+            if r.get("free_edges", 0) > 0:
+                valid = False
+        return valid and not any(i.get("kind") == "free_edges" or i.get("severity") == "error"
+                                 for i in issues), issues
     except Exception as e:  # noqa: BLE001
         return None, [{"error": str(e)}]
 
@@ -526,7 +561,7 @@ def _overlap_clean(doc):
     try:
         from services.verify.battery import _get_fn  # noqa: PLC0415
         out = json.loads(_get_fn("cad", "check_feature_overlap")(doc_id=doc))
-        return len(out.get("pairs", [])) == 0
+        return len(out["pairs"]) == 0
     except Exception:  # noqa: BLE001
         return None
 
@@ -557,6 +592,7 @@ def run_case(cb, c: Case, run_overlap: bool = False) -> dict:
     rec: dict[str, Any] = {"id": c.id, "category": c.category, "kind": c.kind,
                            "ops_covered": list(c.ops_covered), "note": c.note,
                            "executed": True}
+    doc = None
     try:
         doc = cb.call("doc_new", {"kind": "part", "name": c.id})["doc_id"]
         seed_v = None
@@ -568,7 +604,8 @@ def run_case(cb, c: Case, run_overlap: bool = False) -> dict:
                 return rec
         test_ops = c.build_test(cb, doc) if c.build_test else c.test
         rebuild_ok, final_v, errs = _apply(cb, doc, test_ops)
-        n_bodies = _body_count(cb, doc) if rebuild_ok else None
+        mass = _mass(cb, doc) if rebuild_ok else {}
+        n_bodies = mass.get("body_count")
         is_man, issues = (_manifold(cb, doc) if rebuild_ok else (None, []))
         overlap_ok = _overlap_clean(doc) if (run_overlap and rebuild_ok) else None
 
@@ -580,13 +617,17 @@ def run_case(cb, c: Case, run_overlap: bool = False) -> dict:
         if c.expect_vol is not None and rebuild_ok:
             ok, msg = _vol_ok(c.expect_vol, seed_v, final_v)
             checks.append((f"vol{c.expect_vol}", ok, msg))
+        if c.expect_volume_mm3 is not None and rebuild_ok:
+            v = mass.get("volume_mm3")
+            checks.append(("volume_mm3", v is not None and math.isclose(
+                v, c.expect_volume_mm3, rel_tol=1e-6), f"volume={v} want={c.expect_volume_mm3}"))
         if c.expect_bodies is not None and rebuild_ok:
             checks.append(("bodies", n_bodies == c.expect_bodies,
                            f"bodies={n_bodies} want={c.expect_bodies}"))
         if c.expect_manifold is not None and rebuild_ok:
             checks.append(("manifold", is_man == c.expect_manifold,
                            f"manifold={is_man} want={c.expect_manifold}"))
-        if c.expect_overlap_clean is not None and overlap_ok is not None:
+        if c.expect_overlap_clean is not None and rebuild_ok and run_overlap:
             checks.append(("overlap", overlap_ok == c.expect_overlap_clean,
                            f"overlap_clean={overlap_ok} want={c.expect_overlap_clean}"))
 
@@ -607,6 +648,12 @@ def run_case(cb, c: Case, run_overlap: bool = False) -> dict:
         verdict = "XFAIL" if c.xfail else "ERROR"
         rec.update(verdict=verdict, reason=f"{type(e).__name__}: {e}",
                    xfail=c.xfail, elapsed=time.time() - t0)
+    finally:
+        if doc is not None:
+            try:
+                cb.call("doc_close", {"doc_id": doc})
+            except Exception as e:  # noqa: BLE001
+                rec.update(verdict="ERROR", reason=f"{rec['reason']}; doc_close: {e}")
     return rec
 
 
@@ -647,11 +694,6 @@ def coverage() -> dict:
 
 
 NOT_COVERED_REASONS = {
-    "sm_edge_flange": "secondary sheet-metal bend — needs a query_geometry-resolved edge pick "
-                      "on a thickness face (bare query rejected); v2 with selector plumbing.",
-    "sm_hem": "as sm_edge_flange (resolved-edge slot).",
-    "sm_jog": "as sm_edge_flange (resolved-edge slot).",
-    "sm_flat_pattern": "unfold step; only meaningful after edge_flange bends land (v2).",
     "weld_end_cap": "secondary weldment op on an existing member end; v2.",
     "weld_gusset": "secondary weldment op between two members; v2.",
     "surf_extrude": "surfacing covered by surf_planar+surf_thicken; other surf_* builders "
@@ -815,44 +857,89 @@ class TestSmoke:
         with pytest.raises(EngineUnavailable):
             _engine()
 
+    def test_missing_status_is_not_a_rebuild_or_an_expected_rejection(self):
+        class EmptyReport:
+            def call(self, method, params):
+                if method == "doc_new":
+                    return {"doc_id": "empty"}
+                if method == "doc_close":
+                    self.closed = params["doc_id"]
+                return {}
+
+        for expected in (True, False):
+            cb = EmptyReport()
+            case = Case("empty", "test", "single", ("box",), test=seed_box(),
+                        expect_rebuild=expected, expect_manifold=None)
+            result = run_case(cb, case)
+            assert result["verdict"] == "ERROR"
+            assert "feature_status" in result["reason"]
+            assert cb.closed == "empty"
+
+    def test_checks_each_part_body(self):
+        class Split:
+            def call(self, method, params):
+                assert method == "eval_check"
+                body = params.get("body", 0) or 2
+                issues = [{"kind": "free_edges"}] if body == 1 else []
+                return {"body_id": body, "issues": issues, "complete": True}
+
+        valid, issues = _manifold(Split(), "split")
+        assert valid is False
+        assert issues == [{"kind": "free_edges", "body_id": 1}]
+
+    def test_failed_overlap_check_is_not_a_pass(self, monkeypatch):
+        import sys
+        monkeypatch.setattr(sys.modules[__name__], "_overlap_clean", lambda doc: None)
+
+        class Part:
+            def call(self, method, params):
+                return {"doc_new": {"doc_id": "test"},
+                        "doc_apply_ops": {"rebuild": {"feature_status": [{"ok": True}]}},
+                        "eval_mass": {"body_count": 1},
+                        "eval_check": {"body_id": 1, "issues": []},
+                        "doc_close": {}}[method]
+
+        case = Case("test", "test", "single", ("box",), test=seed_box(), expect_overlap_clean=True)
+        result = run_case(Part(), case, run_overlap=True)
+        assert result["verdict"] == "FAIL"
+        assert "overlap" in result["reason"]
+
 
 class TestFull:
     """Live battery — needs CHUDWARE_LIBCHUDWARE pointing at the OCCT libchudware.so."""
 
-    def _run(self):
+    @classmethod
+    def setup_class(cls):
+        # Every assertion reads the same immutable run. Keep pytest optional
+        # when running this module directly as a report generator.
         import pytest
         try:
-            # run_overlap=True so the expect_overlap_clean assertion is exercised in CI
-            return run_battery(run_overlap=True)
+            cls.results, cls.cov, _ = run_battery(run_overlap=True)
         except EngineUnavailable as e:
             if os.environ.get("CHUDWARE_RUN_MODELING") == "full":
                 raise
             pytest.skip(f"no live engine: {e}")
 
     def test_executes_cases_no_all_skip(self):
-        results, _, _ = self._run()
-        ex = [r for r in results if r.get("executed")]
+        ex = [r for r in self.results if r.get("executed")]
         assert len(ex) > 0, "ALL-SKIP: no case executed — this is a failure"
         assert len(ex) == len(CASES)
 
     def test_no_unexpected_failures(self):
-        results, _, _ = self._run()
-        bad = [r for r in results if r["verdict"] in ("FAIL", "ERROR")]
+        bad = [r for r in self.results if r["verdict"] in ("FAIL", "ERROR")]
         assert not bad, "unexpected case failures: " + "; ".join(
             f"{r['id']}:{r.get('reason','')}" for r in bad)
 
     def test_negative_controls_pass(self):
         # the checks must actually fire: negative controls (except known-bug xfails) PASS
-        results, _, _ = self._run()
-        neg = [r for r in results if r["category"] == "negative"]
+        neg = [r for r in self.results if r["category"] == "negative"]
         assert neg
         for r in neg:
             assert r["verdict"] in ("PASS", "XFAIL"), f"{r['id']}: {r.get('reason')}"
 
     def test_single_op_coverage_nonzero(self):
-        results, cov, _ = self._run()
-        assert cov["pct"] >= 60.0
-        singles = [r for r in results if r["kind"] == "single"]
+        assert self.cov["pct"] >= 60.0
+        singles = [r for r in self.results if r["kind"] == "single"]
         assert all(r["verdict"] == "PASS" for r in singles), \
             "every single-op case must pass: " + "; ".join(
                 f"{r['id']}:{r.get('reason')}" for r in singles
