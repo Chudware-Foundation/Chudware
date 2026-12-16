@@ -100,7 +100,12 @@ def test_missing_font_fails(tree: Path):
 def test_symlinked_font_rejected(tree: Path):
     victim = tree / vus.FONTS_DIR / "Rubik-Bold.ttf"
     victim.unlink()
-    victim.symlink_to(REPO_ROOT / vus.FONTS_DIR / "Rubik-Bold.ttf")
+    try:
+        victim.symlink_to(REPO_ROOT / vus.FONTS_DIR / "Rubik-Bold.ttf")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Creating symlinks requires Windows Developer Mode or symlink privilege")
+        raise
     failures = vus.collect_failures(tree)
     assert failures == ['fonts.Rubik-Bold.ttf.storage: expected "regular vendored file", '
                         'got "symbolic link"']
