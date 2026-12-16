@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Iterable
 
 # Soft cap on tools expanded from a single enable_tools call (and overall expansion).
-CATEGORY_EXPAND_CAP = 64
+CATEGORY_EXPAND_CAP = 72
 
 # Human history APIs remain registered, but agent writers are always refused.
 # Keep them out of every agent discovery/loading path, including family expansion.
