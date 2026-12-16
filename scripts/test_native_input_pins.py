@@ -108,6 +108,36 @@ class NativeArchiveTests(unittest.TestCase):
             self.assertEqual(marker.read_text(), "reviewed local source")
 
     @unittest.skipUnless(shutil.which("git"), "Git is unavailable")
+    def test_pinned_checkout_with_long_cache_path(self):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            source = directory / "source"
+            source.mkdir()
+            # The checkout adds a dependency name and full commit to the path.
+            # Keep the upstream and final authenticated paths short.
+            relative = Path("examples") / ("long_test_name_" * 6) / "results.txt"
+            header = source / relative
+            header.parent.mkdir(parents=True)
+            header.write_bytes(b"fixture")
+            def git(*args):
+                return subprocess.run(["git", "-C", str(source), *args], check=True,
+                                      capture_output=True, text=True, timeout=20).stdout.strip()
+            git("init")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-m", "Dependency fixture")
+            commit = git("rev-parse", "HEAD")
+            cache = directory / ("build-" * 15)
+            self.assertGreater(len(str(cache / f"fixture-git-{commit}" / relative)), 260)
+            script = (f'include({cmake_quote(ROOT / "core/cmake/PinnedGitSource.cmake")})\n'
+                      f'set(FETCHCONTENT_BASE_DIR {cmake_quote(cache)})\n'
+                      f'chudware_populate_pinned_git(fixture {cmake_quote(source)} "{commit}")\n')
+            result = self.run_cmake(directory, script)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            published = directory / "authenticated-source/fixture" / relative
+            self.assertEqual(published.read_bytes(), header.read_bytes())
+
+    @unittest.skipUnless(shutil.which("git"), "Git is unavailable")
     def test_git_source_requires_exact_clean_commit_before_cmake(self):
         with tempfile.TemporaryDirectory() as work:
             directory = Path(work)
