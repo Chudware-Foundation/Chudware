@@ -832,7 +832,10 @@ std::vector<std::string> validate_board(const json& doc) {
                         for (const json& lyr : pad["layers"]) {
                             if (!lyr.is_string()) continue;
                             const std::string& spec = lyr.get_ref<const std::string&>();
-                            bool valid = layers_ok.count(spec) != 0;
+                            // Library pads may name inner layers the board lacks, as in KiCad;
+                            // pad_copper_layers leaves those out.
+                            static const auto any_layer = valid_layers(32);
+                            bool valid = any_layer.count(spec) != 0;
                             if (!valid) for (const auto& concrete : layers_ok)
                                 if (layer_spec_matches(spec, concrete)) { valid = true; break; }
                             if (!valid)

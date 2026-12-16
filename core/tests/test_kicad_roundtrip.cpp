@@ -626,6 +626,44 @@ TEST_CASE("KiCad keywords stay bare when a board or pour is written") {
     CHECK(edited.find("(clearance 0.4)") != std::string::npos);
 }
 
+TEST_CASE("a board with a length-tuned track stays readable for KiCad after an edit") {
+    // KiCad 10 refuses the whole file over an unquoted side.
+    json board = ki::import_kicad_pcb(R"((kicad_pcb (version 20260206) (generator "pcbnew")
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (generated (uuid "11111111-1111-1111-1111-111111111111") (type tuning_pattern) (name "Tuning Pattern")
+        (layer "B.Cu") (initial_side "right") (tuning_mode "single") (rounded yes) (members))))");
+    board["tracks"].push_back({{"id", "t1"}, {"net", nullptr}, {"layer", "F.Cu"}, {"p1", {0, 0}}, {"p2", {5, 0}}, {"width", 0.2}});
+    ki::assign_uuids(board);
+    const std::string written = ki::write_kicad_pcb(board);
+    CHECK(written.find("(initial_side \"right\")") != std::string::npos);
+    CHECK(written.find("(type tuning_pattern)") != std::string::npos);
+    CHECK(written.find("(rounded yes)") != std::string::npos);
+}
+
+TEST_CASE("KiCad's other bare words stay bare") {
+    json board = ki::import_kicad_pcb(R"((kicad_pcb (version 20260206)
+      (generator "pcbnew") (paper "A4" portrait) (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+      (footprint "T:P" (layer "F.Cu") (at 5 5) (fp_text user "hide" (at 0 0) (layer "F.Cu") hide))
+      (target plus (at 1 1) (size 5) (width 0.15) (layer "Edge.Cuts"))))");
+    ki::assign_uuids(board);
+    const std::string written = ki::write_kicad_pcb(board);
+    CHECK(written.find("(paper \"A4\" portrait)") != std::string::npos);
+    CHECK(written.find("(target plus") != std::string::npos);
+    CHECK(written.find("(fp_text user \"hide\"") != std::string::npos);
+    CHECK(written.find(" hide") != std::string::npos);
+}
+
+TEST_CASE("a pad may name inner layers its board does not have") {
+    // KiCad's own two-layer templates and some library parts do; KiCad ignores those layers.
+    json board = ki::import_kicad_pcb(R"((kicad_pcb (version 20260206) (generator "pcbnew")
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (footprint "T:H" (layer "F.Cu") (at 5 5)
+      (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 1) (layers "*.Cu" "*.Mask" "In1.Cu" "In30.Cu")))))");
+    CHECK(schema::validate(board).empty());
+    CHECK(schema::pad_copper_layers(board["footprints"][0]["pads"][0], 2) == std::set<std::string>{"F.Cu", "B.Cu"});
+    board["footprints"][0]["pads"][0]["layers"].push_back("In31.Cu");
+    CHECK_FALSE(schema::validate(board).empty());
+}
+
 TEST_CASE("a slotted hole keeps both sizes from a library footprint to a new board") {
     const json library = ki::import_kicad_pcb(R"((kicad_pcb (version 20260206) (generator "pcbnew")
       (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (footprint "T:T" (layer "F.Cu") (at 5 5)
