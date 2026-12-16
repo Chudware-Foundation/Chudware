@@ -6801,6 +6801,49 @@ TEST_CASE("eval_measure: face ref carries anchor and polyline") {
     }
 }
 
+TEST_CASE("whole-body picks distinguish split pieces and follow the surviving Boolean result") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "BodyPicks").at("doc_id");
+    const json split = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Stock"},
+            {"params", {{"length", 40.0}, {"width", 20.0}, {"height", 10.0}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "split"}, {"name", "Halves"},
+            {"params", {{"keep", "both"}}}, {"refs", {{"tool", "plane.right"}}}}}}
+    }), false);
+    REQUIRE(split.at("tess").at("bodies").size() == 2);
+    const long revision = split.at("revision");
+    const std::string halves = split.at("id_map").at("$1");
+    const json a = doc_resolve_pick(id, 1, "body", 1, revision).at("selector");
+    const json b = doc_resolve_pick(id, 2, "body", 1, revision).at("selector");
+    CHECK(a.at("kind") == "body");
+    CHECK(a.at("owner_feature") == halves + "#0");
+    CHECK(b.at("owner_feature") == halves + "#1");
+    CHECK(a.at("hint_index") == 0);
+    CHECK(b.at("hint_index") == 1);
+    CHECK(doc_resolve_pick(id, 1, "body", 0).at("selector") == a);
+    CHECK(doc_resolve_pick(id, 1, "body", 6).at("selector") == a);
+    for (int bad_id : {-1, 0, 3})
+        CHECK_THROWS_AS(doc_resolve_pick(id, bad_id, "body", 1), OpError);
+
+    const json joined = doc_apply_ops(id, revision, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "boolean"}, {"name", "Rejoin"},
+            {"params", {{"op", "combine"}}}, {"refs", {{"targets", {a}}, {"tools", {b}}}}}}}
+    }), false);
+    REQUIRE(joined.at("tess").at("bodies").size() == 1);
+    CHECK(joined.at("volume").get<double>() == doctest::Approx(8000.0));
+    CHECK(doc_resolve_pick(id, 1, "body", 1).at("selector").at("owner_feature") ==
+          joined.at("id_map").at("$0"));
+    // Body 1 still exists but now denotes a different solid.
+    try {
+        doc_resolve_pick(id, 1, "body", 1, revision);
+        FAIL("stale body pick must throw");
+    } catch (const OpError& error) {
+        CHECK(error.code == "stale_revision");
+        CHECK(error.detail.at("current_revision") == joined.at("revision"));
+    }
+    CHECK(doc_close(id));
+}
+
 TEST_CASE("eval_measure binds picked nonlast bodies and refuses invalid owners") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "MeasureOwners").at("doc_id");

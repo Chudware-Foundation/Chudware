@@ -1262,7 +1262,15 @@ void SimManager::tick(AppState &st) {
     probeEmStatus(st);
   // Probe the multiphysics capability doctor (ccx / handoff seams) +
   // fw_status the same way — once, async, only while the Simulate workspace is
-  // up.
+  // up. What was missing is looked for again after each program that setup installs.
+  if (toolSetupSteps_ != st.toolSetupSteps && !capsInflight_ && !fwProbeInflight_) {
+    toolSetupSteps_ = st.toolSetupSteps;
+    const auto ccx = caps_.find("ccx");
+    if (capsStatus_ == 1 && (ccx == caps_.end() || !ccx->is_object() || !ccx->value("found", false)))
+      capsStatus_ = 0;
+    if (fwStatus_ == 1 && !fwCanEmulate_)
+      fwStatus_ = 0;
+  }
   if (capsStatus_ == 0 && !capsInflight_ &&
       st.activeWorkspace == AppState::Workspace::Simulate)
     probeCaps(st);

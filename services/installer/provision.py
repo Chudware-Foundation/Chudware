@@ -130,12 +130,14 @@ def converters_status() -> dict:
     ``{ok:false, reason:"converter_missing", hint:...}`` and CI passes without them. This helper
     reports availability for the installer/host; it raises nothing.
     """
+    from services.installer.tool_setup import not_ready
+
     lo = shutil.which("soffice") or shutil.which("libreoffice")
     pandoc = shutil.which("pandoc")
     return {
         "libreoffice": {
             "installed": bool(lo), "path": lo,
-            "hint": None if lo else "install libreoffice (office->PDF previews in render_document)",
+            "hint": None if lo else not_ready("LibreOffice", "install libreoffice (office->PDF previews in render_document)"),
         },
         "pandoc": {
             "installed": bool(pandoc), "path": pandoc,

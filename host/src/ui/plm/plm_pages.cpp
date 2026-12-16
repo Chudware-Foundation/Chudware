@@ -28,6 +28,7 @@
 #include "ui/metrics.h"
 #include "ui/widgets/kit.h"
 #include "ui_theme.h"
+#include "util/managed_tools.h"
 #include "util/time_local.h"
 
 namespace ui {
@@ -526,8 +527,8 @@ void plmDrawOverviewPage(AppState& st) {
         }
         if (H.gitMissing) {
             (void)ui::kit::blockedState(
-                "Git unavailable", "Git is not installed on this machine.",
-                "Install Git to show repository history for this project.");
+                "Git unavailable", "Git was not found on this computer.",
+                chudware::platform::toolNotReady("Git", "Install Git to show repository history for this project.").c_str());
             return;
         }
         if (!H.gitIsRepo) {
@@ -2689,8 +2690,8 @@ void plmDrawGitPage(AppState& st) {
     // Degraded states: no git binary, or not a repo yet.
     if (H.gitMissing) {
         plmSectionHeader("Git", "git");
-        plmEmptyState("[ x ]", "Git is not installed",
-                      "Install git to track this project's code here.");
+        plmEmptyState("[ x ]", "Git was not found on this computer",
+                      chudware::platform::toolNotReady("Git", "Install git to track this project's code here.").c_str());
         return;
     }
     if (!H.gitIsRepo && !H.gitLoading) {
