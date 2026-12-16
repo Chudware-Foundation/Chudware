@@ -344,7 +344,8 @@ TEST_CASE("native operation documents write KiCad 10 schematic and board structu
         {{"op", "pcb_add_footprint"}, {"fpid", "Test:OnePad"}, {"ref", "U1"}, {"pos", {5, 5}}, {"pads", {pad}}},
         {{"op", "pcb_add_track"}, {"layer", "F.Cu"}, {"net", "GND"}, {"p1", {5, 5}}, {"p2", {10, 5}}},
         {{"op", "pcb_add_via"}, {"net", "GND"}, {"at", {10, 5}}},
-        {{"op", "pcb_add_zone"}, {"net", "GND"}, {"layer", "F.Cu"}, {"polygon", {{1, 1}, {19, 1}, {19, 19}, {1, 19}}}}});
+        {{"op", "pcb_add_zone"}, {"net", "GND"}, {"layer", "F.Cu"}, {"priority", 3},
+         {"polygon", {{1, 1}, {19, 1}, {19, 19}, {1, 19}}}}});
     board = chudware::ecad::apply_ops(board, board_ops)["doc"];
     ki::assign_uuids(board);
     const std::string pcb_text = ki::write_kicad_pcb(board);
@@ -356,6 +357,7 @@ TEST_CASE("native operation documents write KiCad 10 schematic and board structu
     CHECK(board_again["tracks"].size() == 1);
     CHECK(board_again["vias"].size() == 1);
     CHECK(board_again["zones"].size() == 1);
+    CHECK(board_again["zones"][0]["priority"] == 3);
     const auto install = chudware::ecad::kicad_libs::detect();
     if (install.found && !install.cli.empty()) {
         OracleFixture fixture;
