@@ -994,11 +994,15 @@ def _effective_names(context: Any, available: Sequence[str], *, discover_all: bo
 def _bootstrap_names(context: Any, available: Sequence[str]) -> list[str]:
     """Present the core and requested categories; retain the rest for discovery."""
     from services.agent.tool_categories import (
-        MAIN_CHAT_CORE_TOOLS, META_TOOLS, resolve_tool_requests,
+        MAIN_CHAT_CORE_TOOLS, MAIN_CHAT_MODELING_TOOLS, META_TOOLS,
+        resolve_tool_requests,
     )
     from services.agent.config import bugreport_floor
 
-    requested = set(MAIN_CHAT_CORE_TOOLS) | set(META_TOOLS) | set(bugreport_floor())
+    requested = (
+        set(MAIN_CHAT_CORE_TOOLS) | set(MAIN_CHAT_MODELING_TOOLS)
+        | set(META_TOOLS) | set(bugreport_floor())
+    )
     categories = _ctx(context, "categories", _ctx(context, "enabled_categories", ()))
     if categories:
         expanded, _ = resolve_tool_requests(categories)

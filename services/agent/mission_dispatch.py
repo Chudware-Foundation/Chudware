@@ -2468,8 +2468,11 @@ def role_prompt(
     """
     allowed, system_prompt = _role_base_prompt(role, card=card, capability=capability)
     if role == "general_agent":
-        from services.agent.tool_categories import render_tool_menu  # noqa: PLC0415
+        from services.agent.tool_categories import (  # noqa: PLC0415
+            MAIN_CHAT_MODELING_TOOLS, render_tool_menu,
+        )
 
+        allowed = sorted(set(allowed) | set(MAIN_CHAT_MODELING_TOOLS))
         menu = render_tool_menu(allowed)
         if menu:
             system_prompt = system_prompt.rstrip() + "\n\n" + menu
