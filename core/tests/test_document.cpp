@@ -5689,6 +5689,41 @@ TEST_CASE("multi-body subtract keeps a shallow cut into a revolved spline") {
     }
 }
 
+TEST_CASE("a boss that reaches a revolved spline past OCCT's sampled box merges into it") {
+    // The dome of "multi-body subtract keeps a shallow cut into a revolved spline": OCCT's
+    // sampled box of it ends at x = 317.808, inside the real surface. A boss starting
+    // at 317.82 still overlaps a sliver of the dome, so it must join it, not stand apart.
+    auto line = [](const char* id, json p1, json p2) {
+        return json{{"id", id}, {"type", "line"}, {"construction", false}, {"p1", p1}, {"p2", p2}};
+    };
+    const json profile = json::array({
+        line("e1", {0, 0}, {150, 0}),
+        {{"id", "e2"}, {"type", "spline"}, {"construction", false},
+         {"points", {{150, 0}, {270, 100}, {300, 200}, {240, 300}, {120, 400}}}},
+        line("e3", {120, 400}, {0, 400}), line("e4", {0, 400}, {0, 0})});
+    auto build = [&](bool boss) {
+        json features = {
+            {{"id", "sk"}, {"type", "sketch"}, {"plane", "front"}, {"entities", profile},
+             {"constraints", json::array()}},
+            {{"id", "rev"}, {"type", "revolve"}, {"profile", "sk"}, {"angle", 360.0},
+             {"axis", {{"kind", "datum"}, {"feature", "axis.z"}}}},
+            {{"id", "dome"}, {"type", "transform"}, {"body", "rev"},
+             {"rotate", {{"axis", {1, 1, 1}}, {"angle", 10.0}}}},
+            {{"id", "boss"}, {"type", "box"}, {"at", {317.82 + 500, 0, 0}},
+             {"length", 1000}, {"width", 1000}, {"height", 1000}}};
+        if (!boss) features[3]["merge"] = false;
+        return compile_document({{"features", features}}, json::object());
+    };
+    const auto merged = build(true);
+    REQUIRE_MESSAGE(merged.ok, (merged.statuses.empty() ? std::string() : merged.statuses.back().error));
+    const auto apart = build(false);
+    REQUIRE(apart.ok);
+    REQUIRE(apart.body_count == 2);
+    CHECK(merged.body_count == 1);
+    // The union counts the shared sliver once.
+    CHECK(merged.volume < apart.volume - 1.0);
+}
+
 TEST_CASE("mirror reflects the picked body, not the latest one") {
     auto build = [](const json& bodies) {
         auto box = [](const char* id, double x, double size) {
