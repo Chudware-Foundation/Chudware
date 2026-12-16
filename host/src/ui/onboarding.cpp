@@ -603,8 +603,9 @@ void drawOnboarding(AppState& st, bool appBusy) {
         // config's completed version is stale, which covered two thirds of every PLM/graph
         // shot with a setup step nobody was verifying. Scenarios that DO want it call
         // forceOnboardingForScenario, which sets requestOpen directly and is unaffected.
+        // The setup_prompt scenario walks the real first launch, so it opens as for a user.
         const char* shot = std::getenv("CHUDWARE_SHOT");
-        const bool headlessShot = shot && *shot;
+        const bool headlessShot = shot && *shot && std::strcmp(shot, "setup_prompt") != 0;
         if (s_wizard.completedVersion < kOnboardingVersion && !headlessShot)
             s_wizard.requestOpen = true;
 #ifndef __EMSCRIPTEN__

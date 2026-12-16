@@ -89,7 +89,8 @@ The browser build does not include this harness: its entry point skips the deskt
 CLI and launches the ordinary GUI. Browser checks exercise the web client separately.
 Common scenarios: `m1` (part build, edit, undo: viewport, tree, PropertyManager), `sketch`,
 `sketch3d`, `appearance` (theme/glass), `workspaces`, `manufacture`, `topology`, `iconpipe`,
-`reveng_splat`, `presentation`, `settings_routes`, `model_settings`, `text_contrast`.
+`reveng_splat`, `presentation`, `settings_routes`, `setup_prompt`,
+`model_settings`, `text_contrast`.
 `CHUDWARE_IDAUDIT=1` adds the ImGui duplicate-ID/clipping audit to any scenario.
 
 A scenario is the functional gate: it drives the changed path end to end. A capture's

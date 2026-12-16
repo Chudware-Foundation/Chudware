@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "imgui_internal.h"  // IMGUI_TEST_ENGINE_ITEM_INFO: the setup chip in scenarios
 
 #include "metrics.h"
 #include "model_registry.h"
@@ -125,6 +126,10 @@ static void drawToolSetupChip(AppState& st) {
     ImGui::SameLine();
     ImGui::TextColored(ImVec4(pal.consoleDim[0], pal.consoleDim[1], pal.consoleDim[2], 1), "|  %s",
                        text.c_str());
+    {
+        ImGuiContext& g = *GImGui;
+        IMGUI_TEST_ENGINE_ITEM_INFO(0, text.c_str(), g.LastItemData.StatusFlags);
+    }
     if (!ImGui::IsItemHovered()) return;
     ImGui::SetTooltip("%s", details.c_str());
     if (text == "Setup continues at the next start" || !ImGui::IsItemClicked()) return;

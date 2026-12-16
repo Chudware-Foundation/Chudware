@@ -69,6 +69,7 @@
 #include "copilot/copilot_internal.h"  // projectchat: session store, root reconciliation, Sessions probe
 #include "ui/copilot/inline_image_refs.h"  // copilot_showcase: Sessions titles never show "[Image #N]"
 #include "ui/copilot/subrun_usage.h"  // toolnest: the sub-agent usage trailer the card renders
+#include "util/managed_tools.h"  // setup_prompt: the marker files
 #include "util/time_local.h"  // copilot_showcase: local-midnight session timestamps
 #include "sim/sim_scene.h"
 #include "../ui_theme.h"
@@ -19393,6 +19394,190 @@ bool settingsRouteEndFrame(AppState& st, int dw, int dh, const char* screenshotP
     }
     return true;
 }
+// The Microsoft Store setup question, answered by real clicks; see scenarios.h. The marker files
+// say which of the three launches this is.
+struct SetupPromptShot {
+    bool init = false, want = false, done = false, failed = false;
+    int step = 0, settle = 0, openFrames = 0;
+    double started = 0, waitFrom = 0;
+    std::filesystem::path tools;
+    std::string dir, capture;
+    chudware::platform::SetupChoice atStart{};
+    SceneShotInput input;
+    nlohmann::json checks = nlohmann::json::array();
+} g_setupPrompt;
+
+void setupPromptTick(AppState& st) {
+    using chudware::platform::SetupChoice;
+    auto& p = g_setupPrompt;
+    if (!p.init) {
+        p.init = true;
+        const char* mode = std::getenv("CHUDWARE_SHOT");
+        p.want = st.shot && mode && std::strcmp(mode, "setup_prompt") == 0;
+        if (!p.want) return;
+        p.tools = chudware::platform::managedToolsRoot();
+        p.atStart = chudware::platform::setupChoice(p.tools, true);
+        p.dir = std::string("scratch/setup_prompt_shots/run") +
+                (p.atStart == SetupChoice::NotAsked ? "1" : p.atStart == SetupChoice::Declined ? "2" : "3");
+        std::filesystem::create_directories(p.dir);
+        p.started = pipingNow();
+    }
+    if (!p.want || p.done) return;
+    ui::audit::observedItems();
+    auto check = [&](const char* name, bool ok) {
+        if (ok && !p.checks.empty() && p.checks.back()["name"] == name) return true;  // held for frames
+        p.checks.push_back({{"name", name}, {"ok", ok}, {"step", p.step}});
+        if (ok) return true;
+        p.checks.back()["items"] = ui::audit::observedItems();
+        p.checks.back()["windows"] = ui::audit::observedWindows();
+        p.failed = p.done = true;
+        p.capture = "failed";
+        return false;
+    };
+    if (pipingNow() - p.started > 120.0) { check("timeout", false); return; }
+    if (st.frame < 5 || !p.capture.empty()) return;
+    if (p.settle > 0) { --p.settle; return; }
+    auto next = [&](int step, int settle = 12) { p.step = step; p.settle = settle; };
+    auto opened = [](const char* name) {
+        const ImGuiWindow* window = ImGui::FindWindowByName(name);
+        return window && window->WasActive && !window->Hidden;
+    };
+    auto click = [&](const char* label, const char* window) {
+        if (p.input.phase) return p.input.click(p.input.point);
+        const auto* item = shotItem(label, true, window);
+        if (!item && shotItem(label, false, window)) shotScrollTo(label, window, true);
+        return item && p.input.click(shotPoint(*item));
+    };
+    auto choice = [&] { return chudware::platform::setupChoice(p.tools, true); };
+    auto agreed = [&] { return std::filesystem::exists(p.tools / "setup-agreed"); };
+    static const char* kPrompt = "Set up Chudware";
+    static const char* kWelcome = "Welcome to Chudware";
+    static const char* kSettingsButton = "Set up everything\xe2\x80\xa6";
+    static const char* kChip = "Some features are not set up";
+    // The status bar and Settings read the marker files once a second.
+    auto waited = [&] {
+        if (p.waitFrom == 0) p.waitFrom = pipingNow();
+        if (pipingNow() - p.waitFrom < 2.5) return false;
+        p.waitFrom = 0;
+        return true;
+    };
+    switch (p.step) {
+    case 0:
+        if (!waited()) break;
+        if (p.atStart == SetupChoice::NotAsked) {
+            if (!check("first_launch_asks", opened(kPrompt)) ||
+                !check("welcome_waits", !opened(kWelcome))) return;
+            p.capture = "01_prompt";
+            next(1);
+        } else {
+            if (!check("answer_is_remembered", !opened(kPrompt) && !opened(kWelcome)) ||
+                !check("chip_only_when_declined", (shotItem(kChip) != nullptr) ==
+                                                      (p.atStart == SetupChoice::Declined))) return;
+            p.capture = "01_restarted";
+            next(p.atStart == SetupChoice::Declined ? 20 : 30);
+        }
+        break;
+    case 1:
+        if (click("Not now", kPrompt)) next(2);
+        break;
+    case 2:
+        if (!check("not_now_is_saved", choice() == SetupChoice::Declined && !agreed()) ||
+            !check("welcome_follows", !opened(kPrompt) && opened(kWelcome))) return;
+        p.capture = "02_welcome";
+        next(3);
+        break;
+    case 3:
+        if (click("Start modeling", kWelcome)) next(4);
+        break;
+    case 4:
+        if (!waited()) break;
+        if (!check("chip_after_not_now", shotItem(kChip) && !opened(kWelcome))) return;
+        p.capture = "03_chip";
+        next(5);
+        break;
+    case 5:
+        st.openSettings = true;
+        st.openSettingsTab = SettingsGeneral;
+        next(6, 30);
+        break;
+    case 6:
+        if (!shotItem(kSettingsButton, true, "##gen_helpers")) {
+            shotScrollTo(kSettingsButton, "##tab_general", true);  // below the fold in a small window
+            break;
+        }
+        check("settings_section", true);
+        p.capture = "04_settings";
+        next(7);
+        break;
+    case 7:
+        if (click(kSettingsButton, "##gen_helpers")) { p.openFrames = 0; next(8); }
+        break;
+    case 8: {
+        // Opened from inside Settings, it must stay open, in front, with Settings still behind it.
+        const ImGuiWindow* prompt = ImGui::FindWindowByName(kPrompt);
+        if (!check("prompt_stays_in_front_of_settings",
+                   opened(kPrompt) && opened("Settings") && ImGui::GetTopMostPopupModal() == prompt &&
+                       GImGui->NavWindow && GImGui->NavWindow->RootWindow == prompt)) return;
+        if (++p.openFrames < 60) break;
+        p.capture = "05_prompt_over_settings";
+        next(9);
+        break;
+    }
+    case 9:
+        if (click("Not now", kPrompt)) next(10);
+        break;
+    case 10:
+        if (!check("settings_stays_open", !opened(kPrompt) && opened("Settings") && !agreed())) return;
+        p.done = true;
+        break;
+    case 20:
+        if (click(kChip, nullptr)) next(21);
+        break;
+    case 21:
+        if (!check("chip_opens_prompt", opened(kPrompt))) return;
+        p.capture = "02_prompt_from_chip";
+        next(22);
+        break;
+    case 22:
+        if (click("Set up everything", kPrompt)) next(23);
+        break;
+    case 23:
+        if (!waited()) break;
+        if (!check("agreement_is_saved", choice() == SetupChoice::Running && agreed() &&
+                                             !opened(kPrompt) && !shotItem(kChip))) return;
+        p.capture = "03_agreed";
+        next(30);
+        break;
+    case 30:
+        if (!check("nothing_was_downloaded", !std::filesystem::exists(p.tools / ".downloads"))) return;
+        p.done = true;
+        break;
+    }
+}
+
+bool setupPromptEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done) {
+    auto& p = g_setupPrompt;
+    if (!p.want) return false;
+    ++st.frame;
+    if (!p.capture.empty()) {
+        writeBackbufferPng((p.dir + "/" + p.capture + ".png").c_str(), dw, dh, screenshotPath);
+        p.capture.clear();
+    }
+    if (p.done) {
+        std::ofstream out(p.dir + "/report.json", std::ios::trunc);
+        out << nlohmann::json({{"ok", !p.failed}, {"checks", p.checks}}).dump(2) << '\n';
+        out.close();
+        std::printf("setup_prompt: %s ok=%d\n", p.dir.c_str(), int(!p.failed));
+    }
+    swapScenarioFrame(st.win);
+    done = p.done;
+    if (p.done && p.failed) {
+        core::framestats::flushReport();
+        std::fflush(nullptr);
+        std::_Exit(EXIT_FAILURE);
+    }
+    return true;
+}
 // Exercises persisted model assignments with an isolated APPDATA and the real picker/RPC.
 struct ModelSettingsShot {
     bool init = false, want = false, done = false, failed = false;
@@ -22734,6 +22919,7 @@ void ScenarioRunner::tick(AppState& st) {
     copilotShowcaseTick(st);
     textContrastTick(st);
     settingsRouteTick(st);
+    setupPromptTick(st);
     modelSettingsTick(st);
 
     // ---------- live document editing lock / keep-exit / takeover (CHUDWARE_SHOT=agentlock) ----------
@@ -24412,6 +24598,10 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool settingsRouteBreak = false;
     if (settingsRouteEndFrame(st, dw, dh, screenshotPath, settingsRouteBreak))
         return settingsRouteBreak ? FrameAction::Break : FrameAction::Continue;
+
+    bool setupPromptBreak = false;
+    if (setupPromptEndFrame(st, dw, dh, screenshotPath, setupPromptBreak))
+        return setupPromptBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelSettingsBreak = false;
     if (modelSettingsEndFrame(st, dw, dh, screenshotPath, modelSettingsBreak))
