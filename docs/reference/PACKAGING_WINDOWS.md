@@ -353,9 +353,8 @@ See `docs/reference/HOSTD.md` for the daemon reference.
   payload; only the developer `install.ps1` path needs Python and `provision.py`.
 - **Chudware is MIT-licensed.** Inno Setup shows the repository-root `LICENSE` before
   installation; the payload also carries `LICENSE` and `THIRD_PARTY_NOTICES.md`.
-- **GPL subprocess tools are never bundled**, per `contracts/licenses.md`: CalculiX, esptool,
-  LibreDWG `dwg2dxf` and similar are subprocess-only and discovered at runtime (the
-  pattern `services/installer/provision.py:converters_status()` uses for pandoc/LibreOffice;
-  LibreDWG is also found in the per-user install the user builds with
-  `python3 scripts/provision_libredwg.py`) — the Windows installer must not add a step that
-  downloads or bundles any of those.
+- **Installers are one-click and complete**
+  ([rule](../../AGENTS.md#releases-one-click-install-everything-included)). External tools,
+  including GPL ones such as CalculiX, ship inside the package as separate, unmodified
+  programs with their license text and corresponding source, per `contracts/licenses.md`.
+  They are never linked or imported into a Chudware process.

@@ -3730,6 +3730,9 @@ def _session_image_hashes(session_file: Path) -> tuple[list[str], int, set[str]]
                                      if isinstance(item, (dict, list)))
                         continue
                     kind = value.get("type")
+                    if not isinstance(kind, str):
+                        # OMP 19.7 journals tool schemas, whose "type" can be a list.
+                        kind = None
                     mime = value.get("mimeType")
                     payload = kind == "image" or (
                         isinstance(mime, str) and mime.lower().startswith("image/"))

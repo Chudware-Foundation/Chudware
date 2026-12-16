@@ -11,9 +11,10 @@ Model
   a conductance ``G = 1/R_sheet`` (for square cells the aspect ratio cancels, so a uniform
   strip solves to the exact ``R = R_sheet * L/W`` closed form).  Sheet resistance comes
   from the stackup copper thickness: ``R_sheet = rho_Cu / t``.
-* Via barrels join the copper layers they span with the classic annular-barrel
+* Plated holes (vias and through-hole pads) join every copper layer they pass with the classic annular-barrel
   resistance ``R = rho_Cu * L / (pi * (r_drill+plating)^2 - pi * r_drill^2)``, the span
-  length taken from the dielectric thicknesses between the spanned copper layers.
+  length taken from the dielectric thicknesses between the spanned copper layers. Their
+  current is reported per barrel (``worst_via``, ``hot_vias``), not as in-plane density.
 * Regulator output pads (auto-detected via ``power_out`` pin etype on the placed
   symbol def, or passed explicitly) are Dirichlet sources held at ``vsrc``.
 * Component supply currents (aicad.boardphys/1 ``supply.rails`` metadata;
@@ -49,7 +50,7 @@ import scipy.sparse.linalg as spla
 from scipy.sparse.csgraph import connected_components
 
 from . import metadata
-from .schema import copper_layer_ids, pad_world
+from .schema import copper_layer_ids, pad_world, via_copper_layers
 from .zonefill import _points_in_polygon, fill_zone
 
 # ── physical constants / defaults ────────────────────────────────────────────────
@@ -73,10 +74,18 @@ def sheet_resistance(thickness_mm: float) -> float:
 def via_resistance(drill_mm: float, length_mm: float,
                    plating_mm: float = DEFAULT_PLATING_MM) -> float:
     """DC resistance of a plated via barrel: rho*L / (annular plated cross-section)."""
-    r_in = float(drill_mm) * 1e-3 / 2.0
-    r_out = r_in + float(plating_mm) * 1e-3
-    area = math.pi * (r_out * r_out - r_in * r_in)
+    area = barrel_area_mm2(drill_mm, plating_mm) * 1e-6
     return RHO_CU_OHM_M * (float(length_mm) * 1e-3) / area
+
+
+def barrel_area_mm2(drill_mm: float, plating_mm: float = DEFAULT_PLATING_MM) -> float:
+    """Copper cross-section of a plated barrel."""
+    return math.pi * float(plating_mm) * (float(drill_mm) + float(plating_mm))
+
+
+def via_current_limit(drill_mm: float, plating_mm: float = DEFAULT_PLATING_MM) -> float:
+    """Amps for a 10 C rise: the IPC-2221 outer-trace curve at the barrel's cross-section."""
+    return 0.048 * 10.0 ** 0.44 * (barrel_area_mm2(drill_mm, plating_mm) / 0.0254 ** 2) ** 0.725
 
 
 # ── stackup helpers ──────────────────────────────────────────────────────────────
@@ -112,10 +121,33 @@ def _dielectric_span_mm(board: dict, lyr_a: str, lyr_b: str) -> float:
 # ── net copper collection ────────────────────────────────────────────────────────
 
 def _pad_copper_layers(pad: dict, cu_ids: list[str]) -> list[str]:
-    layers = [l for l in pad.get("layers", []) if l in cu_ids]
-    if pad.get("type") in ("tht", "connector") and not layers:
+    listed = pad.get("layers", [])
+    if pad.get("type") == "tht" and "F&B.Cu" not in listed:
+        return list(cu_ids)  # plated through: the barrel meets every layer
+    layers = [l for l in listed if l in cu_ids]
+    if pad.get("type") == "connector" and not layers:
         return list(cu_ids)
     return layers
+
+
+def _barrels(items: dict) -> list[dict]:
+    """Plated holes of the net, vias and through-hole pads: the links between its layers."""
+    out = []
+    for v in items["vias"]:
+        at = v.get("at", [0, 0])
+        out.append({"id": v.get("id"), "name": f"via {v.get('id')}",
+                    "at": [float(at[0]), float(at[1])], "drill": float(v.get("drill", 0.3)),
+                    "pad_r": float(v.get("diameter", 0.6)) / 2.0,
+                    "layers": via_copper_layers(v, items["cu_ids"])})
+    for fp, pad, (wx, wy), layers in items["pads"]:
+        drill = pad.get("drill")
+        if isinstance(drill, dict):
+            drill = drill.get("diameter")
+        if pad.get("type") == "tht" and isinstance(drill, (int, float)) and drill > 0:
+            name = f"{fp.get('ref')}.{pad.get('number') or pad.get('id')}"
+            out.append({"id": name, "name": f"pad {name}", "at": [wx, wy], "drill": float(drill),
+                        "pad_r": 0.0, "layers": layers})
+    return out
 
 
 def _net_items(board: dict, net: str) -> dict:
@@ -248,7 +280,7 @@ def _build_grid(board: dict, items: dict, resolution_mm: float | None) -> _Grid 
     res = float(resolution_mm) if resolution_mm else 0.0
     if res <= 0:
         res = min([DEFAULT_RESOLUTION_MM] + [w / 2.0 for w in widths if w > 0])
-        res = max(0.1, min(1.0, res))
+        res = max(0.05, min(1.0, res))
     margin = 2.0 * res + 1.0
     # snap the origin to a multiple of res so cell centres are deterministic
     # (res*(k+0.5)) regardless of the board's bounding box
@@ -294,10 +326,8 @@ def _rasterise(board: dict, items: dict, grid: _Grid) -> None:
     for v in items["vias"]:
         at = v.get("at", [0, 0])
         r = float(v.get("diameter", 0.6)) / 2.0
-        span = v.get("layers") or ["F.Cu", "B.Cu"]
-        for layer in span:
-            if layer in grid.masks:
-                grid.stamp_disk(layer, float(at[0]), float(at[1]), r)
+        for layer in via_copper_layers(v, items["cu_ids"]):
+            grid.stamp_disk(layer, float(at[0]), float(at[1]), r)
 
 
 # ── network assembly + solve ─────────────────────────────────────────────────────
@@ -342,27 +372,22 @@ class _Network:
                 if a.size:
                     rows.append(a); cols.append(b)
                     gs.append(np.full(a.size, g))
-        # via edges: chain across the spanned copper layers
+        # barrel edges: every grid cell a plated hole covers links one layer to the next
+        self.n_plane = sum(a.size for a in rows)  # edges from here on run between layers
         self.via_edges: list[dict] = []
-        board_cu = items["cu_ids"]
-        for v in items["vias"]:
-            at = v.get("at", [0, 0])
-            span = [l for l in (v.get("layers") or ["F.Cu", "B.Cu"]) if l in board_cu]
-            span.sort(key=board_cu.index)
-            drill = float(v.get("drill", 0.3))
-            c = grid.cell_of(float(at[0]), float(at[1]))
-            if c is None or len(span) < 2:
-                continue
-            for la, lb in zip(span[:-1], span[1:]):
-                na = int(self.node_of[la][c])
-                nb = int(self.node_of[lb][c])
-                if na < 0 or nb < 0:
+        for hole in _barrels(items):
+            iy, ix = _disk_cells(grid, *hole["at"], hole["drill"] / 2.0 + plating_mm)
+            for la, lb in zip(hole["layers"][:-1], hole["layers"][1:]):
+                na, nb = self.node_of[la][iy, ix], self.node_of[lb][iy, ix]
+                both = (na >= 0) & (nb >= 0)
+                na, nb = na[both], nb[both]
+                if not na.size:
                     continue
-                r_via = via_resistance(drill, _dielectric_span_mm(board, la, lb), plating_mm)
-                rows.append(np.array([na])); cols.append(np.array([nb]))
-                gs.append(np.array([1.0 / r_via]))
-                self.via_edges.append({"id": v.get("id"), "at": [float(at[0]), float(at[1])],
-                                       "a": na, "b": nb, "r": r_via})
+                r_via = via_resistance(hole["drill"], _dielectric_span_mm(board, la, lb),
+                                       plating_mm)
+                rows.append(na); cols.append(nb)
+                gs.append(np.full(na.size, 1.0 / (r_via * na.size)))
+                self.via_edges.append({"hole": hole, "a": na, "b": nb, "r": r_via})
         if rows:
             self.er = np.concatenate(rows)
             self.ec = np.concatenate(cols)
@@ -416,6 +441,18 @@ def _solve_dirichlet(L: sp.csr_matrix, src_nodes: list[int], vsrc: float,
     rhs = inj[free] - Lfs @ np.full(int(fixed.sum()), vsrc)
     V[free] = spla.spsolve(Lff.tocsc(), rhs)
     return V
+
+
+def _disk_cells(grid: _Grid, x: float, y: float, r: float) -> tuple[np.ndarray, np.ndarray]:
+    """(iy, ix) of the cells centred within ``r`` of a point, or else the cell holding it."""
+    ix0, iy0, ix1, iy1 = grid._sub(x - r, y - r, x + r, y + r)
+    if ix0 < ix1 and iy0 < iy1:
+        X, Y = np.meshgrid(grid.xs[ix0:ix1], grid.ys[iy0:iy1])
+        iy, ix = np.nonzero((X - x) ** 2 + (Y - y) ** 2 <= r * r)
+        if iy.size:
+            return iy + iy0, ix + ix0
+    c = grid.cell_of(x, y)
+    return (np.array([c[0]]), np.array([c[1]])) if c else (np.zeros(0, int), np.zeros(0, int))
 
 
 def _pad_nodes(netw: _Network, grid: _Grid, fp: dict, pad: dict,
@@ -615,17 +652,18 @@ def solve_pdn(board: dict, net: str, *,
     Vc = _solve_dirichlet(Lc, [int(remap[nd]) for nd in src_nodes], vsrc, inj[sub])
     V[sub] = Vc
 
-    # ---- edge currents, density, I2R
-    dv = V[netw.er] - V[netw.ec]
-    ie = netw.eg * dv                       # A, signed a->b
-    pe = netw.eg * dv * dv                  # W per edge
+    # ---- in-plane edge currents, density, I2R (plated holes are reported on their own)
+    er, ec, eg = (e[:netw.n_plane] for e in (netw.er, netw.ec, netw.eg))
+    dv = V[er] - V[ec]
+    ie = eg * dv                            # A, signed a->b
+    pe = eg * dv * dv                       # W per edge
     cell_p = np.zeros(netw.n)
-    np.add.at(cell_p, netw.er, pe / 2.0)
-    np.add.at(cell_p, netw.ec, pe / 2.0)
+    np.add.at(cell_p, er, pe / 2.0)
+    np.add.at(cell_p, ec, pe / 2.0)
     # per-cell current: half the sum of |I| on incident edges
     cell_i = np.zeros(netw.n)
-    np.add.at(cell_i, netw.er, np.abs(ie) / 2.0)
-    np.add.at(cell_i, netw.ec, np.abs(ie) / 2.0)
+    np.add.at(cell_i, er, np.abs(ie) / 2.0)
+    np.add.at(cell_i, ec, np.abs(ie) / 2.0)
     # in-plane current density J = I_cell / (res * t)  [A/mm^2]
     node_layers = np.array(netw.node_layer)
     t_of_node = np.array([netw.thick[l] for l in netw.node_layer])
@@ -637,6 +675,12 @@ def solve_pdn(board: dict, net: str, *,
     for s in sinks:
         for nd in s["nodes"]:
             stat[nd] = False
+    # inside a via's pad the current turns into the barrel, so there is no in-plane density
+    for hole in _barrels(items):
+        iy, ix = _disk_cells(grid, *hole["at"], max(hole["pad_r"], hole["drill"] / 2 + plating_mm))
+        for layer in hole["layers"]:
+            nodes = netw.node_of[layer][iy, ix]
+            stat[nodes[nodes >= 0]] = False
     j_stat = np.where(stat, j_cell, 0.0)
     max_j = float(j_stat.max()) if netw.n else 0.0
     hot_idx = np.argsort(j_stat)[::-1][:50]
@@ -685,19 +729,33 @@ def solve_pdn(board: dict, net: str, *,
             f"cell(s) — worst {h0['j_a_mm2']:.1f} A/mm² on {h0['layer']} at "
             f"({h0['x_mm']}, {h0['y_mm']}) mm")
 
-    # ---- I2R map (thermal handoff seam — see contracts/ecad/boardphys.md `pdn`)
+    # ---- current through plated holes, against each barrel's own limit
     via_p = []
+    barrels: dict[str, dict] = {}
     for ve in netw.via_edges:
+        hole = ve["hole"]
         dvv = V[ve["a"]] - V[ve["b"]]
-        p = dvv * dvv / ve["r"]
-        # the via edge power was already folded into cell_p halves; report it separately
-        # AND remove it from the two end cells so the map does not double-count.
-        cell_p[ve["a"]] -= p / 2.0
-        cell_p[ve["b"]] -= p / 2.0
-        via_p.append({"id": ve["id"], "at": [round(ve["at"][0], 3), round(ve["at"][1], 3)],
-                      "i_a": round(float(abs(dvv) / ve["r"]), 4),
-                      "r_ohm": round(ve["r"], 6), "p_w": float(p)})
-    cell_p = np.maximum(cell_p, 0.0)
+        amps = float(abs(dvv.sum()) / (ve["r"] * dvv.size))
+        via_p.append({"id": hole["id"], "at": [round(hole["at"][0], 3), round(hole["at"][1], 3)],
+                      "i_a": round(amps, 4), "r_ohm": round(ve["r"], 6),
+                      "p_w": float((dvv * dvv).sum() / (ve["r"] * dvv.size))})
+        if amps >= barrels.get(hole["name"], {"i_a": 0.0})["i_a"]:
+            barrels[hole["name"]] = {
+                "id": hole["id"], "name": hole["name"], "at": via_p[-1]["at"], "i_a": amps,
+                "limit_a": via_current_limit(hole["drill"], plating_mm),
+                "j_a_mm2": amps / barrel_area_mm2(hole["drill"], plating_mm)}
+    by_load = sorted(barrels.values(), key=lambda h: h["i_a"] / h["limit_a"], reverse=True)
+    by_load = [{**h, "i_a": round(h["i_a"], 4), "limit_a": round(h["limit_a"], 3),
+                "j_a_mm2": round(h["j_a_mm2"], 2)} for h in by_load]
+    hot_vias = [h for h in by_load if h["i_a"] > h["limit_a"]]
+    if hot_vias:
+        h0 = hot_vias[0]
+        violations.append(
+            f"{len(hot_vias)} plated hole(s) carry more than their barrel takes for a 10 C rise "
+            f"(IPC-2221) — worst {h0['name']} at ({h0['at'][0]}, {h0['at'][1]}) mm: "
+            f"{h0['i_a']:.2f} A, limit {h0['limit_a']:.2f} A; add vias in parallel")
+
+    # ---- I2R map (thermal handoff seam — see contracts/ecad/boardphys.md `pdn`)
     total_w = float(cell_p.sum() + sum(v["p_w"] for v in via_p))
     order = np.argsort(cell_p)[::-1]
     rows = []
@@ -731,8 +789,15 @@ def solve_pdn(board: dict, net: str, *,
         "max_j_a_mm2": round(max_j, 2),
         "j_limit_a_mm2": float(j_limit_a_mm2),
         "hotspots": hotspots,
+        "worst_via": by_load[0] if by_load else None,
+        "hot_vias": hot_vias[:50],
         "violations": violations,
         "unknown_sinks": unknown_sinks,   # refs with no current metadata (honest gap)
+        "load_a": float(-inj.sum()),      # 0 = nothing draws current, so nothing was tested
+        # Tracks under two cells wide: the grid cannot hold their width, so neither the drop
+        # nor the current density there is right.
+        "unresolved_tracks": sorted(str(t.get("id")) for t in items["tracks"]
+                                    if float(t.get("width", 0.25)) < 2 * grid.res - 1e-6),
         "i2r_map": i2r_map,
         "elapsed_s": round(time.time() - t0, 3),
     }
@@ -750,7 +815,7 @@ def pdn_block(results: list[dict]) -> dict:
             "net": r["net"], "vsrc": r["vsrc"], "sources": r["sources"],
             "worst_drop": r["worst_drop"], "drops": r["drops"],
             "max_j_a_mm2": r["max_j_a_mm2"], "j_limit_a_mm2": r["j_limit_a_mm2"],
-            "hotspots": r["hotspots"], "violations": r["violations"],
+            "hotspots": r["hotspots"], "hot_vias": r["hot_vias"], "violations": r["violations"],
             "unknown_sinks": r["unknown_sinks"],
             "i2r_map": r["i2r_map"],
         })

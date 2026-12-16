@@ -22,8 +22,11 @@
 #    include <sys/sysctl.h>
 #    include <vector>
 #  else
+#    include <charconv>
+#    include <cstdint>
 #    include <cstdio>
 #    include <cstring>
+#    include <fstream>
 #  endif
 #endif
 
@@ -130,6 +133,42 @@ std::filesystem::path developerSourceRoot() {
             root = parent;
         }
     }
+    return {};
+#endif
+}
+
+std::string mappedModulePath(const void* symbol) {
+#if defined(__linux__)
+    const auto address = reinterpret_cast<std::uintptr_t>(symbol);
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    while (std::getline(maps, line)) {
+        const std::size_t dash = line.find('-');
+        const std::size_t end = line.find(' ', dash);
+        if (dash == std::string::npos || end == std::string::npos) continue;
+        std::uintptr_t first = 0, last = 0;
+        const auto a = std::from_chars(line.data(), line.data() + dash, first, 16);
+        const auto b = std::from_chars(line.data() + dash + 1, line.data() + end, last, 16);
+        if (a.ec != std::errc{} || a.ptr != line.data() + dash ||
+            b.ec != std::errc{} || b.ptr != line.data() + end ||
+            address < first || address >= last) continue;
+        std::size_t position = end;
+        // Skip permissions, file offset, device and inode, preserving spaces
+        // in the pathname itself.
+        for (int field = 0; field < 4; ++field) {
+            position = line.find_first_not_of(" \t", position);
+            if (position == std::string::npos) return {};
+            position = line.find_first_of(" \t", position);
+            if (position == std::string::npos) return {};
+        }
+        position = line.find_first_not_of(" \t", position);
+        if (position != std::string::npos && line[position] == '/')
+            return line.substr(position);
+        return {};
+    }
+    return {};
+#else
+    (void)symbol;
     return {};
 #endif
 }

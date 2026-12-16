@@ -45,12 +45,7 @@ from .ecad_common import (
 )
 
 
-# --------------------------------------------------------------------------- impedance helpers
-#
-# engine.ecad.impedance is C++-ported (core/ecad/impedance.cpp) and dispatched via the
-# ecad_impedance RPC (modes: microstrip/stripline/coplanar/diff_pair/track). The two pure
-# doc-walking helpers it used client-side (_stackup_geometry, _track_length_mm) have no
-# per-helper RPC, so they are ported verbatim here.
+# --------------------------------------------------------------------------- setup validation
 
 
 def _finite_float(value, name: str) -> float:
@@ -63,14 +58,6 @@ def _finite_float(value, name: str) -> float:
     if not math.isfinite(out):
         raise ValueError(f"{name} must be finite")
     return out
-
-
-def _copper_thickness(layer: dict, default: float = 0.035) -> float:
-    raw = layer.get("thickness")
-    value = default if raw is None else _finite_float(raw, "copper thickness")
-    if value <= 0:
-        raise ValueError("copper thickness must be > 0 mm")
-    return value
 
 
 def _validate_stackup_for_sim(board: dict) -> list[dict]:
@@ -112,128 +99,6 @@ def _validate_stackup_for_sim(board: dict) -> list[dict]:
             f"is {board_thickness:.4g} mm")
     return layers
 
-
-def _stackup_geometry(board: dict, layer: str) -> dict:
-    """Resolve a transmission-line geometry from an explicit ordered stackup.
-
-    The nearest copper layer(s) are exposed because the closed-form model assumes
-    they are continuous reference planes; it cannot infer plane continuity from routing.
-    """
-    layers = _validate_stackup_for_sim(board)
-    copper_idx = [i for i, ly in enumerate(layers) if ly.get("type") == "copper"]
-    pos = next((i for i, ly in enumerate(layers)
-                if ly.get("id") == layer and ly.get("type") == "copper"), None)
-    if pos is None:
-        raise ValueError(f"track layer {layer!r} is not present as copper in stackup.layers")
-    t = _copper_thickness(layers[pos])
-    is_outer = pos in (copper_idx[0], copper_idx[-1])
-
-    def _diel(i: int) -> dict:
-        if not (0 <= i < len(layers)) or layers[i].get("type") == "copper":
-            raise ValueError("signal copper must be separated from its reference copper by dielectric")
-        return layers[i]
-
-    def _reference(i: int) -> str:
-        if not (0 <= i < len(layers)) or layers[i].get("type") != "copper":
-            raise ValueError("no adjacent copper reference plane beyond the dielectric")
-        return str(layers[i]["id"])
-
-    def _dielectric_values(rec: dict) -> tuple[float, float]:
-        h = _finite_float(rec.get("thickness"), f"dielectric {rec['id']} thickness")
-        er = _finite_float(rec.get("er"), f"dielectric {rec['id']} er")
-        if h <= 0 or er < 1:
-            raise ValueError("dielectric thickness must be > 0 mm and er >= 1")
-        return h, er
-
-    if is_outer:
-        direction = 1 if pos == copper_idx[0] else -1
-        h, er = _dielectric_values(_diel(pos + direction))
-        reference = _reference(pos + 2 * direction)
-        return {"kind": "microstrip", "h": h, "t": t, "er": er, "ref_planes": 1,
-                "reference_layers": [reference]}
-
-    h_above, er_above = _dielectric_values(_diel(pos - 1))
-    h_below, er_below = _dielectric_values(_diel(pos + 1))
-    h = h_above + h_below
-    er = (er_above * h_above + er_below * h_below) / h
-    return {"kind": "stripline", "h": h, "t": t, "er": er, "ref_planes": 2,
-            "reference_layers": [_reference(pos - 2), _reference(pos + 2)]}
-
-
-def _track_length_mm(board: dict, net: str | None, layer: str | None) -> float:
-    """Sum finite, non-zero route lengths on ``net`` and optional ``layer``."""
-    total = 0.0
-    for tr in board.get("tracks", []):
-        if not isinstance(tr, dict):
-            raise ValueError("board tracks must be objects")
-        if net is not None and tr.get("net") != net:
-            continue
-        if layer is not None and tr.get("layer") != layer:
-            continue
-        if tr.get("kind", "segment") == "arc":
-            r = _finite_float(tr.get("radius"), "track arc radius")
-            a0 = math.radians(_finite_float(tr.get("a0"), "track arc a0"))
-            a1 = math.radians(_finite_float(tr.get("a1"), "track arc a1"))
-            length = abs(a1 - a0) * r
-        else:
-            p1, p2 = tr.get("p1"), tr.get("p2")
-            if not (isinstance(p1, list) and len(p1) >= 2
-                    and isinstance(p2, list) and len(p2) >= 2):
-                raise ValueError("track segment endpoints must be [x, y] points")
-            x1 = _finite_float(p1[0], "track p1.x")
-            y1 = _finite_float(p1[1], "track p1.y")
-            x2 = _finite_float(p2[0], "track p2.x")
-            y2 = _finite_float(p2[1], "track p2.y")
-            length = math.hypot(x2 - x1, y2 - y1)
-        if length <= 0:
-            raise ValueError("track geometry must have non-zero length")
-        total += length
-    return total
-
-
-def _parallel_segment_spacing(tr_a: dict, tr_b: dict) -> float:
-    """Centreline spacing for two overlapping parallel straight segments."""
-    if tr_a.get("kind", "segment") != "segment" or tr_b.get("kind", "segment") != "segment":
-        raise ValueError("differential impedance requires straight representative segments")
-    coords = []
-    for name, tr in (("positive", tr_a), ("negative", tr_b)):
-        p1, p2 = tr.get("p1"), tr.get("p2")
-        if not (isinstance(p1, list) and len(p1) >= 2
-                and isinstance(p2, list) and len(p2) >= 2):
-            raise ValueError(f"{name} track endpoints must be [x, y] points")
-        coords.append(tuple(_finite_float(v, f"{name} track coordinate")
-                            for v in (p1[0], p1[1], p2[0], p2[1])))
-    ax, ay, bx, by = coords[0]
-    cx, cy, dx, dy = coords[1]
-    ux, uy = bx - ax, by - ay
-    vx, vy = dx - cx, dy - cy
-    len_u, len_v = math.hypot(ux, uy), math.hypot(vx, vy)
-    if len_u <= 0 or len_v <= 0:
-        raise ValueError("differential-pair segments must have non-zero length")
-    if abs(ux * vy - uy * vx) / (len_u * len_v) > 1e-3:
-        raise ValueError("differential-pair representative segments are not parallel")
-    nx, ny = ux / len_u, uy / len_u
-    q0 = (cx - ax) * nx + (cy - ay) * ny
-    q1 = (dx - ax) * nx + (dy - ay) * ny
-    overlap = min(len_u, max(q0, q1)) - max(0.0, min(q0, q1))
-    if overlap <= 0:
-        raise ValueError("differential-pair representative segments do not overlap")
-    spacing = abs(ux * (cy - ay) - uy * (cx - ax)) / len_u
-    if spacing <= 0:
-        raise ValueError("differential-pair centrelines overlap")
-    return spacing
-
-
-def _track_impedance(session, track_or_net) -> dict:
-    """engine.ecad.impedance.track_impedance -> C++ ecad_impedance RPC (mode='track')."""
-    return _rpc("ecad_impedance", {"mode": "track", "doc_id": session.doc_id,
-                                   "track_or_net": track_or_net})
-
-
-def _diff_pair_z0(*, w: float, s: float, h: float, t: float, er: float, kind: str) -> dict:
-    """engine.ecad.impedance.diff_pair_z0 -> C++ ecad_impedance RPC (mode='diff_pair')."""
-    return _rpc("ecad_impedance", {"mode": "diff_pair", "w": w, "s": s, "h": h, "t": t,
-                                   "er": er, "kind": kind})
 
 def register_ecad_sim_tools(mcp: FastMCP) -> None:
     """ECAD simulation/analysis MCP tools (split out of ecad_tools.py): ecad_simulate, run_pdn, sweep, fpga_check, impedance checks, run_sicheck, tf, design."""
@@ -537,7 +402,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         ``net`` may be one net name, a comma list, or empty = every net with a detected
         source (GND excluded). Reports per-component voltage drop vs the rail's
         voltage_v_min tolerance, current-density hotspots vs ``j_limit_a_mm2`` (default
-        30 A/mm²), open PDN paths, and refs with unknown current draw (honest coverage
+        30 A/mm²), amps per plated hole vs its IPC-2221 limit for a 10 C rise
+        (``worst_via``, ``hot_vias``), open PDN paths, and refs with unknown current draw (honest coverage
         gap — metadata missing is never modelled as 0 A).
 
         Also exports the per-element I²R dissipation map as the ``pdn`` extension of the
@@ -717,7 +583,12 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
             if w and w.get("drop_v") is not None and (
                     worst is None or w["drop_v"] > worst["drop_v"]):
                 worst = {**w, "net": r["net"]}
-        complete = not failed and not unknown
+        gaps = [f"{r['net']}: nothing draws current from it (set sink_overrides)"
+                for r in ok_results if r["load_a"] <= 0]
+        gaps += [f"{r['net']}: {len(r['unresolved_tracks'])} track(s) narrower than two "
+                 f"{r['resolution_mm']} mm grid cells (pass a finer resolution_mm)"
+                 for r in ok_results if r["unresolved_tracks"]]
+        complete = not failed and not unknown and not gaps
         analysis_pass = complete and not violations
         if failed:
             verdict = (f"INCOMPLETE: {len(failed)} of {len(results)} requested net(s) failed; "
@@ -725,6 +596,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         elif unknown:
             verdict = (f"INCOMPLETE: current draw is unknown for {len(unknown)} component(s); "
                        "zero-current assumptions cannot support a clean PDN verdict.")
+        elif gaps:
+            verdict = "INCOMPLETE: " + "; ".join(gaps) + "."
         elif violations:
             verdict = f"FAIL: {len(violations)} PDN violation(s) across {len(ok_results)} net(s)."
         else:
@@ -734,8 +607,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                         f"{worst['ref']} ({worst['net']}).")
         summaries = [{k: r[k] for k in ("net", "vsrc", "sources", "resolution_mm",
                                         "n_nodes", "drops", "worst_drop", "max_j_a_mm2",
-                                        "j_limit_a_mm2", "hotspots", "violations",
-                                        "unknown_sinks", "elapsed_s")}
+                                        "j_limit_a_mm2", "hotspots", "worst_via", "hot_vias", "violations",
+                                        "unknown_sinks", "load_a", "elapsed_s")}
                      for r in ok_results]
         payload = {
             "ok": not failed, "pass": analysis_pass, "complete": complete,
@@ -746,7 +619,7 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
             "violations": violations,
             "unknown_current_refs": unknown,
             "boardphys_path": sidecar_path,
-            "warnings": sidecar_warnings + (
+            "warnings": sidecar_warnings + gaps + (
                 [f"current draw unknown for {', '.join(unknown)} — drops there assume "
                  "0 A from them; add rail metadata or sink_overrides"] if unknown else []),
             "hint": verdict + (f" I2R heat map -> {sidecar_path} (pdn block, for the "
@@ -1246,169 +1119,157 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
 
     # ---------------------------------------------------------------- signal-integrity
 
-    @mcp.tool()
-    def ecad_check_impedance(net_or_ref: str = "", target: float = 50.0,
-                             doc_id: str = "") -> str:
-        """Compute the characteristic impedance (Z0) and one-way propagation delay for a routed
-        trace on the active board, and compare it to a target impedance.
+    def _em_reply(session, result: dict, label: str, freq_ghz: float, next_ok: str) -> str:
+        """Shared reply of the two impedance checks."""
+        from services.ecad import board_em  # STAYS: no C++ counterpart
+        rules = session.doc.get("rules") or {}
+        within, complete = result["within_tolerance"], result["complete"]
+        loss = (board_em.net_loss(result, freq_ghz, float(rules.get("roughness_um") or 0.0))
+                if freq_ghz else None)
+        rows = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in g.items()
+                 if k not in ("model", "loss_tangent")} for g in result["segments"]]
+        status = "within tolerance" if within else "OUT OF TOLERANCE"
+        reading = (f"{label}: Z0={result['z0']:.1f} ohm over most of its length, "
+                   f"{result['z0_min']:.1f}-{result['z0_max']:.1f} overall "
+                   f"(target {result['target']:.1f} +/-{result['tol_pct']:g}%) -- {status}; "
+                   f"{result['off_target_mm']:.1f} of {result['length_mm']:.1f} mm is off target "
+                   f"(up to {result['off_target_allowed_mm']:.1f} mm allowed); "
+                   f"one-way delay={result['delay_ps']:.1f} ps")
+        if result["problems"]:
+            reading += ". NOT PROVEN: " + "; ".join(result["problems"])
+        worst = max((g for g in result["segments"] if not g["ok"]),
+                    key=lambda g: abs(g["pct_error"]), default=None)
+        advice = []
+        if not within:
+            wrong = "high" if worst["pct_error"] > 0 else "low"
+            advice.append(f"{worst['length_mm']:.1f} mm on {worst['layer']} at "
+                          f"{worst['width']:.3f} mm wide is too {wrong} ({worst['z0']:.1f} ohm): "
+                          + ("widen it" if wrong == "high" else "narrow it")
+                          + (" or bring the pair together" if "coupled" in worst and wrong == "high"
+                             else "") + "; ecad_stackup_solve gives the width for the target")
+        if result["problems"]:
+            advice.append("Pour and fill the reference plane (ecad_add_zone, ecad_fill_zones), "
+                          "then check again")
+        return _dumps({
+            "ok": True, "pass": within and complete, "complete": complete,
+            "doc_id": session.doc_id,
+            **{k: result[k] for k in ("net", "net_p", "net_n") if k in result},
+            "z0": round(result["z0"], 2), "z0_min": round(result["z0_min"], 2),
+            "z0_max": round(result["z0_max"], 2), "target": result["target"],
+            "tolerance_pct": result["tol_pct"], "pct_error": round(result["pct_error"], 2),
+            "within_tolerance": within, "off_target_mm": round(result["off_target_mm"], 3),
+            "length_mm": round(result["length_mm"], 3),
+            "delay_ps_per_mm": round(result["delay_ps_per_mm"], 3),
+            "delay_ps": round(result["delay_ps"], 2), "eeff": round(result["eeff"], 4),
+            **{k: round(result[k], 4) for k in ("uncoupled_mm", "length_p_mm", "length_n_mm",
+                                                "skew_mm") if k in result},
+            **({"loss": {k: round(v, 4) for k, v in loss.items()}} if loss else {}),
+            "segments": rows, "model": "field-2d",
+            "assumptions": {
+                "solder_mask": rules.get("solder_mask", board_em.DEFAULT_MASK),
+                "etch_mm": rules.get("etch_mm", board_em.DEFAULT_ETCH_MM),
+                "default_loss_tangent": board_em.DEFAULT_LOSS_TANGENT,
+                "note": "set yours with ecad_set_board_specs; bends, vias and connectors are "
+                        "not modelled"},
+            "warnings": result["problems"] + ([] if within else [reading]),
+            "reading": reading, "hint": reading,
+            "next_actions": advice or [next_ok],
+        })
 
-        ``net_or_ref`` may be a net name ('CLK', 'USB_D+') or a track id ('t3'). If omitted,
-        the tool scans ALL routed nets and summarises which ones are likely controlled-impedance
-        candidates (width >= 0.1 mm on an outer layer, or any inner layer).
-
-        Returns a plain-English reading like:
-          "Net CLK on F.Cu: Z0=52.1 ohm (target 50.0, +4.2%) -- within 10% tolerance;
-           delay=6.7 ps/mm, length=23.4 mm, one-way delay=157 ps"
-        plus ``next_actions`` to widen/narrow the trace if the target is missed.
-
-        Impedance model: outer copper -> IPC-2141A microstrip; inner copper -> stripline.
-        """
+    def _em_setup(doc_id: str, target, tol_pct, freq_ghz):
+        """(session, target, tol, freq) or an error reply."""
         try:
             session = _get_pcb(doc_id or None)
         except OpError as e:
-            return _err(e.message, hint="Impedance check needs a board with routed tracks.",
-                        next_actions=["ecad_new_pcb('myboard')", "ecad_autoroute()"])
-        doc = session.doc
-        tracks = doc.get("tracks", [])
-        if not tracks:
-            return _err("no routed tracks on this board",
-                        hint="Route the board first (ecad_autoroute or ecad_update_from_sch).",
-                        next_actions=["ecad_autoroute()", "ecad_update_from_sch()"])
+            return None, _err(e.message, hint="Impedance checks need a board with routed tracks.",
+                              next_actions=["ecad_new_pcb('myboard')", "ecad_autoroute()"])
+        if not session.doc.get("tracks"):
+            return None, _err("no routed tracks on this board", hint="Route the board first.",
+                              next_actions=["ecad_autoroute()", "ecad_update_from_sch()"])
         try:
-            target = _finite_float(target, "target")
-            if target <= 0:
-                raise ValueError("target must be > 0 ohm")
-            if not isinstance(net_or_ref, str):
-                raise ValueError("net_or_ref must be a net name or track id string")
-            _validate_stackup_for_sim(doc)
+            values = (_finite_float(target, "target"), _finite_float(tol_pct, "tolerance_pct"),
+                      _finite_float(freq_ghz, "freq_ghz"))
+            if values[0] <= 0 or values[1] <= 0 or values[2] < 0:
+                raise ValueError("target and tolerance_pct must be > 0, freq_ghz >= 0")
+            _validate_stackup_for_sim(session.doc)
         except (TypeError, ValueError) as e:
-            return _err(f"invalid impedance setup: {e}",
-                        hint="Define an ordered physical stackup and use a positive-ohm target.")
+            return None, _err(f"invalid impedance setup: {e}",
+                              hint="Define the physical stackup (ecad_stackup_solve) and use a "
+                                   "positive-ohm target.")
+        return (session, *values), None
 
-        tol_pct = 10.0  # +/-10% is the standard controlled-impedance fab tolerance
+    @mcp.tool()
+    def ecad_check_impedance(net_or_ref: str = "", target: float = 50.0, doc_id: str = "",
+                             tolerance_pct: float = 10.0, freq_ghz: float = 0.0) -> str:
+        """Single-ended impedance of EVERY routed segment of a net, from a 2D field solver.
 
-        def _pct(z0: float) -> float:
-            return 100.0 * (z0 - target) / target
+        ``net_or_ref`` is a net name or one track id; omitted, every routed net is checked
+        against ``target`` (for a board with mixed targets declare z0_target per net class and
+        use ecad_run_sicheck). Segments are solved at their own width, layer, reference plane,
+        solder mask, etch and neighbouring ground pour. A net fails when more off-target copper
+        than a short pin escape is routed, and cannot pass without plane copper (a zone) under
+        it. ``freq_ghz`` adds insertion loss at that frequency (needs loss_tangent in the
+        stackup; 0.02 otherwise).
 
-        def _reading(r: dict) -> str:
-            pct = _pct(r["z0"])
-            status = ("within tolerance" if abs(pct) <= tol_pct else
-                      "OUT OF TOLERANCE -- widen trace to lower Z0, or narrow to raise Z0")
-            return (f"Net {r.get('net') or '?'} on {r.get('layer')}: "
-                    f"Z0={r['z0']:.1f} ohm (target {target:.1f}, {pct:+.1f}%) -- {status}; "
-                    f"delay={r['delay_ps_per_mm']:.2f} ps/mm, "
-                    f"length={r['length_mm']:.2f} mm, "
-                    f"one-way delay={r['delay_ps']:.1f} ps "
-                    f"[{r['kind']}, w={r['width']:.3f} mm, h={r['h']:.3f} mm, er={r['er']:.2f}]")
-
+        Set the board's own stackup, loss tangent, mask, etch and roughness with
+        ecad_stackup_solve / ecad_set_board_specs.
+        """
+        ready, error = _em_setup(doc_id, target, tolerance_pct, freq_ghz)
+        if error:
+            return error
+        session, target, tol, freq = ready
+        from services.ecad import board_em  # STAYS: no C++ counterpart
+        doc = session.doc
         if net_or_ref:
+            track = next((t for t in doc["tracks"] if t.get("id") == net_or_ref), None)
             try:
-                r = _track_impedance(session, net_or_ref)
-            except Exception as e:  # noqa: BLE001
-                nets_on_board = sorted({tr.get("net", "") for tr in tracks
-                                        if isinstance(tr, dict) and tr.get("net")})
+                result = board_em.net_impedance(
+                    doc, track.get("net") if track else str(net_or_ref), target, tol,
+                    track_id=net_or_ref if track else None)
+            except (KeyError, TypeError, ValueError) as e:
+                routed = sorted({t.get("net") for t in doc["tracks"] if t.get("net")})
                 return _err(f"could not compute impedance for {net_or_ref!r}: {e}",
-                            hint=f"Routed nets on this board: {', '.join(nets_on_board[:10])}. "
-                                 "Pass a net name or a track id (from ecad_status).",
+                            hint=f"Routed nets on this board: {', '.join(routed[:10])}. "
+                                 "Pass a net name or a track id.",
                             next_actions=["ecad_status()"])
-            required = ("z0", "eeff", "delay_ps_per_mm", "length_mm", "delay_ps")
-            if any(not _finite(r.get(key)) for key in required) or r["z0"] <= 0:
-                return _err("impedance backend returned non-finite/non-positive results",
-                            backend_result=r)
-            pct = _pct(r["z0"])
-            reading = _reading(r)
-            within = abs(pct) <= tol_pct
-            # Guidance: wider -> lower Z0; narrower -> higher Z0.
-            if not within:
-                if pct > 0:  # Z0 too high -> widen
-                    adj = "Widen the trace (increase width) to lower Z0 toward the target."
-                else:  # Z0 too low -> narrow
-                    adj = "Narrow the trace (decrease width) to raise Z0 toward the target."
-            else:
-                adj = "Trace impedance is within the standard +/-10% controlled-impedance tolerance."
-            return _dumps({
-                "ok": True, "pass": within, "doc_id": session.doc_id,
-                "net": r.get("net"), "layer": r.get("layer"),
-                "z0": round(r["z0"], 2), "target": target,
-                "pct_error": round(pct, 2), "within_tolerance": within,
-                "kind": r["kind"], "model": r["model"],
-                "width": r["width"], "h": r["h"], "er": r["er"], "t": r["t"],
-                "reference_layers": r.get("reference_layers", []),
-                "reference_plane_assumption": r.get(
-                    "reference_plane_assumption",
-                    "nearest copper layer(s) are continuous reference planes"),
-                "length_mm": round(r["length_mm"], 3),
-                "delay_ps_per_mm": round(r["delay_ps_per_mm"], 3),
-                "delay_ps": round(r["delay_ps"], 2),
-                "eeff": round(r["eeff"], 4),
-                "warnings": ([] if within else
-                             [f"Z0 {pct:+.1f}% from target -- trace needs resizing"]),
-                "reading": reading,
-                "hint": reading + " " + adj,
-                "next_actions": ([adj] if not within else
-                                 ["ecad_export('gerber')  # impedance OK -- proceed to fab"]),
-            })
+            return _em_reply(session, result, f"Net {result['net']}", freq,
+                             "ecad_run_sicheck()  # return path, crosstalk and matching next")
 
-        # No net/ref given: summarise every net's impedance as a quick SI health check.
-        seen_nets: set = set()
-        summaries: list[dict] = []
-        failed_nets: list[dict] = []
-        for tr in tracks:
-            if not isinstance(tr, dict):
-                failed_nets.append({"net": None, "error": "track entry is not an object"})
-                continue
-            net = tr.get("net", "")
-            if net in seen_nets or not net:
-                continue
-            seen_nets.add(net)
+        index, rows, failed = board_em._Board(doc), [], []
+        for net in sorted(index.tracks):
             try:
-                r = _track_impedance(session, tr)
-                if any(not _finite(r.get(key)) for key in (
-                        "z0", "delay_ps_per_mm", "length_mm", "delay_ps")) or r["z0"] <= 0:
-                    raise ValueError("backend returned non-finite/non-positive results")
-                pct = _pct(r["z0"])
-                summaries.append({
-                    "net": net, "layer": r["layer"], "z0": round(r["z0"], 1),
-                    "pct_error": round(pct, 1), "length_mm": round(r["length_mm"], 2),
-                    "delay_ps": round(r["delay_ps"], 1),
-                    "reference_layers": r.get("reference_layers", []),
-                    "within_tolerance": abs(pct) <= tol_pct,
-                })
-            except Exception as e:  # noqa: BLE001
-                failed_nets.append({"net": net, "error": str(e)})
-        if not summaries:
-            return _err("no routed net had a valid impedance setup",
-                        failed_nets=failed_nets,
-                        hint="Check track widths/geometry and stackup dielectric/reference layers.")
-        out_of_tol = [s for s in summaries if not s["within_tolerance"]]
-        worst = (sorted(out_of_tol, key=lambda s: abs(s["pct_error"]), reverse=True)[:3]
-                 if out_of_tol else [])
-        complete = not failed_nets
-        analysis_pass = complete and not out_of_tol
-        head = (f"{len(summaries)} net(s) analysed; "
-                f"{len(out_of_tol)} out of +/-{tol_pct:.0f}% target={target:.0f} ohm tolerance"
-                + (f"; {len(failed_nets)} net(s) invalid." if failed_nets else "."))
+                r = board_em.net_impedance(doc, net, target, tol, _index=index)
+            except (KeyError, TypeError, ValueError) as e:
+                failed.append({"net": net, "error": str(e)})
+                continue
+            rows.append({"net": net, "z0": round(r["z0"], 1), "z0_min": round(r["z0_min"], 1),
+                         "z0_max": round(r["z0_max"], 1), "pct_error": round(r["pct_error"], 1),
+                         "length_mm": round(r["length_mm"], 2), "delay_ps": round(r["delay_ps"], 1),
+                         "within_tolerance": r["within_tolerance"], "complete": r["complete"],
+                         "problems": r["problems"]})
+        if not rows:
+            return _err("no routed net had a valid impedance setup", failed_nets=failed,
+                        hint="Check track widths, the stackup and its reference planes.")
+        off = sorted((r for r in rows if not r["within_tolerance"]),
+                     key=lambda r: abs(r["pct_error"]), reverse=True)
+        unproven = sorted({p for r in rows for p in r["problems"]})
+        complete = not failed and not unproven
+        head = (f"{len(rows)} net(s) analysed against {target:.0f} ohm +/-{tol:g}%; {len(off)} out "
+                f"of tolerance; {len(failed)} could not be solved."
+                + (" NOT PROVEN: " + "; ".join(unproven) if unproven else ""))
         return _dumps({
-            "ok": complete, "pass": analysis_pass, "complete": complete,
-            **({} if complete else {"error": "one or more routed nets had invalid impedance setup"}),
-            "doc_id": session.doc_id, "target": target,
-            "nets_analysed": len(summaries), "out_of_tolerance": len(out_of_tol),
-            "summaries": summaries,
-            "failed_nets": failed_nets,
-            "worst": worst,
-            "warnings": ([f"{w['net']}: Z0={w['z0']} ohm ({w['pct_error']:+.1f}%)"
-                          for w in worst]
-                         + [f"{item['net']}: {item['error']}" for item in failed_nets]),
-            "reading": head,
-            "hint": (head + (" Fix the worst offenders: "
-                             + ", ".join(w["net"] for w in worst)) if worst else
-                     head + (" All controlled-impedance traces are within tolerance."
-                             if complete else " Fix invalid nets before sign-off.")),
+            "ok": not failed, "pass": complete and not off, "complete": complete,
+            **({"error": "one or more routed nets had an invalid impedance setup"} if failed else {}),
+            "doc_id": session.doc_id, "target": target, "nets_analysed": len(rows),
+            "out_of_tolerance": len(off), "summaries": rows, "failed_nets": failed,
+            "worst": off[:3], "model": "field-2d",
+            "warnings": [f"{w['net']}: {w['z0_min']}-{w['z0_max']} ohm" for w in off[:3]]
+                        + [f"{f['net']}: {f['error']}" for f in failed] + unproven,
+            "reading": head, "hint": head,
             "next_actions": (
-                [f"ecad_check_impedance('{worst[0]['net']}', target={target})  # inspect worst offender"]
-                if worst else
-                ["ecad_status()  # inspect invalid track/stackup setup"] if failed_nets else
-                ["ecad_export('gerber')  # SI check passed"]),
+                [f"ecad_check_impedance('{off[0]['net']}', target={target})  # worst net"] if off
+                else ["Pour and fill the reference plane, then check again"] if unproven
+                else ["ecad_run_sicheck()  # return path, crosstalk and matching next"]),
         })
 
 
@@ -1417,175 +1278,37 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def ecad_check_diff_impedance(net_p: str, net_n: str, target: float = 100.0,
-                                  doc_id: str = "") -> str:
-        """Compute the differential impedance (Z_diff) of an edge-coupled differential pair on the
-        active board and compare it to a target (default 100 ohm, the common PCIe/USB3 spec).
+                                  doc_id: str = "", tolerance_pct: float = 10.0,
+                                  freq_ghz: float = 0.0) -> str:
+        """Differential impedance along the WHOLE routed pair, from a 2D field solver.
 
-        ``net_p`` / ``net_n`` are the positive and negative net names of the pair (e.g. 'CLK_P',
-        'CLK_N' or 'USB3_TX+', 'USB3_TX-'). Both must have routed tracks on the board.
-
-        Uses the IPC-2141A edge-coupled coupling formula:
-          Z_diff = 2 * Z0_se * (1 - 0.48*exp(-0.96*s/h))   [microstrip]
-          Z_diff = 2 * Z0_se * (1 - 0.347*exp(-2.9*s/h))   [stripline]
-        where ``s`` is the intra-pair edge gap (inferred from the tracks' centre-to-centre distance
-        minus both widths) and ``h`` is the dielectric height from the stackup.
-
-        Returns a plain-English reading like:
-          "Pair CLK_P/CLK_N: Z_diff=98.2 ohm (target 100, -1.8%) -- within 10% tolerance;
-           Z0_se=52.1 ohm, gap=0.20mm, delay=6.7 ps/mm, length=23.4mm, one-way delay=157ps"
-        plus next_actions to widen/narrow/gap the traces.
+        ``net_p`` / ``net_n`` are the pair's net names; both must be routed. Every point of
+        ``net_p`` is solved against ``net_n`` at the actual widths, gap, layer, reference plane,
+        mask and etch. Where the mate is not beside it the pair counts as uncoupled (twice one
+        trace) and is listed in ``uncoupled_mm``. Same pass rule, plane requirement and
+        ``freq_ghz`` loss as ecad_check_impedance. Common targets: USB 90, PCIe and Ethernet 100.
         """
+        ready, error = _em_setup(doc_id, target, tolerance_pct, freq_ghz)
+        if error:
+            return error
+        session, target, tol, freq = ready
+        from services.ecad import board_em  # STAYS: no C++ counterpart
+        if not all(isinstance(n, str) and n.strip() for n in (net_p, net_n)) or net_p == net_n:
+            return _err("net_p and net_n must be distinct non-empty net names")
+        routed = sorted({t.get("net") for t in session.doc["tracks"] if t.get("net")})
+        missing = [n for n in (net_p, net_n) if n not in routed]
+        if missing:
+            return _err(f"nets {', '.join(missing)} are not routed on this board",
+                        hint=f"Routed nets: {', '.join(routed[:10])}.", routed_nets=routed,
+                        next_actions=[f"ecad_autoroute(diff_pairs=[['{net_p}','{net_n}']])"])
         try:
-            session = _get_pcb(doc_id or None)
-        except OpError as e:
-            return _err(e.message, hint="Differential impedance needs a board with routed tracks.",
-                        next_actions=["ecad_new_pcb('myboard')", "ecad_autoroute()"])
-        doc = session.doc
-        tracks = doc.get("tracks", [])
-        if not tracks:
-            return _err("no routed tracks on this board",
-                        hint="Route the board first (ecad_autoroute).",
-                        next_actions=["ecad_autoroute()"])
-        try:
-            target = _finite_float(target, "target")
-            if target <= 0:
-                raise ValueError("target must be > 0 ohm")
-            if (not isinstance(net_p, str) or not net_p.strip()
-                    or not isinstance(net_n, str) or not net_n.strip()
-                    or net_p == net_n):
-                raise ValueError("net_p and net_n must be distinct non-empty net names")
-            _validate_stackup_for_sim(doc)
-            if not all(isinstance(track, dict) for track in tracks):
-                raise ValueError("board tracks must be objects")
-        except (TypeError, ValueError) as e:
-            return _err(f"invalid differential-impedance setup: {e}")
-
-        def _first_track(net: str) -> dict | None:
-            return next((track for track in tracks if track.get("net") == net), None)
-
-        tr_p = _first_track(net_p)
-        tr_n = _first_track(net_n)
-        routed_nets = sorted({t.get("net", "") for t in tracks if t.get("net")})
-
-        if tr_p is None or tr_n is None:
-            missing = ([net_p] if tr_p is None else []) + ([net_n] if tr_n is None else [])
-            return _err(
-                f"nets {', '.join(missing)} are not routed on this board",
-                hint=f"Routed nets: {', '.join(routed_nets[:10])}. "
-                     "Run ecad_autoroute with diff_pairs=[['{net_p}','{net_n}']] first.",
-                next_actions=[f"ecad_autoroute(diff_pairs=[['{net_p}','{net_n}']])"],
-                routed_nets=routed_nets)
-
-        try:
-            width_p = _finite_float(tr_p.get("width"), f"{net_p} width")
-            width_n = _finite_float(tr_n.get("width"), f"{net_n} width")
-            if width_p <= 0 or width_n <= 0:
-                raise ValueError("both trace widths must be > 0 mm")
-            if abs(width_p - width_n) > max(1e-6, 0.01 * max(width_p, width_n)):
-                raise ValueError("closed-form differential model requires equal trace widths")
-            layer = tr_p.get("layer")
-            if not isinstance(layer, str) or not layer or tr_n.get("layer") != layer:
-                raise ValueError("pair traces must be routed on the same copper layer")
-            centre_dist = _parallel_segment_spacing(tr_p, tr_n)
-            gap = centre_dist - width_p / 2.0 - width_n / 2.0
-            if gap <= 0:
-                raise ValueError("pair copper overlaps or has zero edge gap")
-            geo = _stackup_geometry(doc, layer)
-        except (TypeError, ValueError) as e:
+            result = board_em.pair_impedance(session.doc, net_p, net_n, target, tol)
+        except (KeyError, TypeError, ValueError) as e:
             return _err(f"invalid differential-pair geometry: {e}",
-                        hint="Use equal-width, overlapping parallel segments on one layer "
-                             "with a physical edge gap and explicit reference stackup.")
-        h, t_cu, er = geo["h"], geo["t"], geo["er"]
-        kind = geo["kind"]
-
-        try:
-            dz = _diff_pair_z0(w=width_p, s=gap, h=h, t=t_cu, er=er, kind=kind)
-        except Exception as e:  # noqa: BLE001
-            return _err(f"diff_pair_z0 failed: {e}",
-                        hint="Check that width/gap/h are positive and er >= 1.",
+                        hint="Check the stackup, its planes and the pair's track widths.",
                         next_actions=["ecad_status()"])
-        if (any(not _finite(dz.get(key)) for key in (
-                "z0_diff", "z0_se", "z0_odd", "delay_ps_per_mm", "eeff"))
-                or dz["z0_diff"] <= 0 or dz["z0_se"] <= 0):
-            return _err("differential impedance backend returned invalid numeric results",
-                        backend_result=dz)
-
-        z_diff = dz["z0_diff"]
-        z0_se = dz["z0_se"]
-        z0_odd = dz["z0_odd"]
-        delay_ps_per_mm = dz["delay_ps_per_mm"]
-        model = dz["model"]
-
-        try:
-            length_p = _track_length_mm(doc, net_p, layer)
-            length_n = _track_length_mm(doc, net_n, layer)
-        except (TypeError, ValueError) as e:
-            return _err(f"invalid differential-pair route length: {e}")
-        if length_p <= 0 or length_n <= 0:
-            return _err("differential-pair nets must each have non-zero routed length")
-        length_mm = (length_p + length_n) / 2.0
-        skew_mm = abs(length_p - length_n)
-        delay_ps = delay_ps_per_mm * length_mm
-
-        tol_pct = 10.0
-        pct = 100.0 * (z_diff - target) / target
-        within = abs(pct) <= tol_pct
-
-        status = "within tolerance" if within else "OUT OF TOLERANCE"
-        reading = (f"Pair {net_p}/{net_n}: Z_diff={z_diff:.1f} ohm "
-                   f"(target {target:.0f}, {pct:+.1f}%) -- {status}; "
-                   f"Z0_se={z0_se:.1f} ohm, Z0_odd={z0_odd:.1f} ohm, "
-                   f"gap={gap:.3f}mm, delay={delay_ps_per_mm:.2f}ps/mm, "
-                   f"length={length_mm:.2f}mm (skew={skew_mm:.3f}mm), "
-                   f"one-way delay={delay_ps:.1f}ps [{kind}, w={width_p:.3f}mm, h={h:.3f}mm, "
-                   f"er={er:.2f}] model={model}")
-
-        # Guidance: Z_diff too high -> widen traces or reduce gap; too low -> narrow / widen gap.
-        if not within:
-            if pct > 0:  # Z_diff above target
-                adj = ("Widen traces (increase width) or reduce intra-pair gap to lower Z_diff. "
-                       "Current gap={:.3f}mm; try gap={:.3f}mm.".format(gap, gap * 0.8))
-            else:  # Z_diff below target
-                adj = ("Narrow traces or increase intra-pair gap to raise Z_diff. "
-                       "Current gap={:.3f}mm; try gap={:.3f}mm.".format(gap, gap * 1.2))
-        else:
-            adj = ("Differential impedance is within the standard +/-10% tolerance. "
-                   f"Skew={skew_mm:.3f}mm" +
-                   (" -- consider length matching if skew > 0.2mm." if skew_mm > 0.2 else "."))
-
-        next_actions: list[str] = [adj]
-        if skew_mm > 0.2:
-            next_actions.append(
-                f"Length skew {skew_mm:.3f}mm exceeds 0.2mm: re-route with "
-                f"ecad_autoroute(diff_pairs=[['{net_p}','{net_n}']]) for automatic "
-                "length-matching meanders.")
-        if within:
-            next_actions.append("ecad_export('gerber')  # SI check passed -- proceed to fab")
-
-        return _dumps({
-            "ok": True, "pass": within, "doc_id": session.doc_id,
-            "net_p": net_p, "net_n": net_n,
-            "z_diff": round(z_diff, 2), "z0_se": round(z0_se, 2),
-            "z0_odd": round(z0_odd, 2),
-            "target": target, "pct_error": round(pct, 2), "within_tolerance": within,
-            "gap_mm": round(gap, 4), "width_mm": round(width_p, 4),
-            "h": round(h, 4), "er": round(er, 2), "t": round(t_cu, 4),
-            "kind": kind, "model": model,
-            "reference_layers": geo["reference_layers"],
-            "reference_plane_assumption": "nearest copper layer(s) are continuous reference planes",
-            "length_mm": round(length_mm, 3),
-            "length_p_mm": round(length_p, 3), "length_n_mm": round(length_n, 3),
-            "skew_mm": round(skew_mm, 4),
-            "delay_ps_per_mm": round(delay_ps_per_mm, 3),
-            "delay_ps": round(delay_ps, 2),
-            "eeff": round(dz["eeff"], 4),
-            "warnings": ([] if within else
-                         [f"Z_diff {pct:+.1f}% from target -- pair needs retuning"])
-                      + ([f"skew {skew_mm:.3f}mm > 0.2mm"] if skew_mm > 0.2 else []),
-            "reading": reading,
-            "hint": reading + " " + adj,
-            "next_actions": next_actions,
-        })
+        return _em_reply(session, result, f"Pair {net_p}/{net_n}", freq,
+                         "ecad_run_sicheck()  # return path, crosstalk and skew next")
 
 
 
@@ -1594,14 +1317,18 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         """Run the high-speed / signal-integrity rule pack on the active board: length-match
         groups (per-net deltas vs the group median), diff-pair intra-pair skew, termination
         presence/topology (series R near driver, parallel/Thevenin at the end), via-stub length
-        vs rise time (tr/3 heuristic), and BGA fanout (via-in-pad, escape feasibility, courtyard
-        congestion). Rules fire from the net-class declarations made with ecad_set_net_class
-        (match_tolerance_mm / pair_skew_mm / termination / rise_time_ps).
+        vs rise time (tr/3 heuristic), vias in SMD pads, BGA fanout (escape feasibility, courtyard
+        congestion), and from a 2D field solver: impedance of every segment of each net whose
+        class has z0_target, crosstalk onto parallel neighbours, and the return path (gaps in
+        the plane under the trace, layer changes without a ground via). Rules fire from the
+        net-class declarations made with ecad_set_net_class.
 
-        HONEST LIMITS (also in the response's ``limitations``): closed-form IPC-2141A math +
-        topology heuristics only — NOT a field solver and NOT an IBIS simulation; no crosstalk,
-        return-path, or eye-diagram analysis. Treat a clean result as "no classic layout
-        mistakes", not a sign-off for multi-gigabit interfaces.
+        ``unchecked`` lists declared rules the board gave no data for (unrouted nets, no plane
+        copper, no matching pair); any entry means the check is INCOMPLETE, not passed.
+
+        HONEST LIMITS (also in the response's ``limitations``): cross-section physics and
+        topology, NOT an IBIS or 3D simulation; no eye diagrams. Treat a clean result as "no
+        classic layout mistakes", not a sign-off for multi-gigabit interfaces.
 
         Advisory like ecad_run_drc: returns grouped violations + a per-group length-match table
         (``match_report``) with each net's length and delta.
@@ -1611,11 +1338,15 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         except OpError as e:
             return _err(e.message, hint="Open a board first.",
                         next_actions=["ecad_new_pcb('myboard')"])
-        try:
-            from services.ecad import si_rules as si_mod  # STAYS: no C++ counterpart
-            res = si_mod.run_sicheck(session.doc)
-        except Exception as e:  # noqa: BLE001
-            return _err(f"SI check engine error: {e}", hint="Inspect with ecad_status().")
+        from services.ecad import si_rules as si_mod  # STAYS: no C++ counterpart
+        status, res = _run_with_budget(lambda: si_mod.run_sicheck(session.doc))
+        if status == "timeout":
+            return _budget_timeout_err(
+                "SI check", simplify="Many different cross-sections are being solved; collect "
+                                     "the result with get_job.",
+                next_actions=["ecad_status()"])
+        if status == "error":
+            return _err(f"SI check engine error: {res}", hint="Inspect with ecad_status().")
         violations = res["violations"]
         summary = _erc_summary(violations)
         lines = _erc_lines(violations)
@@ -1623,13 +1354,18 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         declared = sorted(
             k for k, v in (session.doc.get("net_classes") or {}).items()
             if isinstance(v, dict) and any(key in v for key in (
-                "match_tolerance_mm", "pair_skew_mm", "termination", "rise_time_ps")))
-        complete = bool(declared)
+                "match_tolerance_mm", "pair_skew_mm", "termination", "rise_time_ps",
+                "z0_target")))
+        unchecked = res["unchecked"]
+        complete = bool(declared) and not unchecked
         si_pass = complete and not violations
         verdict = (
             (f"{summary['errors']} error(s), {summary['warnings']} warning(s) across "
              f"{len(declared)} SI class(es)."
-             + (" worst: " + " | ".join(worst) if worst else " Declared SI checks are clean."))
+             + (" worst: " + " | ".join(worst) if worst else
+                " Declared SI checks are clean." if complete else "")
+             + (f" INCOMPLETE, {len(unchecked)} not checked: " + " | ".join(unchecked[:5])
+                if unchecked else ""))
             if declared else
             "INCOMPLETE: no SI rules declared — no signal-integrity pass can be claimed; "
             "declare match groups / termination / rise time with ecad_set_net_class first.")
@@ -1639,7 +1375,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
             "errors": summary["errors"], "warning_count": summary["warnings"],
             "verdict": verdict,
             "violations": lines, "by_rule": summary["groups"],
-            "match_report": res["match_report"],
+            "match_report": res["match_report"], "impedance": res["impedance"],
+            "unchecked": unchecked,
             "si_classes": declared,
             "limitations": res["limitations"],
             "warnings": worst[:3] + ([] if declared else ["no SI rule classes declared"]),

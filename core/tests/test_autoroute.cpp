@@ -168,3 +168,23 @@ TEST_CASE("autoroute: a finer grid that misses the pad centres still gets out of
     const json checks = run_drc(apply_route(b, res));
     CHECK_MESSAGE(checks.empty(), checks.dump());
 }
+
+TEST_CASE("autoroute: a track keeps the larger clearance of a neighbour's net class") {
+    json b = chudware::ecad::schema::new_board("hv");
+    b["net_classes"]["hv"] = json{{"clearance", 1.5}, {"track_width", 0.3}};
+    b["nets"].push_back(json{{"name", "SIG"}, {"class", "default"}});
+    b["nets"].push_back(json{{"name", "HV"}, {"class", "hv"}});
+    b["outline"] = rect_outline(30.0, 20.0);
+    b["footprints"] = json::array({
+        fp("fp1", 5.0, 10.0, json::array({smd_pad("p1", 0.0, 0.0, "SIG")})),
+        fp("fp2", 25.0, 10.0, json::array({smd_pad("p2", 0.0, 0.0, "SIG")})),
+        // In the straight path, and another to route to.
+        fp("fp3", 15.0, 10.0, json::array({smd_pad("p3", 0.0, 0.0, "HV")})),
+        fp("fp4", 15.0, 16.0, json::array({smd_pad("p4", 0.0, 0.0, "HV")})),
+    });
+    const json res = autoroute(b, json{{"pitch", 0.25}});
+    INFO(res["report"].dump());
+    CHECK(res["report"]["routed"].size() == 2);
+    const json routed = apply_route(b, res);
+    CHECK_MESSAGE(clearance_errors(routed) == 0, run_drc(routed).dump());
+}

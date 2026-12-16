@@ -44,6 +44,7 @@ namespace fs = std::filesystem;
 #include "ecad/erc.h"
 #include "ecad/impedance.h"
 #include "ecad/kicad.h"
+#include "ecad/kicad_cli.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/netlist.h"
 #include "ecad/recipes.h"
@@ -783,8 +784,8 @@ json compile_field(json& doc, bool refresh_zone_fill = true) {
                                         : (doc.contains("zones") && doc["zones"].is_array()
                                                ? static_cast<int>(doc["zones"].size()) : -1);
         if (zfilled >= 0) out["stats"]["zones_filled"] = zfilled;
-        out["drc"] = run_drc(doc);
         out["ratsnest"] = ratsnest(doc);
+        out["drc"] = run_drc(doc, out["ratsnest"]);
         out["stats"]["nets"] = doc.contains("nets") && doc["nets"].is_array() ? doc["nets"].size() : 0;
         out["stats"]["unrouted"] = out["ratsnest"].size();
     }
@@ -1882,15 +1883,44 @@ json ecad_route_diff_pair(const std::string& doc_id, const std::string& net_p,
 }
 
 json ecad_fill_zones(const std::string& doc_id, const json& resolution, long base_revision) {
+    // KiCad's pours have priorities, pad settings and island rules our filler does not model,
+    // so KiCad fills a board that came with them. It runs outside the lock.
+    json kicad_zones;
+    {
+        EcadLock lk;
+        Session& s = require_session(doc_id);
+        if (!schema::is_board(s.doc))
+            throw OpError("invalid_op", "ecad_fill_zones requires a pcb document",
+                          {{"reason", "wrong doc kind"}, {"doc_id", doc_id}});
+        const json zones = s.doc.value("zones", json::array());
+        if (std::any_of(zones.begin(), zones.end(),
+                        [](const json& zone) { return zone.contains("kicad_extra"); })) {
+            kicad_zones = zones;
+            if (base_revision < 0) base_revision = s.revision;
+        }
+    }
+    if (!kicad_zones.is_null()) {
+        const json filled = ecad_kicad_fill(doc_id);
+        bool same = filled.size() == kicad_zones.size();
+        for (std::size_t i = 0; same && i < filled.size(); ++i)
+            same = filled[i].value("net", json()) == kicad_zones[i].value("net", json()) &&
+                   filled[i].value("layer", json()) == kicad_zones[i].value("layer", json());
+        if (!same)
+            throw OpError("kicad_error", "KiCad returned different pours; the fill is unchanged");
+        for (std::size_t i = 0; i < filled.size(); ++i)
+            kicad_zones[i]["filled_polys"] = filled[i]["filled_polys"];
+    }
+
     EcadLock lk;
     Session& s = require_session(doc_id);
-    if (!schema::is_board(s.doc))
-        throw OpError("invalid_op", "ecad_fill_zones requires a pcb document",
-                      {{"reason", "wrong doc kind"}, {"doc_id", doc_id}});
-
-    json filled_board = (resolution.is_number())
-                            ? fill_zones(s.doc, resolution.get<double>())
-                            : fill_zones(s.doc);
+    json filled_board;
+    if (!kicad_zones.is_null()) {
+        filled_board = s.doc;
+        filled_board["zones"] = std::move(kicad_zones);
+    } else {
+        filled_board = (resolution.is_number()) ? fill_zones(s.doc, resolution.get<double>())
+                                                : fill_zones(s.doc);
+    }
 
     // fill_summary (engine/ecad/rpc.py::_zone_fill_summary): zones, zones_filled,
     // polygons, copper_area_mm2 (abs shoelace, rounded to 4dp).
@@ -1909,6 +1939,7 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
     };
     int zones = 0, filled = 0, polys = 0;
     double area = 0.0;
+    json warnings = json::array();
     if (filled_board.contains("zones") && filled_board["zones"].is_array()) {
         zones = (int)filled_board["zones"].size();
         for (const json& z : filled_board["zones"]) {
@@ -1916,6 +1947,12 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
                                  ? z["filled_polys"]
                                  : json::array();
             if (!fp.empty()) ++filled;
+            else
+                warnings.push_back("zone " + z.value("id", std::string()) + " (net " +
+                                   z.value("net", json()).dump() + ", " +
+                                   z.value("layer", std::string()) +
+                                   ") has no copper: nothing of it is left inside the board "
+                                   "outline and clear of other nets");
             polys += (int)fp.size();
             for (const json& poly : fp) area += poly_area(poly);
         }
@@ -1925,7 +1962,7 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
     json summary = {{"zones", zones}, {"zones_filled", filled}, {"polygons", polys},
                     {"copper_area_mm2", rounded}};
 
-    json resp = swap_doc_locked(s, filled_board, base_revision, json::array(), false);
+    json resp = swap_doc_locked(s, filled_board, base_revision, warnings, false);
     resp["fill_summary"] = summary;
     resp["doc_id"] = doc_id;
     return resp;

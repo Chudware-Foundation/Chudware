@@ -25,8 +25,8 @@ from services.installer.wheelhouse import WheelhouseError, pip_environment
 
 BASE = str(Path(sys._base_executable).absolute())
 SOURCE = {"repository": "https://github.com/can1357/oh-my-pi.git", "repository_commit": "67e3ac158b31c811b126d7e0e201ce62c60001b7"}
-PUBLIC_BACKEND_SHA256 = "29b23c360f22f414dc7336bb39178cc7bcbf6021ed2733cde173f09dba19abb3"
-PUBLIC_BACKEND_URL = "https://files.pythonhosted.org/packages/5d/40/e1e72872c6354b306daef1703549e8e83b4d43cfea356311bf722a043752/setuptools-83.0.0-py3-none-any.whl"
+PUBLIC_BACKEND_SHA256 = "5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9"
+PUBLIC_BACKEND_URL = "https://files.pythonhosted.org/packages/18/02/b4bbb90f8f29e334898ff45c6d9b1fffaa6f378017052b3023a06262b5f7/setuptools-84.1.0-py3-none-any.whl"
 
 
 def _archive(path, extra=(), *, dynamic=False):
@@ -52,7 +52,7 @@ def _inputs(directory):
     archive = directory / "source.tar"
     _archive(archive)
     backend = directory / "backend"
-    entry = _wheel(backend, "setuptools", "83.0.0")
+    entry = _wheel(backend, "setuptools", "84.1.0")
     review = {"schema": builder.BUILD_SCHEMA,
               "approval": {"decision": "approved", "reference": "disposable inert source/toolchain fixture review"},
               "source_archive_sha256": preparation._digest(archive), "source_subdirectory": "sdk/python/omp-rpc",
@@ -169,7 +169,7 @@ def test_source_extraction_normalizes_file_modes_and_epoch_without_importing_sou
 @pytest.mark.parametrize("dependency", ["unreviewed-backend>=1", "unreviewed-backend @ https://fixture.invalid/package.whl"])
 def test_backend_closure_rejects_unreviewed_mandatory_dependencies_before_execution(tmp_path, dependency):
     backend = tmp_path / "backend"
-    entry = _wheel(backend, "setuptools", "83.0.0", dependencies=(dependency,),
+    entry = _wheel(backend, "setuptools", "84.1.0", dependencies=(dependency,),
                    files={"setuptools/poison.py": "raise AssertionError('unapproved backend must not import')\n"})
     with pytest.raises(WheelhouseError, match="mandatory dependency closure"):
         builder._backend_identity(backend / builder.BACKEND_FILENAME, entry, preparation.target_context())
@@ -189,13 +189,13 @@ def test_builder_refuses_output_replacement_before_backend_execution(tmp_path):
 def test_real_reviewed_public_backend_build_is_reproducible_and_remains_unapproved(tmp_path):
     provided = os.environ.get("CHUDWARE_TEST_SETUPTOOLS_WHEEL")
     if not provided:
-        pytest.skip("operator must supply independently hashed setuptools83 wheel offline; no download fallback")
+        pytest.skip("operator must supply independently hashed setuptools84 wheel offline; no download fallback")
     backend = Path(provided)
     assert backend.name == builder.BACKEND_FILENAME
     assert preparation._digest(backend) == PUBLIC_BACKEND_SHA256
     args, review = _inputs(tmp_path)
     args.wheel_directory = backend.parent
-    review["backend_wheel"] = {"filename": builder.BACKEND_FILENAME, "name": "setuptools", "version": "83.0.0",
+    review["backend_wheel"] = {"filename": builder.BACKEND_FILENAME, "name": "setuptools", "version": "84.1.0",
                                "sha256": PUBLIC_BACKEND_SHA256, "source": {"kind": "archive", "url": PUBLIC_BACKEND_URL}}
     _rewrite(args, review)
     first = _cli(args)

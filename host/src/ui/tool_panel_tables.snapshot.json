@@ -270,6 +270,7 @@
    "ecad_run_hostcheck",
    "ecad_run_pdn",
    "ecad_run_sicheck",
+   "ecad_set_board_specs",
    "ecad_set_net_class",
    "ecad_simulate",
    "ecad_stackup_solve",
@@ -826,8 +827,8 @@
   "ecad_bom": "Generate a schematic BOM as ``csv`` or ``json``; optionally write it to ``path``.",
   "ecad_bus": "Add a named bus polyline. ``points`` is ``[[x,y], ...]`` with at least two points.",
   "ecad_bus_entry": "Add a bus entry at ``(x,y)``; ``bus`` names its bus and ``member`` one expanded net.",
-  "ecad_check_diff_impedance": "Compute the differential impedance (Z_diff) of an edge-coupled differential pair on the active board and compare it to a target (default …",
-  "ecad_check_impedance": "Compute the characteristic impedance (Z0) and one-way propagation delay for a routed trace on the active board, and compare it to a target …",
+  "ecad_check_diff_impedance": "Differential impedance along the WHOLE routed pair, from a 2D field solver.",
+  "ecad_check_impedance": "Single-ended impedance of EVERY routed segment of a net, from a 2D field solver.",
   "ecad_delete": "Delete any schematic entity by id, or delete a symbol by reference designator.",
   "ecad_design": "Autonomous ECAD design: natural-language request -> verified schematic + simulation.",
   "ecad_edit_symbol": "Edit a placed symbol by reference designator (``R1``) or internal id (``s1``).",
@@ -860,6 +861,7 @@
   "ecad_run_hostcheck": "Run the MCU/FPGA host-board rule pack on the active board — the device-level checks that brick a host board even when DRC/ERC are clean.",
   "ecad_run_pdn": "DC power-delivery (IR-drop) analysis of the active board's power-net copper.",
   "ecad_run_sicheck": "Run the high-speed / signal-integrity rule pack on the active board: length-match groups (per-net deltas vs the group median), diff-pair …",
+  "ecad_set_board_specs": "Enter the board house and material figures every PCB check and impedance solve uses.",
   "ecad_set_net_class": "Declare/extend a net class on the active board and assign nets to it — THE declaration path for high-speed SI rules (match groups …",
   "ecad_simulate": "Build the netlist -> SPICE circuit -> run the simulator, and return the KEY results with a plain-English reading.",
   "ecad_stackup_solve": "Solve a controlled-impedance layer stackup + the trace geometries that hit each impedance target, from a fab-capability profile — then wire …",
@@ -1442,7 +1444,7 @@
    "timeout_s": 180
   },
   "cam_extract": {
-   "prompt_note": "Reads the CURRENT part (build/open one first) unless path= is given. kind='holes' feeds drill geometry, 'stock' feeds cam_add_setup.",
+   "prompt_note": "Reads the CURRENT part (build/open one first) unless path= is given. kind='holes' feeds drill geometry, 'pockets' feeds pocket2d/adaptive2d (z = floor = heights.bottom), 'stock' feeds cam_add_setup.",
    "timeout_s": 180
   },
   "cam_generate": {
@@ -1764,7 +1766,7 @@
    "prompt_note": "Both nets must already be routed. To CHANGE geometry toward a target, solve first with ecad_stackup_solve — this only measures."
   },
   "ecad_check_impedance": {
-   "prompt_note": "Omit net_or_ref to scan all routed nets for controlled-impedance candidates. Same IPC-2141A models ecad_stackup_solve inverts, so solved traces read back on-target."
+   "prompt_note": "Solves every routed segment; omit net_or_ref to scan all nets. Passes only with filled plane copper under the trace. Enter the fab's Er, mask and etch with ecad_set_board_specs."
   },
   "ecad_delete": {
    "prompt_note": "Delete a schematic entity by internal id, or a symbol by ref. Exact dialect: ecad_delete(id_or_ref='w3'|'R1', doc_id=''). Use render_schematic_ascii's index rather than guessing ids. Next: read the returned net/ERC delta and re-render."
@@ -1777,7 +1779,7 @@
    "prompt_note": "Edit in place by ref or symbol id; omitted slots stay unchanged. Exact dialect: ecad_edit_symbol(ref_or_id, value=None, ref=None, footprint=None, dnp=None, in_bom=None, on_board=None, datasheet=None, unit=None, angle=None, mirror=None, x=None, y=None, fields=None, doc_id=''). Next: ecad_status and read the returned pin/net/ERC readback."
   },
   "ecad_export": {
-   "prompt_note": "KiCad CLI generates fabrication outputs and STEP. Use ecad_export(kind='gerber', path=..., opts=None) after checking the board; opts passes export options through to KiCad."
+   "prompt_note": "KiCad CLI generates fabrication outputs and STEP. Use ecad_export(kind='gerber', path=..., opts=None); fabrication kinds run DRC and DFM first and are refused on errors. allow_errors=True only when the user accepts them."
   },
   "ecad_fill_zones": {
    "prompt_note": "Fill copper zones after routing and re-run after copper edits. KiCad's DRC also refills zones for its check."
@@ -1848,7 +1850,7 @@
    "prompt_note": "Hand-routes the nets ecad_autoroute reported as failed. Needs from_ref/from_pad/to_ref/to_pad. The net is READ off the pads — pads on different nets are refused, never shorted. Width comes from the ecad_stackup_solve net class unless you pass width. Set to_layer to change layer and it inserts a via. Real tracks, so ecad_run_drc sees them."
   },
   "ecad_run_dfm": {
-   "prompt_note": "Fab-readiness pass once DRC is clean; fix courtyard_overlap first, then drill_min. Advisory — warnings never block editing."
+   "prompt_note": "Fab-readiness pass once DRC is clean; fix courtyard_overlap first, then drill_min. Set the board house first with ecad_set_board_specs; `unchecked` entries are not passes."
   },
   "ecad_run_drc": {
    "prompt_note": "KiCad CLI runs the authoritative board DRC. Inspect its violations and pair it with ecad_run_dfm before export."
@@ -1864,7 +1866,10 @@
    "timeout_s": 180
   },
   "ecad_run_sicheck": {
-   "prompt_note": "Fires only from ecad_set_net_class declarations — declare match/skew/termination first or nothing runs. Heuristics, not a field solver."
+   "prompt_note": "Fires only from ecad_set_net_class declarations — declare z0_target/rise_time/match/skew/termination first or nothing runs. `unchecked` entries mean incomplete, not passed."
+  },
+  "ecad_set_board_specs": {
+   "prompt_note": "Call before routing with the board house and any Er, loss tangent, copper, mask or etch figures it publishes; every DRC, DFM and impedance check then uses them. Never invent figures."
   },
   "ecad_set_net_class": {
    "prompt_note": "THE SI-rule declaration path (params merge additively, same schema ecad_stackup_solve writes); ecad_run_sicheck reads these classes."

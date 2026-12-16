@@ -4730,6 +4730,7 @@ def test_live_keyless_revocation_reaches_child_policy_before_next_turn(monkeypat
 
 
 _CAD_LOADS_RUNTIME_FIXTURE = r'''
+import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { rename, unlink } from "node:fs/promises";
 import { getBundledModels } from "@oh-my-pi/pi-catalog/models";
 
@@ -4738,6 +4739,26 @@ async function respond(value) {
   await Bun.write(report + ".tmp", JSON.stringify(value));
   await rename(report + ".tmp", report);
 }
+
+// A turn whose provider stream is replaced in-process: OMP 19.7 holds a session's prompt
+// and tool definitions only once a request sent them and its reply wrote the prompt cache.
+const completeTurn = async (session, reply) => {
+  const { streamFn } = session.agent;
+  session.agent.streamFn = () => {
+    const stream = new AssistantMessageEventStream();
+    queueMicrotask(() => stream.push({ type: "done", reason: "stop", message: reply }));
+    return stream;
+  };
+  try {
+    await session.agent.prompt({ role: "user", content: [{ type: "text", text: "fixture request" }],
+      timestamp: Date.now() });
+  } finally { session.agent.streamFn = streamFn; }
+  const last = session.agent.state.messages.findLast(message => message.role === "assistant");
+  if (last?.stopReason !== "stop") throw new Error(`fixture turn failed: ${last?.errorMessage ?? "no reply"}`);
+};
+// OMP 19.7 replaced refreshBaseSystemPrompt with a forced head fold.
+const rebuildPrompt = session => typeof session.forceHeadFold === "function"
+  ? session.forceHeadFold() : session.refreshBaseSystemPrompt();
 
 export default function (pi) {
   pi.on("session_start", async (_event, ctx) => {
@@ -4751,7 +4772,7 @@ export default function (pi) {
       if (!model) throw new Error("prefix-binding model unavailable in bundled registry");
       if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error("fixture auth unavailable");
       session.agent.setModel(model);
-      await session.refreshBaseSystemPrompt();
+      await rebuildPrompt(session);
     }
     let busy = false;
     ctx.setInterval(() => {
@@ -4779,22 +4800,24 @@ export default function (pi) {
             const manager = session.sessionManager;
             const model = session.agent.state.model;
             if (!model?.thinking?.prefixBinding) throw new Error("prefix binding not active");
-            await session.refreshBaseSystemPrompt();
+            await rebuildPrompt(session);
             session.agent.promptCacheKey = "fixture-cache-affinity";
             const prompt = session.baseSystemPrompt;
             let digest = BigInt(prompt.length);
             for (const block of prompt) digest = Bun.hash.wyhash(block, digest);
+            const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 4096, totalTokens: 4096,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+            await completeTurn(session, { role: "assistant", api: model.api, provider: model.provider, model: model.id,
+              content: [{ type: "text", text: "fixture" }], usage, stopReason: "stop", timestamp: Date.now() });
             const user = { role: "user", content: [{ type: "text", text: "fixture request" }], timestamp: Date.now() };
             const reply = { role: "assistant", api: model.api, provider: model.provider, model: model.id,
               content: [{ type: "thinking", thinking: "fixture", thinkingSignature: "fixture-signature" },
                 { type: "toolCall", id: "fixture-enable", name: "enable_tools", arguments: { tools: ["cad_guide"] } }],
-              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-              stopReason: "toolUse", timestamp: Date.now() };
+              usage, stopReason: "toolUse", timestamp: Date.now() };
             manager.appendMessage(user);
             manager.appendCustomEntry("system-prompt-digest", digest.toString(16));
             manager.appendMessage(reply);
-            session.agent.replaceMessages([user, reply]);
+            session.agent.replaceMessages([...session.agent.state.messages, user, reply]);
             await manager.flush();
             result = { id: manager.getSessionId(), file: manager.getSessionFile(), cwd: manager.getHeader()?.cwd };
           } else if (command.action === "prefix_snapshot") {
@@ -5031,20 +5054,21 @@ try:
                 child_prefix = journal(child_path)
 
                 foreign = open_session(host, "foreign-fork", str(child_path), tenant="other-tenant")
+                # Another credential owner inherits nothing. It may enable tools for its own
+                # live session, but neither reads nor rewrites the saved selection.
                 assert "cad_guide" not in active(foreign)
-                try:
-                    probe("call", "enable_tools", {"tools": ["cad_guide"]})
-                except RuntimeError:
-                    pass
-                else:
-                    raise AssertionError("another credential owner claimed inherited fork tools")
-                assert "cad_guide" not in active(foreign)
+                loaded = probe("call", "enable_tools", {"tools": ["add_features"]})
+                assert loaded["details"]["ok"] is True
+                assert "cad_guide" not in loaded["details"]["enabled"]
+                assert "add_features" in active(foreign) and "cad_guide" not in active(foreign)
                 assert journal(child_path) == child_prefix
                 host._release_live_session(foreign)
                 assert host.release_session("foreign-fork")["released"]
 
                 fork = open_session(host, "fork", str(child_path))
-                assert "cad_guide" in active(fork)
+                selected = active(fork)
+                assert "cad_guide" in selected
+                assert "add_features" not in selected, "another owner's session choice was saved"
                 loaded = probe("call", "enable_tools", {"tools": ["add_features"]})
                 assert loaded["details"]["ok"] is True
                 assert {"cad_guide", "add_features"} <= active(fork)
@@ -5054,13 +5078,10 @@ try:
                 claimed_prefix = journal(child_path)
                 wrong = open_session(host, "wrong-fork", str(child_path))
                 assert not ({"cad_guide", "add_features"} & active(wrong))
-                try:
-                    probe("call", "enable_tools", {"tools": ["cad_guide"]})
-                except RuntimeError:
-                    pass
-                else:
-                    raise AssertionError("another conversation claimed the same fork journal")
-                assert not ({"cad_guide", "add_features"} & active(wrong))
+                loaded = probe("call", "enable_tools", {"tools": ["cad_guide"]})
+                assert loaded["details"]["ok"] is True
+                assert "add_features" not in loaded["details"]["enabled"]
+                assert "cad_guide" in active(wrong) and "add_features" not in active(wrong)
                 assert journal(child_path) == claimed_prefix
                 assert journal(child_path).startswith(child_prefix)
                 assert journal(path) == parent_bytes

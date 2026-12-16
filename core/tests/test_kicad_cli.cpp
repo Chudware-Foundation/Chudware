@@ -302,3 +302,26 @@ TEST_CASE("KiCad output refuses an existing destination symlink") {
                                  {"path", target.string()}}), OpError);
     CHECK(contents(marker) == "not an export");
 }
+
+TEST_CASE("pours from KiCad are refilled by KiCad, keeping their priorities and the file") {
+    const fs::path demo = demos() / "stickhub";
+    if (!available(demo / "StickHub.kicad_pcb")) return;
+    Fixture fixture;
+    const auto board = fixture.copy_project(demo) / "StickHub.kicad_pcb";
+    const auto before = contents(board);
+    const auto opened = ecad_open(board.string());
+    const auto id = opened.at("doc_id").get<std::string>();
+    const auto filled = ecad_fill_zones(id, nullptr, -1);
+    ecad_close(id);
+    const auto& zones = opened["tree"]["zones"];
+    const auto& poured = filled["tree"]["zones"];
+    REQUIRE(zones.size() == poured.size());
+    REQUIRE(!zones.empty());
+    for (std::size_t i = 0; i < zones.size(); ++i) {
+        CAPTURE(i);
+        CHECK(poured[i]["net"] == zones[i]["net"]);
+        CHECK(poured[i]["filled_polys"].empty() == zones[i]["filled_polys"].empty());
+    }
+    CHECK(filled["fill_summary"]["zones_filled"].get<int>() > 0);
+    CHECK(contents(board) == before);
+}

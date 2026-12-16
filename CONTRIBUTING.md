@@ -16,7 +16,7 @@ participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 ## Pull requests
 
 Use a separate, scoped feature branch and pull request for each change. Name branches
-for the work, for example `feature/supplier-quoting`. Split unrelated work into separate
+for the work, for example `feat/supplier-quoting`. Split unrelated work into separate
 branches and pull requests.
 
 Never credit an AI model, provider, or harness in any contribution. This includes
@@ -33,7 +33,12 @@ The exception never permits attribution.
 3. Add or update tests for the behavior you change, and update the docs that describe it.
 4. Run the checks below and make sure they pass.
 5. Open the pull request with a description of what changed and why, and link the issue it
-   addresses.
+   addresses. Include screenshots of the running app for anything that changes on screen.
+
+All changes, including those written by AI agents, go through a reviewed pull request rather than
+a direct push to `master`. Agents also follow
+[Submitting changes](AGENTS.md#submitting-changes), which covers branches, worktrees and where
+screenshots go.
 
 ## Development setup
 
@@ -199,9 +204,12 @@ the notices that ship with the app are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_N
   dependency.
 - **In-process only when license-compatible.** Linked or imported dependencies must be
   permissively licensed, or LGPL linked dynamically (as for OCCT).
-- **Copyleft tools stay out of process.** GPL and AGPL tools are invoked as user-installed
-  subprocesses and are never linked, imported in-process, vendored, or bundled; when such a
-  tool is missing, the feature that needs it degrades gracefully.
+- **Copyleft tools stay out of process.** GPL and AGPL tools run as separate programs and
+  are never linked, imported in-process, or copied into the source tree. Releases ship them
+  as separate, unmodified programs with their license text and corresponding source.
+- **Releases are one-click and complete.** Every installer carries what its features need,
+  so users never have to find a dependency. See
+  [Releases](AGENTS.md#releases-one-click-install-everything-included).
 - **Excluded stays excluded.** A dependency the ledger marks excluded is not used.
 
 If a dependency's license is unclear, raise it in the pull request before relying on it.

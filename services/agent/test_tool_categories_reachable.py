@@ -220,8 +220,8 @@ class TestPreviouslyUnreachableAdvertisedTools:
     def test_curated_ecad_pack_survives_the_expand_cap(self):
         """No ``family:ecad`` token, and every entry survives resolve_categories.
 
-        The ecad family is 67 tools against ``CATEGORY_EXPAND_CAP`` (40) and the trim is
-        alphabetical, so a family token made reachability depend on where the cut landed:
+        The trim to ``CATEGORY_EXPAND_CAP`` is alphabetical and the ecad family is about as
+        large, so a family token made reachability depend on where the cut landed:
         adding the thermal trio evicted ``ecad_to_3d``/``ecad_update_from_sch``, then
         ``ecad_sweep``/``ecad_thermal_handoff``, then ``ecad_set_net_class``/
         ``ecad_stackup_solve``. Re-introducing the token restarts that cascade.

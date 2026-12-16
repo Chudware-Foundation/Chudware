@@ -12,9 +12,7 @@
 
 #ifndef _WIN32
 #include <dlfcn.h>  // dladdr: locate the loaded libchudware module
-#include <cstdint>
 #include <cstdlib>
-#include <fstream>
 #include <string>
 #endif
 
@@ -253,30 +251,12 @@ std::filesystem::path loaded_module_dir() {
     }
     return {};
 #else
+    fs::path module = chudware::platform::mappedModulePath(
+        reinterpret_cast<const void*>(&loaded_module_dir));
     Dl_info info;
-    if (!::dladdr(reinterpret_cast<void*>(&loaded_module_dir), &info) || !info.dli_fname)
-        return {};
-    fs::path module(info.dli_fname);
-#  if defined(__linux__)
-    // The packaged engine is dlopen'd through /proc/self/fd/N and N is closed afterwards, so
-    // dladdr reports that stale spelling; the memory map still names the real library.
-    if (module.string().rfind("/proc/self/fd/", 0) == 0) {
-        module.clear();
-        const auto address = reinterpret_cast<std::uintptr_t>(&loaded_module_dir);
-        std::ifstream maps("/proc/self/maps");
-        std::string line;
-        while (std::getline(maps, line)) {
-            char* end = nullptr;
-            const std::uintptr_t first = std::strtoull(line.c_str(), &end, 16);
-            if (!end || *end != '-') continue;
-            const std::uintptr_t last = std::strtoull(end + 1, &end, 16);
-            if (address < first || address >= last) continue;
-            const std::size_t slash = line.find('/');
-            if (slash != std::string::npos) module = line.substr(slash);
-            break;
-        }
-    }
-#  endif
+    if (module.empty() &&
+        ::dladdr(reinterpret_cast<void*>(&loaded_module_dir), &info) && info.dli_fname)
+        module = info.dli_fname;
     // dladdr names the main executable by its exec string, which may be relative.
     if (module.empty() || !module.is_absolute()) return {};
     return module.parent_path();

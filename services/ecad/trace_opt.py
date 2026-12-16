@@ -22,7 +22,7 @@ from typing import Any
 
 from services.ecad import drc
 from services.ecad import schema
-from services.ecad.impedance import _stackup_geometry, track_impedance
+from services.ecad.board_em import _Board, _points, net_impedance
 from services.ecad.stackup import StackupInfeasible, solve_se_width
 
 # --------------------------------------------------------------------------- constants
@@ -230,7 +230,7 @@ def _pass_impedance(board: dict, opts: dict, report: dict) -> None:
             report["skipped"].append(f"impedance:{net}:no_tracks")
             continue
         try:
-            cur = track_impedance(board, net)
+            cur = net_impedance(board, net)
         except ValueError:
             report["skipped"].append(f"impedance:{net}:no_geometry")
             continue
@@ -243,12 +243,16 @@ def _pass_impedance(board: dict, opts: dict, report: dict) -> None:
             report["z0"][net]["tuned"] = False
             continue
 
-        layer = str(cur.get("layer") or tracks[0].get("layer") or "F.Cu")
-        geo = _stackup_geometry(board, layer)
+        # Solve on the cross-section most of the net runs over.
+        main = max(cur["segments"], key=lambda g: g["length_mm"])
+        index = _Board(board)
+        points = next(p for p in (_points(t)[0] for t in tracks if t.get("layer") == main["layer"])
+                      if len(p))
+        section = index.section(main["layer"], index.references(main["layer"], points))
+        section["coplanar"] = tuple(g or 0.0 for g in main["ground_gap_mm"])
         try:
             new_w = solve_se_width(
-                target, geo["kind"], geo["h"], geo["t"], geo["er"],
-                min_trace=min_trace, max_trace=float(opts.get("max_trace", 5.0)),
+                target, section, min_trace=min_trace, max_trace=float(opts.get("max_trace", 5.0)),
             )
         except StackupInfeasible as e:
             report["skipped"].append(f"impedance:{net}:infeasible:{e.binding}")
@@ -280,7 +284,7 @@ def _pass_impedance(board: dict, opts: dict, report: dict) -> None:
             continue
 
         try:
-            z_after = float(track_impedance(board, net)["z0"])
+            z_after = float(net_impedance(board, net)["z0"])
         except ValueError:
             z_after = z0
         report["z0"][net]["after"] = z_after
@@ -547,7 +551,7 @@ def _pad_terminals(board: dict) -> list[dict]:
         if not net:
             continue
         at = _pt(v.get("at", [0, 0]))
-        layers = set(v.get("layers") or ["F.Cu", "B.Cu"])
+        layers = set(schema.via_copper_layers(v, all_cu))
         dia = float(v.get("diameter", 0.8))
         out.append({
             "id": v.get("id", "via"),

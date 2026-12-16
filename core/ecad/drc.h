@@ -34,11 +34,17 @@ struct Shape {
 // capsule chains, sorted by item_id.
 std::vector<Shape> copper_shapes(const nlohmann::json& board);
 
+// The Edge.Cuts outline as line segments, curves tessellated.
+std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>> outline_segments(
+    const nlohmann::json& board);
+
 // net helpers
 bool same_net(const nlohmann::json& a, const nlohmann::json& b);
 
 // run_drc(board) -> deterministic sorted list of violations. Never raises.
 nlohmann::json run_drc(const nlohmann::json& board);
+// The same, with the board's ratsnest already at hand.
+nlohmann::json run_drc(const nlohmann::json& board, const nlohmann::json& airwires);
 
 // ratsnest(board) -> deterministic list of {net, p1, p2} airwires.
 nlohmann::json ratsnest(const nlohmann::json& board);
