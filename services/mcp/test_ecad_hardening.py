@@ -274,6 +274,70 @@ def test_terminal_job_retention_has_a_hard_count_bound() -> None:
 # --------------------------------------------------------------------------- heavy-tool fallback
 
 
+def test_autoroute_hands_off_during_recovery_before_running(monkeypatch) -> None:
+    """A slow preflight snapshot must neither hold up the caller nor race routing."""
+    tools = _tools()
+    _call(tools, "ecad_new_pcb", name="SlowRecovery")
+    session = et._get_pcb(None)
+    entered = et._threading.Event()
+    release = et._threading.Event()
+    events = []
+
+    def snapshot(board):
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("caller did not regain control during recovery")
+        events.append("saved")
+        return True
+
+    def route(board, method, params):
+        events.append(method)
+        return {"ok": True}
+
+    monkeypatch.setattr(et, "_ECAD_HEAVY_BUDGET_S", 1.0)
+    monkeypatch.setattr(esess, "iter_sessions", lambda: [session])
+    monkeypatch.setattr(eauto, "is_enabled", lambda: True)
+    monkeypatch.setattr(eauto, "autosave_session", snapshot)
+    monkeypatch.setattr(esess, "mutate_rpc", route)
+    receipt = {}
+    try:
+        receipt = _call(tools, "ecad_autoroute")
+        assert entered.wait(1)
+        assert receipt.get("status") == "running"
+        assert _get_job(receipt["job_id"])["status"] == "running"
+        assert not events
+    finally:
+        release.set()
+        deadline = time.monotonic() + 2
+        while receipt.get("job_id") and time.monotonic() < deadline:
+            if _get_job(receipt["job_id"])["status"] in ("done", "error"):
+                break
+            time.sleep(0.01)
+    assert _get_job(receipt["job_id"])["status"] == "done"
+    assert events == ["saved", "ecad_autoroute"]
+
+
+def test_clear_routing_refuses_a_board_edited_during_recovery(monkeypatch) -> None:
+    tools = _tools()
+    _call(tools, "ecad_new_pcb", name="EditedDuringRecovery")
+    pcb = et._get_pcb(None)
+    pcb.doc.setdefault("nets", []).append({"name": "CLK", "class": "default"})
+    esess.swap_doc(pcb, pcb.doc)
+
+    def add_track(y):
+        esess.apply_ops(pcb, pcb.revision, [{
+            "op": "pcb_add_track", "kind": "segment", "net": "CLK", "layer": "F.Cu",
+            "p1": [5, y], "p2": [15, y], "width": 0.2,
+        }])
+
+    add_track(5)
+    monkeypatch.setattr(et, "_autosave_all_open_ecad", lambda: add_track(10))
+    result = _call(tools, "ecad_autoroute", clear_existing=True)
+    assert not result["ok"]
+    assert result["code"] == "stale_revision"
+    assert len(esess.get_session(pcb.doc_id).doc["tracks"]) == 2
+
+
 def test_autoroute_overrun_returns_clean_message() -> None:
     """A router overrun returns a job and the test drains that worker before teardown."""
     tools = _tools()

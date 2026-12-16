@@ -4,6 +4,7 @@
 #include "ecad/drc.h"
 #include "ecad/dfm.h"
 #include "ecad/kicad.h"
+#include "ecad/ops.h"
 #include "ecad/schema.h"
 #include "ecad/session.h"
 #include "ecad/zonefill.h"
@@ -987,4 +988,53 @@ TEST_CASE("a KiCad outline with rounded corners closes, and its pour fills") {
     }
     CHECK(std::abs(area) / 2.0 > 170.0);  // 20 x 10 less the edge gap
     CHECK(std::abs(area) / 2.0 < 200.0);
+}
+
+TEST_CASE("overlapping pours never tie, so KiCad keeps the small one") {
+    auto add = [](const std::string& net, const json& polygon) {
+        return json{{"op", "pcb_add_zone"}, {"net", net}, {"layer", "F.Cu"}, {"polygon", polygon}};
+    };
+    const json plane = {{0, 0}, {30, 0}, {30, 20}, {0, 20}};
+    const json small = {{8, 6}, {16, 6}, {16, 12}, {8, 12}};
+    const json smaller = {{9, 7}, {12, 7}, {12, 10}, {9, 10}};
+    auto priority = [](const json& b, int i) { return b["zones"][i].value("priority", 0); };
+
+    json b = apply_ops(board(), json::array({add("A", smaller), add("VCC", small), add("GND", plane)}))["doc"];
+    CHECK(priority(b, 0) > priority(b, 1));
+    CHECK(priority(b, 1) > priority(b, 2));
+
+    // An order someone chose stays, and pours that are apart or share a net are left alone.
+    json chosen = add("GND", plane);
+    chosen["priority"] = 5;
+    b = apply_ops(board(), json::array({add("VCC", small), chosen}))["doc"];
+    CHECK(priority(b, 0) == 0);
+    CHECK(priority(b, 1) == 5);
+    b = apply_ops(board(), json::array({add("VCC", small), add("VCC", plane)}))["doc"];
+    CHECK(priority(b, 0) == 0);
+
+    chosen["priority"] = -1;
+    CHECK_THROWS(apply_ops(board(), json::array({chosen})));
+
+    b = apply_ops(board(), json::array({add("VCC", small), add("GND", plane)}))["doc"];
+    kicad::assign_uuids(b);
+    json reopened = kicad::import_kicad_pcb(kicad::write_kicad_pcb(b));
+    CHECK(priority(reopened, 0) == priority(b, 0));
+    CHECK(priority(reopened, 0) > priority(reopened, 1));
+    reopened["zones"][0]["priority"] = 7;
+    CHECK(priority(kicad::import_kicad_pcb(kicad::write_kicad_pcb(reopened)), 0) == 7);
+}
+TEST_CASE("a pour keeps clear of copper kept from KiCad") {
+    json b = board();
+    auto kicad_zone = zone("z1", "GND", 0, 0, 10, 10);
+    kicad_zone["kicad_extra"] = json::array();
+    kicad_zone["filled_polys"] = json::array({{{1, 1}, {6, 1}, {6, 6}, {1, 6}}});
+    auto ours = zone("z2", "VCC", 3, 3, 9, 9);
+    ours["priority"] = 1;
+    b["zones"] = json::array({kicad_zone, ours});
+    const json poured = fill_zones(b, 0.1, true);
+    CHECK(poured["zones"][0] == kicad_zone);
+    CHECK(filled_at(poured["zones"][1]["filled_polys"], 8.05, 8.05));
+    CHECK_FALSE(filled_at(poured["zones"][1]["filled_polys"], 5.05, 5.05));
+    CHECK_FALSE(has_rule(run_drc(poured), "zone_clearance"));
+    CHECK(zone_short(poured).empty());
 }
