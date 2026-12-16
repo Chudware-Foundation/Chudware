@@ -155,4 +155,9 @@ the in-house canvas is a read-only preview, not an op-submitting editor.
 The default is 0. On native boards, higher priorities fill first and ties use board
 order. On the same layer, different nets keep the largest applicable board, net-class
 or zone clearance. Refilling discards old copper before applying these rules.
+Adding a zone, or changing its net, layer, outline or priority, raises priorities where it
+would tie with an overlapping zone of another net: the smaller zone goes on top, because KiCad
+settles a tie in its own order. A warning names each other zone raised this way, and the zone
+itself when its op gave a priority. Zones without a net are left out.
+On a board with KiCad zones, copper stays as `ecad_fill_zones` left it through other edits, undo and redo.
 Gerber, ODB++ and IPC-2581 export refuse touching different-net pours with `invalid_op`.

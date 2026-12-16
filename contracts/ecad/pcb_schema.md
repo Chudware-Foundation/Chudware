@@ -98,6 +98,10 @@ Zone:  {"id":"z1","net":"GND","layer":"F.Cu","polygon":[[x,y],...],
         "thermal":{"gap":0.3,"spoke_width":0.3},"filled_polys":[[...]]}   // filled_polys cached by compile
 ```
 
+A KiCad zone that covers several copper layers is read as one Zone per layer, all with the same
+`uuid`, and saved as one zone again. A Zone edited away from the others is saved as its own zone.
+Rule areas and zones without copper are not Zones; they stay in `kicad.extra` and are saved unchanged.
+
 ## 6. Design rules
 
 ```json

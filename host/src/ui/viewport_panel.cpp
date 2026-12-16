@@ -2658,8 +2658,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         const float imgY0 = winTopY, imgY1 = winTopY + (float)vh;
         ImVec2 clr0(imgX0, imgY0), clr1(imgX1, imgY1);
         {
-            const float gut = ui::metrics::U(3.0f);
-            const float minSpan = ui::metrics::U(40.0f);
+            const float gut = ui::metrics::viewportGutter();
+            const float minSpan = ui::metrics::viewportMinSpan();
             const float le = ui::overlayColumnEdge(0);
             const float re = ui::overlayColumnEdge(1);
             const float tb = ui::docTabBandBottom();
@@ -2667,12 +2667,39 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             if (re > clr0.x && re < imgX1) clr1.x = re - gut;
             if (tb > imgY0 && tb < imgY1) clr0.y = tb + gut;
             clr1.y = imgY1 - gut;
-            if (clr1.x - clr0.x < minSpan) { clr0.x = imgX0; clr1.x = imgX1; }
-            if (clr1.y - clr0.y < minSpan) { clr0.y = imgY0; clr1.y = imgY1; }
+            // Both columns can hit their minimum widths before the model gets
+            // its preferred span. Keep a usable gap centered on the exposed
+            // canvas instead of fitting the part behind a panel.
+            const bool betweenColumns = st.activeWorkspace == AppState::Workspace::Model &&
+                                        le > imgX0 && re < imgX1 && re - le > 2.0f * gut;
+            if (!betweenColumns && clr1.x - clr0.x < minSpan) { clr0.x = imgX0; clr1.x = imgX1; }
+            if (clr1.y - clr0.y < minSpan && (!betweenColumns || clr1.y <= clr0.y)) {
+                clr0.y = imgY0;
+                clr1.y = imgY1;
+            }
         }
         s_clearMin = clr0;
         s_clearMax = clr1;
         const ImVec2 clrC((clr0.x + clr1.x) * 0.5f, (clr0.y + clr1.y) * 0.5f);
+        // Measure the view toolbar once for both the camera fit and the button
+        // hit boxes. Its pills wrap when the exposed strip gets too narrow.
+        const float huBtn = ui::metrics::px(22.0f), huGap = ui::metrics::px(2.0f);
+        const float huPadX = ui::metrics::px(3.0f), huPadY = ui::metrics::px(2.0f);
+        const float huMargin = ui::metrics::px(10.0f);
+        float hudRight = std::min(cr1.x, ImGui::GetWindowDrawList()->GetClipRectMax().x);
+        const float chatEdge = ui::overlayColumnEdge(1);
+        if (chatEdge > cr0.x && chatEdge < hudRight) hudRight = chatEdge;
+        const float hudLeft = std::max(cr0.x, ui::overlayColumnEdge(0)) + huMargin;
+        const float huRoom = hudRight - huMargin - hudLeft - 2.0f * huPadX;
+        constexpr int huCount = 8;
+        const int huCols = std::clamp((int)((huRoom + huGap) / (huBtn + huGap)), 1, huCount);
+        const int huRows = (huCount + huCols - 1) / huCols;
+        const float huWidth = huCols * huBtn + (huCols - 1) * huGap + 2.0f * huPadX;
+        const float huLeft = std::max(hudLeft, hudRight - huWidth - huMargin);
+        const float huHeight = huRows * huBtn + (huRows - 1) * huGap + 2.0f * huPadY;
+        const float huTop = std::max(cr0.y, ui::docTabBandBottom()) + ui::metrics::px(6.0f);
+        const bool toolsOverCenter = !inSketch && huLeft <= clrC.x &&
+                                     st.activeWorkspace == AppState::Workspace::Model;
         // Feed the adaptive quality ladder this frame's cadence (io.DeltaTime carries
         // the vsync-cliff signal the ladder keys on). No-op unless adaptive is enabled.
         renderer.noteFrame(ImGui::GetIO().DeltaTime * 1000.0f);
@@ -3097,13 +3124,18 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const float fullW = (float)vw, fullH = (float)vh;
             float frameX1 = clr1.x;
             const float legendW = ui::legendReserveWidth();
-            if (legendW > 0.0f && (clr1.x - legendW) - clr0.x >= ui::metrics::U(40.0f))
+            if (legendW > 0.0f && (clr1.x - legendW) - clr0.x >= ui::metrics::viewportMinSpan())
                 frameX1 = clr1.x - legendW;
             const float cw = frameX1 - clr0.x, ch = clr1.y - clr0.y;
             const float frameCx = (clr0.x + frameX1) * 0.5f;
             const float offX = 2.0f * (frameCx - (imgX0 + fullW * 0.5f)) / fullW;   // NDC, +right
             const float offY = 2.0f * (clrC.y - (imgY0 + fullH * 0.5f)) / fullH;   // px-down units
-            const float fitSide = std::min(cw, ch);
+            // Keep the same pivot for picks and zoom. A centered toolbar can
+            // cover the top of a fitted part, so inset symmetrically, leaving
+            // at least half the height for the model on very short screens.
+            const float inset = toolsOverCenter
+                ? std::clamp(huTop + huHeight - clr0.y, 0.0f, ch * 0.25f) : 0.0f;
+            const float fitSide = std::min(cw, ch - 2.0f * inset);
             const float scale = fitSide > 1.0f ? std::clamp(fullH / fitSide, 1.0f, 4.0f) : 1.0f;
             // Shift sign: drawCurrent moves the image by -shift in NDC (NDC y is up, screen y down).
             renderer.setFramingRegion(-offX, offY, scale);
@@ -5261,44 +5293,10 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             const auto& hpal = ui::palette;
             ImDrawList* hdl = ImGui::GetWindowDrawList();
             const float s   = ui::uiScale;
-            float btn = 22.0f * s, gap = 2.0f * s, padX = 3.0f * s, padY = 2.0f * s;
-
-            const int nHU = 8;
-            float barW = nHU * btn + (nHU - 1) * gap + padX * 2;
-            float barH = btn + padY * 2;
-            // Anchor LEFT of the pinned Copilot column — the raw cr1-relative anchor put the
-            // toolbar underneath the floating glass column, unreachable (visual-review fix).
-            // Right edge = min(viewport rect, draw-list clip rect, Copilot column edge). The
-            // viewport rect spans under the pinned columns while this window's clip rect ends at
-            // the visible viewport edge, so anchoring to cr1.x/column edge alone let the last pill
-            // be clipped (visual audit). Margin matches the left-side overlay margin (10*s).
-            float hudRight = std::min(cr1.x, hdl->GetClipRectMax().x);
-            {
-                const float e = ui::overlayColumnEdge(1);
-                if (e > cr0.x && e < hudRight) hudRight = e;
-            }
-            // Between narrow columns the pills wrap onto more rows instead of sliding under one.
-            const float hudLeft = std::max(cr0.x, ui::overlayColumnEdge(0)) + 10.0f * s;
-            const float hudRoom = hudRight - 10.0f * s - hudLeft - padX * 2.0f;
-            const int nCols = std::clamp((int)((hudRoom + gap) / (btn + gap)), 1, nHU);
-            const int nRows = (nHU + nCols - 1) / nCols;
-            barW = nCols * btn + (nCols - 1) * gap + padX * 2;
-            barH = nRows * btn + (nRows - 1) * gap + padY * 2;
-            float bx0  = hudRight - barW - 10.0f * s;
-            // Never let the toolbar slide under the FeatureManager column either (left clamp), so its
-            // icons can't overlap the pinned columns' text on any window width / panel size.
-            {
-                const float fe = ui::overlayColumnEdge(0);
-                if (fe > cr0.x && bx0 < fe + 10.0f * s) bx0 = fe + 10.0f * s;
-            }
-            float by0  = cr0.y + 6.0f * s;
-            // Drop the toolbar below the doc-tab file strip that overlays the top of the viewport, so
-            // the file display never clips over these buttons. docTabBandBottom() is the
-            // strip's live bottom edge in screen space (-1 when no strip this frame).
-            {
-                const float dtb = ui::docTabBandBottom();
-                if (dtb > by0) by0 = dtb + 6.0f * s;
-            }
+            const float btn = huBtn, gap = huGap, padX = huPadX, padY = huPadY;
+            const int nCols = huCols;
+            const float barW = huWidth, bx0 = huLeft;
+            const float by0 = huTop, barH = huHeight;
             auto huX = [&](int idx) { return bx0 + padX + (float)(idx % nCols) * (btn + gap); };
             auto huY = [&](int idx) { return by0 + padY + (float)(idx / nCols) * (btn + gap); };
 
@@ -6071,7 +6069,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             // can occupy around the hub, so the corner anchor keeps every chip inside the clear
             // rect. These are pixel values: metrics::U() is a 4-px grid unit and previously
             // multiplied them by 4, floating the triad ~200 px into the canvas.
-            const float L = ui::metrics::px(22.0f);
+            const float L = ui::metrics::px(toolsOverCenter ? 16.0f : 22.0f);
             const float labelOff = ui::metrics::px(10.0f);
             const float reach = L + labelOff + ui::metrics::px(8.0f);
             const float margin = ui::metrics::px(6.0f);
@@ -6284,17 +6282,11 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 const char* nm = kPlaneName[p];
                 ImVec2 ts = ImGui::CalcTextSize(nm);
                 // Keep the chip inside the clear region so it never shows through a glass pane,
-                // with a margin that clears the Copilot column's resize grip, and below the
-                // heads-up view toolbar row (drawn whenever this block runs: !inSketch) — the
-                // toolbar sits at docTabBandBottom + 6dp and is 26dp tall (22dp buttons + 2*2dp).
-                const float chipMargin = 10.0f * ui::uiScale;
-                float chipTop = clr0.y + chipMargin;
-                {
-                    const float dtb = ui::docTabBandBottom();
-                    const float huTop = dtb > clr0.y - 6.0f * ui::uiScale ? dtb + 6.0f * ui::uiScale
-                                                                          : clr0.y;
-                    chipTop = std::max(chipTop, huTop + 26.0f * ui::uiScale + chipMargin);
-                }
+                // below all rows of the view toolbar if there is room.
+                const float chipMargin = ui::metrics::px(10.0f);
+                const float lastY = clr1.y - chipMargin - ts.y - 6.0f;
+                const float chipTop = std::max(clr0.y + chipMargin,
+                                               std::min(lastY, huTop + huHeight + chipMargin));
                 float x0 = sp.x, y0 = sp.y;
                 if (x0 + ts.x + 12 > clr1.x - chipMargin) x0 = clr1.x - chipMargin - ts.x - 12;
                 if (x0 < clr0.x + chipMargin) x0 = clr0.x + chipMargin;

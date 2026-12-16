@@ -110,14 +110,16 @@ class BoardGeometryError(ValueError):
 
 
 def _arc_points(center, radius, a0_deg, a1_deg, segs=_ARC_SEGS):
-    """Polyline points along an arc from ``a0`` to ``a1`` (deg, CCW), inclusive of both ends."""
+    """Polyline points along an arc from ``a0`` to ``a1`` (deg), inclusive of both ends.
+
+    The sweep is signed, as the KiCad import and DRC have it: ``a1 < a0`` runs clockwise.
+    """
     cx, cy = float(center[0]), float(center[1])
     a0 = math.radians(float(a0_deg))
     a1 = math.radians(float(a1_deg))
-    # Sweep CCW; if a1 <= a0 treat as the short forward sweep.
-    if a1 <= a0:
+    if a1 == a0:  # no sweep given: a full circle
         a1 += 2 * math.pi
-    n = max(2, int(segs * (a1 - a0) / (2 * math.pi)) + 1)
+    n = max(2, int(segs * abs(a1 - a0) / (2 * math.pi)) + 1)
     return [(cx + radius * math.cos(a0 + (a1 - a0) * i / n),
              cy + radius * math.sin(a0 + (a1 - a0) * i / n)) for i in range(n + 1)]
 

@@ -49,4 +49,9 @@ struct BoardUpgrade {
 // engine/ecad/formats.py::import_kicad_pcb — same contract, aicad.pcb/1 result.
 nlohmann::json import_kicad_pcb(const std::string& source, BoardUpgrade* upgrade = nullptr);
 
+// Names in a zone node's `layer` or `layers`, with `*.Cu` and `F&B.Cu` spelled out for a board
+// with these copper layers.
+std::vector<std::string> zone_layers(const nlohmann::json& zone,
+                                     const std::vector<std::string>& copper);
+
 }  // namespace chudware::ecad::kicad
