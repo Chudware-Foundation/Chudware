@@ -330,6 +330,7 @@ _COMMUNITY_SITES = ("printables", "makerworld")
 from .search_relevance import (descriptive_relevant as _descriptive_relevant,
                                live_relevant as _live_relevant, score_record as _search_score)
 from .fabrication import prepare_packet
+from . import live_quotes
 from .fulfillment import dispatch_rank, US_DISTRIBUTION
 from .taxonomy import sites_for_query as _routed_sites
 
@@ -854,7 +855,7 @@ def worker_activity() -> dict:
                      and (_health_thread.is_alive() or _health_thread.ident is None))
     return {"by_kind": {"parts_search": reserved, "parts_search_threads": live,
                         "vendor_login": login, "vendor_health": health,
-                        "parts_thumbnails": thumbnails}}
+                        "parts_thumbnails": thumbnails, "supplier_quotes": live_quotes.active_count()}}
 _LIVE_JOB_CAP = 8  # retain at most this many tokens per client
 # Shared with the hub so concurrent GUI and agent searches obey the same cap.
 from .hub import _LIVE_FETCH_CONCURRENCY, _live_fetch_slots, _live_slot_held
@@ -1746,6 +1747,7 @@ GUI_WORKER_METHODS: dict[str, Callable] = {
     "parts_list_categories": _parts_list_categories,
     "parts_taxonomy":        _parts_taxonomy,
     "parts_quote_prepare":   prepare_packet,
+    "parts_quote_status":    live_quotes.quote_status,
     "parts_search":          _parts_search,
     "parts_index_status":    _parts_index_status,
     "parts_search_live_start": _parts_search_live_start,

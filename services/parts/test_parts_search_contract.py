@@ -643,6 +643,8 @@ def test_quick_quote_fabrication_and_machining_export(tmp_path, monkeypatch):
             file.write_text("G04 top*" if params["kind"] == "gerber" else "M48")
             (path / "private.notes").write_text("do not include")
             return {"paths": [str(file)]}
+        if method == "export_file" and params["format"] == "stl":
+            return {"ok": False}
         assert method == "export_file" and params["format"] == "step"
         path.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;")
         return {"ok": True}
@@ -664,7 +666,7 @@ def test_quick_quote_fabrication_and_machining_export(tmp_path, monkeypatch):
         packet = prepare({**request, "category_id": "custom_fab." + process}, None)
         assert packet["ok"] and Path(packet["path"]).suffix == ".step", packet
         assert len(packet["suppliers"]) >= 2
-    assert calls == ["ecad_export"] * 2 + ["export_file"] * 5
+    assert calls == ["ecad_export"] * 2 + ["export_file"] * 6
     for node in get_node("custom_fab")["children"]:
         assert set(node["fab_services"]) <= fabrication.SITES.keys()
 

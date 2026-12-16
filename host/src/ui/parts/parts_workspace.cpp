@@ -1401,10 +1401,16 @@ static void drawQuickQuote(AppState& st) {
         int quantity = 1, layers = 2;
         float size[2] = {};
         char material[96] = {}, finish[96] = {};
-        bool busy = false;
-        nlohmann::json packet;
+        bool busy = false, checking = false, polling = false;
+        double nextPoll = 0;
+        nlohmann::json packet, live;
         std::map<std::string, Offer> totals;
-        void reset() { packet = nullptr; totals.clear(); error.clear(); }
+        void reset() {
+            packet = live = nullptr;
+            checking = polling = false;
+            totals.clear();
+            error.clear();
+        }
     };
     static QuoteState q;
     const auto* root = findTaxNode(S().taxonomyRoot, "custom_fab");
@@ -1502,6 +1508,66 @@ static void drawQuickQuote(AppState& st) {
             est.value("estimate_usd", 0.0), est.value("board_count", 0));
         if (ImGui::SmallButton("Check published rates")) ui::openExternalHttpUrl(est.value("source", ""));
     }
+    if (q.packet.contains("live_hint"))
+        ImGui::TextWrapped("%s", q.packet.value("live_hint", "").c_str());
+    if (q.packet.contains("live_token")) {
+        ImGui::Separator();
+        sectionHeader("Live prices", false, "cat_custom_fab");
+        ImGui::TextWrapped("%s", q.packet.value("live_consent", "").c_str());
+        const auto token = q.packet.value("live_token", "");
+        const bool compatible = pcb || (!*q.material && !*q.finish);
+        bool start = false;
+        if (!compatible) {
+            ImGui::TextWrapped("Custom specifications require a supplier review. Clear Material and Finish to use the preset above.");
+        } else if (q.checking) {
+            ImGui::TextDisabled("Checking supplier prices...");
+        } else {
+            start = ImGui::Button(pcb ? "Get PCB prices" : "Share files and get prices");
+        }
+        if (start) {
+            q.checking = true;
+            q.live = nullptr;
+            q.error.clear();
+        }
+        if (q.checking && !q.polling && (start || ImGui::GetTime() >= q.nextPoll)) {
+            q.polling = true;
+            st.rpc.call("parts_quote_status", {{"token", token}, {"approved", start}},
+                [token](const core::RpcResult& r) {
+                    // The user may have switched designs during a browser request.
+                    if (!q.packet.is_object() || q.packet.value("live_token", "") != token) return;
+                    q.polling = false;
+                    q.checking = false;
+                    if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
+                        q.error = !r.ok ? r.err : r.result.is_object()
+                            ? r.result.value("reason", "Supplier check failed") : "Supplier check failed";
+                        return;
+                    }
+                    q.checking = r.result.value("running", false);
+                    q.nextPoll = ImGui::GetTime() + 1.0;
+                    q.error = r.result.value("error", "");
+                    q.live = r.result.at("rows");
+                });
+        }
+        if (q.live.is_array() && !q.live.empty()) {
+            ImGui::TextWrapped("Fabrication totals by currency, before shipping and taxes. Check lead times and specifications.");
+            for (const auto& row : q.live) {
+                const auto supplier = row.value("supplier", "");
+                ImGui::PushID(supplier.c_str());
+                ImGui::Spacing();
+                ImGui::TextUnformatted(supplier.c_str());
+                if (row.contains("subtotal")) {
+                    ImGui::TextWrapped("%s %.2f for %d   /   %.4f each", row.value("currency", "").c_str(),
+                        row.value("subtotal", 0.0), row.value("quantity", 0), row.value("unit_price", 0.0));
+                    ImGui::TextWrapped("%s  %s", row.value("lead", "").c_str(), row.value("terms", "").c_str());
+                    ImGui::TextDisabled("%s", row.value("verified_at", "").c_str());
+                } else ImGui::TextWrapped("%s", row.value("error", "").c_str());
+                if (ImGui::SmallButton("Open supplier")) ui::openExternalHttpUrl(row.value("url", ""));
+                ImGui::PopID();
+            }
+        }
+    }
+    ImGui::Separator();
+    sectionHeader("Other offers", false, "cat_custom_fab");
     ImGui::TextWrapped("Open a supplier and upload the reviewed file. Verify quantity, ship-from location and arrival date. Enter comparable USD totals below.");
     for (const auto& site : q.packet.at("suppliers")) {
         const std::string name = site.value("label", "");

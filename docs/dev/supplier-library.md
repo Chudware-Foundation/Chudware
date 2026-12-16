@@ -47,14 +47,36 @@ cutting DXF or Gerber ZIP. The file check does not replace DRC, DFM or a
 visual check of the exported geometry. Verify units, drill files, outline,
 revision and tolerances before sharing.
 
-Use **Show file** to review the packet and **Copy path** to paste its location
-into a supplier's upload dialog. **Copy specifications** keeps the quantity
-and process settings consistent across sites. Select a supplier, sign in if
-needed, then upload the file yourself. Confirm dispatch and delivery time.
-Enter each returned USD total and the supplier's actual quantity to compare
-cost per delivered unit. Use the same treatment of setup, shipping and taxes
-for each offer. Comparisons stay in memory. Preparing again clears them.
-Remove temporary design files after the quotes are complete.
+### Get prices without typing totals
+
+Review **Show file** and the destinations under **Live prices**. Choose
+**Get PCB prices** or **Share files and get prices** once. Each response
+appears with a timestamp, quantity, average unit cost, fabrication subtotal
+and terms. A failed check leaves the other results available. Use **Open
+supplier** to confirm the current offer. The links open the calculator in
+your browser and do not restore the temporary session. Preparing again or
+changing inputs clears results. Delete temporary exports after review.
+
+| Input | Shared with calculators | Scope |
+| --- | --- | --- |
+| Two-layer PCB | Dimensions and quantity only to [JLCPCB](https://cart.jlcpcb.com/quote) and [PCBWay](https://www.pcbway.com/orderonline.aspx) | Enter 10–400 mm per side and 5, 10, 20, 30, 50 or 100 boards. FR-4, 1.6 mm, green, 1 oz, lead-free HASL. Prices assume a standard board. The ZIP is never uploaded. |
+| Cutting DXF in mm | DXF to [FoxFab](https://quote.foxfablaser.com/) and [Conroe](https://conroelasersolutions.com/instant-quote/) | 1–1000 pieces of as-cut 16 ga steel. Confirm the grade. FoxFab specifies A1008 and Conroe lists carbon steel. |
+| CNC | STEP to [MonteMachining](https://www.montemachining.com/instant-cnc-quote), plus an engine-exported STL to [Calloy](https://calloy.app/quote) for a checked single solid from an active part | 6061-T6 estimates. MonteMachining uses EUR and ±0.1 mm. Calloy uses USD and ±0.125 mm. A selected STEP alone goes to MonteMachining only. |
+
+Leave Material and Finish empty for the displayed preset. Files are limited
+to 10 MiB each. Check that the design and any embedded metadata may be
+shared with both destinations. Anonymous browser sessions do not confer
+domestic shipping or account discounts. Check dispatch location, freight,
+tax, delivery date and final engineering review separately. The calculator
+does not request shop bids or place orders.
+
+### Other offers
+
+Use **Copy path** for a supplier's upload dialog. **Copy specifications**
+keeps the quantity and process settings consistent. Sign in if needed,
+then upload the file yourself. For these sites enter the returned USD total
+and actual quantity under **Other offers**. Include shipping and taxes
+consistently across offers.
 
 | Process | Suppliers and prepared file |
 | --- | --- |
@@ -100,6 +122,25 @@ and revision in the filename, for example `Drawings/Fixture_A12_Rev_C.pdf`.
 The index searches names and paths, not document contents. It refreshes on
 the next search after library revalidation. Use **Open reference** to view
 a file or publisher record. The index does not confer distribution rights.
+
+### Reproduce the instant-price checks
+
+Run `python -m pytest services/parts/test_live_quotes.py` offline. Put
+new selectors and response checks in `services/parts/supplier_quotes.py`.
+Keep consent and dispatch in `live_quotes.py`. Check the selected process,
+quantity, units and currency before accepting a changed page. Fail closed
+on a mismatch. Never substitute a cached result or a unit price for the lot.
+
+With the existing browser runtime and native core installed, run
+`python scripts/check_supplier_quotes.py --live-samples laser pcb cnc`
+only to send these generated examples to the named calculators. Individual
+processes can be selected. The script goes through the desktop worker
+methods and exits unsuccessfully for a missing quote. On December 15, 2026
+the 100 × 50 mm plate with four 6 mm holes returned USD 32.42 and USD 50 for
+ten. Conroe's minimum overrode the lower part-card subtotal. The 50.8 ×
+25.4 mm coupon returned USD 6.40 and USD 19.22 for ten. The 30 × 20 × 10 mm
+block returned USD 45 and EUR 197.99 for five. These are examples from that
+run, never expected constants. Check current prices on each site.
 
 ## Maintenance and regression checks
 

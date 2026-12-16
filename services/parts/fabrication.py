@@ -102,6 +102,8 @@ def prepare_packet(params, _emit):
             estimate = pcb_estimate(params.get("width_mm"), params.get("height_mm"), layers, count)
             if estimate:
                 packet["oshpark_prototype"] = estimate
+        from .live_quotes import offer_live
+        offer_live(packet, category, params)
         return packet
     except Exception as exc:
         return {"ok": False, "reason": f"Could not prepare fabrication files. {exc}"}

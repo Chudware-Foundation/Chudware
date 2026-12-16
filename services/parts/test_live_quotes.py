@@ -1,0 +1,174 @@
+"""Offline regression coverage for the Quick quote consent and price boundary."""
+import threading
+import time
+import zipfile
+
+import pytest
+
+from services.parts import live_quotes as jobs, supplier_quotes as forms
+from services.parts.worker_rpc import WORKER_METHODS
+
+prepare = WORKER_METHODS["parts_quote_prepare"]
+status = WORKER_METHODS["parts_quote_status"]
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch):
+    monkeypatch.setattr(jobs, "_jobs", {})
+
+    def forbidden(*args):
+        raise AssertionError("Offline checks must never access a real supplier")
+
+    monkeypatch.setattr(forms, "compare", forbidden)
+
+
+def laser(tmp_path):
+    path = tmp_path / "plate.dxf"
+    path.write_bytes(b"0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n")
+    packet = prepare({"path": str(path), "category_id": "custom_fab.laser_waterjet", "quantity": 10}, None)
+    assert "Conroe" in packet["live_consent"] and "FoxFab" in packet["live_consent"]
+    return path, {"token": packet["live_token"]}
+
+
+def finish(request):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        response = status(request, None)
+        if not response["running"]:
+            return response
+        time.sleep(0.01)
+    pytest.fail("Quote thread did not finish")
+
+
+def test_approval_partial_results_and_reentry(tmp_path, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def compare(spec, receive):
+        calls.append(spec)
+        receive({"supplier": "A", "error": "No price"})
+        receive({"supplier": "B", "currency": "USD", "subtotal": 50})
+        entered.set()
+        release.wait(5)
+        receive({"supplier": "C", "currency": "USD", "subtotal": 32.42})
+        receive({"supplier": "D", "currency": "EUR", "subtotal": 10})
+
+    monkeypatch.setattr(forms, "compare", compare)
+    path, request = laser(tmp_path)
+    _, second = laser(tmp_path)
+    for v in (False, 1, "true"):
+        assert not status({**request, "approved": v}, None)["running"]
+    assert not calls
+    try:
+        assert status({**request, "approved": True, "path": "other", "quantity": 1}, None)["running"]
+        assert entered.wait(5)
+        assert jobs.active_count() == 1
+        assert not status({**second, "approved": True}, None)["ok"]
+        partial = status({**request, "approved": True}, None)
+        assert [r["supplier"] for r in partial["rows"]] == ["B", "A"]
+    finally:
+        release.set()
+    assert [r["supplier"] for r in finish(request)["rows"]] == ["C", "B", "D", "A"]
+    assert calls == [{"quantity": 10, "dxf": path.read_bytes()}]
+    assert not jobs.active_count()
+
+
+def test_changed_design_and_invalid_token(tmp_path, monkeypatch):
+    path, request = laser(tmp_path)
+    path.write_bytes(b"replacement")
+    status({**request, "approved": True}, None)
+    assert "changed" in finish(request)["error"]
+    assert not status({"token": []}, None)["ok"]
+    monkeypatch.setattr(jobs, "monotonic", lambda: float("inf"))
+    assert not status(request, None)["ok"]
+    monkeypatch.setattr(jobs, "in_cell", lambda: True)
+    assert status(request, None)["reason"] == "cell_refused"
+
+
+def test_board_never_leaves_machine(tmp_path, monkeypatch):
+    path = tmp_path / "coupon.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("coupon.gtl", "G04 marker*")
+    params = dict(category_id="custom_fab.pcb", path=str(path), quantity=10, width_mm=50.8, height_mm=25.4)
+    for updates in ({"layers": 4}, {"quantity": 11}, {"height_mm": 0}, {"width_mm": 401}):
+        assert "live_token" not in prepare({**params, **updates}, None)
+    observed = []
+    monkeypatch.setattr(forms, "compare", lambda spec, receive: observed.append(spec))
+    packet = prepare(params, None)
+    request = {"token": packet["live_token"]}
+    status({**request, "approved": True}, None)
+    assert not finish(request)["error"]
+    assert observed == [{"quantity": 10, "width": 50.8, "height": 25.4}]
+
+
+def test_laser_shop_floor_quantity_and_grade():
+    assert forms._conroe_result("$50.00", "$5.00 each for 10 parts", 10)["unit_price"] == 5
+    with pytest.raises(ValueError):
+        forms._conroe_result("$29.80", "$5.00 each for 10 parts", 10)
+    fox = ("16 ga steel Finish As cut $3.24 each · $32.42 for 10 ✓ Exact "
+           "Economy $32.42 Ships by Jan 4 or sooner Economy trades")
+    assert forms._fox_result(fox, 10)["subtotal"] == 32.42
+    for invalid in (fox.replace("16 ga", "18 ga"), fox.replace("for 10", "for 100"),
+                    fox.replace("Economy $32.42", "Economy $40.00")):
+        with pytest.raises(ValueError):
+            forms._fox_result(invalid, 10)
+
+
+def test_pcb_selected_build_row_ignores_freight():
+    way = "PCB Price Build Time Qty Total 24hours 10 $19.22 Freight $36.00 Total $55.22"
+    assert forms._way_result(way, 10, "$19.22")["subtotal"] == 19.22
+    with pytest.raises(ValueError):
+        forms._way_result(way, 10, "$55.22")
+    jlc = "PCB Build Time 2 days $6.40 Web Price Shipping $25.00"
+    assert forms._jlc_result(jlc, 10)["unit_price"] == 0.64
+    with pytest.raises(ValueError):
+        forms._jlc_result(jlc.replace("$", "€"), 10)
+
+
+def test_cnc_reject_zero_volume_and_wrong_quantity():
+    calloy = ("part.stl · 5× VOLUME 6.00 cm³ 6061-T6 Aluminum As-Machined Standard (±0.125mm) "
+              "Calloy's estimate Total $45.00 Includes")
+    assert forms._calloy_result(calloy, 5)["unit_price"] == 9
+    with pytest.raises(ValueError):
+        forms._calloy_result(calloy.replace("6.00", "0.00"), 5)
+    monte = "€197.99 total for 5 pcs Lead time ≈ 5 working days Total (all 5 pieces) €197.99"
+    assert forms._monte_result(monte, 5)["currency"] == "EUR"
+    with pytest.raises(ValueError):
+        forms._monte_result(monte, 1)
+
+
+@pytest.mark.parametrize("value", ["$0.00", "$-5.50", "€10.00", "$1,20.00", "$4.20 plus tax", "$5"])
+def test_no_unverified_usd(value):
+    with pytest.raises(ValueError):
+        forms._usd(value)
+
+
+def test_exact_https_origin():
+    origin = "https://example.org/"
+    assert forms._same_origin(origin + "quote", origin)
+    assert not forms._same_origin("http://example.org", origin)
+    assert not forms._same_origin("https://example.org.evil.test", origin)
+
+
+def test_mesh_uses_facet_checks_when_brep_round_trip_skipped(tmp_path, monkeypatch):
+    from services.mcp import core_bridge
+    from pathlib import Path
+    step = tmp_path / "part.step"
+    step.write_bytes(b"example")
+    packet = {"quantity": 5, "path": str(step)}
+    stages = {"serialized_facet_collapse": {"status": "passed"},
+              "source_solid_facet_incidence_and_orientation": {"status": "passed"}}
+
+    def export(method, params):
+        assert method == "export_file" and params["format"] == "stl"
+        Path(params["path"]).write_bytes(b"0" * 684)
+        return {"validated": False, "expected_solids": 1, "validation_stages": stages}
+
+    monkeypatch.setattr(core_bridge, "call", export)
+    jobs.offer_live(packet, "custom_fab.cnc_machining", {"doc_id": "example"})
+    assert "Calloy" in packet["live_consent"]
+    stages["serialized_facet_collapse"]["status"] = "failed"
+    jobs.offer_live(packet, "custom_fab.cnc_machining", {"doc_id": "example"})
+    assert "Calloy" not in packet["live_consent"]
+    jobs.offer_live(packet, "custom_fab.cnc_machining", {})
+    assert "Calloy" not in packet["live_consent"]

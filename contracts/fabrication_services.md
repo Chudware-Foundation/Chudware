@@ -269,3 +269,28 @@ rate source, date, estimated USD subtotal and board count in sets of three.
 No price in this estimate is a supplier response. No automatic network
 submission, purchase, or acceptance of terms occurs. Shared cells refuse
 the method. File and export failures return `ok=false` and a reason.
+
+## 8. Desktop instant prices
+
+`parts_quote_prepare` can also return `live_token` and `live_consent` for a
+supported preset or a `live_hint` explaining a limitation. Preparation remains
+local. Only an explicit user action after showing the destination, preset
+and data to share may call `parts_quote_status` with the opaque `token` and
+boolean `approved=true`. Poll with just `token`. An approval after completion
+requests a fresh check. A poll never restarts a job. Shared cells are refused.
+
+The worker keeps up to 16 preparations for 30 minutes, with one comparison
+running at once. The token binds the quantity, board dimensions or file
+digests and the fixed recipients. Files up to 10 MiB each are checked again
+before giving the same bytes to the forms. Changing the input requires
+preparing again. The request accepts no destination or file override.
+
+A valid status has `ok`, `running`, `rows` and a job-level `error` string.
+Each supplier row contains `supplier`, `url` and either `error` or all of
+`quantity`, `currency`, `subtotal`, `unit_price`, `lead`, `terms` and
+`verified_at` (UTC). Results may arrive independently. The subtotal is the
+supplier's displayed fabrication amount, including applicable minimums.
+Unit price divides this amount by quantity. Compare only within a currency.
+Prices can change and do not guarantee acceptance, freight, tax or delivery.
+Invalid requests return `ok=false` and `reason`. No cart, account, bid
+solicitation, payment or ordering operations are exposed.
