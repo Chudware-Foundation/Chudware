@@ -68,6 +68,7 @@
 #include "metrics.h"
 #include "settings_modal.h"  // SettingsRoute: settings scenarios open pages/tabs by route
 #include "copilot/copilot_internal.h"  // projectchat: session store, root reconciliation, Sessions probe
+#include "copilot/image_lightbox.h"     // toolnest: the viewer a click on a tool-row image opens
 #include "ui/copilot/inline_image_refs.h"  // copilot_showcase: Sessions titles never show "[Image #N]"
 #include "ui/copilot/subrun_usage.h"  // toolnest: the sub-agent usage trailer the card renders
 #include "util/time_local.h"  // copilot_showcase: local-midnight session timestamps
@@ -3833,15 +3834,24 @@ bool steerStatusEndFrame(AppState& st, int dw, int dh, const char* screenshotPat
 //                    between provider retries: "waiting on provider retry" beside its totals.
 // Every sub-agent card's second line is its own requests / context / spend / model, from the
 // progress frames (services/agent/omp_events.py::_subagent_usage).
+// The images the agent was shown are part of the same captures: a render under the Main call that
+// returned it, a call whose image the model was sent only the path of ("not shown to the model"),
+// one whose file is gone and shows the copy kept with the conversation, "+3 more" for what the
+// event left out, and, closed, the Harness card and Main's Eval showing the latest images of the
+// calls nested under them (00 is the head of the turn, 01 its tail). 01b is the viewer a click on
+// the first render opens.
 // Captures + toolnest_report.json land in scratch/toolnest_shots; a failed check exits non-zero.
 struct ToolNestShot {
     bool init = false, want = false, done = false, failed = false;
-    int step = 0, settle = 0;
+    int step = 0, settle = 0, waited = 0;
     double started = 0.0;
-    std::string dir, capture, queued;
+    std::string dir, capture, queued, render;
+    SceneShotInput input;
     nlohmann::json report;
 };
 ToolNestShot g_toolNest;
+bool cscWriteRenderPng(const std::string& path, int w, int h, int variant);
+bool cscChatWheel(bool top);
 
 bool toolNestCheck(const std::string& name, bool ok, const nlohmann::json& evidence) {
     auto& P = g_toolNest;
@@ -3875,11 +3885,28 @@ void toolNestSeed(AppState& st) {
     st.chat.push_back(std::move(turn));
     ChatMsg& A = st.chat.back();
     int seq = 0;
+    // The images the calls returned, as files: the producer sends paths, never pixels.
+    const std::string imageDir = g_toolNest.dir + "/images";
+    std::error_code imageEc;
+    std::filesystem::create_directories(imageDir, imageEc);
+    const auto png = [&](const std::string& name, int variant) {
+        const std::string path = imageDir + "/" + name + ".png";
+        cscWriteRenderPng(path, 320, 240, variant);
+        return path;
+    };
+    const auto image = [](const std::string& path) {
+        return nlohmann::json{{"path", path}, {"kind", "image"}};
+    };
+    const auto shot = [&](const std::string& name, int variant) {
+        return nlohmann::json{{"artifacts", nlohmann::json::array({image(png(name, variant))})}};
+    };
     const auto call = [&](const std::string& id, const char* tool, const std::string& target, bool ok,
-                          const char* parent, const char* agent, const char* args = "{}") {
+                          const char* parent, const char* agent, const char* args = "{}",
+                          const nlohmann::json& extra = nlohmann::json()) {
         nlohmann::json ev = {{"id", id}, {"tool_name", tool}, {"target", target},
                              {"args_preview", args}, {"latency_ms", 120 + 37 * (seq++ % 11)},
                              {"ok", ok}};
+        if (extra.is_object()) ev.update(extra);
         if (!ok) {
             const std::string name = tool;
             ev["error_preview"] =
@@ -3894,6 +3921,20 @@ void toolNestSeed(AppState& st) {
     };
     const std::string purpose = "Harness: replace the hand-modelled harness with a real wiring study";
     call("m-read", "read", "PLAN.md", true, "", "");
+    // A render Main asked for itself: the picture under the row, its caption beside it.
+    g_toolNest.render = png("belly_iso", 0);
+    call("m-render", "render_part", "belly bracket", true, "", "", "{\"view\": \"iso\"}",
+         {{"artifacts", nlohmann::json::array({image(g_toolNest.render)})},
+          {"image_caption", "Isometric view of the belly bracket: four mounting holes, one pocket."}});
+    // Two of five views listed: the first reached the model as a path only, the second's file is
+    // gone and the row shows the copy kept with the conversation. Three more were not listed.
+    nlohmann::json pathOnly = image(png("belly_front", 1));
+    pathOnly["delivered"] = false;
+    nlohmann::json pruned = image(imageDir + "/belly_section_pruned.png");
+    pruned["thumb_path"] = png("belly_section_copy", 1);
+    call("m-views", "render_views", "belly bracket", true, "", "", "{\"views\": 5}",
+         {{"artifacts", nlohmann::json::array({pathOnly, pruned})}, {"artifacts_omitted", 3},
+          {"image_caption", "Front and section views of the belly bracket."}});
     // The card's run totals, as the producer maps AgentProgress onto sub_run: lifecycle frames carry
     // none, each progress frame the latest of every value (retry_state only while the sub-agent
     // sleeps between provider retries).
@@ -3913,13 +3954,16 @@ void toolNestSeed(AppState& st) {
                                    "harness_route", "harness_check"};
     for (int i = 0; i < 30; ++i)
         call("h-" + std::to_string(i), kDirect[i % 5], "belly harness " + std::to_string(i),
-             i % 11 != 7, "task-1", "Harness");
+             i % 11 != 7, "task-1", "Harness", "{}",
+             i == 3 ? shot("harness_direct", 0) : nlohmann::json());
     progress(96, 3100000, 212000, 3.94, 130000,
              {{"attempt", 2}, {"max_attempts", 5}, {"delay_ms", 8000}, {"error", "429 rate limited"}});
     const char* const kBridged[] = {"harness_add_connector", "harness_add_wire", "harness_route"};
     for (int i = 0; i < 60; ++i)
         call("hb-" + std::to_string(i), kBridged[i % 3], "wire w" + std::to_string(i / 3),
-             i % 9 != 8, "h-eval", "Harness");
+             i % 9 != 8, "h-eval", "Harness", "{}",
+             i % 12 == 5 ? shot("harness_route_" + std::to_string(i), (i / 12) % 2)
+                         : nlohmann::json());
     call("h-eval", "eval", "route every wire", true, "task-1", "Harness",
          "for w in wires:\n    tool.harness_add_connector(**w.a)\n    tool.harness_add_wire(**w)\n"
          "    tool.harness_route(wire=w.id)");
@@ -3933,7 +3977,8 @@ void toolNestSeed(AppState& st) {
                                      {"tool_name", "eval"}, {"tool_call_id", "m-eval"}});
     for (int i = 0; i < 6; ++i)
         call("mb-" + std::to_string(i), i % 2 ? "measure_clearance" : "describe_part",
-             "belly part " + std::to_string(i), true, "m-eval", "");
+             "belly part " + std::to_string(i), true, "m-eval", "", "{}",
+             i % 2 ? shot("clearance_" + std::to_string(i), i / 2 % 2) : nlohmann::json());
     call("m-eval", "eval", "survey the belly parts", true, "", "",
          "for p in parts:\n    tool.describe_part(part=p)");
     call("task-1", "task", "Harness", true, "", "");
@@ -4005,7 +4050,7 @@ void toolNestTick(AppState& st) {
         const int top = count([](const ActivityItem& a) {
             return a.rowKind == 3 && a.parentId.empty() && a.subagentId.empty(); });
         if (!toolNestCheck("feed_stamps_subagent_and_parent",
-                           harness == 94 && bridged == 60 && top == 4,
+                           harness == 94 && bridged == 60 && top == 6,
                            {{"subagent_rows", harness}, {"bridged_rows", bridged}, {"top_level", top}}))
             return;
         const ActivityItem* harnessCard = card(A, "subrun:Harness");
@@ -4031,6 +4076,94 @@ void toolNestTick(AppState& st) {
             orphan.activity.empty() ? std::string() : orphan.activity.front().status;
         if (!toolNestCheck("unfinished_eval_settles_stopped", orphanStatus == "stopped",
                            {{"status", orphanStatus}}))
+            return;
+        // What the feed keeps about a row's images survives the packed detail, and a row saved
+        // before the image trailer existed still reads as plain images.
+        const auto rowOf = [&](const char* stage) -> const ActivityItem* {
+            for (const ActivityItem& a : A.activity)
+                if (a.rowKind == 3 && a.stage == stage) return &a;
+            return nullptr;
+        };
+        const ActivityItem* views = rowOf("tool:m-views");
+        const ui::ToolRowDetail viewParts = views ? ui::splitToolRowDetail(views->detail)
+                                                  : ui::ToolRowDetail{};
+        const ui::ToolRowEvidence viewEvidence = ui::toolRowEvidence(viewParts);
+        const ui::ToolRowEvidence legacy = ui::toolRowEvidence(ui::splitToolRowDetail(
+            "{}\n\x1e" "CAP\x1e\nIso\n\x1e" "ART\x1e\nimage\tC:/renders/a.png\nfile\tC:/out/a.step"
+            "\n\x1e" "META\x1e\n1700000000\t0"));
+        if (!toolNestCheck("image_trailer_round_trips",
+                           viewEvidence.images.size() == 2 && viewEvidence.omitted == 3 &&
+                               viewEvidence.images[0].withheld && viewEvidence.images[0].thumb.empty() &&
+                               !viewEvidence.images[1].withheld && !viewEvidence.images[1].thumb.empty() &&
+                               viewParts.cap == "Front and section views of the belly bracket." &&
+                               viewParts.args.find('\x1e') == std::string::npos &&
+                               legacy.images.size() == 1 && legacy.omitted == 0 &&
+                               !legacy.images[0].withheld && legacy.images[0].thumb.empty(),
+                           {{"images", viewEvidence.images.size()}, {"omitted", viewEvidence.omitted},
+                            {"legacy_images", legacy.images.size()}}))
+            return;
+        P.settle = 12;
+        P.waited = 0;
+        P.step = 10;
+        return;
+    }
+    case 10: {
+        // The head of the turn, nothing opened: the rows that returned images show them. Decoding
+        // is asynchronous: wait for the pictures rather than a fixed number of frames.
+        const bool top = cscChatWheel(true);
+        const ui::TimelineEvidenceStats drawn = ui::timelineEvidenceStats();
+        const bool ready = top && drawn.rowImages == 3 && drawn.withheldChips == 1 &&
+                           drawn.moreLines >= 1;
+        if (!ready && ++P.waited < 900) return;
+        if (!toolNestCheck("row_images_show_without_opening_anything", ready,
+                           {{"at_top", top}, {"row_images", drawn.rowImages},
+                            {"withheld_chips", drawn.withheldChips}, {"more_lines", drawn.moreLines}}))
+            return;
+        P.queued = P.dir + "/toolnest_00_images.png";
+        P.settle = 4;
+        P.step = 11;
+        return;
+    }
+    case 11: {
+        // A click on the first render opens the viewer on that file.
+        const ui::TimelineEvidenceStats drawn = ui::timelineEvidenceStats();
+        if (!P.input.click(drawn.firstRowImage)) return;
+        P.settle = 6;
+        P.step = 12;
+        return;
+    }
+    case 12: {
+        const std::string open = ui::imageLightboxPath();
+        if (!toolNestCheck("click_opens_the_viewer", !open.empty() && open == P.render,
+                           {{"viewer", open}, {"render", P.render}}))
+            return;
+        P.queued = P.dir + "/toolnest_01b_viewer.png";
+        P.settle = 6;
+        P.step = 13;
+        return;
+    }
+    case 13: {
+        if (!P.input.key(ImGuiKey_Escape)) return;
+        P.settle = 6;
+        P.step = 14;
+        return;
+    }
+    case 14: {
+        if (!toolNestCheck("viewer_closes", ui::imageLightboxPath().empty(), {})) return;
+        P.waited = 0;
+        P.step = 15;
+        return;
+    }
+    case 15: {
+        // The tail, still closed: the Harness card and Main's Eval show the latest images of the
+        // calls nested under them, and count the earlier ones.
+        const bool tail = cscChatWheel(false);
+        const ui::TimelineEvidenceStats drawn = ui::timelineEvidenceStats();
+        const bool ready = tail && drawn.ownerImages == 7 && drawn.moreLines >= 1;
+        if (!ready && ++P.waited < 900) return;
+        if (!toolNestCheck("closed_owners_show_nested_images", ready,
+                           {{"at_tail", tail}, {"owner_images", drawn.ownerImages},
+                            {"more_lines", drawn.moreLines}}))
             return;
         P.queued = P.dir + "/toolnest_01_collapsed.png";
         P.settle = 12;

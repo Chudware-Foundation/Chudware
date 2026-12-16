@@ -383,6 +383,23 @@ Eval's start (`status` phase `tool`) creates its running row, which its final `a
 updates in place, so bridged calls nest under it while it runs.
 Copy/export still lists every row. `CHUDWARE_SHOT=toolnest` renders the nesting headlessly.
 
+The transcript shows every image a tool result put in front of the model, at the row of the
+call that produced it. `omp_events._tool_end` lists a CAD payload's image references and also
+writes out the image blocks a runtime tool attached with no path (`read` of an image file, a
+screenshot), so `agent.tool_call.artifacts` covers both; events carry paths, never bytes. Each
+image also gets a bounded copy under `<data>/cache/agent_images/<conversation>/`
+(`tool_images.transcript_copy`, `thumb_path`), which the 7-day render-cache prune leaves alone
+and the GUI deletes with the conversation, so a reopened chat still shows what the model saw.
+A reference with no image block in the result (`delivered: false`) draws a "not shown to the
+model" chip, and `artifacts_omitted` a "+N more" line. An image is listed once: a `bash` row
+skips what its `:cmd:<n>` rows list, and an `eval` row skips the blocks OMP re-attaches for its
+bridged calls. `feed.cpp` keeps the extra fields in a `\x1eIMG\x1e` trailer between the caption
+and `\x1eART\x1e` (`copilot_internal.h`). A thumbnail opens the viewer on click, and a closed
+Eval row or sub-agent card shows the latest four images of the calls nested under it, so
+nothing the model looked at needs a row opened. Settings → "Show renders inline" turns all of
+it off. `CHUDWARE_SHOT=toolnest` checks and captures each case. Contract:
+[agent events](../../contracts/agent_events.md#tool-row-images-the-model-was-shown-append-only-2026-12-16).
+
 A task sub-agent's `sub_run` card also carries its own run totals, which Main's context meter
 never shows. `omp_events._subagent_frame` maps OMP's `AgentProgress` (`subagent_progress`) onto
 the row as `requests`, `tokens` (input + output + cache writes), `context_tokens`,
