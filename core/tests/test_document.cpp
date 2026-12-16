@@ -363,6 +363,123 @@ TEST_CASE("solid feature modes preserve independent bodies and merge only contac
     CHECK(volume(invalid.shapes.front()) == doctest::Approx(1000));
 }
 
+TEST_CASE("sheet bends stay with their base flange across rebuilds and saved checkpoints") {
+    using namespace chudware::doc;
+    const auto outline = rect_entities(-30, -20, 60, 40);
+    const json rim = {{"of", "edge"}, {"surf", "line"}, {"near", {0, 20, 1}}, {"count", 1}};
+    json doc = {{"features", json::array({
+        sketch_feature("outline", "top", outline),
+        {{"id", "first"}, {"type", "sm_base_flange"}, {"profile", "outline"}, {"thickness", 2.0}},
+        {{"id", "lip"}, {"type", "sm_edge_flange"}, {"edge", rim}, {"length", 20.0}}
+    })}};
+    auto& features = doc["features"];
+    const json env = json::object();
+    const json flat = {{"id", "blank"}, {"type", "sm_flat_pattern"}};
+    SUBCASE("a separate solid of the same thickness is not a sheet") {
+        features.push_back({{"id", "block"}, {"type", "box"}, {"mode", "new"},
+                            {"length", 60.0}, {"width", 40.0}, {"height", 2.0}, {"at", {0, 0, 50}}});
+        features.push_back({{"id", "bad"}, {"type", "sm_hem"},
+                            {"edge", {{"of", "edge"}, {"surf", "line"},
+                                      {"near", {0, 20, 51}}, {"count", 1}}}});
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.statuses.size() == 5);
+        REQUIRE(r.statuses[3].ok);
+        CHECK_FALSE(r.statuses.back().ok);
+        CHECK(r.statuses.back().error.find("sheet metal") != std::string::npos);
+        CHECK(r.sheet_metal_bends.size() == 1);
+    }
+    SUBCASE("bending a developed blank starts a new flat pattern") {
+        features.push_back(flat);
+        json opposite = rim;
+        opposite["near"] = {0, -20, 1};
+        features.push_back({{"id", "return"}, {"type", "sm_edge_flange"},
+                            {"edge", opposite}, {"length", 20.0}});
+        features.push_back({{"id", "again"}, {"type", "sm_flat_pattern"}});
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.ok);
+        REQUIRE(r.shapes.size() == 1);
+        const double length = 40 + 2 * (20 - 4) + std::acos(-1.0) * 2.9;
+        CHECK(exact_shape_volume(r.shapes.front()) == doctest::Approx(60 * 2 * length));
+    }
+
+    json second = sketch_feature("outline2", "top", outline);
+    second["offset"] = 50.0;
+    features.push_back(second);
+    features.push_back({{"id", "second"}, {"type", "sm_base_flange"}, {"profile", "outline2"},
+                        {"thickness", 2.0}, {"k_factor", 0.45}});
+    SUBCASE("an unbent sheet cannot borrow the first sheet's bends") {
+        features.push_back(flat);
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.statuses.size() == 6);
+        REQUIRE(r.statuses[4].ok);
+        CHECK_FALSE(r.statuses.back().ok);
+        CHECK(r.statuses.back().error.find("no bends") != std::string::npos);
+    }
+    SUBCASE("a hole on an earlier sheet preserves its bend and thickness") {
+        features[4]["thickness"] = 3.0;
+        features.push_back({{"id", "hole"}, {"type", "cylinder"}, {"mode", "cut"},
+                            {"body", "lip"}, {"radius", 3.0}, {"height", 6.0}, {"at", {0, 0, -1}}});
+        features.push_back(flat);
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.ok);
+        REQUIRE(r.shapes.size() == 2);
+        CHECK(exact_shape_volume(r.shapes[0]) == doctest::Approx(60 * 40 * 3));
+        const double pi = std::acos(-1.0);
+        const double area = 60 * (36 + 20 + pi * 2.9 / 2) - pi * 9;
+        CHECK(exact_shape_volume(r.shapes[1]) == doctest::Approx(area * 2));
+    }
+
+    SUBCASE("a jog's second bend follows the first bend on that sheet") {
+        json edge = rim;
+        edge["near"] = {0, 20, 51};
+        features.push_back({{"id", "step"}, {"type", "sm_jog"}, {"edge", edge}, {"offset", 12.0},
+                            {"angle", 90.0}, {"length", 20.0}, {"radius", 2.0}});
+        auto cache = make_compile_cache();
+        const auto folded = compile_document(doc, env, cache.get());
+        REQUIRE(folded.statuses.size() == features.size());
+        INFO(folded.statuses.back().error);
+        REQUIRE(folded.ok);
+        REQUIRE(folded.shapes.size() == 2);
+        auto check_bends = [](const CompileResult& r) {
+            REQUIRE(r.sheet_metal_bends.size() == 3);
+            CHECK(r.sheet_metal_bends[0].feature_id == "lip");
+            CHECK(r.sheet_metal_bends[1].feature_id == "step");
+            CHECK(r.sheet_metal_bends[2].feature_id == "step");
+            CHECK(r.sheet_metal_bends[2].parent_index == 1);
+        };
+        check_bends(folded);
+        json report;
+        const auto quality = ::geom::DisplayQuality::Fine;
+        const std::string blob = compile_cache_encode(*cache, doc, env, quality,
+                                                       "test-engine", "test-doc", 100000000, report);
+        REQUIRE_FALSE(blob.empty());
+        const std::string mesh(folded.aicm.begin(), folded.aicm.end());
+        auto restored = compile_cache_decode(blob, doc, env, quality, "test-engine", &mesh, report);
+        REQUIRE(restored);
+        const auto full = compile_cache_full_result(*restored);
+        REQUIRE(full);
+        check_bends(*full);
+
+        features.push_back(flat);
+        for (auto* saved : {static_cast<CompileCache*>(nullptr), cache.get(), restored.get()}) {
+            const auto developed = compile_document(doc, env, saved);
+            REQUIRE(developed.statuses.size() == features.size());
+            INFO(developed.statuses.back().error);
+            REQUIRE(developed.ok);
+            if (saved) CHECK(developed.features_executed == 1);
+            check_bends(developed);
+            REQUIRE(developed.shapes.size() == 2);
+            CHECK(exact_shape_volume(developed.shapes[0]) ==
+                  doctest::Approx(exact_shape_volume(folded.shapes[0])));
+            // 36 mm base, a 6 mm connector and 20 mm return, plus two quarter turns.
+            const double length = 36 + 6 + 20 + std::acos(-1.0) * (2 + 0.45 * 2);
+            CHECK(exact_shape_volume(developed.shapes[1]) == doctest::Approx(60 * 2 * length));
+            // Both tangent lines of each of the two bends.
+            CHECK(developed.sheet_metal_flat.at("blank").at("bend_lines").size() == 4);
+        }
+    }
+}
+
 TEST_CASE("rollback compiles the active prefix without wiping suffix checkpoints") {
     using namespace chudware::doc;
     json doc;
