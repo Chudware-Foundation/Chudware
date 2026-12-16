@@ -14,7 +14,6 @@ from .ecad_common import (
     _ECAD,
     _apply,
     _attach_board_ascii_readback,
-    _autosave_all_open_ecad,
     _budget_timeout_err,
     _compile_of,
     _default_ecad_path,
@@ -428,8 +427,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         doc = session.doc
         # DFM walks every pad/track/courtyard — on a dense board it can run long. Budget-guard so an
         # overrun never times out the transport and kills the server (Gap (b)).
-        _autosave_all_open_ecad()
-        status, dfm_resp = _run_with_budget(lambda: _dfm_findings(session))
+        status, dfm_resp = _run_with_budget(lambda: _dfm_findings(session), autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 "DFM check",
@@ -551,19 +549,25 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 (entry[0], entry[1]) for entry in diff_pairs if len(entry) >= 2)]
         # The Lee/A* router over a fine grid is one of the heaviest ECAD ops — budget-guard so an
         # overrun never times out the transport and kills the server (Gap (b)).
-        _autosave_all_open_ecad()
+        revision = session.revision
+        removal = []
         if clear_existing:
             removal = [{"op": f"pcb_delete_{kind}", "id": item["id"]}
                        for kind in ("track", "via")
                        for item in session.doc.get(f"{kind}s") or [] if not item.get("locked")]
+
+        def _route():
             if removal:
                 try:
-                    ecad_session.apply_ops(session, session.revision, removal)
+                    # A background snapshot may outlive the caller. Never clear
+                    # tracks from a later edit while waiting for the save.
+                    ecad_session.apply_ops(session, revision, removal)
                 except OpError as e:
-                    return _err(f"could not clear the old routing: {e.message}", code=e.code,
-                                detail=e.detail, next_actions=["ecad_status()"])
-        status, resp = _run_with_budget(lambda: ecad_session.mutate_rpc(
-            session, "ecad_autoroute", {"opts": opts}))
+                    raise OpError(e.code, f"could not clear the old routing: {e.message}",
+                                  e.detail) from e
+            return ecad_session.mutate_rpc(session, "ecad_autoroute", {"opts": opts})
+
+        status, resp = _run_with_budget(_route, autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 "autoroute",
@@ -1088,9 +1092,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         # Full-resolution zone fill rasterizes the whole board at 0.1mm (~1/res^2 cells) — a big or
         # fine-grid pour can run long. Budget-guard so an overrun never times out the transport and
         # kills the server (Gap (b); this was the make_board trigger in adb46f62).
-        _autosave_all_open_ecad()
         status, resp = _run_with_budget(
-            lambda: ecad_session.mutate_rpc(session, "ecad_fill_zones", {}))
+            lambda: ecad_session.mutate_rpc(session, "ecad_fill_zones", {}), autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 "zone fill",
@@ -1271,7 +1274,6 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                         next_actions=["ecad_new_pcb('myboard')"])
         doc = session.doc
         out_path = _resolve_out_path(path) if path else ""
-        _autosave_all_open_ecad()
 
         def _build():
             from services.ecad.threed import boardphys_for_kicad_step
@@ -1340,7 +1342,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 "next_actions": ["Use the imported part to design the enclosure."],
             }
 
-        status, result = _run_with_budget(_build)
+        status, result = _run_with_budget(_build, autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 "3D STEP export",
@@ -1761,8 +1763,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         # original transport-timeout trigger (adb46f62 fixed the 100x100 GND-pour symptom; this
         # bounds the whole flow). Run it under ONE wall-clock budget so its TOTAL time can never
         # overrun the transport and get the server killed (per-substep budgets wouldn't bound the
-        # sum). Autosave first so even a hard kill keeps the work (Gap (a)+(b)).
-        _autosave_all_open_ecad()
+        # sum). The initial recovery snapshot is part of the same budget.
 
         def _flow() -> str:
             # ---- 2. sync schematic -> board ----
@@ -1960,7 +1961,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 "next_actions": next_actions,
             })
 
-        status, out = _run_with_budget(_flow)
+        status, out = _run_with_budget(_flow, autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 "make_board flow",
@@ -2048,8 +2049,6 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             return _err(e.message, hint="That schematic doc_id is not open.",
                         next_actions=["ecad_new_schematic('mydesign')"])
 
-        _autosave_all_open_ecad()
-
         flow_opts: dict = {
             "optimize": bool(optimize),
             "seed": 0,
@@ -2102,7 +2101,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         def _flow() -> dict:
             return _bf.board_from_schematic(sch_sess, flow_opts)
 
-        status, result = _run_with_budget(_flow)
+        status, result = _run_with_budget(_flow, autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 "board_from_schematic",

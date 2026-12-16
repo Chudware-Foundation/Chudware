@@ -258,6 +258,8 @@ _LITE_INSTRUCTIONS = (
     "fabrication/STEP outputs; Chudware supplies simulation, bus simulation, placement, "
     "autorouting and AI design. Respect file locks and external changes "
     "(cad_guide('ecad')).\n"
+    "A long ECAD call can return status='running' during recovery writes. "
+    "Poll get_job(job_id) before submitting another edit.\n"
     "ecad_simulate(netlist_source='kicad') uses KiCad-exported SPICE models "
     "with ngspice and never falls back to MNA; inspect the reported backend.\n"
     "GEOMETRY PITFALLS: box/cylinder primitives are CENTRED on `at` (a cylinder spans "

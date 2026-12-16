@@ -15,7 +15,6 @@ from .ecad_common import (
     _PROVIDER_PLAN_BUSY,
     _PROVIDER_PLAN_LOCK,
     _apply_sim_source_params,
-    _autosave_all_open_ecad,
     _budget_timeout_err,
     _build_analysis,
     _default_out_dir,
@@ -240,9 +239,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
             if (backend or "mna").lower() in ("ngspice", "auto"):
                 warns.append(f"{an['type']} always runs on the internal MNA solver — "
                              "the ngspice backend covers op/dc/tran/ac/tf only.")
-            _autosave_all_open_ecad()
             status, val = _run_with_budget(
-                lambda: _simulate_advanced(session, circuit, an, probe_list, warns))
+                lambda: _simulate_advanced(session, circuit, an, probe_list, warns), autosave=True)
             if status == "timeout":
                 return _budget_timeout_err(
                     f"{an['type']} analysis",
@@ -302,7 +300,6 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                     f"so the sweep has a stimulus. Pass params={{'ac_source':'V1','ac_mag':1}} to set it explicitly.")
 
         study = {"analyses": [an], "probes": probe_list}
-        _autosave_all_open_ecad()
         if source == "kicad":
             def run_kicad():
                 result = ng.simulate_ngspice(
@@ -310,9 +307,10 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                     project_dir=os.path.dirname(session.path or os.getcwd()))
                 result["backend"] = "ngspice"
                 return result
-            status, result = _run_with_budget(run_kicad)
+            status, result = _run_with_budget(run_kicad, autosave=True)
         else:
-            status, result = _run_with_budget(lambda: _sim_run(circuit, study, backend=backend))
+            status, result = _run_with_budget(
+                lambda: _sim_run(circuit, study, backend=backend), autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 f"{an['type']} simulation",
@@ -484,7 +482,6 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                             + ", ".join(missing_refs),
                             hint="source_refs must name placed regulator/connector footprints.",
                             next_actions=["ecad_status()"])
-        _autosave_all_open_ecad()
 
         def _solve_all():
             return [pdn_mod.solve_pdn(
@@ -497,7 +494,7 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                                else pdn_mod.DEFAULT_J_LIMIT_A_MM2),
             ) for n in nets]
 
-        status, results = _run_with_budget(_solve_all)
+        status, results = _run_with_budget(_solve_all, autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 "PDN solve",
@@ -1447,9 +1444,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
 
         study = {"analyses": [{"type": "tf", "output": output, "source": source}],
                  "probes": [output]}
-        _autosave_all_open_ecad()
         status, result = _run_with_budget(
-            lambda: _sim_run(circuit, study, backend=backend))
+            lambda: _sim_run(circuit, study, backend=backend), autosave=True)
         if status == "timeout":
             return _budget_timeout_err(
                 "transfer-function analysis",
