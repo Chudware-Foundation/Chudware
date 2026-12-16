@@ -1117,3 +1117,10 @@ Amends "Explicit queries and selectors":
   be rounded selects the latter; `data.fillet.seams_left_out` counts the others. So "the vertical
   edges" of a drilled block are its corners, not the seams of its holes. A query that matches only
   seams, and a selector naming one, still fail.
+
+## Weldment plate outlines (append-only, 2026-12-16)
+
+An omitted `params.type` selects the outer end cap or triangular gusset.
+The polygonal gusset spans both specified legs. Form the parallelogram
+on those legs and clip its opposite corner 70% of the way back along
+each side. The five remaining edges bound a single plate.

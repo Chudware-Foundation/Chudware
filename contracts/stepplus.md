@@ -530,3 +530,9 @@ assembly's folder with POSIX separators whenever the two share a folder
 save. Only a source on another drive, or one whose sole common ancestor is the filesystem
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
+
+## 30. Weldment plates (additive)
+
+The geometry key is `chudware-geomcache/28` with the OCCT version from §29.
+Earlier keys can cache invalid polygonal gussets. A miss rebuilds the
+plate from its original member faces and dimensions under §17.

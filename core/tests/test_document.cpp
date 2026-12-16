@@ -5451,6 +5451,74 @@ TEST_CASE("N2: a deep tree never silently commits a negative-volume solid") {
 //     SUCCEEDS — it records the body at its current pose (explicitly placing an at-origin
 //     component for assembly). It must NOT error "transform: no motion ..." (the old
 //     rejection was a deadlock trigger via the rollback). The body survives unchanged.
+TEST_CASE("weldment plates honor omitted styles and keep polygonal gussets valid") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "Plate").at("doc_id");
+    auto member = [&](int x, int y) {
+        const auto made = doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {
+                {"type", "sketch"}, {"name", "Path"}, {"refs", {{"plane", "plane.top"}}},
+                {"params", {{"entities", {line("e1", 0, 0, x, y)}}, {"constraints", json::array()}}}
+            }}},
+            {{"op", "add_feature"}, {"feature", {
+                {"type", "weld_member"}, {"name", "Tube"}, {"refs", {{"sketch", "$0"}}},
+                {"params", {{"profile", "square_tube"}, {"size", 30}, {"thickness", 3}}}
+            }}}
+        }), false);
+        REQUIRE_MESSAGE(made.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                        made.at("rebuild").dump());
+    };
+    member(100, 0);
+    json params = json::object(), refs;
+    std::string type;
+    double expected = 0;
+    int count = 0;
+    SUBCASE("default cap covers the complete end of a hollow tube") {
+        type = "weld_end_cap";
+        const auto faces = doc_query(doc, {{"of", "face"}, {"surf", "plane"}}).at("matches");
+        for (const auto& f : faces)
+            if (f.at("centroid").at(0).get<double>() > 99) refs["face"] = f;
+        REQUIRE(refs.contains("face"));
+        count = 2;
+        expected = 32400 + 30 * 30 * 5;
+    }
+    SUBCASE("gusset between two perpendicular members") {
+        member(0, 100);
+        type = "weld_gusset";
+        params = {{"d1", 30}, {"d2", 40}};
+        const auto faces = doc_query(doc, {{"of", "face"}, {"surf", "plane"}}).at("matches");
+        for (const auto& f : faces)
+            if (f.at("centroid").at(2).get<double>() > 14) refs["faces"].push_back(f);
+        REQUIRE(refs.at("faces").size() == 2);
+        count = 3;
+        SUBCASE("default triangle") { expected = 64800 + 30 * 40 * 5 / 2; }
+        SUBCASE("polygon with cut corner") {
+            params["type"] = "polygonal";
+            expected = 64800 + (30 * 40 - 21 * 28 / 2) * 5;
+        }
+        SUBCASE("reversed face order with the legacy subtype field") {
+            params["hem_type"] = "polygonal";
+            std::swap(refs["faces"][0], refs["faces"][1]);
+            expected = 64800 + (40 * 30 - 28 * 21 / 2) * 5;
+        }
+    }
+    const auto built = doc_apply_ops(doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", type}, {"name", "Plate"},
+                                             {"params", params}, {"refs", refs}}}}
+    }), false);
+    const auto& status = built.at("rebuild").at("feature_status").back();
+    REQUIRE_MESSAGE(status.at("ok").get<bool>(), status.dump());
+    const auto mass = doc_eval_mass(doc, 0);
+    CHECK(mass.at("body_count") == count);
+    CHECK(mass.at("volume_mm3").get<double>() == doctest::Approx(expected));
+    const auto check = doc_eval_check(doc, count);
+    for (const auto& issue : check.at("issues")) {
+        CHECK(issue.at("severity") != "error");
+        CHECK(issue.at("kind") != "free_edges");
+    }
+    doc_close(doc);
+}
+
 TEST_CASE("A2: a zero-motion transform succeeds as an at-origin no-op") {
     using chudware::doc::doc_new;
     using chudware::doc::doc_apply_ops;

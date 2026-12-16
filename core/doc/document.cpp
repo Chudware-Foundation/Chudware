@@ -10014,7 +10014,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 if (type == "weld_end_cap") {
                     const double thickness = feat.contains("thickness")
                         ? num_or_expr(feat.at("thickness"), env) : 5.0;
-                    const std::string cap_type = feat.value("hem_type", feat.value("type", std::string("outer")));
+                    // normalize_feature puts params.type in hem_type. The
+                    // top-level type is the feature name, never the plate style.
+                    const std::string cap_type = feat.value("hem_type", std::string("outer"));
                     const double offset = feat.contains("offset") && !feat.at("offset").is_null()
                         ? num_or_expr(feat.at("offset"), env) : 0.0;
                     const double overhang = feat.contains("overhang") && !feat.at("overhang").is_null()
@@ -10048,7 +10050,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         ? num_or_expr(feat.at("thickness"), env) : 5.0;
                     const double d1 = feat.contains("d1") ? num_or_expr(feat.at("d1"), env) : 30.0;
                     const double d2 = feat.contains("d2") ? num_or_expr(feat.at("d2"), env) : 30.0;
-                    const std::string gtype = feat.value("hem_type", feat.value("type", std::string("triangular")));
+                    const std::string gtype = feat.value("hem_type", std::string("triangular"));
                     const std::string location = feat.value("location", std::string("centered"));
                     const double offset = feat.contains("offset") && !feat.at("offset").is_null()
                         ? num_or_expr(feat.at("offset"), env) : 0.0;
@@ -10115,8 +10117,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (gtype == "triangular") {
                         corners = {p_a, p_b, p_c};
                     } else {
-                        Eigen::Vector3d pb2 = apex + leg1 * (d1 * 0.7);
-                        Eigen::Vector3d pc2 = apex + leg2 * (d2 * 0.7);
+                        // Clip 70% of each side from the far corner. Returning
+                        // along either leg would retrace an edge of the plate.
+                        const Eigen::Vector3d outer_corner = p_b + leg2 * d2;
+                        const Eigen::Vector3d pb2 = outer_corner - leg2 * (d2 * 0.7);
+                        const Eigen::Vector3d pc2 = outer_corner - leg1 * (d1 * 0.7);
                         corners = {p_a, p_b, pb2, pc2, p_c};
                     }
 
@@ -10129,9 +10134,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error("weld_gusset: plate build failed");
                 }
 
+                if (!BRepCheck_Analyzer(plate).IsValid())
+                    throw std::runtime_error(type + ": produced an invalid plate");
                 GProp_GProps gp;
                 BRepGProp::VolumeProperties(plate, gp);
-                if (gp.Mass() <= 1e-9)
+                if (!(gp.Mass() > 1e-9))
                     throw std::runtime_error(type + ": produced an empty/degenerate plate");
                 // The plate is a SEPARATE new body (members survive untouched).
                 results[id] = SolidResult{plate};
