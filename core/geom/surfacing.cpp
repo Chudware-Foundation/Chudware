@@ -11,6 +11,7 @@
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -42,13 +43,14 @@
 #include <TopAbs.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
@@ -75,13 +77,12 @@ std::vector<TopoDS_Face> faces_of(const TopoDS_Shape& s) {
 TopoDS_Shape tighten_surface(const TopoDS_Shape& raw) {
     TopTools_IndexedMapOfShape shells;
     TopExp::MapShapes(raw, TopAbs_SHELL, shells);
-    if (shells.Extent() == 1) {
-        // If the only shell IS the whole shape (already a shell), keep it.
+    if (shells.Extent() == 1 && !TopExp_Explorer(raw, TopAbs_FACE, TopAbs_SHELL).More())
         return shells.FindKey(1);
-    }
+    if (!shells.IsEmpty()) return raw;
     TopTools_IndexedMapOfShape fcs;
     TopExp::MapShapes(raw, TopAbs_FACE, fcs);
-    if (shells.Extent() == 0 && fcs.Extent() == 1) return fcs.FindKey(1);
+    if (fcs.Extent() == 1) return fcs.FindKey(1);
     return raw;
 }
 
@@ -230,6 +231,7 @@ TopoDS_Shape surf_sweep_walls(const std::vector<TopoDS_Face>& faces,
 TopoDS_Shape surf_loft_shell(const std::vector<TopoDS_Wire>& sections, bool ruled) {
     if (sections.size() < 2) return {};
     BRepOffsetAPI_ThruSections mk(/*isSolid=*/Standard_False, /*ruled=*/ruled ? Standard_True : Standard_False, 1e-6);
+    mk.SetMutableInput(Standard_False);
     for (const TopoDS_Wire& w : sections) {
         if (w.IsNull()) return {};
         mk.AddWire(w);
@@ -252,9 +254,45 @@ TopoDS_Shape surf_ruled_surface(const TopoDS_Wire& rail_a, const TopoDS_Wire& ra
     };
     TopoDS_Edge ea, eb;
     if (single_edge(rail_a, ea) && single_edge(rail_b, eb)) {
-        // Exact ruled face between two single edges.
+        if (ea.IsSame(eb) || BRep_Tool::Degenerated(ea) || BRep_Tool::Degenerated(eb)) return {};
+        // Edges on opposite sides of a face often run in opposite directions.
+        // Joining start to start then crosses the rulings halfway along the
+        // strip. Choose the shorter endpoint pairing for open rails.
+        TopoDS_Vertex a0, a1, b0, b1;
+        TopExp::Vertices(ea, a0, a1, true);
+        TopExp::Vertices(eb, b0, b1, true);
+        if (!a0.IsNull() && !a1.IsNull() && !b0.IsNull() && !b1.IsNull() &&
+            !a0.IsSame(a1) && !b0.IsSame(b1)) {
+            const gp_Pnt p = BRep_Tool::Pnt(a0), q = BRep_Tool::Pnt(a1);
+            gp_Pnt r = BRep_Tool::Pnt(b0), s = BRep_Tool::Pnt(b1);
+            if (p.Distance(s) + q.Distance(r) < p.Distance(r) + q.Distance(s)) {
+                eb.Reverse();
+                std::swap(r, s);
+            }
+            if (BRepAdaptor_Curve(ea).GetType() == GeomAbs_Line &&
+                BRepAdaptor_Curve(eb).GetType() == GeomAbs_Line) {
+                // A planar bilinear patch folds if its normal changes sign.
+                // The normal is affine, so testing its four corners suffices.
+                // A shared endpoint (zero at one end) can form a triangle.
+                gp_Vec a(p, q), b(r, s);
+                const double tol = Precision::Confusion();
+                if (a.Magnitude() <= tol || b.Magnitude() <= tol) return {};
+                a.Normalize();
+                b.Normalize();
+                gp_Vec n = a.Crossed(b);
+                const gp_Vec start(p, r), end(q, s);
+                if (n.Magnitude() > Precision::Angular()) {
+                    n.Normalize();
+                    if (std::abs(n.Dot(start)) <= tol) {
+                        const auto range = std::minmax({n.Dot(a.Crossed(start)), n.Dot(a.Crossed(end)),
+                                                        n.Dot(b.Crossed(start)), n.Dot(b.Crossed(end))});
+                        if (range.first < -tol && range.second > tol) return {};
+                    }
+                }
+            }
+        }
         TopoDS_Face f = BRepFill::Face(ea, eb);
-        if (f.IsNull()) return {};
+        if (!(shape_area(f) > 1e-9)) return {};
         return f;
     }
     // Multi-edge rail: ruled ThruSections over the two wires (open shell).
@@ -357,46 +395,46 @@ TopoDS_Shape surf_knit_bodies(const std::vector<TopoDS_Shape>& bodies, double to
     }
     sew.Perform();
     TopoDS_Shape sewn = sew.SewedShape();
+    if (sewn.IsNull()) return {};
     ShapeFix_Shape fixer(sewn);
     fixer.Perform();
     TopoDS_Shape fixed = fixer.Shape();
     if (fixed.IsNull()) return {};
 
-    // First shell (or the fixed shape itself).
-    TopoDS_Shape shell_raw = fixed;
-    {
-        TopTools_IndexedMapOfShape shells;
-        TopExp::MapShapes(fixed, TopAbs_SHELL, shells);
-        if (shells.Extent() >= 1) shell_raw = shells.FindKey(1);
+    // Promotion consumes every input. Keep the entire sheet if even one panel
+    // is loose, a shell is open, or the closed shells enclose overlapping volumes.
+    if (TopExp_Explorer(fixed, TopAbs_FACE, TopAbs_SHELL).More()) return fixed;
+    TopTools_IndexedMapOfShape shells;
+    TopExp::MapShapes(fixed, TopAbs_SHELL, shells);
+    if (shells.IsEmpty()) return tighten_surface(fixed);
+    for (int i = 1; i <= shells.Extent(); ++i)
+        if (!BRep_Tool::IsClosed(shells(i))) return tighten_surface(fixed);
+
+    std::vector<TopoDS_Shape> solids;
+    for (int i = 1; i <= shells.Extent(); ++i) {
+        BRepBuilderAPI_MakeSolid mk(TopoDS::Shell(shells(i)));
+        if (!mk.IsDone()) return tighten_surface(fixed);
+        ShapeFix_Solid sfx(mk.Solid());
+        sfx.Perform();
+        TopoDS_Shape healed = sfx.Solid();
+        if (healed.IsNull() || !BRepCheck_Analyzer(healed).IsValid()) return tighten_surface(fixed);
+        GProp_GProps gp;
+        BRepGProp::VolumeProperties(healed, gp);
+        if (!(gp.Mass() > 1e-9)) return tighten_surface(fixed);
+        solids.push_back(healed);
     }
 
-    // Count free (boundary) edges — edges adjacent to exactly ONE face.
-    int free_edges = 0;
-    {
-        TopTools_IndexedDataMapOfShapeListOfShape m;
-        TopExp::MapShapesAndAncestors(shell_raw, TopAbs_EDGE, TopAbs_FACE, m);
-        for (int i = 1; i <= m.Extent(); ++i)
-            if (m.FindFromIndex(i).Extent() == 1) ++free_edges;
+    TopoDS_Shape result = solids.front();
+    if (solids.size() > 1) {
+        solids.erase(solids.begin());
+        result = fuse_many(result, solids);
+        if (result.IsNull() || !BRepCheck_Analyzer(result).IsValid()) return fixed;
+        TopTools_IndexedMapOfShape parts;
+        TopExp::MapShapes(result, TopAbs_SOLID, parts);
+        if (parts.Extent() != shells.Extent()) return fixed;
     }
-
-    if (free_edges == 0 && shell_raw.ShapeType() == TopAbs_SHELL) {
-        // Watertight -> promote to a solid.
-        BRepBuilderAPI_MakeSolid mk;
-        mk.Add(TopoDS::Shell(shell_raw));
-        if (mk.IsDone()) {
-            TopoDS_Solid solid = mk.Solid();
-            ShapeFix_Solid sfx(solid);
-            sfx.Perform();
-            TopoDS_Shape healed = sfx.Solid();
-            if (!healed.IsNull()) {
-                GProp_GProps gp;
-                BRepGProp::VolumeProperties(healed, gp);
-                if (gp.Mass() > 1e-9) { out_solid = true; return healed; }
-            }
-        }
-    }
-    // Open shell stays a surface body.
-    return tighten_surface(fixed);
+    out_solid = true;
+    return result;
 }
 
 // --------------------------------------------------------------------------- surf_delete_face
@@ -772,7 +810,18 @@ TopoDS_Shape surf_thicken_solid(const TopoDS_Shape& surface, double thickness,
                                 const std::string& side, bool flip) {
     if (surface.IsNull() || !(thickness > 0.0)) return {};
     TopoDS_Shape result;
-    if (side == "one") {
+    if (surface.ShapeType() == TopAbs_COMPOUND) {
+        // The offset builder expects a connected sheet. Offset each component
+        // intact (including its holes) and only then union the material.
+        std::vector<TopoDS_Shape> rest;
+        for (TopoDS_Iterator it(surface); it.More(); it.Next()) {
+            TopoDS_Shape part = surf_thicken_solid(it.Value(), thickness, side, flip);
+            if (part.IsNull()) return {};
+            if (result.IsNull()) result = part;
+            else rest.push_back(part);
+        }
+        if (!rest.empty()) result = fuse_many(result, rest);
+    } else if (side == "one") {
         double off = flip ? -thickness : thickness;
         result = thicken_one_side(surface, off);
     } else {  // both / mid: thicken +t/2 and -t/2 and fuse (oracle parity).
@@ -782,10 +831,11 @@ TopoDS_Shape surf_thicken_solid(const TopoDS_Shape& surface, double thickness,
         if (fwd.IsNull() || rev.IsNull()) return {};
         result = ::geom::fuse(fwd, rev);
     }
-    if (result.IsNull()) return {};
+    if (result.IsNull() || !TopExp_Explorer(result, TopAbs_SOLID).More() ||
+        !BRepCheck_Analyzer(result).IsValid()) return {};
     GProp_GProps gp;
     BRepGProp::VolumeProperties(result, gp);
-    if (gp.Mass() <= 1e-9) return {};
+    if (!(gp.Mass() > 1e-9)) return {};
     return result;
 }
 

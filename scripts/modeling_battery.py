@@ -4,9 +4,8 @@ tools and sequences.
 
 Nobody can hand-test every modeling feature and combination; this battery carries that
 coverage headlessly. It drives the real C++ feature engine (libchudware.so) through the
-core_bridge doc RPCs (doc_new + doc_apply_ops), exercising every registered modeling op
-once (single-op pass) plus a curated pairwise/sequence matrix and a few realistic
-recipes, and asserts on real geometry results:
+core_bridge doc RPCs (doc_new + doc_apply_ops), compares passing cases to the live
+feature registry, and checks real geometry from single ops, sequences and recipes:
 
   * rebuild success   — every feature's rebuild `ok` (CoreError vs feature_status)
   * manifoldness      — eval_check reports no free-edge / error-severity issue
@@ -36,6 +35,7 @@ Run:
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -123,6 +123,8 @@ class Case:
     # expectations (None = don't check)
     expect_rebuild: Optional[bool] = True
     expect_vol: Optional[str] = None    # ">" | "<" | "==" | "!=" (vs seed volume)
+    expect_volume_mm3: Optional[float] = None   # exact mass properties, independent of display mesh
+    expect_com_mm: Optional[tuple[float, float, float]] = None
     expect_bodies: Optional[int] = None
     expect_manifold: Optional[bool] = True
     expect_overlap_clean: Optional[bool] = None   # True => check_feature_overlap pairs empty
@@ -287,9 +289,7 @@ add("sm_base_flange", "sheetmetal", "single", ("sm_base_flange",), [],
 
 
 def _sm_edge_flange_test(cb, doc):
-    """Resolve a straight rim edge on the base flange, then bend a 90° edge flange off it.
-    (This slot rejects a bare query — it needs the RESOLVED match, so it can't be a
-    static op list.)"""
+    """Exercise an explicitly resolved rim alongside the query cases below."""
     q = cb.call("doc_query", {"doc_id": doc,
                               "query": {"of": "edge", "surf": "line",
                                         "near": [0, 20, 1], "count": 1}})
@@ -303,18 +303,185 @@ def _sm_edge_flange_test(cb, doc):
 add("sm_edge_flange", "sheetmetal", "sequence", ("sm_base_flange", "sm_edge_flange"),
     _sm_base_ops(), [], build_test=_sm_edge_flange_test,
     expect_vol=">", expect_bodies=1, note="90° bend off a base-flange rim (resolved edge)")
-# weldment (member)
+
+# A 60 x 40 x 2 sheet with R=2 and K=0.45 develops along the 40 mm side.
+# The inside flange sets back 4 mm. A 12 mm jog has 6 mm between its two
+# quarter-turns. An open hem retains the full base and adds a half-turn.
+_QUARTER_BEND = math.pi / 2 * (2 + 0.45 * 2)
+for _op, _params, _length in (
+    ("sm_edge_flange", {"angle": dim(90), "length": dim(20)}, 36 + _QUARTER_BEND + 20),
+    ("sm_jog", {"angle": dim(90), "length": dim(20), "offset": dim(12)},
+     36 + 2 * _QUARTER_BEND + 6 + 20),
+    ("sm_hem", {"type": "open", "length": dim(12)}, 40 + 2 * _QUARTER_BEND + 12),
+):
+    add(f"{_op}_flat", "sheetmetal", "sequence", ("sm_base_flange", _op, "sm_flat_pattern"),
+        _sm_base_ops(), [
+            feat(_op, "Bend", {**_params, "radius": dim(2)},
+                 {"edge": {"of": "edge", "surf": "line", "near": [0, 20, 1], "count": 1}}),
+            feat("sm_flat_pattern", "Blank"),
+        ], expect_bodies=1, expect_volume_mm3=60 * 2 * _length,
+        note="query a rim, bend, unfold and check the developed length")
+
+# A 100 mm member has a 30 mm outside square and a 24 mm bore.
+def _line_ops(i, a, b):
+    return [sketch(i), ent(f"${i}", {"type": "line", "p1": a, "p2": b})]
+
+
+def _member_ops(i, end):
+    return [*_line_ops(i, [0, 0], end),
+            feat("weld_member", f"Member{i}", {"profile": "square_tube", "size": dim(30),
+                                              "thickness": dim(3)}, {"sketch": f"${i}"})]
+
+
+def _faces(cb, doc, **query):
+    return cb.call("doc_query", {"doc_id": doc, "query": {"of": "face", **query}})["matches"]
+
+
+def _cap(cb, doc, fit):
+    end = max(_faces(cb, doc, surf="plane"), key=lambda f: f["centroid"][0])
+    return [feat("weld_end_cap", "Cap", {"type": fit, "thickness": dim(5)}, {"face": end})]
+
+
+def _gusset(cb, doc):
+    faces = [f for f in _faces(cb, doc, surf="plane")
+             if f["normal"][2] > 0.9 and f["centroid"][2] > 0]
+    return [feat("weld_gusset", "Brace", {"type": "triangular", "thickness": dim(5),
+                                         "d1": dim(30), "d2": dim(40)}, {"faces": faces})]
+
+
+_MEMBER_VOL = (30**2 - 24**2) * 100
 add("weld_member", "weldment", "single", ("sketch", "weld_member"), [],
-    [sketch(0, "plane.top"), ent("$0", {"type": "line", "p1": [0, 0], "p2": [100, 0]}),
-     feat("weld_member", "Wm", {"profile": "square_tube", "size": dim(30), "thickness": dim(3)},
-          {"sketch": "$0"})], expect_vol="!=", expect_bodies=1)
-# surfacing (planar surface -> thicken to solid)
+    _member_ops(0, [100, 0]), expect_volume_mm3=_MEMBER_VOL, expect_bodies=1)
+for _fit, _side in (("inner", 24), ("outer", 30)):
+    add(f"weld_cap_{_fit}", "weldment", "sequence", ("weld_member", "weld_end_cap"),
+        _member_ops(0, [100, 0]), build_test=lambda cb, doc, fit=_fit: _cap(cb, doc, fit),
+        expect_volume_mm3=_MEMBER_VOL + _side**2 * 5, expect_bodies=2)
+add("weld_gusset", "weldment", "sequence", ("weld_member", "weld_gusset"),
+    [*_member_ops(0, [100, 0]), *_member_ops(3, [0, 100])], build_test=_gusset,
+    expect_volume_mm3=2 * _MEMBER_VOL + 30 * 40 / 2 * 5, expect_bodies=3)
+
+
+# Finish each open sheet as a solid so the same free-edge and mass checks apply.
+def _body(i):
+    return {"kind": "body", "owner_feature": f"${i}"}
+
+
+def _thicken(i):
+    return feat("surf_thicken", "Wall", {"thickness": dim(2), "side": "mid"},
+                {"surface": _body(i)})
+
+
+def _circle_ops(i, r=10, z=0, x=0, plane="plane.top"):
+    return [sketch(i, plane, offset=z),
+            ent(f"${i}", {"type": "circle", "center": [x, 0], "radius": r})]
+
+
+def _planar_ops(z=0, hw=20, hh=15):
+    return [sketch(0, offset=z), *rect("$0", hw, hh),
+            feat("surf_planar", "Sheet", refs={"profile": [region("$0")]})]
+
+
+def _wall_ops():
+    return [*_circle_ops(0), feat("surf_extrude", "Tube", {"end": "blind", "depth": dim(20)},
+                                  {"profile": [region("$0")]})]
+
+
 add("surf_thicken", "surfacing", "single", ("sketch", "surf_planar", "surf_thicken"), [],
-    [sketch(0, "plane.top"), *rect("$0", 20, 15),
-     feat("surf_planar", "Srf", {}, {"profile": [region("$0")]}),
-     feat("surf_thicken", "Th", {"thickness": dim(2)},
-          {"surface": {"kind": "body", "owner_feature": "$5"}})],
-    expect_vol="!=", expect_bodies=1)
+    [*_planar_ops(), _thicken(5)], expect_volume_mm3=40 * 30 * 2, expect_bodies=1)
+add("surf_extrude", "surfacing", "sequence", ("surf_extrude", "surf_thicken"), [],
+    [*_wall_ops(), _thicken(2)], expect_volume_mm3=math.pi * (11**2 - 9**2) * 20, expect_bodies=1)
+add("surf_revolve", "surfacing", "sequence", ("surf_revolve", "surf_thicken"), [],
+    [*_circle_ops(0, r=5, x=20, plane="plane.front"),
+     feat("surf_revolve", "Bend", {"angle": dim(180)},
+          {"profile": [region("$0", (20, 0))], "axis": {"kind": "datum", "feature": "axis.z"}}),
+     _thicken(2)], expect_volume_mm3=math.pi * (6**2 - 4**2) * math.pi * 20, expect_bodies=1)
+add("surf_loft", "surfacing", "sequence", ("surf_loft", "surf_thicken"), [],
+    [*_circle_ops(0), *_circle_ops(2, z=40),
+     feat("surf_loft", "Loft", refs={"sections": [region("$0"), region("$2")]}), _thicken(4)],
+    expect_volume_mm3=math.pi * (11**2 - 9**2) * 40, expect_com_mm=(0, 0, 20), expect_bodies=1)
+add("surf_sweep", "surfacing", "sequence", ("surf_sweep", "surf_thicken"), [],
+    [*_circle_ops(0, plane="plane.right"), *_line_ops(2, [0, 0], [40, 0]),
+     feat("surf_sweep", "Sweep", refs={"profile": [region("$0")], "path": region("$2", (20, 0))}),
+     _thicken(4)], expect_volume_mm3=math.pi * (11**2 - 9**2) * 40,
+    expect_com_mm=(20, 0, 0), expect_bodies=1)
+add("surf_knit", "surfacing", "sequence", ("surf_extrude", "surf_planar", "surf_knit"), [],
+    [*_wall_ops(), *_circle_ops(3), feat("surf_planar", "Base", refs={"profile": [region("$3")]}),
+     *_circle_ops(6, z=20), feat("surf_planar", "Lid", refs={"profile": [region("$6")]}),
+     feat("surf_knit", "Sew", refs={"surfaces": [_body(2), _body(5), _body(8)]})],
+    expect_volume_mm3=math.pi * 10**2 * 20, expect_bodies=1)
+add("surf_ruled", "surfacing", "sequence", ("surf_ruled", "surf_thicken"), [],
+    [*_line_ops(0, [0, 0], [40, 0]), *_line_ops(2, [0, 20], [40, 20]),
+     feat("surf_ruled", "Ruled", refs={"edge_a": "$0", "edge_b": "$2"}), _thicken(4)],
+    expect_volume_mm3=40 * 20 * 2, expect_bodies=1)
+for _op, _ref in (("surf_fill", "edges"), ("surf_boundary", "dir1")):
+    add(_op, "surfacing", "sequence", (_op, "surf_thicken"), [],
+        [*_line_ops(0, [0, 0], [40, 0]), *_line_ops(2, [40, 0], [40, 20]),
+         *_line_ops(4, [40, 20], [0, 20]), *_line_ops(6, [0, 20], [0, 0]),
+         feat(_op, "Patch", refs={_ref: ["$0", "$2", "$4", "$6"]}), _thicken(8)],
+        expect_volume_mm3=40 * 20 * 2, expect_bodies=1)
+add("surf_trim", "surfacing", "sequence", ("surf_planar", "surf_trim", "surf_thicken"), [],
+    [*_planar_ops(), sketch(6, "plane.front"), *rect("$6", 35, 35),
+     feat("surf_trim", "Half", {"keep": "positive"}, {"surface": _body(5), "tool": "$6"}),
+     _thicken(11)], expect_volume_mm3=40 * 15 * 2, expect_com_mm=(0, -7.5, 0), expect_bodies=1)
+
+
+def _face_sheet(cb, doc, op):
+    params = {"distance": dim(5)} if op == "surf_offset" else {}
+    return [feat(op, "Sheet", params, {"faces": _faces(cb, doc, side="top")}), _thicken(0)]
+
+
+def _recap(cb, doc):
+    return [feat("surf_delete_face", "Open", refs={"faces": _faces(cb, doc, side="top")}),
+            sketch(1, offset=10), *rect("$1", 20, 15),
+            feat("surf_planar", "Lid", refs={"profile": [region("$1")]}),
+            feat("surf_knit", "Sew", refs={"surfaces": [_body(0), _body(6)]})]
+
+
+def _replace_face(cb, doc):
+    return [*_planar_ops(z=5, hw=32, hh=25),
+            feat("surf_replace_face", "Shorten",
+                 refs={"faces": _faces(cb, doc, side="top"), "surface": _body(5)}),
+            _thicken(5)]
+
+
+# The sheet has 1/10 of the box volume. Offset moves its midplane up
+# another 5 mm, which volume alone cannot detect.
+for _op, _z in (("surf_offset", 15), ("surf_untrim", 10)):
+    add(_op, "surfacing", "sequence", (_op, "surf_thicken"), seed_box(),
+        build_test=lambda cb, doc, op=_op: _face_sheet(cb, doc, op),
+        expect_volume_mm3=40 * 30 * (20 + 2), expect_com_mm=(0, 0, _z / 11), expect_bodies=2)
+add("surf_recap", "surfacing", "sequence", ("surf_delete_face", "surf_planar", "surf_knit"),
+    seed_box(), build_test=_recap, expect_volume_mm3=40 * 30 * 20, expect_bodies=1)
+add("surf_replace_face", "surfacing", "sequence", ("surf_replace_face", "surf_thicken"),
+    seed_box(), build_test=_replace_face, expect_volume_mm3=40 * 30 * 15 + 64 * 50 * 2,
+    expect_bodies=2, note="replace the top at z=5, then thicken the retained tool")
+
+# Reference geometry, spatial paths, repairs and catalog expansion.
+add("datum_chain", "datum", "sequence", ("point", "axis", "csys", "plane", "sketch", "extrude"), [],
+    [feat("point", "P", {"method": "coordinate", "coordinate": [10, 5, 0]}),
+     feat("axis", "A", {"method": "two_points"},
+          {"a": "origin", "b": {"kind": "datum", "feature": "$0"}}),
+     feat("csys", "Frame", refs={"origin": {"kind": "datum", "feature": "$0"},
+                                  "x_dir": {"kind": "datum", "feature": "$1"}, "y_dir": "axis.y"}),
+     feat("plane", "Plane", {"method": "offset", "offset": dim(8)}, {"base": "$2"}),
+     sketch(4, "$3"), *rect("$4", 20, 15),
+     feat("extrude", "Boss", {"mode": "boss", "end": "blind", "depth": dim(6)},
+          {"profile": [region("$4")]})], expect_volume_mm3=40 * 30 * 6,
+    expect_com_mm=(10, 5, 11), expect_bodies=1)
+add("sketch3d_sweep", "sketch", "sequence", ("sketch", "sketch3d", "sweep"), [],
+    [*_circle_ops(0, r=2),
+     feat("sketch3d", "Path", {"entities": [{"id": "e1", "type": "line", "construction": False,
+                                             "p1": [0, 0, 0], "p2": [0, 0, 20]}], "constraints": []}),
+     feat("sweep", "Bar", {"mode": "boss"},
+          {"profile": [region("$0")], "path": {"kind": "datum", "feature": "$2"}})],
+    expect_volume_mm3=math.pi * 2**2 * 20, expect_com_mm=(0, 0, 10), expect_bodies=1)
+for _op in ("heal", "refine"):
+    add(_op, "repair", "single", (_op,), seed_box(), [feat(_op, "Repair")],
+        expect_volume_mm3=40 * 30 * 20, expect_bodies=1)
+add("standard_washer", "parts", "single", ("standard_part",), [],
+    [feat("standard_part", "Washer", {"family": "washer_flat", "size": "M6"})],
+    expect_volume_mm3=math.pi * (6**2 - 3.2**2) * 1.6, expect_bodies=1)
+
 # one-op recipes: thread, text
 add("thread", "thread", "single", ("cylinder", "thread"),
     [feat("cylinder", "Rod", {"radius": dim(6), "height": dim(30)})],
@@ -488,7 +655,8 @@ def _engine():
             "CHUDWARE_LIBCHUDWARE not set to an existing libchudware.so — cannot run live geometry")
     try:
         from services.mcp import core_bridge as cb  # noqa: PLC0415
-        cb.call("doc_new", {"kind": "part", "name": "_probe"})
+        probe = cb.call("doc_new", {"kind": "part", "name": "_probe"})
+        cb.call("doc_close", {"doc_id": probe["doc_id"]})
         return cb
     except Exception as e:  # noqa: BLE001
         raise EngineUnavailable(f"core_bridge failed to load the engine: {e}") from e
@@ -496,28 +664,43 @@ def _engine():
 
 def _apply(cb, doc, ops):
     r = cb.call("doc_apply_ops", {"doc_id": doc, "ops": ops})
-    fs = (r.get("rebuild") or {}).get("feature_status") or []
-    ok = all(s.get("ok") for s in fs) if fs else True
+    fs = (r.get("rebuild") or {}).get("feature_status")
+    if not isinstance(fs, list) or not fs or any(
+            not isinstance(s.get("ok"), bool) for s in fs):
+        raise RuntimeError("missing or invalid rebuild.feature_status")
+    ok = all(s["ok"] for s in fs)
     errs = [s.get("error") for s in fs if not s.get("ok") and s.get("error")]
     return ok, r.get("volume"), errs
 
 
-def _body_count(cb, doc):
+def _mass(cb, doc):
     try:
-        return cb.call("eval_mass", {"doc_id": doc, "density_g_cm3": 7.85}).get("body_count")
+        return cb.call("eval_mass", {"doc_id": doc, "density_g_cm3": 7.85})
     except Exception:  # noqa: BLE001
-        return None
+        return {}
 
 
 def _manifold(cb, doc):
     """(is_manifold, issues). Non-manifold = a free-edge issue or any error-severity issue.
     tiny-edge WARNINGS on curved bodies (sphere/revolve poles+seams) are cosmetic."""
     try:
-        r = cb.call("eval_check", {"doc_id": doc})
-        iss = r.get("issues", [])
-        bad = [i for i in iss if i.get("kind") == "free_edges"
-               or i.get("severity") == "error"] or (r.get("free_edges", 0) > 0)
-        return (not bad), iss
+        # The default check targets the last body. Part IDs run from 1 to
+        # that body, even for open surfaces without mass properties.
+        last = cb.call("eval_check", {"doc_id": doc})
+        if last["body_id"] < 1:
+            raise RuntimeError("eval_check returned no surviving part body")
+        issues = []
+        valid = True
+        for body in range(1, last["body_id"] + 1):
+            r = last if body == last["body_id"] else cb.call(
+                "eval_check", {"doc_id": doc, "body": body})
+            if r.get("complete") is False or r["body_id"] != body:
+                raise RuntimeError(f"incomplete eval_check for body {body}")
+            issues.extend({**i, "body_id": body} for i in r["issues"])
+            if r.get("free_edges", 0) > 0:
+                valid = False
+        return valid and not any(i.get("kind") == "free_edges" or i.get("severity") == "error"
+                                 for i in issues), issues
     except Exception as e:  # noqa: BLE001
         return None, [{"error": str(e)}]
 
@@ -526,7 +709,7 @@ def _overlap_clean(doc):
     try:
         from services.verify.battery import _get_fn  # noqa: PLC0415
         out = json.loads(_get_fn("cad", "check_feature_overlap")(doc_id=doc))
-        return len(out.get("pairs", [])) == 0
+        return len(out["pairs"]) == 0
     except Exception:  # noqa: BLE001
         return None
 
@@ -557,6 +740,7 @@ def run_case(cb, c: Case, run_overlap: bool = False) -> dict:
     rec: dict[str, Any] = {"id": c.id, "category": c.category, "kind": c.kind,
                            "ops_covered": list(c.ops_covered), "note": c.note,
                            "executed": True}
+    doc = None
     try:
         doc = cb.call("doc_new", {"kind": "part", "name": c.id})["doc_id"]
         seed_v = None
@@ -568,7 +752,8 @@ def run_case(cb, c: Case, run_overlap: bool = False) -> dict:
                 return rec
         test_ops = c.build_test(cb, doc) if c.build_test else c.test
         rebuild_ok, final_v, errs = _apply(cb, doc, test_ops)
-        n_bodies = _body_count(cb, doc) if rebuild_ok else None
+        mass = _mass(cb, doc) if rebuild_ok else {}
+        n_bodies = mass.get("body_count")
         is_man, issues = (_manifold(cb, doc) if rebuild_ok else (None, []))
         overlap_ok = _overlap_clean(doc) if (run_overlap and rebuild_ok) else None
 
@@ -580,13 +765,21 @@ def run_case(cb, c: Case, run_overlap: bool = False) -> dict:
         if c.expect_vol is not None and rebuild_ok:
             ok, msg = _vol_ok(c.expect_vol, seed_v, final_v)
             checks.append((f"vol{c.expect_vol}", ok, msg))
+        if c.expect_volume_mm3 is not None and rebuild_ok:
+            v = mass.get("volume_mm3")
+            checks.append(("volume_mm3", v is not None and math.isclose(
+                v, c.expect_volume_mm3, rel_tol=1e-6), f"volume={v} want={c.expect_volume_mm3}"))
+        if c.expect_com_mm is not None and rebuild_ok:
+            com = mass.get("com")
+            checks.append(("com", com is not None and math.dist(com, c.expect_com_mm) <= 1e-6,
+                           f"com={com} want={c.expect_com_mm}"))
         if c.expect_bodies is not None and rebuild_ok:
             checks.append(("bodies", n_bodies == c.expect_bodies,
                            f"bodies={n_bodies} want={c.expect_bodies}"))
         if c.expect_manifold is not None and rebuild_ok:
             checks.append(("manifold", is_man == c.expect_manifold,
                            f"manifold={is_man} want={c.expect_manifold}"))
-        if c.expect_overlap_clean is not None and overlap_ok is not None:
+        if c.expect_overlap_clean is not None and rebuild_ok and run_overlap:
             checks.append(("overlap", overlap_ok == c.expect_overlap_clean,
                            f"overlap_clean={overlap_ok} want={c.expect_overlap_clean}"))
 
@@ -607,65 +800,36 @@ def run_case(cb, c: Case, run_overlap: bool = False) -> dict:
         verdict = "XFAIL" if c.xfail else "ERROR"
         rec.update(verdict=verdict, reason=f"{type(e).__name__}: {e}",
                    xfail=c.xfail, elapsed=time.time() - t0)
+    finally:
+        if doc is not None:
+            try:
+                cb.call("doc_close", {"doc_id": doc})
+            except Exception as e:  # noqa: BLE001
+                rec.update(verdict="ERROR", reason=f"{rec['reason']}; doc_close: {e}")
     return rec
 
 
 # --------------------------------------------------------------------------- coverage
-def coverage() -> dict:
-    """Registered modeling feature types (core/doc/validate.cpp) vs those the battery
-    executes at least once. Honest statement of what is and isn't covered."""
-    registered = {
-        # primitives / sketch / 2D-profile / curve
-        "box", "cylinder", "sphere", "cone", "torus", "sketch", "extrude", "revolve",
-        "loft", "sweep", "helix",
-        # dress / structural
-        "fillet", "chamfer", "shell", "draft", "rib", "split", "boolean",
-        # intent
-        "hole", "bolt_circle",
-        # pattern / transform
-        "linear_pattern", "circular_pattern", "mirror", "transform",
-        # one-op recipes
-        "thread", "text",
-        # sheet metal
-        "sm_base_flange", "sm_edge_flange", "sm_hem", "sm_jog", "sm_flat_pattern",
-        # weldments
-        "weld_member", "weld_end_cap", "weld_gusset",
-        # surfacing (surf_planar+surf_thicken representative; rest need resolved selectors)
-        "surf_planar", "surf_thicken", "surf_extrude", "surf_revolve", "surf_sweep",
-        "surf_loft", "surf_ruled", "surf_fill", "surf_boundary", "surf_offset",
-        "surf_knit", "surf_trim", "surf_delete_face", "surf_replace_face",
-        # escape hatch (intentionally not battery-tested)
-        "script",
-    }
-    covered: set[str] = set()
-    for c in CASES:
-        covered.update(c.ops_covered)
-    not_covered = sorted(registered - covered)
+def coverage(registered, results) -> dict:
+    """Count feature types from successful builds against the running engine."""
+    registered = set(registered)
+    if not registered:
+        raise RuntimeError("doc_list_ops returned no registered feature types")
+    covered = {op for r in results if r["verdict"] == "PASS" and r["kind"] != "negative"
+               for op in r["ops_covered"]}
+    if covered - registered:
+        raise RuntimeError(f"unregistered feature types in cases: {sorted(covered - registered)}")
     return {"registered": sorted(registered), "covered": sorted(covered),
-            "not_covered": not_covered,
-            "pct": round(100.0 * len(covered & registered) / len(registered), 1)}
+            "not_covered": sorted(registered - covered),
+            "pct": round(100.0 * len(covered) / len(registered), 1)}
 
 
 NOT_COVERED_REASONS = {
-    "sm_edge_flange": "secondary sheet-metal bend — needs a query_geometry-resolved edge pick "
-                      "on a thickness face (bare query rejected); v2 with selector plumbing.",
-    "sm_hem": "as sm_edge_flange (resolved-edge slot).",
-    "sm_jog": "as sm_edge_flange (resolved-edge slot).",
-    "sm_flat_pattern": "unfold step; only meaningful after edge_flange bends land (v2).",
-    "weld_end_cap": "secondary weldment op on an existing member end; v2.",
-    "weld_gusset": "secondary weldment op between two members; v2.",
-    "surf_extrude": "surfacing covered by surf_planar+surf_thicken; other surf_* builders "
-                    "share the thicken/knit sink — representative coverage only.",
-    "surf_revolve": "see surf_extrude.", "surf_sweep": "see surf_extrude.",
-    "surf_loft": "see surf_extrude.", "surf_ruled": "needs two resolved edge refs; v2.",
-    "surf_fill": "needs >=2 resolved boundary edges; v2.",
-    "surf_boundary": "needs resolved boundary curves; v2.",
-    "surf_offset": "needs a resolved solid-face ref; v2.",
-    "surf_knit": "needs >=2 pre-built surface bodies; v2.",
-    "surf_trim": "needs a resolved tool face; v2.",
-    "surf_delete_face": "needs a resolved solid-face ref; v2.",
-    "surf_replace_face": "needs a resolved face + spanning surface; v2.",
-    "script": "raw script escape-hatch feature — arbitrary code, intentionally out of scope.",
+    "asm_linear_pattern": "Requires an assembly with components. These cases build parts.",
+    "asm_circular_pattern": "Requires an assembly with components. These cases build parts.",
+    "import": "External model files are exercised by the formats suite.",
+    "scad": "Requires the optional OpenSCAD integration.",
+    "script": "Arbitrary script execution is outside the native feature suite.",
 }
 
 
@@ -698,7 +862,7 @@ def write_reports(results: list[dict], cov: dict, so_path: str, elapsed: float):
         f"**Engine:** `{so_path}`  ",
         "**Method:** each case drives the real C++ feature engine via core_bridge "
         "(doc_new + doc_apply_ops) and asserts on live geometry (rebuild status, "
-        "manifoldness, volume sign, body count).  ",
+        "manifoldness, mass properties, body count).  ",
         "",
         "## Summary",
         "",
@@ -713,15 +877,15 @@ def write_reports(results: list[dict], cov: dict, so_path: str, elapsed: float):
         "",
         "## Coverage",
         "",
-        f"Registered modeling op-types (core/doc/validate.cpp): **{len(cov['registered'])}**. "
-        f"Executed by battery: **{len(cov['covered'])}** "
+        f"Registered feature types (doc_list_ops): **{len(cov['registered'])}**. "
+        f"Covered by passing builds: **{len(cov['covered'])}** "
         f"(**{cov['pct']}%** of registered).",
         "",
         "**NOT covered (with reason):**",
         "",
     ]
     for op in cov["not_covered"]:
-        lines.append(f"- `{op}` — {NOT_COVERED_REASONS.get(op, 'not yet exercised')}")
+        lines.append(f"- `{op}` — {NOT_COVERED_REASONS.get(op, 'no passing build')}")
     lines += ["", "## Cases", "",
               "| id | category | kind | verdict | detail |",
               "|----|----------|------|---------|--------|"]
@@ -743,8 +907,9 @@ def write_reports(results: list[dict], cov: dict, so_path: str, elapsed: float):
 def run_battery(run_overlap: bool = True) -> tuple[list[dict], dict, str]:
     cb = _engine()   # raises EngineUnavailable
     so = os.environ.get("CHUDWARE_LIBCHUDWARE", "")
+    registered = cb.call("doc_list_ops", {})["feature_types"]
     results = [run_case(cb, c, run_overlap=run_overlap) for c in CASES]
-    return results, coverage(), so
+    return results, coverage(registered, results), so
 
 
 def main() -> int:
@@ -798,13 +963,21 @@ class TestSmoke:
             if c.expect_vol is not None:
                 assert c.expect_vol in (">", "<", "==", "!="), c.id
 
-    def test_coverage_registered_ops_have_cases(self):
-        cov = coverage()
-        # every op the battery claims to cover must be a registered type
-        assert set(cov["covered"]) <= set(cov["registered"])
-        # every not_covered op must carry a documented reason
-        for op in cov["not_covered"]:
-            assert op in NOT_COVERED_REASONS, f"undocumented uncovered op: {op}"
+    def test_case_tags_match_static_ops(self):
+        for c in CASES:
+            if not c.build_test:
+                types = {op["feature"]["type"] for op in c.seed + c.test if op["op"] == "add_feature"}
+                assert set(c.ops_covered) <= types, c.id
+
+    def test_coverage_counts_passing_positive_cases_only(self):
+        cov = coverage(["box", "loft", "rib", "new_type"], [
+            {"verdict": "PASS", "kind": "single", "ops_covered": ["box"]},
+            {"verdict": "FAIL", "kind": "sequence", "ops_covered": ["loft"]},
+            {"verdict": "PASS", "kind": "negative", "ops_covered": ["rib"]},
+        ])
+        assert cov["covered"] == ["box"]
+        assert cov["not_covered"] == ["loft", "new_type", "rib"]
+        assert cov["pct"] == 25
 
     def test_all_skip_guard_logic(self):
         assert _summarize([])["executed"] == 0
@@ -815,44 +988,92 @@ class TestSmoke:
         with pytest.raises(EngineUnavailable):
             _engine()
 
+    def test_missing_status_is_not_a_rebuild_or_an_expected_rejection(self):
+        class EmptyReport:
+            def call(self, method, params):
+                if method == "doc_new":
+                    return {"doc_id": "empty"}
+                if method == "doc_close":
+                    self.closed = params["doc_id"]
+                return {}
+
+        for expected in (True, False):
+            cb = EmptyReport()
+            case = Case("empty", "test", "single", ("box",), test=seed_box(),
+                        expect_rebuild=expected, expect_manifold=None)
+            result = run_case(cb, case)
+            assert result["verdict"] == "ERROR"
+            assert "feature_status" in result["reason"]
+            assert cb.closed == "empty"
+
+    def test_checks_each_part_body(self):
+        class Split:
+            def call(self, method, params):
+                assert method == "eval_check"
+                body = params.get("body", 0) or 2
+                issues = [{"kind": "free_edges"}] if body == 1 else []
+                return {"body_id": body, "issues": issues, "complete": True}
+
+        valid, issues = _manifold(Split(), "split")
+        assert valid is False
+        assert issues == [{"kind": "free_edges", "body_id": 1}]
+
+    def test_failed_overlap_check_is_not_a_pass(self, monkeypatch):
+        import sys
+        monkeypatch.setattr(sys.modules[__name__], "_overlap_clean", lambda doc: None)
+
+        class Part:
+            def call(self, method, params):
+                return {"doc_new": {"doc_id": "test"},
+                        "doc_apply_ops": {"rebuild": {"feature_status": [{"ok": True}]}},
+                        "eval_mass": {"body_count": 1},
+                        "eval_check": {"body_id": 1, "issues": []},
+                        "doc_close": {}}[method]
+
+        case = Case("test", "test", "single", ("box",), test=seed_box(), expect_overlap_clean=True)
+        result = run_case(Part(), case, run_overlap=True)
+        assert result["verdict"] == "FAIL"
+        assert "overlap" in result["reason"]
+
 
 class TestFull:
     """Live battery — needs CHUDWARE_LIBCHUDWARE pointing at the OCCT libchudware.so."""
 
-    def _run(self):
+    @classmethod
+    def setup_class(cls):
+        # Every assertion reads the same immutable run. Keep pytest optional
+        # when running this module directly as a report generator.
         import pytest
         try:
-            # run_overlap=True so the expect_overlap_clean assertion is exercised in CI
-            return run_battery(run_overlap=True)
+            cls.results, cls.cov, _ = run_battery(run_overlap=True)
         except EngineUnavailable as e:
             if os.environ.get("CHUDWARE_RUN_MODELING") == "full":
                 raise
             pytest.skip(f"no live engine: {e}")
 
     def test_executes_cases_no_all_skip(self):
-        results, _, _ = self._run()
-        ex = [r for r in results if r.get("executed")]
+        ex = [r for r in self.results if r.get("executed")]
         assert len(ex) > 0, "ALL-SKIP: no case executed — this is a failure"
         assert len(ex) == len(CASES)
 
     def test_no_unexpected_failures(self):
-        results, _, _ = self._run()
-        bad = [r for r in results if r["verdict"] in ("FAIL", "ERROR")]
+        bad = [r for r in self.results if r["verdict"] in ("FAIL", "ERROR")]
         assert not bad, "unexpected case failures: " + "; ".join(
             f"{r['id']}:{r.get('reason','')}" for r in bad)
 
     def test_negative_controls_pass(self):
         # the checks must actually fire: negative controls (except known-bug xfails) PASS
-        results, _, _ = self._run()
-        neg = [r for r in results if r["category"] == "negative"]
+        neg = [r for r in self.results if r["category"] == "negative"]
         assert neg
         for r in neg:
             assert r["verdict"] in ("PASS", "XFAIL"), f"{r['id']}: {r.get('reason')}"
 
-    def test_single_op_coverage_nonzero(self):
-        results, cov, _ = self._run()
-        assert cov["pct"] >= 60.0
-        singles = [r for r in results if r["kind"] == "single"]
+    def test_coverage_registered_ops_have_cases(self):
+        assert set(self.cov["not_covered"]) <= NOT_COVERED_REASONS.keys()
+        assert self.cov["pct"] >= 90.0
+
+    def test_single_op_cases_pass(self):
+        singles = [r for r in self.results if r["kind"] == "single"]
         assert all(r["verdict"] == "PASS" for r in singles), \
             "every single-op case must pass: " + "; ".join(
                 f"{r['id']}:{r.get('reason')}" for r in singles

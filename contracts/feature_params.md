@@ -1118,6 +1118,85 @@ Amends "Explicit queries and selectors":
   edges" of a drilled block are its corners, not the seams of its holes. A query that matches only
   seams, and a selector naming one, still fail.
 
+## Sheet metal in multi-body parts (append-only, 2026-12-16)
+
+Amends “Sheet Metal” for parts containing more than one solid.
+
+- Each `sm_base_flange` establishes thickness, K-factor and default bend radius
+  for its own sheet. `sm_edge_flange`, `sm_hem`, `sm_jog` and `sm_flat_pattern`
+  follow the active solid back through its input features, including cuts.
+  An unrelated solid remains ineligible even if it has the same thickness.
+- `sm_flat_pattern` develops only the active sheet's bends. A new bend on the
+  resulting blank starts from the flat outline and inherits the sheet settings.
+  `eval_sheet_metal_bends` still lists all bends in document order, with
+  feature IDs and parent indices preserved across saves and reopens.
+
+## Solid loft sections (append-only, 2026-12-16)
+
+- `loft.refs.sections` follows pick order. Each entry selects one closed
+  sketch region or one planar face. A whole sketch with several material
+  regions needs an explicit region pick.
+- Each section must have the same number of holes. A single bore follows
+  the sections. Multiple bores match by nearest boundary center relative
+  to the outer boundary center, scaled by the outer perimeter. The match
+  must be unique at each step. Add an intermediate section or cut the
+  holes separately if positions are ambiguous.
+- Inner boundaries follow the same `ruled` setting as the outside. A loft
+  cut removes the wall of a hollow profile and leaves its core in place.
+
+## Weldment plate outlines (append-only, 2026-12-16)
+
+An omitted `params.type` selects the outer end cap or triangular gusset.
+The polygonal gusset spans both specified legs. Form the parallelogram
+on those legs and clip its opposite corner 70% of the way back along
+each side. The five remaining edges bound a single plate.
+
+## Surface regions and disconnected panels (append-only, 2026-12-16)
+
+- `surf_planar` keeps every selected profile region in one surface body.
+  `surf_loft` uses the outer wire of one region per section. An unqualified
+  section with several material faces requires a more specific selection.
+- `surf_knit` keeps the whole sewn surface if any panel is loose or any
+  shell is open. Separate watertight shells become solids together. Nested
+  or intersecting shells remain a surface when a union would lose a shell.
+- `surf_thicken` offsets each component of a compound sheet and combines
+  the material. A failed component leaves the input surface in place.
+
+## Live sheet references (append-only, 2026-12-16)
+
+`surf_trim.surface`, `surf_thicken.surface` and each `surf_knit.surfaces`
+entry refer to the whole surviving sheet. A face can retain the name of
+an earlier feature after a trim, move or face deletion. Follow recorded
+replacements to the current sheet. If the sheet has become a solid or no
+replacement survives, the operation fails and preserves the input bodies.
+
+Knit needs at least two distinct sheets. Trim accepts one sketch region,
+a picked face, or a separate single-face sheet as its tool. Keeping both
+sides of a trim still produces a single sheet.
+
+## Sweep path selections (append-only, 2026-12-16)
+
+`sweep.path`, the optional single `sweep.guides` entry and `surf_sweep.path` accept the same
+wire sources. Use a sketch, a curve feature, a wire of a 3D sketch, a picked body edge or a
+query matching exactly one edge. A picked edge follows its named body through replacements.
+An ownerless edge uses the current body. An open edge starts at the endpoint nearer the first
+profile's center. Two different edges of the same body can be the path and guide.
+
+## Surface rails and patch edges (append-only, 2026-12-16)
+
+`surf_ruled.edge_a`, `surf_ruled.edge_b` and each entry of `surf_fill.edges`,
+`surf_boundary.dir1` or `surf_boundary.dir2` accept a solved sketch, region,
+picked edge or geometry query that returns one edge. A region uses the whole
+sketch wire. An edge with an owner follows that body's recorded replacements.
+An ownerless edge uses the current body. A missing owner or ambiguous query
+fails the feature.
+
+For two open single-edge rails the ruled face uses the shorter sum of endpoint
+connections. Reversing a parallel line therefore preserves the sheet. Reusing
+the same edge for both rails, producing a zero-area face or folding a planar
+sheet between two straight rails fails the feature. The rails can share an
+endpoint to form a triangle or cross in projection at different heights.
+
 ## Surface patch perimeters (append-only, 2026-12-16)
 
 `surf_fill.edges` and the union of `surf_boundary.dir1` and `dir2` each describe
