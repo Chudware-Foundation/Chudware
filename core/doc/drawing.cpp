@@ -15,6 +15,7 @@
 #include <BRepGProp.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <IMeshData_Status.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
@@ -535,7 +536,7 @@ void poly_hlr_fallback(const std::vector<TopoDS_Shape>& shapes, const gp_Ax2& ax
             try {
                 meshed = BRepBuilderAPI_Copy(sh, Standard_False, Standard_True).Shape();
                 BRepMesh_IncrementalMesh mesher(meshed, 0.1, Standard_False, 0.35, Standard_True);
-                mesher.Perform();
+                if (!mesher.IsDone() || (mesher.GetStatusFlags() & IMeshData_Failure)) mesher.Perform();
             } catch (...) { /* fall through — Load anyway, it may already be meshed */ }
             algo->Load(meshed);
             any = true;

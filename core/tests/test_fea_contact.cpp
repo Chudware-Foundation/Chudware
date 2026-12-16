@@ -25,7 +25,9 @@
 #include "util/resource_governor.h"
 
 #include "sim/fea_contact.h"
+#ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/fea_run.h"
+#endif
 #include "sim/fea_selection.h"
 #include "sim/fea_static.h"
 
@@ -425,6 +427,7 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     CHECK(tensile_tie_force == doctest::Approx(4000).epsilon(0.01));
     CHECK(tension.max_disp_mm < 0.01);
 
+#ifdef CHUDWARE_WITH_POLYMESH
     using nlohmann::json;
     auto faces = [&](double z) {
         json samples = json::array();
@@ -470,6 +473,7 @@ TEST_CASE("contact: mixed three-body interfaces keep the press fit bonded and th
     CHECK(unmatched["ok"] == false);
     CHECK(unmatched["contact"]["interfaces"]["unmatched"][0]["a"] == 1);
     CHECK(unmatched["contact"]["interfaces"]["unmatched"][0]["b"] == 3);
+#endif
 }
 
 TEST_CASE("contact: concentric plate bushing pin keeps both declared interfaces") {

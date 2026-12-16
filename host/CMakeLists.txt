@@ -1447,17 +1447,21 @@ add_test(NAME test_sim_topology COMMAND test_sim_topology
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)
 chudware_apply_test_suites(host)
 
-# Real-GL picking profiler; hidden context, deterministic geometry, no engine session.
+# Real-GL picking and mesh-cache checks, with no engine session.
 add_executable(profile_viewport
   ../tools/profile_viewport.cpp
+  src/renderer.cpp
+  src/core/frame_stats.cpp
+  src/render/ref_datum_geom.cpp
   src/render/id_pass.cpp
   ../extern/glad/src/gl.c)
 target_include_directories(profile_viewport PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${CMAKE_CURRENT_SOURCE_DIR}/src/render
   ${CMAKE_CURRENT_SOURCE_DIR}/../extern/glad/include
+  ${imgui_SOURCE_DIR}
   ${stb_SOURCE_DIR})
-target_link_libraries(profile_viewport PRIVATE glfw)
+target_link_libraries(profile_viewport PRIVATE glfw nlohmann_json::nlohmann_json)
 set_target_properties(profile_viewport PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 

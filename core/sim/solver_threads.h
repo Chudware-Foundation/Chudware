@@ -9,16 +9,14 @@
 // value is a requested benchmarking cap, never permission for unbounded threads.
 // F3: the cap is sourced from the resource governor / shared thread pool so nested
 // solves share ONE budget instead of each ad-hoc OMP region oversubscribing.
-// fea_static keeps its own size-adaptive version (serializes tiny solves); this shared
-// helper is the fixed-cap flavour for the modal/thermal paths where the factorization
-// is either large enough to matter or cheap enough that the cap is harmless.
+// Static solves can additionally lower the default for small systems. An explicit
+// benchmark request always stays within the same host limit.
 #pragma once
 
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <string>
-#include <thread>
 
 #include "util/resource_governor.h"
 #include "util/thread_pool.h"
@@ -32,9 +30,8 @@ namespace chudware::sim {
 // Governed host thread budget for heavy solver kernels: min(pool max, hw-2, 8).
 // CHUDWARE_FEA_THREADS requests a deterministic value within that hard host cap.
 // Malformed, trailing-junk, zero and overflowed values are ignored. Always >= 1.
-inline int governed_solver_threads() {
-    unsigned hw = std::thread::hardware_concurrency();
-    if (hw == 0) hw = 4;
+inline int governed_solver_threads(int preferred = 8) {
+    const unsigned hw = chudware::governor::available_cpus();
     const unsigned available = hw > 2 ? hw - 2 : 1;
     const int hw_cap = static_cast<int>(std::min(available, 8u));
 
@@ -47,14 +44,8 @@ inline int governed_solver_threads() {
                                              static_cast<unsigned long>(hw_cap)));
     }
 
-    // Prefer the live shared-pool size (already governor-clamped); fall back to a
-    // fresh plan_for so a never-reconfigured process still gets a sane number.
-    int pool_n = chudware::pool::shared().max_workers();
-    if (pool_n < 1) {
-        const auto plan = chudware::governor::plan_for(0, "solver_threads", 0);
-        pool_n = plan.workers;
-    }
-    return std::max(1, std::min(pool_n, hw_cap));
+    const auto& pool = chudware::pool::shared();
+    return pool.in_worker() ? 1 : std::max(1, std::min({preferred, pool.max_workers(), hw_cap}));
 }
 
 inline void cap_solver_threads_for_host() {

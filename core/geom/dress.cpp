@@ -2352,11 +2352,18 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
         }
         last_required = {0.0, 0.0};
         ++result.probes;
-        // A run-off or swept build is an extra attempt, not the search: it may use a quarter
-        // of the budget, so a slow one cannot starve the radius search that follows.
-        const auto limit = runoff || sweep
-            ? std::min(deadline, std::chrono::steady_clock::now() + kFilletSearchBudget / 4)
-            : deadline;
+        // A separate run-off builds multiple contours, cuts each back and
+        // merges the added material. Give that probe up to half the remaining
+        // time so slow machines can finish the requested radius. Keep the
+        // aggregate deadline and reserve the other half for correction.
+        auto limit = deadline;
+        if (runoff || sweep) {
+            const auto now = std::chrono::steady_clock::now();
+            if (runoff == static_cast<int>(FilletRunoffMode::separate) && now < deadline)
+                limit = now + (deadline - now) / 2;
+            else
+                limit = std::min(deadline, now + kFilletSearchBudget / 4);
+        }
         FilletProbe probe;
         try {
             if (isolated) {

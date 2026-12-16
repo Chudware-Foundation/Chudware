@@ -25,6 +25,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
@@ -38,6 +39,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <bcrypt.h>
 #  include <io.h>
 #  include <fcntl.h>
 #  include "../../services/ipc/ipc_private.h"
@@ -242,6 +244,37 @@ std::string provenance_mac(const json& manifest) {
     util::Sha256 oh;
     oh.update(outer.data(), outer.size()); oh.update(digest.data(), digest.size());
     return oh.finish_hex();
+}
+
+// On Windows the system provider can accelerate the large geometry payloads
+// even on CPUs without SHA instructions. Open it only for a substantial member,
+// and use the portable implementation on any provider failure.
+std::string cache_member_sha256(const std::string& bytes) {
+#if defined(_WIN32)
+    if (bytes.size() >= 16384 && bytes.size() <= std::numeric_limits<ULONG>::max()) {
+        BCRYPT_ALG_HANDLE provider = nullptr;
+        BCRYPT_HASH_HANDLE hash = nullptr;
+        std::array<uint8_t, 32> digest{};
+        const bool ok =
+            BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+            BCryptCreateHash(provider, &hash, nullptr, 0, nullptr, 0, 0) >= 0 &&
+            BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
+                           static_cast<ULONG>(bytes.size()), 0) >= 0 &&
+            BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
+        if (hash) BCryptDestroyHash(hash);
+        if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+        if (ok) {
+            constexpr char hex[] = "0123456789abcdef";
+            std::string result(64, '0');
+            for (size_t i = 0; i < digest.size(); ++i) {
+                result[i * 2] = hex[digest[i] >> 4];
+                result[i * 2 + 1] = hex[digest[i] & 15];
+            }
+            return result;
+        }
+    }
+#endif
+    return util::sha256_hex(bytes);
 }
 
 json cache_manifest(const std::string& doc_hash) {
@@ -557,7 +590,7 @@ bool stepplus_cache_verified(const json& doc,
         for (const auto& [name, bytes] : entries) {
             if (!is_geometry_cache(name)) continue;
             if (component_only && name != "cache.json" && name != "cache.brep") continue;
-            if (manifest.at("members").at(name) != util::sha256_hex(bytes)) return false;
+            if (manifest.at("members").at(name) != cache_member_sha256(bytes)) return false;
             ++checked;
         }
         if (checked == 0 || (component_only &&
@@ -763,7 +796,7 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
                             (name.rfind("studies/", 0) == 0 && name.find("/results.") != std::string::npos);
         add(name, data, /*stored=*/stored);
         if (owns_geometry_step && is_geometry_cache(name))
-            manifest["members"][name] = util::sha256_hex(data);
+            manifest["members"][name] = cache_member_sha256(data);
     }
     if (owns_geometry_step && !manifest["members"].empty()) {
         std::string provenance;
@@ -1727,6 +1760,36 @@ std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob) {
     return bodies;
 }
 
+void SavedBuildMember::remember(const std::string& data) {
+    sha256 = cache_member_sha256(data);
+    bytes = data.size();
+}
+
+std::string SavedBuildMember::read_matching(const std::string& path, const char* name) const {
+    if (!bytes || sha256.empty()) return {};
+    try {
+        NativeArchiveReader reader;
+        if (!reader.open(std::filesystem::u8path(path))) return {};
+        auto& zip = reader.zip;
+        const int index = mz_zip_reader_locate_file(&zip, name, nullptr, MZ_ZIP_FLAG_CASE_SENSITIVE);
+        if (index < 0) return {};
+        const auto i = static_cast<mz_uint>(index);
+        mz_zip_archive_file_stat stat{};
+        if (!mz_zip_reader_file_stat(&zip, i, &stat) || stat.m_is_directory ||
+            stat.m_uncomp_size != bytes) return {};
+        // A stored checkpoint can skip the ZIP CRC pass. Always verify all
+        // extracted bytes against the digest held by this live session.
+        const mz_uint flags = stat.m_method == 0 && stat.m_comp_size == bytes
+                                ? MZ_ZIP_FLAG_COMPRESSED_DATA : 0;
+        std::string data(bytes, '\0');
+        if (!mz_zip_reader_extract_to_mem(&zip, i, data.data(), data.size(), flags) ||
+            cache_member_sha256(data) != sha256) return {};
+        return data;
+    } catch (const std::exception&) {
+        return {};  // An unreadable member never prevents a fresh export.
+    }
+}
+
 // --- geometry.step (contracts/stepplus.md §1) ---------------------------------------
 std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies) {
     if (bodies.empty()) return std::string();
@@ -2040,7 +2103,7 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
         const bool stored = is_optional_cache(name) || name == "cache.ckpt" ||
                             (is_geometry_cache(name) && data.size() > kMaxEntryExpandedBytes);
         if (!add(name, data, stored)) return abandon("io_error: cannot add entry '" + name + "'");
-        if (is_geometry_cache(name)) manifest["members"][name] = util::sha256_hex(data);
+        if (is_geometry_cache(name)) manifest["members"][name] = cache_member_sha256(data);
         out.entries.push_back(name);
     }
     if (!manifest["members"].empty()) {

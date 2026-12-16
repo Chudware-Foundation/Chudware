@@ -9,16 +9,34 @@
 // importer failures in its normal OpError envelope.
 #pragma once
 
+#include <cctype>
+#include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 namespace chudware::ecad::kicad {
 
+// Shared by the tokenizer and the outer library scanner. Avoid a locale
+// lookup on every ASCII byte while preserving non-ASCII classification.
+inline bool sexpr_space(unsigned char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r') || (c >= 128 && std::isspace(c));
+}
+inline constexpr std::size_t kMaxInputBytes = 64 * 1024 * 1024;
+
 // engine/ecad/library/sexpr.py::parse — parse full S-expression text into a
 // nested json tree. Throws std::runtime_error on malformed input.
 nlohmann::json sexpr_parse(const std::string& text);
+
+// Read one symbol or footprint for library search. The node retains
+// properties, inheritance and unit names with pin counts, omitting graphics.
+struct LibraryMetadata {
+    nlohmann::json node;
+    std::size_t pads;
+};
+LibraryMetadata library_metadata(std::string_view text);
 
 // engine/ecad/formats.py::import_kicad_sch — *source* is a filesystem path or
 // raw S-expression text (raw when it starts with '('). Returns an aicad.sch/1

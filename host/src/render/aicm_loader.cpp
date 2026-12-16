@@ -5,7 +5,6 @@
 #ifdef __EMSCRIPTEN__
 #include "core/web_fetch.h"
 #include <nlohmann/json.hpp>
-#include <stdexcept>
 #endif
 
 #include <algorithm>
@@ -15,6 +14,8 @@
 #include <cstring>
 #include <list>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <utility>
 #include <string>
 #include <unordered_map>
@@ -182,14 +183,8 @@ void prepareDerivedMesh(DocMesh& doc) {
             b.vertexIds.push_back((b.body_id << 20) | (3u << 18) | v.vertex_id);
         }
         if (!b.pos.empty()) {
-            b.shadedMesh.positions = b.pos;
-            b.shadedMesh.normals = b.nrm;
-            b.shadedMesh.indices = b.idx;
-            b.shadedMesh.edgeLines = b.edgeLines;
-            b.shadedMesh.bbMin = mn;
-            b.shadedMesh.bbMax = mx;
-            b.shadedMesh.center = (mn + mx) * 0.5f;
-            b.shadedMesh.radius = std::max(0.001f, length(mx - mn) * 0.5f);
+            b.bbMin = mn;
+            b.bbMax = mx;
         }
     }
     for (auto& field : doc.scalars) field.valueCount = field.values.size();
@@ -199,7 +194,8 @@ void prepareDerivedMesh(DocMesh& doc) {
 
 }  // namespace
 
-bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {
+static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err,
+                       bool thumbnail) try {
     out = DocMesh{};
     err.clear();
     if (!data || size > size_t(std::numeric_limits<std::ptrdiff_t>::max())) {
@@ -379,17 +375,21 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid VERT payload length";
                 return false;
             }
-            std::vector<BrepVertex> verts;
-            verts.reserve(n);
-            for (uint32_t i = 0; i < n; ++i) {
-                BrepVertex v;
-                v.vertex_id = c.u32();
-                v.xyz[0] = c.f32();
-                v.xyz[1] = c.f32();
-                v.xyz[2] = c.f32();
-                verts.push_back(v);
+            // Thumbnails validate the same lengths and ranges as the viewport.
+            // The chunk boundary check below skips unused picking and field data.
+            if (!thumbnail) {
+                std::vector<BrepVertex> verts;
+                verts.reserve(n);
+                for (uint32_t i = 0; i < n; ++i) {
+                    BrepVertex v;
+                    v.vertex_id = c.u32();
+                    v.xyz[0] = c.f32();
+                    v.xyz[1] = c.f32();
+                    v.xyz[2] = c.f32();
+                    verts.push_back(v);
+                }
+                current->brep_verts = std::move(verts);
             }
-            current->brep_verts = std::move(verts);
         } else if (fcc("SCLR")) {
             ScalarField sf;
             sf.body_id = c.u32();
@@ -402,8 +402,10 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid SCLR payload length";
                 return false;
             }
-            c.floats(sf.values, n);
-            mesh.scalars.push_back(std::move(sf));
+            if (!thumbnail) {
+                c.floats(sf.values, n);
+                mesh.scalars.push_back(std::move(sf));
+            }
         } else if (fcc("DISP")) {
             DispField df;
             df.body_id = c.u32();
@@ -415,8 +417,10 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid DISP payload length";
                 return false;
             }
-            c.floats(df.vec, elements);
-            mesh.displacements.push_back(std::move(df));
+            if (!thumbnail) {
+                c.floats(df.vec, elements);
+                mesh.displacements.push_back(std::move(df));
+            }
         } else if (fcc("LINS")) {
             LineSet ls;
             ls.name = c.str();
@@ -444,12 +448,14 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid LINS scalar payload length";
                 return false;
             }
-            c.uints(ls.pts_per_line, n_lines);
-            c.u32(); // total_pts was validated above.
-            c.floats(ls.pts, elements);
-            ls.has_scalar = c.u8() != 0;
-            if (ls.has_scalar) c.floats(ls.scalar, total_pts);
-            mesh.lines.push_back(std::move(ls));
+            if (!thumbnail) {
+                c.uints(ls.pts_per_line, n_lines);
+                c.u32(); // total_pts was validated above.
+                c.floats(ls.pts, elements);
+                ls.has_scalar = c.u8() != 0;
+                if (ls.has_scalar) c.floats(ls.scalar, total_pts);
+                mesh.lines.push_back(std::move(ls));
+            }
         }
         // else: unknown fourcc — fall through and skip by payload_len below.
 
@@ -506,9 +512,25 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
         body->appearance_regions = std::move(regions);
     }
 
-    prepareDerivedMesh(mesh);
+    if (!thumbnail) prepareDerivedMesh(mesh);
     out = std::move(mesh);
     return true;
+} catch (const std::bad_alloc&) {
+    // The loader also runs on a background thread. Let the caller recover
+    // without publishing a partially prepared mesh or terminating the GUI.
+    err = "out of memory";
+    return false;
+} catch (const std::length_error&) {
+    err = "mesh too large";
+    return false;
+}
+
+bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {
+    return decodeAicm(data, size, out, err, false);
+}
+
+bool parseAicmThumbnail(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {
+    return decodeAicm(data, size, out, err, true);
 }
 
 bool loadAicmBytes(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {
@@ -633,10 +655,16 @@ bool loadAicmFile(const std::string& path, DocMesh& out, std::string& err) {
     // aicm-shm:// URIs (and same-process cache) via aicm_handoff. File paths
     // still use the handoff map_file path so one code path covers both.
     chudware::aicm_handoff::Mapping m;
-    if (!chudware::aicm_handoff::map(path, m, err)) return false;
-    const bool ok = loadAicmBytes(m.data, m.size, out, err);
-    chudware::aicm_handoff::unmap(m);
-    return ok;
+    try {
+        if (!chudware::aicm_handoff::map(path, m, err)) return false;
+    } catch (const std::bad_alloc&) {
+        err = "out of memory";
+        return false;
+    } catch (const std::filesystem::filesystem_error& e) {
+        err = e.what();
+        return false;
+    }
+    return loadAicmBytes(m.data, m.size, out, err);
 }
 
 #endif  // __EMSCRIPTEN__

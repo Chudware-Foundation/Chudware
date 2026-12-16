@@ -20,7 +20,9 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <new>
 #include <set>
+#include <system_error>
 #include <thread>
 
 // Platform primitives for the config.json advisory lock (see updateConfigJson below).
@@ -2171,7 +2173,7 @@ static std::vector<Renderer::PartMesh> rendererPartsFromDoc(
     for (auto& b : doc.bodies) {
         if (b.pos.empty()) continue;
         Renderer::PartMesh pm;
-        pm.mesh = std::move(b.shadedMesh);
+        pm.documentBody = &b;
         pm.color[0] = b.color[0];
         pm.color[1] = b.color[1];
         pm.color[2] = b.color[2];
@@ -2229,6 +2231,73 @@ static void clearPickBuffers(render::IdPass* idPass, render::Overlays* overlays)
 // docs; it runs here. GL upload + AppState cache commit stay on the GL thread in
 // drainMeshLoads / commitDocMeshFromParsed.
 namespace {
+// Charge the allocated geometry and pick buffers once at publication. A parked
+// tab can reload from its immutable snapshot and AICM without a daemon round trip.
+void cacheParsedMesh(DocSession& session, render::DocMesh&& mesh) {
+    const auto bytes = [](const auto& v) { return uint64_t(v.capacity()) * sizeof(v[0]); };
+    uint64_t size = bytes(mesh.bodies) + bytes(mesh.scalars) + bytes(mesh.displacements) +
+                    bytes(mesh.lines);
+    for (const auto& b : mesh.bodies) {
+        size += bytes(b.pos) + bytes(b.nrm) + bytes(b.idx) + bytes(b.appearance_regions) +
+                bytes(b.faces) + bytes(b.edges) + bytes(b.edge_pts) + bytes(b.brep_verts) +
+                bytes(b.faceIds) + bytes(b.edgeLines) + bytes(b.edgeIds) +
+                bytes(b.vertexPoints) + bytes(b.vertexIds);
+    }
+    for (const auto& f : mesh.scalars) size += bytes(f.values);
+    for (const auto& d : mesh.displacements) size += bytes(d.vec);
+    for (const auto& l : mesh.lines) size += bytes(l.pts_per_line) + bytes(l.pts) + bytes(l.scalar);
+    session.cachedDocMesh = std::make_shared<render::DocMesh>(std::move(mesh));
+    session.cachedMeshBytes = size;
+    session.cachedMeshUse = std::chrono::steady_clock::now();
+}
+
+void trimParsedMeshes(AppState& st) {
+    constexpr uint64_t kParkedBytes = 256ull * 1024 * 1024;
+    // Analysis maps move back from AppState when a tab is parked. Count their
+    // buckets and payloads here, after that move. Node overhead varies by STL.
+    const auto mapBytes = [](const auto& m) {
+        return uint64_t(m.bucket_count()) * sizeof(void*) +
+               uint64_t(m.size()) * (sizeof(*m.begin()) + sizeof(void*));
+    };
+    const auto parkedBytes = [&](const DocSession& s) {
+        const auto& mesh = *s.cachedDocMesh;
+        return s.cachedMeshBytes + mapBytes(mesh.faceNormalCache) + mapBytes(mesh.faceBBoxCache) +
+               mapBytes(mesh.bodyBBoxCache) + mapBytes(mesh.edgeCentroidCache);
+    };
+    uint64_t total = 0;
+    std::vector<AppState::DocTab*> parked;
+    const auto* active = st.activeSession();
+    const auto discard = [&](AppState::DocTab& tab) {
+        tab.session->cachedDocMesh.reset();
+        tab.session->cachedMeshBytes = 0;
+        st.renderer->discardCachedMeshes(tab.docId);
+    };
+    for (auto& tab : st.docTabs) {
+        const auto* s = tab.session.get();
+        if (!s || s == active || !s->cachedDocMesh || s->cachedDocMesh->empty() ||
+            tab.docId == st.docMirror.docId() ||
+            s->cachedAicmPath.empty() || tab.meshCacheInvalidated || !s->cachedMirror.valid() ||
+            s->cachedMirror.docId != tab.docId || s->cachedMirror.revision != s->cachedRevision)
+            continue;
+        const uint64_t bytes = parkedBytes(*s);
+        if (bytes > kParkedBytes) {
+            discard(tab);
+            continue;
+        }
+        total += bytes;
+        parked.push_back(&tab);
+    }
+    if (total <= kParkedBytes) return;
+    std::sort(parked.begin(), parked.end(), [](const auto* a, const auto* b) {
+        return a->session->cachedMeshUse < b->session->cachedMeshUse;
+    });
+    for (auto* tab : parked) {
+        if (total <= kParkedBytes) break;
+        total -= parkedBytes(*tab->session);
+        discard(*tab);
+    }
+}
+
 struct SyncMeshResult {
     std::mutex mutex;
     std::condition_variable ready;
@@ -2256,6 +2325,7 @@ std::mutex              g_meshMtx;
 std::condition_variable g_meshCv;
 std::deque<MeshLoadJob> g_meshQueue;   // waiting for disk parse
 std::vector<MeshLoadJob> g_meshReady;  // parsed, awaiting GL commit
+size_t                  g_meshInDrain = 0;  // still counts until deferred jobs go back
 bool                    g_meshQuit = false;
 bool                    g_meshStarted = false;
 std::thread             g_meshThread;
@@ -2265,7 +2335,16 @@ void meshLoaderMain() {
         MeshLoadJob job;
         {
             std::unique_lock<std::mutex> lk(g_meshMtx);
-            g_meshCv.wait(lk, [] { return g_meshQuit || !g_meshQueue.empty(); });
+            g_meshCv.wait(lk, [] {
+                if (g_meshQuit) return true;
+                if (g_meshQueue.empty()) return false;
+                // Hold a small lookahead of parsed documents. Leave the rest
+                // as paths when GL is busy. Visible and synchronous loads must
+                // always get through, even if the GL thread is waiting for us.
+                return g_meshReady.size() + g_meshInDrain < 2 ||
+                       std::any_of(g_meshQueue.begin(), g_meshQueue.end(),
+                                   [](const MeshLoadJob& j) { return !j.cacheOnly; });
+            });
             if (g_meshQuit && g_meshQueue.empty()) return;
             // Priority: a VISIBLE load (the doc the user just switched to) never waits behind
             // queued background prewarms — with an AI swarm pushing revisions to many mirror
@@ -2299,11 +2378,20 @@ void meshLoaderMain() {
     }
 }
 
-void ensureMeshLoader() {
-    if (g_meshStarted) return;
-    g_meshStarted = true;
+bool ensureMeshLoader() {
+    if (g_meshStarted) return true;
+    // A refused thread launch must not leave a permanent queue with no reader.
+    // Synchronous and visible loads can still parse on the caller.
     g_meshQuit = false;
-    g_meshThread = std::thread(meshLoaderMain);
+    try {
+        g_meshThread = std::thread(meshLoaderMain);
+    } catch (const std::system_error&) {
+        return false;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    g_meshStarted = true;
+    return true;
 }
 
 void stopMeshLoaderThread() {
@@ -2326,7 +2414,7 @@ bool loadParsedMeshSync(const std::string& path, render::DocMesh& doc, std::stri
 #ifdef __EMSCRIPTEN__
     return render::loadAicmFile(path, doc, err);
 #else
-    ensureMeshLoader();
+    if (!ensureMeshLoader()) return render::loadAicmFile(path, doc, err);
     auto result = std::make_shared<SyncMeshResult>();
     {
         std::lock_guard<std::mutex> lk(g_meshMtx);
@@ -2382,8 +2470,9 @@ bool AppState::loadDocMesh(const std::string& aicmPath, std::string& err, bool r
             s->cachedAicmPath = aicmPath;
             s->cachedRevision = docMirror.revision();
             s->cachedMirror = docMirror.snapshot();
-            s->cachedDocMesh = std::make_shared<render::DocMesh>(std::move(doc));
+            cacheParsedMesh(*s, std::move(doc));
             docMeshAnalysisOwner = s->cachedDocMesh;
+            trimParsedMeshes(*this);
         }
     }
     return true;
@@ -2400,20 +2489,21 @@ void AppState::loadDocMeshAsync(const std::string& aicmPath, bool renderOnly,
             core::meshCatchupFinished(docMirror.docId(), docMirror.revision(), false);
         return;
     }
-    ensureMeshLoader();
+    const bool threaded = ensureMeshLoader();
     const uint64_t gen = ++meshGen_;
     {
-        std::lock_guard<std::mutex> lk(g_meshMtx);
+        std::unique_lock<std::mutex> lk(g_meshMtx);
         // Latest visible load wins, but pushed background-cache jobs are independent.
-        g_meshQueue.erase(
-            std::remove_if(g_meshQueue.begin(), g_meshQueue.end(),
-                           [&](const MeshLoadJob& j) {
-                               if (j.cacheOnly) return false;
-                               if (j.docId != docMirror.docId() || j.revision != docMirror.revision())
-                                   core::meshCatchupFinished(j.docId, j.revision, false);
-                               return true;
-                           }),
-            g_meshQueue.end());
+        const auto superseded = [&](const MeshLoadJob& j) {
+            if (j.cacheOnly || j.sync) return false;
+            if (j.docId != docMirror.docId() || j.revision != docMirror.revision())
+                core::meshCatchupFinished(j.docId, j.revision, false);
+            return true;
+        };
+        g_meshQueue.erase(std::remove_if(g_meshQueue.begin(), g_meshQueue.end(), superseded),
+                          g_meshQueue.end());
+        g_meshReady.erase(std::remove_if(g_meshReady.begin(), g_meshReady.end(), superseded),
+                          g_meshReady.end());
         MeshLoadJob job;
         job.gen = gen;
         job.path = aicmPath;
@@ -2426,6 +2516,16 @@ void AppState::loadDocMeshAsync(const std::string& aicmPath, bool renderOnly,
             job.revision = docMirror.revision();
         }
         job.queuedAt = std::chrono::steady_clock::now();
+        if (!threaded) {
+            // Keep the normal generation, edit and selection checks in drainMeshLoads.
+            lk.unlock();
+            job.ok = render::loadAicmFile(job.path, job.doc, job.err);
+            lk.lock();
+            g_meshReady.push_back(std::move(job));
+            lk.unlock();
+            ui::anim::requestFrames();
+            return;
+        }
         g_meshQueue.push_back(std::move(job));
     }
     g_meshCv.notify_one();
@@ -2435,19 +2535,22 @@ void AppState::cacheBackgroundDocMeshAsync(const std::string& docId, int revisio
                                            const std::string& aicmPath) {
     if (docId.empty() || revision < 0 || aicmPath.empty()) return;
     core::meshCatchupStarted(docId, revision);
-    if (!renderer) { core::meshCatchupFinished(docId, revision, false); return; }
-    ensureMeshLoader();
+    if (!renderer || !ensureMeshLoader()) {
+        core::meshCatchupFinished(docId, revision, false);
+        return;
+    }
     {
         std::lock_guard<std::mutex> lk(g_meshMtx);
-        g_meshQueue.erase(
-            std::remove_if(g_meshQueue.begin(), g_meshQueue.end(),
-                           [&](const MeshLoadJob& j) {
-                               if (!j.cacheOnly || j.docId != docId) return false;
-                               if (j.revision != revision)
-                                   core::meshCatchupFinished(j.docId, j.revision, false);
-                               return true;
-                           }),
-            g_meshQueue.end());
+        const auto superseded = [&](const MeshLoadJob& j) {
+            if (!j.cacheOnly || j.docId != docId) return false;
+            if (j.revision != revision)
+                core::meshCatchupFinished(j.docId, j.revision, false);
+            return true;
+        };
+        g_meshQueue.erase(std::remove_if(g_meshQueue.begin(), g_meshQueue.end(), superseded),
+                          g_meshQueue.end());
+        g_meshReady.erase(std::remove_if(g_meshReady.begin(), g_meshReady.end(), superseded),
+                          g_meshReady.end());
         MeshLoadJob job;
         job.path = aicmPath;
         job.cacheOnly = true;
@@ -2466,6 +2569,7 @@ void AppState::drainMeshLoads() {
         std::lock_guard<std::mutex> lk(g_meshMtx);
         if (g_meshReady.empty()) return;
         ready.swap(g_meshReady);
+        g_meshInDrain = ready.size();
     }
     const uint64_t cur = meshGen_.load();
     // Prewarm at most one upload beyond the elapsed budget; a single body upload is
@@ -2499,7 +2603,7 @@ void AppState::drainMeshLoads() {
         DocSession* session = cachedTab->session.get();
         auto parts = rendererPartsFromDoc(*this, j.doc);
         renderer->cacheMeshes(j.docId, j.revision, std::move(parts));
-        session->cachedDocMesh = std::make_shared<render::DocMesh>(std::move(j.doc));
+        cacheParsedMesh(*session, std::move(j.doc));
         cachedTab->meshCacheInvalidated = false;
         if (activeTab < 0 || activeTab >= (int)docTabs.size() ||
             docTabs[activeTab].docId != j.docId)
@@ -2510,13 +2614,17 @@ void AppState::drainMeshLoads() {
             std::to_string(j.revision) + " total=" + std::to_string(ms) + "ms";
         addLog(perf);
     }
-    if (!deferred.empty()) {
+    {
         std::lock_guard<std::mutex> lk(g_meshMtx);
+        g_meshInDrain = 0;
         g_meshReady.insert(g_meshReady.begin(),
                            std::make_move_iterator(deferred.begin()),
                            std::make_move_iterator(deferred.end()));
-        ui::anim::requestFrames();
     }
+    if (!deferred.empty()) ui::anim::requestFrames();
+    // The loader can refill the space left after deferred jobs went back.
+    g_meshCv.notify_one();
+    trimParsedMeshes(*this);
     // Apply only the newest visible job that still matches meshGen_.
     MeshLoadJob* best = nullptr;
     for (auto& j : ready) {
@@ -2579,7 +2687,7 @@ void AppState::drainMeshLoads() {
             s->cachedAicmPath = best->path;
             s->cachedRevision = docMirror.revision();
             s->cachedMirror = docMirror.snapshot();
-            s->cachedDocMesh = std::make_shared<render::DocMesh>(std::move(best->doc));
+            cacheParsedMesh(*s, std::move(best->doc));
             docMeshAnalysisOwner = s->cachedDocMesh;
         }
         if (activeTab >= 0 && activeTab < (int)docTabs.size() &&
@@ -2720,20 +2828,29 @@ bool AppState::bindCachedDocMesh(DocSession& s, std::string& err) {
     }
     const bool gpuBound = renderer->bindCachedMeshes(s.cachedMirror.docId, s.cachedRevision);
     if (!gpuBound && !s.cachedDocMesh->bodies.empty()) {
-        if (s.cachedAicmPath.empty()) {
-            err = "cached tessellation has no reload path";
-            return false;
+        // An evicted GPU upload can use the same CPU geometry as picking.
+        // Scalar and displacement arrays may have moved into the old upload.
+        const auto& doc = *s.cachedDocMesh;
+        if (doc.derivedReady && doc.scalars.empty() && doc.displacements.empty()) {
+            renderer->parkActiveMeshes();
+        } else {
+            if (s.cachedAicmPath.empty()) {
+                err = "cached tessellation has no reload path";
+                return false;
+            }
+            unloadDocMesh();
+            loadDocMeshAsync(s.cachedAicmPath, false, true, true);
+            return true;
         }
-        unloadDocMesh();
-        loadDocMeshAsync(s.cachedAicmPath, false, true, true);
-        return true;
     }
     if (!commitDocMeshFromParsed(*this, *s.cachedDocMesh, err, false, gpuBound)) {
         core::requireDocMesh(s.cachedMirror.docId, s.cachedRevision);
         return false;
     }
     docMeshAnalysisOwner = s.cachedDocMesh;
+    s.cachedMeshUse = std::chrono::steady_clock::now();
     renderer->setActiveMeshIdentity(s.cachedMirror.docId, s.cachedRevision);
+    trimParsedMeshes(*this);
     committedMeshDocId = s.cachedMirror.docId;
     committedMeshRevision = s.cachedRevision;
     core::meshCatchupFinished(committedMeshDocId, committedMeshRevision, true);

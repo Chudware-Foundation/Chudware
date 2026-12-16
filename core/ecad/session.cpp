@@ -89,8 +89,8 @@ struct Session {
     std::string custom_rules;
     json saved_settings = nullptr;
     bool dirty = false;
-    std::vector<std::string> undo_stack;
-    std::vector<std::string> redo_stack;
+    std::vector<chudware::doc::JsonSnapshot> undo_stack;
+    std::vector<chudware::doc::JsonSnapshot> redo_stack;
     json last_compile = nullptr;
 };
 
@@ -713,20 +713,18 @@ json import_file(const fs::path& path) {
 json save_locked(Session& s, const std::string& path, const json& recovery,
                  bool require_missing = false);
 
-// Canonical snapshot (sorted keys, compact) — same intent as Python's
-// json.dumps(sort_keys=True, separators=(",", ":")). nlohmann::json::parse round-
-// trips it back to an identical object.
-std::string snapshot(const json& doc) { return doc.dump(); }
-
-void trim_undo(std::vector<std::string>& stack) {
-    chudware::doc::trim_undo_stack(stack, kUndoLimit, chudware::doc::kUndoStackBytes,
-                                   chudware::doc::kUndoMinSteps,
-                                   [](const std::string& entry) { return entry.size(); });
+void append_history(std::vector<chudware::doc::JsonSnapshot>& stack, const json& doc) {
+    using namespace chudware::doc;
+    stack.push_back(JsonSnapshot(doc.dump(), stack.empty() ? nullptr : &stack.back()));
+    if (stack.size() > kUndoLimit) stack.erase(stack.begin());
+    if (stack.size() <= kUndoMinSteps) return;
+    const auto over = snapshot_overflow(stack, kUndoStackBytes,
+        [](const JsonSnapshot& entry) -> const JsonSnapshot& { return entry; });
+    stack.erase(stack.begin(), stack.begin() + std::min(over, stack.size() - kUndoMinSteps));
 }
 
 void push_undo(Session& s) {
-    s.undo_stack.push_back(snapshot(s.doc));
-    trim_undo(s.undo_stack);
+    append_history(s.undo_stack, s.doc);
     s.redo_stack.clear();
 }
 
@@ -776,8 +774,8 @@ json compile_field(json& doc, bool refresh_zone_fill = true) {
     json out = {{"netlist", nullptr}, {"erc", json::array()}, {"drc", json::array()},
                 {"ratsnest", json::array()}, {"stats", json::object()}};
     if (schema::is_schematic(doc)) {
-        json netlist = build_netlist(doc);
-        out["netlist"] = netlist;
+        out["netlist"] = build_netlist(doc);
+        const json& netlist = out["netlist"];
         out["erc"] = run_erc(doc, netlist);
         out["stats"]["nets"] = netlist.contains("nets") && netlist["nets"].is_object()
                                    ? netlist["nets"].size()
@@ -797,10 +795,11 @@ json compile_field(json& doc, bool refresh_zone_fill = true) {
 
 json ops_response(Session& s, const json& id_map, const json& warnings,
                   bool refresh_zone_fill = true) {
-    json cf = compile_field(s.doc, refresh_zone_fill);
-    s.last_compile = cf;
-    json resp = {{"revision", s.revision}, {"id_map", id_map}, {"kind", schema::doc_kind(s.doc)},
-                 {"tree", s.doc}, {"compile", cf}};
+    s.last_compile = compile_field(s.doc, refresh_zone_fill);
+    json resp = {{"revision", s.revision}, {"kind", schema::doc_kind(s.doc)}};
+    resp["id_map"] = id_map;
+    resp["tree"] = s.doc;
+    resp["compile"] = s.last_compile;
     if (warnings.is_array() && !warnings.empty()) resp["warnings"] = warnings;
     return resp;
 }
@@ -907,7 +906,7 @@ json ecad_apply_ops(const std::string& doc_id, long base_revision, const json& o
                             res.contains("warnings") ? res["warnings"] : json::array());
 
     push_undo(s);
-    s.doc = res["doc"];
+    s.doc = std::move(res["doc"]);
     s.revision += 1;
     s.dirty = true;
     return ops_response(s, res["id_map"],
@@ -919,11 +918,10 @@ json ecad_undo(const std::string& doc_id) {
     Session& s = require_session(doc_id);
     if (s.undo_stack.empty())
         throw OpError("invalid_op", "nothing to undo", {{"reason", "empty undo stack"}});
-    s.redo_stack.push_back(snapshot(s.doc));
-    trim_undo(s.redo_stack);
-    std::string snap = s.undo_stack.back();
+    auto restored = json::parse(s.undo_stack.back().text());
+    append_history(s.redo_stack, s.doc);
     s.undo_stack.pop_back();
-    s.doc = json::parse(snap);
+    s.doc = std::move(restored);
     s.revision += 1;
     s.dirty = true;
     return ops_response(s, json::object(), json::array());
@@ -934,11 +932,10 @@ json ecad_redo(const std::string& doc_id) {
     Session& s = require_session(doc_id);
     if (s.redo_stack.empty())
         throw OpError("invalid_op", "nothing to redo", {{"reason", "empty redo stack"}});
-    s.undo_stack.push_back(snapshot(s.doc));
-    trim_undo(s.undo_stack);
-    std::string snap = s.redo_stack.back();
+    auto restored = json::parse(s.redo_stack.back().text());
+    append_history(s.undo_stack, s.doc);
     s.redo_stack.pop_back();
-    s.doc = json::parse(snap);
+    s.doc = std::move(restored);
     s.revision += 1;
     s.dirty = true;
     return ops_response(s, json::object(), json::array());
@@ -953,12 +950,13 @@ json ecad_tree(const std::string& doc_id) {
          file_stamp(companion_rules(fs::u8path(s.path))) != s.rules_stamp);
     const bool changed = !s.path.empty() && (current != s.stamp || project_changed);
     if (changed && current.exists && !s.dirty) reload_locked(s);
-    json cf = s.last_compile.is_null() ? compile_field(s.doc, false) : s.last_compile;
-    s.last_compile = cf;
-    return json{{"revision", s.revision}, {"kind", schema::doc_kind(s.doc)},
-                {"tree", s.doc}, {"compile", cf}, {"path", s.path},
-                {"file_changed", changed}, {"kicad_locked", kicad_locked(fs::u8path(s.path))},
-                {"dirty", s.dirty}, {"project", project_path(s.path)}};
+    if (s.last_compile.is_null()) s.last_compile = compile_field(s.doc, false);
+    json resp = {{"revision", s.revision}, {"kind", schema::doc_kind(s.doc)}, {"path", s.path},
+                 {"file_changed", changed}, {"kicad_locked", kicad_locked(fs::u8path(s.path))},
+                 {"dirty", s.dirty}, {"project", project_path(s.path)}};
+    resp["tree"] = s.doc;
+    resp["compile"] = s.last_compile;
+    return resp;
 }
 
 json ecad_reload(const std::string& doc_id, bool discard) {
@@ -990,7 +988,7 @@ json ecad_describe(const std::string& doc_id, long budget) {
     // compile threw) must say so instead of reporting zero violations — a silent 0 is
     // indistinguishable from a clean design.
     const bool compiled = s.last_compile.is_object();
-    json compile_info = compiled ? s.last_compile : json::object();
+    const json& compile_info = s.last_compile;
 
     auto arr = [&](const char* k) -> const json* {
         auto it = doc.find(k);
