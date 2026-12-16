@@ -624,6 +624,47 @@ static void parseEntities(const nlohmann::json& res, std::vector<SketchEntity>& 
     }
 }
 
+// A sketch is redrawn far more often than it changes. Keep the bounds in
+// sketch coordinates and apply the current plane frame when the view asks.
+static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities) {
+    constexpr float D2R = 3.14159265f / 180.0f;
+    float u0 = 1e30f, v0 = 1e30f, u1 = -1e30f, v1 = -1e30f;
+    auto include = [&](float u, float v, float margin = 0.0f) {
+        u0 = std::min(u0, u - margin); u1 = std::max(u1, u + margin);
+        v0 = std::min(v0, v - margin); v1 = std::max(v1, v + margin);
+    };
+    for (const auto& e : entities) {
+        // p1 and p2 default to (0,0) on curves which do not have endpoints.
+        if (e.type == "line" || e.type == "slot") {
+            const float margin = e.type == "slot" ? 0.5f * e.width : 0.0f;
+            include(e.p1[0], e.p1[1], margin);
+            include(e.p2[0], e.p2[1], margin);
+        } else if (e.type == "point" || e.type == "text") {
+            include(e.p1[0], e.p1[1]);
+        } else if (e.type == "circle") {
+            include(e.center[0], e.center[1], e.radius);
+        } else if (e.type == "arc" || e.type == "arc_slot") {
+            const float margin = e.type == "arc_slot" ? 0.5f * e.width : 0.0f;
+            auto rim = [&](float a) {
+                include(e.center[0] + e.radius * std::cos(a * D2R),
+                        e.center[1] + e.radius * std::sin(a * D2R), margin);
+            };
+            rim(e.start); rim(e.end);
+            for (float a : {0.0f, 90.0f, 180.0f, 270.0f})
+                if (arcSweepContains(e, a)) rim(a);
+        } else if (e.type == "ellipse") {
+            const float ca = std::cos(e.rot * D2R), sa = std::sin(e.rot * D2R);
+            const float du = std::hypot(e.rx * ca, e.ry * sa);
+            const float dv = std::hypot(e.rx * sa, e.ry * ca);
+            include(e.center[0] - du, e.center[1] - dv);
+            include(e.center[0] + du, e.center[1] + dv);
+        } else {
+            for (const auto& p : e.pts) include(p.x, p.y);
+        }
+    }
+    return u0 <= u1 ? ImVec2((u0 + u1) * 0.5f, (v0 + v1) * 0.5f) : ImVec2(0, 0);
+}
+
 void SketchMode::applyEnterResult(const nlohmann::json& res) {
     dof_ = res.value("dof", 0);
     status_ = res.value("status", std::string("under"));
@@ -653,6 +694,7 @@ void SketchMode::applyEnterResult(const nlohmann::json& res) {
     const auto& geometry = res.contains("entities") ? res["entities"] : nlohmann::json();
     if (geometry != entitiesSnapshot_) {
         entitiesSnapshot_ = geometry;
+        orbitCenterUV_ = sketchCenterUV(ents_);
         ++entitiesRevision_;
         regionsDirty_ = true;
     }
@@ -1972,25 +2014,33 @@ bool SketchMode::cameraLock(float& yaw, float& pitch) const {
 
 bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     if (sketchFid.empty()) return false;
+    const bool refresh = active_ && fid_ == sketchFid && docId_ == st.docMirror.docId();
+    const auto previous = fid_;
     fid_ = sketchFid;
     nlohmann::json res;
-    if (!callSketch(st, "sketch_enter", nlohmann::json::object(), res)) { fid_.clear(); return false; }
+    if (!callSketch(st, "sketch_enter", nlohmann::json::object(), res)) {
+        fid_ = previous;
+        return false;
+    }
     sketchSessionId_ = res.value("session_id", uint64_t{0});
     sketchRevision_ = res.value("revision", -1L);
     applyEnterResult(res);
     active_ = true;
     docId_ = st.docMirror.docId();
-    isNewEmpty_ = false;
+    if (!refresh) isNewEmpty_ = false;
     resetTool();
     // C34: remember the pre-sketch camera so exit can restore the user's 3D view
     // (SolidWorks returns to the previous orientation when a sketch closes).
-    prevYaw_ = st.yaw; prevPitch_ = st.pitch; prevZoom_ = st.zoom;
-    prevPan_[0] = st.pan[0]; prevPan_[1] = st.pan[1]; prevPan_[2] = st.pan[2];
-    havePrevCam_ = true;
+    // A refresh of the active sketch is already looking down its normal.
+    if (!havePrevCam_) {
+        prevYaw_ = st.yaw; prevPitch_ = st.pitch; prevZoom_ = st.zoom;
+        prevPan_[0] = st.pan[0]; prevPan_[1] = st.pan[1]; prevPan_[2] = st.pan[2];
+        havePrevCam_ = true;
+    }
     // Recentre on the sketch: zero the pan so the orbit-centre override (the sketch geometry centre,
     // set each frame by the viewport) sits at screen centre — the sketch, not the origin, is framed.
     // prevPan_ is restored on exit, so the 3D view returns to where it was.
-    st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
+    if (!refresh) st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
     // Lock the camera looking down the plane normal (frame_ column 2 = z_dir in world).
     float nz0 = frame_[2], nz1 = frame_[6], nz2 = frame_[10];
     // The renderer's orbit convention (viewport_panel/renderer drawCurrent) is
@@ -2000,9 +2050,18 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     // (The old atan2(ny, nx) put Front/Right plane sketches EDGE-ON: the u-axis projected to
     // ~0 screen px, buildBasis went degenerate, and every sketch tool silently died.)
     camPitch_ = std::asin(std::fmax(-1.0f, std::fmin(1.0f, nz2))) * 57.2957795f;
-    camYaw_ = std::atan2(nz0, -nz1) * 57.2957795f;
+    // At a vertical normal atan2(+0, -0) returns 180°, flipping both axes
+    // relative to the Top view. Use the same yaw as the Top/Bottom presets.
+    camYaw_ = std::hypot(nz0, nz1) < 1e-7f ? 0.0f : std::atan2(nz0, -nz1) * 57.2957795f;
     if (std::fabs(camPitch_) > 88.9f) camPitch_ = camPitch_ > 0 ? 89.0f : -89.0f;
     st.yaw = camYaw_; st.pitch = camPitch_;
+    if (refresh) {
+        // Refresh the solver and overlay without moving the session's Cancel
+        // or Esc baseline. A revision we did not author still blocks a revert.
+        if (cancelRevision_ != sketchRevision_ || cancelRevision_ != st.docMirror.revision())
+            cancelRevision_ = -1;
+        return true;
+    }
     // C37-D: snapshot the doc so the confirmation-corner ✗ (cancel) can revert the whole session.
     // Best-effort: if the worker lacks doc_checkpoint the corner falls back to a plain exit.
     cancelCheckpoint_.clear();
@@ -2174,6 +2233,9 @@ void SketchMode::exitSketch(AppState& st, bool keep) {
         if (!exited)
             st.toast(ui::ToastLevel::Warn, "Sketch changed during editing; current changes were kept.");
     }
+    // The final mesh (or a new extrude) can arrive before the next viewport
+    // frame. Let that upload compute the new 3D bounds immediately.
+    if (st.renderer) st.renderer->setFramingFrozen(false);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
         if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
@@ -2272,6 +2334,7 @@ void SketchMode::cancelSketch(AppState& st) {
         return;
     }
     // The revert response is an ops-style envelope: load its mesh + resync the mirror revision.
+    if (st.renderer) st.renderer->setFramingFrozen(false);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
         if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
@@ -6930,25 +6993,7 @@ bool SketchMode::entityDragActive() const {
 
 bool SketchMode::sketchOrbitCenter(Vec3& world) const {
     if (!active_) return false;
-    // 2D bbox over the sketch entities (plane u,v); empty sketch -> plane origin (u=v=0).
-    float mnu = 1e30f, mnv = 1e30f, mxu = -1e30f, mxv = -1e30f;
-    bool any = false;
-    auto inc = [&](float u, float v) {
-        if (u < mnu) mnu = u; if (v < mnv) mnv = v;
-        if (u > mxu) mxu = u; if (v > mxv) mxv = v; any = true;
-    };
-    for (const auto& e : ents_) {
-        inc(e.p1[0], e.p1[1]);
-        if (e.type == "line" || e.type == "slot" || e.type == "arc_slot") inc(e.p2[0], e.p2[1]);
-        if (e.type == "circle" || e.type == "arc" || e.type == "ellipse" || e.type == "arc_slot") {
-            float rr = e.radius > 0 ? e.radius : std::fmax(e.rx, e.ry);
-            inc(e.center[0] - rr, e.center[1] - rr);
-            inc(e.center[0] + rr, e.center[1] + rr);
-        }
-        for (const auto& p : e.pts) inc(p.x, p.y);
-    }
-    float cu = any ? (mnu + mxu) * 0.5f : 0.0f;
-    float cv = any ? (mnv + mxv) * 0.5f : 0.0f;
+    const float cu = orbitCenterUV_.x, cv = orbitCenterUV_.y;
     // Lift (cu,cv,0) to world via frame_ (row-major, sketch(u,v,0)->world) — same pattern as buildBasis.
     const float* fr = frame_;
     world.x = fr[0] * cu + fr[1] * cv + fr[3];

@@ -549,6 +549,7 @@ private:
     std::unordered_map<std::string, size_t> entIndex_;
     size_t entitiesRevision_ = 0;
     nlohmann::json entitiesSnapshot_;
+    ImVec2 orbitCenterUV_{0, 0};
     mutable std::vector<ImVec2> boundaryScratch_, projectedScratch_;
     bool regionsDirty_ = true;
     std::vector<SketchConstraint> cons_;   // C37-D: every constraint (drives dim annotations)
