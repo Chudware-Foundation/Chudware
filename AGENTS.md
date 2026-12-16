@@ -94,9 +94,12 @@ does not know what a dependency is.
   SHA-256). `services/installer/tool_setup.py` downloads them from their own projects and
   unpacks them into `<appdata>/Chudware/tools`. They are not part of Chudware's package and
   are never linked or imported into a Chudware process.
-- Setup runs **during the install**. Only the Microsoft Store forbids that (Windows runs no
-  package code while it installs), so there the same setup starts by itself at the first
-  launch, in the background, with no clicks.
+- Setup runs **during the install**. A silent install, which the in-app updater uses, leaves
+  the helper programs to the app, which sets them up in the background.
+- The Microsoft Store runs no package code while it installs, and its version must ask before
+  it downloads other programs. At the first launch it names the programs and the size, with
+  one button, "Set up everything". Until the user agrees, a packaged app downloads nothing:
+  no helper program and no copilot runtime (`packaging/windows/check_store_package.ps1`).
 - A change that makes the app use a new outside program adds it to the lock file in the same
   change. `scripts/release_tools_audit.py` (part of `scripts/check.py`) fails otherwise.
   Its `gaps` list in `scripts/release_tools.json` is work still to do, never a permanent

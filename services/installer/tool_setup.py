@@ -9,16 +9,17 @@ Two callers, one code path:
 
 * the installers run ``chudware-worker --module prewarm`` as their last step, so setup is
   finished when the installer is;
-* the app's worker runs :func:`start_background` at start. Windows does not let a Microsoft
-  Store package run anything while it installs, so there this is the setup; everywhere else
-  it finishes what an interrupted or offline install could not.
+* the app's worker runs :func:`start_background` at start. It finishes what an interrupted,
+  offline or silent install left. In the Microsoft Store version it is the whole setup, and it
+  downloads nothing until the user has agreed to it in the app.
 
 The programs are never linked or imported; Chudware starts them as separate processes
 (contracts/licenses.md). :func:`expose` and ``core/util/managed_tools.cpp`` put their folders
-at the end of PATH, so a copy the user already has keeps winning.
+at the end of PATH, after those of the copies the user already has.
 
-Progress goes to ``tools/setup-status.json``, which the GUI's status bar shows. The file
-``tools/setup-off`` pauses setup; the GUI creates and removes it.
+Progress goes to ``tools/setup-status.json``, which the GUI's status bar shows. The GUI also
+writes two marker files there: ``setup-off`` pauses setup, and ``setup-agreed`` is the Store
+version user's consent. ``CHUDWARE_NO_AUTO_SETUP=1`` turns all of it off.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -45,6 +47,7 @@ _LOG = logging.getLogger(__name__)
 LOCK_FILE = Path(__file__).with_name("tools.lock.json")
 STATUS_NAME = "setup-status.json"
 PAUSE_NAME = "setup-off"
+CONSENT_NAME = "setup-agreed"
 MARKER_NAME = ".chudware-tool.json"
 #: Left free on the disk after a tool is unpacked.
 _SPARE_BYTES = 2 << 30
@@ -91,20 +94,37 @@ def _outside_path() -> str:
                            if not os.path.normcase(entry).startswith(managed))
 
 
+def installed_copy(tool: dict[str, Any]) -> str | None:
+    """The program in a usual install folder outside PATH, the newest version when there are
+    several. ``installedCopyDir`` in ``core/util/managed_tools.cpp`` is the same in C++."""
+    for pattern in tool.get("installed_at", ()):
+        found = [path for path in glob.glob(os.path.expandvars(pattern)) if os.path.isfile(path)]
+        if found:
+            return max(found, key=lambda path: [int(number) for number in re.findall("[0-9]+", path)])
+    return None
+
+
 def user_copy(tool: dict[str, Any]) -> bool:
-    """Whether the user already has this program, where Chudware finds it."""
+    """Whether the user already has this program, on PATH or where :func:`expose` adds it."""
     if any(shutil.which(name, path=_outside_path()) for name in tool.get("commands", ())):
         return True
-    return any(glob.glob(os.path.expandvars(pattern)) for pattern in tool.get("installed_at", ()))
+    return installed_copy(tool) is not None
 
 
 def bin_dirs() -> list[str]:
+    """For each tool the folder of the user's own copy, when there is one, and then ours."""
     root = tools_root()
-    return [os.path.normpath(root / tool["name"] / folder) for tool in catalogue() for folder in tool["bin"]]
+    folders = []
+    for tool in catalogue():
+        own = installed_copy(tool)
+        if own:
+            folders.append(os.path.dirname(os.path.normpath(own)))
+        folders += [os.path.normpath(root / tool["name"] / folder) for folder in tool["bin"]]
+    return folders
 
 
 def expose() -> None:
-    """Append the managed tools to PATH; a folder that does not exist yet is harmless."""
+    """Append :func:`bin_dirs` to PATH; a folder that does not exist yet is harmless."""
     present = os.environ.get("PATH", "").split(os.pathsep)
     os.environ["PATH"] = os.pathsep.join(
         [entry for entry in present if entry] + [entry for entry in bin_dirs() if entry not in present])
@@ -116,11 +136,16 @@ def managed(name: str, relative: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def not_ready(title: str, elsewhere: str) -> str:
+def not_ready(title: str, elsewhere: str, override: str | None = None) -> str:
     """What to tell the user when the tool *title* is missing: setup is bringing it, or, on a
-    platform whose setup does not install it yet, *elsewhere*."""
+    platform whose setup does not install it yet, *elsewhere*. *override* is the environment
+    variable that can name another copy; when it is set, it is what is wrong."""
+    value = os.environ.get(override) if override else None
+    if value:
+        return (f'{title} cannot start: {override} is set to "{value}", which is not a working copy of it. '
+                "Correct or remove that setting.")
     if any(tool["title"] == title for tool in catalogue()):
-        return f"{title} is not ready yet. Chudware sets it up by itself; the status bar shows the progress."
+        return f"{title} is not ready yet. Chudware can set it up for you; the status bar shows the progress or starts it."
     return elsewhere
 
 
@@ -128,10 +153,10 @@ def not_ready(title: str, elsewhere: str) -> str:
 
 def _write_status(**fields: Any) -> None:
     root = tools_root()
-    root.mkdir(parents=True, exist_ok=True)
     temporary = root / f".{STATUS_NAME}.{os.getpid()}"
-    temporary.write_text(json.dumps({**fields, "updated": time.time()}), encoding="utf-8")
-    with contextlib.suppress(OSError):  # the GUI may be reading it this instant
+    with contextlib.suppress(OSError):  # a full disk, or the GUI reading it this instant
+        root.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps({**fields, "updated": time.time()}), encoding="utf-8")
         os.replace(temporary, root / STATUS_NAME)
 
 
@@ -142,16 +167,31 @@ def status() -> dict[str, Any]:
         return {"state": "idle"}
 
 
+def switched_off() -> bool:
+    """Whether an administrator turned the unattended setup off."""
+    return bool(os.environ.get("CHUDWARE_NO_AUTO_SETUP"))
+
+
 def paused() -> bool:
-    return (tools_root() / PAUSE_NAME).exists()
+    """Whether nothing may be downloaded now: the user paused setup, or this is the Microsoft
+    Store version (``exposeManagedTools`` sets the variable) and the user has not agreed yet."""
+    root = tools_root()
+    if os.environ.get("CHUDWARE_STORE_PACKAGE") and not (root / CONSENT_NAME).exists():
+        return True
+    return (root / PAUSE_NAME).exists()
 
 
 @contextlib.contextmanager
 def _exclusive() -> Iterator[bool]:
     """One setup at a time across processes; the OS drops the lock when a holder dies."""
     root = tools_root()
-    root.mkdir(parents=True, exist_ok=True)
-    with open(root / ".setup.lock", "a+b") as handle:
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        handle = open(root / ".setup.lock", "a+b")
+    except OSError:
+        yield False
+        return
+    with handle:
         try:
             if os.name == "nt":
                 import msvcrt
@@ -211,10 +251,14 @@ def download(tool: dict[str, Any], on_progress: Callable[[int, int], None]) -> P
                 time.sleep(2 ** attempt)
                 continue
         if have != total:
+            if have > total:
+                part.unlink()
             continue
         if _digest(part) == tool["sha256"]:
             return part
         part.unlink()
+    if part.exists():
+        raise ToolSetupError("the download stopped early; the next start goes on from there")
     raise ToolSetupError("the download did not match its pinned checksum and was discarded")
 
 
@@ -223,7 +267,7 @@ def download(tool: dict[str, Any], on_progress: Callable[[int, int], None]) -> P
 def _target(base: Path, member: str, strip: int) -> Path | None:
     """Where archive entry *member* goes, or None for the stripped leading folders."""
     parts = PurePosixPath(member.replace("\\", "/")).parts
-    if not parts or ".." in parts or parts[0].startswith("/") or ":" in parts[0]:
+    if not parts or ".." in parts or parts[0].startswith("/") or any(":" in part for part in parts):
         raise ToolSetupError(f"unsafe path in the archive: {member}")
     return base.joinpath(*parts[strip:]) if len(parts) > strip else None
 
@@ -251,7 +295,8 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
                 bundle.extract(entry, destination, filter="data")
     elif tool["archive"] == "msi":
         # An administrative install only unpacks: no elevation, registry or shortcuts.
-        _run(["msiexec", "/a", str(archive), "/qn", f"TARGETDIR={destination}"])
+        # msiexec wants the quotes after "TARGETDIR=", where an argument list cannot put them.
+        _run(f'msiexec /a "{archive}" /qn TARGETDIR="{destination}"')
     elif tool["archive"] == "file":
         shutil.copyfile(archive, destination / tool["check"][0])
     elif tool["archive"] in ("7z", "nsis", "7z-bootstrap"):
@@ -269,14 +314,9 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
 
 def _seven_zip(*arguments: str, bootstrap: bool = False) -> None:
     program = managed("sevenzip-bootstrap", "7zr.exe") if bootstrap else managed("sevenzip", "7z.exe")
-    # Only this one tool is needed for setup itself, so a copy the user has does as well.
-    found = str(program) if program else None
-    if found is None and not bootstrap:
-        installed_one = os.path.expandvars(r"%ProgramFiles%\7-Zip\7z.exe")
-        found = installed_one if os.path.isfile(installed_one) else shutil.which("7z")
-    if found is None:
+    if program is None:
         raise ToolSetupError("7-Zip, which unpacks it, is not set up yet")
-    _run([found, *arguments, "-y", "-bso0", "-bsp0"])
+    _run([str(program), *arguments, "-y", "-bso0", "-bsp0"])
 
 
 def _finish_unpack(tool: dict[str, Any], destination: Path) -> None:
@@ -318,7 +358,7 @@ def _long(path: Path) -> str:
     return text if os.name != "nt" or text.startswith("\\\\") else "\\\\?\\" + text
 
 
-def _run(command: list[str], timeout: float = 1800, expected: int = 0, cwd: Path | None = None,
+def _run(command: list[str] | str, timeout: float = 1800, expected: int = 0, cwd: Path | None = None,
          env: dict[str, str] | None = None) -> str:
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
@@ -338,6 +378,29 @@ def _remove(path: Path) -> None:
         shutil.rmtree(_long(path), ignore_errors=True)
 
 
+def _put_back(destination: Path, old: Path) -> None:
+    """Return the old copy to its place when no new one took it."""
+    if old.exists() and not destination.exists():
+        os.replace(old, destination)
+
+
+def _swap(staging: Path, destination: Path, old: Path) -> None:
+    """Put the new copy in place of the old one, which comes back when that fails. An antivirus
+    scan or a running copy can hold a folder for a moment, so it tries a few times."""
+    for attempt in range(_ATTEMPTS):
+        try:
+            if destination.exists():
+                os.replace(destination, old)
+            os.replace(staging, destination)
+            return
+        except OSError:
+            with contextlib.suppress(OSError):
+                _put_back(destination, old)
+            if attempt == _ATTEMPTS - 1:
+                raise
+            time.sleep(2 ** attempt)
+
+
 def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lambda *_: None) -> Path:
     """Download, check, unpack and test one tool, then put it in place in one step."""
     root = tools_root()
@@ -348,10 +411,11 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
     archive = download(tool, on_progress)
     destination, staging, old = (root / name for name in (
         tool["name"], f".new-{tool['name']}", f".old-{tool['name']}"))
-    _remove(staging)
-    _remove(old)
-    staging.mkdir()
     try:
+        _put_back(destination, old)  # an earlier run was stopped in the middle of the swap
+        _remove(staging)
+        _remove(old)
+        staging.mkdir()
         unpack(archive, tool, staging)
         program, *arguments = tool["check"]
         output = _run([str(staging / program), *arguments], timeout=300, cwd=staging,
@@ -363,9 +427,7 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
             log.unlink()
         if tool["check_ok"] not in output:
             raise ToolSetupError("its self-test gave an unexpected answer")
-        if destination.exists():
-            os.replace(destination, old)
-        os.replace(staging, destination)
+        _swap(staging, destination, old)
         for command in tool.get("after", ()):
             step = [part.replace("{dir}", str(destination)) for part in command]
             _run([str(destination / step[0]), *step[1:]])
@@ -377,9 +439,19 @@ def install(tool: dict[str, Any], on_progress: Callable[[int, int], None] = lamb
         raise ToolSetupError(str(exc)) from exc
     finally:
         _remove(staging)
-        _remove(old)
+        if destination.exists():  # else the old copy is the only one left
+            _remove(old)
     archive.unlink(missing_ok=True)
     return destination
+
+
+def _drop_stale_downloads() -> None:
+    """Delete partial downloads of versions that are no longer pinned."""
+    wanted = {f"{tool['sha256']}.part" for tool in catalogue()}
+    for part in (tools_root() / ".downloads").glob("*.part"):
+        if part.name not in wanted:
+            with contextlib.suppress(OSError):
+                part.unlink()
 
 
 def run(*, deadline: float | None = None,
@@ -389,9 +461,12 @@ def run(*, deadline: float | None = None,
     ``deadline`` (``time.monotonic``) stops *starting* tools, so an installer stays bounded;
     the app's next start carries on, resuming a partial download.
     """
+    if switched_off():
+        return {"state": "off", "installed": 0, "failed": {}}
     with _exclusive() as mine:
         if not mine:
             return {**status(), "busy": True}
+        _drop_stale_downloads()
         pending = [tool for tool in catalogue() if not installed(tool) and not user_copy(tool)]
         failed: dict[str, str] = {}
         finished = 0
@@ -434,18 +509,20 @@ def run(*, deadline: float | None = None,
 
 
 def start_background() -> threading.Thread | None:
-    """Finish setup on a daemon thread. Does nothing in a web cell or when switched off."""
+    """Finish setup on a daemon thread, once the user lets it. Does nothing in a web cell or
+    when switched off."""
     from services.agent import request_context
 
-    if request_context.in_cell() or os.environ.get("CHUDWARE_NO_AUTO_SETUP"):
+    if request_context.in_cell() or switched_off():
         return None
 
     def work() -> None:
         from services.agent import omp_runtime
 
         try:
-            if not paused():
-                omp_runtime.prepare()
+            while paused():
+                time.sleep(2)
+            omp_runtime.prepare()
             while run()["state"] == "paused":
                 while paused():
                     time.sleep(2)

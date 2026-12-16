@@ -51,7 +51,8 @@ def lock_errors(tools: list[dict]) -> list[str]:
     errors = []
     for tool in tools:
         name = tool.get("name", "?")
-        missing = [key for key in REQUIRED if tool.get(key) in (None, "", [])]
+        # No commands: setup's own unpacker, which no other code looks up.
+        missing = [key for key in REQUIRED if tool.get(key) in (None, "", []) and (key, tool.get(key)) != ("commands", [])]
         if missing:
             errors.append(f"tools.lock.json: {name} has no {', '.join(missing)}")
             continue

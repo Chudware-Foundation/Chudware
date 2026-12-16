@@ -64,9 +64,11 @@ def _locate_engine() -> None:
 #: carries on from there, so a slow connection never traps anyone in the installer.
 _TOOLS_DEADLINE_SECONDS = 45 * 60
 _PREWARM_DEADLINE_SECONDS = 75 * 60
+#: The limit for a silent install, which leaves the helper programs to the app.
+_SILENT_DEADLINE_SECONDS = 15 * 60
 
 
-def _prewarm() -> int:
+def _prewarm(*, skip_tools: bool = False) -> int:
     """Do the first-use setup the installer runs, so the first launch has nothing left.
 
     Starting this sidecar already unpacked it into its per-build cache. Importing the
@@ -76,6 +78,9 @@ def _prewarm() -> int:
     one. Anything left undone is finished by the app when it starts, so the exit status
     only reports what happened. Lines starting with ``setup:`` are for the installer's
     progress text.
+
+    *skip_tools* leaves the helper programs to the app's background setup. The silent
+    installer uses it, because the in-app updater waits for it before the app comes back.
     """
     import json
     import threading
@@ -85,7 +90,7 @@ def _prewarm() -> int:
         print(json.dumps({"ok": False, "error": "prewarm timed out"}), flush=True)
         os._exit(2)
 
-    watchdog = threading.Timer(_PREWARM_DEADLINE_SECONDS, give_up)
+    watchdog = threading.Timer(_SILENT_DEADLINE_SECONDS if skip_tools else _PREWARM_DEADLINE_SECONDS, give_up)
     watchdog.daemon = True
     watchdog.start()
     result: dict = {}
@@ -96,18 +101,19 @@ def _prewarm() -> int:
     except Exception as exc:  # noqa: BLE001 - reported; the app retries on first use
         result["worker"] = f"failed: {type(exc).__name__}: {exc}"
     from services.agent import omp_runtime
-
-    started = time.monotonic()
-    print("setup:Setting up the AI copilot", flush=True)
-    result["omp"] = omp_runtime.prepare()
     from services.installer import tool_setup
 
-    result["tools"] = tool_setup.run(
-        deadline=started + _TOOLS_DEADLINE_SECONDS,
-        announce=lambda text: print(f"setup:{text}", flush=True))
+    if not tool_setup.switched_off():
+        started = time.monotonic()
+        print("setup:Setting up the AI copilot", flush=True)
+        result["omp"] = omp_runtime.prepare()
+        if not skip_tools:
+            result["tools"] = tool_setup.run(
+                deadline=started + _TOOLS_DEADLINE_SECONDS,
+                announce=lambda text: print(f"setup:{text}", flush=True))
     watchdog.cancel()
-    ok = (result["worker"] == "ready" and result["omp"].get("state") == "ready"
-          and result["tools"].get("state") == "ready")
+    ok = result["worker"] == "ready" and all(
+        result[part].get("state") == "ready" for part in ("omp", "tools") if part in result)
     print(json.dumps({"ok": ok, **result}, default=str), flush=True)
     return 0 if ok else 1
 
@@ -128,6 +134,7 @@ def main() -> None:
         "worker", "mcp", "prewarm", "services.reveng.gaussian_jobs", "services.vision.gaussian_pipeline",
         "services.sim.job_worker", "services.mcp.fs_grep_worker", "services.vision.splat_depth",
     ))
+    parser.add_argument("--skip-tools", action="store_true", help="prewarm: leave the helper programs to the app")
     args, remaining = parser.parse_known_args()
     if args.module == "services.reveng.gaussian_jobs":
         from services.reveng.gaussian_jobs import main as supervise
@@ -157,7 +164,7 @@ def main() -> None:
 
         raise SystemExit(grep())
     if args.module == "prewarm":
-        raise SystemExit(_prewarm())
+        raise SystemExit(_prewarm(skip_tools=args.skip_tools))
     if args.module == "worker":
         from services.worker_main import serve
 

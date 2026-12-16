@@ -160,7 +160,8 @@ def _ccx_absent_result(kind: str, extra: Optional[dict] = None) -> dict:
         "ok": False,
         "skipped": True,
         "reason": (
-            f"CalculiX (ccx) not found: {kind} runs it as a separate program. "
+            f"CalculiX (ccx) not found: {kind} runs it as a separate program, because its "
+            "license is GPL-2.0-or-later. "
             + not_ready("CalculiX", "Put CalculiX (e.g. `ccx_2.20`) on PATH, or set "
                                     "CHUDWARE_CCX to its full path.")
         ),

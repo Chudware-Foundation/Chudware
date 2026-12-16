@@ -38,7 +38,9 @@ from the same generated version header.
   modules load, the copilot runtime (omp) is installed at its official location
   (`services/agent/omp_runtime.py` `prepare()`) and `services/installer/tool_setup.py`
   installs every helper program. It starts no new download after 45 minutes and stops after
-  75; the app finishes whatever is left at its next start.
+  75; the app finishes whatever is left at its next start. A silent install (`/SILENT`, which
+  the in-app updater uses) passes `--skip-tools`: it stops after 15 minutes and leaves the
+  helper programs to the app, so an update never waits for them.
 - **`packaging/windows/chudware.wxs`** — the per-machine MSI, built by
   `services/installer/build_msi.py`. Needs WiX 5 and two extensions:
   `wix extension add --global WixToolset.UI.wixext/5.0.2` and
@@ -164,7 +166,7 @@ their own files.
    Keep it out of public downloads. The workflow never submits or publishes it.
 3. Before submitting, follow the [MSIX readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist).
    Read the `store-check-report` of the run. Then check by hand on an isolated Windows machine
-   standard-user launch, offline modeling, opening and
+   the setup prompt (both answers), standard-user launch, offline modeling, opening and
    saving a sample STEP+ file, hostd and worker startup, optional features, upgrades
    and uninstall. Confirm there is no GitHub self-update. The SDK test in
    `services/installer/test_build_msix.py` only packs and unpacks a fixture.
@@ -363,6 +365,14 @@ See `docs/reference/HOSTD.md` for the daemon reference.
   `%APPDATA%\Chudware\tools`, and tried once. No third-party installer runs, nothing needs
   administrator rights, and PATH, the registry and the user's own copies stay untouched.
 - **What setup could not finish, the app finishes.** The worker continues setup at start, which
-  covers an offline install, an MSI deployed by the SYSTEM account, and the Microsoft Store,
-  where Windows runs no package code during the install. The status bar shows it and can pause
-  it. `CHUDWARE_NO_AUTO_SETUP=1` turns it off for managed machines.
+  covers an offline or silent install and an MSI deployed by the SYSTEM account. The status bar
+  shows it and can pause it.
+- **The Microsoft Store version asks first.** Windows runs no package code during that install,
+  so the app does the whole setup, and it downloads nothing, the copilot runtime included,
+  until the user presses **Set up everything**. The prompt opens once at the first launch; the
+  status bar and **Settings > General** open it again. The answer is kept in
+  `%APPDATA%\Chudware\tools`: `setup-agreed` is the consent, `setup-off` is "Not now" or a
+  pause. `packaging/windows/check_store_package.ps1` checks that nothing arrives before
+  `setup-agreed` exists and that setup finishes after it does.
+- **Managed machines.** `CHUDWARE_NO_AUTO_SETUP=1` turns setup off in the installers and in the
+  app. Nothing is downloaded and nobody is asked.

@@ -156,10 +156,10 @@ BuildResult build_arduino(const Project& project, double timeout_s) {
     fs::path out_dir = project.build_path();
     std::vector<std::string> cmd = {"arduino-cli"};
     // The copy setup installed carries its own configuration, with the AVR core beside it.
-    const fs::path config = fs::path(which("arduino-cli")).parent_path() / "arduino-cli.yaml";
+    const fs::path config = fs::u8path(which("arduino-cli")).parent_path() / "arduino-cli.yaml";
     if (std::error_code ec; fs::is_regular_file(config, ec)) {
         cmd.push_back("--config-file");
-        cmd.push_back(config.string());
+        cmd.push_back(config.u8string());
     }
     for (const std::string& part : {
         std::string("compile"), std::string("--fqbn"), project.mcu_family,

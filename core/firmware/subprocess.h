@@ -23,7 +23,7 @@ struct RunResult {
 };
 
 // Resolve an executable name against PATH (shutil.which equivalent). Returns
-// the absolute path, or "" when absent. Never throws.
+// the absolute path as UTF-8, or "" when absent. Never throws.
 std::string which(const std::string& name);
 
 // Run `argv` (argv[0] is the program) with stdout+stderr captured, in `cwd`

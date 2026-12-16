@@ -705,7 +705,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             status = _rpc("ecad_kicad_status", {})
             return _dumps({"ok": True, **status, "warnings": [],
                            "hint": ("KiCad is available." if status.get("found") else
-                                    not_ready("KiCad", "Install KiCad 10 or set CHUDWARE_KICAD_CLI.")),
+                                    not_ready("KiCad", "Install KiCad 10 or set CHUDWARE_KICAD_CLI.", "CHUDWARE_KICAD_CLI")),
                            "next_actions": ["ecad_open('/path/to/project.kicad_pro')"]})
         except OpError as e:
             return _err(e.message, reason=e.code, detail=e.detail)

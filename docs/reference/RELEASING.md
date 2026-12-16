@@ -15,10 +15,12 @@ The complete workflow inventory is in [CI.md](CI.md).
 ## One-click, complete installers
 
 Every published installer must leave a complete Chudware behind after one click: it sets up
-every runtime, tool and data set the features use before it finishes. The rule is in
+every runtime, tool and data set the features use before it finishes. The Microsoft Store
+version instead asks at its first launch and downloads nothing before that. The rule is in
 [AGENTS.md](../../AGENTS.md#releases-one-click-install-everything-included). Before
 publishing, install the package on a clean machine that has no developer tools, check that
-`%APPDATA%\Chudware\tools\setup-status.json` says `"state": "ready"`, and check that no
+`%APPDATA%\Chudware\tools\setup-status.json` says `"state": "ready"` (for the Store version,
+after pressing **Set up everything**), and check that no
 feature asks the user to install something.
 
 ## Credential checks before publication

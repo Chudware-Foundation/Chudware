@@ -185,8 +185,10 @@ Name: noupdatecheck; Description: "Do not check GitHub for new versions automati
 // sidecar unpacks into its per-build cache, its service modules load (and get their
 // antivirus scan), and the copilot runtime (omp) and every helper program the features
 // use are installed from their official downloads, with nothing to click (AGENTS.md,
-// "Releases"). Whatever this cannot finish (no network, say) the app finishes when it
-// starts, so a failure is only logged. compiled_entry.py bounds the time it takes.
+// "Releases"). A silent install leaves the helper programs to the app's background setup:
+// the in-app updater runs this with /SILENT and waits for it. Whatever this cannot finish
+// (no network, say) the app finishes when it starts, so a failure is only logged.
+// compiled_entry.py bounds the time it takes.
 procedure ShowSetupProgress(const S: String; const Error, FirstLine: Boolean);
 begin
   Log(S);
@@ -198,13 +200,17 @@ procedure PrepareFirstUse();
 var
   ResultCode: Integer;
   OldStyle: TNewProgressBarStyle;
+  Arguments: String;
 begin
+  Arguments := '--module prewarm';
+  if WizardSilent then
+    Arguments := Arguments + ' --skip-tools';
   WizardForm.StatusLabel.Caption := 'Downloading and setting up everything Chudware needs. This can take a while on a slow connection...';
   WizardForm.FilenameLabel.Caption := 'Unpacking the services';
   OldStyle := WizardForm.ProgressGauge.Style;
   WizardForm.ProgressGauge.Style := npbstMarquee;
   try
-    if not ExecAndLogOutput(ExpandConstant('{app}\chudware-worker.exe'), '--module prewarm', ExpandConstant('{app}'),
+    if not ExecAndLogOutput(ExpandConstant('{app}\chudware-worker.exe'), Arguments, ExpandConstant('{app}'),
                             SW_HIDE, ewWaitUntilTerminated, ResultCode, @ShowSetupProgress) then
       Log('First-use setup could not start: ' + SysErrorMessage(ResultCode))
     else if ResultCode <> 0 then

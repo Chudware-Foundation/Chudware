@@ -527,13 +527,13 @@ TEST_CASE("fw_flash / fw_debug_*: envelopes + graceful tool_not_found") {
     }
 
     // esptool route: explicit port + .bin.
-    if (chudware::firmware::which("esptool.py").empty()) {
+    if (chudware::firmware::which("esptool.py").empty() && chudware::firmware::which("esptool").empty()) {
         r = call("fw_flash", {{"elf_path", "/tmp/fw.bin"}, {"port", "/dev/ttyUSB0"}});
         CHECK(r.value("success", true) == false);
         CHECK(r.value("returncode", 0) == -1);
         CHECK(r["cmd"][0] == "esptool.py");
     } else {
-        MESSAGE("esptool.py present; live ESP32 flash leg skipped (needs a board)");
+        MESSAGE("esptool present; live ESP32 flash leg skipped (needs a board)");
     }
 }
 

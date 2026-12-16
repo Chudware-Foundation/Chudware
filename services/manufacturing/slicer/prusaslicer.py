@@ -130,7 +130,8 @@ def discover(environ=None) -> SlicerInstall | SliceRefusal:
         found = binary(explicit, None, 'env')
         if found:
             return found
-        return SliceRefusal('slicer_not_installed', install_hint(), f'Usable binary at CHUDWARE_SLICER_BIN={explicit}')
+        return SliceRefusal('slicer_not_installed', not_ready('PrusaSlicer', install_hint(), 'CHUDWARE_SLICER_BIN'),
+                            f'Usable binary at CHUDWARE_SLICER_BIN={explicit}')
     flatpak = shutil.which('flatpak', path=environ.get('PATH', os.defpath))
     if flatpak:
         for scope in ('user', 'system'):

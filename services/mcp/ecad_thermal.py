@@ -2326,10 +2326,13 @@ def register_ecad_airflow_tools(mcp) -> None:
             )
         if not runner_ok:
             _AIRFLOW["last"] = None
-            reason = (
+            from services.installer.tool_setup import not_ready
+
+            reason = not_ready(
+                "OpenFOAM",
                 "OpenFOAM not available (provision with "
                 "tools/provision_openfoam.py or install the conda-forge "
-                "'openfoam' package)"
+                "'openfoam' package)",
             )
             return _dumps(
                 sh.attach(
@@ -2342,7 +2345,7 @@ def register_ecad_airflow_tools(mcp) -> None:
                         "error": reason,
                         "skip_reason": reason,
                         "openfoam_available": False,
-                        "hint": f"case inputs + envelope built; CHT solve unavailable: {reason}.",
+                        "hint": f"case inputs + envelope built; CHT solve unavailable: {reason.rstrip('.')}.",
                         "next_actions": [lbm_advisory],
                     },
                     envelope,

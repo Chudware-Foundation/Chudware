@@ -145,7 +145,9 @@ nlohmann::json fw_status() {
             {"found", !path.empty()},
             {"path", path.empty() ? nlohmann::json(nullptr) : nlohmann::json(path)},
             {"version", path.empty() ? nlohmann::json(nullptr) : probe_version(path, d.version_args)},
-            {"install_hint", setUpByChudware(name) ? chudware::platform::toolNotReady(name, d.install_hint) : d.install_hint},
+            {"install_hint", !path.empty()          ? std::string()
+                             : setUpByChudware(name) ? chudware::platform::toolNotReady(name, d.install_hint)
+                                                     : d.install_hint},
             {"unlocks", d.unlocks},
         };
     }

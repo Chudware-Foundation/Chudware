@@ -22,9 +22,7 @@
         "i"
       ],
       "check_ok": "7-Zip (r) 26.06",
-      "commands": [
-        "7zr"
-      ],
+      "commands": [],
       "feature": "Unpacks the 7-Zip program itself during setup."
     },
     {
@@ -48,12 +46,7 @@
         "i"
       ],
       "check_ok": "7-Zip 26.06",
-      "commands": [
-        "7z"
-      ],
-      "installed_at": [
-        "%ProgramFiles%\\7-Zip\\7z.exe"
-      ],
+      "commands": [],
       "feature": "Unpacks the other helper programs during setup."
     },
     {
@@ -654,7 +647,7 @@
       "title": "OpenFOAM",
       "platform": "windows-x86_64",
       "version": "v2412",
-      "license": "GPL-3.0-or-later",
+      "license": "GPL-3.0-or-later AND LicenseRef-Microsoft-MPI",
       "homepage": "https://www.openfoam.com/",
       "source": "https://dl.openfoam.com/source/v2412/OpenFOAM-v2412.tgz",
       "url": "https://dl.openfoam.com/source/v2412/OpenFOAM-v2412-windows-mingw.exe",

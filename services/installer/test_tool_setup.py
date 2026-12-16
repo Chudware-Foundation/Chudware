@@ -109,7 +109,7 @@ def test_a_changed_download_is_never_installed_and_the_rest_go_on(world):
     assert not (tool_setup.tools_root() / "evil").exists()
 
 
-@pytest.mark.parametrize("member", ["../outside.py", "/outside.py", "C:/outside.py"])
+@pytest.mark.parametrize("member", ["../outside.py", "/outside.py", "C:/outside.py", "top/C:/outside.py"])
 def test_an_archive_cannot_write_outside_its_folder(world, member):
     world.add("alpha", member=member)
     assert "unsafe path" in tool_setup.run()["failed"]["Alpha"]
@@ -178,3 +178,141 @@ def test_a_tool_is_not_ready_when_its_last_step_fails(world):
     tool["after"] = [[str(world.site / "boom.py")]]
     result = tool_setup.run()
     assert "code 3" in result["failed"]["Alpha"] and not tool_setup.installed(tool)
+
+
+def test_a_copy_in_a_usual_install_folder_is_put_on_path(world, tmp_path, monkeypatch):
+    """Found means usable: the newest version, before ours and after what PATH already has."""
+    monkeypatch.setenv("CHUDWARE_TEST_PROGRAMS", str(tmp_path / "programs"))
+    for version in ("9.0", "10.0"):
+        program = tmp_path / "programs" / version / "bin" / "alpha"
+        program.parent.mkdir(parents=True)
+        program.write_bytes(b"")
+    world.add("alpha")["installed_at"] = [os.path.join("$CHUDWARE_TEST_PROGRAMS", "*", "bin", "alpha")]
+    assert tool_setup.run()["installed"] == 0
+    monkeypatch.setenv("PATH", "first")
+    tool_setup.expose()
+    assert os.environ["PATH"].split(os.pathsep) == [
+        "first", str(tmp_path / "programs/10.0/bin"), str(tool_setup.tools_root() / "alpha" / "bin")]
+
+
+def test_msiexec_gets_a_target_folder_with_spaces_in_quotes(monkeypatch, tmp_path):
+    ran = []
+    monkeypatch.setattr(tool_setup, "_run", lambda command, **_options: ran.append(command))
+    destination = tmp_path / "John Doe" / ".new-kicad"
+    tool_setup.unpack(tmp_path / "a b.msi", {"archive": "msi"}, destination)
+    assert ran == [f'msiexec /a "{tmp_path / "a b.msi"}" /qn TARGETDIR="{destination}"']
+
+
+def _replace_failing(monkeypatch, failures: int) -> None:
+    real, left = os.replace, [failures]
+
+    def replace(source, target):
+        if Path(source).name.startswith(".new-") and left[0]:
+            left[0] -= 1
+            raise PermissionError("a scanner holds the folder")
+        real(source, target)
+
+    monkeypatch.setattr(tool_setup.os, "replace", replace)
+
+
+def _outdated(world) -> Path:
+    world.add("alpha")
+    tool_setup.run()
+    folder = tool_setup.tools_root() / "alpha"
+    (folder / tool_setup.MARKER_NAME).write_text(json.dumps({"sha256": "0" * 64}))
+    (folder / "bin/mine.txt").write_text("old")
+    return folder
+
+
+def test_the_old_copy_comes_back_when_the_new_one_cannot_take_its_place(world, monkeypatch):
+    folder = _outdated(world)
+    _replace_failing(monkeypatch, 1000)
+    assert "Alpha" in tool_setup.run()["failed"]
+    assert (folder / "bin/mine.txt").read_text() == "old"
+
+
+def test_a_folder_held_for_a_moment_is_tried_again(world, monkeypatch):
+    folder = _outdated(world)
+    _replace_failing(monkeypatch, 2)
+    assert tool_setup.run()["state"] == "ready"
+    assert not (folder / "bin/mine.txt").exists()
+
+
+def test_an_old_copy_left_by_a_crash_is_restored(world, monkeypatch):
+    folder = _outdated(world)
+    folder.rename(folder.with_name(".old-alpha"))
+    monkeypatch.setattr(tool_setup, "unpack", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
+    assert "disk full" in tool_setup.run()["failed"]["Alpha"]
+    assert (folder / "bin/mine.txt").read_text() == "old"
+
+
+def test_the_store_version_downloads_nothing_before_consent(world, monkeypatch):
+    from services.agent import omp_runtime
+
+    world.add("alpha")
+    world.requests.clear()
+    monkeypatch.setenv("CHUDWARE_STORE_PACKAGE", "1")
+    monkeypatch.delenv("CHUDWARE_NO_AUTO_SETUP", raising=False)
+    prepared, waits = [], []
+    monkeypatch.setattr(omp_runtime, "prepare", lambda: prepared.append(True))
+    assert tool_setup.run()["state"] == "paused"
+
+    agreed = tool_setup.tools_root() / tool_setup.CONSENT_NAME
+
+    def sleep(_seconds):
+        if agreed.exists():
+            return
+        assert not prepared and not world.requests
+        waits.append(True)
+        if len(waits) == 3:  # the user presses "Set up everything"
+            agreed.touch()
+
+    monkeypatch.setattr(tool_setup.time, "sleep", sleep)
+    thread = tool_setup.start_background()
+    thread.join(30)
+    assert not thread.is_alive() and len(waits) == 3 and prepared
+    assert tool_setup.status()["state"] == "ready"
+
+
+def test_managed_machines_can_switch_setup_off(world, monkeypatch):
+    world.add("alpha")
+    world.requests.clear()
+    monkeypatch.setenv("CHUDWARE_NO_AUTO_SETUP", "1")
+    assert tool_setup.run() == {"state": "off", "installed": 0, "failed": {}}
+    assert tool_setup.start_background() is None and not world.requests
+
+
+def test_partial_downloads_of_old_versions_are_deleted(world):
+    tool = world.add("alpha")
+    downloads = tool_setup.tools_root() / ".downloads"
+    downloads.mkdir(parents=True)
+    (downloads / f"{'1' * 64}.part").write_bytes(b"old")
+    (downloads / f"{tool['sha256']}.part").write_bytes(b"x" * (tool["size"] + 1))  # unusable
+    assert tool_setup.run()["state"] == "ready"
+    assert not list(downloads.iterdir())
+
+
+def test_a_download_that_stops_early_is_kept_and_says_so(world):
+    tool = world.add("alpha")
+    tool["size"] += 10
+    assert "stopped early" in tool_setup.run()["failed"]["Alpha"]
+    assert list((tool_setup.tools_root() / ".downloads").glob("*.part"))
+
+
+def test_a_status_that_cannot_be_written_stops_nothing(world, monkeypatch):
+    world.add("alpha")
+    real = Path.write_text
+
+    def write_text(self, *args, **kwargs):
+        if tool_setup.STATUS_NAME in self.name:
+            raise OSError("no space left")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    assert tool_setup.run()["state"] == "ready"
+
+
+def test_a_bad_override_is_named(monkeypatch):
+    monkeypatch.setenv("CHUDWARE_TEST_TOOL", "/nowhere/tool")
+    message = tool_setup.not_ready("Tool", "Install it.", "CHUDWARE_TEST_TOOL")
+    assert "CHUDWARE_TEST_TOOL" in message and "/nowhere/tool" in message

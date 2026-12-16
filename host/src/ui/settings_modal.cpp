@@ -6768,6 +6768,7 @@ const SettingsEntry kSettingsEntries[] = {
     { "MMGS units",               "General",      1 },
     { "IPS units",                "General",      1 },
     { "Workspace folder",         "General",      1 },
+    { "Helper programs",          "General",      1 },
     { "Configurations",           "General",      1 },
     { "Box.com mirror",           "General",      1 },
     { "Mirror saved projects to Box", "General",  1 },
@@ -7339,6 +7340,21 @@ static void drawGeneralPage(AppState& st) {
     dimText("Display-only mesh smoothness; lengths display/parse in the chosen units "
             "everywhere. Both save immediately.");
     settingsGlassSectionEnd();
+
+#ifndef __EMSCRIPTEN__
+    static bool setupWaits = false;
+    static double nextSetupRead = 0.0;
+    if (ImGui::GetTime() >= nextSetupRead) {
+        nextSetupRead = ImGui::GetTime() + 1.0;
+        setupWaits = ui::setupWaitsForUser();
+    }
+    if (setupWaits) {
+        settingsGlassSectionBegin("##gen_helpers", "Helper programs");
+        dimText("Some features need free programs that Chudware can download for you.");
+        if (ui::kit::secondaryButton("Set up everything\xe2\x80\xa6")) ui::openSetupPrompt();
+        settingsGlassSectionEnd();
+    }
+#endif
 
     // Configurations moved here from the left-pane strip (Graph took that slot).
     // Both embedded bodies paint their own "Configurations (n)" heading, so the

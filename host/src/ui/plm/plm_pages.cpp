@@ -527,7 +527,7 @@ void plmDrawOverviewPage(AppState& st) {
         }
         if (H.gitMissing) {
             (void)ui::kit::blockedState(
-                "Git unavailable", "Git is not available yet.",
+                "Git unavailable", "Git was not found on this computer.",
                 chudware::platform::toolNotReady("Git", "Install Git to show repository history for this project.").c_str());
             return;
         }
@@ -2690,7 +2690,7 @@ void plmDrawGitPage(AppState& st) {
     // Degraded states: no git binary, or not a repo yet.
     if (H.gitMissing) {
         plmSectionHeader("Git", "git");
-        plmEmptyState("[ x ]", "Git is not available yet",
+        plmEmptyState("[ x ]", "Git was not found on this computer",
                       chudware::platform::toolNotReady("Git", "Install git to track this project's code here.").c_str());
         return;
     }

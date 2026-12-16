@@ -85,7 +85,8 @@ kicad_libs::Install require_install() {
     kicad_libs::Install install = kicad_libs::detect();
     if (!install.found || install.cli.empty())
         throw OpError("kicad_unavailable",
-                      chudware::platform::toolNotReady("KiCad", "KiCad CLI is unavailable. Install KiCad 10 or set CHUDWARE_KICAD_CLI."));
+                      chudware::platform::toolNotReady("KiCad", "KiCad CLI is unavailable. Install KiCad 10 or set CHUDWARE_KICAD_CLI.",
+                                                         "CHUDWARE_KICAD_CLI"));
     return install;
 }
 
