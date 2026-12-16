@@ -8205,7 +8205,8 @@ void uxQualityTick(AppState& st) {
                 {"copy_failed_history", 4700}, {"copy_resync_race", 4800},
                 {"obsolete_rejection", 4900}, {"ecad_queued_origin", 5000},
                 {"parked_mutation", 5100}, {"parked_mechanical", 5200},
-                {"piping_footer", 5300}, {"hole_thread", 1159}, {"commands", 199}
+                {"piping_footer", 5300}, {"boolean_editor", 5400},
+                {"hole_thread", 1159}, {"commands", 199}
             };
             for (const auto& entry : cases)
                 if (s.regressionCase == entry.first) s.step = entry.second;
@@ -12484,7 +12485,59 @@ void uxQualityTick(AppState& st) {
                      found["params"].value("piping", nlohmann::json()) == s.baseline["network"] &&
                      st.activeTab == s.partTab && st.docMirror.docId() == s.part,
                      {{"opened", opened}, {"studies", list}, {"error", error}})) return;
-        uxRegressionDone("piping_footer", 0); return;
+        uxRegressionDone("piping_footer", 5400); return;
+    }
+    case 5400: {
+        // Reopen a cut written through the kernel's two-body shorthand. Changing
+        // the operation in the rendered form must keep both operands intact.
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.settings.units = Units::MMGS;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("boolean_editor_part", st.docMirror.newPart(st.worker, error),
+                     {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        const auto cut = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"},
+                {"params", {{"length", 40.0}, {"width", 20.0}, {"height", 10.0}}}}}},
+            {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Cutter"},
+                {"params", {{"length", 12.0}, {"width", 8.0}, {"height", 20.0}, {"merge", false}}}}}},
+            {{"op", "add_feature"}, {"feature", {{"type", "boolean"}, {"name", "Opening"},
+                {"params", {{"op", "cut"}, {"a", "f1"}, {"b", "f2"}}}}}}
+        }));
+        s.feature = cut.id_map.is_object() ? cut.id_map.value("$2", std::string()) : "";
+        const auto mass = uxMass(st);
+        if (!uxCheck("boolean_editor_open_cut", cut.ok && !s.feature.empty() &&
+                     st.loadDocMesh(cut.aicm_path, error) && uxSolid(mass) &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 7040.0) < 0.01 &&
+                     pm()->openForEdit(st, s.feature),
+                     {{"mass", mass}, {"status", cut.feature_status}, {"error", cut.error_message},
+                      {"mesh_error", error}})) return;
+        uxNext(5401, 6); return;
+    }
+    case 5401:
+        shoot("boolean_editor_cut"); uxNext(5402); return;
+    case 5402:
+        if (uxFieldClick("boolean", "op", "##combo")) uxNext(5403);
+        return;
+    case 5403:
+        if (uxClick("Intersect", "##Combo")) uxNext(5404, 0);
+        return;
+    case 5404:
+        if (clickOk()) uxNext(5405, 4);
+        return;
+    case 5405: {
+        // A background catalog refresh can outlive the entire edit.
+        if (st.rpc.documentLaneBusy() || st.rebuildsInFlight ||
+            pm()->previewPending() || pm()->acceptPending()) return;
+        const auto feature = current();
+        const auto mass = uxMass(st);
+        if (!uxCheck("boolean_editor_intersection", !pm()->active() && uxSolid(mass) &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 960.0) < 0.01 &&
+                     feature.contains("params") && feature["params"].value("op", "") == "intersect" &&
+                     !feature["params"].contains("a") && !feature["params"].contains("b"),
+                     {{"mass", mass}, {"feature", feature}, {"error", pm()->previewError()}})) return;
+        uxRegressionDone("boolean_editor", 0); return;
     }
     default:
         uxCheck("unexpected_step", false, {{"step", s.step}});

@@ -700,8 +700,10 @@ bool PropertyManager::routePick(const nlohmann::json& selector, int pickKind,
                a.value("hint_index", -1) == b.value("hint_index", -1) &&
                a.value("centroid", nlohmann::json()) == b.value("centroid", nlohmann::json());
     };
+    const auto bodyId = ak.body ? pmBodyId(selector) : std::string_view{};
     for (size_t i = 0; i < well->picks.size(); ++i) {
-        if (same(well->picks[i].selector, selector)) {
+        const auto& stored = well->picks[i].selector;
+        if (bodyId.empty() ? same(stored, selector) : pmBodyId(stored) == bodyId) {
             well->picks.erase(well->picks.begin() + i);
             dirty_ = true; lastEditTime_ = ImGui::GetTime();
             return true;
@@ -710,7 +712,8 @@ bool PropertyManager::routePick(const nlohmann::json& selector, int pickKind,
     if (!well->def->selMulti) well->picks.clear();   // single-ref wells hold one pick
     PMSelEntry e; e.selector = selector;
     std::string kind = selector.value("kind", std::string("ref"));
-    e.label = kind.empty() ? "Ref" : std::string(1, (char)std::toupper((unsigned char)kind[0])) + kind.substr(1);
+    if (!ak.body)
+        e.label = kind.empty() ? "Ref" : std::string(1, (char)std::toupper((unsigned char)kind[0])) + kind.substr(1);
     e.pickBody = pickBody; e.pickTopo = pickTopo; e.pickKind = pickKind;  // for viewport highlight
     well->picks.push_back(e);
     well->wellDangling = false;
@@ -2715,11 +2718,16 @@ void PropertyManager::drawBody(AppState& st) {
         const float rowAvail  = std::max(1.0f, ImGui::GetContentRegionAvail().x);
         const float hdrH      = glyphSz + hdrPadV * 2.0f;
 
-        // Mode-aware icon: use the cut variant for boss/cut operations when mode_ is "cut".
+        // The Boolean mode can change after opening the form.
         const char* hdrIcon = form_->icon;
+        const char* hdrTitle = title_.c_str();
         {
-            const std::string& ft = form_->type;
-            if (mode_ == "cut") {
+            const std::string_view ft = form_->type;
+            if (ft == "boolean") {
+                const auto op = comboValueView(fields_, "op");
+                if (op == "subtract") { hdrIcon = "subtract"; hdrTitle = "Subtract"; }
+                if (op == "intersect") { hdrIcon = "intersect"; hdrTitle = "Intersect"; }
+            } else if (mode_ == "cut") {
                 if      (ft == "extrude") hdrIcon = "extrude_cut";
                 else if (ft == "revolve") hdrIcon = "revolve_cut";
                 else if (ft == "sweep")   hdrIcon = "sweep_cut";
@@ -2752,7 +2760,7 @@ void PropertyManager::drawBody(AppState& st) {
         float titleY = hdrMin.y + (hdrH - ImGui::GetTextLineHeight()) * 0.5f;
         ImGui::SetCursorScreenPos(ImVec2(afterGlyphX, titleY));
         pushTextColor(pal.accent);
-        ImGui::TextUnformatted(title_.c_str());
+        ImGui::TextUnformatted(hdrTitle);
         ImGui::PopStyleColor();
 
         // OK / Cancel buttons no longer live in this in-PM header strip. They were
@@ -3247,7 +3255,13 @@ void PropertyManager::drawBody(AppState& st) {
                 // Chip shows count + entity kind for filled wells.
                 const bool blendEdges = &f == blendEdgeWell();
                 std::string chip;
-                if (f.picks.empty()) {
+                if (f.def->selKinds.body && !f.picks.empty()) {
+                    // Resolve a display name only once per pick, outside the frame loop's hot path.
+                    auto& first = f.picks.front();
+                    if (f.picks.size() == 1 && first.label.empty())
+                        first.label = pmBodyLabel(first.selector, st.docMirror.tree());
+                    chip = f.picks.size() > 1 ? std::to_string(f.picks.size()) + " bodies" : first.label;
+                } else if (f.picks.empty()) {
                     chip = "(pick in viewport)";
                 } else if (blendEdges) {
                     // A stored ref can name many edges: count the edges, not the refs.
@@ -3579,17 +3593,22 @@ void PropertyManager::drawBody(AppState& st) {
     ImGui::Separator();
     pushTextColorV(surf.textSecondary);
     const char* status;
-    if (acceptPending_ && !previewInFlight_ && !readyForPreview(form_, fields_))
+    const char* selectionHint = nullptr;
+    const bool ready = readyForPreview(form_, fields_, &selectionHint);
+    if (selectionHint) status = selectionHint;
+    else if (acceptPending_ && !previewInFlight_ && !ready)
         status = "Editing\xe2\x80\xa6 (live preview)";
     else if (acceptPending_) status = "Applying final result\xe2\x80\xa6";
     else if (previewInFlight_) status = "Updating preview\xe2\x80\xa6";
     else if (!previewError_.empty()) status = "Preview failed";
     else if (freshEditRequired_) status = "Make a fresh edit to update the preview";
-    else if (dirty_ || !readyForPreview(form_, fields_))
+    else if (dirty_ || !ready)
         status = "Editing\xe2\x80\xa6 (live preview)";
     else if (firstPreviewDone_ && !targetId_.empty()) status = "Preview up to date";
     else status = "Set parameters to preview";
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(status);
+    ImGui::PopTextWrapPos();
 #ifdef IMGUI_ENABLE_TEST_ENGINE
     ImGuiContext& g = *ImGui::GetCurrentContext();
     IMGUI_TEST_ENGINE_ITEM_INFO(0, status, g.LastItemData.StatusFlags);
