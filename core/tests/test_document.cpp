@@ -11499,6 +11499,36 @@ TEST_CASE("dogfood: clockwise and counterclockwise arc-line loops report their r
     doc_close(d.doc);
 }
 
+TEST_CASE("a reported region index and centroid select the same face on rebuild") {
+    using namespace chudware::doc;
+    double r = 4, offset = 0;
+    bool wall = false, stale = false;
+    SUBCASE("washer bore") {}
+    SUBCASE("thin tube bore") { r = 9; }
+    SUBCASE("thin tube wall") { r = 9; wall = true; }
+    SUBCASE("wall with its centroid inside an offset hole") { offset = 1; wall = true; }
+    SUBCASE("stale wall index falls back to the bore centroid") { offset = 1; stale = true; }
+    DogfoodSketch d = dogfood_sketch(json::array({
+        circle("e1", 20, 0, 10), circle("e2", 20, offset, r)}), json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 2);
+    const int i = regions[0].at("is_material").get<bool>() == wall ? 0 : 1;
+    const json profile = {{"kind", "region"}, {"sketch", d.sketch},
+                          {"index", regions[stale ? 1 - i : i].at("index")},
+                          {"centroid", regions[i].at("centroid")}};
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    const double area = PI * (wall ? 100 - r * r : r * r);
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * area).epsilon(1e-7));
+    doc_close(d.doc);
+}
+
 TEST_CASE("sketch regions and the extruded part agree on curved cutouts") {
     using namespace chudware::doc;
     json e = {{"type", "ellipse"}, {"center", {2.0, 1.0}}, {"rx", 3.0}, {"ry", 8.0}, {"rot", 37.0}};

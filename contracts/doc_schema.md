@@ -829,6 +829,11 @@ the same loop boundaries. The picker exposes each loop with its direct
 children as holes. Even depths contain material, including an island inside
 a hole. An island is a separate connected region. Equal centroids are
 ordered by increasing region area, matching the profile selector.
+When a region selector supplies both `index` and `centroid`, the indexed
+region wins if its centroid still matches within 0.000001 mm. This covers
+concentric regions and faces whose centroid lies inside a hole. A stale
+index falls back to the existing centroid checks. With a centroid,
+`hint_index` remains a seed.
 
 The native builder preserves full and trimmed ellipses, including a local
 Y major axis. Parabolic segments use an exact quadratic Bézier and conics

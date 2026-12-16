@@ -1812,7 +1812,18 @@ std::vector<TopoDS_Face> resolve_profile_faces(const FeatureResultMap& results,
             // into a solid rod (HERC BOM01a upper arm, 2026-11-15). A point that lies inside
             // exactly one region picks that region, unless it sits on a centroid that several
             // regions share (the {"centroid":[0,0]} washer pick keeps the rule above).
-            if (best >= 0) {
+            // A region read back from doc_sketch_regions has both fields. Its
+            // centroid may be shared with another loop or lie inside a hole.
+            // Only trust an explicit index while its centroid still matches.
+            // Keep stale picks on the normal path and check duplicates below.
+            const double idx = s.contains("index") && s["index"].is_number()
+                                   ? s["index"].get<double>() : -1.0;
+            const Eigen::Vector2d requested(cu, cv);
+            if (idx >= 0 && idx < rows.size() && std::floor(idx) == idx &&
+                (rows[static_cast<size_t>(idx)].uv - requested).squaredNorm() <= 1e-12) {
+                best = static_cast<int>(idx);
+                best_d2 = (rows[static_cast<size_t>(best)].uv - requested).squaredNorm();
+            } else if (best >= 0) {
                 const gp_Pnt q(src.plane.origin.x() + cu * src.plane.uAxis.x() + cv * src.plane.vAxis.x(),
                                src.plane.origin.y() + cu * src.plane.uAxis.y() + cv * src.plane.vAxis.y(),
                                src.plane.origin.z() + cu * src.plane.uAxis.z() + cv * src.plane.vAxis.z());
