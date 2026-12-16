@@ -530,3 +530,10 @@ assembly's folder with POSIX separators whenever the two share a folder
 save. Only a source on another drive, or one whose sole common ancestor is the filesystem
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
+
+## 30. Curved profiles and region picks (additive)
+
+The geometry key is `chudware-geomcache/25` plus the OCCT version from §29.
+An older result may omit an elliptical hole, a fitted segment or a nested
+material island. A reader misses on `engine_key` and rebuilds from the stored
+sketch under §17, even if every saved feature had a successful status.

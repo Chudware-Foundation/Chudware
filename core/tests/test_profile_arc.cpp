@@ -131,9 +131,83 @@ TEST_CASE("arc_slot-only sketch yields a face with the swept-band area") {
     CHECK(g.Mass() == doctest::Approx(band + kPi * 4.0).epsilon(1e-4));
 }
 
+TEST_CASE("wrapped elliptical arcs join in the sketch plane, with either major axis") {
+    for (double rx : {3.0, 8.0}) {
+        const double ry = 11.0 - rx;
+        const auto plane = SketchPlane::from({2, 7, 10}, {1, -2, 3});
+        json arc{{"type", "ellipse_arc"}, {"center", {5, 4}}, {"rx", rx}, {"ry", ry},
+                 {"rot", 30.0}, {"a0", 270}, {"a1", 90}};
+        const Eigen::Vector2d mid(5, 4), dy(-0.5 * ry, std::sqrt(0.75) * ry);
+        json ents{{"arc", arc}, {"chord", {{"type", "line"},
+            {"p1", {mid.x() + dy.x(), mid.y() + dy.y()}},
+            {"p2", {mid.x() - dy.x(), mid.y() - dy.y()}}}}};
+        auto faces = faces_from_solved_sketch(ents, plane);
+        REQUIRE(faces.size() == 1);
+        GProp_GProps g;
+        BRepGProp::SurfaceProperties(faces.front(), g);
+        CHECK(g.Mass() == doctest::Approx(kPi * rx * ry / 2).epsilon(1e-7));
+        const auto c = plane.project({g.CentreOfMass().X(), g.CentreOfMass().Y(), g.CentreOfMass().Z()});
+        CHECK(c.x() == doctest::Approx(mid.x() + std::sqrt(0.75) * 4 * rx / (3 * kPi)));
+        CHECK(c.y() == doctest::Approx(mid.y() + 2 * rx / (3 * kPi)));
+    }
+}
+
+TEST_CASE("curved sketch profiles use the fitted curve instead of its control polygon") {
+    json curve;
+    double width = 16, height = 0, area = width * 10 / 3;
+    SUBCASE("conic") {
+        curve = {{"type", "conic"}, {"p0", {-8, 0}}, {"apex", {0, 10}}, {"p1", {8, 0}}, {"rho", 0.5}};
+    }
+    SUBCASE("style spline") {
+        curve = {{"type", "style_spline"}, {"points", {{-8, 0}, {0, 10}, {8, 0}}}};
+    }
+    SUBCASE("parabolic segment") {
+        curve = {{"type", "parabola"}, {"vertex", {0, 0}}, {"focus", {0, 2}}, {"t0", -8}, {"t1", 8}};
+        height = 8;
+        area = width * height * 2 / 3;
+    }
+    json entities{{"curve", curve}, {"chord", {{"type", "line"}, {"p1", {8, height}}, {"p2", {-8, height}}}}};
+    const auto faces = faces_from_solved_sketch(entities, xy());
+    REQUIRE(faces.size() == 1);
+    GProp_GProps g;
+    BRepGProp::SurfaceProperties(faces.front(), g);
+    CHECK(g.Mass() == doctest::Approx(area).epsilon(1e-7));
+}
+
 TEST_CASE("unsupported-only sketch names the ignored entity types") {
     json ents;
     ents["w"] = {{"type", "wobble"}, {"p1", json::array({0.0, 0.0})}};
     CHECK_THROWS_WITH(chudware::geom::faces_from_solved_sketch(ents, xy()),
                       doctest::Contains("wobble"));
+}
+
+TEST_CASE("a material island keeps its own hole and its own region") {
+    json entities;
+    for (int i = 0; i < 4; ++i)
+        entities["e" + std::to_string(i)] = {{"type", "circle"}, {"center", {0, 0}},
+                                              {"radius", 12 - 3 * i}};
+    auto area = [](const TopoDS_Face& face) {
+        GProp_GProps g;
+        BRepGProp::SurfaceProperties(face, g);
+        return g.Mass();
+    };
+    const auto material = faces_from_solved_sketch(entities, xy());
+    REQUIRE(material.size() == 2);
+    CHECK(area(material[0]) == doctest::Approx(kPi * (144 - 81)));
+    CHECK(area(material[1]) == doctest::Approx(kPi * (36 - 9)));
+
+    const auto groups = chudware::geom::connected_material_regions(entities, xy());
+    REQUIRE(groups.size() == 2);
+    std::vector<chudware::geom::SketchRegionContours> contours;
+    const auto picked = chudware::geom::all_region_faces_from_solved_sketch(entities, xy(), &contours);
+    REQUIRE(contours.size() == 4);
+    REQUIRE(picked.size() == contours.size());
+    for (size_t i = 0; i < contours.size(); ++i) {
+        CHECK(contours[i].depth == static_cast<int>(i));
+        CHECK(contours[i].holes.size() == (i == 3 ? 0 : 1));
+        if (i % 2 == 0) {
+            REQUIRE(groups[i / 2].size() == 1);
+            CHECK(area(picked[i]) == doctest::Approx(area(groups[i / 2][0])));
+        }
+    }
 }

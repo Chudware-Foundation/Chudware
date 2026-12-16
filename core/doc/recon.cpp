@@ -32,10 +32,7 @@
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAPI_IntCS.hxx>
 #include <Geom_BezierCurve.hxx>
-#include <Geom_BSplineCurve.hxx>
 #include <TColgp_Array1OfPnt.hxx>
-#include <TColStd_Array1OfReal.hxx>
-#include <TColStd_Array1OfInteger.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <Geom_Curve.hxx>
 #include <Geom_Plane.hxx>
@@ -642,80 +639,27 @@ std::vector<ProjectedEntity> project_sketch_entity_to_plane(
         return {{json{{"type", "point"}, {"construction", true}, {"p", {uv[0], uv[1]}}}}};
     }
     std::vector<TopoDS_Edge> edges;
-    auto bezier = [&](const std::vector<Eigen::Vector2d>& points,
-                      const std::vector<double>& weights = {}) {
-        TColgp_Array1OfPnt poles(1, static_cast<int>(points.size()));
-        for (int i = 1; i <= poles.Length(); ++i) poles.SetValue(i, lift(points[i - 1]));
-        Handle(Geom_BezierCurve) curve;
-        if (weights.empty()) curve = new Geom_BezierCurve(poles);
-        else {
-            TColStd_Array1OfReal ws(1, poles.Length());
-            for (int i = 1; i <= ws.Length(); ++i) ws.SetValue(i, weights[i - 1]);
-            curve = new Geom_BezierCurve(poles, ws);
-        }
-        edges.push_back(BRepBuilderAPI_MakeEdge(curve).Edge());
-    };
     auto component = [&](const json& part) {
         const TopoDS_Wire wire = chudware::geom::wire_from_solved_sketch(
             json{{"entity", part}}, source);
+        if (wire.IsNull()) return;
         for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next())
             edges.push_back(TopoDS::Edge(ex.Current()));
     };
-    if (type == "ellipse" || type == "ellipse_arc") {
-        double rx = entity.at("rx"), ry = entity.at("ry");
-        double rotation = entity.value("rot", 0.0) * M_PI / 180.0;
-        double shift = 0.0;
-        if (rx < ry) { std::swap(rx, ry); rotation += M_PI / 2.0; shift = -M_PI / 2.0; }
-        const Eigen::Vector3d xdir = source.uAxis * std::cos(rotation)
-                                   + source.vAxis * std::sin(rotation);
-        gp_Elips ellipse(gp_Ax2(lift(xy(entity.at("center"))),
-            gp_Dir(source.normal.x(), source.normal.y(), source.normal.z()),
-            gp_Dir(xdir.x(), xdir.y(), xdir.z())), rx, ry);
-        if (type == "ellipse") edges.push_back(BRepBuilderAPI_MakeEdge(ellipse).Edge());
-        else {
-            const double a0 = entity.at("a0").get<double>() * M_PI / 180.0 + shift;
-            double a1 = entity.at("a1").get<double>() * M_PI / 180.0 + shift;
-            while (a1 <= a0) a1 += 2.0 * M_PI;
-            edges.push_back(BRepBuilderAPI_MakeEdge(ellipse, a0, a1).Edge());
-        }
-    } else if (type == "conic") {
-        const double rho = std::clamp(entity.value("rho", 0.5), 1e-6, 1.0 - 1e-6);
-        bezier({xy(entity.at("p0")), xy(entity.at("apex")), xy(entity.at("p1"))},
-               {1.0, rho / (1.0 - rho), 1.0});
-    } else if (type == "parabola") {
-        const Eigen::Vector2d vertex = xy(entity.at("vertex"));
-        const Eigen::Vector2d axis = xy(entity.at("focus")) - vertex;
-        const double focal = axis.norm();
-        if (focal <= 1e-12) throw OpError("convert_failed", "degenerate parabola");
-        const Eigen::Vector2d u = axis / focal, v(-u.y(), u.x());
-        const double t0 = entity.at("t0"), t1 = entity.at("t1");
-        const Eigen::Vector2d a = vertex + u * (t0 * t0 / (4 * focal)) + v * t0;
-        const Eigen::Vector2d b = vertex + u * (t1 * t1 / (4 * focal)) + v * t1;
-        bezier({a, a + (t1 - t0) * 0.5 * (u * (t0 / (2 * focal)) + v), b});
-    } else if (type == "spline" || type == "style_spline") {
+    if (type == "spline") {
         std::vector<Eigen::Vector2d> points;
         for (const json& p : entity.at("points")) points.push_back(xy(p));
         if (points.size() < 2) throw OpError("convert_failed", "spline needs two points");
         const int n = static_cast<int>(points.size());
-        if (type == "spline") {
-            for (int i = 0; i + 1 < n; ++i) {
-                const Eigen::Vector2d p0 = i ? points[i - 1] : 2 * points[0] - points[1];
-                const Eigen::Vector2d p3 = i + 2 < n ? points[i + 2] : 2 * points[n - 1] - points[n - 2];
-                bezier({points[i], points[i] + (points[i + 1] - p0) / 6,
-                        points[i + 1] - (p3 - points[i]) / 6, points[i + 1]});
-            }
-        } else {
-            const int degree = std::min(3, n - 1), internal = n - degree - 1;
-            TColgp_Array1OfPnt poles(1, n);
-            for (int i = 1; i <= n; ++i) poles.SetValue(i, lift(points[i - 1]));
-            TColStd_Array1OfReal knots(1, internal + 2);
-            TColStd_Array1OfInteger mults(1, internal + 2);
-            for (int i = 1; i <= internal + 2; ++i) {
-                knots.SetValue(i, double(i - 1) / (internal + 1));
-                mults.SetValue(i, i == 1 || i == internal + 2 ? degree + 1 : 1);
-            }
-            edges.push_back(BRepBuilderAPI_MakeEdge(
-                new Geom_BSplineCurve(poles, knots, mults, degree)).Edge());
+        for (int i = 0; i + 1 < n; ++i) {
+            const Eigen::Vector2d p0 = i ? points[i - 1] : 2 * points[0] - points[1];
+            const Eigen::Vector2d p3 = i + 2 < n ? points[i + 2] : 2 * points[n - 1] - points[n - 2];
+            TColgp_Array1OfPnt poles(1, 4);
+            poles(1) = lift(points[i]);
+            poles(2) = lift(points[i] + (points[i + 1] - p0) / 6);
+            poles(3) = lift(points[i + 1] - (p3 - points[i]) / 6);
+            poles(4) = lift(points[i + 1]);
+            edges.push_back(BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(poles)).Edge());
         }
     } else if (type == "slot") {
         const Eigen::Vector2d a = xy(entity.at("p1")), b = xy(entity.at("p2"));

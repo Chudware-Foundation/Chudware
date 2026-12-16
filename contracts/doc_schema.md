@@ -821,3 +821,18 @@ whose box contains it (its parent) along its mate insertion axis when it has one
 the world axis that clears the parent's face boxes soonest, and then moves with that parent.
 Siblings leaving the same parent stack so their exploded boxes never overlap. A non-empty
 `explode` list replaces the automatic plan entirely.
+
+## Sketch profile boundaries (append-only, 2026-12-16)
+
+The native profile compiler, region picker and material-region count use
+the same loop boundaries. The picker exposes each loop with its direct
+children as holes. Even depths contain material, including an island inside
+a hole. An island is a separate connected region. Equal centroids are
+ordered by increasing region area, matching the profile selector.
+
+The native builder preserves full and trimmed ellipses, including a local
+Y major axis. Parabolic segments use an exact quadratic Bézier and conics
+use a weighted quadratic Bézier. A `style_spline` follows its control poles.
+Straight and curved slots contribute their complete outline. The polygon
+samples support winding, containment and picking. The CAD faces themselves
+retain the fitted curves for extrusion, measurement and STEP export.
