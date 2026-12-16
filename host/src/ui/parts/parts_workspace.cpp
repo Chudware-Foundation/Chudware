@@ -1420,7 +1420,7 @@ static void drawQuickQuote(AppState& st) {
         return;
     }
     ImGui::Spacing();
-    sectionHeader("Quick quote", false, "cat_custom_fab");
+    sectionHeader("Quick quote", false, "part");
     if (!root || root->children.empty()) {
         ImGui::TextWrapped("Waiting for fabrication options.");
         return;
@@ -1488,7 +1488,10 @@ static void drawQuickQuote(AppState& st) {
         if (!path.empty()) prepare(path);
     }
     if (!q.error.empty()) ImGui::TextWrapped("%s", q.error.c_str());
-    if (!q.packet.is_object()) return;
+    if (!q.packet.is_object()) {
+        ImGui::TextWrapped("Prepare a file to see supplier options. You choose whether to share it.");
+        return;
+    }
     ImGui::Separator();
     const std::string path = q.packet.value("path", "");
     ImGui::TextWrapped("Prepared: %s", q.design.c_str());
@@ -1512,7 +1515,7 @@ static void drawQuickQuote(AppState& st) {
         ImGui::TextWrapped("%s", q.packet.value("live_hint", "").c_str());
     if (q.packet.contains("live_token")) {
         ImGui::Separator();
-        sectionHeader("Live prices", false, "cat_custom_fab");
+        sectionHeader("Live prices", false, "part");
         ImGui::TextWrapped("%s", q.packet.value("live_consent", "").c_str());
         const auto token = q.packet.value("live_token", "");
         const bool compatible = pcb || (!*q.material && !*q.finish);
@@ -1567,7 +1570,7 @@ static void drawQuickQuote(AppState& st) {
         }
     }
     ImGui::Separator();
-    sectionHeader("Other offers", false, "cat_custom_fab");
+    sectionHeader("Other offers", false, "part");
     ImGui::TextWrapped("Open a supplier and upload the reviewed file. Verify quantity, ship-from location and arrival date. Enter comparable USD totals below.");
     for (const auto& site : q.packet.at("suppliers")) {
         const std::string name = site.value("label", "");
@@ -1629,6 +1632,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
             if (const char* view = std::getenv("CHUDWARE_PARTS_SHOT_VIEW")) {
                 if (std::strcmp(view, "grid") == 0) S().gridView = true;
                 else if (std::strcmp(view, "list") == 0) S().gridView = false;
+                else if (std::strcmp(view, "quote") == 0) S().selectedCategory = "custom_fab";
             }
             if (const char* select = std::getenv("CHUDWARE_PARTS_SHOT_SELECT")) {
                 char* end = nullptr;
@@ -1787,7 +1791,10 @@ void drawPartsLibraryWorkspace(AppState& st) {
     const bool  sides = catW > 0.0f;
     if (sides && !S().selectedId.empty())
         filtW = std::min(ui::metrics::partsDetailWidth(), totalW - catW - gapsW - minMidW);
-    const float midW = std::max(1.0f, totalW - catW - filtW - (sides ? gapsW : 0.0f));
+    // Catalog filters do not apply to a quote. Give their space to the form.
+    const bool quoting = !browserPanelActive() && S().selectedCategory.rfind("custom_fab", 0) == 0;
+    const float midW = quoting && sides ? totalW - catW - ImGui::GetStyle().ItemSpacing.x :
+                       std::max(1.0f, totalW - catW - filtW - (sides ? gapsW : 0.0f));
 
     // ---- three-column body (full height — the search bar lives INSIDE the middle
     // column so Categories/Filters start flush at the top, no dead space) ---------
@@ -1804,7 +1811,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
     // every other list column. parts_results.cpp reserves the matching kChatScrollbarLane on
     // the right of its table/grid arithmetic, so rows never slide under the pill.
     ImGui::BeginChild("##parts_results", ImVec2(midW, 0), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar);
+                      quoting ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
     if (browserPanelActive()) {
         drawBrowserPanel(st);
@@ -2217,7 +2224,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
     }
     ImGui::EndChild();
 
-    if (sides) {
+    if (sides && !quoting) {
         ImGui::SameLine();
         if (S().selectedId.empty()) {
             drawFiltersBlock(st, filtW);
@@ -2227,7 +2234,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
             ImGui::EndChild();
         }
     }
-    if (!sides && !S().selectedId.empty() && !browserPanelActive()) {
+    if (!sides && !quoting && !S().selectedId.empty() && !browserPanelActive()) {
         const float width = std::min(ui::metrics::partsDetailWidth(), totalW);
         ImGui::SetNextWindowPos(ImVec2(bodyPos.x + totalW - width, bodyPos.y), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(width, std::max(1.0f, bodyH)), ImGuiCond_Always);
