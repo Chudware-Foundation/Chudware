@@ -140,15 +140,24 @@ public static class Desktop {
 }
 '@
 
+# Chudware keeps parts of its data folder for its user alone, so that user copies what is read here.
+$copies = Join-Path $stage 'data'
+function Copy-Data {
+  $null = Wait-Command "robocopy `"$data`" `"$copies`" setup-status.json .chudware-tool.json *.log /S /XD .downloads /R:2 /W:1 /NP" 10
+}
+
 function Test-Copilot {
-  if (-not (Get-ChildItem -Path $person.LOCALAPPDATA, "$($person.USERPROFILE)\.omp" -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue)) {
+  $found = Join-Path $stage 'omp.txt'
+  $null = Wait-Command "where /r `"$($person.LOCALAPPDATA)`" omp.exe > `"$found`"" 10
+  if (-not (Get-Content -LiteralPath $found)) {
     $failures.Add('The copilot runtime is missing after the install')
   }
 }
 
 # Everything must be in place when the installer says it is done, before the app ever ran.
 function Test-SetupFinished {
-  $tools = Join-Path $data 'tools'
+  Copy-Data
+  $tools = Join-Path $copies 'tools'
   $status = Join-Path $tools 'setup-status.json'
   $state = $null
   if (Test-Path -LiteralPath $status) {
@@ -227,7 +236,8 @@ Start-Sleep -Seconds 60
 Save-Screen 'app'
 $running = @(Get-Installed | ForEach-Object Name)
 foreach ($name in $wanted) { if ($name -notin $running) { $failures.Add("$name is not running a minute after the start") } }
-$engineLog = Join-Path $data 'logs\hostd.log'
+Copy-Data
+$engineLog = Join-Path $copies 'logs\hostd.log'
 if (-not (Select-String -LiteralPath $engineLog -Pattern 'engine loaded' -SimpleMatch -ErrorAction SilentlyContinue)) {
   $failures.Add('The engine log does not say that the engine loaded')
 }
@@ -235,8 +245,8 @@ if (-not (Select-String -LiteralPath $engineLog -Pattern 'engine loaded' -Simple
 if ($Silent) {
   # The app takes over the helper programs. That it started is enough here; the other cases
   # install them all.
-  $status = Join-Path $data 'tools\setup-status.json'
-  for ($i = 0; $i -lt 60 -and -not (Test-Path -LiteralPath $status); $i++) { Start-Sleep -Seconds 5 }
+  $status = Join-Path $copies 'tools\setup-status.json'
+  for ($i = 0; $i -lt 60 -and -not (Test-Path -LiteralPath $status); $i++) { Start-Sleep -Seconds 5; Copy-Data }
   if (-not (Test-Path -LiteralPath $status)) { $failures.Add('The app did not start setting up the helper programs') }
   else { Copy-Item -LiteralPath $status -Destination $Out -Force }
 }
