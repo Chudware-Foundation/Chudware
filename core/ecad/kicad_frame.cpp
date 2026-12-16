@@ -239,10 +239,11 @@ std::string reference(const json& footprint) {
 }
 
 // Older versions changed a footprint's side and nothing else: its pads, texts and graphics are
-// all still on the side it came from.
+// all still on the side it came from. Through-hole pads are on every copper layer, so for them
+// the texts and graphics tell.
 bool half_flipped(const json& footprint, bool back) {
     const std::string here = back ? "B." : "F.", there = back ? "F." : "B.";
-    bool pads_there = false;
+    bool left_there = false;
     for (const json& part : footprint) {
         const std::string kind = node_tag(part);
         if (!is_framed(kind) || (is_text(kind) && text(part, 1).rfind("Chudware.", 0) == 0)) continue;
@@ -252,11 +253,22 @@ bool half_flipped(const json& footprint, bool back) {
             for (std::size_t i = 1; i < layers->size(); ++i) {
                 const std::string layer = text(*layers, i);
                 if (layer.rfind(here, 0) == 0) return false;
-                if (kind == "pad" && layer.rfind(there, 0) == 0) pads_there = true;
+                if (layer.rfind(there, 0) == 0) left_there = true;
             }
         }
     }
-    return pads_there;
+    return left_there;
+}
+
+// Pads on one side's copper only, which a through-hole pad never is.
+bool pads_on(const json& footprint, const std::string& side) {
+    for (const json& part : footprint) {
+        if (node_tag(part) != "pad") continue;
+        if (const json* layers = child(part, "layers"))
+            for (std::size_t i = 1; i < layers->size(); ++i)
+                if (text(*layers, i).rfind(side, 0) == 0) return true;
+    }
+    return false;
 }
 
 void warn(std::vector<std::string>& warnings, const std::vector<std::string>& refs,
@@ -333,7 +345,8 @@ bool upgrade_board_file(json& tree, std::vector<std::string>& warnings) {
             if (!seat.confirmed) unconfirmed.push_back(reference(footprint));
             from.angle = agrees(seat.angle, frame.angle) ? frame.angle : seat.angle;
         }
-        if (half) wrong_side.push_back(reference(footprint));
+        if (half && pads_on(footprint, frame.back ? "F." : "B."))
+            wrong_side.push_back(reference(footprint));
         // A back side was shown mirrored left to right, which is KiCad's flip plus half a turn.
         if (frame.back && !from.back) to.angle = normal(frame.angle + 180.0);
         if (to != frame) set_at_angle(footprint[child_index(footprint, "at")], to.angle);

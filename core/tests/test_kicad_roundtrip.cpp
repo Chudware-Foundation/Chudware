@@ -978,6 +978,22 @@ TEST_CASE("boards saved by an older Chudware open with correct pads") {
         CHECK(text.find("\"F.Mask\"", text.find("(footprint")) == std::string::npos);
         check_library_frame(ki::import_kicad_pcb(text)["footprints"][0]);
     }
+    SUBCASE("a through-hole part the older version moved to the back") {
+        // Its pads are on both sides' copper; only its texts and graphics show where it came from.
+        std::string part = kicad_part(30, false, 30, 30, 120);
+        part.replace(part.find("(layer \"F.Cu\")"), 14, "(layer \"B.Cu\")");
+        const std::string smd = "\"F.Cu\" \"F.Mask\"";
+        for (std::size_t at; (at = part.find(smd)) != std::string::npos;)
+            part.replace(at, smd.size(), "\"*.Cu\" \"*.Mask\"");
+        json doc = open(part, "10.0", upgrade);
+        const json& fp = doc["footprints"][0];
+        check_library_frame(fp);
+        CHECK(upgrade.changed);
+        CHECK(fp["angle"] == 210.0);  // where it was shown
+        CHECK(fp["graphics"][0]["layer"] == "B.CrtYd");
+        CHECK(fp["pads"][0]["layers"][0] == "*.Cu");
+        CHECK(upgrade.warnings.empty());  // nothing is left for the user to set right
+    }
     SUBCASE("boards by this version are taken as they are") {
         const json doc = open(kicad_part(90, false, 0, 0, 90), "10.1", upgrade);
         CHECK_FALSE(upgrade.changed);
