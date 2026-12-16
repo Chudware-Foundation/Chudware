@@ -26,7 +26,7 @@ rhino3dm==8.17.0
 ezdxf==1.4.4          # MIT — DXF (2D vector) import → planar B-rep (services.formats.formats_dxf)
 olefile==0.47
 pywin32==312; sys_platform == "win32"
-pillow==12.3.0
+pillow==13.0.0
 # headless rendering
 pyvista==0.48.4
 # pyvista 0.48.4 is compatible with vtk 9.6.x.
@@ -40,7 +40,7 @@ opencv-python-headless==5.0.0.93
 # Match the compiled-sidecar platform support; Intel macOS has no upstream wheel.
 pycolmap==3.13.0; (sys_platform == "linux" and platform_machine == "x86_64") or sys_platform == "win32" or (sys_platform == "darwin" and platform_machine == "arm64")
 # interfaces
-mcp==1.28.1
+mcp==1.30.0
 # The official Python client owns OMP protocol and subprocess mechanics. The
 # separately pinned release executable is staged alongside the application.
 omp-rpc @ https://codeload.github.com/can1357/oh-my-pi/tar.gz/67e3ac158b31c811b126d7e0e201ce62c60001b7#sha256=b24b71d01a7a676e35ecb8809cf487d8b719cf9c6e4a1d5a764e09ed3fd61306&subdirectory=sdk/python/omp-rpc  # MIT, 0.1.0
@@ -64,7 +64,7 @@ pypdfium2==5.11.0           # BSD (pdfium) — PDF -> PNG page rasterization for
 # (rotate/delete/merge/metadata). python-pptx/openpyxl/python-docx are reused from above.
 # office-oxide (MIT/Apache-2.0): fast native extract for docx/xlsx/pptx/doc/xls/ppt — preferred
 # read path in extract_office(); falls back to the Python libs when absent or unsupported.
-pypdf==6.19.0                # BSD-3 — PDF metadata + page-level ops (rotate/delete/merge)
+pypdf==6.21.4                # BSD-3 — PDF metadata + page-level ops (rotate/delete/merge)
 office-oxide==0.1.8          # MIT/Apache-2.0 — fast Office text extraction (yfedoseev/office_oxide)
 # piping discipline module (engine/piping): B36.10/19 pipe schedule tables via fluids (MIT).
 # fitting geometry is a bundled CSV (public manufacturer dims); ASME text is not shipped.
@@ -93,7 +93,7 @@ websockets==16.1          # BSD-3-Clause — aicad.plm-live/2 self-hosted relay/
 # from scratch has them. All permissively licensed (in-process OK).
 anyio==4.14.2         # MIT — async I/O transport used by services/mcp/server.py
 langgraph>=1.0.0      # MIT — DAG orchestration used by services/dag/
-langgraph-checkpoint-sqlite==3.1.1  # MIT — DAG sqlite checkpointer; fixes GHSA-47pj-3jcm-6whg
+langgraph-checkpoint-sqlite==3.1.2  # MIT — DAG sqlite checkpointer; fixes GHSA-6hmw-9432-67qq
 pydantic>=2.0.0       # MIT — FastMCP tool arg schemas (indirect, via mcp package)
 qrcode>=7.0           # BSD — QR codes for the phone capture pairing (services/vision/capture_server.py)
 lib3mf>=2.5.0         # BSD — 3MF mesh file I/O
@@ -115,5 +115,5 @@ PyJWT[crypto]==2.15.0  # MIT — MCP authentication; fixes GHSA-42vr-xj54-vc7v
 cryptography==50.0.0  # Apache-2.0/BSD — token verification and signed payloads
 urllib3==2.8.0        # MIT — Dulwich HTTP transport
 pip==26.2.0           # MIT — offline installer, not a tenant package resolver
-setuptools==83.0.0    # MIT — installed packaging component
+setuptools==84.1.0    # MIT — installed packaging component
 Werkzeug==3.1.9       # BSD-3 — installed developer dependency; not a product server

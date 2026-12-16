@@ -118,12 +118,12 @@ programs, separately installed models or browser-incompatible features are provi
 | ezdxf | 1.4.4 | MIT | metadata | |
 | olefile | 0.47 | BSD-2-Clause | PyPI (BSD) | |
 | pywin32 (Windows only) | 312 | PSF-2.0 | PyPI | |
-| pillow | 12.3.0 | MIT-CMU | metadata | |
+| pillow | 13.0.0 | MIT-CMU | metadata | |
 | pyvista | 0.48.4 | MIT | metadata | |
 | vtk | 9.6.2 | BSD-3-Clause | metadata | |
 | opencv-python-headless | 5.0.0.93 | Apache-2.0 | metadata | Wheels bundle FFmpeg under LGPL-2.1-or-later (per upstream) |
 | pycolmap | 3.13.0 | BSD-3-Clause | PyPI | |
-| mcp | 1.28.1 | MIT | metadata | |
+| mcp | 1.30.0 | MIT | metadata | |
 | omp-rpc | 0.1.0 | MIT | requirements | SHA-256-pinned upstream source archive; see section 2 |
 | anthropic | 0.107.1 | MIT | PyPI | |
 | openai | 2.41.0 | Apache-2.0 | metadata | |
@@ -134,7 +134,7 @@ programs, separately installed models or browser-incompatible features are provi
 | matplotlib | 3.11.0 | LicenseRef-Matplotlib (PSF-based) | metadata | |
 | reportlab | 5.0.0 | BSD-3-Clause | PyPI (BSD) | |
 | pypdfium2 | 5.11.0 | Apache-2.0 OR BSD-3-Clause, plus PDFium and its dependencies | metadata | |
-| pypdf | 6.19.0 | BSD-3-Clause | PyPI | |
+| pypdf | 6.21.4 | BSD-3-Clause | PyPI | |
 | office-oxide | 0.1.8 | MIT OR Apache-2.0 | PyPI | |
 | fluids | 1.3.1 | MIT | metadata | |
 | PyNiteFEA | 1.0.1 | MIT | repository | |
@@ -143,7 +143,7 @@ programs, separately installed models or browser-incompatible features are provi
 | websockets | 16.1 | BSD-3-Clause | metadata | |
 | anyio | 4.14.2 | MIT | metadata | |
 | langgraph | 1.x | MIT | metadata | Pulls in langchain-core, langsmith (MIT, per upstream) |
-| langgraph-checkpoint-sqlite | 3.1.1 | MIT | metadata | Pulls in aiosqlite (MIT, per upstream) |
+| langgraph-checkpoint-sqlite | 3.1.2 | MIT | metadata | Pulls in aiosqlite (MIT, per upstream) |
 | pydantic | 2.x | MIT | metadata | |
 | qrcode | 7.x or later | BSD | PyPI | `requirements.txt` comment states MIT; PyPI metadata states BSD |
 | lib3mf | 2.5.x | BSD-2-Clause | PyPI (BSD) | |
@@ -153,7 +153,7 @@ programs, separately installed models or browser-incompatible features are provi
 | cryptography | 50.0.0 | Apache-2.0 OR BSD-3-Clause | metadata | |
 | urllib3 | 2.8.0 | MIT | metadata | |
 | pip | 26.2.0 | MIT | metadata | |
-| setuptools | 83.0.0 | MIT | PyPI | |
+| setuptools | 84.1.0 | MIT | PyPI | |
 | Werkzeug | 3.1.9 | BSD-3-Clause | PyPI | |
 
 Optional packages (pdfminer.six, cairosvg, CoolProp, open3d, docling, torch, transformers,
@@ -173,7 +173,7 @@ and install openEMS/CSXCAD into the user's environment.
 | patchelf | 0.17.2.4 | GPL-3.0-or-later | Linux release-build tool; never shipped | https://github.com/NixOS/patchelf |
 | pytest-xdist, execnet | 3.8.0, 2.1.2 | MIT | test-only tooling in the test container image (`tools/testbox/Containerfile`); never shipped | https://github.com/pytest-dev/pytest-xdist |
 | fastapi, uvicorn[standard], websockets, httpx, python-multipart, anyio | per `web/gateway/requirements.txt` | MIT; BSD-3-Clause; BSD-3-Clause; BSD-3-Clause; Apache-2.0; MIT | Python packages of the experimental self-hosted web gateway (`web/gateway/`); not part of the desktop application | PyPI |
-| astro, @astrojs/mdx | 7.3.8, 7.0.5 | MIT | website build (`website/package-lock.json`) | https://astro.build/ |
+| astro, @astrojs/mdx | 7.4.7, 7.0.5 | MIT | website build (`website/package-lock.json`) | https://astro.build/ |
 | pagefind | 1.5.2 | MIT | website build; its search UI is part of the generated site | https://pagefind.app/ |
 | wrangler | 4.149.0 | MIT OR Apache-2.0 | website deployment tool | https://github.com/cloudflare/workers-sdk |
 | sharp, @img/sharp-libvips | 0.35.5, 1.3.4 | Apache-2.0; LGPL-3.0-or-later | website build-time image processing; nothing from it is served | https://sharp.pixelplumbing.com/ |

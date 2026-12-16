@@ -1399,7 +1399,7 @@ def _captioned_render(png: str, doc_id: str, views: list,
                       extra: str = "", caption: str | None = None) -> Union[Image, list]:
     """A2/render-caption wiring: pair a render PNG with a one-paragraph deterministic text
     caption (services.mcp.gsl_tools._scene_caption) so a non-vision model reading the tool
-    transcript gets SOME signal from a render it cannot see. `mcp` 1.28.1 flattens a list
+    transcript gets SOME signal from a render it cannot see. `mcp` 1.30.0 flattens a list
     return into [ImageContent, TextContent] (func_metadata._convert_to_content), so a vision
     model still gets the image plus the caption is free extra context either way. Best-effort:
     any failure (missing gsl_tools, a bad doc_id) degrades to the bare Image exactly as before.
