@@ -648,14 +648,6 @@ static void initField(PMField& f, const PMFieldDef& d, bool ips) {
 void PropertyManager::loadFromTree(const nlohmann::json& feature) {
     nlohmann::json params = feature.value("params", nlohmann::json::object());
     nlohmann::json refs   = feature.value("refs",   nlohmann::json::object());
-    // Both old trim labels selected the kernel's negative branch. Preserve that
-    // geometry on edit. "mid" is the alternate spelling for symmetric thickness.
-    if (form_ && std::strcmp(form_->type, "surf_trim") == 0 && params.contains("keep") &&
-        (params["keep"] == "inside" || params["keep"] == "outside"))
-        params["keep"] = "negative";
-    if (form_ && std::strcmp(form_->type, "surf_thicken") == 0 && params.contains("side") &&
-        params["side"] == "mid")
-        params["side"] = "both";
     legacyFillet_ = form_ && std::strcmp(form_->type, "fillet") == 0 &&
         (!params.contains("type") || params["type"].is_null() ||
          (params["type"].is_string() && params["type"].get<std::string>().empty()));
@@ -668,7 +660,15 @@ void PropertyManager::loadFromTree(const nlohmann::json& feature) {
         const char* key = f.def->key;
         if (f.def->kind == PMFieldKind::Combo && params.contains(key) && params[key].is_string() &&
             !(legacyFillet_ && std::strcmp(key, "type") == 0)) {
-            const std::string value = params[key].get<std::string>();
+            // Both old trim labels kept the kernel's negative side. Preserve its
+            // geometry on edit. "mid" is the alias for symmetric thickness.
+            std::string value = params[key].get<std::string>();
+            if (form_ && std::strcmp(form_->type, "surf_trim") == 0 &&
+                std::strcmp(key, "keep") == 0 && (value == "inside" || value == "outside"))
+                value = "negative";
+            if (form_ && std::strcmp(form_->type, "surf_thicken") == 0 &&
+                std::strcmp(key, "side") == 0 && value == "mid")
+                value = "both";
             f.comboIndex = pmComboIndexOf(*f.def, value);
             f.comboUnsupported = f.comboIndex < 0 ? value : std::string();
         } else if (f.def->kind == PMFieldKind::Check && params.contains(key) &&
