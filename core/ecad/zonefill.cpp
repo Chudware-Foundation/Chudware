@@ -694,7 +694,7 @@ json fill_zone(const json& board, const json& zone, double resolution) {
     return mask_to_polygons(mask, ny, nx, minx, miny, res, min_cells);
 }
 
-json fill_zones(const json& board, double resolution) {
+json fill_zones(const json& board, double resolution, bool keep_kicad) {
     json out = board;  // deep copy
     if (!schema::is_board(out)) return out;
     std::set<std::string> cu;
@@ -704,6 +704,7 @@ json fill_zones(const json& board, double resolution) {
         // stable for edits, serialization, and ties between equal priorities.
         std::vector<json*> order;
         for (auto& zone : out["zones"]) {
+            if (keep_kicad && zone.contains("kicad_extra")) continue;
             zone["filled_polys"] = json::array();
             if (cu.count(zone.value("layer", ""))) order.push_back(&zone);
         }
@@ -713,6 +714,41 @@ json fill_zones(const json& board, double resolution) {
         for (auto* zone : order) (*zone)["filled_polys"] = fill_zone(out, *zone, resolution);
     }
     return out;
+}
+
+void settle_zone_priority(json& board, const std::string& zone_id) {
+    struct Item {
+        json* zone;
+        double before, priority, area, x0, y0, x1, y1;
+    };
+    std::vector<Item> items;
+    for (auto& zone : board["zones"]) {
+        const auto poly = json_to_poly(zone.value("polygon", json::array()));
+        Item item{&zone, zone.value("priority", 0.0), zone.value("priority", 0.0),
+                  std::abs(signed_area(poly)), 0, 0, 0, 0};
+        poly_bbox(poly, item.x0, item.y0, item.x1, item.y1);
+        items.push_back(item);
+    }
+    std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+        return a.before != b.before ? a.before < b.before : a.area > b.area;
+    });
+    for (size_t i = 0; i < items.size(); ++i) {
+        Item& over = items[i];
+        for (size_t k = 0; k < i; ++k) {
+            const Item& under = items[k];
+            if (over.before == under.before && over.zone->value("id", "") != zone_id &&
+                under.zone->value("id", "") != zone_id)
+                continue;
+            if (over.zone->value("layer", "") == under.zone->value("layer", "") &&
+                !same_net(over.zone->value("net", json(nullptr)),
+                          under.zone->value("net", json(nullptr))) &&
+                over.x0 <= under.x1 && under.x0 <= over.x1 && over.y0 <= under.y1 &&
+                under.y0 <= over.y1)
+                over.priority = std::max(over.priority, under.priority + 1);
+        }
+        if (over.priority != over.before && over.priority <= 2147483647)
+            (*over.zone)["priority"] = static_cast<int>(over.priority);
+    }
 }
 
 }  // namespace chudware::ecad

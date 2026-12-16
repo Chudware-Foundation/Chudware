@@ -743,7 +743,7 @@ int fill_zones_into(json& doc, double resolution) {
     if (std::all_of(zones.begin(), zones.end(),
                     [](const json& zone) { return zone.contains("kicad_extra"); }))
         return static_cast<int>(zones.size());
-    json filled = fill_zones(doc, resolution);
+    json filled = fill_zones(doc, resolution, true);
     std::map<json, json> by_id;
     if (filled.contains("zones") && filled["zones"].is_array()) {
         for (const auto& z : filled["zones"])

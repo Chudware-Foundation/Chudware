@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <random>
 #include <set>
@@ -604,6 +605,26 @@ json ecad_kicad_check(const std::string& doc_id) {
                 {"counts", {{"error", errors}, {"warning", warnings}}}};
 }
 
+json match_kicad_fills(json zones, json filled) {
+    const auto take = [&](const json& zone, std::initializer_list<const char*> keys) {
+        return std::find_if(filled.begin(), filled.end(), [&](const json& other) {
+            return std::all_of(keys.begin(), keys.end(), [&](const char* key) {
+                return zone.value(key, json()) == other.value(key, json());
+            });
+        });
+    };
+    const bool same_count = zones.size() == filled.size();
+    for (auto& zone : zones) {
+        auto match = zone.contains("uuid") ? take(zone, {"uuid", "net", "layer"}) : filled.end();
+        if (match == filled.end()) match = take(zone, {"net", "layer", "polygon"});
+        if (!same_count || match == filled.end())
+            throw OpError("kicad_error", "KiCad returned different pours; the fill is unchanged");
+        zone["filled_polys"] = (*match)["filled_polys"];
+        filled.erase(match);
+    }
+    return zones;
+}
+
 json ecad_kicad_fill(const std::string& doc_id) {
     const auto& install = require_install();
     Input input(doc_id);
@@ -619,8 +640,10 @@ json ecad_kicad_fill(const std::string& doc_id) {
                                   "json", "-o", text_path(input.scratch.path / "fill.json")};
     input.define_project(args);
     args.push_back(text_path(board));
+    const json before = kicad::import_kicad_pcb(read_file(board));
     invoke(install, args);
-    return kicad::import_kicad_pcb(read_file(board)).at("zones");
+    return match_kicad_fills(before.at("zones"),
+                             kicad::import_kicad_pcb(read_file(board)).at("zones"));
 }
 
 json ecad_export(const json& params) {

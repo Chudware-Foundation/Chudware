@@ -18,6 +18,7 @@
 #include "ecad/kicad.h"
 #include "ecad/schema.h"
 #include "ecad/symlib.h"
+#include "ecad/zonefill.h"
 
 namespace chudware::ecad {
 
@@ -2166,6 +2167,7 @@ void op_pcb_add_zone(json& doc, const json& op, int index, json& id_map) {
     check_zone_priority(op, index);
     if (op.contains("priority")) zone["priority"] = op["priority"];
     doc["zones"].push_back(zone);
+    settle_zone_priority(doc, zid);
     id_map["$" + std::to_string(index)] = zid;
 }
 
@@ -2190,6 +2192,8 @@ void op_pcb_edit_zone(json& doc, const json& op, int index, json& id_map) {
     check_zone_priority(p, index);
     zone->erase("filled_polys");
     patch(*zone, p);
+    if (p.contains("net") || p.contains("layer") || p.contains("polygon") || p.contains("priority"))
+        settle_zone_priority(doc, zid.get<std::string>());
 }
 
 void op_pcb_delete_zone(json& doc, const json& op, int index, json& id_map) {
