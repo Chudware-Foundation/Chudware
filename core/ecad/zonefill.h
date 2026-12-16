@@ -2,10 +2,8 @@
 //
 // Grid-raster + boundary-tracing copper pour. fill_zones() returns a deep copy of
 // the board with every copper zone's filled_polys recomputed; fill_zone() computes
-// one zone's polygons. Deterministic and pure (never mutates input). Mirrors the
-// Python oracle's grid (cell-centre sampling at `resolution` mm), even-odd PIP,
-// DRC-shape clearance carving, 4-spoke thermal relief, min_width island drop, and
-// 4-connected component contour trace with keyholed holes — vertex-for-vertex.
+// one zone's polygons against already filled copper. Higher priority pours
+// go first, with board order breaking ties. Deterministic and pure.
 // OCCT-free; no clipping library (the fill is a pure numerical grid algorithm).
 #pragma once
 

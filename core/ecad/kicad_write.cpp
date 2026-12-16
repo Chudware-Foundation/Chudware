@@ -735,6 +735,8 @@ json board_object(const json& object, const std::string& category, const NetCode
         }
         if (fresh || changed(object, "layer")) replace_child(n, json::array({"layer", string_at(object, "layer", "F.Cu")}));
         if (fresh) n.push_back(json::array({"hatch", "edge", 0.5}));
+        if ((fresh || changed(object, "priority")) && object.contains("priority"))
+            replace_child(n, json::array({"priority", object.at("priority")}));
         if (fresh || changed(object, "clearance")) {
             // Our pour gives through-hole pads thermal relief and runs solid over surface pads.
             // A zone read from a file keeps the pad setting it came with.

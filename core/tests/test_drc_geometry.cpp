@@ -379,6 +379,45 @@ TEST_CASE("arc tessellation does not reach distant copper") {
     CHECK(!has_rule(run_drc(b), "clearance"));
 }
 
+TEST_CASE("different-net pours keep the higher priority copper and the larger clearance") {
+    json b = board();
+    auto plane = zone("plane", "GND", 0, 0, 10, 10);
+    auto inner = zone("inner", "VCC", 3, 3, 7, 7);
+    inner["priority"] = 2;
+    inner["clearance"] = 0.6;
+    b["zones"] = json::array({plane, inner});
+    REQUIRE(has_rule(run_drc(b), "zone_clearance"));
+    CHECK_FALSE(zone_short(b).empty());
+    for (double resolution : {0.1, 0.25}) {
+        const json poured = fill_zones(b, resolution);
+        const auto& z = poured.at("zones");
+        CHECK(filled_at(z[1]["filled_polys"], 5.05, 5.05));
+        CHECK_FALSE(filled_at(z[0]["filled_polys"], 5.05, 5.05));
+        CHECK_FALSE(filled_at(z[0]["filled_polys"], 2.55, 5.05));
+        CHECK(filled_at(z[0]["filled_polys"], 1.05, 5.05));
+        CHECK_FALSE(has_rule(run_drc(poured), "zone_clearance"));
+        CHECK(zone_short(poured).empty());
+        CHECK(fill_zones(poured, resolution) == poured);
+    }
+}
+
+TEST_CASE("equal priorities use board order without clipping other layers or the same net") {
+    json b = board();
+    const auto a = zone("first", "GND", 0, 0, 4, 4);
+    auto other = zone("second", "VCC", 2, 0, 6, 4);
+    bool separate = true;
+    SUBCASE("partial overlap") {}
+    SUBCASE("same net") { other["net"] = "GND"; separate = false; }
+    SUBCASE("other layer") { other["layer"] = "B.Cu"; separate = false; }
+    b["zones"] = json::array({a, other});
+    const json poured = fill_zones(b);
+    const auto& z = poured.at("zones");
+    CHECK(filled_at(z[0]["filled_polys"], 3.05, 1.05));
+    CHECK(filled_at(z[1]["filled_polys"], 3.05, 1.05) == !separate);
+    CHECK(filled_at(z[1]["filled_polys"], 5.05, 1.05));
+    CHECK_FALSE(has_rule(run_drc(poured), "zone_clearance"));
+}
+
 TEST_CASE("stale zone copper overlapping another net raises zone_clearance") {
     json b = board();
     b["zones"].push_back(zone("z_gnd", "GND", 0.0, 0.0, 10.0, 10.0));

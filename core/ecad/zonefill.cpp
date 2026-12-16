@@ -1,5 +1,4 @@
-// Copper zone fill implementation — see zonefill.h. Mirrors engine/ecad/zonefill.py
-// vertex-for-vertex: numpy grid (cell-centre sampling), even-odd PIP, DRC-shape
+// Copper zone fill implementation — see zonefill.h. Cell-centre sampling, even-odd PIP, DRC-shape
 // clearance carving, 4-spoke thermal relief, min_width island drop, and the
 // 4-connected component boundary trace with keyholed holes. Pure JSON/geometry.
 
@@ -187,6 +186,45 @@ double net_class_clearance(const json& board, const json& net) {
         if (nc.is_object() && nc.contains("clearance")) return std::max(getf(nc["clearance"]), 0.0);
     }
     return 0.0;
+}
+
+// Subtract the actual copper, not its outline. Even-odd scan lines keep voids
+// available to lower-priority pours. Only real edges need a clearance band.
+void carve_pour(std::vector<std::vector<bool>>& mask, const std::vector<double>& cx,
+                const std::vector<double>& cy, double res, const json& ring, double clearance) {
+    if (!ring.is_array() || ring.size() < 3) return;
+    const auto poly = json_to_poly(ring);
+    double x0, y0, x1, y1;
+    poly_bbox(poly, x0, y0, x1, y1);
+    const double req = clearance + res * 0.70711;
+    if (x1 + req < cx.front() || x0 - req > cx.back() ||
+        y1 + req < cy.front() || y0 - req > cy.back()) return;
+
+    std::vector<std::vector<double>> crossings(cy.size());
+    for (const auto& [a, b] : effective_polygon_edges(poly)) {
+        Shape edge;
+        edge.kind = "seg";
+        edge.p1 = a;
+        edge.p2 = b;
+        const auto cells = clearance_cells(edge, req, cx, cy, res);
+        for (int r = cells.rows.begin; r < cells.rows.end; ++r) {
+            if ((a.second > cy[r]) != (b.second > cy[r]))
+                crossings[r].push_back(a.first + (cy[r] - a.second) *
+                                       (b.first - a.first) / (b.second - a.second));
+            for (int c = cells.cols.begin; c < cells.cols.end; ++c)
+                if (mask[r][c] && point_to_shape_dist(cx[c], cy[r], edge) < req)
+                    mask[r][c] = false;
+        }
+    }
+    for (size_t r = 0; r < cy.size(); ++r) {
+        auto& xs = crossings[r];
+        std::sort(xs.begin(), xs.end());
+        for (size_t i = 1; i < xs.size(); i += 2) {
+            const auto first = std::lower_bound(cx.begin(), cx.end(), xs[i - 1]);
+            const auto last = std::upper_bound(first, cx.end(), xs[i]);
+            std::fill(mask[r].begin() + (first - cx.begin()), mask[r].begin() + (last - cx.begin()), false);
+        }
+    }
 }
 
 // ---- thermal relief ----
@@ -600,6 +638,16 @@ json fill_zone(const json& board, const json& zone, double resolution) {
                 if (mask[r][c] && point_to_shape_dist(cx[c], cy[r], s) < req) mask[r][c] = false;
     }
 
+    if (board.contains("zones") && board["zones"].is_array()) {
+        for (const auto& other : board["zones"]) {
+            if (!other.contains("filled_polys") || other.value("layer", "") != layer ||
+                same_net(other.value("net", json(nullptr)), net)) continue;
+            const double req = std::max({base_clear, getf(other.value("clearance", json(0))),
+                                         net_class_clearance(board, other.value("net", json(nullptr)))});
+            for (const auto& ring : other["filled_polys"]) carve_pour(mask, cx, cy, res, ring, req);
+        }
+    }
+
     // ...and the gap a fab needs to the edge of the board
     double edge_clear = 0.0;
     if (board.contains("rules") && board["rules"].is_object() &&
@@ -652,14 +700,17 @@ json fill_zones(const json& board, double resolution) {
     std::set<std::string> cu;
     for (const auto& l : schema::copper_layer_ids(n_cu_of(out))) cu.insert(l);
     if (out.contains("zones") && out["zones"].is_array()) {
+        // Clear every stale fill first. Sort references so board order stays
+        // stable for edits, serialization, and ties between equal priorities.
+        std::vector<json*> order;
         for (auto& zone : out["zones"]) {
-            std::string layer = zone.value("layer", std::string());
-            if (!cu.count(layer)) {
-                zone["filled_polys"] = json::array();
-                continue;
-            }
-            zone["filled_polys"] = fill_zone(out, zone, resolution);
+            zone["filled_polys"] = json::array();
+            if (cu.count(zone.value("layer", ""))) order.push_back(&zone);
         }
+        std::stable_sort(order.begin(), order.end(), [](const json* a, const json* b) {
+            return a->value("priority", 0.0) > b->value("priority", 0.0);
+        });
+        for (auto* zone : order) (*zone)["filled_polys"] = fill_zone(out, *zone, resolution);
     }
     return out;
 }
