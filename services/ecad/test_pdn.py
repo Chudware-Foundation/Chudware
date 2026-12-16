@@ -316,3 +316,81 @@ def test_pour_board_solves_inside_budget():
     assert r["ok"], r
     assert dt < 10.0, f"solve took {dt:.1f}s"
     assert all(d["within_tolerance"] for d in r["drops"] if d["v_min"] is not None)
+
+
+def test_a_net_nobody_loads_and_tracks_the_grid_cannot_hold_are_reported():
+    board = schema.new_board("idle")
+    board["nets"].append({"name": "V", "class": "default"})
+    board["tracks"] = [{"id": "t1", "kind": "segment", "net": "V", "layer": "F.Cu",
+                        "width": 0.12, "p1": [0.0, 0.037], "p2": [40.0, 0.037]}]
+    pad = {"id": "p1", "number": "1", "type": "smd", "shape": "rect", "pos": [0.0, 0.0],
+           "size": [0.5, 0.5], "layers": ["F.Cu"], "net": "V"}
+    board["footprints"] = [
+        {"id": f"fp{i}", "ref": ref, "pos": [x, 0.037], "angle": 0.0, "side": "top", "pads": [pad]}
+        for i, (ref, x) in enumerate((("J1", 0.0), ("U1", 40.0)), 1)]
+    idle = pdn.solve_pdn(board, "V", vsrc=5.0, source_refs=["J1"])
+    assert idle["ok"] and idle["load_a"] == 0 and idle["unresolved_tracks"] == []
+    loaded = pdn.solve_pdn(board, "V", vsrc=5.0, source_refs=["J1"], sink_overrides={"U1": 1.0})
+    ohms = pdn.sheet_resistance(0.035) * 39.5 / 0.12
+    assert loaded["load_a"] == pytest.approx(1.0)
+    assert loaded["worst_drop"]["drop_v"] == pytest.approx(ohms, rel=0.02)
+    coarse = pdn.solve_pdn(board, "V", vsrc=5.0, source_refs=["J1"], resolution_mm=0.25)
+    assert coarse["unresolved_tracks"] == ["t1"]
+
+
+# ── plated holes ─────────────────────────────────────────────────────────────────
+
+def _via_board(span, run_layer, n_cu=4):
+    """1 A from J1 to U1: up to ``run_layer`` through one 0.5/0.25 via and back through another."""
+    b = _board()
+    b["stackup"]["copper_layers"] = n_cu
+    b["footprints"] += [_fp("J1", 5, 5, "+5V"), _fp("U1", 35, 5, "+5V")]
+    b["tracks"] += [_track("a", (5, 5), (8, 5), 1, "+5V"), _track("b", (32, 5), (35, 5), 1, "+5V"),
+                    _track("c", (8, 5), (32, 5), 4, "+5V", run_layer)]
+    b["vias"] += [{"id": i, "net": "+5V", "at": [x, 5], "diameter": 0.5, "drill": 0.25,
+                   "layers": list(span)} for i, x in (("v1", 8), ("v2", 32))]
+    return b
+
+
+def _solve_via_board(board, amps=1.0, **kw):
+    return pdn.solve_pdn(board, "+5V", vsrc=5.0, source_refs=["J1"], sink_overrides={"U1": amps},
+                         **kw)
+
+
+@pytest.mark.parametrize("layer", ["In1.Cu", "In2.Cu", "B.Cu"])
+def test_a_via_named_by_its_end_layers_reaches_every_layer_between(layer):
+    ends = _solve_via_board(_via_board(("F.Cu", "B.Cu"), layer))
+    every = _solve_via_board(_via_board(("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"), layer))
+    assert ends["drops"][0]["connected"] and not any("open PDN" in v for v in ends["violations"])
+    assert ends["drops"][0]["drop_v"] == pytest.approx(every["drops"][0]["drop_v"])
+
+
+def test_a_blind_via_stops_at_its_end_layer():
+    r = _solve_via_board(_via_board(("F.Cu", "In1.Cu"), "In2.Cu"))
+    assert not r["drops"][0]["connected"]
+
+
+def test_a_through_hole_pad_joins_the_layers():
+    b = _via_board(("F.Cu", "B.Cu"), "In2.Cu")
+    b["vias"] = []
+    for ref, x in (("H1", 8), ("H2", 32)):
+        fp = _fp(ref, x, 5, "+5V")
+        fp["pads"][0].update(type="tht", drill=0.8, layers=["F.Cu", "B.Cu"], size=[1.5, 1.5])
+        b["footprints"].append(fp)
+    r = _solve_via_board(b)
+    assert next(d for d in r["drops"] if d["ref"] == "U1")["connected"]
+    assert r["worst_via"]["name"] in ("pad H1.1", "pad H2.1")
+    assert r["worst_via"]["i_a"] == pytest.approx(1.0, rel=0.01)
+
+
+def test_density_at_a_via_does_not_follow_the_grid_and_the_barrel_has_its_own_limit():
+    board = _via_board(("F.Cu", "B.Cu"), "B.Cu")
+    peaks = [_solve_via_board(board, resolution_mm=res)["max_j_a_mm2"] for res in (0.1, 0.05)]
+    # 1 A leaving a 0.5 mm pad evenly is 18 A/mm^2; fed from one side it is at most a few times that
+    assert peaks[1] == pytest.approx(peaks[0], rel=0.25) and peaks[1] < 60
+    r = _solve_via_board(board)
+    assert r["worst_via"]["i_a"] == pytest.approx(1.0, rel=0.01) and not r["hot_vias"]
+    assert r["worst_via"]["limit_a"] == pytest.approx(1.69, abs=0.02)
+    hot = _solve_via_board(board, amps=2.0)
+    assert {h["id"] for h in hot["hot_vias"]} == {"v1", "v2"}
+    assert any("plated hole" in v for v in hot["violations"])

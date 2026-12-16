@@ -333,6 +333,23 @@ def _board_routed_nets(board_doc_id: str) -> list[str]:
         return []
 
 
+def _declared_impedance(board_doc_id: str, diff: bool) -> dict[str, float]:
+    """{net: ohms} the board's net classes ask for. Nets without a target have none to fail."""
+    try:
+        from services.mcp.ecad_common import ecad_session as esess  # noqa: PLC0415
+        doc = getattr(esess.get_session(board_doc_id), "doc", None) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    classes = doc.get("net_classes") or {}
+    out = {}
+    for net in doc.get("nets") or []:
+        entry = classes.get(net.get("class")) or {}
+        kind = entry.get("z0_type") or ("diff" if entry.get("diff_gap") is not None else "se")
+        if entry.get("z0_target") and (kind == "diff") == diff:
+            out[net["name"]] = float(entry["z0_target"])
+    return out
+
+
 def _diff_pair_nets(nets: list[str]) -> Optional[tuple[str, str]]:
     """Heuristic differential pair from net names (CLK_P/CLK_N, USB_D+/USB_D-)."""
     lower = {n.lower(): n for n in nets}
@@ -434,15 +451,15 @@ def _adapt_check_kwargs(
             return None, _skip_json(
                 check_name, "no routed nets on board for impedance"
             )
-        # net_or_ref optional on tool (empty = all nets); leave empty for summary path
-        # unless caller supplied one.
         if "net_or_ref" in sig_params and not call_kwargs.get("net_or_ref"):
-            # Prefer a signal-ish net over GND/power when present.
-            non_pwr = [
-                n for n in nets
-                if n.upper() not in ("GND", "VCC", "3V3", "+3V3", "5V", "+5V", "VDD")
-            ]
-            call_kwargs["net_or_ref"] = (non_pwr or nets)[0]
+            targets = _declared_impedance(board, diff=False)
+            net = next((n for n in nets if n in targets), None)
+            if net is None:
+                return None, _skip_json(
+                    check_name, "no routed net's class declares a single-ended z0_target"
+                )
+            call_kwargs["net_or_ref"] = net
+            call_kwargs.setdefault("target", targets[net])
         return call_kwargs, None
 
     if check_name == "ecad_check_diff_impedance":
@@ -458,11 +475,14 @@ def _adapt_check_kwargs(
         if call_kwargs.get("net_p") and call_kwargs.get("net_n"):
             pair = (call_kwargs["net_p"], call_kwargs["net_n"])
         else:
-            pair = _diff_pair_nets(nets)
+            targets = _declared_impedance(board, diff=True)
+            pair = _diff_pair_nets([n for n in nets if n in targets])
+            if pair:
+                call_kwargs.setdefault("target", targets[pair[0]])
         if not pair:
             return None, _skip_json(
                 check_name,
-                "no differential pair nets on board (need net_p/net_n)",
+                "no routed differential pair with a declared z0_target (or pass net_p/net_n)",
             )
         call_kwargs["net_p"], call_kwargs["net_n"] = pair[0], pair[1]
         return call_kwargs, None

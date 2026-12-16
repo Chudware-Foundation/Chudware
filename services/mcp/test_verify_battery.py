@@ -1114,16 +1114,21 @@ def test_adapt_impedance_runs_with_board_net(monkeypatch):
 
     def _fn(net_or_ref="", target=50.0, doc_id=""):
         seen["net"] = net_or_ref
+        seen["target"] = target
         seen["doc_id"] = doc_id
         return json.dumps({"ok": True, "z0": 50.0, "score": 1.0})
 
     monkeypatch.setattr(bat, "_find_ecad_board_doc", lambda preferred=None: "pcb-1")
     monkeypatch.setattr(bat, "_board_routed_nets", lambda bid: ["GND", "CLK"])
     monkeypatch.setattr(bat, "_get_fn", lambda mk, fn: _fn)
+    monkeypatch.setattr(bat, "_declared_impedance", lambda bid, diff: {})
+    r = bat.verify("doc-mech", ["ecad_check_impedance"])
+    assert "ecad_check_impedance" in r["skipped"] and not seen, "no target, nothing to fail"
+    monkeypatch.setattr(bat, "_declared_impedance", lambda bid, diff: {"CLK": 60.0})
     r = bat.verify("doc-mech", ["ecad_check_impedance"])
     assert r["scores"]["ecad_check_impedance"] == 1.0
     assert seen["doc_id"] == "pcb-1"
-    assert seen["net"] == "CLK"  # prefers non-power
+    assert seen["net"] == "CLK" and seen["target"] == 60.0
 
 
 def test_adapt_diff_impedance_skip_no_pair(monkeypatch):
@@ -1150,16 +1155,18 @@ def test_adapt_diff_impedance_runs_with_pair(monkeypatch):
     def _fn(net_p, net_n, target=100.0, doc_id=""):
         seen["net_p"] = net_p
         seen["net_n"] = net_n
+        seen["target"] = target
         seen["doc_id"] = doc_id
         return json.dumps({"ok": True, "z_diff": 100.0, "score": 1.0})
 
     monkeypatch.setattr(bat, "_find_ecad_board_doc", lambda preferred=None: "pcb-1")
     monkeypatch.setattr(bat, "_board_routed_nets", lambda bid: ["USB_DP", "USB_DN"])
     monkeypatch.setattr(bat, "_diff_pair_nets", lambda nets: ("USB_DP", "USB_DN"))
+    monkeypatch.setattr(bat, "_declared_impedance", lambda bid, diff: {"USB_DP": 90.0})
     monkeypatch.setattr(bat, "_get_fn", lambda mk, fn: _fn)
     r = bat.verify("doc-mech", ["ecad_check_diff_impedance"])
     assert r["scores"]["ecad_check_diff_impedance"] == 1.0
-    assert seen == {"net_p": "USB_DP", "net_n": "USB_DN", "doc_id": "pcb-1"}
+    assert seen == {"net_p": "USB_DP", "net_n": "USB_DN", "target": 90.0, "doc_id": "pcb-1"}
 
 
 def test_forced_power_args_use_pin_xy():

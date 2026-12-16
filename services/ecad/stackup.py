@@ -7,14 +7,12 @@ differential) and a fab-capability profile (min trace/space, dielectric menu), s
     the fab's published controlled-impedance menu (fab houses build FIXED stackups; we pick from
     the menu rather than invent unbuildable dielectric heights);
   * the **trace geometries** (width, and diff-pair gap) that hit each impedance target on every
-    signal layer, by **numerically inverting the validated IPC-2141A closed forms in**
-    :mod:`services.ecad.impedance` (the forward math is REUSED, never reimplemented — the same
-    ``microstrip_z0`` / ``stripline_z0`` / ``diff_pair_z0`` that ``ecad_check_impedance`` uses,
-    and the same :func:`services.ecad.impedance._stackup_geometry` layer classification, so a
-    solved geometry round-trips through the checker exactly).
+    signal layer, by inverting the 2D field solver in :mod:`services.ecad.field2d` over the
+    same cross-section :mod:`services.ecad.board_em` checks the routed board with, so a solved
+    geometry round-trips through the checker.
 
-Inversion is a plain bisection: every model here is strictly monotone DECREASING in trace width
-(wider trace -> lower Z0), so the root is unique and bracketed by [min_trace, max_trace].
+Impedance falls strictly with trace width, so the root is unique and bracketed by
+[min_trace, max_trace].
 
 Feasibility is honest: when a target cannot be met the solver raises :class:`StackupInfeasible`
 naming the BINDING constraint — e.g. ``min_trace`` (the target impedance needs a trace narrower
@@ -30,7 +28,7 @@ Output feeds the board document directly (:func:`apply_solution`): the stackup r
 ``track_width`` (and ``diff_gap`` for pairs), which the native autorouter and DRC in
 ``core/ecad/autoroute.cpp`` / ``core/ecad/drc.cpp`` honour.
 
-GPL-clean: stdlib + services.ecad.impedance (numpy/scipy) only.
+GPL-clean: stdlib + numpy/scipy only.
 """
 from __future__ import annotations
 
@@ -41,19 +39,13 @@ from pathlib import Path
 from typing import Any
 
 from services.ecad import schema
-from services.ecad.impedance import (
-    _stackup_geometry,
-    diff_pair_z0,
-    microstrip_z0,
-    stripline_z0,
-)
+from services.ecad.board_em import DEFAULT_ETCH_MM, DEFAULT_MASK, _Board
+from services.ecad.field2d import solve
 
 PROFILE_DIR = Path(__file__).resolve().parent / "fab" / "profiles"
 
-# Round-trip tolerance for the bisection (ohm). The closed forms are only good to ~5%, so
-# solving tighter than 0.01 ohm is free and keeps round-trips through ecad_check_impedance exact.
-_Z_TOL = 0.01
-_MAX_ITER = 200
+# Width solve tolerance (ohm), well inside the field solver's ~1% and any fab's +/-10%.
+_Z_TOL = 0.05
 
 
 class StackupInfeasible(ValueError):
@@ -90,17 +82,54 @@ def profiles_for_layers(copper_layers: int) -> list[dict]:
             if get_profile(n).get("copper_layers") == int(copper_layers)]
 
 
+def check_profile(prof: dict) -> dict:
+    """A caller's own stackup, validated. Raises ``ValueError`` naming the bad entry.
+
+    Keys as in ``fab/profiles/*.json``: ``copper_layers``, ``board_thickness``,
+    ``stackup_layers`` (top to bottom: id, type, thickness, and er + loss_tangent for a
+    dielectric), ``layer_roles``; optional ``solder_mask``, ``etch_mm``, ``roughness_um``,
+    ``min_trace``, ``min_space``, ``diff_gaps``, ``via``."""
+    layers = prof.get("stackup_layers")
+    if not isinstance(layers, list) or not layers:
+        raise ValueError("stackup needs stackup_layers, top to bottom")
+    copper = [l.get("id") for l in layers if isinstance(l, dict) and l.get("type") == "copper"]
+    want = schema.copper_layer_ids(int(prof.get("copper_layers") or 0))
+    if copper != want:
+        raise ValueError(f"copper layers must be {want} in order, got {copper}")
+    for layer in layers:
+        for key, low in (("thickness", 0.0), ("er", 1.0)):
+            if key == "er" and layer.get("type") == "copper":
+                continue
+            value = layer.get(key)
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or \
+                    value <= 0 or value < low:
+                raise ValueError(f"layer {layer.get('id')!r} needs a numeric {key}"
+                                 f"{' in mm' if key == 'thickness' else ' >= 1'}, got {value!r}")
+    roles = prof.get("layer_roles")
+    if not isinstance(roles, list) or len(roles) != len(want) or \
+            not any(str(r).startswith("plane") for r in roles):
+        raise ValueError(f"layer_roles needs one of signal | plane_gnd | plane_pwr for each of "
+                         f"{want}, with at least one plane")
+    return prof
+
+
 # --------------------------------------------------------------------------- inversion core
 
 
-def _forward_se(w: float, kind: str, h: float, t: float, er: float) -> float:
-    if kind == "stripline":
-        return stripline_z0(w, h, t, er)["z0"]
-    return microstrip_z0(w, h, t, er)["z0"]
+def _describe(section: dict) -> tuple[str, float, float]:
+    """(kind, height to the nearest plane, its er) of a field2d section, for messages."""
+    sides = [s for s in (section["below"], section["above"]) if s]
+    near = min(sides, key=lambda s: sum(d[0] for d in s))
+    return ("stripline" if len(sides) == 2 else "microstrip",
+            sum(d[0] for d in near), near[0][1])
 
 
-def _forward_diff(w: float, s: float, kind: str, h: float, t: float, er: float) -> float:
-    return diff_pair_z0(w, s, h, t, er, kind=kind)["z0_diff"]
+def _forward_se(w: float, section: dict) -> float:
+    return solve((round(w, 4),), 0.0, **section)["z0"]
+
+
+def _forward_diff(w: float, s: float, section: dict) -> float:
+    return solve((round(w, 4),) * 2, s, **section)["z0_diff"]
 
 
 def _bisect_width(z_of_w, target: float, w_lo: float, w_hi: float) -> float | None:
@@ -111,24 +140,28 @@ def _bisect_width(z_of_w, target: float, w_lo: float, w_hi: float) -> float | No
     z_hi = z_of_w(w_hi)   # widest    -> LOWEST impedance
     if target > z_lo + _Z_TOL or target < z_hi - _Z_TOL:
         return None
-    for _ in range(_MAX_ITER):
-        mid = 0.5 * (w_lo + w_hi)
+    while w_hi - w_lo > 2e-4:
+        # Impedance is close to linear in log(width): interpolate there, and keep the step off
+        # the ends so both sides of the bracket keep closing.
+        x = (z_lo - target) / (z_lo - z_hi) if z_lo > z_hi else 0.5
+        mid = w_lo * (w_hi / w_lo) ** min(max(x, 0.1), 0.9)
         z = z_of_w(mid)
         if abs(z - target) <= _Z_TOL:
             return mid
         if z > target:
-            w_lo = mid   # too narrow (Z too high) -> widen
+            w_lo, z_lo = mid, z   # too narrow (Z too high) -> widen
         else:
-            w_hi = mid
+            w_hi, z_hi = mid, z
     return 0.5 * (w_lo + w_hi)
 
 
-def solve_se_width(target_z0: float, kind: str, h: float, t: float, er: float,
+def solve_se_width(target_z0: float, section: dict,
                    min_trace: float, max_trace: float = 5.0) -> float:
     """Trace width (mm) whose single-ended Z0 equals ``target_z0`` on this layer geometry.
 
     Raises :class:`StackupInfeasible` naming ``min_trace`` / ``max_trace`` when out of range."""
-    z_at_min = _forward_se(min_trace, kind, h, t, er)
+    kind, h, er = _describe(section)
+    z_at_min = _forward_se(min_trace, section)
     if target_z0 > z_at_min + _Z_TOL:
         raise StackupInfeasible(
             f"{target_z0:.1f} ohm single-ended needs a trace narrower than the fab minimum: "
@@ -137,7 +170,7 @@ def solve_se_width(target_z0: float, kind: str, h: float, t: float, er: float,
             binding="min_trace",
             detail={"target": target_z0, "z_at_min_trace": z_at_min,
                     "min_trace": min_trace, "kind": kind, "h": h, "er": er})
-    z_at_max = _forward_se(max_trace, kind, h, t, er)
+    z_at_max = _forward_se(max_trace, section)
     if target_z0 < z_at_max - _Z_TOL:
         raise StackupInfeasible(
             f"{target_z0:.1f} ohm single-ended is below what even a {max_trace:.1f} mm-wide "
@@ -145,12 +178,12 @@ def solve_se_width(target_z0: float, kind: str, h: float, t: float, er: float,
             f"Binding constraint: max_trace.",
             binding="max_trace",
             detail={"target": target_z0, "z_at_max_trace": z_at_max, "max_trace": max_trace})
-    w = _bisect_width(lambda w: _forward_se(w, kind, h, t, er), target_z0, min_trace, max_trace)
+    w = _bisect_width(lambda w: _forward_se(w, section), target_z0, min_trace, max_trace)
     assert w is not None  # bracketing checked above
     return w
 
 
-def solve_diff_geometry(target_zdiff: float, kind: str, h: float, t: float, er: float,
+def solve_diff_geometry(target_zdiff: float, section: dict,
                         min_trace: float, min_space: float,
                         gap_candidates: list[float] | None = None,
                         max_trace: float = 5.0) -> tuple[float, float]:
@@ -164,7 +197,7 @@ def solve_diff_geometry(target_zdiff: float, kind: str, h: float, t: float, er: 
         gaps.append(min_space)
     last_reason: StackupInfeasible | None = None
     for s in gaps:
-        z_at_min = _forward_diff(min_trace, s, kind, h, t, er)
+        z_at_min = _forward_diff(min_trace, s, section)
         if target_zdiff > z_at_min + _Z_TOL:
             last_reason = StackupInfeasible(
                 f"{target_zdiff:.1f} ohm differential needs a trace narrower than "
@@ -173,7 +206,7 @@ def solve_diff_geometry(target_zdiff: float, kind: str, h: float, t: float, er: 
                 binding="min_trace",
                 detail={"target": target_zdiff, "z_at_min_trace": z_at_min, "gap": s})
             continue
-        w = _bisect_width(lambda w: _forward_diff(w, s, kind, h, t, er),
+        w = _bisect_width(lambda w: _forward_diff(w, s, section),
                           target_zdiff, min_trace, max_trace)
         if w is None:
             last_reason = StackupInfeasible(
@@ -235,7 +268,7 @@ def solve_stackup(copper_layers: int, targets: dict, profile: str | dict = "auto
     """
     copper_layers = int(copper_layers)
     if isinstance(profile, dict):
-        prof = profile
+        prof = check_profile(profile)
     elif profile in (None, "", "auto"):
         cands = profiles_for_layers(copper_layers)
         if not cands:
@@ -267,28 +300,33 @@ def solve_stackup(copper_layers: int, targets: dict, profile: str | dict = "auto
     gap_menu = [float(g) for g in prof.get("diff_gaps", [])]
 
     # A board-shaped dict so the SAME layer classifier the impedance checker uses drives us.
-    board_like = {"stackup": {"copper_layers": copper_layers,
-                              "thickness": float(prof.get("board_thickness", 1.6)),
-                              "layers": layers}}
+    em_rules = {"layer_roles": dict(zip(cu_ids, roles)),
+                "solder_mask": prof.get("solder_mask", DEFAULT_MASK),
+                "etch_mm": float(prof.get("etch_mm", DEFAULT_ETCH_MM)),
+                "roughness_um": float(prof.get("roughness_um", 0.0))}
+    index = _Board({"stackup": {"layers": layers}, "rules": em_rules})
 
     geometries: dict[str, dict] = {}
     for name, spec in norm.items():
         per_layer: dict[str, dict] = {}
         for cu in signal_layers:
-            geo = _stackup_geometry(board_like, cu)   # REUSED classifier: kind/h/t/er
-            kind, h, t, er = geo["kind"], geo["h"], geo["t"], geo["er"]
+            refs = index.references(cu, None)
+            section = index.section(cu, refs)         # the checker's own cross-section
+            kind, h, er = _describe(section)
+            planes = [refs[s][0] for s in ("above", "below") if s in refs]
             if spec["type"] == "se":
-                w = solve_se_width(spec["z0"], kind, h, t, er, min_trace, max_trace)
-                z = _forward_se(w, kind, h, t, er)
+                w = solve_se_width(spec["z0"], section, min_trace, max_trace)
+                z = _forward_se(w, section)
                 per_layer[cu] = {"width": round(w, 4), "kind": kind, "z0": round(z, 2),
-                                 "h": h, "er": er, "ref_planes": geo["ref_planes"]}
+                                 "h": h, "er": er, "ref_planes": len(planes),
+                                 "reference_layers": planes}
             else:
-                w, s = solve_diff_geometry(spec["z0"], kind, h, t, er,
+                w, s = solve_diff_geometry(spec["z0"], section,
                                            min_trace, min_space, gap_menu, max_trace)
-                z = _forward_diff(w, s, kind, h, t, er)
+                z = _forward_diff(w, s, section)
                 per_layer[cu] = {"width": round(w, 4), "gap": round(s, 4), "kind": kind,
                                  "z0": round(z, 2), "h": h, "er": er,
-                                 "ref_planes": geo["ref_planes"]}
+                                 "ref_planes": len(planes), "reference_layers": planes}
         primary = per_layer[signal_layers[0]]
         entry: dict[str, Any] = {"type": spec["type"], "z0_target": spec["z0"],
                                  "layers": per_layer,
@@ -303,6 +341,7 @@ def solve_stackup(copper_layers: int, targets: dict, profile: str | dict = "auto
                     "thickness": float(prof.get("board_thickness", 1.6)),
                     "layers": layers},
         "layer_roles": dict(zip(cu_ids, roles)),
+        "em_rules": em_rules,
         "signal_layers": signal_layers,
         "min_trace": min_trace, "min_space": min_space,
         "via": dict(prof.get("via", {})),
@@ -328,6 +367,7 @@ def apply_solution(board: dict, solution: dict, net_map: dict[str, list[str]] | 
     Returns ``{classes: [...], assigned: {net: class}}`` for reporting.
     """
     board["stackup"] = copy.deepcopy(solution["stackup"])
+    board.setdefault("rules", {}).update(copy.deepcopy(solution["em_rules"]))
     ncs = board.setdefault("net_classes", {})
     via = solution.get("via", {})
     clr = float(clearance) if clearance is not None else max(
@@ -343,7 +383,8 @@ def apply_solution(board: dict, solution: dict, net_map: dict[str, list[str]] | 
             cls["via_diameter"] = float(via["diameter"])
         if via.get("drill"):
             cls["via_drill"] = float(via["drill"])
-        cls["z0_target"] = float(geo["z0_target"])   # provenance for SI pack / reports
+        cls["z0_target"] = float(geo["z0_target"])   # ecad_run_sicheck verifies the routing
+        cls["z0_type"] = geo["type"]
         ncs[name] = cls
     assigned: dict[str, str] = {}
     if net_map:

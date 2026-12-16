@@ -163,6 +163,7 @@ TOOL_FIXTURES: dict[str, dict[str, Any]] = {
     "ecad_run_erc":           {},
     "ecad_run_drc":           {},
     "ecad_run_dfm":           {},
+    "ecad_set_board_specs":   {"fab": "jlcpcb"},
     "ecad_check_impedance":   {"net": "CLK", "target_ohms": 50},
     "ecad_check_diff_impedance": {"net_p": "DP", "net_n": "DN", "target_ohms": 100},
     "ecad_make_board":        {},

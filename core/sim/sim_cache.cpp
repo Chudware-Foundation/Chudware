@@ -63,7 +63,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // that could have been reversed by the old corner-centroid orientation.
 // /11: sampled short cylinders could lose most of the loaded area.
 // /12: remesh rectangular plates with several mounting holes.
-constexpr const char* kCacheSchema = "chudware-simcache/12";
+// /13: thin orthogonal walls now keep their loaded and cooled face areas.
+constexpr const char* kCacheSchema = "chudware-simcache/13";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

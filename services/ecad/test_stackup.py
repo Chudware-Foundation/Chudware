@@ -15,17 +15,14 @@ PUBLISHED JLCPCB JLC04161H-7628 controlled-impedance stackup:
       100R differential outer layers: w = 0.1722 mm, gap = 0.15 mm
 
   The solver must reproduce this stackup exactly (it selects the published dielectric menu) and
-  the IPC-2141A forward model evaluated at JLC's published 50R geometry must land within 5% of
-  50 ohm (it lands at ~52.4 ohm, +4.8% — inside both the 5% DoD band and the model's stated
-  accuracy). JLC's numbers come from a 2-D field solver including solder mask, which the
-  IPC-2141A closed forms deliberately ignore, so the differential structures are checked against
-  the standard +/-10% controlled-impedance fab tolerance band (they land at +8.6% / +5.6%).
+  its 2D field solver, with JLC's mask and etch figures, must land on JLC's published widths.
 """
 from __future__ import annotations
 
 from services.ecad import schema
 from services.ecad import stackup as stk
-from services.ecad.impedance import diff_pair_z0, microstrip_z0, track_impedance
+from services.ecad.board_em import DEFAULT_ETCH_MM, DEFAULT_MASK, net_impedance
+from services.ecad.field2d import solve
 from services.ecad.stackup import StackupInfeasible
 
 
@@ -68,35 +65,24 @@ def test_reference_jlc_4layer_50r_100r():
     assert sol["layer_roles"] == {"F.Cu": "signal", "In1.Cu": "plane_gnd",
                                   "In2.Cu": "plane_pwr", "B.Cu": "signal"}
 
-    # 2) The forward IPC-2141A model at JLC's PUBLISHED 50R geometry is within 5% of target
-    #    (validates model + stackup agree with the fab's published structure — DoD 5% band).
-    z_pub = microstrip_z0(0.3244, 0.2104, 0.035, 4.4)["z0"]
-    assert _pct(z_pub, 50.0) <= 5.0, z_pub    # ~52.4 ohm, +4.8%
-
-    # 3) Solved geometries hit their targets exactly in model space (true inversion).
-    se = sol["geometries"]["se_50"]["layers"]["F.Cu"]
-    assert se["kind"] == "microstrip" and abs(se["z0"] - 50.0) <= 0.05, se
-    assert abs(microstrip_z0(se["width"], 0.2104, 0.035, 4.4)["z0"] - 50.0) <= 0.05
-    # ... and the solved width is in the published width's neighbourhood (the residual is the
-    # documented closed-form-vs-field-solver gap, bounded by the 10% fab tolerance in width).
-    assert _pct(se["width"], 0.3244) <= 10.0, se["width"]        # 0.3498 vs 0.3244, ~7.8%
-
-    # 4) Differential structures: same gap as JLC's published pairs, targets hit exactly,
-    #    and the model at JLC's published geometries is inside the +/-10% fab tolerance band.
-    d100 = sol["geometries"]["diff_100"]
-    assert d100["diff_gap"] == 0.15, d100                        # JLC publishes s = 0.15 mm
-    assert abs(d100["layers"]["F.Cu"]["z0"] - 100.0) <= 0.05
-    z_pub_100 = diff_pair_z0(0.1722, 0.15, 0.2104, 0.035, 4.4)["z0_diff"]
-    assert _pct(z_pub_100, 100.0) <= 10.0, z_pub_100             # ~108.6, +8.6%
-    d90 = sol["geometries"]["diff_90"]
-    assert d90["diff_gap"] == 0.15
-    z_pub_90 = diff_pair_z0(0.2332, 0.15, 0.2104, 0.035, 4.4)["z0_diff"]
-    assert _pct(z_pub_90, 90.0) <= 10.0, z_pub_90                # ~95.0, +5.6%
+    # 2) JLC's published structures (its own field solver, mask and etch included) read within
+    #    5% of their targets here: ~52.1, ~91.5 and ~101.8 ohm.
+    mask = tuple(DEFAULT_MASK[k] for k in ("thickness", "over_copper", "er", "loss_tangent"))
+    for name, widths, gap, key in (("se_50", (0.3244,), 0.0, "z0"),
+                                   ("diff_90", (0.2332, 0.2332), 0.15, "z0_diff"),
+                                   ("diff_100", (0.1722, 0.1722), 0.15, "z0_diff")):
+        published = solve(widths, gap, 0.035, ((0.2104, 4.4, 0.02),), mask=mask,
+                          etch=DEFAULT_ETCH_MM)[key]
+        geo = sol["geometries"][name]["layers"]["F.Cu"]
+        assert _pct(published, sol["geometries"][name]["z0_target"]) <= 5.0, (name, published)
+        assert abs(geo["z0"] - sol["geometries"][name]["z0_target"]) <= 0.1, geo
+        assert geo["reference_layers"] == ["In1.Cu"], geo
+    assert sol["geometries"]["diff_100"]["diff_gap"] == 0.15
 
 
 def test_solution_round_trips_through_checker():
     """A solved geometry, routed on a board carrying the solved stackup, must read back at the
-    target through the SAME track_impedance path ecad_check_impedance uses."""
+    target through the same net_impedance path ecad_check_impedance uses."""
     sol = stk.solve_stackup(4, {"se_50": 50.0}, profile="jlc_4layer_7628")
     board = schema.new_board("b")
     stk.apply_solution(board, sol)
@@ -104,9 +90,8 @@ def test_solution_round_trips_through_checker():
     board["nets"].append({"name": "CLK", "class": "se_50"})
     board["tracks"] = [{"id": "t1", "net": "CLK", "layer": "F.Cu", "width": w,
                         "p1": [0.0, 0.0], "p2": [10.0, 0.0]}]
-    r = track_impedance(board, "CLK")
-    assert r["kind"] == "microstrip", r
-    assert abs(r["z0"] - 50.0) <= 0.05, r["z0"]
+    r = net_impedance(board, "CLK", 50.0)
+    assert r["within_tolerance"] and abs(r["z0"] - 50.0) <= 0.1, r["z0"]
 
 
 def test_apply_solution_wires_net_classes():

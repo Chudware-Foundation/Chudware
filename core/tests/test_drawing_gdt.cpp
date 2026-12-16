@@ -1624,7 +1624,8 @@ TEST_CASE("Moving and rescaling a parent carries dimensions and derived cuts") {
     REQUIRE(moved["view"]["annotations"].size() == 4);
     CHECK(moved["view"]["annotations"][0]["a"] == json::array({130.0, 155.0}));
     CHECK(moved["view"]["annotations"][0]["b"] == json::array({210.0, 155.0}));
-    CHECK(moved["view"]["annotations"][0]["pos"] == json::array({170.0, 135.0}));
+    // The dimension line keeps its 10 mm gap on paper: text height does not scale with the view.
+    CHECK(moved["view"]["annotations"][0]["pos"] == json::array({170.0, 145.0}));
     CHECK(draw_count(moved["view"]["annotations"][0]) > 0);
     CHECK(moved["view"]["annotations"][1]["line2"] ==
           json::array({json::array({170.0, 175.0}), json::array({170.0, 215.0})}));
@@ -1633,6 +1634,11 @@ TEST_CASE("Moving and rescaling a parent carries dimensions and derived cuts") {
     CHECK(moved["view"]["annotations"][3]["center"] == json::array({170.0, 195.0}));
     CHECK(moved["view"]["annotations"][3]["radius"].get<double>() ==
           doctest::Approx(10.0));
+    {   // The diameter leader also keeps its length beyond the rim (picked 21.2 mm out, rim 5).
+        const json& label = moved["view"]["annotations"][3]["pos"];
+        const double out = std::hypot(label[0].get<double>() - 170.0, label[1].get<double>() - 195.0);
+        CHECK(out - 10.0 == doctest::Approx(std::hypot(15.0, 15.0) - 5.0).epsilon(1e-3));
+    }
     json full = doc::drawing_get(did);
     const json& views = full["sheets"][0]["views"];
     const json* cut = nullptr;

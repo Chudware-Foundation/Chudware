@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Iterable
 
 # Soft cap on tools expanded from a single enable_tools call (and overall expansion).
-CATEGORY_EXPAND_CAP = 64
+CATEGORY_EXPAND_CAP = 72
 
 # Human history APIs remain registered, but agent writers are always refused.
 # Keep them out of every agent discovery/loading path, including family expansion.
@@ -367,6 +367,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "ecad_run_hostcheck",
         "ecad_run_pdn",
         "ecad_run_sicheck",
+        "ecad_set_board_specs",
         "ecad_set_net_class",
         "ecad_simulate",
         "ecad_stackup_solve",

@@ -544,6 +544,18 @@ TEST_CASE("identical references share embedded geometry without sharing placemen
     check_solid(id, kBoxVolume);
 }
 
+TEST_CASE("an explicit material survives removal of the only mesh reference") {
+    Fixture f;
+    const auto id = f.remember(doc::doc_new("part", "MaterialOnly"));
+    const auto added = doc::doc_mesh_ref_add(id, {{"path", f.source.string()}});
+    doc::doc_apply_ops(id, -1, json::array({json{{"op", "set_material"}, {"key", "alu_6061"}}}),
+                       false);
+    doc::doc_mesh_ref_remove(id, {{"id", added.at("id")}});
+    const auto summary = doc_summary(id);
+    CHECK(summary.at("mesh_reference_count") == 0);
+    CHECK(summary.at("empty") == false);
+}
+
 TEST_CASE("reference-only part is nonempty and survives save and reopen") {
     Fixture f;
     std::string id = f.remember(doc::doc_new("part", "ReferenceOnly"));

@@ -21959,7 +21959,8 @@ void ScenarioRunner::tick(AppState& st) {
     //   author + save base.step+ (40x40x10 plate, 8mm hole) and peg.step+ (r=3.9, h=20),
     //   new assembly, insert both, concentric (hole<->peg) + coincident ANTI (plate top<->peg
     //   bottom) -> peg seats at (0,0,15); screenshot the seated assembly with the Mates folder
-    //   visible; explode factor 1.0 -> screenshot; interference window open -> screenshot.
+    //   visible; explode factor 1.0 -> screenshot; interference window open -> screenshot; then
+    //   suppress / unsuppress / delete mates by clicking their tree row buttons, ending mate-free.
     // Per-step captures reuse the m1/sketch backbuffer-write mechanism (asmCapture).
     if (st.wantAsm && st.workerStarted && !st.asmShotDone && st.frame >= 5) {
         auto* ap = st.asmPanels;
@@ -22162,6 +22163,46 @@ void ScenarioRunner::tick(AppState& st) {
                 ap->openInterference(st);
                 std::printf("asm: interference window open\n"); std::fflush(stdout);
                 asmCapture = asmSavePath + "/asm_03_interference.png"; asmSettle = kSettle; ++asmStep; break;
+            }
+            // Mates section of the tree, driven by real clicks on the row buttons.
+            case 6: {
+                ap->closeAllToolForms(st);
+                st.leftPaneTab = AppState::LP_FeatureManager;
+                asmCapture = asmSavePath + "/asm_04_mates.png"; asmSettle = kSettle; ++asmStep; break;
+            }
+            case 7: case 9: case 11: case 13: {  // suppress, unsuppress, delete, delete the last
+                if (st.rpc.busy() || st.rebuildsInFlight > 0) break;
+                static SceneShotInput mateClick;
+                const auto& tr = st.docMirror.tree();
+                ImVec2 p;
+                // Aim only as the click starts: a delete can land before its release frames end.
+                if (mateClick.phase == 0 &&
+                    (!tr.contains("mates") || tr["mates"].empty() ||
+                     !ui::featureTreeMateActionPoint(tr["mates"][0].value("id", std::string()),
+                                                     asmStep >= 11, p))) {
+                    std::printf("asm: FAIL mate row button not drawn (step %d)\n", asmStep);
+                    std::fflush(stdout);
+                    st.asmShotDone = true; break;
+                }
+                if (!mateClick.click(p)) break;
+                asmSettle = kSettle; ++asmStep; break;
+            }
+            case 8: case 10: case 12: case 14: {
+                if (st.rpc.busy() || st.rebuildsInFlight > 0) break;
+                const auto& mates = st.docMirror.tree()["mates"];
+                const size_t count = mates.size();
+                const bool first = count > 0 && mates[0].value("suppressed", false);
+                const bool ok = asmStep == 8  ? count == 2 && first
+                              : asmStep == 10 ? count == 2 && !first
+                              : asmStep == 12 ? count == 1 : count == 0;
+                static const char* names[] = {"05_mate_suppressed", "06_mate_unsuppressed",
+                                              "07_mate_deleted", "08_no_mates"};
+                const char* name = names[(asmStep - 8) / 2];
+                std::printf("asm: %s %s (mates=%zu, first suppressed=%d)\n", ok ? "PASS" : "FAIL",
+                            name, count, (int)first);
+                std::fflush(stdout);
+                asmCapture = asmSavePath + "/asm_" + name + ".png";
+                asmSettle = kSettle; ++asmStep; break;
             }
             default:
                 st.asmShotDone = true;

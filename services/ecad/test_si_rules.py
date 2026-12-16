@@ -284,6 +284,46 @@ def test_bga_clean_no_flags():
     assert all(not v["rule"].startswith("si_bga") for v in res["violations"])
 
 
+def _lqfp144():
+    """36 pads a side, 0.5 mm pitch, 1.475 x 0.3 mm pads, 21.3 mm between rows."""
+    pads = []
+    for side in range(4):
+        for i in range(36):
+            a = -8.75 + 0.5 * i
+            pads.append({"id": f"p{side * 36 + i + 1}", "number": str(side * 36 + i + 1),
+                         "type": "smd", "shape": "roundrect", "layers": ["F.Cu"],
+                         "pos": [(-10.65, a), (a, 10.65), (10.65, a), (a, -10.65)][side],
+                         "size": [1.475, 0.3], "angle": 90.0 * (side % 2)})
+    return {"id": "U1", "ref": "U1", "fpid": "Package_QFP:LQFP-144", "pos": [0, 0], "angle": 0,
+            "side": "top", "pads": pads}
+
+
+def _via_rules(fp, at, **via):
+    b = schema.new_board("vip")
+    b["footprints"].append(fp)
+    b["vias"].append({"id": "v1", "at": at, "diameter": 0.5, "drill": 0.25,
+                      "layers": ["F.Cu", "B.Cu"], **via})
+    return [v["rule"] for v in si_rules.run_sicheck(b)["violations"]
+            if "bga" in v["rule"] or "via_in_pad" in v["rule"]]
+
+
+def test_a_qfp_is_not_checked_as_a_ball_grid():
+    assert _via_rules(_lqfp144(), [10.65, 9.35]) == []      # beyond the end of the row
+    assert _via_rules(_lqfp144(), [10.65, 8.75]) == ["si_via_in_pad"]
+    assert _via_rules(_lqfp144(), [8.75, 11.2]) == ["si_via_in_pad"]  # along a turned pad
+    assert _via_rules(_lqfp144(), [9.0, 11.2]) == []        # between two turned pads
+    assert _via_rules({**_lqfp144(), "angle": 90.0}, [11.2, -8.75]) == ["si_via_in_pad"]
+
+
+def test_thermal_vias_and_vias_that_miss_the_pad_layer_are_not_via_in_pad():
+    fp = _lqfp144()
+    fp["pads"] = [{"id": "ep", "number": "145", "type": "smd", "shape": "rect", "pos": [0, 0],
+                   "size": [4, 4], "layers": ["F.Cu"]}]
+    assert _via_rules(fp, [1, 1]) == []
+    buried = {"layers": ["B.Cu"], "type": "blind"}
+    assert _via_rules(_lqfp144(), [10.65, 8.75], **buried) == []
+
+
 # ── clean board + envelope ───────────────────────────────────────────────────
 
 
@@ -299,7 +339,7 @@ def test_limitations_always_stated_and_output_deterministic():
     res2 = si_rules.run_sicheck(b)
     assert res1 == res2
     assert res1["limitations"] == si_rules.LIMITATIONS
-    assert any("field solver" in s for s in res1["limitations"])
+    assert any("cross-section solver" in s for s in res1["limitations"])
     assert any("IBIS" in s for s in res1["limitations"])
 
 

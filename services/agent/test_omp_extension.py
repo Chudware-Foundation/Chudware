@@ -19,10 +19,27 @@ import pytest
 _FIXTURE = r'''
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { validateToolArguments } from "@oh-my-pi/pi-ai";
+import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { getBundledModels } from "@oh-my-pi/pi-catalog/models";
 
 const report = process.env.OMP_SCHEMA_TEST_REPORT;
+// A turn whose provider stream is replaced in-process: OMP 19.7 holds a session's prompt
+// and tool definitions only once a request sent them and its reply wrote the prompt cache.
+const completeTurn = async (session, reply) => {
+  const { streamFn } = session.agent;
+  session.agent.streamFn = () => {
+    const stream = new AssistantMessageEventStream();
+    queueMicrotask(() => stream.push({ type: "done", reason: "stop", message: reply }));
+    return stream;
+  };
+  try {
+    await session.agent.prompt({ role: "user", content: [{ type: "text", text: "fixture request" }],
+      timestamp: Date.now() });
+  } finally { session.agent.streamFn = streamFn; }
+  const last = session.agent.state.messages.findLast(message => message.role === "assistant");
+  if (last?.stopReason !== "stop") throw new Error(`fixture turn failed: ${last?.errorMessage ?? "no reply"}`);
+};
 export default function (pi) {
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
@@ -142,13 +159,19 @@ export default function (pi) {
           activeMissing: activeMissing.map(tool => tool.name) });
       }
       // Establish the startup presentation signature before testing changes.
-      // Only this temporary fixture's sessions receive a signed reply; no
-      // provider request is sent and no user session or journal is touched.
+      // Only this temporary fixture's sessions receive a signed reply; the
+      // provider is stubbed and no user session or journal is touched.
       for (const session of [root, child]) {
         await session.setActiveToolPresentation(session.getEnabledToolNames(), session.getMountedToolCommandNames());
       }
       root.agent.setModel(prefixModel);
-      root.agent.replaceMessages([...root.agent.state.messages, signedReply]);
+      for (const session of [root, child]) {
+        await completeTurn(session, { ...signedReply, usage: { ...signedReply.usage, cacheWrite: 4096, totalTokens: 4096 },
+          timestamp: Date.now() });
+      }
+      // OMP stamps its own bookkeeping on settled replies; what a provider receives must not move.
+      const history = session => JSON.stringify(session.agent.state.messages.map(({ role, content }) => ({ role, content })));
+      const histories = new Map([root, child].map(session => [session, history(session)]));
       const childCacheBaseline = child.agent.promptCacheKey ?? null;
       const activation = [];
       const unchanged = [];
@@ -493,7 +516,9 @@ export default function (pi) {
         await invoke(session, { name: "omp_essential_probe", enabled: true });
         // Exercise revocation of a genuinely advertised direct tool even if
         // the preceding activation was delivered only as a frozen-base notice.
-        await session.setActiveToolPresentation(session.getEnabledToolNames(), session.getMountedToolCommandNames(), true);
+        // OMP 19.7 folds the head instead of taking a forced-refresh argument.
+        if (typeof session.forceHeadFold === "function") await session.forceHeadFold();
+        else await session.setActiveToolPresentation(session.getEnabledToolNames(), session.getMountedToolCommandNames(), true);
         const before = {
           topLevel: session.agent.state.tools.some(tool => tool.name === "omp_essential_probe"),
           inventoryVisible: inventoryHas(session, "omp_essential_probe"),
@@ -508,7 +533,8 @@ export default function (pi) {
         } });
       }
       const historyUnchanged = [root, child].every(session =>
-        JSON.stringify(session.agent.state.messages.at(-1)) === JSON.stringify(signedReply));
+        histories.get(session).includes("opaque-fixture-signature") &&
+        history(session) === histories.get(session));
       await Bun.write(report, JSON.stringify({ result, activation, concurrentEnable, lazyDevices, unchanged, replacements, separateChanges, disableFromBase,
         authorization, directDisable, deadlines, deadlineSchemaStable, cancelled, historyUnchanged, providerHook, lostMounts,
         replacementState, pinnedState, childCacheCreated, childCacheInitialized, childCacheBaseline }));

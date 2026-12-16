@@ -1,4 +1,4 @@
-# Contract: PCB / Board Document Schema — v1
+# Contract: PCB / Board Document Schema — v3
 
 > `BoardDocument` (`schema: "aicad.pcb/1"`). JSON-serializable. Canonical units **mm internally**.
 > Ids assigned, never reused. Unknown keys preserved. Net assignments reference netlist net names
@@ -144,3 +144,26 @@ the acceptance oracles; repeated writes are byte-stable.
 
 A pad drill with `"shape":"oval"` is a slot: `diameter` is its x size and the optional `width`
 its y size (mm, pad-local), as in KiCad's `(drill oval x y)`.
+
+## Board specs and electrical net-class keys — contract revision v3
+
+Added by `ecad_set_board_specs`, `ecad_stackup_solve` and `ecad_set_net_class`; all optional,
+all persisted with the KiCad project. Lengths in mm.
+
+```
+rules.fab           {name, limits, sources, read?, outer_copper_oz?}; limits keys are
+                    services/ecad/fab_check.py LIMIT_KEYS. Applying a house only raises rules.
+rules.layer_roles   {copper layer id: "signal" | "plane_gnd" | "plane_pwr"}
+rules.solder_mask   {thickness, over_copper, er, loss_tangent} | false
+rules.etch_mm       trace base width minus top width
+rules.roughness_um  RMS copper roughness
+rules.coated        conformally coated board (IPC-2221 coated spacing)
+NetClass            z0_target (ohm), z0_type "se"|"diff", z0_tol_pct, pair_skew_mm,
+                    match_tolerance_mm, rise_time_ps, max_crosstalk (fraction), voltage_v,
+                    current_a, temp_rise_c, interface, termination
+```
+
+Two nets of different classes keep the larger of their classes' clearances, as in KiCad, in DRC,
+zone fill and autorouting. Analysis replies carry `unchecked`: rules the board gave no data for,
+which are never a pass. `field2d.solve`, `board_em` and `fab_check` are pure functions over this
+document.

@@ -602,6 +602,25 @@ json ecad_kicad_check(const std::string& doc_id) {
                 {"counts", {{"error", errors}, {"warning", warnings}}}};
 }
 
+json ecad_kicad_fill(const std::string& doc_id) {
+    const auto& install = require_install();
+    Input input(doc_id);
+    if (!input.pcb) throw OpError("invalid_op", "Zone fill requires a PCB");
+    fs::path board = input.file;
+    if (!input.staged) {  // never fill the user's own file
+        const fs::path project = input.scratch.path / "project";
+        fs::create_directory(project);
+        stage_project(input.original_dir, project);
+        board = project / input.file.filename();
+    }
+    std::vector<std::string> args{"pcb", "drc", "--refill-zones", "--save-board", "--format",
+                                  "json", "-o", text_path(input.scratch.path / "fill.json")};
+    input.define_project(args);
+    args.push_back(text_path(board));
+    invoke(install, args);
+    return kicad::import_kicad_pcb(read_file(board)).at("zones");
+}
+
 json ecad_export(const json& params) {
     const auto& install = require_install();
     const std::string kind = params.value("kind", std::string());

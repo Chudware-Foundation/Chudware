@@ -8,8 +8,8 @@ for the length-match rule. Every pre-fab / physics pack is then driven against i
 
   ecad_run_pdn            IR drop vs the hand-computed trace resistance (Pouillet's law)
   ecad_run_sicheck        length-match group deltas (hand-checked medians)
-  ecad_check_impedance    Z0 vs the IPC-2141A surface-microstrip closed form
-  ecad_check_diff_impedance  Z_diff vs the IPC/National edge-coupling de-rating formula
+  ecad_check_impedance    refused without a plane, per-segment Z0 and loss with one
+  ecad_check_diff_impedance  gap, coupling and skew of the routed pair
                           + the reversed-track-digitisation regression (gap inference)
   ecad_run_hostcheck      clean board + seeded sequencing finding
   ecad_fpga_check         iCE40 config-pin violation + empty-sheet guard
@@ -294,42 +294,44 @@ def test_sicheck_length_match_group(tools, board):
 
 # ---------------------------------------------------------------------------- impedance
 
-def test_check_impedance_matches_ipc2141a(tools, board):
-    """Tool Z0 must equal the IPC-2141A surface-microstrip closed form
-    Z0 = 87/sqrt(er+1.41) * ln(5.98*h / (0.8*w + t)) evaluated on the geometry the
-    tool itself reports (w/h/t/er) — a formula-level differential check."""
-    r = _call(tools, "ecad_check_impedance", net_or_ref="CLK", target=50.0, doc_id=board)
+def _plane_on_the_back(tools, doc_id):
+    r = _call(tools, "ecad_set_board_specs", layer_roles={"B.Cu": "plane_gnd"}, doc_id=doc_id)
+    assert r["ok"], r
+
+
+def test_check_impedance_without_a_plane_is_refused_then_not_proven(tools, board):
+    """The board has a GND pour on F.Cu only: nothing under the trace to refer it to."""
+    r = _call(tools, "ecad_check_impedance", net_or_ref="CLK", doc_id=board)
+    assert not r["ok"] and "reference plane" in r["error"], r
+    _plane_on_the_back(tools, board)
+    r = _call(tools, "ecad_check_impedance", net_or_ref="CLK", target=50.0, doc_id=board,
+              freq_ghz=1.0)
     _assert_context(r, "ecad_check_impedance")
-    assert r["ok"] and r["kind"] == "microstrip"
-    z0_ref = 87.0 / math.sqrt(r["er"] + 1.41) * math.log(
-        5.98 * r["h"] / (0.8 * r["width"] + r["t"]))
-    assert abs(r["z0"] - z0_ref) / z0_ref < 1e-3, f"{r['z0']} vs IPC {z0_ref}"
-    # 0.3 mm over a 1.53 mm core is way above 50 ohm -> must be flagged.
+    assert r["ok"] and not r["pass"] and not r["complete"], r
+    assert abs(r["length_mm"] - 20.0) < 1e-6 and r["loss"]["total_db"] > 0
+    seg = r["segments"][0]
+    assert seg["reference_layers"] == ["B.Cu"] and any(seg["ground_gap_mm"])
+    # 0.3 mm over a 1.5 mm core is far above 50 ohm even beside the pour.
     assert r["within_tolerance"] is False and r["pct_error"] > 10.0
-    assert abs(r["length_mm"] - 20.0) < 1e-6
-    # delay sanity: eeff between 1 and er -> 3.34..3.34*sqrt(er) ps/mm (delay = sqrt(eeff)/c)
-    assert 3.3 < r["delay_ps_per_mm"] < 3.34 * math.sqrt(r["er"]) + 0.1
 
 
 def test_check_impedance_scan_mode(tools, board):
     """No net given -> whole-board scan summarising every routed net."""
+    _plane_on_the_back(tools, board)
     r = _call(tools, "ecad_check_impedance", target=50.0, doc_id=board)
     assert r["ok"] and r["nets_analysed"] >= 4  # +5V, CLK, CLK_P/N, SHORTNET
-    assert r["out_of_tolerance"] >= 1 and r["worst"], r
+    assert r["out_of_tolerance"] >= 1 and r["worst"] and not r["pass"], r
 
 
-def test_check_diff_impedance_matches_coupling_formula(tools, board):
-    """Z_diff must equal 2*Z0_se*(1 - 0.48*exp(-0.96*s/h)) (IPC/National edge-coupled
-    microstrip de-rating) on the reported gap/height, and always < 2*Z0_se."""
+def test_check_diff_impedance_reads_the_gap(tools, board):
+    _plane_on_the_back(tools, board)
     r = _call(tools, "ecad_check_diff_impedance", net_p="CLK_P", net_n="CLK_N",
               target=100.0, doc_id=board)
     _assert_context(r, "ecad_check_diff_impedance")
-    assert r["ok"] and r["kind"] == "microstrip"
-    # geometric gap: centres 0.45 mm apart, both 0.25 mm wide -> 0.20 mm edge gap
-    assert abs(r["gap_mm"] - 0.20) < 1e-6, r["gap_mm"]
-    zd_ref = 2.0 * r["z0_se"] * (1.0 - 0.48 * math.exp(-0.96 * r["gap_mm"] / r["h"]))
-    assert abs(r["z_diff"] - zd_ref) / zd_ref < 1e-3, f"{r['z_diff']} vs {zd_ref}"
-    assert r["z_diff"] < 2.0 * r["z0_se"], "coupling must LOWER Z_diff below 2*Z0_se"
+    assert r["ok"] and r["uncoupled_mm"] == 0, r
+    # centres 0.45 mm apart, both 0.25 mm wide -> 0.20 mm edge gap
+    assert abs(r["segments"][0]["gap_mm"] - 0.20) < 1e-6, r["segments"]
+    assert r["z0"] < 2.0 * r["segments"][0]["z0_se"], "coupling must lower Z_diff"
     assert abs(r["skew_mm"]) < 1e-9, "equal-length pair must report zero skew"
 
 
@@ -357,13 +359,14 @@ def test_check_diff_impedance_reversed_digitisation(tools):
     _s = ecad_session.get_session(doc_id)
     ecad_session.swap_doc(_s, doc)  # write the client-copy fixture back
     doc_id = _s.doc_id
+    _plane_on_the_back(tools2, doc_id)
     fwd = _call(tools2, "ecad_check_diff_impedance", net_p="FWD_P", net_n="FWD_N",
                 doc_id=doc_id)
     rev = _call(tools2, "ecad_check_diff_impedance", net_p="REV_P", net_n="REV_N",
                 doc_id=doc_id)
     assert fwd["ok"] and rev["ok"]
-    assert abs(fwd["gap_mm"] - rev["gap_mm"]) < 1e-9, (fwd["gap_mm"], rev["gap_mm"])
-    assert abs(fwd["z_diff"] - rev["z_diff"]) < 1e-6, (fwd["z_diff"], rev["z_diff"])
+    assert fwd["segments"][0]["gap_mm"] == rev["segments"][0]["gap_mm"]
+    assert abs(fwd["z0"] - rev["z0"]) < 1e-6, (fwd["z0"], rev["z0"])
 
 
 # ---------------------------------------------------------------------------- hostcheck
@@ -421,7 +424,7 @@ def test_fpga_check_and_empty_sheet_guard(tools):
 def test_stackup_solve_roundtrips_through_impedance_check(tools):
     """Solve a 4-layer 50-ohm/100-ohm stackup, apply it, route a trace at the solved
     width, and confirm ecad_check_impedance reads it back within the +/-10% fab
-    tolerance — an end-to-end forward/inverse oracle check of the shared IPC model."""
+    tolerance, end to end."""
     _call(tools, "ecad_new_pcb", name="ecad_packs_stackup")
     doc_id = _ECAD["current_pcb"]
     r = _call(tools, "ecad_stackup_solve", copper_layers=4, doc_id=doc_id)
@@ -448,6 +451,67 @@ def test_stackup_solve_roundtrips_through_impedance_check(tools):
     assert chk["ok"] and chk["within_tolerance"] is True, chk
     assert abs(chk["z0"] - 50.0) / 50.0 < 0.02, \
         f"solver/checker round trip drifted: {chk['z0']} ohm"
+
+
+def test_board_specs_reach_the_engine_and_tighten_drc_rules(tools):
+    _call(tools, "ecad_new_pcb", name="ecad_packs_specs")
+    doc_id = _ECAD["current_pcb"]
+    r = _call(tools, "ecad_set_board_specs", doc_id=doc_id, coated=True, solder_mask=False,
+              fab={"name": "shop", "trace": 0.25, "space": 0.3, "aspect_ratio": 6},
+              layers='{"F.Cu": {"thickness": 0.07}}')
+    assert r["ok"] and r["fab"]["rules_tightened"]["clearance"] == 0.3, r
+    session = ecad_session.get_session(doc_id)
+    ecad_session.tree(session)                      # what the engine holds, not the client copy
+    rules = session.doc["rules"]
+    assert rules["clearance"] == 0.3 and rules["track_width_min"] == 0.25
+    assert rules["solder_mask"] is False and rules["coated"] is True
+    assert rules["fab"]["limits"]["aspect_ratio"] == 6
+    copper = next(l for l in session.doc["stackup"]["layers"] if l["id"] == "F.Cu")
+    assert copper["thickness"] == 0.07
+    bad = _call(tools, "ecad_set_board_specs", doc_id=doc_id, layers={"F.Cu": {"er": 4}})
+    assert not bad["ok"] and "F.Cu" in bad["error"]
+    typo = _call(tools, "ecad_set_net_class", doc_id=doc_id, name="x", params={"z0target": 50})
+    assert not typo["ok"] and "z0target" in typo["error"]
+
+
+def test_fabrication_export_runs_the_checks_first(tools, board, tmp_path):
+    clean = _call(tools, "ecad_export", kind="gerber", path=str(tmp_path / "a"), doc_id=board)
+    assert clean["ok"] and clean["prefab"]["passed"], clean
+    assert any("no board house" in w for w in clean["warnings"]), clean["warnings"]
+
+    _call(tools, "ecad_new_pcb", name="ecad_packs_gate")
+    doc_id = _ECAD["current_pcb"]
+    session = ecad_session.get_session(doc_id)
+    doc = session.doc
+    corners = [(0, 0), (30, 0), (30, 20), (0, 20)]
+    doc["outline"] = {"closed": True, "shapes": [
+        {"type": "line", "p1": list(corners[i]), "p2": list(corners[(i + 1) % 4])}
+        for i in range(4)]}
+    for net, y in (("MAINS", 10.0), ("LOGIC", 10.7)):
+        doc["nets"].append({"name": net, "class": "default"})
+        doc["tracks"].append({"id": f"t{len(doc['tracks']) + 1}", "kind": "segment", "net": net,
+                              "p1": [5.0, y], "p2": [25.0, y], "width": 0.3, "layer": "F.Cu"})
+    ecad_session.swap_doc(session, doc)
+    # 0.4 mm of air: fine at the default rules, too little for a 170 V net.
+    before = _call(tools, "ecad_run_drc", doc_id=doc_id)
+    assert not any(v["type"] == "clearance" for v in before["violations"]), before
+    r = _call(tools, "ecad_set_net_class", doc_id=doc_id, name="mains", nets=["MAINS"],
+              params={"voltage_v": 170})
+    assert r["ok"] and r["params"]["clearance"] == 1.25, r
+    after = _call(tools, "ecad_run_drc", doc_id=doc_id)
+    assert any(v["type"] == "clearance" for v in after["violations"]), after
+    out = tmp_path / "b"
+    refused = _call(tools, "ecad_export", kind="gerber", path=str(out), doc_id=doc_id)
+    assert not refused["ok"] and refused["prefab"]["counts"]["drc_errors"], refused
+    assert not out.exists(), "a refused export writes nothing"
+    forced = _call(tools, "ecad_export", kind="gerber", path=str(out), doc_id=doc_id,
+                   allow_errors=True)
+    assert forced["ok"] and any("DRC" in w for w in forced["warnings"]), forced
+
+    house = _call(tools, "ecad_set_board_specs", doc_id=doc_id, fab={"name": "x", "trace": 0.5})
+    assert house["ok"], house
+    dfm = _call(tools, "ecad_run_dfm", doc_id=doc_id)
+    assert dfm["errors"] == 2 and dfm["by_rule"][0]["rule"] == "fab_trace_width", dfm
 
 
 def test_stackup_solve_bad_profile_teaches(tools):

@@ -114,6 +114,15 @@ def test_imports_exact_deduplicated_image_without_touching_present_or_opaque(mon
     assert journal.read_bytes() == prefix
 
 
+def test_journaled_tool_schemas_do_not_break_the_image_scan(tmp_path):
+    # OMP 19.7 journals the tool definitions a request sent; a JSON Schema "type" can be a list.
+    journal = tmp_path / "session.jsonl"
+    _journal(journal, {"type": "custom", "data": {"tools": [{"name": "probe", "parameters": {
+        "type": "object", "properties": {"doc_id": {"type": ["string", "null"]}}}}]}},
+        _image_entry(_ref(b"image")))
+    assert omp_host._session_image_hashes(journal) == ([_digest(b"image")], 0, {_digest(b"image")})
+
+
 @pytest.mark.parametrize("kind", ["missing", "corrupt", "symlink", "directory", "oversized"])
 def test_missing_or_unsafe_legacy_asset_is_explicit_and_never_imported(monkeypatch, tmp_path, kind):
     legacy, staging = _legacy_home(monkeypatch, tmp_path)

@@ -3,13 +3,13 @@
 Advisory SI verification in the same spirit as :mod:`services.ecad.drc`: pure functions,
 never mutate the board, deterministic sorted output, violations in the PCB-contract shape
 (``{"rule", "severity", "locs", "items", "message"}``). Reuses the validated IPC-2141A closed
-forms in :mod:`services.ecad.impedance` for every delay/impedance number.
+forms in :mod:`services.ecad.impedance` for via-stub delay.
 
 HONESTY (stated in tool output too — see :data:`LIMITATIONS`): these are closed-form and
-topological heuristics, NOT a 2-D/3-D field solver and NOT an IBIS/behavioural simulation.
+topological heuristics plus a 2-D cross-section solver, NOT an IBIS/behavioural simulation.
 They catch the classic layout mistakes (mismatched byte lanes, missing terminations, long via
 stubs, unescapable BGA pads) with the same fidelity a careful reviewer's spreadsheet would —
-they do not predict eye diagrams, crosstalk, or SSN.
+they do not predict eye diagrams or SSN.
 
 Net-class schema extension (ADDITIVE keys on ``board['net_classes'][<name>]`` — the same
 entries ``stackup.apply_solution`` writes ``track_width``/``diff_gap``/via dims into; a class
@@ -32,7 +32,10 @@ with none of these keys behaves exactly as before):
                           exceeds ``rise_time_ps / 3`` (the common tr/3 reflection heuristic).
 
 Rule ids emitted: ``si_match_length``, ``si_pair_skew``, ``si_termination``, ``si_via_stub``,
-``si_bga_via_in_pad``, ``si_bga_escape``, ``si_bga_congestion``.
+``si_via_in_pad``, ``si_bga_via_in_pad``, ``si_bga_escape``, ``si_bga_congestion``, and from
+:mod:`services.ecad.board_em` ``si_impedance``, ``si_uncontrolled``, ``si_return_path``,
+``si_return_via``, ``si_crosstalk`` (class keys ``z0_target``, ``z0_type``, ``z0_tol_pct``,
+``max_crosstalk``).
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from services.ecad import schema
+from services.ecad import board_em, fab_check, schema
 from services.ecad.impedance import (
     _delay_ps_per_mm,
     _stackup_geometry,
@@ -49,8 +52,9 @@ from services.ecad.impedance import (
 
 # Honest statement of scope, returned verbatim by run_sicheck + the MCP tool.
 LIMITATIONS: list[str] = [
-    "Closed-form / heuristic checks only: IPC-2141A quasi-static impedance + geometric "
-    "topology. NOT a 2-D/3-D field solver — no crosstalk, no return-path, no SSN analysis.",
+    "Impedance, coupling and loss come from a 2-D cross-section solver: no bends, vias, "
+    "connectors, plane resonance or dispersion, and no SSN analysis.",
+    "Crosstalk is the weak-coupling estimate for one aggressor between matched ends.",
     "No IBIS / behavioural driver models: termination checks are presence/topology only "
     "(a resistor footprint in the right place), not a waveform simulation.",
     "Length matching compares routed copper length; it does not model pad/package delay "
@@ -410,14 +414,79 @@ def check_via_stubs(board: dict) -> list[dict]:
 # ────────────────────────────────────────────────────── BGA fanout
 
 
-def _bga_footprints(board: dict, min_pads: int = 36) -> list[dict]:
-    """Footprints treated as BGAs: fpid/name mentions 'bga' OR >= min_pads SMD pads."""
+def _bga_footprints(board: dict) -> list[dict]:
+    """Footprints named as ball grids, or whose SMD pads are a grid of 36 or more round lands."""
     out = []
     for fp in board.get("footprints", []):
         name = f"{fp.get('fpid', '')} {fp.get('name', '')}".lower()
         smd = [p for p in fp.get("pads", []) if p.get("type", "smd") == "smd"]
-        if "bga" in name or len(smd) >= min_pads:
+        grid = len(smd) >= 36 and all(p.get("shape") == "circle" for p in smd) and all(
+            len({round(float(p["pos"][axis]), 3) for p in smd}) >= 4 for axis in (0, 1))
+        if "bga" in name or grid:
             out.append(fp)
+    return out
+
+
+def _in_pad(fp: dict, pad: dict, x: float, y: float) -> bool:
+    """Whether a world point lies on the pad's copper (rounded corners count as square)."""
+    w, h = (float(v) for v in ((pad.get("size") or [0.0, 0.0]) * 2)[:2])
+    if pad.get("shape") == "oval" and w != h:
+        (ax, ay), (bx, by) = schema.oval_pad_axis(fp, pad)
+        t = ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)
+        t = min(1.0, max(0.0, t))
+        return math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay)) <= min(w, h) / 2 + 1e-9
+    cx, cy = schema.pad_world(fp, pad)
+    if pad.get("shape") in ("circle", "oval"):
+        return math.hypot(x - cx, y - cy) <= w / 2 + 1e-9
+    px, py = pad["pos"]
+    for half, turn in ((w / 2, 0.0), (h / 2, 90.0)):
+        a = math.radians(float(pad.get("angle", 0.0)) + turn)
+        ux, uy = schema.pad_world(fp, {"pos": [px + math.cos(a), py + math.sin(a)]})
+        if abs((x - cx) * (ux - cx) + (y - cy) * (uy - cy)) > half + 1e-9:
+            return False
+    return True
+
+
+#: Share of a pad's area a via hole may take before it counts as via-in-pad. Thermal pads and
+#: other large lands sit far below it; a hole there steals too little solder to matter.
+_VIA_IN_PAD_SHARE = 0.05
+
+
+def check_via_in_pad(board: dict) -> list[dict]:
+    """Vias drilled in SMD pads: solder runs down an open hole, so the fab must fill and cap it."""
+    out: list[dict] = []
+    copper = schema.copper_layer_ids(int((board.get("stackup") or {}).get("copper_layers", 2)))
+    vias = []
+    for v in board.get("vias", []):
+        x, y = (float(c) for c in v.get("at", [0.0, 0.0]))
+        vias.append((x, y, v, set(schema.via_copper_layers(v, copper))))
+    bgas = {id(fp) for fp in _bga_footprints(board)}
+    for fp in board.get("footprints", []):
+        fid, ref = fp.get("id", ""), fp.get("ref", fp.get("id", ""))
+        bga = id(fp) in bgas
+        for pad in fp.get("pads", []):
+            size = [float(c) for c in pad.get("size") or []]
+            if pad.get("type", "smd") != "smd" or not size or min(size) <= 0:
+                continue
+            cx, cy = schema.pad_world(fp, pad)
+            reach = math.hypot(*(size * 2)[:2]) / 2
+            area = (size * 2)[0] * (size * 2)[1]
+            for x, y, v, layers in vias:
+                if abs(x - cx) > reach or abs(y - cy) > reach or \
+                        not layers & set(pad.get("layers") or ["F.Cu"]) or \
+                        not _in_pad(fp, pad, x, y):
+                    continue
+                hole = math.pi * float(v.get("drill") or 0.0) ** 2 / 4
+                if not bga and hole < _VIA_IN_PAD_SHARE * area:
+                    continue
+                name = pad.get("number") or pad.get("id", "")
+                fix = "use dog-bone fanout" if bga else "move the via off the pad"
+                out.append(_violation(
+                    "si_bga_via_in_pad" if bga else "si_via_in_pad", "warning",
+                    [(x, y, (pad.get("layers") or ["F.Cu"])[0])],
+                    [v.get("id", ""), f"{fid}:{pad.get('id', '')}"],
+                    f"via {v.get('id', '')} is inside {'BGA ' if bga else ''}{ref} pad {name} "
+                    f"(via-in-pad) — have the fab fill and cap it, or {fix}"))
     return out
 
 
@@ -429,7 +498,7 @@ def _pad_radius(pad: dict) -> float:
 
 
 def check_bga_fanout(board: dict) -> list[dict]:
-    """BGA fanout heuristics: via-in-pad, escape-channel feasibility, courtyard congestion."""
+    """BGA fanout heuristics: escape-channel feasibility, courtyard congestion."""
     out: list[dict] = []
     vias = board.get("vias", [])
     rules = board.get("rules", {})
@@ -447,21 +516,6 @@ def check_bga_fanout(board: dict) -> list[dict]:
         ys = [w[1] for w in world.values()]
         bbox = (min(xs), min(ys), max(xs), max(ys))
         pad_r = max(_pad_radius(p) for p in pads)
-
-        # ── via-in-pad: via centre inside a pad's copper circle ──
-        for v in vias:
-            at = v.get("at", [0.0, 0.0])
-            vx, vy = float(at[0]), float(at[1])
-            for p in pads:
-                wx, wy = schema.pad_world(fp, p)
-                if math.hypot(vx - wx, vy - wy) <= _pad_radius(p) + 1e-9:
-                    out.append(_violation(
-                        "si_bga_via_in_pad", "warning", [(vx, vy, "F.Cu")],
-                        [v.get("id", ""), f"{fid}:{p.get('id', '')}"],
-                        f"via {v.get('id', '')} is inside BGA {ref} pad {p.get('id', '')} "
-                        f"(via-in-pad) — requires filled+capped vias at fab, or dog-bone "
-                        f"fanout instead"))
-                    break
 
         # ── escape feasibility: channel between adjacent balls vs one track + clearances ──
         pitch = _min_pitch(list(world.values()))
@@ -533,18 +587,40 @@ def set_net_class(board: dict, name: str, params: dict | None = None,
     ``params`` keys are merged ADDITIVELY into ``board['net_classes'][name]`` — this is the
     same schema stackup.apply_solution writes (track_width/diff_gap/via_*), extended with the
     SI keys documented in this module (match_tolerance_mm, pair_skew_mm, termination,
-    rise_time_ps). Unknown keys are stored as-is (forward-compatible).
+    rise_time_ps) and in :data:`CLASS_KEYS`. ``interface`` fills in that interface's targets
+    from :data:`INTERFACES`; explicit params win. An unknown key or a non-positive number raises
+    ``ValueError``: stored silently, it would look like a rule that passed. ``voltage_v`` raises
+    the class clearance to its IPC-2221 spacing.
 
     ``nets`` are assigned to the class (created in ``board['nets']`` if new — same behaviour
     as stackup.apply_solution's net_map).
 
     Returns ``{"class": name, "params": <merged entry>, "assigned": [nets...]}``.
     """
+    params = dict(params or {})
+    unknown = sorted(set(params) - CLASS_KEYS)
+    if unknown:
+        raise ValueError(f"unknown net-class keys {unknown}; use {', '.join(sorted(CLASS_KEYS))}")
+    if params.get("interface") is not None:
+        interface = str(params["interface"]).lower()
+        if interface not in INTERFACES:
+            raise ValueError(f"unknown interface {interface!r}; known: {', '.join(INTERFACES)}. "
+                             "For others set z0_target, z0_type, pair_skew_mm from the datasheet")
+        params = {**INTERFACES[interface], **params, "interface": interface}
+    for key in CLASS_KEYS - {"termination", "z0_type", "interface"}:
+        value = params.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or not math.isfinite(value) or value < 0
+                                  or (value == 0 and key not in ("clearance", "diff_gap"))):
+            raise ValueError(f"net class {name!r}: {key} must be a positive number, got {value!r}")
+    if params.get("z0_type") not in (None, "se", "diff"):
+        raise ValueError("z0_type must be 'se' or 'diff'")
     ncs = board.setdefault("net_classes", {})
     entry = dict(ncs.get(name, {}))
-    for k, v in (params or {}).items():
+    for k, v in params.items():
         entry[k] = v
     ncs[name] = entry
+    fab_check.apply_voltage(board, name, coated=bool((board.get("rules") or {}).get("coated")))
 
     assigned: list[str] = []
     if nets:
@@ -556,6 +632,46 @@ def set_net_class(board: dict, name: str, params: dict | None = None,
                 board.setdefault("nets", []).append({"name": net, "class": name})
             assigned.append(net)
     return {"class": name, "params": entry, "assigned": assigned}
+
+
+#: Every key a net class may carry; a misspelt one would silently check nothing.
+CLASS_KEYS = frozenset({
+    "clearance", "track_width", "via_diameter", "via_drill", "diff_gap", "diff_width",
+    "match_tolerance_mm", "pair_skew_mm", "termination", "rise_time_ps", "z0_target", "z0_type",
+    "z0_tol_pct", "max_crosstalk", "voltage_v", "current_a", "temp_rise_c", "interface"})
+
+#: Routing targets per interface, from layout guides (not the interface specifications):
+#: TI SPRAAR7 (https://www.ti.com/lit/pdf/spraar7) and TI SNLA387 (https://ti.com/lit/pdf/snla387).
+INTERFACES = {
+    "usb2": {"z0_target": 90.0, "z0_type": "diff", "z0_tol_pct": 10.0, "pair_skew_mm": 1.27},
+    "usb3": {"z0_target": 90.0, "z0_type": "diff", "z0_tol_pct": 7.0, "pair_skew_mm": 0.127},
+    "pcie": {"z0_target": 100.0, "z0_type": "diff", "z0_tol_pct": 10.0, "pair_skew_mm": 0.127},
+    "ethernet_1000": {"z0_target": 100.0, "z0_type": "diff", "z0_tol_pct": 10.0,
+                      "pair_skew_mm": 0.508},
+    "ethernet_100": {"z0_target": 100.0, "z0_type": "diff", "z0_tol_pct": 10.0,
+                     "pair_skew_mm": 1.27},
+    "mii": {"z0_target": 50.0, "z0_type": "se", "z0_tol_pct": 10.0, "match_tolerance_mm": 1.27},
+    "gmii": {"z0_target": 50.0, "z0_type": "se", "z0_tol_pct": 10.0, "match_tolerance_mm": 0.508},
+}
+
+
+def _unchecked_declarations(board: dict) -> list[str]:
+    """Class rules that had nothing to act on. Each would otherwise read as a pass."""
+    out: list[str] = []
+    for name, nets in _class_nets(board).items():
+        entry = (board.get("net_classes") or {}).get(name) or {}
+        if entry.get("match_tolerance_mm") is not None or entry.get("pair_skew_mm") is not None:
+            bare = [net for net in nets if net_length_mm(board, net) <= 0]
+            if bare:
+                out.append(f"class {name!r} length rules: not routed: {', '.join(bare)}")
+        if entry.get("pair_skew_mm") is not None and not infer_pairs(nets):
+            out.append(f"class {name!r} pair_skew_mm: no _P/_N, +/- or P/N pair among its nets")
+        driver = (entry.get("termination") or {}).get("driver_ref") \
+            if isinstance(entry.get("termination"), dict) else None
+        if driver and _fp_by_ref(board, str(driver)) is None:
+            out.append(f"class {name!r} termination: driver_ref {driver!r} is not on the board, "
+                       "so the resistor's distance was not checked")
+    return out
 
 
 # ────────────────────────────────────────────────────── entry point
@@ -571,22 +687,33 @@ def run_sicheck(board: dict) -> dict:
 
         {"violations": [Violation...],      # PCB-contract shape, sorted
          "match_report": {group: {...per-net length/delta table...}},
+         "impedance": [...],                # one row per net or pair with a z0_target
+         "unchecked": [str, ...],           # declared rules the board gave no data for: not passes
          "limitations": [str, ...]}         # honest scope statement — surface to the user
     """
     if not schema.is_board(board):
-        return {"violations": [], "match_report": {}, "limitations": list(LIMITATIONS)}
+        return {"violations": [], "match_report": {}, "impedance": [],
+                "unchecked": ["not a board document"], "limitations": list(LIMITATIONS)}
 
     violations: list[dict] = []
     match_v, match_report = check_match_groups(board)
     violations.extend(match_v)
+    pairs = infer_pairs([n["name"] for n in board.get("nets", [])
+                         if isinstance(n, dict) and n.get("name")])
+    impedance_v, unchecked, impedance = board_em.check_targets(board, pairs)
+    return_v, return_unchecked = board_em.check_return_path(board)
+    crosstalk_v, crosstalk_unchecked = board_em.check_crosstalk(board, pairs)
+    violations += impedance_v + return_v + crosstalk_v
+    unchecked += return_unchecked + crosstalk_unchecked + _unchecked_declarations(board)
     violations.extend(check_termination(board))
     violations.extend(check_via_stubs(board))
+    violations.extend(check_via_in_pad(board))
     violations.extend(check_bga_fanout(board))
 
     violations.sort(key=lambda v: (v["rule"], v["severity"], tuple(v["items"]),
                                    tuple(tuple(loc) for loc in v["locs"]), v["message"]))
-    return {"violations": violations, "match_report": match_report,
-            "limitations": list(LIMITATIONS)}
+    return {"violations": violations, "match_report": match_report, "impedance": impedance,
+            "unchecked": unchecked, "limitations": list(LIMITATIONS)}
 
 
 if __name__ == "__main__":  # pragma: no cover - smoke

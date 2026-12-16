@@ -573,6 +573,13 @@ static void cache_response_fields(Session& s, json& response) {
     if (!s.cache_warnings.empty()) response["warnings"] = s.cache_warnings;
 }
 
+// Only the untouched template can be discarded with an empty tab. Selecting
+// the same alloy explicitly replaces the material and clears the marker.
+static const json& template_material() {
+    static const json material{{"key", "alu_6061"}, {"default", true}};
+    return material;
+}
+
 // Called with mtx held (or before registry publication). Build outside the
 // snapshot mutex: readers only wait for the final, small summary swap.
 void Session::refresh_summary() {
@@ -622,8 +629,7 @@ void Session::refresh_summary() {
             if (key == "schema" || key == "id" || key == "name") continue;
             if (key == "units" && value.is_object() && value.size() == 1 &&
                 value.contains("system") && value["system"] == "MMGS") continue;
-            if (key == "material" && !isAsm && value.is_object() && value.size() == 1 &&
-                value.contains("key") && value["key"] == "alu_6061") continue;
+            if (key == "material" && !isAsm && value == template_material()) continue;
             if (key == "equations" && value.is_object() && value.size() == 1 &&
                 value.contains("globals") && value["globals"].is_array() &&
                 value["globals"].empty()) continue;
@@ -1502,8 +1508,7 @@ json blank_part(const std::string& doc_id, const std::string& name) {
         // (engine/sim/materials.json + kPhysicalMaterials) — the old `aluminum_6061_t6`
         // resolved NOWHERE, so mass fell back to 7.85 g/cm^3 steel and the FeatureManager
         // showed the raw key instead of "Aluminum 6061-T6".
-        // `default` marks it as nobody's choice; set_material replaces the whole object.
-        {"material", {{"key", "alu_6061"}, {"default", true}}},
+        {"material", template_material()},
         {"equations", {{"globals", json::array()}}},
         {"features", json::array()},
     };
@@ -10177,7 +10182,8 @@ static double sketch_plane_offset(const json& doc, const json& feat) {
             return 0.0;
         }
         std::map<std::string, double> env;
-        for (const auto& [name, value] : env_from_doc(doc).items())
+        const json globals = env_from_doc(doc);  // items() only refers to it: keep it alive
+        for (const auto& [name, value] : globals.items())
             if (value.is_number()) env[name] = value.get<double>();
         return chudware::util::evaluate(expr, env);
     } catch (...) {

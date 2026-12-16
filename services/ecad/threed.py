@@ -138,6 +138,10 @@ def _outline_segments(outline: dict) -> tuple[list, list]:
         stype = sh.get("type", "line")
         if stype == "line":
             chords.append((tuple(sh["p1"]), tuple(sh["p2"])))
+        elif stype == "rect":
+            (x0, y0), (x1, y1) = sh["p1"], sh["p2"]
+            corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            chords.extend(zip(corners, corners[1:] + corners[:1]))
         elif stype == "arc":
             pts = _arc_points(sh["center"], float(sh["radius"]),
                               float(sh.get("a0", 0.0)), float(sh.get("a1", 360.0)))

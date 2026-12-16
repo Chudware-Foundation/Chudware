@@ -2124,7 +2124,8 @@ def cad_guide_text(topic: str = "") -> str:
             "Use cad_skill('harness') for the workflow."
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
-                 "ecad_open", "ecad_kicad_status", "ecad_find_footprint"):
+                 "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
+                 "ecad_set_board_specs", "ecad_set_net_class", "impedance", "stackup"):
         return (
             "ECAD / KICAD WORKFLOW\n"
             "KiCad project, schematic and board files are the documents of record. "
@@ -2151,7 +2152,26 @@ def cad_guide_text(topic: str = "") -> str:
             "autorouting, placement, AI design and engineering analyses. "
             "ecad_simulate defaults to netlist_source='native'; select "
             "netlist_source='kicad' for KiCad-exported SPICE models and includes "
-            "with ngspice, without MNA fallback. Inspect the reported source and backend."
+            "with ngspice, without MNA fallback. Inspect the reported source and backend.\n"
+            "MANUFACTURABILITY AND SIGNAL INTEGRITY, in order:\n"
+            "1. ecad_set_board_specs(fab='jlcpcb'|'oshpark'|{limits in mm}) tightens the board "
+            "rules to the house, so DRC enforces its trace spacing. layers= takes Er, loss "
+            "tangent and thickness per layer, solder_mask=, etch_mm= and roughness_um= the rest; "
+            "use the fab's published figures, never invented ones.\n"
+            "2. ecad_stackup_solve(targets=..., profile=...) gives trace widths for an impedance "
+            "from a 2D field solver; profile also takes your own stackup as an object.\n"
+            "3. ecad_set_net_class declares what each net needs: interface='usb2' (or z0_target "
+            "with z0_type), rise_time_ps, match_tolerance_mm, pair_skew_mm, voltage_v (raises "
+            "clearance to the IPC-2221 spacing), current_a.\n"
+            "4. Route, pour and fill the reference planes, then ecad_run_drc (spacing), "
+            "ecad_run_dfm (house limits, aspect ratio, current width), ecad_run_sicheck "
+            "(impedance of every segment, return path, crosstalk, matching) and ecad_run_pdn. "
+            "ecad_check_impedance and ecad_check_diff_impedance show one net, with loss at "
+            "freq_ghz.\n"
+            "Any `unchecked` or complete:false result is a gap to close, not a pass. ecad_export "
+            "refuses gerber, drill, odb and ipc2581 while DRC or DFM has errors; allow_errors=True "
+            "only when the user accepts them. Not covered: bends, via and connector "
+            "discontinuities, eye diagrams, radiated emissions."
         )
     if topic in ("simulation", "sim", "fea", "cfd"):
         return _SIM_GUIDE

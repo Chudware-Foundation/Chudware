@@ -1054,7 +1054,9 @@ export default async function cadExtension(pi: ExtensionAPI) {
             tool.customWireName ? [tool.name, tool.customWireName] : [tool.name]));
           const accessible = new Set([...actualMounted, ...[...childPinned].filter(name => actualEnabled.has(name))]);
           if (stalePromptCatalog(session.baseSystemPrompt, providerNames, accessible)) {
-            await session.setActiveToolPresentation(enabled, mounted, true);
+            // OMP 19.7 replaced the forced-refresh argument (now an AbortSignal) with a head fold.
+            if (typeof session.forceHeadFold === "function") await session.forceHeadFold();
+            else await session.setActiveToolPresentation(enabled, mounted, true);
           }
           generation = next.generation;
         }

@@ -702,7 +702,9 @@ jobs:
           $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
           $hostBin = "$env:HOST_BUILD_DIR/bin/chudware.exe"
           $hostdBin = "$env:HOST_BUILD_DIR/bin/chudware-hostd.exe"
-          $browser = if ($env:CHANNEL -eq 'store') { @('--no-bundled-browser') } else { @() }
+          # Assigned inside the branch: `$x = if` unwraps the array and splats single letters.
+          $browser = @()
+          if ($env:CHANNEL -eq 'store') { $browser = @('--no-bundled-browser') }
           & $python -m services.installer.build_release --prepare-signing --payload-only @browser `
             --key-id $env:CHUDWARE_RELEASE_KEY_ID --version $env:RELEASE_VERSION --out $out `
             --host-bin $hostBin --hostd-bin $hostdBin `
