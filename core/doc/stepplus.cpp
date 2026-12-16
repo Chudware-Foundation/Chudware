@@ -369,14 +369,33 @@ static bool sync_parent_directory(const std::filesystem::path& path) {
 }
 
 // miniz's CFILE reader never owns its FILE*. Close both layers before replacing
-// a source archive: a CRT read handle otherwise denies deletion on Windows.
+// a source archive.
 struct NativeArchiveReader {
     mz_zip_archive zip{};
     std::FILE* stream = nullptr;
 
     bool open(const std::filesystem::path& path) {
 #if defined(_WIN32)
-        stream = _wfopen(path.c_str(), L"rb");
+        // Share delete: a publication renames its staged file over the archive and holds
+        // that handle (with DELETE access) until its directory sync and close. A CRT open
+        // shares only read and write, so it failed with a sharing violation in that window
+        // and a component load read as a missing part. With it, this read sees either the
+        // old or the new archive, and it no longer blocks a rename over the file.
+        const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return false;
+        const int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(handle),
+                                               _O_RDONLY | _O_BINARY);
+        if (descriptor < 0) {
+            CloseHandle(handle);
+            return false;
+        }
+        stream = _fdopen(descriptor, "rb");
+        if (!stream) {
+            _close(descriptor);
+            return false;
+        }
 #else
         stream = std::fopen(path.c_str(), "rb");
 #endif

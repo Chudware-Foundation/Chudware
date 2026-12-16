@@ -180,6 +180,20 @@ def _drain_in_process_tasks() -> None:
 atexit.register(_drain_in_process_tasks)
 
 
+def drain_in_process_tasks_within(seconds: float) -> bool:
+    """Run the exit drain for at most *seconds*; False when it is still running.
+
+    For exits that must not wait on the engine (the orphan watchdog). Its caller
+    then exits without the engine's static destructors: on Windows they would wait
+    for a write-back whose thread the exit has already ended.
+    """
+    drain = threading.Thread(target=_drain_in_process_tasks, name="chudware-engine-drain",
+                             daemon=True)
+    drain.start()
+    drain.join(seconds)
+    return not drain.is_alive()
+
+
 def _load() -> ctypes.CDLL:
     global _dll
     if _native_closing:

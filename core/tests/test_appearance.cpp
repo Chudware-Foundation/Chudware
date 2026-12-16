@@ -22,6 +22,16 @@
 #include <mutex>
 #include <thread>
 
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 #include <miniz.h>
 #include <nlohmann/json.hpp>
 #include <Standard_Version.hxx>
@@ -1817,6 +1827,28 @@ TEST_CASE("persisted assembly cache: a rebuilt component saves its build and the
     CHECK(reopened.at("cache_hit") == true);
     REQUIRE(doc_close(reopened.at("doc_id").get<std::string>()));
 }
+
+#if defined(_WIN32)
+TEST_CASE("a component opens while a build-state publication still holds the replaced file") {
+    // A publication renames its stage over the archive, then syncs the directory and
+    // closes the stage. Until that close its handle (write and delete access, read
+    // sharing) is open on the archive, and an assembly loading the part reads it then.
+    using namespace chudware::doc;
+    const auto id = make_box_doc();
+    AppearanceFiles files(id);
+    const auto path = files.dir / "published.step+";
+    doc_save(id, path.string());
+    const HANDLE publisher = CreateFileW(path.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES,
+                                         FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                         FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(publisher != INVALID_HANDLE_VALUE);
+    StepPlusDoc component;
+    CHECK_NOTHROW(component = stepplus_open_component(path.string()));
+    CHECK(component.doc.contains("features"));
+    CHECK_NOTHROW(stepplus_open(path.string()));
+    CloseHandle(publisher);
+}
+#endif
 
 TEST_CASE("a component cache refresh preserves an open part's next save but not external changes") {
     using namespace chudware::doc;
