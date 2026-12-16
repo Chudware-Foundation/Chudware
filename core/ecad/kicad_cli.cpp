@@ -5,6 +5,7 @@
 #include "ecad/kicad_libs.h"
 #include "ecad/ops.h"
 #include "ecad/session.h"
+#include "util/managed_tools.h"
 #include "util/subprocess.h"
 
 #include <algorithm>
@@ -81,12 +82,12 @@ struct TempDir {
     }
 };
 
-const kicad_libs::Install& require_install() {
-    // detect() is cached; keep a copy here so all fields remain valid after return.
-    static const kicad_libs::Install install = kicad_libs::detect();
+kicad_libs::Install require_install() {
+    kicad_libs::Install install = kicad_libs::detect();
     if (!install.found || install.cli.empty())
         throw OpError("kicad_unavailable",
-                      "KiCad CLI is unavailable. Install KiCad 10 or set CHUDWARE_KICAD_CLI.");
+                      chudware::platform::toolNotReady("KiCad", "KiCad CLI is unavailable. Install KiCad 10 or set CHUDWARE_KICAD_CLI.",
+                                                         "CHUDWARE_KICAD_CLI"));
     return install;
 }
 
@@ -563,7 +564,7 @@ json ecad_kicad_status() {
 }
 
 json ecad_kicad_check(const std::string& doc_id) {
-    const auto& install = require_install();
+    const auto install = require_install();
     Input input(doc_id);
     const fs::path report = input.scratch.path / "check.json";
     std::vector<std::string> args{input.pcb ? "pcb" : "sch", input.pcb ? "drc" : "erc",

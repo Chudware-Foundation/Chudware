@@ -19,6 +19,8 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from services.installer.tool_setup import not_ready, tools_root
+
 from ..print_safety import (UnsafePrintFile, atomic_print_output, validate_output_path,
                             validate_print_bytes, validate_print_filename)
 from .contract import SliceRefusal
@@ -102,7 +104,7 @@ def install_hint() -> str:
                 'scripts/provision_slicer.py --install.')
     expected = ('/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer' if platform.system() == 'Darwin' else
                 r'%ProgramFiles%\Prusa3D\PrusaSlicer\prusa-slicer-console.exe')
-    return f'Install PrusaSlicer 2.9.6 from {_DOWNLOAD} at {expected}.'
+    return not_ready('PrusaSlicer', f'Install PrusaSlicer 2.9.6 from {_DOWNLOAD} at {expected}.')
 
 
 def discover(environ=None) -> SlicerInstall | SliceRefusal:
@@ -128,7 +130,8 @@ def discover(environ=None) -> SlicerInstall | SliceRefusal:
         found = binary(explicit, None, 'env')
         if found:
             return found
-        return SliceRefusal('slicer_not_installed', install_hint(), f'Usable binary at CHUDWARE_SLICER_BIN={explicit}')
+        return SliceRefusal('slicer_not_installed', not_ready('PrusaSlicer', install_hint(), 'CHUDWARE_SLICER_BIN'),
+                            f'Usable binary at CHUDWARE_SLICER_BIN={explicit}')
     flatpak = shutil.which('flatpak', path=environ.get('PATH', os.defpath))
     if flatpak:
         for scope in ('user', 'system'):
@@ -153,6 +156,8 @@ def discover(environ=None) -> SlicerInstall | SliceRefusal:
     elif system == 'Windows':
         root = Path(environ.get('ProgramFiles', r'C:\Program Files')) / 'Prusa3D/PrusaSlicer'
         paths = [(root / 'prusa-slicer-console.exe', root / 'resources/profiles')]
+        managed = tools_root() / 'prusaslicer'
+        paths.append((managed / 'prusa-slicer-console.exe', managed / 'resources/profiles'))
     else:
         paths = [(Path('/usr/bin/prusa-slicer'), Path('/usr/share/PrusaSlicer/profiles'))]
     for path, profile_path in paths:

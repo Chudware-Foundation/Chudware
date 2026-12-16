@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -22,6 +24,11 @@
 #include "../core/sim_client.h"
 #include "sim_manager.h"
 #ifndef __EMSCRIPTEN__
+#include <chrono>
+
+#include <nlohmann/json.hpp>
+
+#include "util/managed_tools.h"
 #include "../update/updater.h"
 #include "web_capabilities.h"
 #endif
@@ -54,6 +61,70 @@ static std::string sbEllipsize(const std::string& s, float maxW) {
 static const char* kWsName[] = {"Model", "Drawing", "Simulate", "Electronics",
                                 "Manufacture", "PLM", "Parts Library", "AI",
                                 "Reverse Eng", "Firmware"};
+
+#ifndef __EMSCRIPTEN__
+// Background setup of the helper programs (services/installer/tool_setup.py). The process that
+// installs them writes the status file; the chip says what is being fetched, and a click
+// pauses or resumes it through the marker file that process watches.
+static void drawToolSetupChip(AppState& st) {
+    namespace fs = std::filesystem;
+    static double nextRead = 0.0;
+    static std::string text, details;
+    static bool paused = false;
+    static std::string step;
+    const double now = ImGui::GetTime();
+    const fs::path root = chudware::platform::managedToolsRoot();
+    const fs::path marker = root / "setup-off";
+    std::error_code ec;
+    if (now >= nextRead) {
+        nextRead = now + 1.0;
+        text.clear();
+        details.clear();
+        paused = fs::exists(marker, ec);
+        std::ifstream in(root / "setup-status.json", std::ios::binary);
+        const auto status = nlohmann::json::parse(in, nullptr, false);
+        if (status.is_object()) {
+            const std::string state = status.value("state", "");
+            const std::string current = state + std::to_string(status.value("number", 0));
+            if (!step.empty() && current != step) ++st.toolSetupSteps;
+            step = current;
+            const double age = std::chrono::duration<double>(
+                std::chrono::system_clock::now().time_since_epoch()).count() - status.value("updated", 0.0);
+            if (paused && (state == "installing" || state == "paused")) {
+                text = "Setup paused";
+                details = "Some features need programs that are not installed yet.\nClick to go on.";
+            } else if (state == "installing" && age < 1800.0) {
+                anim::requestFramesAt(1.0f);
+                const double total = status.value("total", 0.0);
+                const int percent = total > 0 ? static_cast<int>(status.value("received", 0.0) * 100.0 / total) : 0;
+                const std::string title = status.value("title", "");
+                text = "Setting up " + title + (percent < 100 ? " " + std::to_string(percent) + "%" : "");
+                details = "Chudware is downloading " + title + " from its official site (" +
+                          std::to_string(status.value("number", 1)) + " of " +
+                          std::to_string(status.value("count", 1)) +
+                          "). You can keep working.\nClick to pause.";
+            } else if (state == "incomplete") {
+                text = "Setup continues at the next start";
+                const nlohmann::json failed = status.value("failed", nlohmann::json::object());
+                for (const auto& [title, reason] : failed.items())
+                    details += title + ": " + (reason.is_string() ? reason.get<std::string>() : "") + "\n";
+                details += "Chudware tries again by itself.";
+            }
+        }
+    }
+    if (text.empty()) return;
+    const auto& pal = ui::palette;
+    ImGui::SameLine();
+    ImGui::TextColored(ImVec4(pal.consoleDim[0], pal.consoleDim[1], pal.consoleDim[2], 1), "|  %s",
+                       text.c_str());
+    if (!ImGui::IsItemHovered()) return;
+    ImGui::SetTooltip("%s", details.c_str());
+    if (text == "Setup continues at the next start" || !ImGui::IsItemClicked()) return;
+    if (paused) fs::remove(marker, ec);
+    else std::ofstream(marker).flush();
+    nextRead = 0.0;
+}
+#endif
 
 void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                    ImGuiWindowFlags hostFlags) {
@@ -136,6 +207,9 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                 workIsStartup ? "Modeling tools unlock when the engine is ready."
                               : "The viewport may lag until the operation completes.");
     }
+#ifndef __EMSCRIPTEN__
+    drawToolSetupChip(st);
+#endif
     // Embedded PLM control: current item's revision/lifecycle + a checkpoint/release popover,
     // reachable from every workspace (no-op in the PLM workspace and without a project).
     ui::drawPlmQuickChip(st);

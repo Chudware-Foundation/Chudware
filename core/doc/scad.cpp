@@ -9,6 +9,8 @@
 #include "doc/scad_projection.h"
 #include "doc/native_policy.h"
 #include "util/expr.h"
+#include "util/managed_tools.h"
+#include "util/platform_paths.h"
 #include "util/scad_process.h"
 #include "util/sha256.h"
 
@@ -591,7 +593,7 @@ std::string executable_source(const Project& p, const std::map<std::string,doubl
     return out.str();
 }
 std::string discover_executable() {
-    const char* configured = std::getenv("CHUDWARE_OPENSCAD_BIN");
+    const std::string configured = platform::environmentUtf8("CHUDWARE_OPENSCAD_BIN");
     auto executable = [](const fs::path& p) {
         std::error_code ec; if (!fs::is_regular_file(p, ec) || ec) return false;
 #ifdef _WIN32
@@ -600,18 +602,17 @@ std::string discover_executable() {
         return ::access(p.c_str(), X_OK) == 0;
 #endif
     };
-    if (configured && *configured) {
+    if (!configured.empty()) {
         fs::path p = fs::u8path(configured);
         if (!executable(p)) return {};
         return native_policy::path_utf8(fs::absolute(p));
     }
-    const char* env = std::getenv("PATH"); if (!env) return {};
 #ifdef _WIN32
     constexpr char separator = ';'; const char* name = "openscad.exe";
 #else
     constexpr char separator = ':'; const char* name = "openscad";
 #endif
-    std::string path(env); std::size_t start = 0;
+    const std::string path = platform::environmentUtf8("PATH"); std::size_t start = 0;
     while (start <= path.size()) {
         auto end = path.find(separator, start); if (end == std::string::npos) end = path.size();
         if (end > start) { auto candidate = fs::u8path(path.substr(start, end-start)) / name; if (executable(candidate)) return native_policy::path_utf8(fs::absolute(candidate)); }
@@ -707,7 +708,7 @@ std::string cache_identity() {
 json capability() {
     auto exe = discover_executable();
     json result = {{"available",false},{"renderer_available",!exe.empty()},{"sandbox_available",false},{"executable",exe},{"version",""},{"geometry_fidelity","faceted"},{"history_recovered",false}};
-    if (exe.empty()) { result["error"] = "OpenSCAD not found; install OpenSCAD or set CHUDWARE_OPENSCAD_BIN to its executable"; return result; }
+    if (exe.empty()) { result["error"] = chudware::platform::toolNotReady("OpenSCAD", "OpenSCAD not found; install OpenSCAD or set CHUDWARE_OPENSCAD_BIN to its executable", "CHUDWARE_OPENSCAD_BIN"); return result; }
     auto status = util::scad_process::capability(exe);
     result["sandbox_available"] = status.status == util::scad_process::Status::success;
     if (status.status != util::scad_process::Status::success) { result["error"] = status.diagnostics; return result; }

@@ -226,6 +226,7 @@ set(CHUDWARE_CORE_SOURCES
   src/core/doc_mirror.cpp
   ../services/worker/cpp_core.cpp
   ../core/util/config_secrets.cpp # credentials in config.json
+  ../core/util/managed_tools.cpp  # the helper programs setup installs, on PATH
   ../core/util/platform_paths.cpp # executablePath(): one readlink/_NSGetExecutablePath/GetModuleFileNameW
   src/ui/feature_tree.cpp
   src/ui/feature_tree_nested.cpp # recursive cached referenced-part/assembly document tree
@@ -778,7 +779,8 @@ add_executable(test_command_capability
   tests/test_command_capability.cpp
   src/ui/ribbon_def.cpp)
 target_include_directories(test_command_capability PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 set_target_properties(test_command_capability PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_command_capability COMMAND test_command_capability)
@@ -1471,6 +1473,12 @@ add_custom_command(TARGET Chudware POST_BUILD
           "${CMAKE_CURRENT_SOURCE_DIR}/../core/data/materials/registry.json"
           "$<TARGET_FILE_DIR:Chudware>/assets/materials/registry.json"
   COMMENT "Copying the materials registry next to chudware.exe")
+# The pinned helper programs (core/util/managed_tools.cpp puts their folders on PATH).
+add_custom_command(TARGET Chudware POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${CMAKE_CURRENT_SOURCE_DIR}/../services/installer/tools.lock.json"
+          "$<TARGET_FILE_DIR:Chudware>/assets/tools.lock.json"
+  COMMENT "Copying the helper program list next to chudware.exe")
 # The native SolidWorks/Parasolid reader (core/doc/sldprt_native.cpp looks for <exe dir>/sldprt).
 add_custom_command(TARGET Chudware POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory

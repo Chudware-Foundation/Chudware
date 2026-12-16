@@ -121,12 +121,13 @@ def _sim_caps(params: dict) -> dict:
     del params
     caps: dict = {"ok": True}
     try:
+        from services.installer.tool_setup import not_ready
         from services.mcp import fea_advanced as fa
         ccx = fa.ccx_path()
         caps["ccx"] = {"found": bool(ccx), "path": ccx or "",
                        "hint": "" if ccx else
-                       "CalculiX (ccx) not on PATH — the legacy contact proxy needs it. "
-                       "Install ccx or set CHUDWARE_CCX."}
+                       "The legacy contact proxy needs CalculiX (ccx). "
+                       + not_ready("CalculiX", "Install ccx or set CHUDWARE_CCX.")}
     except Exception as e:  # noqa: BLE001
         caps["ccx"] = {"found": False, "path": "", "hint": f"fea_advanced unavailable: {e}"}
     try:

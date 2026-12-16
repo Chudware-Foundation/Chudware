@@ -360,6 +360,7 @@ TEST_CASE("Native R2000 DWG re-reads entities, layers and SAT text with LibreDWG
         sat.push_back('\n');
     }
     CHECK(sat == kSat);
+    in.close();  // Windows cannot delete an open file
     fs::remove_all(dir);
 }
 
@@ -417,5 +418,6 @@ TEST_CASE("Native R2000 DWG keeps a tilted circle's OCS extrusion") {
         CHECK_MESSAGE(t[220] == doctest::Approx(1.0), type);
         CHECK_MESSAGE(t[230] == doctest::Approx(0.0), type);
     }
+    in.close();  // Windows cannot delete an open file
     fs::remove_all(dir);
 }

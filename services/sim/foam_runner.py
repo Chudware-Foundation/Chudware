@@ -49,6 +49,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from services.installer.tool_setup import tools_root
+
 OnLine = Optional[Callable[[str], None]]
 
 
@@ -404,6 +406,7 @@ class NativeRunner(FoamRunner):
             b = Path(base)
             if b.exists():
                 roots += sorted(b.glob("blueCFD-Core*"))
+        roots.append(tools_root() / "openfoam")
         return roots
 
     def _discover(self) -> bool:
@@ -454,7 +457,9 @@ class NativeRunner(FoamRunner):
         args = args or []
         exe = app if app.lower().endswith(".exe") else app + ".exe"
         if np > 1:
-            argv = ["mpirun", "-np", str(np), exe, "-parallel", *args]
+            # The official Windows build brings Microsoft's mpiexec; blueCFD has an mpirun.
+            launcher = shutil.which("mpiexec", path=os.pathsep.join(self._bin_dirs)) or "mpirun"
+            argv = [launcher, "-n", str(np), exe, "-parallel", *args]
         else:
             argv = [exe, *args]
         try:
@@ -498,7 +503,7 @@ def get_runner(prefer: str = "native") -> Optional[FoamRunner]:
         except Exception:
             continue
     _CACHED = chosen
-    _CACHE_SET = True
+    _CACHE_SET = chosen is not None  # setup may still be installing it
     return chosen
 
 

@@ -348,9 +348,10 @@ def _run(cmd: list, timeout: float = 900.0) -> subprocess.CompletedProcess:
 def _ffmpeg() -> str:
     exe = shutil.which("ffmpeg")
     if not exe:
-        raise ValueError("render_animation needs ffmpeg on PATH to encode the film "
-                         "(the frames are rendered by the engine; only the container needs "
-                         "ffmpeg). Install ffmpeg and retry.")
+        from services.installer.tool_setup import not_ready
+
+        raise ValueError("render_animation needs ffmpeg to encode the film. "
+                         + not_ready("FFmpeg", "Install ffmpeg on PATH and retry."))
     return exe
 
 

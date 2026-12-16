@@ -19,7 +19,7 @@ tracked in [`contracts/license_debt.md`](contracts/license_debt.md).
 | system library | Provided by the operating system or package manager. The Linux AppImage may carry it in its bundled dependency closure. |
 | Python runtime package | Wheel installed into the Chudware Python runtime from `requirements.txt`; release builds compile these into the Python sidecars. |
 | downloaded at runtime | Fetched from upstream only when the user requests the feature. |
-| subprocess-only optional tool | Separate program that the user installs (or that a provisioning script installs into the user's own environment on request). Never distributed with Chudware. |
+| subprocess-only tool | Separate program that Chudware's setup downloads from its own project onto the user's computer, or that the user installs. Never distributed with Chudware. |
 | model weights downloaded on demand | Fetched only on explicit user request, or supplied by the user. Never bundled. |
 
 ## License files in this repository
@@ -212,43 +212,51 @@ the notices below, which the originals require. The full texts are in
 | GaussianSplats3D KSplat format algorithms (Mark Kellogg), https://github.com/mkkellogg/GaussianSplats3D | MIT | `services/formats/_splat_ksplat.py` |
 | Niantic SPZ (`affd0ecea7fbb4c265ee119475af7ee5b2997482`), https://github.com/nianticlabs/spz | MIT | `services/formats/_splat_spz.py` |
 
-## 7. Subprocess-only optional tools
+## 7. Subprocess-only tools
 
 Chudware drives the following separate programs through files, command-line arguments,
 standard streams or local sockets; it never links or imports them into its processes.
-They are user-installed unless a row explicitly notes a container OS package. The
-browser image installs ngspice as a separate Fedora executable, not in a Chudware
+Chudware does not distribute them. On Windows its setup downloads the programs marked
+"setup" from their own projects, at the versions, addresses and checksums pinned in
+`services/installer/tools.lock.json`, which also names each one's source code. The browser
+image installs ngspice as a separate Fedora executable, not in a Chudware
 binary. Each program retains its own license; copyleft obligations (GPL source offers,
 the AGPL network clause) apply to whoever distributes or hosts that program. Licenses
 below are as published upstream.
 
 | Tool | License (SPDX) | How it is obtained |
 |---|---|---|
-| PrusaSlicer 2.9.6 | AGPL-3.0-or-later | user install (Flathub per-user install on Linux); vendor profiles are read from the installed copy |
-| OpenMVS v2.4.0 | AGPL-3.0 | downloaded at runtime by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned), run as a subprocess; `OPENMVS_BIN` overrides |
-| CalculiX (`ccx`) | GPL-2.0-or-later | user install, `PATH` or `CHUDWARE_CCX` |
-| OpenFOAM | GPL-3.0-or-later | user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
-| LibreDWG `dwg2dxf` | GPL-3.0-or-later | `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.14 release on the user's machine |
-| ngspice | BSD-3-Clause with GPL-licensed parts | user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |
+| PrusaSlicer 2.9.6 | AGPL-3.0-only | setup on Windows, else user install (Flathub per-user install on Linux); vendor profiles are read from the installed copy |
+| OpenMVS v2.4.0 | AGPL-3.0 | setup on Windows, else downloaded at runtime by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned), run as a subprocess; `OPENMVS_BIN` overrides |
+| CalculiX (`ccx`) | GPL-2.0-or-later | setup on Windows, else user install, `PATH` or `CHUDWARE_CCX` |
+| OpenFOAM | GPL-3.0-or-later | setup on Windows, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user |
+| Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | setup on Windows, unpacked from the official OpenFOAM installer together with its EULA and notices |
+| LibreDWG `dwg2dxf` | GPL-3.0-or-later | setup on Windows; else `PATH`, or `scripts/provision_libredwg.py` builds the SHA-256-pinned 0.14 release on the user's machine |
+| ngspice | BSD-3-Clause with GPL-licensed parts | setup on Windows; else user install for desktop (`PATH` or `CHUDWARE_NGSPICE`); separate Fedora OS package in the browser image, with its package notices and source obligations |
 | pandoc | GPL-2.0-or-later | user install |
-| LibreOffice (headless) | MPL-2.0 | user install |
+| LibreOffice (headless) | MPL-2.0 | setup on Windows, else user install |
 | ODA File Converter | proprietary freeware | user install |
-| git | GPL-2.0-only | user install; optional accelerator for the PLM vault |
-| QEMU (`qemu-system-arm`) | GPL-2.0-only | user install |
-| Renode | MIT | user install |
-| probe-rs | MIT OR Apache-2.0 | user install |
-| esptool | GPL-2.0-or-later | user install |
-| arm-none-eabi GCC | GPL-3.0-or-later WITH GCC-exception-3.1 | user install |
+| git | GPL-2.0-only | setup on Windows, else user install; optional accelerator for the PLM vault |
+| QEMU (`qemu-system-arm`) | GPL-2.0-only | setup on Windows, else user install |
+| Renode | MIT | setup on Windows, else user install |
+| probe-rs | MIT OR Apache-2.0 | setup on Windows, else user install |
+| esptool | GPL-2.0-or-later | setup on Windows, else user install |
+| arm-none-eabi GCC | GPL-3.0-or-later WITH GCC-exception-3.1 | setup on Windows, else user install |
 | ESP-IDF | Apache-2.0 | user install |
-| arduino-cli | GPL-3.0-only | user install |
-| avrdude | GPL-2.0-or-later | user install |
-| OpenOCD | GPL-2.0-or-later | user install |
+| arduino-cli | GPL-3.0-only | setup on Windows, else user install |
+| avrdude | GPL-2.0-or-later | setup on Windows, else user install |
+| OpenOCD | GPL-2.0-or-later | setup on Windows, else user install |
 | clangd | Apache-2.0 WITH LLVM-exception | user install |
 | COLMAP | BSD-3-Clause | user install, `COLMAP_BIN` |
 | Meshroom / AliceVision | MPL-2.0 | user install, `MESHROOM_BIN` |
 | Brush v0.3.0 | Apache-2.0 | downloaded at runtime by `scripts/provision_reveng.py` from the upstream release (SHA-256 and source commit pinned) |
-| FFmpeg / ffprobe | LGPL-2.1-or-later or GPL, depending on build and codecs | optional user-installed executable on `PATH` for video metadata and decoding; not downloaded or bundled by this adapter |
-| llama.cpp `llama-server` | MIT | user install or user-provided runtime folder; Chudware does not download it |
+| FFmpeg / ffprobe | LGPL-2.1-or-later or GPL, depending on build and codecs | setup on Windows (an LGPL build), else a user-installed executable on `PATH`; video export, metadata and decoding |
+| llama.cpp `llama-server` | MIT | setup on Windows, else user install or user-provided runtime folder |
+| 7-Zip | LGPL-2.1-or-later AND BSD-3-Clause AND LicenseRef-unRAR-restriction | setup on Windows; unpacks the other downloads |
+| KiCad | GPL-3.0-or-later | setup on Windows, else user install |
+| OpenSCAD | GPL-2.0-or-later | setup on Windows, else user install |
+| CMake | BSD-3-Clause | setup on Windows, else user install |
+| Ninja | Apache-2.0 | setup on Windows, else user install |
 | Gmsh + GetDP, Elmer, Meep | GPL-2.0-or-later | detected only; no execution path exists yet |
 
 The openEMS and CSXCAD Python modules (GPL-3.0-or-later) are the one optional GPL component that

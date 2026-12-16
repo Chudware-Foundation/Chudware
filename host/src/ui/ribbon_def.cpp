@@ -10,6 +10,7 @@
 // Group order within a tab is declared in widgets/ribbon.cpp kTabGroupOrder, never by row order.
 #include "ribbon_def.h"
 #include "web_capabilities.h"
+#include "util/managed_tools.h"
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -1215,7 +1216,10 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
             return disabled("Study list is not current. Open Simulation to refresh or retry.");
     }
     if (id == "sim_new_contact" && c.contactCapabilityKnown && !c.contactCapabilityAvailable)
-        return disabled("Install CalculiX to create a contact study.");
+        {
+            static const std::string why = chudware::platform::toolNotReady("CalculiX", "Install CalculiX to create a contact study.");
+            return disabled(why.c_str());
+        }
     if (id == "sim_new_freqresp" && c.vibrationCapabilityKnown && !c.vibrationCapabilityAvailable)
         return disabled("Install the vibration post-processing solver.");
     if (id == "sim_new_thermal" && c.thermalCfdCapabilityKnown && !c.thermalCfdCapabilityAvailable)
@@ -1283,7 +1287,10 @@ CommandAvailability commandAvailability(const char* cmdId, const CommandContext&
                       "ecad_export_step", "ecad_to_3d", "ecad_kicad_open_sch",
                       "ecad_kicad_open_pcb", "ecad_kicad_open_project"})) {
         if (!c.kicadStatusKnown) return disabled("Checking KiCad installation.");
-        if (!c.kicadAvailable) return disabled("Install KiCad 10 to use this action.");
+        if (!c.kicadAvailable) {
+            static const std::string why = chudware::platform::toolNotReady("KiCad", "Install KiCad 10 to use this action.");
+            return disabled(why.c_str());
+        }
     }
     if ((id == "ecad_kicad_open_sch" && !c.kicadSchematicAvailable) ||
         (id == "ecad_kicad_open_pcb" && !c.kicadPcbAvailable) ||

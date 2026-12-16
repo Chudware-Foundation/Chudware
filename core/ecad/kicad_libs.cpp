@@ -1,6 +1,7 @@
 #include "ecad/kicad_libs.h"
 
 #include "ecad/kicad.h"
+#include "util/platform_paths.h"
 #include "util/subprocess.h"
 #include "util/thread_pool.h"
 
@@ -27,10 +28,8 @@ namespace {
 using nlohmann::json;
 namespace fs = std::filesystem;
 
-std::string env(const char* name) {
-    const char* value = std::getenv(name);
-    return value ? value : "";
-}
+// Every path held in a string here is UTF-8: it ends up in JSON and in process arguments.
+std::string env(const char* name) { return platform::environmentUtf8(name); }
 std::string lower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -67,11 +66,11 @@ std::string exe_name(const std::string& name) {
 std::string absolute_path(const fs::path& path) {
     std::error_code ec;
     auto p = fs::absolute(path, ec);
-    return (ec ? path : p).lexically_normal().string();
+    return (ec ? path : p).lexically_normal().u8string();
 }
 std::string find_on_path(const std::string& name) {
     if (name.empty()) return {};
-    const fs::path requested(name);
+    const fs::path requested = fs::u8path(name);
     if (requested.has_parent_path() || requested.is_absolute())
         return executable(requested) ? absolute_path(requested) : std::string();
 #ifdef _WIN32
@@ -82,7 +81,7 @@ std::string find_on_path(const std::string& name) {
     std::istringstream paths(env("PATH"));
     std::string part;
     while (std::getline(paths, part, separator)) {
-        fs::path candidate = fs::path(part.empty() ? "." : part) / name;
+        fs::path candidate = fs::u8path(part.empty() ? "." : part) / requested;
         if (executable(candidate)) return absolute_path(candidate);
 #ifdef _WIN32
         if (candidate.extension().empty()) {
@@ -99,9 +98,9 @@ std::vector<fs::path> default_bins() {
 #ifdef _WIN32
     std::vector<fs::path> roots;
     // LOCALAPPDATA/Programs is where KiCad's installer puts an "only for me" install.
-    if (!env("LOCALAPPDATA").empty()) roots.push_back(fs::path(env("LOCALAPPDATA")) / "Programs");
+    if (!env("LOCALAPPDATA").empty()) roots.push_back(fs::u8path(env("LOCALAPPDATA")) / "Programs");
     for (const char* variable : {"ProgramFiles", "ProgramFiles(x86)"})
-        if (!env(variable).empty()) roots.emplace_back(env(variable));
+        if (!env(variable).empty()) roots.push_back(fs::u8path(env(variable)));
     for (const fs::path& root : roots) {
         const fs::path base = root / "KiCad";
         std::error_code ec;
@@ -109,7 +108,7 @@ std::vector<fs::path> default_bins() {
         for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec))
             if (it->is_directory(ec)) versions.push_back(it->path());
         auto version_numbers = [](const fs::path& path) {
-            const std::string name = path.filename().string();
+            const std::string name = path.filename().u8string();
             std::vector<unsigned long> numbers;
             for (std::size_t i = 0; i < name.size();) {
                 if (!std::isdigit(static_cast<unsigned char>(name[i]))) { ++i; continue; }
@@ -121,7 +120,7 @@ std::vector<fs::path> default_bins() {
         };
         std::sort(versions.begin(), versions.end(), [&](const fs::path& a, const fs::path& b) {
             const auto av = version_numbers(a), bv = version_numbers(b);
-            return av != bv ? av > bv : a.string() > b.string();
+            return av != bv ? av > bv : a > b;
         });
         for (const auto& version : versions) bins.push_back(version / "bin");
         bins.push_back(base / "bin");
@@ -152,7 +151,7 @@ Install detect_uncached() {
     if (!cli_override.empty()) {
         result.cli = find_on_path(cli_override);
     } else if (!dir_override.empty()) {
-        const fs::path root(dir_override);
+        const fs::path root = fs::u8path(dir_override);
         for (const auto& p : {root / "bin" / exe_name("kicad-cli"),
                               root / exe_name("kicad-cli"),
                               root / "Contents" / "MacOS" / exe_name("kicad-cli")}) {
@@ -166,8 +165,8 @@ Install detect_uncached() {
                 if (executable(p)) { result.cli = absolute_path(p); break; }
             }
     }
-    const fs::path bin = result.cli.empty() ? fs::path() : fs::path(result.cli).parent_path();
-    const fs::path prefix = !dir_override.empty() ? fs::path(dir_override) : bin.parent_path();
+    const fs::path bin = result.cli.empty() ? fs::path() : fs::u8path(result.cli).parent_path();
+    const fs::path prefix = !dir_override.empty() ? fs::u8path(dir_override) : bin.parent_path();
     auto sibling = [&](const std::string& name) {
         const fs::path p = bin / exe_name(name);
         if (!bin.empty() && executable(p)) return absolute_path(p);
@@ -198,7 +197,7 @@ Install detect_uncached() {
 #endif
     auto data_dir = [&](const char* variable, const char* name) {
         const std::string override_dir = env(variable);
-        if (!override_dir.empty()) return absolute_path(override_dir);
+        if (!override_dir.empty()) return absolute_path(fs::u8path(override_dir));
         std::vector<fs::path> candidates;
         for (const auto& root : roots) {
             candidates.push_back(root / name);
@@ -394,7 +393,7 @@ std::string expanded(const std::string& uri, const Install& install) {
 }
 fs::path config_dir() {
 #ifdef _WIN32
-    return fs::path(env("APPDATA")) / "kicad" / "10.0";
+    return fs::u8path(env("APPDATA")) / "kicad" / "10.0";
 #elif defined(__APPLE__)
     return fs::path(env("HOME")) / "Library" / "Preferences" / "kicad" / "10.0";
 #else
@@ -414,7 +413,7 @@ std::map<std::string, FootprintCache> footprint_cache;
 struct RawCache { std::string path; Stamp stamp; json tree; } raw_cache;
 
 const std::vector<std::pair<std::string, std::string>>& table_entries(const fs::path& path) {
-    const std::string key = path.string();
+    const std::string key = path.u8string();
     const Stamp current = stamp(path);
     auto it = table_cache.find(key);
     if (it != table_cache.end() && it->second.stamp == current) return it->second.entries;
@@ -440,21 +439,21 @@ std::vector<Lib> collect_libraries(bool symbols) {
     fs::path global = config_dir() / filename;
     std::string scope = "user";
     if (!is_file(global)) {
-        global = install.template_dir.empty() ? fs::path() : fs::path(install.template_dir) / filename;
+        global = install.template_dir.empty() ? fs::path() : fs::u8path(install.template_dir) / filename;
         scope = "template";
     }
     std::map<std::string, Lib> merged;
     auto add_table = [&](const fs::path& path, const std::string& source) {
         for (const auto& [nickname, raw_uri] : table_entries(path)) {
             std::string uri = expanded(raw_uri, install);
-            fs::path p(uri);
+            fs::path p = fs::u8path(uri);
             if (p.is_relative() && uri.find("${") == std::string::npos &&
                 uri.find("$(") == std::string::npos) p = path.parent_path() / p;
-            merged[nickname] = Lib{nickname, p.lexically_normal().string(), source};
+            merged[nickname] = Lib{nickname, p.lexically_normal().u8string(), source};
         }
     };
     if (!global.empty()) add_table(global, scope);
-    if (!project_dir.empty()) add_table(fs::path(project_dir) / filename, "project");
+    if (!project_dir.empty()) add_table(fs::u8path(project_dir) / filename, "project");
     std::vector<Lib> result;
     for (auto& [name, lib] : merged) result.push_back(std::move(lib));
     return result;
@@ -532,7 +531,7 @@ json symbol_summary(const json& node, const std::string& name) {
                 {"prefix", prefix}, {"power", child(node, "power") != nullptr}};
 }
 std::shared_ptr<const SymbolCache> symbols_in_file(const std::string& path) {
-    const Stamp current = stamp(path);
+    const Stamp current = stamp(fs::u8path(path));
     {
         std::lock_guard<std::mutex> lock(cache_mutex);
         auto it = symbol_cache.find(path);
@@ -541,7 +540,7 @@ std::shared_ptr<const SymbolCache> symbols_in_file(const std::string& path) {
     auto entry = std::make_shared<SymbolCache>();
     entry->stamp = current;
     if (current.exists) {
-        const auto tree = parse_symbol_file(path, SymbolRead::Catalog);
+        const auto tree = parse_symbol_file(fs::u8path(path), SymbolRead::Catalog);
         if (tree) {
             const auto nodes = symbol_nodes(*tree);
             for (const auto& [name, node] : nodes) {
@@ -575,17 +574,17 @@ void visit_symbols(F&& visit) {
             visit(libs[i], name, summary);
 }
 const json* raw_symbol_tree(const std::string& path) {
-    const Stamp current = stamp(path);
+    const Stamp current = stamp(fs::u8path(path));
     if (!current.exists) return nullptr;
     if (raw_cache.path != path || !(raw_cache.stamp == current)) {
-        auto tree = parse_symbol_file(path, SymbolRead::Full);
+        auto tree = parse_symbol_file(fs::u8path(path), SymbolRead::Full);
         if (!tree) { raw_cache = {}; return nullptr; }
         raw_cache = RawCache{path, current, std::move(*tree)};
     }
     return &raw_cache.tree;
 }
 json footprint_info(const fs::directory_entry& file) {
-    const std::string key = file.path().string();
+    const std::string key = file.path().u8string();
     const Stamp current = stamp(file);
     {
         std::lock_guard<std::mutex> lock(cache_mutex);
@@ -642,10 +641,12 @@ Install detect() {
     std::lock_guard<std::mutex> lock(mutex);
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;
-    return cache.emplace(key, detect_uncached()).first->second;
+    Install install = detect_uncached();
+    if (install.cli.empty()) return install;  // setup may still be installing it
+    return cache.emplace(key, std::move(install)).first->second;
 }
 void set_project_dir(const std::string& dir) {
-    project_dir = dir.empty() ? std::string() : absolute_path(dir);
+    project_dir = dir.empty() ? std::string() : absolute_path(fs::u8path(dir));
 }
 std::optional<json> symbol_sexpr(const std::string& libid) {
     const auto [nickname, name] = split_id(libid);
@@ -666,7 +667,7 @@ std::optional<json> footprint_sexpr(const std::string& fpid) {
         name.find_first_of("/\\") != std::string::npos) return std::nullopt;
     std::lock_guard<std::mutex> lock(cache_mutex);
     for (const auto& lib : collect_libraries(false)) if (lib.nickname == nickname) {
-        auto tree = parse_file(fs::path(lib.uri) / (name + ".kicad_mod"));
+        auto tree = parse_file(fs::u8path(lib.uri) / fs::u8path(name + ".kicad_mod"));
         if (tree && tagged(*tree, "footprint")) return tree;
         return std::nullopt;
     }
@@ -706,12 +707,12 @@ json search_footprints(const std::string& query, int limit) {
     pool::shared().parallel_for(static_cast<int>(libs.size()), [&](int i) {
         const auto& lib = libs[i];
         std::error_code ec;
-        for (fs::directory_iterator it(lib.uri, ec), end; !ec && it != end; it.increment(ec)) {
+        for (fs::directory_iterator it(fs::u8path(lib.uri), ec), end; !ec && it != end; it.increment(ec)) {
             const fs::path path = it->path();
             if (path.extension() != ".kicad_mod" || !it->is_regular_file(ec)) continue;
             const json info = footprint_info(*it);
             if (!info.is_object()) continue;
-            const std::string name = path.stem().string();
+            const std::string name = path.stem().u8string();
             const std::string id = lib.nickname + ":" + name;
             const int ranking = score(needle, id, name, info.value("tags", std::string()),
                                       info.value("description", std::string()));

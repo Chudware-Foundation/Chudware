@@ -204,7 +204,7 @@ def test_run_openfoam_tunnel_clean_refusal_when_absent():
         pytest.skip("OpenFOAM is installed on this box; refusal path not reachable")
     from services.sim.openfoam import run_openfoam_tunnel
     stl = _sphere_stl(30.0, subdivisions=1)
-    with pytest.raises(RuntimeError, match="OpenFOAM is not available"):
+    with pytest.raises(RuntimeError, match="OpenFOAM is not (available|ready yet)"):
         run_openfoam_tunnel(stl, speed_mps=5.0, preset="coarse")
 
 

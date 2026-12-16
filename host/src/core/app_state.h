@@ -953,6 +953,9 @@ struct AppState {
     int         ecadRevision = -1;  // last known ECAD revision (optimistic-concurrency base)
     nlohmann::json ecadKicadStatus; // cached async installation probe
     bool        ecadKicadStatusKnown = false;
+    // Counts the helper programs that background setup has dealt with (status_bar.cpp), so that
+    // whoever found one missing looks again only then.
+    unsigned    toolSetupSteps = 0;
     bool        wantEcad = false;   // CHUDWARE_SHOT=ecad scripted scenario
     bool        ecadShotDone = false;
     int         wantFocusViewport = 0;      // frames to keep forcing the 3D Viewport tab forward

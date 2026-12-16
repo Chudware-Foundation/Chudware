@@ -6,6 +6,8 @@ It connects to the internet only for:
 
 - Update checks. Once a day Chudware asks GitHub whether a new version is available and downloads it if so. You can turn this off on the next page, or later in Chudware under File > About Chudware.
 
+- Helper programs. Setup downloads the separate free programs that some features use, such as KiCad, OpenFOAM, CalculiX, LibreOffice and PrusaSlicer, from their own projects' sites. This is a download of about 3 GB and takes about 11.4 GB of disk space. A silent install leaves it to Chudware, which does it in the background. The Microsoft Store version does it automatically when you first start it. You can pause it from the status bar.
+
 - The AI copilot runtime. Setup downloads Oh My Pi, a separate open-source program, from its publisher (omp.sh). It then checks for its own updates.
 
 - AI providers you set up. When you use the Copilot, your prompt and the project details it needs go to the provider you chose.

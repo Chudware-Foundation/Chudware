@@ -1,5 +1,7 @@
 #include "firmware/subprocess.h"
 
+#include "util/platform_paths.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -116,16 +118,15 @@ std::string resolve_executable(const std::string& name, const std::filesystem::p
 #ifndef _WIN32
         if (::access(path.c_str(), X_OK) != 0) return {};
 #endif
-        return path.string();
+        return path.u8string();
     };
     if (name.find('/') != std::string::npos
 #ifdef _WIN32
-        || name.find('\\') != std::string::npos || fs::path(name).is_absolute()
+        || name.find('\\') != std::string::npos || fs::u8path(name).is_absolute()
 #endif
-    ) return executable(fs::path(name));
-    const char* path_env = std::getenv("PATH");
-    if (!path_env) return {};
-    std::string_view paths(path_env);
+    ) return executable(fs::u8path(name));
+    const std::string path_env = platform::environmentUtf8("PATH");
+    const std::string_view paths(path_env);
 #ifdef _WIN32
     constexpr char separator = ';';
     // CreateProcess directly executes binaries, never a shell script implicitly.
@@ -140,7 +141,7 @@ std::string resolve_executable(const std::string& name, const std::filesystem::p
         if (!dir.empty()) {
 #ifdef _WIN32
             for (const auto ext : extensions) {
-                auto found = executable(fs::path(dir) / (name + std::string(ext)));
+                auto found = executable(fs::u8path(dir) / fs::u8path(name + std::string(ext)));
                 if (!found.empty()) return found;
             }
 #else

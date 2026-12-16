@@ -23,7 +23,7 @@ in `license_debt.md`.
 |---|---|---|
 | **in-process** | permissive (MIT, BSD, ISC, Zlib, BSL-1.0, Apache-2.0, PSF-style, public domain); MPL-2.0 for unmodified files | May be compiled in, statically linked, imported, vendored or bundled. Copyright and license notices are preserved and listed in `THIRD_PARTY_NOTICES.md`. |
 | **dynamic** | LGPL-2.1 / LGPL-3.0 (including the OCCT exception) | Shared library only, loaded at run time and replaceable by the user; never statically linked and never modified in-tree. Any distribution that ships the library carries its license text and a pointer to the corresponding upstream source. |
-| **subprocess** | GPL, AGPL, MPL, proprietary freeware, or any license above | Separate executable that a release ships beside Chudware, that a Chudware provisioning script installs on request, or that the user installs. Chudware communicates with it only through files, argv, stdio or a local socket; it is never linked or imported into a Chudware process. A release that ships one keeps it unmodified in its own directory, with its license text and, for copyleft tools, the complete corresponding source for that exact build published beside the release. |
+| **subprocess** | GPL, AGPL, MPL, proprietary freeware, or any license above | Separate executable that Chudware's setup downloads from the program's own project onto the user's computer (`services/installer/tools.lock.json`), or that the user already has. Chudware communicates with it only through files, argv, stdio or a local socket; it is never linked, imported or bundled into Chudware artifacts. |
 | **user-provisioned** | any, including use-restricted model licenses | Model weights, data or binaries that are downloaded only on explicit user action or supplied by the user. Never committed and never bundled. Use restrictions are surfaced to the user and recorded in `license_debt.md`. |
 | **excluded** | GPL or AGPL code in a Chudware process; non-commercial or research-only code or weights in a Chudware process or artifact; unknown provenance | Must not enter the tree, a shipped artifact, or a Chudware process. Any current exception is an open item in `license_debt.md`. |
 
@@ -34,9 +34,10 @@ Rules:
   cited in each row (`core/CMakeLists.txt`, `host/CMakeLists.txt`, `core/cmake/Provision*.cmake`,
   `scripts/fetch_cef_*`, `host/cmake/webview2.cmake`, `requirements.txt`, `services/agent/omp_runtime.py`, the
   provisioning descriptors); the row records the pinned version.
-- Releases are one-click and complete (`AGENTS.md`, "Releases"): a tool that a shipped
-  feature needs ships with the release when its license allows redistribution. This
-  supersedes earlier contract text saying that subprocess tools are never bundled.
+- Releases are one-click and complete (`AGENTS.md`, "Releases"): setup installs every
+  program a shipped feature needs, unmodified, from its own project's official download. The
+  lock file records each one's version, license, source and SHA-256. Earlier contract text
+  that leaves such a program to the user is superseded.
 - Copyleft code is never copied, ported, or reworded into the tree. Functionality also offered by
   GPL projects (KiCad, BOLTS, FreeCAD Path, CalculiX, LibreDWG, ...) is reimplemented clean-room
   from documented behaviour and public file formats only.
@@ -172,8 +173,9 @@ at run time are listed in the next table.
 ## External tools (subprocess only)
 
 These tools run as separate programs, never linked or imported into Chudware. Unless a
-row says otherwise, they are user-installed, discovered on `PATH` or through an
-environment variable, or provisioned into the user's environment on request; they
+row says otherwise, Chudware's setup downloads the ones in
+`services/installer/tools.lock.json` from their own projects during the install, and a copy
+the user already has (`PATH` or an environment variable) is used instead; they
 are not shipped in desktop artifacts. The browser container additionally installs
 ngspice as a separate Fedora OS package, retaining its package notices and source
 obligations. Absence of an optional tool degrades its feature with an actionable message.
@@ -181,28 +183,32 @@ The licenses below are those published by each upstream project.
 
 | tool | license | role | posture |
 |---|---|---|---|
-| OpenSCAD | GPL-2.0-or-later | SCAD rendering and import | separate user-installed executable, never linked or imported; `PATH` or `CHUDWARE_OPENSCAD_BIN`. Linux execution also requires bubblewrap and enabled user namespaces. Redistributors of OpenSCAD must satisfy its own license obligations. |
-| PrusaSlicer 2.9.6 (stock) | AGPL-3.0-or-later | FFF slicing for `slice_part` (`services/manufacturing/slicer/prusaslicer.py`); vendor profiles are read from the installed slicer, never copied into the repository | subprocess; user-installed (Flathub per-user install on Linux) |
-| CalculiX (`ccx`) | GPL-2.0-or-later | thermal and contact FEA tools (`services/mcp/fea_advanced.py`) and the V&V cross-check (`scripts/vv_benchmark.py`) | subprocess; `PATH` or `CHUDWARE_CCX`. Input decks are generated from Chudware geometry in the public Abaqus/CalculiX syntax; no CalculiX decks or templates are copied. Linear buckling uses Chudware's in-process Spectra solver, not CalculiX. |
-| OpenFOAM | GPL-3.0-or-later | accurate CFD and conjugate heat transfer backend (`services/sim/foam_runner.py`) | subprocess; user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user. Case files are plain OpenFOAM input dictionaries. |
-| ngspice | BSD-3-Clause with GPL-licensed parts (per upstream) | optional circuit-simulation backend for vendor `.SUBCKT` models (`services/installer/ngspice_backend.py`) | separate executable; `PATH` or `CHUDWARE_NGSPICE`. User-installed for desktop; installed as a Fedora OS package in the browser container, with package license/source obligations preserved. The native MNA solver (`core/sim/spice.cpp`) is the default. |
-| LibreDWG `dwg2dxf` 0.14 | GPL-3.0-or-later | DWG read and independent re-read of written DWG files | subprocess; `PATH`, else the per-user install that `scripts/provision_libredwg.py` builds from the SHA-256-pinned upstream release. DWG writing is Chudware's own encoder (`core/doc/dwg_write.cpp`). |
+| OpenSCAD | GPL-2.0-or-later | SCAD rendering and import | separate executable (setup on Windows, else user-installed), never linked or imported; `PATH` or `CHUDWARE_OPENSCAD_BIN`. Linux execution also requires bubblewrap and enabled user namespaces. Redistributors of OpenSCAD must satisfy its own license obligations. |
+| PrusaSlicer 2.9.6 (stock) | AGPL-3.0-only | FFF slicing for `slice_part` (`services/manufacturing/slicer/prusaslicer.py`); vendor profiles are read from the installed slicer, never copied into the repository | subprocess; setup on Windows, else user-installed (Flathub per-user install on Linux) |
+| CalculiX (`ccx`) | GPL-2.0-or-later | thermal and contact FEA tools (`services/mcp/fea_advanced.py`) and the V&V cross-check (`scripts/vv_benchmark.py`) | subprocess; setup on Windows, else `PATH` or `CHUDWARE_CCX`. Input decks are generated from Chudware geometry in the public Abaqus/CalculiX syntax; no CalculiX decks or templates are copied. Linear buckling uses Chudware's in-process Spectra solver, not CalculiX. |
+| OpenFOAM | GPL-3.0-or-later | accurate CFD and conjugate heat transfer backend (`services/sim/foam_runner.py`) | subprocess; setup on Windows, else user install, or `tools/provision_openfoam.py --install` creates a conda-forge environment for the user. Case files are plain OpenFOAM input dictionaries. |
+| Microsoft MPI redistributable | proprietary freeware (Microsoft MPI Redistributable EULA) | runs the Windows OpenFOAM solvers in parallel | subprocess; setup unpacks it from the official OpenFOAM installer that carries it, next to the solvers, with its EULA and third-party notices. Never in a Chudware artifact. |
+| ngspice | BSD-3-Clause with GPL-licensed parts (per upstream) | optional circuit-simulation backend for vendor `.SUBCKT` models (`services/installer/ngspice_backend.py`) | separate executable; setup on Windows, else `PATH` or `CHUDWARE_NGSPICE`; installed as a Fedora OS package in the browser container, with package license/source obligations preserved. The native MNA solver (`core/sim/spice.cpp`) is the default. |
+| LibreDWG `dwg2dxf` 0.14 | GPL-3.0-or-later | DWG read and independent re-read of written DWG files | subprocess; setup on Windows, else `PATH`, else the per-user install that `scripts/provision_libredwg.py` builds from the SHA-256-pinned upstream release. DWG writing is Chudware's own encoder (`core/doc/dwg_write.cpp`). |
 | ODA File Converter | proprietary freeware | DWG to DXF conversion for `services/formats/formats_dwg.py` via `ezdxf.addons.odafc` | subprocess; user-installed |
 | pandoc | GPL-2.0-or-later | markup conversion for deliverables | subprocess; `PATH` |
-| LibreOffice (headless) | MPL-2.0 | Office-to-PDF previews | subprocess; `PATH` |
-| git | GPL-2.0-only | optional `gc`/`repack` accelerator for the PLM vault | subprocess; `PATH`; absence falls back to pure dulwich |
-| Renode | MIT | firmware emulation | subprocess; `PATH`. The bundled platform descriptions are adapted from Renode (see [Code adapted into first-party files](#code-adapted-into-first-party-files)). |
-| QEMU (`qemu-system-arm`) | GPL-2.0-only | firmware emulation fallback | subprocess; `PATH` |
-| probe-rs | MIT OR Apache-2.0 | flash and debug | subprocess; `PATH` |
-| esptool | GPL-2.0-or-later | ESP32 flashing | subprocess; `PATH` |
-| arm-none-eabi GCC, ESP-IDF, arduino-cli, avrdude, OpenOCD | GPL-3.0-or-later WITH GCC-exception-3.1; Apache-2.0; GPL-3.0-only; GPL-2.0-or-later; GPL-2.0-or-later (per upstream) | firmware build, flash and debug toolchains (`core/firmware/provision.cpp`) | subprocess; user-installed |
+| LibreOffice (headless) | MPL-2.0 | Office-to-PDF previews | subprocess; setup on Windows, else `PATH` |
+| git | GPL-2.0-only | optional `gc`/`repack` accelerator for the PLM vault | subprocess; setup on Windows, else `PATH`; absence falls back to pure dulwich |
+| Renode | MIT | firmware emulation | subprocess; setup on Windows, else `PATH`. The bundled platform descriptions are adapted from Renode (see [Code adapted into first-party files](#code-adapted-into-first-party-files)). |
+| QEMU (`qemu-system-arm`) | GPL-2.0-only | firmware emulation fallback | subprocess; setup on Windows, else `PATH` |
+| probe-rs | MIT OR Apache-2.0 | flash and debug | subprocess; setup on Windows, else `PATH` |
+| esptool | GPL-2.0-or-later | ESP32 flashing | subprocess; setup on Windows, else `PATH` |
+| arm-none-eabi GCC, ESP-IDF, arduino-cli, avrdude, OpenOCD | GPL-3.0-or-later WITH GCC-exception-3.1; Apache-2.0; GPL-3.0-only; GPL-2.0-or-later; GPL-2.0-or-later (per upstream) | firmware build, flash and debug toolchains (`core/firmware/provision.cpp`) | subprocess; setup on Windows except ESP-IDF, else user-installed |
 | clangd | Apache-2.0 WITH LLVM-exception | language server for the firmware code panel | subprocess (JSON-RPC over stdio) |
 | COLMAP | BSD-3-Clause | photogrammetry alternative (`COLMAP_BIN`) | subprocess; user-installed |
 | Meshroom / AliceVision | MPL-2.0 | photogrammetry (`MESHROOM_BIN`) | subprocess; user-installed |
-| OpenMVS v2.4.0 | AGPL-3.0 | dense reconstruction (`OPENMVS_BIN`) | subprocess; downloaded on request by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned in `services/vision/reveng_provision.py`), never bundled or linked. Tracked in `license_debt.md`. |
+| OpenMVS v2.4.0 | AGPL-3.0 | dense reconstruction (`OPENMVS_BIN`) | subprocess; setup on Windows, else downloaded on request by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned in `services/vision/reveng_provision.py`), never bundled or linked. Tracked in `license_debt.md`. |
 | Brush v0.3.0 | Apache-2.0 | Gaussian-splat trainer for reverse engineering | subprocess; downloaded on request by `scripts/provision_reveng.py` from the upstream release (SHA-256 and source commit pinned in `services/vision/reveng_provision.py`) |
-| FFmpeg / ffprobe | LGPL-2.1-or-later or GPL, depending on the user-installed build and enabled codecs | optional video stream metadata, timing and decoding fallback | subprocess; user-installed on `PATH`, never downloaded or bundled by this adapter. The separate Windows OCCT FFmpeg DLL debt remains tracked in `license_debt.md` item 24. |
-| llama.cpp `llama-server` | MIT | local OpenAI-compatible model server | subprocess or user-run server; `services/installer/llamacpp.py` never downloads binaries |
+| FFmpeg / ffprobe | LGPL-2.1-or-later or GPL, depending on the user-installed build and enabled codecs | optional video stream metadata, timing and decoding fallback | subprocess; setup on Windows (an LGPL build), else user-installed on `PATH`. The separate Windows OCCT FFmpeg DLL debt remains tracked in `license_debt.md` item 24. |
+| llama.cpp `llama-server` | MIT | local OpenAI-compatible model server | subprocess or user-run server; setup on Windows |
+| 7-Zip | LGPL-2.1-or-later AND BSD-3-Clause AND LicenseRef-unRAR-restriction | unpacks setup's downloads | subprocess; setup on Windows |
+| KiCad | GPL-3.0-or-later | symbol, footprint and 3D libraries and `kicad-cli` (`core/ecad/kicad_cli.cpp`) | subprocess; setup on Windows, else user-installed |
+| CMake, Ninja | BSD-3-Clause; Apache-2.0 | firmware builds (`core/firmware/toolchains.cpp`) | subprocess; setup on Windows, else `PATH` |
 | LM Studio, Ollama, vLLM and other OpenAI-compatible servers | each under its own terms | user-run local model servers | external server reached over HTTP; no code incorporated |
 | Gmsh + GetDP, Elmer, Meep | GPL-2.0-or-later | EM solver adapters (`services/sim/em/adapters.py`) | detection only; any execution path must follow the reviewed linkage mode recorded in `license_debt.md` |
 

@@ -34,6 +34,11 @@ std::string mappedModulePath(const void* symbol);
 // programs cannot run anything inside it. Always false on other systems.
 bool packagedApp();
 
+// Environment variable `name` (ASCII) as UTF-8, or "" when unset. On Windows std::getenv
+// answers in the ANSI code page, which loses a user name outside it; build paths from this
+// with std::filesystem::u8path.
+std::string environmentUtf8(const char* name);
+
 // True while `pid` names a live, non-zombie process. pid <= 1 is always false:
 // no caller means init, and every caller here is asking about a peer it spawned
 // or recorded. A pid owned by another user counts as alive (kill(2) reports

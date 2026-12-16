@@ -167,10 +167,10 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — HIGH-FIDELITY OpenFOAM RANS (
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
   subprocesses (GPL isolation — never linked). The TRUSTWORTHY absolute Cd/Cl path (validated:
   sphere/cube land in the documented ±10-15%-class experiment bands, see tools/foam_validation.py)
-  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — detected automatically on Linux
-  (sourced env / system / user-space conda env), native Windows blueCFD, or WSL; if absent the
-  tool returns an honest {ok:false} with the provisioning command
-  (`python -m tools.provision_openfoam --install` — user-space on Linux, no sudo). Runs for
+  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — Chudware's setup installs it on
+  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
+  If absent the tool returns an honest {ok:false} with what to do (on Linux
+  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate to certify the chosen design.
