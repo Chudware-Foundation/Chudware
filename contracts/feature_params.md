@@ -1117,3 +1117,16 @@ Amends "Explicit queries and selectors":
   be rounded selects the latter; `data.fillet.seams_left_out` counts the others. So "the vertical
   edges" of a drilled block are its corners, not the seams of its holes. A query that matches only
   seams, and a selector naming one, still fail.
+
+## Solid loft sections (append-only, 2026-12-16)
+
+- `loft.refs.sections` follows pick order. Each entry selects one closed
+  sketch region or one planar face. A whole sketch with several material
+  regions needs an explicit region pick.
+- Each section must have the same number of holes. A single bore follows
+  the sections. Multiple bores match by nearest boundary center relative
+  to the outer boundary center, scaled by the outer perimeter. The match
+  must be unique at each step. Add an intermediate section or cut the
+  holes separately if positions are ambiguous.
+- Inner boundaries follow the same `ruled` setting as the outside. A loft
+  cut removes the wall of a hollow profile and leaves its core in place.

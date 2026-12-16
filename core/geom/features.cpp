@@ -4,8 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 
 #include <BRep_Tool.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
@@ -541,6 +544,8 @@ TopoDS_Shape loft_sections(const std::vector<TopoDS_Wire>& sections, bool ruled)
     BRepOffsetAPI_ThruSections mk(/*isSolid=*/Standard_True,
                                   /*ruled=*/ruled ? Standard_True : Standard_False,
                                   /*pres3d=*/1.0e-6);
+    // A section can belong to an existing body or a shared sketch checkpoint.
+    mk.SetMutableInput(Standard_False);
     for (const TopoDS_Wire& w : sections) {
         if (w.IsNull()) return TopoDS_Shape();
         mk.AddWire(w);
@@ -548,6 +553,95 @@ TopoDS_Shape loft_sections(const std::vector<TopoDS_Wire>& sections, bool ruled)
     mk.Build();
     if (!mk.IsDone()) return TopoDS_Shape();
     return mk.Shape();
+}
+
+TopoDS_Shape loft_profiles(const std::vector<TopoDS_Face>& sections, bool ruled) {
+    std::vector<TopoDS_Wire> outside;
+    std::vector<std::vector<TopoDS_Wire>> bores;
+    std::vector<gp_Vec> previous;
+    for (const auto& section : sections) {
+        const TopoDS_Wire outer = BRepTools::OuterWire(section);
+        if (outer.IsNull()) throw std::runtime_error("loft: section has no outer boundary");
+        std::vector<TopoDS_Wire> holes;
+        for (TopExp_Explorer ex(section, TopAbs_WIRE); ex.More(); ex.Next()) {
+            if (!ex.Current().IsSame(outer)) holes.push_back(TopoDS::Wire(ex.Current()));
+        }
+        if (outside.empty()) bores.resize(holes.size());
+        if (holes.size() != bores.size())
+            throw std::runtime_error("loft: all sections must have the same number of holes");
+        outside.push_back(outer);
+        if (holes.empty()) continue;
+        if (holes.size() == 1) {
+            bores.front().push_back(holes.front());
+            continue;
+        }
+
+        // Wire enumeration follows drawing order. Match holes by their position
+        // relative to the outer loop so a translation, taper or reordered sketch
+        // doesn't cross the bores. Reject ambiguous or non-bijective matches.
+        GProp_GProps boundary;
+        BRepGProp::LinearProperties(outer, boundary);
+        if (!(boundary.Mass() > 0)) throw std::runtime_error("loft: degenerate section");
+        std::vector<gp_Vec> positions;
+        for (const auto& hole : holes) {
+            GProp_GProps props;
+            BRepGProp::LinearProperties(hole, props);
+            positions.push_back(gp_Vec(boundary.CentreOfMass(), props.CentreOfMass()) /
+                                boundary.Mass());
+        }
+        std::vector<bool> used(holes.size());
+        std::vector<gp_Vec> ordered;
+        for (size_t i = 0; i < holes.size(); ++i) {
+            size_t match = i;
+            if (!previous.empty()) {
+                double best = std::numeric_limits<double>::infinity(), second = best;
+                for (size_t j = 0; j < holes.size(); ++j) {
+                    const double d = (positions[j] - previous[i]).SquareMagnitude();
+                    if (d < best) {
+                        second = best;
+                        best = d;
+                        match = j;
+                    } else if (d < second) {
+                        second = d;
+                    }
+                }
+                if (used[match] || second - best <= 1e-16 + 1e-9 * best)
+                    throw std::runtime_error("loft: ambiguous hole alignment between sections. "
+                                             "Add an intermediate section or cut the holes separately.");
+            }
+            used[match] = true;
+            ordered.push_back(positions[match]);
+            bores[i].push_back(holes[match]);
+        }
+        previous = std::move(ordered);
+    }
+
+    const TopoDS_Shape solid = loft_sections(outside, ruled);
+    if (solid.IsNull() || bores.empty()) return solid;
+
+    // A bore must be wholly inside the outer loft. A partial or overlapping
+    // subtraction can still return a valid shape with the wrong amount removed.
+    auto volume = [](const TopoDS_Shape& shape) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props, 1e-7);
+        return props.Mass();
+    };
+    std::vector<TopoDS_Shape> tools;
+    double removed = 0;
+    for (const auto& bore : bores) {
+        TopoDS_Shape tool = loft_sections(bore, ruled);
+        const double v = tool.IsNull() ? 0 : volume(tool);
+        if (!(v > 0) || !BRepCheck_Analyzer(tool).IsValid())
+            throw std::runtime_error("loft: could not build a closed inner profile");
+        tools.push_back(tool);
+        removed += v;
+    }
+    const TopoDS_Shape result = cut_many(solid, tools);
+    const double delta = result.IsNull() ? 0 : volume(solid) - volume(result);
+    if (!(delta > 0) || std::abs(delta - removed) > std::max(1e-6, removed * 1e-5) ||
+        !BRepCheck_Analyzer(result).IsValid())
+        throw std::runtime_error("loft: holes must stay inside the loft and clear of each other");
+    return result;
 }
 
 }  // namespace geom

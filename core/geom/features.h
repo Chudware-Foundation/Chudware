@@ -98,4 +98,8 @@ TopoDS_Shape sweep_profile(const TopoDS_Face& profile, const TopoDS_Wire& spine,
 // plain ThruSections path (guides/centerline/thin deferred).
 TopoDS_Shape loft_sections(const std::vector<TopoDS_Wire>& sections, bool ruled);
 
+// Loft an ordered set of planar faces, preserving corresponding through holes.
+// Reject mismatched or ambiguous holes before returning an incomplete solid.
+TopoDS_Shape loft_profiles(const std::vector<TopoDS_Face>& sections, bool ruled);
+
 }  // namespace geom

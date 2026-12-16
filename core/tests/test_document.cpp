@@ -7383,6 +7383,104 @@ TEST_CASE("op-path: two concentric circles extrude to an annular washer (untarge
     }
 }
 
+TEST_CASE("loft preserves the selected cross section, including inner contours") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "LoftSections").at("doc_id");
+    auto add = [&](const std::string& type, const json& params, const json& refs) {
+        return doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", type}, {"name", type},
+                {"params", params}, {"refs", refs}}}}
+        }), false);
+    };
+    auto sketch = [&](double z, const json& entities) {
+        const auto made = add("sketch", {{"offset", z}, {"entities", entities},
+                              {"constraints", json::array()}}, {{"plane", "plane.top"}});
+        REQUIRE_MESSAGE(made.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                        made.at("rebuild").dump());
+        return json{{"kind", "region"}, {"sketch", made.at("id_map").at("$0")}};
+    };
+    const json ring = json::array({circle("e1", 0, 0, 10), circle("e2", 0, 0, 4)});
+    const json pair = json::array({circle("e1", -8, 0, 2), circle("e2", 8, 0, 3)});
+    json sections;
+    double expected = 0;
+    bool ruled = false;
+    std::string mode = "boss", error;
+
+    SUBCASE("three ruled washer sections") {
+        ruled = true;
+        sections = {sketch(0, ring), sketch(15, ring), sketch(40, ring)};
+        expected = 40 * 84 * PI;
+    }
+    SUBCASE("cut leaves the center plug") {
+        add("cylinder", {{"radius", 16}, {"height", 40}, {"at", {0, 0, 20}}}, json::object());
+        mode = "cut";
+        sections = {sketch(5, ring), sketch(45, ring)};
+        expected = (40 * 256 - 35 * 84) * PI;
+    }
+    SUBCASE("holes drawn in reverse order") {
+        const json a = circle("e1", 0, 0, 10);
+        sections = {sketch(0, {a, circle("e2", -4, 0, 2), circle("e3", 4, 0, 2)}),
+                    sketch(40, {a, circle("e2", 4, 0, 2), circle("e3", -4, 0, 2)})};
+        expected = 40 * 92 * PI;
+    }
+    SUBCASE("second region of each sketch") {
+        sections = {sketch(0, pair), sketch(40, pair)};
+        for (auto& s : sections) s["index"] = 1;
+        expected = 40 * 9 * PI;
+    }
+    SUBCASE("whole sketch with multiple regions") {
+        sections = {sketch(0, pair), sketch(40, pair)};
+        error = "one closed region";
+    }
+    SUBCASE("missing inner profile") {
+        sections = {sketch(0, ring), sketch(40, json::array({ring[0]}))};
+        error = "same number of holes";
+    }
+    SUBCASE("ambiguous hole alignment") {
+        const json a = circle("e1", 0, 0, 10);
+        sections = {sketch(0, {a, circle("e2", -4, 0, 2), circle("e3", 4, 0, 2)}),
+                    sketch(40, {a, circle("e2", 0, 4, 2), circle("e3", 0, -4, 2)})};
+        error = "ambiguous hole alignment";
+    }
+    SUBCASE("a planar face of the first body") {
+        add("cylinder", {{"radius", 10}, {"height", 2}, {"at", {0, 0, 1}}}, json::object());
+        const json face = doc_query(doc, {{"of", "face"}, {"side", "top"}}).at("matches").at(0);
+        add("cylinder", {{"radius", 2}, {"height", 2}, {"merge", false},
+                         {"at", {40, 0, 1}}}, json::object());
+        sections = {face, sketch(42, json::array({ring[0]}))};
+        expected = (42 * 100 + 2 * 4) * PI;
+    }
+    SUBCASE("a drilled face retains its original owner and its new hole") {
+        add("cylinder", {{"radius", 10}, {"height", 2}, {"at", {0, 0, 1}}}, json::object());
+        add("cylinder", {{"radius", 4}, {"height", 4}, {"mode", "cut"},
+                         {"at", {0, 0, 1}}}, json::object());
+        const json face = doc_query(doc, {{"of", "face"}, {"side", "top"}}).at("matches").at(0);
+        sections = {face, sketch(42, ring)};
+        expected = 42 * 84 * PI;
+    }
+    SUBCASE("an ambiguous face query") {
+        add("cylinder", {{"radius", 10}, {"height", 2}}, json::object());
+        sections = {json{{"of", "face"}}, sketch(42, ring)};
+        error = "one planar face";
+    }
+    const auto result = add("loft", {{"mode", mode}, {"ruled", ruled}}, {{"sections", sections}});
+    const auto& status = result.at("rebuild").at("feature_status").back();
+    if (error.empty()) {
+        REQUIRE_MESSAGE(status.at("ok").get<bool>(), status.dump());
+        CHECK(doc_eval_mass(doc, 0).at("volume_mm3").get<double>() ==
+              doctest::Approx(expected).epsilon(1e-6));
+        const json check = doc_eval_check(doc, 0);
+        for (const auto& issue : check.at("issues")) {
+            CHECK(issue.at("severity") != "error");
+            CHECK(issue.at("kind") != "free_edges");
+        }
+    } else {
+        CHECK_FALSE(status.at("ok").get<bool>());
+        CHECK_MESSAGE(status.at("error").dump().find(error) != std::string::npos, status.dump());
+    }
+    doc_close(doc);
+}
+
 // A THIN-walled tube: its bore disc has a LARGER area than its wall, so "larger area" picked
 // the bore. Both the default centre pick and a pick on the wall must take the wall (HERC
 // BOM01a upper arm swept a 19 x 1.6 mm tube profile into a solid rod, 2026-11-15).

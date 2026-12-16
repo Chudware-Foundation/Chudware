@@ -530,3 +530,9 @@ assembly's folder with POSIX separators whenever the two share a folder
 save. Only a source on another drive, or one whose sole common ancestor is the filesystem
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
+
+## 30. Loft section contours (additive)
+
+The geometry key is `chudware-geomcache/27` with the OCCT version from §29.
+Older caches can contain a loft through the first loop of each sketch with
+every bore filled. A cache miss rebuilds the saved sections under §17.

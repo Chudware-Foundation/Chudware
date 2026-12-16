@@ -3984,9 +3984,17 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             eligible = before && sections != feat.end() && sections->is_array() &&
                        sections->size() >= 2 && standalone_solid() &&
                        after.tool_body_of.count(id) && after.feature_op_of.count(id);
-            if (eligible)
-                for (const json& section : *sections)
-                    if (!same_input(selector_owner_id(section))) eligible = false;
+            if (eligible) {
+                for (const json& section : *sections) {
+                    // A face can be modified by a later cut even when its
+                    // original owner is unchanged. Only reuse sketch sections.
+                    if ((section.is_object() && section.value("kind", std::string()) != "region") ||
+                        !same_input(selector_owner_id(section))) {
+                        eligible = false;
+                        break;
+                    }
+                }
+            }
             restore_solid = eligible;
         } else if ((type == "box" || type == "cylinder" || type == "sphere" ||
                     type == "cone" || type == "torus") &&
@@ -4973,26 +4981,39 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 st.ok = true;
 
             } else if (type == "loft") {
-                // Loft a solid through >= 2 section profiles (region selectors naming
-                // sketches). Each section -> its first face's outer wire -> ThruSections.
                 auto sit = feat.find("sections");
                 if (sit == feat.end() || !sit->is_array() || sit->size() < 2)
                     throw std::runtime_error("loft needs >= 2 sections");
-                std::vector<TopoDS_Wire> wires;
+                std::vector<TopoDS_Face> sections;
+                sections.reserve(sit->size());
                 for (const json& s : *sit) {
-                    const std::string sk = selector_owner_id(s);
-                    if (sk.empty())
-                        throw std::runtime_error("loft: malformed section selector");
-                    const SketchResult& src = require_sketch(results, sk, sk.c_str());
-                    if (src.faces.empty())
-                        throw std::runtime_error("loft: section '" + sk + "' has no face");
-                    TopoDS_Wire w = BRepTools::OuterWire(src.faces.front());
-                    if (w.IsNull())
-                        throw std::runtime_error("loft: section '" + sk + "' has no outer wire");
-                    wires.push_back(w);
+                    const std::string slot = "loft section " + std::to_string(sections.size() + 1);
+                    const std::string kind = s.is_object() ? s.value("kind", std::string()) : "";
+                    if (kind == "face" || chudware::doc::is_geom_query(s)) {
+                        std::string owner = selector_owner_id(s);
+                        if (consumed.count(owner)) {
+                            owner = live_owner_of(owner).second;
+                            if (owner.empty())
+                                throw std::runtime_error(slot + ": face no longer has a live body");
+                        }
+                        const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot.c_str())
+                            : require_solid(results, owner, slot.c_str());
+                        const auto picks = chudware::doc::resolve_face_picks(body, s, slot);
+                        if (!picks.dangling.empty()) throw std::runtime_error(picks.dangling.front());
+                        if (picks.faces.size() != 1 ||
+                            BRepAdaptor_Surface(picks.faces.front()).GetType() != GeomAbs_Plane)
+                            throw std::runtime_error(slot + ": select one planar face");
+                        sections.push_back(picks.faces.front());
+                    } else {
+                        if ((!kind.empty() && kind != "region") || selector_owner_id(s).empty())
+                            throw std::runtime_error(slot + ": select a sketch region or planar face");
+                        const auto faces = resolve_profile_faces(results, json{{"profile", s}});
+                        if (faces.size() != 1)
+                            throw std::runtime_error(slot + ": select one closed region in the sketch");
+                        sections.push_back(faces.front());
+                    }
                 }
-                const bool ruled = feat.value("ruled", false);
-                TopoDS_Shape solid = ::geom::loft_sections(wires, ruled);
+                TopoDS_Shape solid = ::geom::loft_profiles(sections, feat.value("ruled", false));
                 if (solid.IsNull())
                     throw std::runtime_error("loft produced an empty solid");
                 // Guard the silent-degenerate case: if every section sits on the SAME plane
