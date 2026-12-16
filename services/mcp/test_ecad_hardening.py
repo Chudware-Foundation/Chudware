@@ -364,7 +364,7 @@ def test_autoroute_overrun_returns_clean_message() -> None:
     finally:
         gate.set()
         jid = p.get("job_id")
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 60  # recovery snapshots of every open board come first
         while jid and time.monotonic() < deadline:
             drained = _get_job(jid)
             if drained.get("status") in ("done", "error"):
@@ -415,7 +415,7 @@ def test_simulate_overrun_returns_clean_message() -> None:
     finally:
         gate.set()
         jid = p.get("job_id")
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 60  # recovery snapshots of every open board come first
         while jid and time.monotonic() < deadline:
             drained = _get_job(jid)
             if drained.get("status") in ("done", "error"):
