@@ -487,8 +487,8 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
         # every resolved dep whose basename is NOT on the AppImage excludelist — glibc,
         # libstdc++/libgcc_s, the GL/X11 graphics-driver stack, and freetype/fontconfig/
         # harfbuzz stay host-provided (they interoperate with the host's fonts/drivers).
-        # AppRun prepends usr/lib to LD_LIBRARY_PATH, so presence is enough — no rpath
-        # patching. PORTABILITY: keeping glibc/libstdc++ host-provided means an AppImage
+        # AppRun prepends usr/lib to LD_LIBRARY_PATH; hostd and the engine also carry an
+        # rpath (below). PORTABILITY: keeping glibc/libstdc++ host-provided means an AppImage
         # built here (glibc 2.43) still needs host glibc >= 2.43; build on an older base
         # for broad distro coverage — a separate axis from OCCT bundling.
         EXCLUDELIST="$REPO/build/tools/excludelist"
@@ -555,6 +555,14 @@ if [ "$WITH_LIBCHUDWARE" = "1" ]; then
             done
             echo "==> $(basename "$lib"): FlexiBLAS replaced by the bundled $(basename "$OPENBLAS")"
         done
+
+        # hostd opens the verified engine through /proc/self/fd, where the engine's own $ORIGIN
+        # points nowhere. hostd's DT_RPATH covers that, and the bundled libraries need each
+        # other, so hostd also works when it is not started through AppRun. RUNPATH would not
+        # do: it is not inherited, and one on the engine hides hostd's. This also drops the
+        # build machine's paths.
+        patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/chudware-hostd"
+        patchelf --force-rpath --set-rpath '$ORIGIN' "$APPDIR/usr/lib/libchudware.so"
 
         # The build host's C++ runtime, in a directory of its own named after its version
         # (libstdc++.so.6.0.N). AppRun uses it only where the host's is not newer: the engine

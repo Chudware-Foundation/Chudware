@@ -11499,6 +11499,26 @@ TEST_CASE("dogfood: clockwise and counterclockwise arc-line loops report their r
     doc_close(d.doc);
 }
 
+TEST_CASE("a sketch offset given as an expression is read from the document's equations") {
+    // It was read from a destroyed temporary: sketch calls on such a sketch crashed or hung.
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "ExpressionOffset").at("doc_id");
+    const json made = doc_apply_ops(id, -1, json::array({
+        {{"op", "eq_set"}, {"name", "standoff"}, {"expr", "60"}},
+        {{"op", "eq_set"}, {"name", "plate_t"}, {"expr", "4"}},
+        {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"refs", {{"plane", "plane.top"}}},
+            {"params", {{"entities", json::array({line("e1", 0, 0, 10, 0)})},
+                        {"constraints", json::array()},
+                        {"offset", "standoff - plate_t / 2"}}}}}}}), false);
+    const std::string sketch = made.at("id_map").at("$2");
+    for (int i = 0; i < 20; ++i) {
+        const json overview = doc_sketch_overview(id, sketch);
+        CHECK(overview.at("plane_frame")[11].get<double>() == doctest::Approx(58.0));
+        CHECK(doc_sketch_health(id, sketch).contains("dof"));
+    }
+    doc_close(id);
+}
+
 TEST_CASE("dogfood: query plane is the historical back face and an unresolved plane errors") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "DogfoodBackPlane").at("doc_id");

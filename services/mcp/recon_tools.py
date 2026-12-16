@@ -1685,21 +1685,16 @@ def register_recon_tools(mcp: FastMCP) -> None:
             def apply_batch(label: str, ops: list) -> Optional[dict]:
                 """Checkpoint -> apply -> verify (eval_compare) -> keep or revert."""
                 try:
-                    ck = cb.call("doc_checkpoint", {"doc_id": new_doc}).get("checkpoint")
+                    ck = cb.call("doc_checkpoint", {"doc_id": new_doc})
                 except Exception:  # noqa: BLE001
                     ck = None
 
                 def revert() -> None:
-                    if ck:
-                        try:
-                            cb.call("doc_revert", {"doc_id": new_doc, "checkpoint": ck})
-                        except Exception:  # noqa: BLE001
-                            pass
+                    cb.revert_own_batch(new_doc, ck, r.get("revision"))
 
                 try:
                     r = cb.call("doc_apply_ops", {"doc_id": new_doc, "ops": ops})
-                except Exception as e:  # noqa: BLE001
-                    revert()
+                except Exception as e:  # noqa: BLE001 — a refused batch applied nothing
                     rejected.append({"batch": label, "reason": str(e)})
                     return None
                 ok, bad = _feature_ok(r)

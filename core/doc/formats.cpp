@@ -130,6 +130,10 @@
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <ShapeFix_Edge.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Sphere.hxx>
 #include <DESTEP_Parameters.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
 #include <Geom_BSplineCurve.hxx>
@@ -141,6 +145,7 @@
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include "util/exchange_init.h"
+#include "util/platform_paths.h"  // mappedModulePath: the plugins beside this module
 #include <IGESControl_Controller.hxx>
 #include <IGESControl_Reader.hxx>
 #include <IGESControl_Writer.hxx>
@@ -517,9 +522,13 @@ Lib3MF::PWrapper load_lib3mf() {
 #  else
     std::string dll_path = "lib3mf.so";
 #  endif
+    std::string module =
+        chudware::platform::mappedModulePath(reinterpret_cast<const void*>(&load_lib3mf));
     Dl_info info;
-    if (dladdr(reinterpret_cast<void*>(&load_lib3mf), &info) && info.dli_fname) {
-        std::filesystem::path dir = std::filesystem::path(info.dli_fname).parent_path();
+    if (module.empty() && dladdr(reinterpret_cast<void*>(&load_lib3mf), &info) && info.dli_fname)
+        module = info.dli_fname;
+    if (!module.empty()) {
+        std::filesystem::path dir = std::filesystem::path(module).parent_path();
         for (const char* name : {"lib3mf.so", "lib3mf.so.2", "lib3mf.2.dylib", "lib3mf.dylib"}) {
             std::filesystem::path beside = dir / name;
             if (std::filesystem::exists(beside)) { dll_path = beside.string(); break; }
@@ -1970,6 +1979,9 @@ std::filesystem::path this_module_dir() {
         buf.resize(buf.size() * 2);  // truncated: long path
     }
 #else
+    const std::string mapped =
+        chudware::platform::mappedModulePath(reinterpret_cast<const void*>(&this_module_dir));
+    if (!mapped.empty()) return std::filesystem::path(mapped).parent_path();
     Dl_info info;
     if (dladdr(reinterpret_cast<void*>(&this_module_dir), &info) && info.dli_fname)
         return std::filesystem::path(info.dli_fname).parent_path();
@@ -3854,30 +3866,166 @@ std::optional<ExportProvenance> read_step_provenance(const std::string& path) {
     return p;
 }
 
-bool step_pcurves_round_trip(const TopoDS_Shape& unit) {
-    bool sphere = false;
-    for (TopExp_Explorer ex(unit, TopAbs_FACE); ex.More() && !sphere; ex.Next())
-        sphere = BRepAdaptor_Surface(TopoDS::Face(ex.Current()), false).GetType() == GeomAbs_Sphere;
-    if (!sphere) return true;
-    auto volume = [](const TopoDS_Shape& shape) {
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(shape, props);
-        return props.Mass();
-    };
-    chudware::init_exchange_translators();
+namespace {
+
+bool spherical(const TopoDS_Face& face) {
+    return BRepAdaptor_Surface(face, false).GetType() == GeomAbs_Sphere;
+}
+
+GProp_GProps solid_props(const TopoDS_Shape& shape) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(shape, props);
+    return props;
+}
+
+double face_area(const TopoDS_Shape& face) {
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face, props);
+    return props.Mass();
+}
+
+// `shape` written to STEP with its parametric curves and read back; null when that fails.
+TopoDS_Shape step_round_trip(const TopoDS_Shape& shape) {
     STEPControl_Writer writer;
     quiet_step_writer(writer);
     DESTEP_Parameters params;
     params.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
-    if (writer.Transfer(unit, STEPControl_AsIs, params) != IFSelect_RetDone) return true;
+    if (writer.Transfer(shape, STEPControl_AsIs, params) != IFSelect_RetDone) return {};
     std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
-    if (writer.WriteStream(stream) != IFSelect_RetDone) return true;
+    if (writer.WriteStream(stream) != IFSelect_RetDone) return {};
     STEPControl_Reader reader;
-    if (reader.ReadStream("round_trip", stream) != IFSelect_RetDone) return false;
+    if (reader.ReadStream("round_trip", stream) != IFSelect_RetDone) return {};
     reader.TransferRoots();
-    const TopoDS_Shape back = reader.OneShape();
-    const double expected = volume(unit);
-    return !back.IsNull() && std::abs(volume(back) - expected) <= 1e-3 * std::abs(expected);
+    return reader.OneShape();
+}
+
+bool step_keeps_area(const TopoDS_Face& face, double area) {
+    const TopoDS_Shape back = step_round_trip(face);
+    return !back.IsNull() && std::abs(face_area(back) - area) <= 1e-3 * area;
+}
+
+bool step_keeps_solid(const TopoDS_Shape& solid, const GProp_GProps& expected) {
+    const TopoDS_Shape back = step_round_trip(solid);
+    if (back.IsNull()) return false;
+    const GProp_GProps props = solid_props(back);
+    const double volume = std::abs(expected.Mass());
+    return std::abs(props.Mass() - expected.Mass()) <= 1e-3 * volume &&
+           props.CentreOfMass().Distance(expected.CentreOfMass()) <= 1e-2 * std::cbrt(volume);
+}
+
+// The real boundary loops of a sphere face: its edges without the seam and the poles, which
+// only exist because of where the sphere's axis happens to point. Empty when a loop is open.
+std::vector<std::vector<TopoDS_Edge>> sphere_loops(const TopoDS_Face& face) {
+    std::vector<TopoDS_Edge> edges;
+    for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(ex.Current());
+        if (!BRep_Tool::Degenerated(edge) && !BRep_Tool::IsClosed(edge, face))
+            edges.push_back(edge);
+    }
+    std::vector<std::vector<TopoDS_Edge>> loops;
+    while (!edges.empty()) {
+        std::vector<TopoDS_Edge> loop{edges.front()};
+        edges.erase(edges.begin());
+        const TopoDS_Vertex start = TopExp::FirstVertex(loop.front(), true);
+        for (;;) {
+            const TopoDS_Vertex end = TopExp::LastVertex(loop.back(), true);
+            if (end.IsNull()) return {};
+            if (end.IsSame(start)) break;
+            const auto next = std::find_if(edges.begin(), edges.end(), [&](const TopoDS_Edge& e) {
+                return TopExp::FirstVertex(e, true).IsSame(end);
+            });
+            if (next == edges.end()) return {};
+            loop.push_back(*next);
+            edges.erase(next);
+        }
+        loops.push_back(std::move(loop));
+    }
+    return loops;
+}
+
+// Twice the vector area of a loop seen from `centre`.
+gp_Vec loop_area(const std::vector<TopoDS_Edge>& loop, const gp_Pnt& centre) {
+    constexpr int kSteps = 16;
+    std::vector<gp_Vec> points;
+    for (const TopoDS_Edge& edge : loop) {
+        const BRepAdaptor_Curve curve(edge);
+        double first = curve.FirstParameter(), last = curve.LastParameter();
+        if (edge.Orientation() == TopAbs_REVERSED) std::swap(first, last);
+        for (int i = 0; i < kSteps; ++i)
+            points.emplace_back(centre, curve.Value(first + (last - first) * i / kSteps));
+    }
+    gp_Vec area;
+    for (std::size_t i = 0; i < points.size(); ++i)
+        area += points[i].Crossed(points[(i + 1) % points.size()]);
+    return area;
+}
+
+// The same patch of sphere bounded by its real loops only, on an axis that runs through its
+// openings (one opening: an axis in the opening's plane), so no pole lies inside the patch.
+// STEP needs neither seam nor poles and the reader adds its own; as a B-rep face this is
+// incomplete, so it is only good for writing. Null when no axis survives the round trip.
+TopoDS_Face sphere_face_for_step(const TopoDS_Face& original, double area) {
+    const TopoDS_Face face = TopoDS::Face(original.Oriented(TopAbs_FORWARD));
+    const gp_Sphere sphere = BRepAdaptor_Surface(face).Sphere();
+    const auto loops = sphere_loops(face);
+    std::vector<gp_Vec> normals;
+    for (const auto& loop : loops) {
+        const gp_Vec normal = loop_area(loop, sphere.Location());
+        if (normal.Magnitude() > gp::Resolution()) normals.push_back(normal.Normalized());
+    }
+    std::vector<gp_Dir> axes;
+    if (normals.size() == 1) axes.push_back(gp_Ax2(gp_Pnt(), gp_Dir(normals[0])).XDirection());
+    if (normals.size() > 1 && (normals[0] - normals[1]).Magnitude() > 1e-6)
+        axes.emplace_back(normals[0] - normals[1]);
+    for (const gp_Vec& normal : normals) axes.emplace_back(normal);
+
+    for (const gp_Dir& axis : axes) {
+        TopoDS_Face candidate;
+        BRep_Builder builder;
+        builder.MakeFace(candidate,
+                         new Geom_SphericalSurface(gp_Ax3(sphere.Location(), axis),
+                                                   sphere.Radius()),
+                         BRep_Tool::Tolerance(face));
+        for (const auto& loop : loops) {
+            TopoDS_Wire wire;
+            builder.MakeWire(wire);
+            for (const TopoDS_Edge& edge : loop) builder.Add(wire, edge);
+            wire.Closed(true);
+            builder.Add(candidate, wire);
+            for (const TopoDS_Edge& edge : loop)
+                ShapeFix_Edge().FixAddPCurve(edge, candidate, false, Precision::Confusion());
+        }
+        candidate.Orientation(original.Orientation());
+        if (step_keeps_area(candidate, area)) return candidate;
+    }
+    return {};
+}
+
+}  // namespace
+
+StepUnit step_unit(const TopoDS_Shape& unit) {
+    bool sphere = false;
+    for (TopExp_Explorer ex(unit, TopAbs_FACE); ex.More() && !sphere; ex.Next())
+        sphere = spherical(TopoDS::Face(ex.Current()));
+    if (!sphere) return {unit, true};
+    chudware::init_exchange_translators();
+    const GProp_GProps expected = solid_props(unit);
+    if (step_keeps_solid(unit, expected)) return {unit, true};
+
+    // Work on a copy: the new faces add parametric curves to the edges they share.
+    const TopoDS_Shape copy = BRepBuilderAPI_Copy(unit, /*copyGeom=*/false).Shape();
+    BRepTools_ReShape reshape;
+    for (TopExp_Explorer ex(copy, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+        if (!spherical(face)) continue;
+        const double area = face_area(face);
+        if (step_keeps_area(face, area)) continue;
+        const TopoDS_Face replacement = sphere_face_for_step(face, area);
+        if (!replacement.IsNull()) reshape.Replace(face, replacement);
+    }
+    const TopoDS_Shape repaired = reshape.Apply(copy);
+    if (step_keeps_solid(repaired, expected)) return {repaired, true};
+    return {unit, false};
 }
 
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::string& path,
@@ -3929,8 +4077,9 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             params.InitFromStatic();
             const bool write_pcurves = params.WriteSurfaceCurMode;
             for (std::size_t i = 0; i < units.size(); ++i) {
-                params.WriteSurfaceCurMode = write_pcurves && step_pcurves_round_trip(units[i]);
-                if (w.Transfer(units[i], STEPControl_AsIs, params, i + 1 == units.size()) !=
+                const StepUnit unit = step_unit(units[i]);
+                params.WriteSurfaceCurMode = write_pcurves && unit.pcurves;
+                if (w.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
                     IFSelect_RetDone)
                     throw OpError("export_failed", "STEP writer: transfer failed", {{"format", fmt}});
             }

@@ -2491,18 +2491,59 @@ void remap_sheet_point(json& point, const std::array<double, 2>& before,
     point[1] = after[1] + axes[2] * u + axes[3] * v;
 }
 
+// Text height does not follow the view scale, so a label keeps its gap to the feature in paper
+// mm: pre-divide the gap by the ratio the remap is about to apply.
+void keep_label_gap(json& ann, double ratio) {
+    if (!is_xy(ann.value("pos", json()))) return;
+    const double px = ann["pos"][0].get<double>(), py = ann["pos"][1].get<double>();
+    if (is_xy(ann.value("center", json())) && ann.value("radius", 0.0) > 1e-9) {
+        // Diameter / radius leaders: the gap beyond the outermost concentric circle.
+        const double cx = ann["center"][0].get<double>(), cy = ann["center"][1].get<double>();
+        const double dist = std::hypot(px - cx, py - cy);
+        const double rim = std::max(ann.value("radius", 0.0), ann.value("rim", 0.0));
+        if (dist <= rim) return;
+        const double k = (rim + (dist - rim) / ratio) / dist;
+        ann["pos"] = json::array({cx + (px - cx) * k, cy + (py - cy) * k});
+        return;
+    }
+    const std::string type = ann.value("type", std::string());
+    if ((type != "linear_dim" && type != "aligned_dim") || !is_xy(ann.value("a", json())) ||
+        !is_xy(ann.value("b", json())))
+        return;
+    // Linear dimensions: the dimension line's offset across the measured direction.
+    const double ax = ann["a"][0].get<double>(), ay = ann["a"][1].get<double>();
+    const double bx = ann["b"][0].get<double>(), by = ann["b"][1].get<double>();
+    double nx = ay - by, ny = bx - ax;
+    if (type == "linear_dim") {
+        const bool horizontal = std::fabs(bx - ax) >= std::fabs(by - ay);
+        nx = horizontal ? 0.0 : 1.0;
+        ny = horizontal ? 1.0 : 0.0;
+    }
+    const double l = std::hypot(nx, ny);
+    if (l < 1e-9) return;
+    nx /= l;
+    ny /= l;
+    // Measured from the nearer pick, so a dimension on a stepped feature clears both of them.
+    const double off_a = (px - ax) * nx + (py - ay) * ny, off_b = (px - bx) * nx + (py - by) * ny;
+    const double off = std::fabs(off_a) < std::fabs(off_b) ? off_a : off_b;
+    const double shift = off / ratio - off;
+    ann["pos"] = json::array({px + nx * shift, py + ny * shift});
+}
+
 void remap_annotation(json& ann, const std::array<double, 2>& before,
                       const std::array<double, 2>& after, double ratio,
                       const std::array<double, 4>& axes) {
     if (!ann.is_object()) return;
+    if (ratio != 1.0) keep_label_gap(ann, ratio);
     for (const char* key : {"a", "b", "c", "d", "pos", "center", "vertex", "origin"})
         if (ann.contains(key)) remap_sheet_point(ann[key], before, after, ratio, axes);
     for (const char* key : {"line2", "points"})
         if (ann.contains(key) && ann[key].is_array())
             for (json& point : ann[key])
                 remap_sheet_point(point, before, after, ratio, axes);
-    if (ann.contains("radius") && ann["radius"].is_number())
-        ann["radius"] = ann["radius"].get<double>() * ratio;
+    for (const char* key : {"radius", "rim"})
+        if (ann.contains(key) && ann[key].is_number())
+            ann[key] = ann[key].get<double>() * ratio;
 }
 
 // Apply a scale / position / orientation / hidden-line change to one stored view and carry
@@ -4037,6 +4078,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
         ann["b"] = json::array({anchor.cx, anchor.cy});
         ann["center"] = json::array({anchor.cx, anchor.cy});
         ann["radius"] = round6(anchor.r);
+        if (reach > anchor.r) ann["rim"] = round6(reach);
         ann["model_radius"] = round6(anchor.r / scale);
         ann["closed"] = true;
         ann["value"] = round6(2.0 * anchor.r / scale);
@@ -4075,6 +4117,7 @@ int add_model_items(json& view, const json& geom, const std::string& units, DimL
                 pd["b"] = json::array({px, py});
                 pd["center"] = json::array({px, py});
                 pd["radius"] = round6(R);
+                if (centres[pci].rmax > R) pd["rim"] = round6(centres[pci].rmax);
                 pd["model_radius"] = round6(R / scale);
                 pd["closed"] = true;
                 pd["value"] = round6(2.0 * R / scale);

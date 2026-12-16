@@ -169,6 +169,8 @@ PDN-only sidecar `pdn.boardphys.json` carrying `schema`, `board`, empty
       "worst_drop": {"ref": "U2", "...": "same shape as drops[*]"},
       "max_j_a_mm2": 12.4, "j_limit_a_mm2": 30.0,
       "hotspots": [{"layer": "F.Cu", "x_mm": 21.3, "y_mm": 8.0, "j_a_mm2": 41.2}],
+      "hot_vias": [{"id": "v3", "name": "via v3", "at": [20.0, 8.0], "i_a": 2.1,
+                    "limit_a": 1.69, "j_a_mm2": 97.2}],
       "violations": ["<human-readable strings>"],
       "unknown_sinks": ["U9"],
       "i2r_map": {

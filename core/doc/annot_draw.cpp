@@ -1192,9 +1192,27 @@ json build_view_decorations(const json& view) {
             if (rd2(holder, "p", p)) pts.push_back(p);
         }
         if (pts.size() < 2) continue;
-        const P2 a = pts.front(), b = pts.back();
-        const P2 u = unit(sub(b, a));
+        const P2 u = unit(sub(pts.back(), pts.front()));
         if (len(u) < 1e-9) continue;
+        // A cut that runs past the outline carries its arrows and letters clear of it, whatever
+        // the view scale; a cut that stops inside the part keeps its ends.
+        const json bb = view.value("bbox", json(nullptr));
+        if (bb.is_array() && bb.size() == 4 && bb[0].is_number()) {
+            const double x0 = bb[0].get<double>(), y0 = bb[1].get<double>();
+            const double x1 = bb[2].get<double>(), y1 = bb[3].get<double>();
+            double lo = 1e300, hi = -1e300;
+            for (P2 q : {P2{x0, y0}, P2{x1, y0}, P2{x0, y1}, P2{x1, y1}}) {
+                lo = std::min(lo, dot(q, u));
+                hi = std::max(hi, dot(q, u));
+            }
+            const double CLEAR = 7.0;
+            const double ta = dot(pts.front(), u), tb = dot(pts.back(), u);
+            if (ta <= lo + 1e-3 && ta > lo - CLEAR)
+                pts.front() = add(pts.front(), mul(u, lo - CLEAR - ta));
+            if (tb >= hi - 1e-3 && tb < hi + CLEAR)
+                pts.back() = add(pts.back(), mul(u, hi + CLEAR - tb));
+        }
+        const P2 a = pts.front(), b = pts.back();
         // ISO 128-40: thin chain cutting plane, thick at its ends; arrows show the viewing
         // direction (sheet-left of a->b, flipped by `reverse`), letters beside the arrows.
         d.chain_poly(pts);

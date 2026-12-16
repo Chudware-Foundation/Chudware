@@ -41,6 +41,12 @@
 #include <GProp_GProps.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Pnt.hxx>
+#include <TopLoc_Location.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Vec.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Ax1.hxx>
 #include <miniz.h>
 
 #include "doc/assembly.h"
@@ -968,35 +974,52 @@ TEST_CASE("a fused cable keeps its volume through STEP export and the saved geom
     const std::vector<gp_Pnt> path = {
         {-41.48, -55.5, 42.7}, {-41.48, -55.6, 55}, {-34, -60, 66.6}, {36, -59.9, 66.5},
         {50, -55, 57}, {104, -23, -13}, {120, -21.6, -20.5}, {215, -21.6, -21.5},
-        {232, -13, -29.05}};
-    TopoDS_Shape cable;
-    auto add = [&](const TopoDS_Shape& s) {
-        cable = cable.IsNull() ? s : BRepAlgoAPI_Fuse(cable, s).Shape();
-    };
-    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
-        const gp_Ax2 axis(path[i], gp_Dir(gp_Vec(path[i], path[i + 1])));
-        add(BRepPrimAPI_MakeCylinder(axis, 1.9, path[i].Distance(path[i + 1])).Shape());
-        if (i + 2 < path.size()) add(BRepPrimAPI_MakeSphere(path[i + 1], 2.05).Shape());
-    }
+        {232, -13, -29.05}, {243, -3, -32.05}, {257, 0, -32.55}};
     auto volume = [](const TopoDS_Shape& s) {
         GProp_GProps props;
         BRepGProp::VolumeProperties(s, props);
         return props.Mass();
     };
-    const double expected = volume(cable);
-    REQUIRE(expected == doctest::Approx(3888.0).epsilon(1e-3));
-    CHECK_FALSE(chudware::doc::step_pcurves_round_trip(cable));
-    CHECK(chudware::doc::step_pcurves_round_trip(BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape()));
-
+    CHECK(chudware::doc::step_unit(BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape()).pcurves);
     const fs::path out = tmp("cable.step");
-    chudware::doc::export_bodies({cable}, out.string(), "step");
-    auto back = chudware::doc::import_bodies(out.string(), "step");
-    REQUIRE(back.size() == 1);
-    CHECK(volume(back[0].second) == doctest::Approx(expected).epsilon(1e-3));
+    // The order of the fuses decides which edges a patch gets, and with it what the reader does.
+    for (const bool spheres_last : {false, true}) {
+        for (std::size_t corners = 8; corners <= path.size(); ++corners) {
+            CAPTURE(spheres_last);
+            CAPTURE(corners);
+            std::vector<TopoDS_Shape> runs, joints;
+            for (std::size_t i = 0; i + 1 < corners; ++i) {
+                const gp_Ax2 axis(path[i], gp_Dir(gp_Vec(path[i], path[i + 1])));
+                (spheres_last ? runs : joints)
+                    .push_back(BRepPrimAPI_MakeCylinder(axis, 1.9, path[i].Distance(path[i + 1]))
+                                   .Shape());
+                if (i + 2 < corners)
+                    joints.push_back(BRepPrimAPI_MakeSphere(path[i + 1], 2.05).Shape());
+            }
+            runs.insert(runs.end(), joints.begin(), joints.end());
+            TopoDS_Shape cable = runs.front();
+            for (std::size_t i = 1; i < runs.size(); ++i)
+                cable = BRepAlgoAPI_Fuse(cable, runs[i]).Shape();
+            gp_Trsf placement;  // as an assembly component
+            placement.SetRotation(gp_Ax1(gp_Pnt(3, 4, 5), gp_Dir(1, 2, 3)), 0.7);
+            for (const TopoDS_Shape& body : {cable, cable.Moved(TopLoc_Location(placement))}) {
+                const double expected = volume(body);
+                REQUIRE(expected > 3600.0);
+                CHECK(chudware::doc::step_unit(body).pcurves);
 
-    std::ofstream(out, std::ios::binary) << chudware::doc::stepplus_geometry_step_bytes({cable});
-    back = chudware::doc::import_bodies(out.string(), "step");
-    REQUIRE(back.size() == 1);
-    CHECK(volume(back[0].second) == doctest::Approx(expected).epsilon(1e-3));
+                chudware::doc::export_bodies({body}, out.string(), "step");
+                auto back = chudware::doc::import_bodies(out.string(), "step");
+                REQUIRE(back.size() == 1);
+                CHECK(volume(back[0].second) == doctest::Approx(expected).epsilon(1e-3));
+
+                std::ofstream(out, std::ios::binary)
+                    << chudware::doc::stepplus_geometry_step_bytes({body});
+                back = chudware::doc::import_bodies(out.string(), "step");
+                REQUIRE(back.size() == 1);
+                CHECK(volume(back[0].second) == doctest::Approx(expected).epsilon(1e-3));
+                CHECK(volume(body) == doctest::Approx(expected));
+            }
+        }
+    }
     fs::remove(out);
 }

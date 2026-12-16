@@ -280,7 +280,7 @@ TEST_CASE("kicad: untrusted parse work has depth, node and file-byte ceilings") 
     CHECK_THROWS_WITH(sexpr_parse(std::string(4096, '(') + "a" + std::string(4096, ')')),
                       "KiCad depth limit exceeded");
     std::string wide = "(";
-    for (int i = 0; i < 1000000; ++i) wide += "a ";
+    for (int i = 0; i < 4000000; ++i) wide += "a ";
     wide += ")";
     CHECK_THROWS_WITH(sexpr_parse(wide), "KiCad node limit exceeded");
 

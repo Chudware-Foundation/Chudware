@@ -69,6 +69,14 @@ def copper_layer_ids(copper_layers: int) -> list[str]:
     return ["F.Cu", *inner, "B.Cu"]
 
 
+def via_copper_layers(via: dict, copper_ids: list[str]) -> list[str]:
+    """Every copper layer a via's barrel passes. KiCad names only the two end layers."""
+    ends = [i for i, lid in enumerate(copper_ids) if lid in (via.get("layers") or [])]
+    if not ends or via.get("type") == "through":
+        return list(copper_ids)
+    return copper_ids[ends[0]:ends[-1] + 1]
+
+
 def valid_layers(copper_layers: int) -> set[str]:
     return set(copper_layer_ids(copper_layers)) | TECH_LAYERS
 

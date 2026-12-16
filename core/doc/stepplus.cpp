@@ -1761,8 +1761,9 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
         // every transfer made an N-solid save O(N^2): a 3000-solid rover assembly spent
         // >95% of a 15+ minute save in Interface_Graph::Evaluate.
         for (std::size_t i = 0; i < units.size(); ++i) {
-            params.WriteSurfaceCurMode = step_pcurves_round_trip(units[i]);
-            if (writer.Transfer(units[i], STEPControl_AsIs, params, i + 1 == units.size()) !=
+            const StepUnit unit = step_unit(units[i]);
+            params.WriteSurfaceCurMode = unit.pcurves;
+            if (writer.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
                 IFSelect_RetDone)
                 return std::string();
         }

@@ -3,6 +3,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "ecad/drc.h"
 #include "ecad/dfm.h"
+#include "ecad/kicad.h"
 #include "ecad/schema.h"
 #include "ecad/session.h"
 #include "ecad/zonefill.h"
@@ -178,6 +179,15 @@ TEST_CASE("final zone fill survives response compilation and session state") {
     const json filled = ecad_fill_zones(id, nullptr, placed["revision"].get<long>());
     CHECK(filled["tree"]["zones"][0]["filled_polys"] == expected);
     CHECK(ecad_session_doc(id)["zones"][0]["filled_polys"] == expected);
+    CHECK(!filled.contains("warnings"));
+
+    b["outline"] = json{{"closed", true}, {"shapes", json::array({json{
+        {"type", "circle"}, {"center", json::array({50.0, 50.0})}, {"radius", 5.0}}})}};
+    const json moved = ecad_swap_doc(id, b, filled["revision"].get<long>(), json::array());
+    const json none = ecad_fill_zones(id, nullptr, moved["revision"].get<long>());
+    CHECK(none["fill_summary"]["zones_filled"] == 0);
+    REQUIRE(none["warnings"].size() == 1);
+    CHECK(none["warnings"][0].get<std::string>().find("has no copper") != std::string::npos);
     ecad_close(id);
 }
 
@@ -221,6 +231,20 @@ TEST_CASE("a pour keeps its clearance to circles boxes and segments and no more 
         poured["net_classes"]["default"]["clearance"] = 0.5 + 2.0 * res;
         CHECK(has_rule(run_drc(poured), "zone_clearance"));
     }
+}
+
+TEST_CASE("a pour keeps the larger class clearance of the copper it surrounds") {
+    json b = board();
+    b["net_classes"]["hv"] = json{{"clearance", 0.8}};
+    b["nets"][3]["class"] = "hv";
+    add_pad(b, pad("p1", "VCC", 0.0, 0.0, 1.0));
+    const json z = zone("z1", "GND", -4.0, -4.0, 4.0, 4.0);
+    b["zones"].push_back(z);
+    b["zones"][0]["filled_polys"] = fill_zone(b, z, 0.1);
+    REQUIRE(!b["zones"][0]["filled_polys"].empty());
+    CHECK(!has_rule(run_drc(b), "zone_clearance"));
+    b["net_classes"]["hv"]["clearance"] = 1.1;
+    CHECK(has_rule(run_drc(b), "zone_clearance"));
 }
 
 TEST_CASE("zone thermal clipping retains pad copper and all four spokes") {
@@ -398,6 +422,28 @@ TEST_CASE("net-class track width is a DRC minimum") {
                                   {"p2", json::array({5.0, 0.0})}});
 
     CHECK(has_rule(run_drc(b), "track_width"));
+}
+
+TEST_CASE("nets of different classes keep the larger class clearance") {
+    json b = board();
+    b["rules"]["clearance"] = 0.1;
+    b["net_classes"]["hv"] = json{{"clearance", 0.6}};
+    b["net_classes"]["fine"] = json{{"clearance", 0.05}};
+    b["nets"][0]["class"] = "hv";
+    b["nets"][1]["class"] = "fine";
+    b["nets"][2]["class"] = "fine";
+    const auto add = [&](const char* id, const char* net, double y) {
+        b["tracks"].push_back(json{{"id", id}, {"net", net}, {"layer", "F.Cu"}, {"width", 0.2},
+                                   {"kind", "segment"}, {"p1", json::array({0.0, y})},
+                                   {"p2", json::array({10.0, y})}});
+    };
+    add("t1", "A", 0.0);
+    add("t2", "B", 0.7);   // 0.5 mm of air
+    CHECK(has_rule(run_drc(b), "clearance"));
+    b["tracks"][1]["p1"][1] = b["tracks"][1]["p2"][1] = 0.85;
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
+    add("t3", "GND", 1.12);   // 0.07 mm between two nets of the 0.05 mm class
+    CHECK_FALSE(has_rule(run_drc(b), "clearance"));
 }
 
 TEST_CASE("net-class via diameter is a DRC minimum") {
@@ -831,4 +877,75 @@ TEST_CASE("an oval pad is as wide as it is, not as wide as it is long") {
     CHECK_FALSE(has_rule(run_drc(b), "clearance"));
     b["footprints"][0]["pads"][0]["angle"] = 90.0;  // now end-on, and overlapping
     CHECK(has_rule(run_drc(b), "clearance"));
+}
+
+TEST_CASE("a through via named by its end layers is copper on the inner layers too") {
+    json b = board();
+    b["stackup"]["copper_layers"] = 4;
+    json via{{"id", "v1"}, {"net", "A"}, {"at", json::array({5.0, 5.0})}, {"diameter", 0.6},
+             {"drill", 0.3}, {"layers", json::array({"F.Cu", "B.Cu"})}};
+    b["vias"].push_back(via);
+    b["tracks"].push_back(json{{"id", "t1"}, {"kind", "segment"}, {"net", "B"},
+                               {"layer", "In1.Cu"}, {"width", 0.25},
+                               {"p1", json::array({0.0, 5.0})}, {"p2", json::array({10.0, 5.0})}});
+    CHECK(has_rule(run_drc(b), "clearance"));
+    b["vias"][0]["layers"] = json::array({"In2.Cu", "B.Cu"});  // a blind via stops short of it
+    CHECK(!has_rule(run_drc(b), "clearance"));
+
+    b["tracks"].clear();
+    b["vias"][0] = via;
+    json plane = zone("z_gnd", "GND", 0.0, 0.0, 10.0, 10.0);
+    plane["layer"] = "In1.Cu";
+    b["zones"].push_back(plane);
+    CHECK(has_rule(run_drc(b), "zone_clearance"));
+    b["zones"][0]["filled_polys"] = fill_zone(b, plane, 0.1);
+    CHECK(!has_rule(run_drc(b), "zone_clearance"));  // the pour now keeps clear of the barrel
+
+    b["vias"][0]["net"] = "GND";
+    b["zones"][0]["filled_polys"] = fill_zone(b, plane, 0.1);
+    CHECK(!has_rule(run_drc(b), "zone_island"));  // and a via of its own net ties it in
+}
+
+TEST_CASE("pours a hair inside and outside the clearance are told apart") {
+    for (const double gap : {0.15, 0.25}) {
+        json b = board();
+        b["zones"].push_back(zone("z1", "GND", 0.0, 0.0, 10.0, 10.0));
+        b["zones"].push_back(zone("z2", "VCC", 10.0 + gap, 4.0, 14.0, 6.0));
+        CAPTURE(gap);
+        CHECK(has_rule(run_drc(b), "zone_clearance") == (gap < 0.2));
+    }
+}
+
+TEST_CASE("a KiCad outline with rounded corners closes, and its pour fills") {
+    const std::string source = R"((kicad_pcb (version 20240108) (generator "t")
+      (general (thickness 1.6)) (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+      (net 0 "") (net 1 "GND")
+      (gr_arc (start 0 2) (mid 0.585786 0.585786) (end 2 0) (layer "Edge.Cuts") (width 0.1))
+      (gr_line (start 2 0) (end 20 0) (layer "Edge.Cuts") (width 0.1))
+      (gr_line (start 20 0) (end 20 10) (layer "Edge.Cuts") (width 0.1))
+      (gr_line (start 20 10) (end 0 10) (layer "Edge.Cuts") (width 0.1))
+      (gr_line (start 0 10) (end 0 2) (layer "Edge.Cuts") (width 0.1))
+      (arc (start 5 5) (mid 6 4) (end 7 5) (width 0.2) (layer "F.Cu") (net 1))
+      (zone (net 1) (net_name "GND") (layer "B.Cu") (hatch edge 0.5)
+        (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes)
+        (polygon (pts (xy 0 0) (xy 20 0) (xy 20 10) (xy 0 10))))))";
+    const json b = kicad::import_kicad_pcb(source);
+    const json& corner = b["outline"]["shapes"][0];
+    CHECK(corner["radius"].get<double>() == doctest::Approx(2.0).epsilon(1e-5));
+    CHECK(std::abs(corner["a1"].get<double>() - corner["a0"].get<double>()) ==
+          doctest::Approx(90.0).epsilon(1e-4));
+    const json& track = b["tracks"][0];
+    CHECK(track["center"][0].get<double>() == doctest::Approx(6.0));
+    CHECK(track["center"][1].get<double>() == doctest::Approx(-5.0));
+    CHECK(std::abs(track["a1"].get<double>() - track["a0"].get<double>()) == doctest::Approx(180.0));
+
+    const json filled = fill_zone(b, b["zones"][0], 0.1);
+    REQUIRE(filled.size() == 1);
+    double area = 0.0;
+    for (std::size_t i = 0; i < filled[0].size(); ++i) {
+        const json &p = filled[0][i], &q = filled[0][(i + 1) % filled[0].size()];
+        area += p[0].get<double>() * q[1].get<double>() - q[0].get<double>() * p[1].get<double>();
+    }
+    CHECK(std::abs(area) / 2.0 > 170.0);  // 20 x 10 less the edge gap
+    CHECK(std::abs(area) / 2.0 < 200.0);
 }

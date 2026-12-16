@@ -50,6 +50,7 @@
 #include <gp_Pln.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepTools.hxx>
@@ -296,8 +297,11 @@ std::filesystem::path this_module_dir() {
       module = std::filesystem::path(buffer);
   }
 #else
+  module = chudware::platform::mappedModulePath(
+      reinterpret_cast<const void *>(&advisor_model_dir_complete));
   Dl_info info;
-  if (::dladdr(reinterpret_cast<void *>(&advisor_model_dir_complete), &info) !=
+  if (module.empty() &&
+      ::dladdr(reinterpret_cast<void *>(&advisor_model_dir_complete), &info) !=
           0 &&
       info.dli_fname != nullptr)
     module = std::filesystem::path(info.dli_fname);
@@ -3577,6 +3581,122 @@ bool sweep_plate(const FlatPlate &plate, double h, int order,
   return true;
 }
 
+// A cut through a thin rib can shave a strip off a loaded face even when
+// the mesh volume is accurate. On an orthogonal solid each face plane is a
+// grid plane, so one interior sample classifies a whole block.
+bool mesh_thin_steps(const LoadedModel &loaded, double h, int order,
+                     const pm::pipeline::ResolvedMeshSize &limits,
+                     pm::fea::NodalMesh &mesh) {
+  if (!loaded.model.cad || !loaded.model.cad->shape_handle()) return false;
+  const auto &shape =
+      *static_cast<const TopoDS_Shape *>(loaded.model.cad->shape_handle());
+  TopExp_Explorer solids(shape, TopAbs_SOLID);
+  if (!solids.More()) return false;
+  const TopoDS_Shape solid = solids.Current();
+  solids.Next();
+  if (solids.More()) return false;
+
+  const gp_Dir axes[] = {gp_Dir(1, 0, 0), gp_Dir(0, 1, 0), gp_Dir(0, 0, 1)};
+  std::vector<double> planes[3];
+  for (TopExp_Explorer it(solid, TopAbs_FACE); it.More(); it.Next()) {
+    const BRepAdaptor_Surface face(TopoDS::Face(it.Current()));
+    if (face.GetType() != GeomAbs_Plane) return false;
+    const gp_Pln plane = face.Plane();
+    const gp_Dir normal = plane.Axis().Direction();
+    int axis = 0;
+    while (axis < 3 && !normal.IsParallel(axes[axis], 1e-10)) ++axis;
+    if (axis == 3) return false;
+    planes[axis].push_back(plane.Location().Coord(axis + 1));
+  }
+
+  const double pitch = h / std::sqrt(3.0);
+  auto divisions = [pitch](double span) { return std::max(2.0, std::ceil(span / pitch)); };
+  bool thin = false;
+  size_t blocks = 1;
+  double count[3] = {};
+  for (int d = 0; d < 3; ++d) {
+    auto &p = planes[d];
+    std::sort(p.begin(), p.end());
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    if (p.size() < 2) return false;
+    // Bound both the classifier work and the aspect ratio. Very close
+    // cuts need a local, graded fill rather than a domain-wide layer.
+    if (p.size() - 1 > 2048 / blocks) return false;
+    blocks *= p.size() - 1;
+    for (size_t i = 1; i < p.size(); ++i) {
+      const double span = p[i] - p[i - 1];
+      if (span < pitch / 3) return false;
+      if (p.size() > 2 && span < h) thin = true;
+      count[d] += divisions(span);
+    }
+  }
+  if (!thin) return false;
+  // A consistent six-tet split places every quadratic node on the half
+  // grid. Budget the entire box before allocating, including empty cells.
+  const double elements = 6 * count[0] * count[1] * count[2];
+  const double nodes = (order * count[0] + 1) * (order * count[1] + 1) *
+                       (order * count[2] + 1);
+  if (!(elements <= limits.element_ceiling && 3 * nodes <= limits.dof_ceiling &&
+        10 * elements <= std::numeric_limits<int>::max() &&
+        nodes <= std::numeric_limits<int>::max())) return false;
+
+  std::vector<double> coords[3];
+  std::vector<size_t> start[3];
+  for (int d = 0; d < 3; ++d) {
+    const auto &p = planes[d];
+    coords[d].push_back(p.front());
+    start[d].push_back(0);
+    for (size_t i = 1; i < p.size(); ++i) {
+      const int n = static_cast<int>(divisions(p[i] - p[i - 1]));
+      for (int j = 1; j < n; ++j)
+        coords[d].push_back(p[i - 1] + (p[i] - p[i - 1]) * j / n);
+      coords[d].push_back(p[i]);
+      start[d].push_back(coords[d].size() - 1);
+    }
+  }
+
+  const size_t nx = coords[0].size(), ny = coords[1].size();
+  std::vector<uint32_t> ids(nx * ny * coords[2].size(), UINT32_MAX);
+  auto at = [&](size_t x, size_t y, size_t z) {
+    auto &id = ids[(z * ny + y) * nx + x];
+    if (id == UINT32_MAX) {
+      id = static_cast<uint32_t>(mesh.nodes.size());
+      mesh.nodes.emplace_back(coords[0][x], coords[1][y], coords[2][z]);
+    }
+    return id;
+  };
+  BRepClass3d_SolidClassifier classifier(solid);
+  double volume = 0;
+  for (size_t k = 1; k < planes[2].size(); ++k)
+    for (size_t j = 1; j < planes[1].size(); ++j)
+      for (size_t i = 1; i < planes[0].size(); ++i) {
+        const double dx = planes[0][i] - planes[0][i - 1];
+        const double dy = planes[1][j] - planes[1][j - 1];
+        const double dz = planes[2][k] - planes[2][k - 1];
+        classifier.Perform(gp_Pnt(planes[0][i] - dx / 2, planes[1][j] - dy / 2,
+                                  planes[2][k] - dz / 2), 1e-7);
+        if (classifier.State() == TopAbs_OUT) continue;
+        if (classifier.State() != TopAbs_IN) return false;
+        volume += dx * dy * dz;
+        for (size_t z = start[2][k - 1]; z < start[2][k]; ++z)
+          for (size_t y = start[1][j - 1]; y < start[1][j]; ++y)
+            for (size_t x = start[0][i - 1]; x < start[0][i]; ++x) {
+              // Walk the six neighbors of the body diagonal. Adjacent
+              // cells split their common face along the same diagonal.
+              const auto a = at(x, y, z), b = at(x + 1, y + 1, z + 1);
+              const uint32_t ring[] = {
+                  at(x + 1, y, z), at(x + 1, y + 1, z), at(x, y + 1, z),
+                  at(x, y + 1, z + 1), at(x, y, z + 1), at(x + 1, y, z + 1)};
+              for (int r = 0; r < 6; ++r)
+                mesh.elements.push_back({pm::fea::ElementType::kTet4,
+                                         {a, b, ring[r], ring[(r + 1) % 6]}});
+            }
+      }
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(solid, props);
+  return volume > 0 && std::abs(props.Mass() - volume) < 1e-8 * volume;
+}
+
 // A later adaptive pass still starts from the fitted section. Refine the
 // cells near the error marks on that background, without switching back to
 // a lattice with different rims. The hard interface-size contract keeps
@@ -3670,6 +3790,15 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
                                   ? "swept circular plate with conforming rims"
                                   : "swept rectangular plate with conforming bore";
         return swept;
+      }
+    }
+    if (!options.local_refine.active()) {
+      pm::pipeline::VolumeMeshOutput fitted;
+      if (mesh_thin_steps(loaded, h, options.order, resolved, fitted.mesh)) {
+        adapt_plate(effective_field, h, options.order, resolved,
+                    loaded.model.surface, fitted.mesh);
+        fitted.mesher_note = "orthogonal grid fitted to thin walls";
+        return fitted;
       }
     }
     if (options.local_refine.active())

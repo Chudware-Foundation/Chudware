@@ -55,18 +55,26 @@ ENGINEERING METADATA (contract: contracts/ecad/boardphys.md):
   Never invent power/thermal numbers — read them from ecad_status/boardphys, and add
   overrides with a source note.
 
+BOARD HOUSE AND MATERIAL SPECS (do this before routing):
+  ecad_set_board_specs(fab, layers, layer_roles, solder_mask, etch_mm, roughness_um, coated)
+      fab='jlcpcb' | 'oshpark' | {limits in mm}: tightens the board rules to the house, so
+      ecad_run_drc enforces its spacing and ecad_run_dfm its width, via, ring and hole
+      aspect-ratio limits. layers={'pp1': {'er': 4.05, 'loss_tangent': 0.02}} and the rest
+      feed every impedance solve. Use published figures only.
+
 CONTROLLED IMPEDANCE (stackup advisor + checkers):
   ecad_stackup_solve(copper_layers, targets, profile, net_map)
-      Inverts the validated IPC-2141A models (microstrip outer / stripline inner) over a
-      canned FAB PROFILE (real dielectric menus: 'jlc_4layer_7628' — validated against
+      Solves trace widths with a 2D field solver (solder mask, etch and the real reference
+      planes included) over a canned FAB PROFILE ('jlc_4layer_7628' — validated against
       JLCPCB's published JLC04161H-7628 stackup — 'jlc_6layer_3313', 'generic_2layer',
-      or 'auto'). Returns layer order + prepreg/core heights + reference planes AND the
+      or 'auto') or your own stackup passed as an object. Returns layer order + prepreg/core heights + reference planes AND the
       trace width / diff-pair gap per target; with an active board it REPLACES the board
       stackup and writes each target as a net class (track_width, diff_gap, via dims) —
       exactly what ecad_autoroute and ecad_run_drc read. Infeasible targets fail honestly
       naming the binding constraint (min_trace / max_trace / min_space).
-  ecad_check_impedance(net, target)          read back a routed trace's Z0 vs target
-  ecad_check_diff_impedance(net_p, net_n)    differential pair Z_diff + intra-pair skew
+  ecad_check_impedance(net, target, freq_ghz)   Z0 of EVERY routed segment vs target, loss
+  ecad_check_diff_impedance(net_p, net_n)    Z_diff along the whole pair + intra-pair skew
+      Both pass only with a filled plane zone under the trace.
 
 WORKED EXAMPLE — 4-layer USB board with 50R single-ended + 90R differential:
     ecad_new_pcb('usbboard')
@@ -80,15 +88,16 @@ WORKED EXAMPLE — 4-layer USB board with 50R single-ended + 90R differential:
       -> sig50: w=0.350 mm microstrip on F.Cu;  usb90: w=0.260 mm, gap=0.150 mm
       -> net classes 'sig50'/'usb90' written; USB_DP/USB_DN assigned to 'usb90'
     ecad_autoroute()          # routes those nets at the solved width/gap
-    ecad_check_impedance('USB_DP', target=45)   # per-line odd-mode sanity read
+    # pour + fill the GND plane on In1.Cu (ecad_add_zone, ecad_fill_zones), then
+    ecad_check_diff_impedance('USB_DP', 'USB_DN', target=90)
     ecad_run_drc()
 
 NOTES:
   * Net classes are the seam: autoroute reads track_width/diff_gap/via_* and DRC reads
     clearance from board net_classes — anything that writes a class steers both.
-  * The impedance closed forms are quasi-static IPC-2141A (+/-5% typical FR-4); fab
-    field solvers including solder mask can differ a few percent — order controlled
-    impedance from the fab's coupon service for critical interfaces.
+  * The solver is quasi-static and within about 1% of published references; the fab's own
+    Er and etch can still shift a board a few percent — order controlled impedance with
+    the fab's coupon for critical interfaces.
   * No board open? ecad_stackup_solve(apply=False) still returns the full solve
     (design-ahead mode) so you can plan the stackup before layout starts.
 
@@ -134,13 +143,22 @@ HIGH-SPEED / SIGNAL-INTEGRITY RULE PACK (formula + heuristic):
                              net-name suffixes (_P/_N, +/-, P/N)
         termination          {"scheme": "series"|"parallel"|"thevenin"|"none",
                               "value_ohm": 33, "max_dist_mm": 10, "driver_ref": "U1"}
-        rise_time_ps         signal edge rate — arms the via-stub check
+        rise_time_ps         signal edge rate — arms the via-stub and crosstalk checks
+        z0_target, z0_type   impedance ('se' or 'diff'), checked on every segment
+        interface            'usb2', 'usb3', 'pcie', 'ethernet_1000', 'ethernet_100', 'mii',
+                             'gmii': fills the targets above from layout guides
+        voltage_v            raises clearance to the IPC-2221 spacing
+        current_a            checks track width in ecad_run_dfm
+      Misspelt keys are refused.
   ecad_run_sicheck()
       Runs the pack: si_match_length (per-net deltas vs group median),
       si_pair_skew, si_termination (series R near driver / parallel R to GND-VTT
       / Thevenin pair — presence + topology from resistor footprints),
       si_via_stub (round-trip stub delay > tr/3 → warn, suggests back-drill),
-      si_bga_via_in_pad / si_bga_escape / si_bga_congestion (BGA fanout).
+      si_via_in_pad (hole in a small SMD pad), si_bga_via_in_pad / si_bga_escape /
+      si_bga_congestion (ball grids only),
+      si_impedance, si_uncontrolled, si_return_path (gaps in the plane), si_return_via,
+      si_crosstalk. `unchecked` lists rules the board gave no data for: not a pass.
       Advisory like ecad_run_drc; returns violations by rule + a match_report
       table of every group member's length and delta.
 
@@ -161,8 +179,8 @@ WORKED EXAMPLE — verify a DDR-ish byte lane + a series-terminated clock:
     # lengthen DQ3 (autoroute meanders), place R near U1, re-run until SI-clean.
 
 SI HONESTY (stated in every ecad_run_sicheck response):
-  * Closed-form IPC-2141A + topology heuristics ONLY — no 2-D/3-D field solver,
-    no IBIS/behavioural models, no crosstalk/return-path/eye analysis. A clean
+  * 2-D cross-section solver + topology heuristics — no 3-D solver, no
+    IBIS/behavioural models, no eye analysis, no bends/vias/connectors. A clean
     result means "no classic layout mistakes", not multi-gigabit sign-off.
   * Termination checks are presence/topology (a ref-R* 2-pad footprint in the
     right place), not a waveform simulation.
@@ -179,7 +197,8 @@ PDN / IR-DROP (DC resistive solve of power-net copper):
   current_a_active); components WITHOUT current data are reported in
   unknown_current_refs — never silently modelled as 0 A (honesty rule).
   REPORTS: per-component drop vs the rail's voltage_v_min (within_tolerance),
-  current-density hotspots vs j_limit_a_mm2 (default 30 A/mm2), open PDN paths.
+  current-density hotspots vs j_limit_a_mm2 (default 30 A/mm2), open PDN paths, and
+  worst_via / hot_vias: amps per plated hole vs its IPC-2221 limit for a 10 C rise.
   I2R HEAT MAP: the per-element dissipation field is written as the `pdn` block of the
   aicad.boardphys/1 sidecar (merged into board.step.boardphys.json when ecad_to_3d ran,
   else pdn.boardphys.json) — the trace-heating input for the thermal handoff.
