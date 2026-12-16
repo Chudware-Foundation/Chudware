@@ -262,56 +262,7 @@ std::vector<ThermalPad> thermal_pads(const json& board, const json& zone, const 
 // ---- outline polygons ----
 
 std::vector<std::vector<Point>> outline_segments_chain(const json& board) {
-    // mirror drc._outline_segments then chain into closed loops (zonefill._outline_polygons)
-    std::vector<std::pair<Point, Point>> segs;
-    if (board.contains("outline") && board["outline"].is_object() &&
-        board["outline"].contains("shapes") && board["outline"]["shapes"].is_array()) {
-        for (const auto& shp : board["outline"]["shapes"]) {
-            std::string typ = shp.value("type", std::string());
-            if (typ == "line") {
-                Point p1{0, 0}, p2{0, 0};
-                if (shp.contains("p1") && shp["p1"].is_array()) p1 = {getf(shp["p1"][0]), getf(shp["p1"][1])};
-                if (shp.contains("p2") && shp["p2"].is_array()) p2 = {getf(shp["p2"][0]), getf(shp["p2"][1])};
-                segs.push_back({p1, p2});
-            } else if (typ == "arc") {
-                double cx = 0, cy = 0;
-                if (shp.contains("center") && shp["center"].is_array()) {
-                    cx = getf(shp["center"][0]);
-                    cy = getf(shp["center"][1]);
-                }
-                double r = getf(shp.contains("radius") ? shp["radius"] : json(0.0));
-                double a0 = getf(shp.contains("a0") ? shp["a0"] : json(0.0)) * kPi / 180.0;
-                double a1 = getf(shp.contains("a1") ? shp["a1"] : json(0.0)) * kPi / 180.0;
-                int n = std::max(8, (int)(std::abs(a1 - a0) / (kPi / 18.0)));
-                bool have_prev = false;
-                Point prev{0, 0};
-                for (int i = 0; i <= n; ++i) {
-                    double a = a0 + (a1 - a0) * i / n;
-                    Point pt{cx + r * std::cos(a), cy + r * std::sin(a)};
-                    if (have_prev) segs.push_back({prev, pt});
-                    prev = pt;
-                    have_prev = true;
-                }
-            } else if (typ == "circle") {
-                double cx = 0, cy = 0;
-                if (shp.contains("center") && shp["center"].is_array()) {
-                    cx = getf(shp["center"][0]);
-                    cy = getf(shp["center"][1]);
-                }
-                double r = getf(shp.contains("radius") ? shp["radius"] : json(0.0));
-                int n = 48;
-                bool have_prev = false;
-                Point prev{0, 0};
-                for (int i = 0; i <= n; ++i) {
-                    double a = 2 * kPi * i / n;
-                    Point pt{cx + r * std::cos(a), cy + r * std::sin(a)};
-                    if (have_prev) segs.push_back({prev, pt});
-                    prev = pt;
-                    have_prev = true;
-                }
-            }
-        }
-    }
+    const auto segs = outline_segments(board);
     std::vector<std::vector<Point>> loops;
     if (segs.empty()) return loops;
     double tol = 1e-6;

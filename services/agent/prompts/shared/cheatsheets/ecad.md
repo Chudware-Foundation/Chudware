@@ -155,7 +155,8 @@ HIGH-SPEED / SIGNAL-INTEGRITY RULE PACK (formula + heuristic):
       si_pair_skew, si_termination (series R near driver / parallel R to GND-VTT
       / Thevenin pair — presence + topology from resistor footprints),
       si_via_stub (round-trip stub delay > tr/3 → warn, suggests back-drill),
-      si_bga_via_in_pad / si_bga_escape / si_bga_congestion (BGA fanout),
+      si_via_in_pad (hole in a small SMD pad), si_bga_via_in_pad / si_bga_escape /
+      si_bga_congestion (ball grids only),
       si_impedance, si_uncontrolled, si_return_path (gaps in the plane), si_return_via,
       si_crosstalk. `unchecked` lists rules the board gave no data for: not a pass.
       Advisory like ecad_run_drc; returns violations by rule + a match_report
@@ -196,7 +197,8 @@ PDN / IR-DROP (DC resistive solve of power-net copper):
   current_a_active); components WITHOUT current data are reported in
   unknown_current_refs — never silently modelled as 0 A (honesty rule).
   REPORTS: per-component drop vs the rail's voltage_v_min (within_tolerance),
-  current-density hotspots vs j_limit_a_mm2 (default 30 A/mm2), open PDN paths.
+  current-density hotspots vs j_limit_a_mm2 (default 30 A/mm2), open PDN paths, and
+  worst_via / hot_vias: amps per plated hole vs its IPC-2221 limit for a 10 C rise.
   I2R HEAT MAP: the per-element dissipation field is written as the `pdn` block of the
   aicad.boardphys/1 sidecar (merged into board.step.boardphys.json when ecad_to_3d ran,
   else pdn.boardphys.json) — the trace-heating input for the thermal handoff.

@@ -32,7 +32,7 @@ with none of these keys behaves exactly as before):
                           exceeds ``rise_time_ps / 3`` (the common tr/3 reflection heuristic).
 
 Rule ids emitted: ``si_match_length``, ``si_pair_skew``, ``si_termination``, ``si_via_stub``,
-``si_bga_via_in_pad``, ``si_bga_escape``, ``si_bga_congestion``, and from
+``si_via_in_pad``, ``si_bga_via_in_pad``, ``si_bga_escape``, ``si_bga_congestion``, and from
 :mod:`services.ecad.board_em` ``si_impedance``, ``si_uncontrolled``, ``si_return_path``,
 ``si_return_via``, ``si_crosstalk`` (class keys ``z0_target``, ``z0_type``, ``z0_tol_pct``,
 ``max_crosstalk``).
@@ -414,14 +414,79 @@ def check_via_stubs(board: dict) -> list[dict]:
 # ────────────────────────────────────────────────────── BGA fanout
 
 
-def _bga_footprints(board: dict, min_pads: int = 36) -> list[dict]:
-    """Footprints treated as BGAs: fpid/name mentions 'bga' OR >= min_pads SMD pads."""
+def _bga_footprints(board: dict) -> list[dict]:
+    """Footprints named as ball grids, or whose SMD pads are a grid of 36 or more round lands."""
     out = []
     for fp in board.get("footprints", []):
         name = f"{fp.get('fpid', '')} {fp.get('name', '')}".lower()
         smd = [p for p in fp.get("pads", []) if p.get("type", "smd") == "smd"]
-        if "bga" in name or len(smd) >= min_pads:
+        grid = len(smd) >= 36 and all(p.get("shape") == "circle" for p in smd) and all(
+            len({round(float(p["pos"][axis]), 3) for p in smd}) >= 4 for axis in (0, 1))
+        if "bga" in name or grid:
             out.append(fp)
+    return out
+
+
+def _in_pad(fp: dict, pad: dict, x: float, y: float) -> bool:
+    """Whether a world point lies on the pad's copper (rounded corners count as square)."""
+    w, h = (float(v) for v in ((pad.get("size") or [0.0, 0.0]) * 2)[:2])
+    if pad.get("shape") == "oval" and w != h:
+        (ax, ay), (bx, by) = schema.oval_pad_axis(fp, pad)
+        t = ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)
+        t = min(1.0, max(0.0, t))
+        return math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay)) <= min(w, h) / 2 + 1e-9
+    cx, cy = schema.pad_world(fp, pad)
+    if pad.get("shape") in ("circle", "oval"):
+        return math.hypot(x - cx, y - cy) <= w / 2 + 1e-9
+    px, py = pad["pos"]
+    for half, turn in ((w / 2, 0.0), (h / 2, 90.0)):
+        a = math.radians(float(pad.get("angle", 0.0)) + turn)
+        ux, uy = schema.pad_world(fp, {"pos": [px + math.cos(a), py + math.sin(a)]})
+        if abs((x - cx) * (ux - cx) + (y - cy) * (uy - cy)) > half + 1e-9:
+            return False
+    return True
+
+
+#: Share of a pad's area a via hole may take before it counts as via-in-pad. Thermal pads and
+#: other large lands sit far below it; a hole there steals too little solder to matter.
+_VIA_IN_PAD_SHARE = 0.05
+
+
+def check_via_in_pad(board: dict) -> list[dict]:
+    """Vias drilled in SMD pads: solder runs down an open hole, so the fab must fill and cap it."""
+    out: list[dict] = []
+    copper = schema.copper_layer_ids(int((board.get("stackup") or {}).get("copper_layers", 2)))
+    vias = []
+    for v in board.get("vias", []):
+        x, y = (float(c) for c in v.get("at", [0.0, 0.0]))
+        vias.append((x, y, v, set(schema.via_copper_layers(v, copper))))
+    bgas = {id(fp) for fp in _bga_footprints(board)}
+    for fp in board.get("footprints", []):
+        fid, ref = fp.get("id", ""), fp.get("ref", fp.get("id", ""))
+        bga = id(fp) in bgas
+        for pad in fp.get("pads", []):
+            size = [float(c) for c in pad.get("size") or []]
+            if pad.get("type", "smd") != "smd" or not size or min(size) <= 0:
+                continue
+            cx, cy = schema.pad_world(fp, pad)
+            reach = math.hypot(*(size * 2)[:2]) / 2
+            area = (size * 2)[0] * (size * 2)[1]
+            for x, y, v, layers in vias:
+                if abs(x - cx) > reach or abs(y - cy) > reach or \
+                        not layers & set(pad.get("layers") or ["F.Cu"]) or \
+                        not _in_pad(fp, pad, x, y):
+                    continue
+                hole = math.pi * float(v.get("drill") or 0.0) ** 2 / 4
+                if not bga and hole < _VIA_IN_PAD_SHARE * area:
+                    continue
+                name = pad.get("number") or pad.get("id", "")
+                fix = "use dog-bone fanout" if bga else "move the via off the pad"
+                out.append(_violation(
+                    "si_bga_via_in_pad" if bga else "si_via_in_pad", "warning",
+                    [(x, y, (pad.get("layers") or ["F.Cu"])[0])],
+                    [v.get("id", ""), f"{fid}:{pad.get('id', '')}"],
+                    f"via {v.get('id', '')} is inside {'BGA ' if bga else ''}{ref} pad {name} "
+                    f"(via-in-pad) — have the fab fill and cap it, or {fix}"))
     return out
 
 
@@ -433,7 +498,7 @@ def _pad_radius(pad: dict) -> float:
 
 
 def check_bga_fanout(board: dict) -> list[dict]:
-    """BGA fanout heuristics: via-in-pad, escape-channel feasibility, courtyard congestion."""
+    """BGA fanout heuristics: escape-channel feasibility, courtyard congestion."""
     out: list[dict] = []
     vias = board.get("vias", [])
     rules = board.get("rules", {})
@@ -451,21 +516,6 @@ def check_bga_fanout(board: dict) -> list[dict]:
         ys = [w[1] for w in world.values()]
         bbox = (min(xs), min(ys), max(xs), max(ys))
         pad_r = max(_pad_radius(p) for p in pads)
-
-        # ── via-in-pad: via centre inside a pad's copper circle ──
-        for v in vias:
-            at = v.get("at", [0.0, 0.0])
-            vx, vy = float(at[0]), float(at[1])
-            for p in pads:
-                wx, wy = schema.pad_world(fp, p)
-                if math.hypot(vx - wx, vy - wy) <= _pad_radius(p) + 1e-9:
-                    out.append(_violation(
-                        "si_bga_via_in_pad", "warning", [(vx, vy, "F.Cu")],
-                        [v.get("id", ""), f"{fid}:{p.get('id', '')}"],
-                        f"via {v.get('id', '')} is inside BGA {ref} pad {p.get('id', '')} "
-                        f"(via-in-pad) — requires filled+capped vias at fab, or dog-bone "
-                        f"fanout instead"))
-                    break
 
         # ── escape feasibility: channel between adjacent balls vs one track + clearances ──
         pitch = _min_pitch(list(world.values()))
@@ -657,6 +707,7 @@ def run_sicheck(board: dict) -> dict:
     unchecked += return_unchecked + crosstalk_unchecked + _unchecked_declarations(board)
     violations.extend(check_termination(board))
     violations.extend(check_via_stubs(board))
+    violations.extend(check_via_in_pad(board))
     violations.extend(check_bga_fanout(board))
 
     violations.sort(key=lambda v: (v["rule"], v["severity"], tuple(v["items"]),

@@ -238,82 +238,17 @@ bool track_shape_of(const json& t, Shape& out) {
     return true;
 }
 
-void via_shape_of(const json& v, Shape& out) {
+void via_shape_of(const json& v, int n_cu, Shape& out) {
     Point at{0, 0};
     if (v.contains("at") && v["at"].is_array()) at = {getf(v["at"][0]), getf(v["at"][1])};
     double radius = getf(v.contains("diameter") ? v["diameter"] : json(0.0)) / 2.0;
     out.kind = "circle";
     out.net = v.contains("net") ? v["net"] : json(nullptr);
-    out.layers.clear();
-    if (v.contains("layers") && v["layers"].is_array() && !v["layers"].empty()) {
-        for (const auto& l : v["layers"])
-            if (l.is_string()) out.layers.insert(l.get<std::string>());
-    }
-    if (out.layers.empty()) {
-        out.layers.insert("F.Cu");
-        out.layers.insert("B.Cu");
-    }
+    out.layers = schema::via_copper_layers(v, n_cu);
     out.item_id = v.value("id", std::string());
     out.center = at;
     out.margin = radius;
     out.loc = at;
-}
-
-// ── outline segments (drc.py::_outline_segments, lines + arc/circle tessellation) ─
-std::vector<std::pair<Point, Point>> outline_segments(const json& board) {
-    std::vector<std::pair<Point, Point>> segs;
-    if (!board.contains("outline") || !board["outline"].is_object()) return segs;
-    const json& outline = board["outline"];
-    if (!outline.contains("shapes") || !outline["shapes"].is_array()) return segs;
-    constexpr double kPi = 3.14159265358979323846;
-    for (const auto& shp : outline["shapes"]) {
-        std::string typ = shp.value("type", std::string());
-        if (typ == "line") {
-            Point p1{0, 0}, p2{0, 0};
-            if (shp.contains("p1") && shp["p1"].is_array())
-                p1 = {getf(shp["p1"][0]), getf(shp["p1"][1])};
-            if (shp.contains("p2") && shp["p2"].is_array())
-                p2 = {getf(shp["p2"][0]), getf(shp["p2"][1])};
-            segs.push_back({p1, p2});
-        } else if (typ == "arc") {
-            double cx = 0, cy = 0;
-            if (shp.contains("center") && shp["center"].is_array()) {
-                cx = getf(shp["center"][0]);
-                cy = getf(shp["center"][1]);
-            }
-            double r = getf(shp.contains("radius") ? shp["radius"] : json(0.0));
-            double a0 = getf(shp.contains("a0") ? shp["a0"] : json(0.0)) * kPi / 180.0;
-            double a1 = getf(shp.contains("a1") ? shp["a1"] : json(0.0)) * kPi / 180.0;
-            int n = std::max(8, (int)(std::abs(a1 - a0) / (kPi / 18.0)));
-            bool have_prev = false;
-            Point prev{0, 0};
-            for (int i = 0; i <= n; ++i) {
-                double a = a0 + (a1 - a0) * i / n;
-                Point pt{cx + r * std::cos(a), cy + r * std::sin(a)};
-                if (have_prev) segs.push_back({prev, pt});
-                prev = pt;
-                have_prev = true;
-            }
-        } else if (typ == "circle") {
-            double cx = 0, cy = 0;
-            if (shp.contains("center") && shp["center"].is_array()) {
-                cx = getf(shp["center"][0]);
-                cy = getf(shp["center"][1]);
-            }
-            double r = getf(shp.contains("radius") ? shp["radius"] : json(0.0));
-            int n = 48;
-            bool have_prev = false;
-            Point prev{0, 0};
-            for (int i = 0; i <= n; ++i) {
-                double a = 2 * kPi * i / n;
-                Point pt{cx + r * std::cos(a), cy + r * std::sin(a)};
-                if (have_prev) segs.push_back({prev, pt});
-                prev = pt;
-                have_prev = true;
-            }
-        }
-    }
-    return segs;
 }
 
 // ── board bbox (autoroute.py::_board_bbox) ──────────────────────────────────────
@@ -583,7 +518,7 @@ struct RoutedRegistry {
         return {t, v};
     }
     // obstacle shapes from every OTHER net (current net is source/target, not obstacle).
-    std::vector<Shape> shapes_for(const std::string& exclude_net) const {
+    std::vector<Shape> shapes_for(const std::string& exclude_net, int n_cu) const {
         std::vector<Shape> out;
         for (const auto& [net, tv] : tracks) {  // std::map already key-sorted
             if (same_net(json(net), json(exclude_net))) continue;
@@ -596,7 +531,7 @@ struct RoutedRegistry {
             if (same_net(json(net), json(exclude_net))) continue;
             for (const auto& v : vv) {
                 Shape sh;
-                via_shape_of(v, sh);
+                via_shape_of(v, n_cu, sh);
                 out.push_back(sh);
             }
         }
@@ -896,7 +831,7 @@ std::vector<std::vector<char>> blocked_for(const Grid& grid, const json& net,
                                            double halo = -1.0) {
     if (halo < 0.0) halo = clearance_of(grid.board, net) + track_width(grid.board, net) / 2.0;
     auto blocked = grid.build_blocked(net, halo);
-    std::vector<Shape> obstacles = reg.shapes_for(net.get<std::string>());
+    std::vector<Shape> obstacles = reg.shapes_for(net.get<std::string>(), n_cu_of(grid.board));
     if (extra_shapes) {
         for (const auto& s : *extra_shapes)
             if (!same_net(s.net, net)) obstacles.push_back(s);
@@ -984,7 +919,7 @@ std::vector<std::string> blocking_nets(const Grid& grid, const json& board, cons
         if (vit != reg.vias.end()) {
             for (const auto& v : vit->second) {
                 Shape sh;
-                via_shape_of(v, sh);
+                via_shape_of(v, n_cu_of(board), sh);
                 shapes.push_back(sh);
             }
         }
@@ -1314,7 +1249,7 @@ bool poly_clear_of_others(const Grid& grid, const json& board, const std::vector
     double halo = clr + track_width(board, net) / 2.0;
     std::vector<Shape> others;
     std::vector<Shape> src = copper_shapes(board);
-    std::vector<Shape> reg_sh = reg.shapes_for(net.get<std::string>());
+    std::vector<Shape> reg_sh = reg.shapes_for(net.get<std::string>(), n_cu_of(board));
     src.insert(src.end(), reg_sh.begin(), reg_sh.end());
     for (const auto& s : src) {
         if (s.layers.count(layer) && !same_net(s.net, net) && !same_net(s.net, partner))

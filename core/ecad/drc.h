@@ -34,6 +34,10 @@ struct Shape {
 // capsule chains, sorted by item_id.
 std::vector<Shape> copper_shapes(const nlohmann::json& board);
 
+// The Edge.Cuts outline as line segments, curves tessellated.
+std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>> outline_segments(
+    const nlohmann::json& board);
+
 // net helpers
 bool same_net(const nlohmann::json& a, const nlohmann::json& b);
 

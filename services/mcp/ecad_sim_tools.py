@@ -402,7 +402,8 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         ``net`` may be one net name, a comma list, or empty = every net with a detected
         source (GND excluded). Reports per-component voltage drop vs the rail's
         voltage_v_min tolerance, current-density hotspots vs ``j_limit_a_mm2`` (default
-        30 A/mm²), open PDN paths, and refs with unknown current draw (honest coverage
+        30 A/mm²), amps per plated hole vs its IPC-2221 limit for a 10 C rise
+        (``worst_via``, ``hot_vias``), open PDN paths, and refs with unknown current draw (honest coverage
         gap — metadata missing is never modelled as 0 A).
 
         Also exports the per-element I²R dissipation map as the ``pdn`` extension of the
@@ -606,7 +607,7 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                         f"{worst['ref']} ({worst['net']}).")
         summaries = [{k: r[k] for k in ("net", "vsrc", "sources", "resolution_mm",
                                         "n_nodes", "drops", "worst_drop", "max_j_a_mm2",
-                                        "j_limit_a_mm2", "hotspots", "violations",
+                                        "j_limit_a_mm2", "hotspots", "worst_via", "hot_vias", "violations",
                                         "unknown_sinks", "load_a", "elapsed_s")}
                      for r in ok_results]
         payload = {
@@ -1316,7 +1317,7 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
         """Run the high-speed / signal-integrity rule pack on the active board: length-match
         groups (per-net deltas vs the group median), diff-pair intra-pair skew, termination
         presence/topology (series R near driver, parallel/Thevenin at the end), via-stub length
-        vs rise time (tr/3 heuristic), BGA fanout (via-in-pad, escape feasibility, courtyard
+        vs rise time (tr/3 heuristic), vias in SMD pads, BGA fanout (escape feasibility, courtyard
         congestion), and from a 2D field solver: impedance of every segment of each net whose
         class has z0_target, crosstalk onto parallel neighbours, and the return path (gaps in
         the plane under the trace, layer changes without a ground via). Rules fire from the

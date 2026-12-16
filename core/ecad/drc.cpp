@@ -305,21 +305,13 @@ void emit_track_shapes(const json& t, std::vector<Shape>& out) {
     }
 }
 
-void via_shape(const json& v, Shape& out) {
+void via_shape(const json& v, int n_cu, Shape& out) {
     Point at{0, 0};
     if (v.contains("at") && v["at"].is_array()) at = {getf(v["at"][0]), getf(v["at"][1])};
     double radius = getf(v.contains("diameter") ? v["diameter"] : json(0.0)) / 2.0;
     out.kind = "circle";
     out.net = v.contains("net") ? v["net"] : json(nullptr);
-    out.layers.clear();
-    if (v.contains("layers") && v["layers"].is_array() && !v["layers"].empty()) {
-        for (const auto& l : v["layers"])
-            if (l.is_string()) out.layers.insert(l.get<std::string>());
-    }
-    if (out.layers.empty()) {
-        out.layers.insert("F.Cu");
-        out.layers.insert("B.Cu");
-    }
+    out.layers = schema::via_copper_layers(v, n_cu);
     out.item_id = v.value("id", std::string());
     out.center = at;
     out.margin = radius;
@@ -346,13 +338,72 @@ std::vector<Shape> copper_shapes(const json& board) {
     if (board.contains("vias") && board["vias"].is_array()) {
         for (const auto& v : board["vias"]) {
             Shape s;
-            via_shape(v, s);
+            via_shape(v, n_cu, s);
             shapes.push_back(std::move(s));
         }
     }
     std::stable_sort(shapes.begin(), shapes.end(),
                      [](const Shape& a, const Shape& b) { return a.item_id < b.item_id; });
     return shapes;
+}
+
+std::vector<std::pair<Point, Point>> outline_segments(const json& board) {
+    std::vector<std::pair<Point, Point>> segs;
+    if (!board.contains("outline") || !board["outline"].is_object()) return segs;
+    const json& outline = board["outline"];
+    if (!outline.contains("shapes") || !outline["shapes"].is_array()) return segs;
+    for (const auto& shp : outline["shapes"]) {
+        std::string typ = shp.value("type", std::string());
+        if (typ == "line") {
+            Point p1{0, 0}, p2{0, 0};
+            if (shp.contains("p1") && shp["p1"].is_array()) p1 = {getf(shp["p1"][0]), getf(shp["p1"][1])};
+            if (shp.contains("p2") && shp["p2"].is_array()) p2 = {getf(shp["p2"][0]), getf(shp["p2"][1])};
+            segs.push_back({p1, p2});
+        } else if (typ == "rect") {
+            if (!shp.contains("p1") || !shp.contains("p2")) continue;
+            const double x0 = getf(shp["p1"][0]), y0 = getf(shp["p1"][1]);
+            const double x1 = getf(shp["p2"][0]), y1 = getf(shp["p2"][1]);
+            const Point corners[4] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+            for (int i = 0; i < 4; ++i) segs.push_back({corners[i], corners[(i + 1) % 4]});
+        } else if (typ == "arc") {
+            double cx = 0, cy = 0;
+            if (shp.contains("center") && shp["center"].is_array()) {
+                cx = getf(shp["center"][0]);
+                cy = getf(shp["center"][1]);
+            }
+            double r = getf(shp.contains("radius") ? shp["radius"] : json(0.0));
+            double a0 = getf(shp.contains("a0") ? shp["a0"] : json(0.0)) * kPi / 180.0;
+            double a1 = getf(shp.contains("a1") ? shp["a1"] : json(0.0)) * kPi / 180.0;
+            int n = arc_segment_count(a0, a1);
+            bool have_prev = false;
+            Point prev{0, 0};
+            for (int i = 0; i <= n; ++i) {
+                double a = a0 + (a1 - a0) * i / n;
+                Point pt{cx + r * std::cos(a), cy + r * std::sin(a)};
+                if (have_prev) segs.push_back({prev, pt});
+                prev = pt;
+                have_prev = true;
+            }
+        } else if (typ == "circle") {
+            double cx = 0, cy = 0;
+            if (shp.contains("center") && shp["center"].is_array()) {
+                cx = getf(shp["center"][0]);
+                cy = getf(shp["center"][1]);
+            }
+            double r = getf(shp.contains("radius") ? shp["radius"] : json(0.0));
+            int n = 48;
+            bool have_prev = false;
+            Point prev{0, 0};
+            for (int i = 0; i <= n; ++i) {
+                double a = 2 * kPi * i / n;
+                Point pt{cx + r * std::cos(a), cy + r * std::sin(a)};
+                if (have_prev) segs.push_back({prev, pt});
+                prev = pt;
+                have_prev = true;
+            }
+        }
+    }
+    return segs;
 }
 
 bool same_net(const json& a, const json& b) {
@@ -466,9 +517,24 @@ struct FilledZonePolygon {
     std::string layer;
     std::vector<Point> points;
     std::vector<PolygonEdge> edges;
+    Point lo{0, 0}, hi{0, 0};  // bounding box
     Point loc{0, 0};
     double clearance = 0.0;
 };
+
+// Whether two boxes come within `reach` of each other on both axes.
+bool boxes_near(const Point& alo, const Point& ahi, const Point& blo, const Point& bhi,
+                double reach) {
+    return alo.first - bhi.first <= reach && blo.first - ahi.first <= reach &&
+           alo.second - bhi.second <= reach && blo.second - ahi.second <= reach;
+}
+
+Point edge_lo(const PolygonEdge& e) {
+    return {std::min(e.first.first, e.second.first), std::min(e.first.second, e.second.second)};
+}
+Point edge_hi(const PolygonEdge& e) {
+    return {std::max(e.first.first, e.second.first), std::max(e.first.second, e.second.second)};
+}
 
 std::vector<FilledZonePolygon> filled_zone_polygons(const json& board) {
     std::vector<FilledZonePolygon> polygons;
@@ -499,6 +565,13 @@ std::vector<FilledZonePolygon> filled_zone_polygons(const json& board) {
             }
             if (polygon.points.size() < 3) continue;
             polygon.edges = effective_polygon_edges(polygon.points);
+            polygon.lo = polygon.hi = polygon.points.front();
+            for (const Point& point : polygon.points) {
+                polygon.lo = {std::min(polygon.lo.first, point.first),
+                              std::min(polygon.lo.second, point.second)};
+                polygon.hi = {std::max(polygon.hi.first, point.first),
+                              std::max(polygon.hi.second, point.second)};
+            }
             polygon.loc.first /= polygon.points.size();
             polygon.loc.second /= polygon.points.size();
             polygons.push_back(std::move(polygon));
@@ -508,6 +581,7 @@ std::vector<FilledZonePolygon> filled_zone_polygons(const json& board) {
 }
 
 bool point_in_polygon(const Point& point, const FilledZonePolygon& polygon) {
+    if (!boxes_near(point, point, polygon.lo, polygon.hi, kEps)) return false;
     for (const PolygonEdge& edge : polygon.edges)
         if (point_seg_dist(point, edge.first, edge.second) <= kEps) return true;
 
@@ -537,9 +611,25 @@ bool point_in_shape(const Point& point, const Shape& shape) {
            std::abs(point.second - shape.center.second) <= shape.half.second + kEps;
 }
 
-double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& shape) {
+// Exact up to `reach`; anything farther apart may come back as infinity.
+double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& shape, double reach) {
     double best = std::numeric_limits<double>::infinity();
+    Point lo, hi;
+    if (shape.kind == "seg") {
+        lo = edge_lo({shape.p1, shape.p2});
+        hi = edge_hi({shape.p1, shape.p2});
+    } else {
+        lo = hi = shape.center;
+    }
+    const bool box = shape.kind != "seg" && shape.kind != "circle";
+    const double hx = box ? shape.half.first : shape.margin;
+    const double hy = box ? shape.half.second : shape.margin;
+    lo = {lo.first - hx, lo.second - hy};
+    hi = {hi.first + hx, hi.second + hy};
+    reach = std::max(reach, 0.0) + kEps;
+    if (!boxes_near(lo, hi, polygon.lo, polygon.hi, reach)) return best;
     for (const PolygonEdge& edge : polygon.edges) {
+        if (!boxes_near(lo, hi, edge_lo(edge), edge_hi(edge), reach)) continue;
         const Point& a = edge.first;
         const Point& b = edge.second;
         double d = 0.0;
@@ -576,17 +666,50 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
     return interior_overlap && best >= 0.0 ? -2.0 * kEps : best;
 }
 
-double polygon_polygon_distance(const FilledZonePolygon& a, const FilledZonePolygon& b) {
+// Exact up to `reach`; anything farther apart may come back as infinity.
+double polygon_polygon_distance(const FilledZonePolygon& a, const FilledZonePolygon& b,
+                                double reach) {
+    double best = std::numeric_limits<double>::infinity();
+    reach = std::max(reach, 0.0) + kEps;
+    if (!boxes_near(a.lo, a.hi, b.lo, b.hi, reach)) return best;
     if (point_in_polygon(a.points.front(), b) || point_in_polygon(b.points.front(), a))
         return -2.0 * kEps;
-    double best = std::numeric_limits<double>::infinity();
-    for (const PolygonEdge& edge_a : a.edges)
-        for (const PolygonEdge& edge_b : b.edges) {
-            const double d =
-                seg_seg_dist(edge_a.first, edge_a.second, edge_b.first, edge_b.second);
+
+    // Sweep both edge lists along X, so a pour with thousands of edges only meets its neighbours.
+    struct Span {
+        Point lo, hi;
+        const PolygonEdge* edge;
+        bool from_a;
+    };
+    std::vector<Span> spans;
+    for (const auto& [own, other, from_a] :
+         {std::tuple{&a, &b, true}, std::tuple{&b, &a, false}})
+        for (const PolygonEdge& edge : own->edges) {
+            const Point lo = edge_lo(edge), hi = edge_hi(edge);
+            if (boxes_near(lo, hi, other->lo, other->hi, reach))
+                spans.push_back({lo, hi, &edge, from_a});
+        }
+    std::sort(spans.begin(), spans.end(),
+              [](const Span& x, const Span& y) { return x.lo.first < y.lo.first; });
+    std::vector<const Span*> open[2];
+    for (const Span& span : spans) {
+        auto& others = open[span.from_a ? 1 : 0];
+        for (size_t i = 0; i < others.size();) {
+            const Span& other = *others[i];
+            if (span.lo.first - other.hi.first > reach) {  // passed for good
+                others[i] = others.back();
+                others.pop_back();
+                continue;
+            }
+            ++i;
+            if (!boxes_near(span.lo, span.hi, other.lo, other.hi, reach)) continue;
+            const double d = seg_seg_dist(span.edge->first, span.edge->second,
+                                          other.edge->first, other.edge->second);
             if (d <= kEps) return -2.0 * kEps;
             best = std::min(best, d);
         }
+        open[span.from_a ? 0 : 1].push_back(&span);
+    }
     return best;
 }
 
@@ -642,60 +765,6 @@ std::vector<Hole> drilled_holes(const json& board) {
     std::stable_sort(holes.begin(), holes.end(),
                      [](const Hole& a, const Hole& b) { return a.id < b.id; });
     return holes;
-}
-
-// Edge.Cuts outline as line segments (drc.py::_outline_segments).
-std::vector<std::pair<Point, Point>> outline_segments(const json& board) {
-    std::vector<std::pair<Point, Point>> segs;
-    if (!board.contains("outline") || !board["outline"].is_object()) return segs;
-    const json& outline = board["outline"];
-    if (!outline.contains("shapes") || !outline["shapes"].is_array()) return segs;
-    for (const auto& shp : outline["shapes"]) {
-        std::string typ = shp.value("type", std::string());
-        if (typ == "line") {
-            Point p1{0, 0}, p2{0, 0};
-            if (shp.contains("p1") && shp["p1"].is_array()) p1 = {getf(shp["p1"][0]), getf(shp["p1"][1])};
-            if (shp.contains("p2") && shp["p2"].is_array()) p2 = {getf(shp["p2"][0]), getf(shp["p2"][1])};
-            segs.push_back({p1, p2});
-        } else if (typ == "arc") {
-            double cx = 0, cy = 0;
-            if (shp.contains("center") && shp["center"].is_array()) {
-                cx = getf(shp["center"][0]);
-                cy = getf(shp["center"][1]);
-            }
-            double r = getf(shp.contains("radius") ? shp["radius"] : json(0.0));
-            double a0 = getf(shp.contains("a0") ? shp["a0"] : json(0.0)) * kPi / 180.0;
-            double a1 = getf(shp.contains("a1") ? shp["a1"] : json(0.0)) * kPi / 180.0;
-            int n = arc_segment_count(a0, a1);
-            bool have_prev = false;
-            Point prev{0, 0};
-            for (int i = 0; i <= n; ++i) {
-                double a = a0 + (a1 - a0) * i / n;
-                Point pt{cx + r * std::cos(a), cy + r * std::sin(a)};
-                if (have_prev) segs.push_back({prev, pt});
-                prev = pt;
-                have_prev = true;
-            }
-        } else if (typ == "circle") {
-            double cx = 0, cy = 0;
-            if (shp.contains("center") && shp["center"].is_array()) {
-                cx = getf(shp["center"][0]);
-                cy = getf(shp["center"][1]);
-            }
-            double r = getf(shp.contains("radius") ? shp["radius"] : json(0.0));
-            int n = 48;
-            bool have_prev = false;
-            Point prev{0, 0};
-            for (int i = 0; i <= n; ++i) {
-                double a = 2 * kPi * i / n;
-                Point pt{cx + r * std::cos(a), cy + r * std::sin(a)};
-                if (have_prev) segs.push_back({prev, pt});
-                prev = pt;
-                have_prev = true;
-            }
-        }
-    }
-    return segs;
 }
 
 double shape_edge_dist(const Shape& s, const std::pair<Point, Point>& edge) {
@@ -763,7 +832,6 @@ json ratsnest(const json& board) {
         }
     }
     if (board.contains("vias") && board["vias"].is_array()) {
-        const auto copper = schema::copper_layer_ids(n_cu);
         size_t via_index = 0;
         for (const auto& v : board["vias"]) {
             json net = v.contains("net") ? v["net"] : json(nullptr);
@@ -773,24 +841,10 @@ json ratsnest(const json& board) {
                     at = {getf(v["at"][0]), getf(v["at"][1])};
                 std::string via_key = v.value("id", std::string());
                 if (via_key.empty()) via_key = "via" + std::to_string(via_index);
-                std::set<std::string> layers;
-                if (!v.contains("layers") || !v["layers"].is_array() || v["layers"].empty() ||
-                    v.value("type", std::string("through")) == "through") {
-                    layers.insert(copper.begin(), copper.end());
-                } else {
-                    std::size_t first = copper.size(), last = 0;
-                    for (std::size_t i = 0; i < copper.size(); ++i)
-                        if (schema::pad_has_layer(v, copper[i])) {
-                            first = std::min(first, i);
-                            last = std::max(last, i);
-                        }
-                    if (first < copper.size())
-                        for (std::size_t i = first; i <= last; ++i) layers.insert(copper[i]);
-                }
                 Shape shape;
-                via_shape(v, shape);
+                via_shape(v, n_cu, shape);
                 terminals[net.get<std::string>()].push_back(
-                    {"via:" + via_key, at, std::move(layers), std::move(shape)});
+                    {"via:" + via_key, at, schema::via_copper_layers(v, n_cu), std::move(shape)});
             }
             ++via_index;
         }
@@ -902,7 +956,7 @@ json ratsnest(const json& board) {
                 const std::string key = "Z:" + std::to_string(i);
                 for (const auto& r : terms)
                     if (r.layers.count(pour.layer) && !r.shape.kind.empty() &&
-                        polygon_shape_distance(pour, r.shape) <= kTouch)
+                        polygon_shape_distance(pour, r.shape, kTouch) <= kTouch)
                         uf.uni("T:" + r.id, key);
                 for (const auto& seg : segs) {
                     if (seg.layer != pour.layer) continue;
@@ -1076,7 +1130,7 @@ json run_drc(const json& board) {
                 continue;
             const double required =
                 std::max(polygon.clearance, net_rules.clearance_between(zone_shape, shape));
-            const double distance = polygon_shape_distance(polygon, shape);
+            const double distance = polygon_shape_distance(polygon, shape, required);
             if (distance >= required - kEps || reported_items.count(shape.item_id)) continue;
             reported_items.insert(shape.item_id);
             const std::string message =
@@ -1101,7 +1155,7 @@ json run_drc(const json& board) {
             const double required =
                 std::max(std::max(a.clearance, b.clearance),
                          net_rules.clearance_between(a_shape, b_shape));
-            const double distance = polygon_polygon_distance(a, b);
+            const double distance = polygon_polygon_distance(a, b, required);
             if (distance >= required - kEps) continue;
             const std::string message =
                 "zone " + a.zone_id + " polygon " + std::to_string(a.polygon_index) +
@@ -1123,7 +1177,7 @@ json run_drc(const json& board) {
         for (const Shape& shape : shapes) {
             if (!same_net(polygon.net, shape.net) || !shape.layers.count(polygon.layer))
                 continue;
-            if (polygon_shape_distance(polygon, shape) <= kTouch) {
+            if (polygon_shape_distance(polygon, shape, kTouch) <= kTouch) {
                 zone_connected[i] = true;
                 break;
             }
@@ -1138,7 +1192,7 @@ json run_drc(const json& board) {
                 const FilledZonePolygon& a = zone_polygons[i];
                 const FilledZonePolygon& b = zone_polygons[k];
                 if (!same_net(a.net, b.net) || a.layer != b.layer ||
-                    polygon_polygon_distance(a, b) > kTouch)
+                    polygon_polygon_distance(a, b, kTouch) > kTouch)
                     continue;
                 zone_connected[i] = true;
                 zone_connected[k] = true;

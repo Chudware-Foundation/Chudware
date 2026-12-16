@@ -3,6 +3,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "ecad/drc.h"
 #include "ecad/dfm.h"
+#include "ecad/kicad.h"
 #include "ecad/schema.h"
 #include "ecad/session.h"
 #include "ecad/zonefill.h"
@@ -867,4 +868,75 @@ TEST_CASE("an oval pad is as wide as it is, not as wide as it is long") {
     CHECK_FALSE(has_rule(run_drc(b), "clearance"));
     b["footprints"][0]["pads"][0]["angle"] = 90.0;  // now end-on, and overlapping
     CHECK(has_rule(run_drc(b), "clearance"));
+}
+
+TEST_CASE("a through via named by its end layers is copper on the inner layers too") {
+    json b = board();
+    b["stackup"]["copper_layers"] = 4;
+    json via{{"id", "v1"}, {"net", "A"}, {"at", json::array({5.0, 5.0})}, {"diameter", 0.6},
+             {"drill", 0.3}, {"layers", json::array({"F.Cu", "B.Cu"})}};
+    b["vias"].push_back(via);
+    b["tracks"].push_back(json{{"id", "t1"}, {"kind", "segment"}, {"net", "B"},
+                               {"layer", "In1.Cu"}, {"width", 0.25},
+                               {"p1", json::array({0.0, 5.0})}, {"p2", json::array({10.0, 5.0})}});
+    CHECK(has_rule(run_drc(b), "clearance"));
+    b["vias"][0]["layers"] = json::array({"In2.Cu", "B.Cu"});  // a blind via stops short of it
+    CHECK(!has_rule(run_drc(b), "clearance"));
+
+    b["tracks"].clear();
+    b["vias"][0] = via;
+    json plane = zone("z_gnd", "GND", 0.0, 0.0, 10.0, 10.0);
+    plane["layer"] = "In1.Cu";
+    b["zones"].push_back(plane);
+    CHECK(has_rule(run_drc(b), "zone_clearance"));
+    b["zones"][0]["filled_polys"] = fill_zone(b, plane, 0.1);
+    CHECK(!has_rule(run_drc(b), "zone_clearance"));  // the pour now keeps clear of the barrel
+
+    b["vias"][0]["net"] = "GND";
+    b["zones"][0]["filled_polys"] = fill_zone(b, plane, 0.1);
+    CHECK(!has_rule(run_drc(b), "zone_island"));  // and a via of its own net ties it in
+}
+
+TEST_CASE("pours a hair inside and outside the clearance are told apart") {
+    for (const double gap : {0.15, 0.25}) {
+        json b = board();
+        b["zones"].push_back(zone("z1", "GND", 0.0, 0.0, 10.0, 10.0));
+        b["zones"].push_back(zone("z2", "VCC", 10.0 + gap, 4.0, 14.0, 6.0));
+        CAPTURE(gap);
+        CHECK(has_rule(run_drc(b), "zone_clearance") == (gap < 0.2));
+    }
+}
+
+TEST_CASE("a KiCad outline with rounded corners closes, and its pour fills") {
+    const std::string source = R"((kicad_pcb (version 20240108) (generator "t")
+      (general (thickness 1.6)) (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+      (net 0 "") (net 1 "GND")
+      (gr_arc (start 0 2) (mid 0.585786 0.585786) (end 2 0) (layer "Edge.Cuts") (width 0.1))
+      (gr_line (start 2 0) (end 20 0) (layer "Edge.Cuts") (width 0.1))
+      (gr_line (start 20 0) (end 20 10) (layer "Edge.Cuts") (width 0.1))
+      (gr_line (start 20 10) (end 0 10) (layer "Edge.Cuts") (width 0.1))
+      (gr_line (start 0 10) (end 0 2) (layer "Edge.Cuts") (width 0.1))
+      (arc (start 5 5) (mid 6 4) (end 7 5) (width 0.2) (layer "F.Cu") (net 1))
+      (zone (net 1) (net_name "GND") (layer "B.Cu") (hatch edge 0.5)
+        (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes)
+        (polygon (pts (xy 0 0) (xy 20 0) (xy 20 10) (xy 0 10))))))";
+    const json b = kicad::import_kicad_pcb(source);
+    const json& corner = b["outline"]["shapes"][0];
+    CHECK(corner["radius"].get<double>() == doctest::Approx(2.0).epsilon(1e-5));
+    CHECK(std::abs(corner["a1"].get<double>() - corner["a0"].get<double>()) ==
+          doctest::Approx(90.0).epsilon(1e-4));
+    const json& track = b["tracks"][0];
+    CHECK(track["center"][0].get<double>() == doctest::Approx(6.0));
+    CHECK(track["center"][1].get<double>() == doctest::Approx(-5.0));
+    CHECK(std::abs(track["a1"].get<double>() - track["a0"].get<double>()) == doctest::Approx(180.0));
+
+    const json filled = fill_zone(b, b["zones"][0], 0.1);
+    REQUIRE(filled.size() == 1);
+    double area = 0.0;
+    for (std::size_t i = 0; i < filled[0].size(); ++i) {
+        const json &p = filled[0][i], &q = filled[0][(i + 1) % filled[0].size()];
+        area += p[0].get<double>() * q[1].get<double>() - q[0].get<double>() * p[1].get<double>();
+    }
+    CHECK(std::abs(area) / 2.0 > 170.0);  // 20 x 10 less the edge gap
+    CHECK(std::abs(area) / 2.0 < 200.0);
 }

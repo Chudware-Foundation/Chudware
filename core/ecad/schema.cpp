@@ -211,6 +211,19 @@ std::set<std::string> pad_copper_layers(const json& pad, int copper_layers) {
     return result;
 }
 
+std::set<std::string> via_copper_layers(const json& via, int copper_layers) {
+    const auto copper = copper_layer_ids(copper_layers);
+    std::size_t first = copper.size(), last = 0;
+    for (std::size_t i = 0; i < copper.size(); ++i)
+        if (pad_has_layer(via, copper[i])) {
+            first = std::min(first, i);
+            last = std::max(last, i);
+        }
+    if (first == copper.size() || via.value("type", std::string()) == "through")
+        return {copper.begin(), copper.end()};
+    return {copper.begin() + first, copper.begin() + last + 1};
+}
+
 // ----------------------------------------------------------------- geometry
 namespace {
 bool is_xy(const json& v) {

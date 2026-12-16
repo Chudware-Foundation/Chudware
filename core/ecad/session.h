@@ -127,6 +127,7 @@ nlohmann::json ecad_route_diff_pair(const std::string& doc_id, const std::string
 // "fill_summary" + "doc_id". Runs the FULL-resolution copper-pour fill (zonefill),
 // swaps the filled board into the session (one revision bump, undo snapshot,
 // recompile), and attaches {zones, zones_filled, polygons, copper_area_mm2}.
+// A board with KiCad pours is filled by the KiCad CLI instead, without `resolution`.
 // Mirrors engine/ecad/rpc.py::_ecad_fill_zones exactly.
 nlohmann::json ecad_fill_zones(const std::string& doc_id, const nlohmann::json& resolution,
                                long base_revision);

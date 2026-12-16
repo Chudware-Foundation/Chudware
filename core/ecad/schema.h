@@ -56,6 +56,8 @@ std::set<std::string> valid_layers(int copper_layers);
 bool layer_spec_matches(std::string_view spec, std::string_view layer);
 bool pad_has_layer(const nlohmann::json& pad, std::string_view layer);
 std::set<std::string> pad_copper_layers(const nlohmann::json& pad, int copper_layers);
+// Every copper layer a via's barrel passes. KiCad names only the two end layers.
+std::set<std::string> via_copper_layers(const nlohmann::json& via, int copper_layers);
 
 // geometry: world endpoint of a symbol pin (the connection tip away from the body)
 std::pair<double, double> pin_world(const nlohmann::json& symbol, const nlohmann::json& pin);

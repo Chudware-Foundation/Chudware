@@ -1064,7 +1064,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         other-net copper, with thermal relief on same-net through-hole pads) and persists them — this
         is the copper that gets exported to Gerber. Reports zones filled + total copper area. The
         interactive rebuild already fills a coarse preview after each edit; call this before export
-        for the precise fill.
+        for the precise fill. A board opened from KiCad is filled by KiCad itself, so its pour
+        priorities and island rules hold.
         """
         try:
             session = _get_pcb(doc_id or None)

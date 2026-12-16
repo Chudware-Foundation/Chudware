@@ -551,7 +551,7 @@ def _pad_terminals(board: dict) -> list[dict]:
         if not net:
             continue
         at = _pt(v.get("at", [0, 0]))
-        layers = set(v.get("layers") or ["F.Cu", "B.Cu"])
+        layers = set(schema.via_copper_layers(v, all_cu))
         dia = float(v.get("diameter", 0.8))
         out.append({
             "id": v.get("id", "via"),

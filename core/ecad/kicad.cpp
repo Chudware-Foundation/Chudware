@@ -389,6 +389,30 @@ const std::set<std::string>& sym_graphic_tags() {
     return t;
 }
 
+// KiCad gives a board arc as start, middle and end; the model's arcs also carry the circle
+// and the angles swept from p1 to p2.
+void add_arc_circle(json& arc) {
+    if (!arc.contains("mid")) return;
+    const double x1 = arc["p1"][0].get<double>(), y1 = arc["p1"][1].get<double>();
+    const double x2 = arc["mid"][0].get<double>(), y2 = arc["mid"][1].get<double>();
+    const double x3 = arc["p2"][0].get<double>(), y3 = arc["p2"][1].get<double>();
+    // Relative to p1, so a small arc far from the origin keeps its digits.
+    const double bx = x2 - x1, by = y2 - y1, cx = x3 - x1, cy = y3 - y1;
+    const double d = 2.0 * (bx * cy - by * cx);
+    if (std::abs(d) < 1e-12) return;
+    const double b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+    const double ux = (cy * b2 - by * c2) / d, uy = (bx * c2 - cx * b2) / d;
+    const double deg = 180.0 / 3.14159265358979323846;
+    const double a0 = std::atan2(-uy, -ux) * deg;
+    double sweep = std::atan2(cy - uy, cx - ux) * deg - a0;
+    if (d > 0 && sweep < 0) sweep += 360.0;  // the middle lies counter-clockwise of p1
+    if (d < 0 && sweep > 0) sweep -= 360.0;
+    arc["center"] = json::array({x1 + ux, y1 + uy});
+    arc["radius"] = std::hypot(ux, uy);
+    arc["a0"] = a0;
+    arc["a1"] = a0 + sweep;
+}
+
 // kicad_sym.py::_parse_graphic — body graphic -> Graphic dict (best-effort).
 json parse_sym_graphic(const json& node, bool sheet_coords = false) {
     const std::string t = tag(node);
@@ -1777,6 +1801,7 @@ json import_kicad_pcb(const std::string& source) {
                 if (mid && mid->size() >= 3)
                     track["mid"] = json::array({round6(f64((*mid)[1])),
                                                 round6(flip_y(f64((*mid)[2])))});
+                add_arc_circle(track);
                 ++track_counter;
                 doc["tracks"].push_back(std::move(track));
             } else if (layer == "Edge.Cuts" && start && end && start->size() >= 3 &&
@@ -1790,6 +1815,7 @@ json import_kicad_pcb(const std::string& source) {
                 if (mid && mid->size() >= 3)
                     arc_shape["mid"] = json::array({round6(f64((*mid)[1])),
                                                     round6(flip_y(f64((*mid)[2])))});
+                add_arc_circle(arc_shape);
                 outline_shapes.push_back(std::move(arc_shape));
             }
         } else if (ct == "via") {
@@ -1935,6 +1961,7 @@ json import_kicad_pcb(const std::string& source) {
                     if (mid && mid->size() >= 3)
                         arc_shape["mid"] = json::array({round6(f64((*mid)[1])),
                                                         round6(flip_y(f64((*mid)[2])))});
+                    add_arc_circle(arc_shape);
                     outline_shapes.push_back(std::move(arc_shape));
                 }
             }

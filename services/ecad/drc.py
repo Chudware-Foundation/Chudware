@@ -296,10 +296,10 @@ def _track_shape(t: dict) -> _Shape | None:
                   pts=(p1, p2), margin=width / 2.0, loc=mid)
 
 
-def _via_shape(v: dict) -> _Shape:
+def _via_shape(v: dict, n_cu: int) -> _Shape:
     at = tuple(float(c) for c in v.get("at", [0, 0]))
     radius = float(v.get("diameter", 0.0)) / 2.0
-    layers = set(v.get("layers", [])) or {"F.Cu", "B.Cu"}
+    layers = set(schema.via_copper_layers(v, schema.copper_layer_ids(n_cu)))
     return _Shape("circle", v.get("net"), layers, v.get("id", ""),
                   center=at, margin=radius, loc=at)
 
@@ -318,7 +318,7 @@ def _copper_shapes(board: dict) -> list[_Shape]:
         if sh is not None:
             shapes.append(sh)
     for v in board.get("vias", []):
-        shapes.append(_via_shape(v))
+        shapes.append(_via_shape(v, n_cu))
     shapes.sort(key=lambda s: s.item_id)
     return shapes
 
@@ -396,6 +396,10 @@ def _outline_segments(board: dict) -> list[tuple[Point, Point]]:
             p1 = tuple(float(c) for c in shp.get("p1", [0, 0]))
             p2 = tuple(float(c) for c in shp.get("p2", [0, 0]))
             segs.append((p1, p2))
+        elif typ == "rect":
+            (x0, y0), (x1, y1) = shp["p1"], shp["p2"]
+            corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            segs.extend(zip(corners, corners[1:] + corners[:1]))
         elif typ == "arc":
             cx, cy = (float(c) for c in shp.get("center", [0, 0]))
             r = float(shp.get("radius", 0.0))
@@ -487,7 +491,8 @@ def _net_terminals(board: dict) -> dict[str, list[dict]]:
             continue
         at = tuple(float(c) for c in v.get("at", [0, 0]))
         out.setdefault(net, []).append({
-            "id": v.get("id", ""), "at": at, "layers": set(v.get("layers", []))})
+            "id": v.get("id", ""), "at": at,
+            "layers": set(schema.via_copper_layers(v, schema.copper_layer_ids(n_cu)))})
     for net in out:
         out[net].sort(key=lambda r: r["id"])
     return out
