@@ -59,8 +59,11 @@ def _locate_engine() -> None:
             os.environ.setdefault("CHUDWARE_BIN", str(app))
 
 
-#: The installer waits on prewarm; it must finish even when a download stalls.
-_PREWARM_DEADLINE_SECONDS = 15 * 60
+#: The installer waits on prewarm, which installs every helper program. It starts no new
+#: program after the first limit and stops outright at the second; the app's next start
+#: carries on from there, so a slow connection never traps anyone in the installer.
+_TOOLS_DEADLINE_SECONDS = 45 * 60
+_PREWARM_DEADLINE_SECONDS = 75 * 60
 
 
 def _prewarm() -> int:
@@ -68,12 +71,15 @@ def _prewarm() -> int:
 
     Starting this sidecar already unpacked it into its per-build cache. Importing the
     worker's service tables loads (and lets antivirus scan) every module and library the
-    app's workers load at start, and the copilot runtime (omp) is installed or updated
-    now rather than while someone waits to sign in. Best-effort: anything left undone
-    happens on first use as before, so the exit status only reports what happened.
+    app's workers load at start. The copilot runtime (omp) and the helper programs
+    (services/installer/tool_setup.py) are installed now, so the user never has to find
+    one. Anything left undone is finished by the app when it starts, so the exit status
+    only reports what happened. Lines starting with ``setup:`` are for the installer's
+    progress text.
     """
     import json
     import threading
+    import time
 
     def give_up() -> None:
         print(json.dumps({"ok": False, "error": "prewarm timed out"}), flush=True)
@@ -91,9 +97,17 @@ def _prewarm() -> int:
         result["worker"] = f"failed: {type(exc).__name__}: {exc}"
     from services.agent import omp_runtime
 
+    started = time.monotonic()
+    print("setup:Setting up the AI copilot", flush=True)
     result["omp"] = omp_runtime.prepare()
+    from services.installer import tool_setup
+
+    result["tools"] = tool_setup.run(
+        deadline=started + _TOOLS_DEADLINE_SECONDS,
+        announce=lambda text: print(f"setup:{text}", flush=True))
     watchdog.cancel()
-    ok = result["worker"] == "ready" and result["omp"].get("state") == "ready"
+    ok = (result["worker"] == "ready" and result["omp"].get("state") == "ready"
+          and result["tools"].get("state") == "ready")
     print(json.dumps({"ok": ok, **result}, default=str), flush=True)
     return 0 if ok else 1
 
@@ -104,6 +118,11 @@ def main() -> None:
     os.environ.pop("NUITKA_ONEFILE_PARENT", None)
     _locate_engine()
     _prune_stale_extractions()
+    from services.installer import tool_setup
+
+    if "__compiled__" in globals():
+        # An MCP client starts this process itself, so PATH may not name the tools yet.
+        tool_setup.expose()
     parser = argparse.ArgumentParser(description="Start a compiled Chudware service sidecar.")
     parser.add_argument("--module", required=True, choices=(
         "worker", "mcp", "prewarm", "services.reveng.gaussian_jobs", "services.vision.gaussian_pipeline",
@@ -142,6 +161,8 @@ def main() -> None:
     if args.module == "worker":
         from services.worker_main import serve
 
+        if "__compiled__" in globals():
+            tool_setup.start_background()
         serve()
         return
 

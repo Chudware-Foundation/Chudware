@@ -9,6 +9,7 @@
 #include "doc/scad_projection.h"
 #include "doc/native_policy.h"
 #include "util/expr.h"
+#include "util/managed_tools.h"
 #include "util/scad_process.h"
 #include "util/sha256.h"
 
@@ -707,7 +708,7 @@ std::string cache_identity() {
 json capability() {
     auto exe = discover_executable();
     json result = {{"available",false},{"renderer_available",!exe.empty()},{"sandbox_available",false},{"executable",exe},{"version",""},{"geometry_fidelity","faceted"},{"history_recovered",false}};
-    if (exe.empty()) { result["error"] = "OpenSCAD not found; install OpenSCAD or set CHUDWARE_OPENSCAD_BIN to its executable"; return result; }
+    if (exe.empty()) { result["error"] = chudware::platform::toolNotReady("OpenSCAD", "OpenSCAD not found; install OpenSCAD or set CHUDWARE_OPENSCAD_BIN to its executable"); return result; }
     auto status = util::scad_process::capability(exe);
     result["sandbox_available"] = status.status == util::scad_process::Status::success;
     if (status.status != util::scad_process::Status::success) { result["error"] = status.diagnostics; return result; }

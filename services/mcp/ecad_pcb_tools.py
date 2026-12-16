@@ -282,8 +282,10 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             })
             return _dumps(result)
         except OpError as e:
+            from services.installer.tool_setup import not_ready
+
             return _err(e.message, code=e.code, detail=e.detail,
-                        hint="Install KiCad or check its footprint library tables.")
+                        hint=not_ready("KiCad", "Install KiCad or check its footprint library tables."))
 
 
 

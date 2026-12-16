@@ -795,8 +795,8 @@ def register_firmware_tools(mcp) -> None:
 
         FlashResult fields: ``{success, output, returncode, cmd, ms}``.
         ``success=False`` with a descriptive ``output`` when the tool binary is absent —
-        never an error envelope. Install hint: ``cargo install probe-rs-tools`` (probe-rs)
-        or ``pip install esptool`` (ESP32).
+        never an error envelope. Chudware's setup installs both on Windows; elsewhere
+        ``cargo install probe-rs-tools`` (probe-rs) or ``pip install esptool`` (ESP32).
 
         ``chip`` is the probe-rs chip identifier (e.g. ``"STM32F407VGTx"``,
         ``"nRF52840_xxAA"``). See ``probe-rs chip list`` for the full catalogue.
@@ -963,7 +963,8 @@ def register_firmware_tools(mcp) -> None:
 
         FlashResult fields: ``{success, output, returncode, cmd, ms}``. ``success=False``
         with a descriptive ``output`` when avrdude is absent — never an error envelope.
-        Install hint: ``sudo dnf install avrdude`` / ``sudo apt install avrdude``.
+        Chudware's setup installs it on Windows; elsewhere ``sudo dnf install avrdude`` /
+        ``sudo apt install avrdude``.
 
         [~] Live flash requires a connected AVR programmer.
         """

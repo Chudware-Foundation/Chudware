@@ -175,15 +175,21 @@ def test_sidecar_names_the_installed_app_as_browser_helper(tmp_path, monkeypatch
     assert os.environ["CHUDWARE_BIN"] == str(tmp_path / name)
 
 
-def test_prewarm_loads_the_worker_and_prepares_omp(monkeypatch, capsys):
+def test_prewarm_loads_the_worker_and_sets_up_omp_and_every_tool(monkeypatch, capsys):
     from services import compiled_entry
     from services.agent import omp_runtime
+    from services.installer import tool_setup
 
+    tools = {"state": "ready", "installed": 1, "failed": {}}
+    monkeypatch.setattr(tool_setup, "run", lambda *, deadline, announce: (announce("Setting up KiCad"), tools)[1])
     monkeypatch.setattr(omp_runtime, "prepare", lambda: {"state": "ready", "path": "omp"})
     assert compiled_entry._prewarm() == 0
-    assert json.loads(capsys.readouterr().out) == {
-        "ok": True, "worker": "ready", "omp": {"state": "ready", "path": "omp"}}
+    *progress, result = capsys.readouterr().out.splitlines()
+    # chudware.iss shows the setup: lines while it waits.
+    assert progress == ["setup:Setting up the AI copilot", "setup:Setting up KiCad"]
+    assert json.loads(result) == {
+        "ok": True, "worker": "ready", "omp": {"state": "ready", "path": "omp"}, "tools": tools}
     # Offline: reported for the installer log, never raised.
     monkeypatch.setattr(omp_runtime, "prepare", lambda: {"state": "failed", "error": "offline"})
     assert compiled_entry._prewarm() == 1
-    assert json.loads(capsys.readouterr().out)["omp"]["error"] == "offline"
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["omp"]["error"] == "offline"

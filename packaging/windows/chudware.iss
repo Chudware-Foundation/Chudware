@@ -183,24 +183,32 @@ Name: noupdatecheck; Description: "Do not check GitHub for new versions automati
 [Code]
 // First-use setup, done here so the first launch has nothing left to do: the worker
 // sidecar unpacks into its per-build cache, its service modules load (and get their
-// antivirus scan), and the copilot runtime (omp) is installed. Best-effort: whatever
-// this cannot finish (no network, say) the app still does on first use, so a failure
-// is only logged and never fails the install. compiled_entry.py bounds it at 15 min.
+// antivirus scan), and the copilot runtime (omp) and every helper program the features
+// use are installed from their official downloads, with nothing to click (AGENTS.md,
+// "Releases"). Whatever this cannot finish (no network, say) the app finishes when it
+// starts, so a failure is only logged. compiled_entry.py bounds the time it takes.
+procedure ShowSetupProgress(const S: String; const Error, FirstLine: Boolean);
+begin
+  Log(S);
+  if Pos('setup:', S) = 1 then
+    WizardForm.FilenameLabel.Caption := Copy(S, 7, Length(S) - 6);
+end;
+
 procedure PrepareFirstUse();
 var
   ResultCode: Integer;
   OldStyle: TNewProgressBarStyle;
 begin
-  WizardForm.StatusLabel.Caption := 'Getting Chudware ready for its first start. This can take a few minutes...';
-  WizardForm.FilenameLabel.Caption := 'Unpacking the services and setting up the AI copilot';
+  WizardForm.StatusLabel.Caption := 'Downloading and setting up everything Chudware needs. This can take a while on a slow connection...';
+  WizardForm.FilenameLabel.Caption := 'Unpacking the services';
   OldStyle := WizardForm.ProgressGauge.Style;
   WizardForm.ProgressGauge.Style := npbstMarquee;
   try
-    if not Exec(ExpandConstant('{app}\chudware-worker.exe'), '--module prewarm', ExpandConstant('{app}'),
-                SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    if not ExecAndLogOutput(ExpandConstant('{app}\chudware-worker.exe'), '--module prewarm', ExpandConstant('{app}'),
+                            SW_HIDE, ewWaitUntilTerminated, ResultCode, @ShowSetupProgress) then
       Log('First-use setup could not start: ' + SysErrorMessage(ResultCode))
     else if ResultCode <> 0 then
-      Log('First-use setup finished with exit code ' + IntToStr(ResultCode) + '; the app completes it on first use')
+      Log('First-use setup finished with exit code ' + IntToStr(ResultCode) + '; the app completes it when it starts')
     else
       Log('First-use setup finished');
   finally
@@ -262,6 +270,9 @@ begin
       'Chudware could not verify or safely remove the signed payload. No unverified path was removed.',
       mbError, MB_OK, IDOK);
 end;
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{userappdata}\Chudware\tools"
 
 [Icons]
 Name: "{group}\Chudware"; Filename: "{app}\chudware.exe"; Comment: "Parametric CAD"

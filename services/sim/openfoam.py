@@ -35,10 +35,11 @@ _CONVERGED_RE = re.compile(r"SIMPLE solution converged")
 def _require_runner():
     runner = get_runner()
     if runner is None or not runner.available():
+        from services.installer.tool_setup import not_ready
+
         raise RuntimeError(
-            "OpenFOAM is not available. Provision it with "
-            "`python -m tools.provision_openfoam --install` (WSL) or install blueCFD-Core "
-            "natively and set %CHUDWARE_OPENFOAM%."
+            not_ready("OpenFOAM", "OpenFOAM is not available. Provision it with "
+                                  "`python -m tools.provision_openfoam --install`.")
         )
     return runner
 

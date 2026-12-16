@@ -66,6 +66,7 @@
 #include "server.h"
 #include "tray_icon.h"
 #include "version_info.h"
+#include "util/managed_tools.h"
 #include "util/platform_paths.h"  // executablePath / processAlive (one spelling per OS)
 #include "security/integrity.h"
 #include "worker_bridge.h"
@@ -723,6 +724,7 @@ int main(int argc, char** argv) {
                      integrity.detail.c_str());
         return chudware::security::kIntegrityFailureExitCode;
     }
+    if (!cell) chudware::platform::exposeManagedTools(executable);
     // Every package installs hostd beside the GUI, whose assets/ carries the materials
     // registry. Without this the engine only knows the build machine's source path, and on
     // an installed copy every material falls back to the steel default.

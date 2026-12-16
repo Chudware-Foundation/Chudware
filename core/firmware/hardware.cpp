@@ -314,11 +314,13 @@ std::vector<uint8_t> probe_rs_read_memory(long long address, long long length,
 FlashResult esptool_flash(const std::string& bin_path, const std::string& port, int baud,
                           const std::string& flash_offset, double timeout_s) {
     auto t0 = std::chrono::steady_clock::now();
+    // Standalone releases (what setup installs on Windows) name it esptool, pip esptool.py.
+    const std::string tool = which("esptool").empty() ? "esptool.py" : "esptool";
     std::vector<std::string> cmd = {
-        "esptool.py", "--port", port, "--baud", std::to_string(baud),
+        tool, "--port", port, "--baud", std::to_string(baud),
         "write_flash", flash_offset, bin_path,
     };
-    if (which("esptool.py").empty()) return not_found("esptool.py", cmd, t0);
+    if (which(tool).empty()) return not_found(tool, cmd, t0);
     return run_flash(cmd, timeout_s, t0);
 }
 

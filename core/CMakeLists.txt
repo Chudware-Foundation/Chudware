@@ -220,6 +220,7 @@ add_library(chudware_util STATIC
   util/resource_governor.cpp
   util/thread_pool.cpp
   util/platform_paths.cpp
+  util/managed_tools.cpp
   util/config_secrets.cpp
   util/parent_death.cpp
   util/subprocess.cpp

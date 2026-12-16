@@ -81,9 +81,23 @@ foreach ($name in $wanted) {
   }
 }
 
-# Nothing may download or start the third-party copilot runtime before the user asks.
-$omp = @(Get-ChildItem -Path $env:LOCALAPPDATA -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue)
-if ($omp.Count) { $failures += "The copilot runtime was installed without being asked for: $($omp[0].FullName)" }
+# A Store package cannot run anything while it installs, so the first start must set up every
+# helper program by itself (AGENTS.md, "Releases").
+$setup = Join-Path $data 'Roaming\Chudware\tools\setup-status.json'
+$deadline = (Get-Date).AddMinutes(75)
+do {
+  Start-Sleep -Seconds 15
+  $state = $null
+  try { $state = Get-Content -LiteralPath $setup -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
+} until (($state -and $state.state -in 'ready', 'incomplete', 'idle') -or (Get-Date) -gt $deadline)
+if (Test-Path $setup) { Copy-Item -LiteralPath $setup -Destination $Out -Force }
+if (-not $state -or $state.state -notin 'ready', 'idle') {
+  $failures += "The first start did not finish setup: $($state | ConvertTo-Json -Compress -Depth 5)"
+}
+if (-not @(Get-ChildItem -Path $env:LOCALAPPDATA, $env:USERPROFILE\.omp -Recurse -Filter 'omp.exe' -ErrorAction SilentlyContinue).Count) {
+  $failures += 'The first start did not install the copilot runtime'
+}
+Save-Screen 'after-setup'
 Get-ChildItem -LiteralPath $data -Recurse -File -ErrorAction SilentlyContinue |
   Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 400 | Set-Content (Join-Path $Out 'data-files.txt')
 Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*crash*.txt' -ErrorAction SilentlyContinue |

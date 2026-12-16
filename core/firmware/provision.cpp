@@ -8,6 +8,7 @@
 
 #include "firmware/platform_db.h"
 #include "firmware/subprocess.h"
+#include "util/managed_tools.h"
 
 namespace chudware::firmware {
 namespace {
@@ -106,6 +107,11 @@ std::string which_tool(const std::string& name) {
 
 const std::regex kVersionRe(R"(\d+\.\d+(?:\.\d+)?(?:[-+~][\w.]+)?)");
 
+// The rest are the firmware gaps in scripts/release_tools.json.
+bool setUpByChudware(const std::string& tool) {
+    return tool != "idf.py" && tool != "simavr" && tool != "avr-gdb";
+}
+
 // Best-effort `<tool> --version` → short version string. Never throws.
 nlohmann::json probe_version(const std::string& path, const std::vector<std::string>& args) {
     std::vector<std::string> argv = {path};
@@ -139,7 +145,7 @@ nlohmann::json fw_status() {
             {"found", !path.empty()},
             {"path", path.empty() ? nlohmann::json(nullptr) : nlohmann::json(path)},
             {"version", path.empty() ? nlohmann::json(nullptr) : probe_version(path, d.version_args)},
-            {"install_hint", d.install_hint},
+            {"install_hint", setUpByChudware(name) ? chudware::platform::toolNotReady(name, d.install_hint) : d.install_hint},
             {"unlocks", d.unlocks},
         };
     }
@@ -182,17 +188,21 @@ nlohmann::json fw_status() {
 
     nlohmann::json banners = nlohmann::json::array();
     if (!families["cortex-m"].value("can_build", false))
-        banners.push_back("Cortex-M builds unavailable: install cmake + arm-none-eabi-gcc "
-                          "(see tools[*].install_hint).");
+        banners.push_back(chudware::platform::toolNotReady("The Arm compiler",
+            "Cortex-M builds unavailable: install cmake + arm-none-eabi-gcc (see tools[*].install_hint)."));
     if (!families["cortex-m"].value("can_emulate", false))
-        banners.push_back("Firmware emulation unavailable: install Renode (preferred) or qemu-system-arm.");
+        banners.push_back(chudware::platform::toolNotReady("The firmware emulator",
+            "Firmware emulation unavailable: install Renode (preferred) or qemu-system-arm."));
     if (!families["cortex-m"].value("can_flash", false))
-        banners.push_back("Cortex-M flashing unavailable: `cargo install probe-rs-tools`.");
+        banners.push_back(chudware::platform::toolNotReady("The Cortex-M flashing tool",
+            "Cortex-M flashing unavailable: `cargo install probe-rs-tools`."));
     if (!families["esp32"].value("can_flash", false))
-        banners.push_back("ESP32 flashing unavailable: `pip install esptool`.");
+        banners.push_back(chudware::platform::toolNotReady("The ESP32 flashing tool",
+            "ESP32 flashing unavailable: `pip install esptool`."));
     if (!families["avr"].value("can_flash", false))
-        banners.push_back("AVR flashing unavailable: install avrdude "
-                          "(`sudo dnf install avrdude` / `sudo apt install avrdude`).");
+        banners.push_back(chudware::platform::toolNotReady("The AVR flashing tool",
+            "AVR flashing unavailable: install avrdude "
+            "(`sudo dnf install avrdude` / `sudo apt install avrdude`)."));
 
     return {
         {"ok", true},

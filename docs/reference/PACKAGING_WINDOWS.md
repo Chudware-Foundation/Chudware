@@ -35,13 +35,15 @@ from the same generated version header.
   `install.ps1` or any Python provisioning. After copying it runs
   `chudware-worker.exe --module prewarm` (hidden, as the installing user) so the first launch
   is not where the setup happens: the worker unpacks into its per-build cache, its service
-  modules load, and the copilot runtime (omp) is installed at its official location
-  (`services/agent/omp_runtime.py` `prepare()`). It is best-effort and bounded at 15 minutes;
-  anything it cannot finish, such as an offline omp download, the app still does on first
-  use. The per-machine MSI does not run it: it installs elevated, not as the user.
+  modules load, the copilot runtime (omp) is installed at its official location
+  (`services/agent/omp_runtime.py` `prepare()`) and `services/installer/tool_setup.py`
+  installs every helper program. It starts no new download after 45 minutes and stops after
+  75; the app finishes whatever is left at its next start.
 - **`packaging/windows/chudware.wxs`** — the per-machine MSI, built by
-  `services/installer/build_msi.py`. Needs WiX 5 and its UI extension:
-  `wix extension add --global WixToolset.UI.wixext/5.0.2`.
+  `services/installer/build_msi.py`. Needs WiX 5 and two extensions:
+  `wix extension add --global WixToolset.UI.wixext/5.0.2` and
+  `WixToolset.Util.wixext/5.0.2`. It runs the same first-use setup as the installing user,
+  except when the SYSTEM account deploys it; then the app does it at each user's first start.
 - **Branding** — both installers use `assets/app.ico` and the wizard art in
   `packaging/windows/branding/`, which `assets/make_logo.py` draws, and register the file
   types listed in `services/installer/setup_file_assoc.py`.
@@ -354,7 +356,13 @@ See `docs/reference/HOSTD.md` for the daemon reference.
 - **Chudware is MIT-licensed.** Inno Setup shows the repository-root `LICENSE` before
   installation; the payload also carries `LICENSE` and `THIRD_PARTY_NOTICES.md`.
 - **Installers are one-click and complete**
-  ([rule](../../AGENTS.md#releases-one-click-install-everything-included)). External tools,
-  including GPL ones such as CalculiX, ship inside the package as separate, unmodified
-  programs with their license text and corresponding source, per `contracts/licenses.md`.
-  They are never linked or imported into a Chudware process.
+  ([rule](../../AGENTS.md#releases-one-click-install-everything-included)). `Setup.exe` and
+  the MSI run `chudware-worker.exe --module prewarm` before they finish. It installs the
+  copilot runtime and every program in `services/installer/tools.lock.json`: downloaded from
+  the program's own project, checked against its pinned SHA-256, unpacked into
+  `%APPDATA%\Chudware\tools`, and tried once. No third-party installer runs, nothing needs
+  administrator rights, and PATH, the registry and the user's own copies stay untouched.
+- **What setup could not finish, the app finishes.** The worker continues setup at start, which
+  covers an offline install, an MSI deployed by the SYSTEM account, and the Microsoft Store,
+  where Windows runs no package code during the install. The status bar shows it and can pause
+  it. `CHUDWARE_NO_AUTO_SETUP=1` turns it off for managed machines.

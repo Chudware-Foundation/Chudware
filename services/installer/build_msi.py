@@ -134,6 +134,8 @@ def wix_command(wix: str, generated: Path, artifact: Path, version: str) -> list
         str(generated),
         "-ext",
         "WixToolset.UI.wixext",
+        "-ext",
+        "WixToolset.Util.wixext",
         "-arch",
         "x64",
         "-d",

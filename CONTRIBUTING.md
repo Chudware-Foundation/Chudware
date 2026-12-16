@@ -189,10 +189,11 @@ the notices that ship with the app are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_N
 - **In-process only when license-compatible.** Linked or imported dependencies must be
   permissively licensed, or LGPL linked dynamically (as for OCCT).
 - **Copyleft tools stay out of process.** GPL and AGPL tools run as separate programs and
-  are never linked, imported in-process, or copied into the source tree. Releases ship them
-  as separate, unmodified programs with their license text and corresponding source.
-- **Releases are one-click and complete.** Every installer carries what its features need,
-  so users never have to find a dependency. See
+  are never linked, imported in-process, or copied into the source tree. Setup downloads
+  them, unmodified, from their own projects.
+- **Releases are one-click and complete.** Setup finishes during the install, and users never
+  have to find a dependency. A new outside program goes into
+  `services/installer/tools.lock.json` in the same change; CI checks it. See
   [Releases](AGENTS.md#releases-one-click-install-everything-included).
 - **Excluded stays excluded.** A dependency the ledger marks excluded is not used.
 

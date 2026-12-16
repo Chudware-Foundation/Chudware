@@ -32,6 +32,8 @@ Gates:
   - portable_paths_audit  : every tracked path can actually be checked out on Windows and
                             macOS — no NTFS-reserved characters, no trailing dot/space, no
                             reserved device names, no case-only collisions.
+  - release_tools_audit   : every outside program the app looks up is installed by setup
+                            (services/installer/tools.lock.json) or a listed gap (AGENTS.md "Releases").
   - ui_shared_audit       : frozen UI vocabulary, icons and font assets agree with their manifest.
   - pytest_suite_audit    : every Python test file belongs to a named suite.
 
@@ -80,6 +82,7 @@ GATES = [
     ("oracle_import_audit (services/scripts/tools thin-client ratchet)", ["scripts/oracle_import_audit.py"]),
     ("tool_panel_sync (Settings → AI → Tools fallback tables)", ["tools/gen_tool_panel_tables.py", "--check"]),
     ("advertised_tool_audit (named tools are reachable)", ["scripts/advertised_tool_audit.py"]),
+    ("release_tools_audit (releases install every program the app uses)", ["scripts/release_tools_audit.py"]),
     ("portable_paths_audit (tracked paths check out on Windows/macOS)", ["scripts/portable_paths_audit.py"]),
     ("ui_shared_audit (shared UI manifest and assets)", ["scripts/verify-ui-shared.py"]),
     ("pytest_suite_audit (Python test ownership)", audit_test_suites),

@@ -88,7 +88,7 @@ def _positive_int(value, name: str) -> int:
     return out
 
 # CalculiX solver discovery: PATH only. No bundled binary, no linked library.
-_CCX_NAMES = ("ccx", "ccx_2.20", "ccx_2.21", "ccx_2.19", "calculix")
+_CCX_NAMES = ("ccx", "ccx_2.20", "ccx_2.21", "ccx_2.19", "ccx_i4_static", "calculix")
 
 # ---------------------------------------------------------------------------
 # Layered-timeout contract: the INNER solver clock must be strictly SHORTER
@@ -154,15 +154,15 @@ def ccx_path() -> Optional[str]:
 
 def _ccx_absent_result(kind: str, extra: Optional[dict] = None) -> dict:
     """Honest §0-shape degrade when ccx is not installed. Never a fabricated solve."""
+    from services.installer.tool_setup import not_ready
+
     out = {
         "ok": False,
         "skipped": True,
         "reason": (
-            f"CalculiX (ccx) not found on PATH — {kind} is a subprocess-only, "
-            "PATH-discovered backend (GPL-2.0 isolation per contracts/licenses.md, "
-            "same posture as ngspice/Renode/QEMU). Install CalculiX (e.g. `ccx_2.20`) "
-            "and put it on PATH, or set CHUDWARE_CCX to its full path. The .inp generator "
-            "and result parser are exercised without the binary by the unit tests."
+            f"CalculiX (ccx) not found: {kind} runs it as a separate program. "
+            + not_ready("CalculiX", "Put CalculiX (e.g. `ccx_2.20`) on PATH, or set "
+                                    "CHUDWARE_CCX to its full path.")
         ),
         "backend": "calculix (ccx)",
     }

@@ -14,6 +14,7 @@
 #include "sim/sim_manager_internal.h"
 #include "ribbon_def.h"
 #include "sim/sim_interaction.h"
+#include "util/managed_tools.h"
 
 namespace ui {
 
@@ -2637,8 +2638,8 @@ void SimManager::probeFwStatus(AppState &st) {
           fwCanEmulate_ = fam.value("can_emulate", false);
         }
         if (!fwCanEmulate_)
-          fwHint_ = "Emulation unavailable: install Renode (preferred) or "
-                    "qemu-system-arm.";
+          fwHint_ = chudware::platform::toolNotReady("The firmware emulator",
+                    "Emulation unavailable: install Renode (preferred) or qemu-system-arm.");
       },
       8000);
   // Project list for the emulation panel + picker disclosure

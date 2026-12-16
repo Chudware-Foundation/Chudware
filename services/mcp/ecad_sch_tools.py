@@ -699,11 +699,13 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def ecad_kicad_status() -> str:
         """Report the installed KiCad tools, version, and library availability."""
+        from services.installer.tool_setup import not_ready
+
         try:
             status = _rpc("ecad_kicad_status", {})
             return _dumps({"ok": True, **status, "warnings": [],
                            "hint": ("KiCad is available." if status.get("found") else
-                                    "Install KiCad 10 or set CHUDWARE_KICAD_CLI."),
+                                    not_ready("KiCad", "Install KiCad 10 or set CHUDWARE_KICAD_CLI.")),
                            "next_actions": ["ecad_open('/path/to/project.kicad_pro')"]})
         except OpError as e:
             return _err(e.message, reason=e.code, detail=e.detail)

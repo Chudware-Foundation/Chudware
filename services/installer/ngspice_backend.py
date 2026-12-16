@@ -139,15 +139,17 @@ def resolve_backend(requested: str, circuit: dict, study: dict) -> tuple[str, st
         return "mna", f"unknown backend {requested!r} — used the internal MNA solver"
 
     if not ngspice_available():
+        from services.installer.tool_setup import not_ready
+
         if req == "ngspice":
             return "mna", ("ngspice is not installed on this machine — degraded to the "
-                           f"internal MNA solver. Install: {_INSTALL} "
-                           "(or set CHUDWARE_NGSPICE).")
+                           "internal MNA solver. " + not_ready("ngspice", f"Install: {_INSTALL} "
+                           "(or set CHUDWARE_NGSPICE)."))
         # auto: mna is the honest default when ngspice is absent
         note = ""
         if needs_vendor:
             note = ("vendor .lib/.subckt attachments need ngspice, which is not installed "
-                    f"({_INSTALL}) — they were ignored by the MNA solver")
+                    "— they were ignored by the MNA solver. " + not_ready("ngspice", _INSTALL))
         return "mna", note
 
     if unsupported:

@@ -642,7 +642,9 @@ Install detect() {
     std::lock_guard<std::mutex> lock(mutex);
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;
-    return cache.emplace(key, detect_uncached()).first->second;
+    Install install = detect_uncached();
+    if (!install.found) return install;  // setup may still be installing it
+    return cache.emplace(key, std::move(install)).first->second;
 }
 void set_project_dir(const std::string& dir) {
     project_dir = dir.empty() ? std::string() : absolute_path(dir);

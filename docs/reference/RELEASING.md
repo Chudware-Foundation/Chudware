@@ -14,11 +14,12 @@ The complete workflow inventory is in [CI.md](CI.md).
 
 ## One-click, complete installers
 
-Every published installer must work after one click, with every runtime, tool and data set
-its features use already inside it. The rule and its limits are in
+Every published installer must leave a complete Chudware behind after one click: it sets up
+every runtime, tool and data set the features use before it finishes. The rule is in
 [AGENTS.md](../../AGENTS.md#releases-one-click-install-everything-included). Before
-publishing, install the package on a clean machine that has no developer tools and check
-that no feature asks the user to install something.
+publishing, install the package on a clean machine that has no developer tools, check that
+`%APPDATA%\Chudware\tools\setup-status.json` says `"state": "ready"`, and check that no
+feature asks the user to install something.
 
 ## Credential checks before publication
 

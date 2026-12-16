@@ -1,0 +1,833 @@
+{
+  "schema": "chudware.tools/1",
+  "tools": [
+    {
+      "name": "sevenzip-bootstrap",
+      "title": "7-Zip",
+      "platform": "windows-x86_64",
+      "version": "26.06",
+      "license": "LGPL-2.1-or-later AND BSD-3-Clause",
+      "homepage": "https://www.7-zip.org/",
+      "source": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.7z",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe",
+      "sha256": "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc",
+      "size": 600064,
+      "unpacked": 600064,
+      "archive": "file",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "7zr.exe",
+        "i"
+      ],
+      "check_ok": "7-Zip (r) 26.06",
+      "commands": [
+        "7zr"
+      ],
+      "feature": "Unpacks the 7-Zip program itself during setup."
+    },
+    {
+      "name": "sevenzip",
+      "title": "7-Zip",
+      "platform": "windows-x86_64",
+      "version": "26.06",
+      "license": "LGPL-2.1-or-later AND BSD-3-Clause AND LicenseRef-unRAR-restriction",
+      "homepage": "https://www.7-zip.org/",
+      "source": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.7z",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe",
+      "sha256": "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec",
+      "size": 1659704,
+      "unpacked": 5899436,
+      "archive": "7z-bootstrap",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "7z.exe",
+        "i"
+      ],
+      "check_ok": "7-Zip 26.06",
+      "commands": [
+        "7z"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\7-Zip\\7z.exe"
+      ],
+      "feature": "Unpacks the other helper programs during setup."
+    },
+    {
+      "name": "ninja",
+      "title": "Ninja",
+      "platform": "windows-x86_64",
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "homepage": "https://ninja-build.org/",
+      "source": "https://github.com/ninja-build/ninja/archive/refs/tags/v1.13.2.tar.gz",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip",
+      "sha256": "07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65",
+      "size": 291570,
+      "unpacked": 603648,
+      "archive": "zip",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "ninja.exe",
+        "--version"
+      ],
+      "check_ok": "1.13.2",
+      "commands": [
+        "ninja"
+      ],
+      "feature": "Builds microcontroller firmware projects (with CMake and the Arm compiler)."
+    },
+    {
+      "name": "openocd",
+      "title": "OpenOCD",
+      "platform": "windows-x86_64",
+      "version": "0.12.0",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://openocd.org/",
+      "source": "https://github.com/openocd-org/openocd/archive/refs/tags/v0.12.0.tar.gz",
+      "url": "https://github.com/openocd-org/openocd/releases/download/v0.12.0/openocd-v0.12.0-i686-w64-mingw32.tar.gz",
+      "sha256": "d7168545a6d5df4772b6090d470650f3eb8c9732dbd19b1f9027824c7f4a6fa3",
+      "size": 4739120,
+      "unpacked": 19579576,
+      "archive": "tar.gz",
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/openocd.exe",
+        "--version"
+      ],
+      "check_ok": "0.12.0",
+      "commands": [
+        "openocd"
+      ],
+      "feature": "Connects the debugger to a board through ST-Link, J-Link and similar probes."
+    },
+    {
+      "name": "avrdude",
+      "title": "AVRDUDE",
+      "platform": "windows-x86_64",
+      "version": "8.3",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://github.com/avrdudes/avrdude",
+      "source": "https://github.com/avrdudes/avrdude/archive/refs/tags/v8.3.tar.gz",
+      "url": "https://github.com/avrdudes/avrdude/releases/download/v8.3/avrdude-v8.3-windows-x64.zip",
+      "sha256": "8630c7d8bb9682a1685aaa9ad42550ae1131c9d13528f0d20975368ba615e9b0",
+      "size": 7657431,
+      "unpacked": 24257834,
+      "archive": "zip",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "avrdude.exe",
+        "--version"
+      ],
+      "check_ok": "8.3",
+      "commands": [
+        "avrdude"
+      ],
+      "feature": "Programs Arduino Uno and other AVR boards."
+    },
+    {
+      "name": "probe-rs",
+      "title": "probe-rs",
+      "platform": "windows-x86_64",
+      "version": "0.32.0",
+      "license": "MIT OR Apache-2.0",
+      "homepage": "https://probe.rs/",
+      "source": "https://github.com/probe-rs/probe-rs/archive/refs/tags/v0.32.0.tar.gz",
+      "url": "https://github.com/probe-rs/probe-rs/releases/download/v0.32.0/probe-rs-tools-x86_64-pc-windows-msvc.zip",
+      "sha256": "56fc0564cc23d604b27dc2d57606194159c49f951999f3e47bd2cbffcba64103",
+      "size": 11502414,
+      "unpacked": 35792674,
+      "archive": "zip",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "probe-rs.exe",
+        "--version"
+      ],
+      "check_ok": "0.32.0",
+      "commands": [
+        "probe-rs"
+      ],
+      "feature": "Programs and debugs Arm boards through a USB debug probe."
+    },
+    {
+      "name": "libredwg",
+      "title": "LibreDWG",
+      "platform": "windows-x86_64",
+      "version": "0.14",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://www.gnu.org/software/libredwg/",
+      "source": "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14.tar.xz",
+      "url": "https://github.com/LibreDWG/libredwg/releases/download/0.14/libredwg-0.14-win64.zip",
+      "sha256": "1ad7e15344d20b3426c3435b078d82fb84b35062815946b2cca9c5fc9810fea8",
+      "size": 12084779,
+      "unpacked": 53278469,
+      "archive": "zip",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "dwg2dxf.exe",
+        "--version"
+      ],
+      "check_ok": "0.14",
+      "commands": [
+        "dwg2dxf"
+      ],
+      "feature": "Opens the 2D drawing contents of AutoCAD DWG files."
+    },
+    {
+      "name": "ngspice",
+      "title": "ngspice",
+      "platform": "windows-x86_64",
+      "version": "47",
+      "license": "BSD-3-Clause AND LGPL-2.1-or-later",
+      "homepage": "https://ngspice.sourceforge.io/",
+      "source": "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/old-releases/47/ngspice-47.tar.gz",
+      "url": "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/old-releases/47/ngspice-47_64.7z",
+      "sha256": "59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a",
+      "size": 13814879,
+      "unpacked": 56970477,
+      "archive": "7z",
+      "strip": 1,
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/ngspice_con.exe",
+        "--version"
+      ],
+      "check_ok": "ngspice-47",
+      "commands": [
+        "ngspice_con",
+        "ngspice"
+      ],
+      "installed_at": [
+        "C:\\Spice64\\bin\\ngspice_con.exe"
+      ],
+      "feature": "Simulates electronic circuits, including manufacturers' part models."
+    },
+    {
+      "name": "llama-cpp",
+      "title": "llama.cpp",
+      "platform": "windows-x86_64",
+      "version": "b9860",
+      "license": "MIT",
+      "homepage": "https://github.com/ggml-org/llama.cpp",
+      "source": "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b9860.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b9860/llama-b9860-bin-win-cpu-x64.zip",
+      "sha256": "d33871623713345cd90b54e516ebada79039cab636e51b22c8c9feae72567837",
+      "size": 17479443,
+      "unpacked": 45132640,
+      "archive": "zip",
+      "vc_runtime": true,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "llama-server.exe",
+        "--version"
+      ],
+      "check_ok": "9860",
+      "commands": [
+        "llama-server"
+      ],
+      "feature": "Runs an AI model on this computer, without an internet service."
+    },
+    {
+      "name": "arduino-cli",
+      "title": "Arduino CLI",
+      "platform": "windows-x86_64",
+      "version": "1.6.0",
+      "license": "GPL-3.0-only",
+      "homepage": "https://arduino.github.io/arduino-cli/",
+      "source": "https://github.com/arduino/arduino-cli/archive/refs/tags/v1.6.0.tar.gz",
+      "url": "https://github.com/arduino/arduino-cli/releases/download/v1.6.0/arduino-cli_1.6.0_Windows_64bit.zip",
+      "sha256": "2769b9b282ce597db9679d8ec14d726d57004ca4205ef4d7a795bf36b6cdc9d8",
+      "size": 20404890,
+      "unpacked": 41679693,
+      "archive": "zip",
+      "bin": [
+        "."
+      ],
+      "check": [
+        "arduino-cli.exe",
+        "version"
+      ],
+      "check_ok": "1.6.0",
+      "after": [
+        [
+          "arduino-cli.exe",
+          "config",
+          "init",
+          "--overwrite",
+          "--dest-file",
+          "{dir}/arduino-cli.yaml"
+        ],
+        [
+          "arduino-cli.exe",
+          "config",
+          "set",
+          "directories.data",
+          "{dir}/data",
+          "--config-file",
+          "{dir}/arduino-cli.yaml"
+        ],
+        [
+          "arduino-cli.exe",
+          "config",
+          "set",
+          "directories.downloads",
+          "{dir}/downloads",
+          "--config-file",
+          "{dir}/arduino-cli.yaml"
+        ],
+        [
+          "arduino-cli.exe",
+          "core",
+          "install",
+          "arduino:avr",
+          "--skip-post-install",
+          "--config-file",
+          "{dir}/arduino-cli.yaml"
+        ]
+      ],
+      "commands": [
+        "arduino-cli"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\Arduino CLI\\arduino-cli.exe"
+      ],
+      "feature": "Compiles Arduino sketches."
+    },
+    {
+      "name": "openscad",
+      "title": "OpenSCAD",
+      "platform": "windows-x86_64",
+      "version": "2021.01",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://openscad.org/",
+      "source": "https://files.openscad.org/openscad-2021.01.src.tar.gz",
+      "url": "https://files.openscad.org/OpenSCAD-2021.01-x86-64.zip",
+      "sha256": "fb0caabf5bbc89f8f2f80c10b79ae64d697aaff6efd58b2756f5d6270edb7ba7",
+      "size": 21884613,
+      "unpacked": 49579491,
+      "archive": "zip",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "openscad.exe",
+        "--version"
+      ],
+      "check_ok": "2021.01",
+      "commands": [
+        "openscad"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\OpenSCAD\\openscad.exe"
+      ],
+      "feature": "Opens and renders OpenSCAD script models."
+    },
+    {
+      "name": "openmvs",
+      "title": "OpenMVS",
+      "platform": "windows-x86_64",
+      "version": "2.4.0",
+      "license": "AGPL-3.0-or-later",
+      "homepage": "https://github.com/cdcseacave/openMVS",
+      "source": "https://github.com/cdcseacave/openMVS/archive/refs/tags/v2.4.0.tar.gz",
+      "url": "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Windows_x64.zip",
+      "sha256": "0c31660c15c9ebc4c106873cf67564d9570d404aef7a6403451da1b6178b2167",
+      "size": 22363227,
+      "unpacked": 63376656,
+      "archive": "zip",
+      "strip": 3,
+      "vc_runtime": true,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "InterfaceCOLMAP.exe",
+        "--help"
+      ],
+      "check_ok": "OpenMVS x64 v2.4.0",
+      "check_exit": 1,
+      "check_log": "InterfaceCOLMAP-*.log",
+      "commands": [
+        "InterfaceCOLMAP",
+        "DensifyPointCloud",
+        "ReconstructMesh",
+        "RefineMesh",
+        "TextureMesh"
+      ],
+      "feature": "Turns a set of photos of a real object into a 3D surface."
+    },
+    {
+      "name": "calculix",
+      "title": "CalculiX",
+      "platform": "windows-x86_64",
+      "version": "2.24",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://www.dhondt.de/",
+      "source": "https://www.dhondt.de/ccx_2.24.src.tar.bz2",
+      "url": "https://www.dhondt.de/calculix_2.24_4win.zip",
+      "sha256": "8c22c627a2e134b988121a9028a4b0c20fa9aa834448c94040c5cefadee49905",
+      "size": 46507937,
+      "unpacked": 138536016,
+      "archive": "zip",
+      "strip": 1,
+      "steps": [
+        [
+          "copy",
+          "{dir}/ccx_i4_static.exe",
+          "{dir}/ccx.exe"
+        ]
+      ],
+      "bin": [
+        "."
+      ],
+      "check": [
+        "ccx_i4_static.exe",
+        "-v"
+      ],
+      "check_ok": "Version 2.24",
+      "check_exit": 201,
+      "commands": [
+        "ccx"
+      ],
+      "feature": "Cross-checks stress results where parts touch or are bolted together, using a second, independent solver."
+    },
+    {
+      "name": "mingit",
+      "title": "Git",
+      "platform": "windows-x86_64",
+      "version": "2.56.1.windows.2",
+      "license": "GPL-2.0-only",
+      "homepage": "https://git-scm.com/",
+      "source": "https://github.com/git-for-windows/git/archive/refs/tags/v2.56.1.windows.2.tar.gz",
+      "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+      "sha256": "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
+      "size": 52686313,
+      "unpacked": 128228921,
+      "archive": "zip",
+      "bin": [
+        "cmd"
+      ],
+      "check": [
+        "cmd/git.exe",
+        "--version"
+      ],
+      "check_ok": "git version 2.56.1.windows.2",
+      "commands": [
+        "git"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\Git\\cmd\\git.exe",
+        "%LOCALAPPDATA%\\Programs\\Git\\cmd\\git.exe"
+      ],
+      "feature": "Keeps project history and shares projects with others."
+    },
+    {
+      "name": "cmake",
+      "title": "CMake",
+      "platform": "windows-x86_64",
+      "version": "4.5.1",
+      "license": "BSD-3-Clause",
+      "homepage": "https://cmake.org/",
+      "source": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1.tar.gz",
+      "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.zip",
+      "sha256": "bfe6eadb245dc8213e0d3feea316b520cb2aae92f5667ffd76059ba6b05c430c",
+      "size": 56581138,
+      "unpacked": 149795868,
+      "archive": "zip",
+      "strip": 1,
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/cmake.exe",
+        "--version"
+      ],
+      "check_ok": "cmake version 4.5.1",
+      "commands": [
+        "cmake"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\CMake\\bin\\cmake.exe"
+      ],
+      "feature": "Builds microcontroller firmware projects (with Ninja and the Arm compiler)."
+    },
+    {
+      "name": "esptool",
+      "title": "esptool",
+      "platform": "windows-x86_64",
+      "version": "5.7.0",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://docs.espressif.com/projects/esptool/",
+      "source": "https://github.com/espressif/esptool/archive/refs/tags/v5.7.0.tar.gz",
+      "url": "https://github.com/espressif/esptool/releases/download/v5.7.0/esptool-v5.7.0-windows-amd64.zip",
+      "sha256": "c97911246149141eab535b3a6dd5367cd3c16ba17098bce27ac6af780708c9e9",
+      "size": 64863105,
+      "unpacked": 66120291,
+      "archive": "zip",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "esptool.exe",
+        "version"
+      ],
+      "check_ok": "5.7.0",
+      "commands": [
+        "esptool",
+        "esptool.py"
+      ],
+      "feature": "Programs ESP32 and ESP8266 boards."
+    },
+    {
+      "name": "prusaslicer",
+      "title": "PrusaSlicer",
+      "platform": "windows-x86_64",
+      "version": "2.9.6",
+      "license": "AGPL-3.0-only",
+      "homepage": "https://www.prusa3d.com/prusaslicer/",
+      "source": "https://github.com/prusa3d/PrusaSlicer/archive/refs/tags/version_2.9.6.tar.gz",
+      "url": "https://github.com/prusa3d/PrusaSlicer/releases/download/version_2.9.6/PrusaSlicer-2.9.6.zip",
+      "sha256": "5aaf22e42f95accecfa122d23a835911f289ecc2ff606db3e83d637ddcc0a209",
+      "size": 106598059,
+      "unpacked": 261683165,
+      "archive": "zip",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "prusa-slicer-console.exe",
+        "--help"
+      ],
+      "check_ok": "PrusaSlicer-2.9.6",
+      "commands": [
+        "prusa-slicer-console"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\Prusa3D\\PrusaSlicer\\prusa-slicer-console.exe"
+      ],
+      "feature": "Prepares parts for 3D printing (makes the printer file)."
+    },
+    {
+      "name": "renode",
+      "title": "Renode",
+      "platform": "windows-x86_64",
+      "version": "1.17.1",
+      "license": "MIT",
+      "homepage": "https://renode.io/",
+      "source": "https://github.com/renode/renode/archive/refs/tags/v1.17.1.tar.gz",
+      "url": "https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.windows-portable.zip",
+      "sha256": "226e7f984e9532847733ef3befe11063a225991e6ad7e7c1423d1f59edf2e744",
+      "size": 116693370,
+      "unpacked": 330199722,
+      "archive": "zip",
+      "strip": 1,
+      "bin": [
+        "."
+      ],
+      "check": [
+        "renode.exe",
+        "--version"
+      ],
+      "check_ok": "1.17.1",
+      "commands": [
+        "renode"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\Renode\\bin\\renode.exe",
+        "%ProgramFiles%\\Renode\\renode.exe"
+      ],
+      "feature": "Runs firmware on a simulated microcontroller board, without hardware."
+    },
+    {
+      "name": "ffmpeg",
+      "title": "FFmpeg",
+      "platform": "windows-x86_64",
+      "version": "n9.1-7-gb19b76de55 (9.1 branch, 2026-11-30 build)",
+      "license": "LGPL-3.0-or-later",
+      "homepage": "https://ffmpeg.org/",
+      "source": "https://github.com/FFmpeg/FFmpeg/archive/b19b76de55.tar.gz",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip",
+      "sha256": "b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536",
+      "size": 178485182,
+      "unpacked": 430570497,
+      "archive": "zip",
+      "strip": 1,
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/ffmpeg.exe",
+        "-version"
+      ],
+      "check_ok": "ffmpeg version n9.1",
+      "commands": [
+        "ffmpeg",
+        "ffprobe"
+      ],
+      "feature": "Saves animations of models as MP4 video or GIF, and reads videos for photo scanning."
+    },
+    {
+      "name": "qemu",
+      "title": "QEMU",
+      "platform": "windows-x86_64",
+      "version": "11.1.0",
+      "license": "GPL-2.0-only",
+      "homepage": "https://www.qemu.org/",
+      "source": "https://download.qemu.org/qemu-11.1.0.tar.xz",
+      "url": "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811.exe",
+      "sha256": "f98a8aeb5f7faea9765b6dee28316c266cd179d80354a2fed8e50176f9a2e59f",
+      "size": 206615928,
+      "unpacked": 1256205208,
+      "archive": "nsis",
+      "exclude": [
+        "$PLUGINSDIR",
+        "qemu-uninstall.exe*"
+      ],
+      "bin": [
+        "."
+      ],
+      "check": [
+        "qemu-system-arm.exe",
+        "--version"
+      ],
+      "check_ok": "version 11.1.0",
+      "commands": [
+        "qemu-system-arm"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\qemu\\qemu-system-arm.exe"
+      ],
+      "feature": "Runs Arm firmware on a simulated board."
+    },
+    {
+      "name": "arm-gnu-toolchain",
+      "title": "Arm GNU Toolchain",
+      "platform": "windows-x86_64",
+      "version": "15.2.rel1",
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "homepage": "https://developer.arm.com/Tools%20and%20Software/GNU%20Toolchain",
+      "source": "https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/srcrel/arm-gnu-toolchain-src-snapshot-15.2.rel1.tar.xz",
+      "url": "https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-mingw-w64-x86_64-arm-none-eabi.zip",
+      "sha256": "7936cac895611023ffb22a64b8e426098c7104cb689778c1894572ca840b9ece",
+      "size": 295922350,
+      "unpacked": 1159961192,
+      "archive": "zip",
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/arm-none-eabi-gcc.exe",
+        "--version"
+      ],
+      "check_ok": "15.2",
+      "commands": [
+        "arm-none-eabi-gcc",
+        "arm-none-eabi-gdb"
+      ],
+      "installed_at": [
+        "%ProgramFiles(x86)%\\Arm GNU Toolchain arm-none-eabi\\*\\bin\\arm-none-eabi-gcc.exe"
+      ],
+      "feature": "Compiles firmware for Arm microcontrollers such as STM32, and debugs it."
+    },
+    {
+      "name": "openfoam",
+      "title": "OpenFOAM",
+      "platform": "windows-x86_64",
+      "version": "v2412",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://www.openfoam.com/",
+      "source": "https://dl.openfoam.com/source/v2412/OpenFOAM-v2412.tgz",
+      "url": "https://dl.openfoam.com/source/v2412/OpenFOAM-v2412-windows-mingw.exe",
+      "sha256": "7c31c0526786307465cd34b4ac820530fbd52c31225d9b03713903a8f84a7028",
+      "size": 328718568,
+      "unpacked": 664957980,
+      "archive": "nsis",
+      "include": [
+        "msys64.7z",
+        "thirdParty/msmpisetup.exe"
+      ],
+      "steps": [
+        [
+          "7z",
+          "x",
+          "{dir}/msys64.7z",
+          "msys64/home/ofuser/OpenFOAM/OpenFOAM-v2412",
+          "-x!msys64/home/ofuser/OpenFOAM/OpenFOAM-v2412/tutorials",
+          "-o{dir}/tmp"
+        ],
+        [
+          "move",
+          "{dir}/tmp/msys64/home/ofuser/OpenFOAM/OpenFOAM-v2412",
+          "{dir}/OpenFOAM-v2412"
+        ],
+        [
+          "7z",
+          "x",
+          "-t#",
+          "{dir}/thirdParty/msmpisetup.exe",
+          "4.msi",
+          "-o{dir}/tmp"
+        ],
+        [
+          "7z",
+          "e",
+          "{dir}/tmp/4.msi",
+          "msmpi64.dll",
+          "msmpires64.dll",
+          "mpiexec.exe",
+          "smpd.exe",
+          "MicrosoftMPI_Redistributable_EULA.rtf",
+          "MPI_Redistributables_TPN.txt",
+          "-o{dir}/tmp/mpi"
+        ],
+        [
+          "move",
+          "{dir}/tmp/mpi/msmpi64.dll",
+          "{dir}/OpenFOAM-v2412/platforms/win64MingwDPInt32Opt/bin/msmpi.dll"
+        ],
+        [
+          "move",
+          "{dir}/tmp/mpi/msmpires64.dll",
+          "{dir}/OpenFOAM-v2412/platforms/win64MingwDPInt32Opt/bin/msmpires.dll"
+        ],
+        [
+          "move",
+          "{dir}/tmp/mpi/mpiexec.exe",
+          "{dir}/OpenFOAM-v2412/platforms/win64MingwDPInt32Opt/bin/mpiexec.exe"
+        ],
+        [
+          "move",
+          "{dir}/tmp/mpi/smpd.exe",
+          "{dir}/OpenFOAM-v2412/platforms/win64MingwDPInt32Opt/bin/smpd.exe"
+        ],
+        [
+          "move",
+          "{dir}/tmp/mpi/MicrosoftMPI_Redistributable_EULA.rtf",
+          "{dir}/OpenFOAM-v2412/platforms/win64MingwDPInt32Opt/bin/MicrosoftMPI_Redistributable_EULA.rtf"
+        ],
+        [
+          "move",
+          "{dir}/tmp/mpi/MPI_Redistributables_TPN.txt",
+          "{dir}/OpenFOAM-v2412/platforms/win64MingwDPInt32Opt/bin/MPI_Redistributables_TPN.txt"
+        ],
+        [
+          "delete",
+          "{dir}/tmp"
+        ],
+        [
+          "delete",
+          "{dir}/thirdParty"
+        ],
+        [
+          "delete",
+          "{dir}/msys64.7z"
+        ]
+      ],
+      "bin": [
+        "OpenFOAM-v2412/platforms/win64MingwDPInt32Opt/bin"
+      ],
+      "check": [
+        "OpenFOAM-v2412/platforms/win64MingwDPInt32Opt/bin/simpleFoam.exe",
+        "-help"
+      ],
+      "check_ok": "OpenFOAM-v2412",
+      "check_env": {
+        "WM_PROJECT_DIR": "{dir}/OpenFOAM-v2412"
+      },
+      "commands": [
+        "simpleFoam"
+      ],
+      "feature": "Accurate air and water flow simulation, and cooling of electronics."
+    },
+    {
+      "name": "libreoffice",
+      "title": "LibreOffice",
+      "platform": "windows-x86_64",
+      "version": "26.8.3.1",
+      "license": "MPL-2.0",
+      "homepage": "https://www.libreoffice.org/",
+      "source": "https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/src/libreoffice-26.8.3.1.tar.xz",
+      "url": "https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/win/x86_64/LibreOffice_26.8.3.1_Win_x86-64.msi",
+      "sha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+      "size": 376311808,
+      "unpacked": 1603968965,
+      "archive": "msi",
+      "steps": [
+        [
+          "delete",
+          "{dir}/LibreOffice_26.8.3.1_Win_x86-64.msi"
+        ]
+      ],
+      "bin": [
+        "program"
+      ],
+      "check": [
+        "program/soffice.com",
+        "--version"
+      ],
+      "check_ok": "26.8.3.1",
+      "commands": [
+        "soffice"
+      ],
+      "installed_at": [
+        "%ProgramFiles%\\LibreOffice\\program\\soffice.exe"
+      ],
+      "feature": "Converts Word, Excel and PowerPoint files to PDF and other formats."
+    },
+    {
+      "name": "kicad",
+      "title": "KiCad",
+      "platform": "windows-x86_64",
+      "version": "10.0.9",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://www.kicad.org/",
+      "source": "https://gitlab.com/kicad/code/kicad/-/archive/10.0.9/kicad-10.0.9.tar.gz",
+      "url": "https://github.com/KiCad/kicad-source-mirror/releases/download/10.0.9/kicad-10.0.9-x86_64.exe",
+      "sha256": "57fbbddd41a2a5b9d12d7c650bb159033d508396088582be2e79ac9c1286130a",
+      "size": 974011872,
+      "unpacked": 4813434725,
+      "archive": "nsis",
+      "exclude": [
+        "$PLUGINSDIR",
+        "KiCad",
+        "uninstall.exe.nsis"
+      ],
+      "bin": [
+        "bin"
+      ],
+      "check": [
+        "bin/kicad-cli.exe",
+        "version"
+      ],
+      "check_ok": "10.0.9",
+      "commands": [
+        "kicad-cli"
+      ],
+      "installed_at": [
+        "%LOCALAPPDATA%\\Programs\\KiCad\\*\\bin\\kicad-cli.exe",
+        "%ProgramFiles%\\KiCad\\*\\bin\\kicad-cli.exe"
+      ],
+      "feature": "Circuit board symbols, footprints and 3D part models, board rule checks and manufacturing files."
+    }
+  ]
+}

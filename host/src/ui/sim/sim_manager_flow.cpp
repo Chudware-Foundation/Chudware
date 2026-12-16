@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../../core/sim_client.h"
+#include "util/managed_tools.h"
 #include "util/aicm_handoff.h" // is_shm_uri — overlay paths are aicm-shm:// handoff URIs, not files
 
 namespace ui {
@@ -686,8 +687,9 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
     if (kit::cardBegin("cfd_unavailable", "Thermal CFD needs OpenFOAM", "study_thermal")) {
       kit::dimText("Thermal CFD runs on OpenFOAM, the open-source CFD solver, which is not "
                    "installed on this computer. You can still edit and save this setup.");
-      kit::dimText("To run it, install OpenFOAM from openfoam.org or openfoam.com and "
-                   "restart Chudware; it is detected automatically.");
+      kit::dimText(chudware::platform::toolNotReady("OpenFOAM",
+                   "To run it, install OpenFOAM from openfoam.org or openfoam.com and "
+                   "restart Chudware; it is detected automatically.").c_str());
       kit::inlineStatus("For heat conduction in the part alone, use Switch to Thermal FEA "
                         "below.",
                         kit::Tone::Info);
@@ -695,8 +697,7 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
     kit::cardEnd();
   } else if (s.flowSolver == 1 && fc.known && !fc.openfoam) {
     kit::inlineStatus("OpenFOAM is not installed, so the Detailed (OpenFOAM RANS) engine "
-                      "cannot run. Choose Fast (LBM) under Resolution, or install OpenFOAM "
-                      "and restart Chudware.",
+                      "cannot run. Choose Fast (LBM) under Resolution.",
                       kit::Tone::Info);
   }
 
@@ -1282,8 +1283,7 @@ void SimManager::drawFlowForm(AppState &st, Study &s) {
         kit::spinner("Checking OpenFOAM availability\xe2\x80\xa6", kit::Tone::Info);
       else if (!ofAvail)
         kit::inlineStatus(thermalStudy
-                              ? "OpenFOAM is not installed. Install it and restart "
-                                "Chudware to run Thermal CFD."
+                              ? "OpenFOAM is not installed, so Thermal CFD cannot run yet."
                               : "OpenFOAM is not installed; choose Fast (LBM) to run "
                                 "on this computer.",
                           kit::Tone::Info);

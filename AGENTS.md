@@ -83,22 +83,27 @@ scripts/testbox.py --gate                                        # full Linux ga
 
 ## Releases: one-click install, everything included
 
-**Every installer and shipped release must work after one click, with nothing else to
-find, download or configure.** This covers the Microsoft Store package, `Setup.exe`, the
-MSI, the zip and every Linux package. Assume the user does not know what a dependency is.
+**Installing Chudware is one click, and when the installer finishes, setup is finished.**
+Nobody who installs it ever has to find, download or configure anything else. This covers
+`Setup.exe`, the MSI, the Microsoft Store package and every Linux package. Assume the user
+does not know what a dependency is.
 
-- A release carries every runtime, library, tool and data set its features use. "Install
-  X yourself" is never an acceptable answer in a shipped build.
-- A feature that needs a new external program is finished only when the release carries
-  that program and the packaged build has been tested on a clean machine without it.
-- Copyleft tools ship as separate, unmodified programs with their license text and
-  corresponding source ([contracts/licenses.md](contracts/licenses.md)). They are still
-  never linked or imported into a Chudware process.
-- If a license forbids redistribution, replace the tool with one that can ship, or have
-  the app fetch it itself from one button. Do not cut the feature.
-- Accounts, sign-ins and hardware drivers belong to the user; the app guides them there.
-
-Anything that does not meet this yet is a release gap to close, not an accepted exception.
+- The installer sets up every runtime, tool and data set the features use, unattended.
+  "Install X yourself" is never an acceptable answer in a shipped build.
+- Helper programs are pinned in `services/installer/tools.lock.json` (official URL and
+  SHA-256). `services/installer/tool_setup.py` downloads them from their own projects and
+  unpacks them into `<appdata>/Chudware/tools`. They are not part of Chudware's package and
+  are never linked or imported into a Chudware process.
+- Setup runs **during the install**. Only the Microsoft Store forbids that (Windows runs no
+  package code while it installs), so there the same setup starts by itself at the first
+  launch, in the background, with no clicks.
+- A change that makes the app use a new outside program adds it to the lock file in the same
+  change. `scripts/release_tools_audit.py` (part of `scripts/check.py`) fails otherwise.
+  Its `gaps` list in `scripts/release_tools.json` is work still to do, never a permanent
+  exception.
+- If a program cannot be set up this way, use another one or build the feature in. Do not
+  hand the problem to the user, and do not cut the feature.
+- Only accounts, sign-ins and hardware drivers belong to the user; the app guides them there.
 
 ## Conventions
 

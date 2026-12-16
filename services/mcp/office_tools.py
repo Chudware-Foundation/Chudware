@@ -377,8 +377,10 @@ def _soffice_bin_or_err():
                        "hint": "services.deliverables engine module is unavailable"}
     binary = soffice_bin()
     if not binary:
+        from services.installer.tool_setup import not_ready
+
         return None, {"ok": False, "reason": "converter_missing",
-                      "hint": "install LibreOffice"}
+                      "hint": not_ready("LibreOffice", "install LibreOffice")}
     return binary, None
 
 
