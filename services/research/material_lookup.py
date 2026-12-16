@@ -35,6 +35,16 @@ _PROP_UNITS = {
     "S12_mpa": ("MPa", "in-plane shear strength"),
     "alpha1_ppm_k": ("ppm/K", "axis 1 thermal expansion"),
     "alpha2_ppm_k": ("ppm/K", "axis 2 thermal expansion"),
+    "E3_mpa": ("MPa", "through-thickness modulus"),
+    "G13_mpa": ("MPa", "1-3 shear modulus"),
+    "G23_mpa": ("MPa", "2-3 shear modulus"),
+    "nu13": (None, "1-3 Poisson's ratio"),
+    "nu23": (None, "2-3 Poisson's ratio"),
+    "Zt_mpa": ("MPa", "through-thickness tensile strength"),
+    "Zc_mpa": ("MPa", "through-thickness compressive strength"),
+    "S13_mpa": ("MPa", "1-3 shear strength"),
+    "S23_mpa": ("MPa", "2-3 shear strength"),
+    "alpha3_ppm_k": ("ppm/K", "through-thickness thermal expansion"),
 }
 # friendly aliases a caller might pass for a property
 _PROP_ALIASES = {

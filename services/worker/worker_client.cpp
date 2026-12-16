@@ -511,7 +511,7 @@ bool routeAgentToCpp(const std::string &method, const json &params) {
 // engine cannot load, so an unavailable engine surfaces as an error instead of
 // a proxy to an unrelated services method of the same name.
 bool isNativeOnlySimMethod(const std::string &method) {
-  return method == "sim_run_buckling" || method == "sim_run_topology" ||
+  return method == "sim_run_composite" || method == "sim_run_buckling" || method == "sim_run_topology" ||
          method == "topology_capabilities" || method == "sim_netlist_to_circuit";
 }
 
@@ -2167,6 +2167,8 @@ bool WorkerClient::callImpl(const std::string &method, const json &params,
       }
       if (!cerr.empty())
         err = cerr;
+      else if (method == "sim_run_composite")
+        err = "Engine composite FEA is unavailable";
       else if (method == "sim_run_buckling")
         err = "Engine linear buckling is unavailable";
       else if (method == "sim_netlist_to_circuit")

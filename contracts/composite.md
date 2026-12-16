@@ -108,3 +108,8 @@ and `supplies`. All three process choices assume vacuum bagging.
   `part_search` tool. Check the returned candidate's grade, architecture, roll width,
   areal weight, cure, storage requirements and test conditions against the card.
   Catalog availability does not establish mechanical properties.
+## Solid analysis
+
+For spatially varying stresses, curved parts, ply damage and delamination,
+use [3D composite FEA](composite_fea.md) with a meshed part and boundary conditions.
+The two solvers share ply material IDs and angle conventions.

@@ -1,0 +1,254 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+#include "sim/fea_composite.h"
+#include "materials/materials.h"
+
+#include <cmath>
+
+using chudware::sim::fea_run_composite;
+using doctest::Approx;
+using nlohmann::json;
+
+namespace {
+json cube() {
+    return json::parse(R"({
+        "mesh":{"points_mm":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],"triangles":[[0,1,2],[0,2,3]]},
+        "plies":[{"material":"ud_carbon_epoxy_55","thickness_mm":1,"angle_deg":0}],
+        "reference":[1,0,0],
+        "constraints":[
+            {"box_mm":[[0,0,0],[0,1,1]],"displacement_mm":[0,null,null]},
+            {"box_mm":[[0,0,0],[1,0,1]],"displacement_mm":[null,0,null]},
+            {"box_mm":[[0,0,0],[1,1,0]],"displacement_mm":[null,null,0]}],
+        "loads":[{"box_mm":[[1,0,0],[1,1,1]],"force_n":[10,0,0]}],
+        "detail":true
+    })");
+}
+
+json run(const json& study) {
+    auto r = fea_run_composite(study);
+    REQUIRE_MESSAGE(r["ok"] == true, r.dump().substr(0, 500));
+    return r;
+}
+
+json interface_study() {
+    json s = cube();
+    s["plies"].push_back(s["plies"][0]);
+    s.erase("loads");
+    s["constraints"] = json::parse(R"([
+        {"box_mm":[[0,0,0],[1,1,1]],"ply":1,"displacement_mm":[0,0,0]},
+        {"box_mm":[[0,0,1],[1,1,2]],"ply":2,"displacement_mm":[0,0,0.02]}])");
+    s["interfaces"] = json::parse(R"([{"plies":[1,2],"K_n_mm3":1000,"normal_mpa":10,"shear_mpa":10,
+        "GI_n_mm":0.2,"GII_n_mm":0.4,"eta":1,"source":"test"}])");
+    return s;
+}
+
+double reaction(const json& step, int group, int axis) {
+    return step.at("reactions")[group][axis].get<double>();
+}
+}  // namespace
+
+TEST_CASE("Solid stress, orientation, pressure and reactions match the uniaxial patch") {
+    auto study = cube();
+    for (int angle : {0, 90}) {
+        study["plies"][0]["angle_deg"] = angle;
+        study["mesh"]["refinements"] = 1;
+        const auto r = run(study);
+        CHECK(r["mesh_quality"]["tet4"] == 24);
+        CHECK(r["mass_g"].get<double>() == Approx(.0016));
+        CHECK(reaction(r, 0, 0) == Approx(-10));
+        for (const auto& e : r["elements"])
+            CHECK(e["stress_mpa"][angle ? 1 : 0].get<double>() == Approx(10));
+        for (const auto& node : r["nodes"])
+            if (node["point_mm"][0] == 1)
+                CHECK(node["displacement_mm"][0].get<double>() ==
+                      Approx(10. / (angle ? 10000 : 130000)));
+    }
+    study["loads"][0].erase("force_n");
+    study["loads"][0]["pressure_mpa"] = 5;
+    CHECK(reaction(run(study), 0, 0) == Approx(5));
+}
+
+TEST_CASE("General volume mesh, out-of-plane load and free thermal expansion") {
+    auto s = cube();
+    s["mesh"] = json::parse(R"({"points_mm":[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],
+        "tets":[[0,1,2,3]],"ply_ids":[1]})");
+    s["plies"][0].erase("thickness_mm");
+    s["plies"][0]["normal"] = {0, 0, 1};
+    s.erase("loads");
+    s["delta_t_c"] = 10;
+    auto r = run(s);
+    CHECK(r["summary"]["max_effective_ratio"].get<double>() < 1e-12);
+    CHECK(r["nodes"][3]["displacement_mm"][2].get<double>() == Approx(.0003));
+    s["delta_t_c"] = 0;
+    s["constraints"].push_back(
+        {{"box_mm", {{0, 0, 1}, {0, 0, 1}}}, {"displacement_mm", {nullptr, nullptr, .001}}});
+    r = run(s);
+    CHECK(r["elements"][0]["stress_mpa"][2].get<double>() == Approx(10));
+    CHECK(r["ply_peaks"][0]["mode"] == "Zt_mpa");
+}
+
+TEST_CASE("Opening softens, unloads irreversibly, then closes at full penalty") {
+    auto s = interface_study();
+    s["load_factors"] = {.25, 1, .5, -.5, 2.5};
+    const auto r = run(s);
+    const auto& h = r.at("history");
+    CHECK(r["mesh_quality"]["nodes"] == 16);
+    CHECK(r["mesh_quality"]["interface_triangles"] == 2);
+    CHECK(reaction(h[0], 1, 2) == Approx(5));
+    CHECK(reaction(h[1], 1, 2) == Approx(20. / 3));
+    CHECK(h[1]["max_interface_damage"].get<double>() == Approx(2. / 3));
+    CHECK(reaction(h[2], 1, 2) == Approx(10. / 3));
+    CHECK(reaction(h[3], 1, 2) == Approx(-10));
+    CHECK(h[3]["max_interface_damage"] == h[1]["max_interface_damage"]);
+    CHECK(h[4]["separated_area_mm2"].get<double>() == Approx(1));
+    CHECK(std::abs(reaction(h[4], 1, 2)) < 1e-5);
+}
+
+TEST_CASE("Mode II, mixed mode and compression-only response") {
+    auto s = interface_study();
+    s["constraints"][1]["displacement_mm"] = {.02, 0, 0};
+    CHECK(reaction(run(s), 1, 0) == Approx(60. / 7));
+    s["constraints"][1]["displacement_mm"] = {.012, 0, .016};
+    const auto r = run(s);
+    const double end = 2 * (.2 + .2 * .36) / 10;
+    const double traction = 10 * (end - .02) / (end - .01);
+    CHECK(reaction(r, 1, 0) == Approx(.6 * traction));
+    CHECK(reaction(r, 1, 2) == Approx(.8 * traction));
+    s["constraints"][1]["displacement_mm"] = {0, 0, -.1};
+    CHECK(run(s)["summary"]["max_interface_damage"] == 0);
+}
+
+TEST_CASE("Cohesive compliance redistributes a prescribed displacement across free ply nodes") {
+    auto s = interface_study();
+    s["constraints"] = json::parse(R"([
+        {"box_mm":[[0,0,0],[1,1,2]],"displacement_mm":[0,0,null]},
+        {"box_mm":[[0,0,0],[1,1,0]],"displacement_mm":[null,null,0]},
+        {"box_mm":[[0,0,2],[1,1,2]],"displacement_mm":[null,null,0.02]}])");
+    const auto r = run(s);
+    const double opening = r["interface_peaks"][0]["opening_mm"].get<double>();
+    CHECK(opening > .01);
+    CHECK(opening < .02);
+    CHECK(reaction(r, 2, 2) == Approx(10 * (.04 - opening) / .03).epsilon(1e-6));
+    CHECK(reaction(r, 1, 2) == Approx(-reaction(r, 2, 2)));
+    CHECK(r["history"][0]["iterations"].get<int>() > 2);
+}
+
+TEST_CASE("Ply damage changes the equilibrium path and cannot heal on unloading") {
+    auto s = cube();
+    s.erase("loads");
+    s["constraints"].push_back(
+        {{"box_mm", {{1, 0, 0}, {1, 1, 1}}}, {"displacement_mm", {.02, nullptr, nullptr}}});
+    auto m = chudware::materials::get("ud_carbon_epoxy_55")["mechanical"];
+    m["nu12"] = m["nu13"] = m["nu23"] = 0;
+    m["E1_mpa"] = 1000;
+    m["Xt_mpa"] = m["Xc_mpa"] = 10;
+    s["custom_cards"]["test"] = {
+        {"mechanical", m}, {"source", "test"}, {"condition", "synthetic"}, {"reinforcement", "test"}};
+    s["plies"][0]["material"] = "test";
+    s["plies"][0]["fracture_n_mm"] = {.2, .2, 10, 10, 10, 10, 10, 10, 10};
+    s["plies"][0]["damage_source"] = "synthetic";
+    s["load_factors"] = {.25, 1, .5};
+    const auto r = run(s);
+    const auto& h = r.at("history");
+    CHECK(reaction(h[0], 3, 0) == Approx(5));
+    CHECK(reaction(h[1], 3, 0) == Approx(20. / 3));
+    CHECK(reaction(h[2], 3, 0) == Approx(10. / 3));
+    CHECK(h[2]["max_ply_damage"].get<double>() == Approx(2. / 3));
+    s["plies"][0]["fracture_n_mm"][0] = .001;
+    CHECK(fea_run_composite(s)["ok"] == false);
+}
+
+TEST_CASE("Reject missing interfaces, coarse energy data, invalid BCs and unsupported geometry") {
+    auto s = interface_study();
+    s.erase("interfaces");
+    CHECK(fea_run_composite(s)["ok"] == false);
+    s = interface_study();
+    s["interfaces"][0]["GI_n_mm"] = .001;
+    CHECK(fea_run_composite(s)["ok"] == false);
+    s = cube();
+    s["reference"] = {0, 0, 1};
+    CHECK(fea_run_composite(s)["ok"] == false);
+    s = cube();
+    s["constraints"].erase(1);
+    CHECK(fea_run_composite(s)["ok"] == false);
+    s = cube();
+    s["mesh"]["triangles"][1] = {0, 1, 2};
+    CHECK(fea_run_composite(s)["ok"] == false);
+    s = cube();
+    s["loads"][0]["box_mm"] = {{2, 2, 2}, {3, 3, 3}};
+    CHECK(fea_run_composite(s)["ok"] == false);
+}
+
+TEST_CASE("Overload cannot be supported by residual stiffness after separation") {
+    auto s = interface_study();
+    s["constraints"][1]["displacement_mm"] = {0, 0, nullptr};
+    s["loads"] = {{{"box_mm", {{0, 0, 2}, {1, 1, 2}}}, {"force_n", {0, 0, 15}}}};
+    s["load_factors"] = {.25, 1};
+    auto r = fea_run_composite(s);
+    INFO(r.dump());
+    CHECK(r["code"] == "loss_of_capacity");
+    CHECK(r["history"].size() == 1);
+}
+
+TEST_CASE("Curved hybrid skin has local fiber frames and only one physical interface") {
+    auto s = interface_study();
+    s["reference"] = {0, 0, 1};
+    s["plies"][1]["material"] = "ud_eglass_epoxy_55";
+    s["plies"][1]["angle_deg"] = 90;
+    s["mesh"] = json::parse(R"({"points_mm":[[5,0,0],[4,3,0],[0,5,0],[5,0,4],[4,3,4],[0,5,4]],
+        "triangles":[[0,1,4],[0,4,3],[1,2,5],[1,5,4]],"layers_per_ply":2})");
+    s["constraints"] = {{{"box_mm", {{-2, -2, 0}, {8, 8, 0}}}, {"displacement_mm", {0, 0, 0}}}};
+    s["loads"] = {{{"box_mm", {{-2, -2, 4}, {8, 8, 4}}}, {"force_n", {0, 0, 10}}}};
+    auto r = run(s);
+    CHECK(r["mesh_quality"]["tet4"] == 48);
+    CHECK(r["mesh_quality"]["interface_triangles"] == 4);
+    CHECK(reaction(r, 0, 2) == Approx(-10));
+    CHECK(r["elements"][0]["normal"] != r["elements"][9]["normal"]);
+    for (const auto& e : r["elements"])
+        CHECK(e["fiber"][2].get<double>() == Approx(e["ply"] == 1 ? 1. : 0.));
+}
+
+TEST_CASE("Reject disconnected region even for zero load") {
+    auto s = cube();
+    s.erase("loads");
+    s["mesh"] = json::parse(R"({"points_mm":[[0,0,0],[1,0,0],[0,1,0],[3,0,0],[4,0,0],[3,1,0]],
+        "triangles":[[0,1,2],[3,4,5]]})");
+    CHECK(fea_run_composite(s)["error"].get<std::string>().find("Disconnected") != std::string::npos);
+}
+
+TEST_CASE("Nonuniform opening advances the separation front and unloading keeps the failed area") {
+    auto s = interface_study();
+    s["constraints"][1]["box_mm"][1][0] = 0;
+    s["constraints"][1]["displacement_mm"] = {0, 0, 0};
+    s["constraints"].push_back(
+        {{"box_mm", {{1, 0, 1}, {1, 1, 2}}}, {"ply", 2}, {"displacement_mm", {0, 0, .06}}});
+    s["load_factors"] = {.5, 1., 2., .1};
+    auto r = run(s);
+    auto& h = r.at("history");
+    CHECK(h[0]["separated_area_mm2"] == 0);
+    CHECK(h[1]["separated_area_mm2"].get<double>() > 0);
+    CHECK(h[1]["separated_area_mm2"] < h[2]["separated_area_mm2"]);
+    CHECK(h[2]["separated_area_mm2"] == h[3]["separated_area_mm2"]);
+}
+
+TEST_CASE("Through-thickness shear drives ply damage and interfacial slip together") {
+    auto s = interface_study();
+    // Lower ply fixed. Upper ply slides at its base and shears over its thickness.
+    s["constraints"][1]["box_mm"][1][2] = 1;
+    s["constraints"][1]["displacement_mm"] = {0, .02, 0};
+    s["constraints"].push_back({{"box_mm", {{0, 0, 2}, {1, 1, 2}}}, {"displacement_mm", {0, .04, 0}}});
+    s["plies"][1]["fracture_n_mm"] = {100, 100, 10, 10, 10, 10, 10, .5, 10};
+    s["plies"][1]["damage_source"] = "synthetic";
+    s["load_factors"] = {.25, 1., .5};
+    auto r = run(s);
+    const auto& h = r.at("history");
+    CHECK(reaction(h[0], 2, 1) == Approx(.005 * 3500));
+    CHECK(h[0]["max_ply_damage"] == 0);
+    CHECK(h[0]["max_interface_damage"] == 0);
+    CHECK(h[1]["max_ply_damage"].get<double>() > 0);
+    CHECK(h[1]["max_interface_damage"].get<double>() > 0);
+    CHECK(reaction(h[1], 2, 1) < 40);
+    CHECK(reaction(h[2], 2, 1) == Approx(.5 * reaction(h[1], 2, 1)));
+    CHECK(r["ply_peaks"][1]["mode"] == "S23_mpa");
+    CHECK(r["ply_peaks"][1]["stress_mpa"][4].get<double>() == Approx(reaction(r, 2, 1)));
+}

@@ -1,5 +1,5 @@
 // Classical laminate theory (NASA RP-1351), engineering shear, tool side at -h/2.
-#include "mechanical/mechanical.h"
+#include "mechanical/composite_input.h"
 #include "materials/materials.h"
 
 #include <Eigen/Cholesky>
@@ -9,40 +9,12 @@
 #include <vector>
 
 namespace chudware::mechanical {
+using namespace composite_input;
 namespace {
 using Vec = Eigen::Vector3d;
 using Mat = Eigen::Matrix3d;
 using Vec6 = Eigen::Matrix<double, 6, 1>;
 using Mat6 = Eigen::Matrix<double, 6, 6>;
-
-void fields(const json& obj, std::initializer_list<std::string> allowed) {
-    if (!obj.is_object()) throw MechError("Expected an object");
-    for (const auto& item : obj.items())
-        if (std::find(allowed.begin(), allowed.end(), item.key()) == allowed.end())
-            throw MechError("Unknown field: " + item.key());
-}
-
-double number(const json& obj, const char* key) {
-    if (!obj.contains(key) || !obj.at(key).is_number())
-        throw MechError(std::string("missing or non-numeric ") + key);
-    const double x = obj.at(key).get<double>();
-    if (!std::isfinite(x)) throw MechError(std::string(key) + " must be finite");
-    return x;
-}
-
-double positive(const json& obj, const char* key) {
-    const double x = number(obj, key);
-    if (x <= 0) throw MechError(std::string(key) + " must be positive");
-    return x;
-}
-
-std::string label(const json& obj, const char* key) {
-    if (obj.contains(key) && obj.at(key).is_string()) {
-        const auto& s = obj.at(key).get_ref<const std::string&>();
-        if (s.find_first_not_of(" \t\r\n") != std::string::npos) return s;
-    }
-    throw MechError(std::string("Missing or empty ") + key);
-}
 
 Vec loads(const json& obj, const char* key) {
     Vec result = Vec::Zero();
@@ -61,33 +33,6 @@ json row(const Vec& v) { return {v[0], v[1], v[2]}; }
 
 json matrix(const Mat& m) {
     return {row(m.row(0).transpose()), row(m.row(1).transpose()), row(m.row(2).transpose())};
-}
-
-json resolve(const std::string& id, const json& custom) {
-    if (custom.contains(id)) {
-        const auto& card = custom.at(id);
-        fields(card, {"mechanical", "source", "condition", "reinforcement"});
-        label(card, "source");
-        label(card, "condition");
-        label(card, "reinforcement");
-        if (!card.contains("mechanical") || !card.at("mechanical").is_object())
-            throw MechError("Missing mechanical data for " + id);
-        return card;
-    }
-    const json rec = materials::get(id);
-    if (!rec.is_object() || rec.value("constitutive_model", "") != "orthotropic_plane_stress")
-        throw MechError(
-            "Expected a plane-stress lamina, got " + id +
-            ". Use ud_carbon_epoxy_55, ud_eglass_epoxy_55, ud_aramid_epoxy_55 or a custom card.");
-    if (!rec.contains("mechanical") || !rec.contains("provenance"))
-        throw MechError("Incomplete material registry record: " + id);
-    const auto& prov = rec.at("provenance");
-    return {{"key", id},
-            {"mechanical", rec.at("mechanical")},
-            {"condition", label(rec, "condition")},
-            {"reinforcement", label(rec, "reinforcement")},
-            {"source", label(prov, "source")},
-            {"url", prov.value("url", json())}};
 }
 
 struct Ply {
@@ -240,13 +185,6 @@ json plan(const json& panel, const json& specs, const std::vector<Ply>& stack, c
              "stock weight, roll width, pleats, seals and process losses before ordering."}};
 }
 
-// json::dump serializes non-finite values as null, which could hide a bad solve.
-void check_finite(const json& value) {
-    if (value.is_number_float() && !std::isfinite(value.get<double>()))
-        throw MechError("Non-finite result. Check dimensions, loads and property units.");
-    if (value.is_structured())
-        for (const auto& child : value) check_finite(child);
-}
 }  // namespace
 
 json composite_layup(const json& params) {

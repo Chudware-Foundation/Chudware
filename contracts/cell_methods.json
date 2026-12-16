@@ -2944,6 +2944,11 @@
     "right": "run",
     "scope": "actor"
   },
+  "sim_run_composite": {
+    "cell": "allow",
+    "right": "run",
+    "scope": "actor"
+  },
   "sim_run_contact": {
     "cell": "allow",
     "right": "run",

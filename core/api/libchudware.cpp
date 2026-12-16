@@ -116,6 +116,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "harness/path_check.h"
 #include "sim/fea_modal.h"
 #include "sim/fea_static.h"
+#include "sim/fea_composite.h"
 #include "sim/lbm.h"
 #include "sim/netlist.h"
 #include "sim/numpy_rng.h"
@@ -1893,6 +1894,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             }
             ojson v = chudware::agent::assist_property_manager(prm, doc, doc_id, rev, fs, cb);
             return emit(json{{"validated", json::parse(v.dump())}}, out_json, 0);
+        }
+        if (m == "sim_run_composite") {
+            json r = chudware::sim::fea_run_composite(params.at("study"));
+            if (r.value("ok", false)) r["provenance"]["engine_build_id"] = CHUDWARE_HOSTD_BUILD_ID;
+            return emit(std::move(r), out_json, 0);
         }
         if (m == "sim_fea_static") {
             // Linear-static FEA (engine/sim/fea_static.py parity probe). Params carry an

@@ -99,7 +99,7 @@ bool isAgentLongRunMethod(const std::string& method) {
 }
 
 bool isSimLongRunMethod(const std::string& method) {
-    return method == "sim_mesh" || method == "sim_run_static" ||
+    return method == "sim_run_composite" || method == "sim_mesh" || method == "sim_run_static" ||
            method == "sim_run_adaptive" || method == "sim_run_modal" ||
            method == "sim_run_fatigue" ||
            method == "sim_run_buckling" || method == "sim_run_thermal" ||

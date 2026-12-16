@@ -259,6 +259,7 @@
       "run_fea_fatigue",
       "run_fea_frequency_response",
       "run_fea_modal",
+      "run_fea_composite",
       "run_fea_static",
       "run_fea_thermal",
       "simulate_motion",

@@ -4044,7 +4044,7 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
         mat = _resolve_material_name(material)
     model = mat.pop("constitutive_model", "isotropic")
     if model == "orthotropic_plane_stress":
-        raise ValueError("Directional ply data requires composite_layup with an explicit stack. "
+        raise ValueError("Directional ply data requires composite_layup or run_fea_composite with an explicit stack. "
                          "See cad_guide('composites') for loads and material conditions.")
     if model != "isotropic":
         raise ValueError(

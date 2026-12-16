@@ -8222,6 +8222,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         "hydraulic" (hydraulic_new/add_component/... — ISO 1219 circuit design),
         "firmware" (fw_new_project/build/sim_run/flash/debug — embedded compile loop),
         "structural" (struct_analyze/check/estimate — PyNite member forces + code check),
+        "composite_fea" (run_fea_composite — 3D solids and damage),
         "composites" (composite_layup — ply stresses, tooling and material takeoff),
         "mechanical" (gear_check/bearing_life — AGMA gear tooth stress + ISO 281 bearing life),
         "regen" (regen_diagnose — diagnose + propose fix-ops on rebuild failure),

@@ -2453,7 +2453,17 @@
         "Xc_mpa": 1200,
         "Yt_mpa": 40,
         "Yc_mpa": 180,
-        "S12_mpa": 70
+        "S12_mpa": 70,
+        "E3_mpa": 10000,
+        "nu13": 0.28,
+        "nu23": 0.5,
+        "G13_mpa": 4500,
+        "G23_mpa": 3500,
+        "Zt_mpa": 40,
+        "Zc_mpa": 180,
+        "S13_mpa": 70,
+        "S23_mpa": 40,
+        "alpha3_ppm_k": 30
       },
       "provenance": {
         "source": "NTNU TMM4175, Material properties, Table 1, Carbon/epoxy (a) (comparison estimates only)",
@@ -2483,7 +2493,17 @@
         "Xc_mpa": 700,
         "Yt_mpa": 40,
         "Yc_mpa": 120,
-        "S12_mpa": 70
+        "S12_mpa": 70,
+        "E3_mpa": 10000,
+        "nu13": 0.3,
+        "nu23": 0.4,
+        "G13_mpa": 3800,
+        "G23_mpa": 3400,
+        "Zt_mpa": 40,
+        "Zc_mpa": 120,
+        "S13_mpa": 70,
+        "S23_mpa": 40,
+        "alpha3_ppm_k": 22
       },
       "provenance": {
         "source": "NTNU TMM4175, Material properties, Table 1, E-glass/epoxy (comparison estimates only)",
@@ -2513,7 +2533,17 @@
         "Xc_mpa": 300,
         "Yt_mpa": 20,
         "Yc_mpa": 120,
-        "S12_mpa": 40
+        "S12_mpa": 40,
+        "E3_mpa": 5000,
+        "nu13": 0.35,
+        "nu23": 0.45,
+        "G13_mpa": 2200,
+        "G23_mpa": 1700,
+        "Zt_mpa": 20,
+        "Zc_mpa": 120,
+        "S13_mpa": 40,
+        "S23_mpa": 20,
+        "alpha3_ppm_k": 50
       },
       "provenance": {
         "source": "NTNU TMM4175, Material properties, Table 1, Kevlar-49/epoxy (comparison estimates only)",

@@ -4181,10 +4181,165 @@ def _backend_missing(exc: Exception, method: str) -> bool:
     return method in msg and ("cannot dispatch" in msg or "unknown method" in msg)
 
 
+def _composite_skin(doc_id: str, face_sids: list[str], refinements: int, inward: bool,
+                    layers_per_ply: int = 1) -> dict:
+    """Join selected CAD face triangles across tessellator seams before ply extrusion."""
+    import numpy as np
+    from .print_tools import load_doc
+
+    mesh, _, _ = load_doc(doc_id)
+    selected = set(face_sids)
+    faces = [i for i, face in enumerate(mesh.faces) if face.sid in selected]
+    if len(selected) != len(face_sids) or len(faces) != len(selected) or not selected:
+        raise ValueError("Select distinct unambiguous tool face SIDs from query_geometry")
+    if len({mesh.faces[i].body for i in faces}) != 1:
+        raise ValueError("Select a tool skin on a single body")
+    triangles = mesh.triangles[np.isin(mesh.tri_face, faces)]
+    if not len(triangles) or len(triangles) > 33333:
+        raise ValueError("Empty or oversized tool surface. Check tessellation and selected faces.")
+    vertices = mesh.vertices[triangles.ravel()]
+    # A closed cylinder has two parametric edge copies with tiny round-off differences.
+    _, ids, indices = np.unique(np.round(vertices, 7), axis=0, return_index=True, return_inverse=True)
+    return {"points_mm": vertices[ids].tolist(), "triangles": indices.reshape(-1, 3).tolist(),
+            "refinements": refinements, "inward": inward, "layers_per_ply": layers_per_ply}
+
+
+def _composite_volume(doc_id: str, size: float) -> tuple[dict, dict]:
+    """Use the same current-document STEP and graded tet4 mesher as solid FEA."""
+    if not math.isfinite(size) or size <= 0:
+        raise ValueError("Specify a positive mesh_size_mm for a CAD volume")
+    path = _tmp(".step")
+    try:
+        cb.call("doc_export_step", {"doc_id": doc_id, "path": path})
+        result = cb.call("sim_mesh", {"step_path": path, "order": 1, "target_size_mm": size})
+    finally:
+        if os.path.isfile(path):
+            os.unlink(path)
+    if not result.get("ok") or result.get("nodes_per_elem") != 4:
+        raise ValueError(result.get("error") or "The volume mesher did not return tet4")
+    if result["n_elems"] > 100000:
+        raise ValueError("More than 100000 tetrahedra. Increase mesh_size_mm.")
+    import numpy as np
+    return ({"points_mm": np.asarray(result["points"]).reshape(-1, 3).tolist(),
+             "tets": np.asarray(result["tets"]).reshape(-1, 4).tolist(),
+             "ply_ids": [1] * result["n_elems"]}, result.get("provenance", {}))
+
+
+def _save_composite_vtu(result: dict, path: str) -> None:
+    """Keep discontinuous ply fields on tet4 and cohesive samples on vertex cells."""
+    import tempfile
+    from pathlib import Path
+
+    import numpy as np
+    import pyvista as pv
+
+    nodes, solids = result["nodes"], result["elements"]
+    samples = result.get("interface_points", [])
+    n, m = len(solids), len(samples)
+    cells = np.vstack([[4, *e["nodes"]] for e in solids]).ravel()
+    vertices = np.column_stack((np.ones(m, dtype=int), len(nodes) + np.arange(m))).ravel()
+    types = np.repeat([pv.CellType.TETRA, pv.CellType.VERTEX], [n, m]).astype(np.uint8)
+    points = [v["point_mm"] for v in nodes] + [v["at_mm"] for v in samples]
+    grid = pv.UnstructuredGrid(np.concatenate((cells, vertices)), types, np.asarray(points, float))
+    grid.point_data["displacement_mm"] = np.asarray([v["displacement_mm"] for v in nodes + samples], float)
+    grid.cell_data["ply"] = [e["ply"] for e in solids] + [0] * m
+    for name in ("stress_mpa", "damage", "fiber", "normal"):
+        values = np.asarray([e[name] for e in solids], float)
+        grid.cell_data[name] = np.vstack((values, np.full((m, values.shape[1]), np.nan)))
+    if samples:
+        for name in ("plies", "damage", "opening_mm", "slip_mm", "traction_mpa"):
+            values = np.asarray([s[name] for s in samples], float)
+            padding = np.full((n, *values.shape[1:]), np.nan)
+            grid.cell_data["interface_" + name] = np.concatenate((padding, values))
+
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        staged = Path(tmp) / "fields.vtu"
+        grid.save(staged)
+        if not staged.stat().st_size:
+            raise OSError("Empty composite field export")
+        _archive_existing_vtu(path, result.setdefault("notes", []))
+        staged.replace(dest)
+    result["vtu_path"] = path
+
+
 def register_cad_sim_tools(mcp: FastMCP) -> None:
     """CAD simulation MCP tools (split out of cad_tools.py): run_fea_* + run_cfd_*."""
 
     # ---------------------------------------------------------------- simulation
+
+    @mcp.tool()
+    def run_fea_composite(
+        plies: list[dict],
+        reference: list[float],
+        constraints: list[dict],
+        loads: Optional[list[dict]] = None,
+        interfaces: Optional[list[dict]] = None,
+        load_factors: Optional[list[float]] = None,
+        delta_t_c: float = 0.0,
+        custom_cards: Optional[dict] = None,
+        doc_id: Optional[str] = None,
+        skin_faces: Optional[list[str]] = None,
+        refinements: int = 0,
+        layers_per_ply: int = 1,
+        inward: bool = False,
+        mesh_size_mm: Optional[float] = None,
+        mesh: Optional[dict] = None,
+        detail: bool = False,
+        vtu_path: Optional[str] = None,
+        job_id: str = "",
+    ) -> str:
+        """Solve 3D orthotropic solids with progressive ply damage and cohesive delamination.
+
+        Choose skin_faces (current CAD face SIDs swept along normals), mesh_size_mm
+        (one CAD solid region), or mesh (conforming tetrahedra with ply_ids).
+        Each ply needs material, angle_deg and thickness_mm for skins or normal for tets.
+        Supply fracture_n_mm and damage_source to evolve intraply damage. Every adjacent
+        ply pair requires a sourced interface law. reference defines the zero-degree
+        tangent. Constraints and loads use model-frame box_mm. See cad_guide('composite_fea')
+        for units, refinement and a complete example. detail adds raw fields. vtu_path
+        exports the final ply and interface fields for visualization.
+        """
+        try:
+            if sum(x is not None for x in (skin_faces, mesh_size_mm, mesh)) != 1:
+                raise ValueError("Choose one of skin_faces, mesh_size_mm or mesh")
+            vtu_path = _norm_vtu_path(vtu_path)
+            if vtu_path and not vtu_path.endswith(".vtu"):
+                raise ValueError("vtu_path must end in .vtu")
+            if skin_faces is None and (refinements or inward or layers_per_ply != 1):
+                raise ValueError("refinements, layers_per_ply and inward require skin_faces")
+            if mesh is not None and doc_id is not None:
+                raise ValueError("Inline mesh cannot also specify doc_id")
+            if mesh is None:
+                d = _doc(doc_id)
+                source = {"doc_id": d}
+                if skin_faces is not None:
+                    mesh = _composite_skin(d, skin_faces, refinements, inward, layers_per_ply)
+                    source.update(skin_faces=skin_faces, inward=inward, refinements=refinements,
+                                  layers_per_ply=layers_per_ply)
+                else:
+                    if len(plies) != 1:
+                        raise ValueError("Use skin_faces or ply-tagged tets for multiple plies")
+                    mesh, provenance = _composite_volume(d, mesh_size_mm)
+                    source.update(mesh_size_mm=mesh_size_mm, mesher=provenance)
+            else:
+                source = {"kind": "inline"}
+            study = {"mesh": mesh, "plies": plies, "reference": reference, "constraints": constraints,
+                     "loads": loads, "interfaces": interfaces, "load_factors": load_factors,
+                     "delta_t_c": delta_t_c, "custom_cards": custom_cards, "detail": detail or bool(vtu_path),
+                     "job_id": job_id}
+            result = cb.call("sim_run_composite", {"study": {k: v for k, v in study.items() if v is not None}})
+            if result.get("ok"):
+                result["provenance"]["geometry"] = source
+                if vtu_path:
+                    _save_composite_vtu(result, vtu_path)
+                    if not detail:
+                        for field in ("nodes", "elements", "interface_points"):
+                            result.pop(field, None)
+            return _dumps(result)
+        except Exception as e:
+            return _err(e)
 
     @mcp.tool()
     def run_fea_static(

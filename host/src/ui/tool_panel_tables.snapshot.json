@@ -637,6 +637,7 @@
    "run_cfd_flow",
    "run_fea_adaptive",
    "run_fea_buckling",
+   "run_fea_composite",
    "run_fea_contact",
    "run_fea_convergence",
    "run_fea_fatigue",
@@ -1204,6 +1205,7 @@
   "run_cfd_flow": "Wind-tunnel CFD over the current part/assembly (LBM). Returns drag, lift, Cd, Reynolds.",
   "run_fea_adaptive": "Adaptive linear-static stress FEA for decision-driving peak stresses.",
   "run_fea_buckling": "Linear eigenvalue buckling on the real CAD mesh using the engine solver.",
+  "run_fea_composite": "Solve 3D orthotropic solids with progressive ply damage and cohesive delamination.",
   "run_fea_contact": "Frictionless unilateral CONTACT FEA on the real meshed bodies of this document.",
   "run_fea_convergence": "Mesh-convergence study: ONE static setup solved at N stated discretizations.",
   "run_fea_fatigue": "High-cycle fatigue life (S-N) on the current part — reuses the linear-static stress field, then applies mean-stress theory + Marin …",
@@ -2963,6 +2965,10 @@
   },
   "run_fea_buckling": {
    "prompt_note": "Engine linear buckling on the real CAD tet10 mesh, size_mm=8 by default. Use the static fixtures/load/material dialect: face forces in N or pressures in MPa, including multiple loads. Read modes[].load_factor/participation, critical_load_factor, critical_load_n, mesh_quality and provenance.solver='engine'. A factor below 1 predicts buckling below the reference load. max_load_factor (default10000) is the search ceiling; no mode below it is refused, not a PASS or infinite strength. Refine size_mm for convergence; vtu_path exports mode shapes. Linear elastic instability is not nonlinear collapse strength.",
+   "timeout_s": 420
+  },
+  "run_fea_composite": {
+   "prompt_note": "Use cad_guide('composite_fea') for curved CAD skins and cohesive laws. Check load-step and mesh convergence and use tested fracture properties.",
    "timeout_s": 420
   },
   "run_fea_contact": {

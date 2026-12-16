@@ -76,6 +76,7 @@
     "mesh_fea": [
       "fatigue",
       "fea_buckling",
+      "fea_composite",
       "fea_contact",
       "fea_plastic",
       "fea_prepare",
@@ -362,6 +363,7 @@
       "services/mcp/test_asm_fea_static.py",
       "services/mcp/test_cad_sim_tools.py",
       "services/mcp/test_fea_advanced.py",
+      "services/mcp/test_fea_composite.py",
       "services/mcp/test_fea_ccx_advanced.py",
       "services/mcp/test_fea_contact_live.py",
       "services/mcp/test_fea_hot_spots.py",

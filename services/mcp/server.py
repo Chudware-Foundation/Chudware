@@ -447,6 +447,8 @@ _FULL_INSTRUCTIONS = (
         "fix anything -> measure_part()/query_geometry() to check -> run_fea_static()/"
         "run_fea_modal()/run_cfd_flow() to prove it -> export_part() or make_drawing() to "
         "deliver.\n"
+        "Use run_fea_composite with cad_guide('composite_fea') for 3D solids, curved ply "
+        "stacks, delamination and progressive damage. "
         "For flat composite parts use composite_layup (cad_guide('composites')) for "
         "directional ply stresses, tool dimensions and material searches. Isotropic solid "
         "FEA cannot establish laminate strength.\n"
