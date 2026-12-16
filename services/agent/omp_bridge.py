@@ -24,6 +24,15 @@ _FRAME_LIMIT = 16 * 1024 * 1024
 _MAX_PENDING = 128
 _MAX_TOOLS = 64
 _MAX_PROGRESS = 32
+_MAX_CONNECTIONS = 32
+# A poll for a running call is held open until the call finishes or reports progress.
+# The wait is bounded so an abandoned poll gives its connection back, and only half the
+# connections may wait at once, so starts, cancels and controls always find a free one.
+_POLL_WAIT_SECONDS = 5.0
+_MAX_POLL_WAITERS = _MAX_CONNECTIONS // 2
+# The extension gives a poll 60 s of silence. A tool that pins the GIL stalls the waiting
+# handler as well, which must still answer when the tool lets go instead of being timed out.
+_HANDLER_TIMEOUT_SECONDS = _POLL_WAIT_SECONDS + 60.0
 _OPERATIONS = frozenset({"auth_state", "auth_states", "set_api_key", "remove_api_key", "setup_providers", "memory_status", "memory_search", "memory_save", "settings_get", "settings_set", "config_get", "config_list", "config_set", "config_parse", "compact", "model_metadata", "tool_state", "handoff", "cad_tool_loads_get", "cad_tool_loads_put", "cad_tool_loads_legacy", "cad_image_blobs_status", "cad_image_blob_import", "cad_image_context_refs"})
 _ACTIONS = frozenset({"bootstrap", "tool_ack", "poll", "is_pending", "model_policy", "result", "tool_start", "tool_poll", "tool_cancel"})
 
@@ -53,6 +62,7 @@ class _ToolContext:
         self._connections: set[Any] = set()
         self._updates: deque = deque(maxlen=_MAX_PROGRESS)
         self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)
         self.done = False
         self.result: Any = None
         self.error: str | None = None
@@ -76,6 +86,7 @@ class _ToolContext:
     def cancel(self) -> None:
         with self._lock:
             self.cancel_event.set()
+            self._changed.notify_all()
             for connection in self._connections:
                 connection.abort()
 
@@ -84,6 +95,7 @@ class _ToolContext:
             return
         with self._lock:
             self._updates.append(payload)
+            self._changed.notify_all()
 
 
 def _encoded_size(value: Any) -> int:
@@ -94,8 +106,10 @@ class ExtensionBridge:
     def __init__(self, runtime_dir: str, tool_dispatch: Callable[[str, dict, Any], Any]) -> None:
         self._dispatch_tool = tool_dispatch
         self._server = ControlServer(self._handle, runtime_dir, request_limit=_FRAME_LIMIT,
-                                     response_limit=_FRAME_LIMIT, max_connections=32,
-                                     accepted_actions=_ACTIONS)
+                                     response_limit=_FRAME_LIMIT, max_connections=_MAX_CONNECTIONS,
+                                     accepted_actions=_ACTIONS,
+                                     handler_timeout=_HANDLER_TIMEOUT_SECONDS)
+        self._poll_waiters = threading.BoundedSemaphore(_MAX_POLL_WAITERS)
         self._lock = threading.Lock()
         self._commands: dict[str, _Control] = {}
         self._queue: deque[str] = deque()
@@ -320,6 +334,7 @@ class ExtensionBridge:
                 finally:
                     with ctx._lock:
                         ctx.done = True
+                        ctx._changed.notify_all()
                     if ctx.cancelled:
                         def discard() -> None:
                             with self._lock:
@@ -343,15 +358,26 @@ class ExtensionBridge:
                     with self._lock:
                         self._tools.pop(request_id, None)
                 return {"cancelled": True}
-            with ctx._lock:
-                updates = list(ctx._updates)
-                ctx._updates.clear()
-                done, result, error = ctx.done, ctx.result, ctx.error
-                error_detail = ctx.error_detail
+            waiting = self._poll_waiters.acquire(blocking=False)
+            try:
+                with ctx._changed:
+                    if waiting:
+                        ctx._changed.wait_for(lambda: ctx.done or ctx._updates or ctx.cancelled,
+                                              _POLL_WAIT_SECONDS)
+                    updates = list(ctx._updates)
+                    ctx._updates.clear()
+                    done, result, error = ctx.done, ctx.result, ctx.error
+                    error_detail = ctx.error_detail
+                    # A cancelled call answers at once, so its caller paces any further polls.
+                    long_poll = waiting and not ctx.cancelled
+            finally:
+                if waiting:
+                    self._poll_waiters.release()
             with self._lock:
                 if done:
                     self._tools.pop(request_id, None)
                 generation = self._generation
             return {"done": done, "updates": updates, "result": result, "error": error,
-                    "error_detail": error_detail, "generation": generation}
+                    "error_detail": error_detail, "generation": generation,
+                    "long_poll": long_poll}
         return {"error": "unsupported"}
