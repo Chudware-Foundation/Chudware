@@ -2400,18 +2400,22 @@ void explodeTick(AppState& st) {
         next(!E.viewOnly ? 2 : (picker ? 94 : 90));
         return;
     }
-    case 94: {
+    case 94: case 96: {
         const auto& hit = *st.hitLayout;
         const ImVec2 origin = ImGui::GetMainViewport()->Pos;
-        if (!E.titleInput.click({origin.x + (hit.spans[2].x0 + hit.spans[2].x1) * 0.5f,
+        const auto& chip = hit.spans[E.step == 94 ? 2 : 1];
+        if (!E.titleInput.click({origin.x + (chip.x0 + chip.x1) * 0.5f,
                                  origin.y + hit.titleBarHeight * 0.5f})) return;
-        if (!check("open_workspace_menu", ImGui::IsPopupOpen(nullptr,
+        if (!check(E.step == 94 ? "open_workspace_menu" : "open_more_menu", ImGui::IsPopupOpen(nullptr,
                    ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel), {})) return;
-        next(95);
+        next(E.step + 1);
         return;
     }
-    case 95: {
-        if (E.titleInput.key(ImGuiKey_Escape)) next(90);
+    case 95: case 97: {
+        if (!E.titleInput.key(ImGuiKey_Escape)) return;
+        if (!check(E.step == 95 ? "close_workspace_menu" : "close_more_menu", !ImGui::IsPopupOpen(nullptr,
+                   ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel), {})) return;
+        next(E.step == 95 ? 96 : 90);
         return;
     }
     case 90:  // docview: the collapsed capture is the whole run

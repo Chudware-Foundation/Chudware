@@ -842,6 +842,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
             ImGui::SetNextWindowPos(ImVec2(cx, barTopScreenY + barH), ImGuiCond_Always);
             ui::pushContextMenuStyle();
             if (ImGui::BeginPopup("##toolbar_more")) {
+                if (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                    ImGui::CloseCurrentPopup();
                 if (ImGui::MenuItem("Search commands")) st.showCommandSearch = true;
                 if (ImGui::MenuItem("Settings")) st.openSettings = true;
                 if (ImGui::MenuItem("Web", nullptr, st.showWeb)) st.showWeb = !st.showWeb;
@@ -1068,6 +1070,8 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                        std::max(ui::metrics::px(44.0f), ImGui::GetMainViewport()->Size.y - barH)));
             ui::pushContextMenuStyle();
             if (ImGui::BeginPopup("##workspace_menu")) {
+                if (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                    ImGui::CloseCurrentPopup();
                 for (int i = 0; i < kTabCount; ++i) {
                     if (!tabVisible(i)) continue;
                     if (ImGui::MenuItem(kTabs[i].label, nullptr, st.activeWorkspace == kTabs[i].ws)) {
