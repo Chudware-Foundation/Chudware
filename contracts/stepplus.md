@@ -530,3 +530,10 @@ assembly's folder with POSIX separators whenever the two share a folder
 save. Only a source on another drive, or one whose sole common ancestor is the filesystem
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
+
+## 30. Live sheet references (additive)
+
+The geometry key is `chudware-geomcache/30` with the OCCT version from §29.
+An earlier snapshot can store material made from a consumed, untrimmed
+surface alongside the surviving panel. A miss rebuilds the saved feature
+references under §17.

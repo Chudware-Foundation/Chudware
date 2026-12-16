@@ -81,7 +81,105 @@ json vertical_edge_selector_at(double W, double H, double D, double cx, double c
     return json(nullptr);
 }
 
+json sheet_profile(const char* id, const char* plane = "top", double offset = 0) {
+    return json{{"id", id}, {"type", "sketch"}, {"plane", plane}, {"offset", offset},
+                {"entities", json::array({
+                    line("e1", -20, -15, 20, -15), line("e2", 20, -15, 20, 15),
+                    line("e3", 20, 15, -20, 15), line("e4", -20, 15, -20, -15)})}};
+}
+
 }  // namespace
+
+TEST_CASE("a picked face on a trimmed sheet uses the surviving panel") {
+    const json pick{{"kind", "face"}, {"owner_feature", "panel"}, {"centroid", {0, -10, 0}}};
+    json features = json::array({
+        sheet_profile("s1"),
+        json{{"id", "panel"}, {"type", "surf_planar"}, {"profile", "s1"}},
+        sheet_profile("tool", "front", 5),
+        json{{"id", "trim"}, {"type", "surf_trim"}, {"keep", "positive"},
+             {"surface", "panel"}, {"tool", "tool"}},
+    });
+    auto build = [&] { return compile_document(json{{"features", features}}, json::object()); };
+    SUBCASE("thicken only the remaining 40 by 10 strip") {
+        features.push_back(json{{"id", "wall"}, {"type", "surf_thicken"},
+                                {"thickness", 2}, {"surface", pick}});
+        const auto r = build();
+        REQUIRE(r.ok);
+        REQUIRE(r.body_count == 1);
+        CHECK(r.volume == doctest::Approx(800.0));
+
+        // The same owner now leads to a solid. Reusing it must not resurrect the sheet.
+        features.push_back(json{{"id", "again"}, {"type", "surf_thicken"},
+                                {"thickness", 2}, {"surface", pick}});
+        const auto again = build();
+        REQUIRE_FALSE(again.statuses.back().ok);
+        CHECK(again.body_count == 1);
+        CHECK(again.volume == doctest::Approx(800.0));
+    }
+    SUBCASE("trim twice through the same face owner") {
+        features.push_back(sheet_profile("cross", "right"));
+        features.push_back(json{{"id", "trim2"}, {"type", "surf_trim"}, {"keep", "positive"},
+                                {"surface", pick}, {"tool", "cross"}});
+        features.push_back(json{{"id", "wall"}, {"type", "surf_thicken"},
+                                {"thickness", 2}, {"surface", pick}});
+        const auto r = build();
+        REQUIRE(r.ok);
+        REQUIRE(r.body_count == 1);
+        CHECK(r.volume == doctest::Approx(400.0));
+    }
+    SUBCASE("a one-face surface can be the tool and survives the trim") {
+        const auto trim = features.back();
+        features.back() = json{{"id", "cutter"}, {"type", "surf_planar"}, {"profile", "tool"}};
+        features.push_back(trim);
+        features.back()["tool"] = {{"kind", "body"}, {"owner_feature", "cutter"}};
+        const auto r = build();
+        REQUIRE(r.ok);
+        REQUIRE(r.bodies_info.size() == 2);
+        CHECK(r.bodies_info[0].name == "cutter");
+        CHECK(r.bodies_info[1].area == doctest::Approx(400.0));
+    }
+    SUBCASE("Knit counts the two names of one sheet only once") {
+        features.push_back(json{{"id", "sew"}, {"type", "surf_knit"},
+                                {"surfaces", json::array({pick, "trim"})}});
+        const auto r = build();
+        REQUIRE_FALSE(r.statuses.back().ok);
+        REQUIRE(r.bodies_info.size() == 1);
+        CHECK(r.bodies_info.front().name == "trim");
+    }
+    SUBCASE("Knit consumes the trimmed panel and cannot revive either input") {
+        features.push_back(sheet_profile("s2", "top", 20));
+        features.push_back(json{{"id", "cap"}, {"type", "surf_planar"}, {"profile", "s2"}});
+        features.push_back(json{{"id", "sew"}, {"type", "surf_knit"},
+                                {"surfaces", json::array({pick, "cap"})}});
+        const auto r = build();
+        REQUIRE(r.ok);
+        REQUIRE(r.bodies_info.size() == 1);
+        CHECK(r.bodies_info.front().area == doctest::Approx(1600.0));
+        // The sewn body's bounds contain the cap. That alone cannot identify it.
+        features.push_back(json{{"id", "wall"}, {"type", "surf_thicken"},
+                                {"thickness", 2}, {"surface", "cap"}});
+        const auto stale = build();
+        REQUIRE_FALSE(stale.statuses.back().ok);
+        REQUIRE(stale.bodies_info.size() == 1);
+        CHECK(stale.bodies_info.front().name == "sew");
+    }
+}
+
+TEST_CASE("thickening a moved sheet follows the original reference to its new location") {
+    json doc;
+    doc["features"] = json::array({
+        sheet_profile("profile"),
+        json{{"id", "panel"}, {"type", "surf_planar"}, {"profile", "profile"}},
+        json{{"id", "move"}, {"type", "transform"}, {"body", "panel"}, {"translate", {0, 0, 50}}},
+        json{{"id", "wall"}, {"type", "surf_thicken"}, {"thickness", 2}, {"surface", "panel"}},
+    });
+    auto r = compile_document(doc, json::object());
+    REQUIRE(r.ok);
+    REQUIRE(r.shapes.size() == 1);
+    CHECK(r.volume == doctest::Approx(2400.0));
+    for (const auto& face : chudware::doc::describe_faces(r.shapes.front()))
+        CHECK(face.centroid.z() >= 50 - 1e-6);
+}
 
 // (1) THE BUG: surf_ruled between two BODY EDGES. A box's two front-face vertical edges
 //     (feet at (0,0) and (W,0)) are picked as edge_a / edge_b — the exact K_EDGE-well

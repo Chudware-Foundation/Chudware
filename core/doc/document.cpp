@@ -2980,9 +2980,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     // For a CONSUMED solid id: {the feature that consumed it, the surviving body it now lives
     // in}. Walks forward through consumers (source_of records a modifying feature's input;
     // superseded_by an in-place move). A secondary merge operand is recorded in neither, so
-    // its owner falls back to the newest live body whose bounds hold the consumed body's
-    // centre (and its consumer stays unknown). Empty strings when nothing resolves.
-    auto live_owner_of = [&](const std::string& gone) -> std::pair<std::string, std::string> {
+    // its owner can fall back to the newest live body whose bounds hold the consumed
+    // body's centre. Sheet operations require an explicit link, never a bounds guess.
+    auto live_owner_of = [&](const std::string& gone, bool infer_merge = true)
+        -> std::pair<std::string, std::string> {
         std::map<std::string, std::vector<std::string>> consumers;
         for (const auto& kv : source_of) consumers[kv.second].push_back(kv.first);
         for (const auto& kv : superseded_by) consumers[kv.first].push_back(kv.second);
@@ -3004,7 +3005,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 stack.insert(stack.end(), c->second.begin(), c->second.end());
         }
         auto git = results.find(gone);
-        if (owner.empty() && git != results.end() &&
+        if (infer_merge && owner.empty() && git != results.end() &&
             std::holds_alternative<SolidResult>(*git->second)) {
             Bnd_Box cb;
             BRepBndLib::Add(std::get<SolidResult>(*git->second).shape, cb);
@@ -3134,6 +3135,21 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     // to its planar faces — same region semantics as extrude/revolve/sweep.
     auto surf_profile_faces = [&](const json& feat) -> std::vector<TopoDS_Face> {
         return resolve_profile_faces(results, feat);
+    };
+    // A picked face retains its creating feature even after a trim or deletion.
+    // Follow the recorded replacements before reading or consuming the sheet.
+    auto live_surface_id = [&](const json& sel, const char* slot) {
+        const std::string source = selector_owner_id(sel);
+        const std::string owner = consumed.count(source)
+            ? live_owner_of(source, false).second : source;
+        if (owner.empty())
+            throw std::runtime_error(std::string(slot) + ": select a surviving surface body");
+        const TopoDS_Shape& shape = require_solid(results, owner, slot);
+        if (TopExp_Explorer(shape, TopAbs_SOLID).More() ||
+            !TopExp_Explorer(shape, TopAbs_FACE).More())
+            throw std::runtime_error(std::string(slot) + ": '" + owner +
+                                     "' is not a surface body. Select a sheet.");
+        return owner;
     };
     // Planar-face normal (build123d face.normal_at() analogue): the geometric surface
     // normal at the face's UV midpoint, used to set the surf_extrude sweep direction.
@@ -7740,6 +7756,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     consumed.insert(eff_id);            // move in place: source replaced
                     superseded_by[eff_id] = id;         // a later transform composes on `id`
                 }
+                if (auto it = body_kinds.find(eff_id); it != body_kinds.end())
+                    body_kinds[id] = it->second;
                 tool_body_of[id] = out;                // patternable/mirrorable downstream
                 feature_op_of[id] = "add";
                 results[id] = SolidResult{out};
@@ -10318,14 +10336,14 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 if (sit == feat.end() || !sit->is_array() || sit->size() < 2)
                     throw std::runtime_error("surf_knit: needs >= 2 surface bodies");
                 std::vector<TopoDS_Shape> inputs;
-                std::vector<std::string> consumed_ids;
+                std::set<std::string> consumed_ids;
                 for (const json& s : *sit) {
-                    const std::string owner = selector_owner_id(s);
-                    if (owner.empty())
-                        throw std::runtime_error("surf_knit: malformed surface selector");
+                    const std::string owner = live_surface_id(s, "surf_knit: surfaces");
+                    if (!consumed_ids.insert(owner).second) continue;
                     inputs.push_back(require_solid(results, owner, "surfaces"));
-                    consumed_ids.push_back(owner);
                 }
+                if (inputs.size() < 2)
+                    throw std::runtime_error("surf_knit: pick at least two different surface bodies");
                 // Sew tolerance: 1e-3 * combined bbox diagonal, clamped [1e-4, 0.1].
                 Bnd_Box bb;
                 for (const TopoDS_Shape& s : inputs) BRepBndLib::Add(s, bb);
@@ -10431,39 +10449,45 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto ssel = feat.find("surface");
                 if (ssel == feat.end())
                     throw std::runtime_error("surf_trim: refs.surface is required");
-                const std::string surf_owner = selector_owner_id(*ssel);
+                const std::string surf_owner = live_surface_id(*ssel, "surf_trim: surface");
                 const TopoDS_Shape& surface = require_solid(results, surf_owner, "surface");
                 auto tit = feat.find("tool");
                 if (tit == feat.end())
                     throw std::runtime_error("surf_trim: refs.tool is required");
-                // The tool is a FACE selector (split._resolve_tool_face searches every
-                // running body), a sketch id whose face is the planar tool, or a body
-                // owner whose picked face is the tool. Try, in order: a named sketch
-                // face, then a face pick against every surviving solid body.
                 TopoDS_Face tool_face;
-                bool tool_ok = false;
-                const std::string tool_owner = selector_owner_id(*tit);
-                if (!tool_owner.empty() && results.count(tool_owner) &&
-                    std::holds_alternative<SketchResult>(*results.at(tool_owner))) {
-                    const SketchResult& tsk = std::get<SketchResult>(*results.at(tool_owner));
-                    if (!tsk.faces.empty()) { tool_face = tsk.faces.front(); tool_ok = true; }
-                }
-                if (!tool_ok && tit->is_object() &&
-                    tit->value("kind", std::string()) == "face") {
-                    // Resolve the face pick against every surviving solid body (the split
-                    // tool-face resolver scans all bodies); take the first that resolves.
-                    for (const std::string& cand : solid_order) {
-                        if (consumed.count(cand)) continue;
-                        if (!std::holds_alternative<SolidResult>(*results.at(cand))) continue;
-                        const TopoDS_Shape& cb = std::get<SolidResult>(*results.at(cand)).shape;
-                        if (cb.IsNull()) continue;
-                        chudware::doc::FacePicks tp =
-                            chudware::doc::resolve_face_picks(cb, *tit, "tool");
-                        if (!tp.faces.empty()) { tool_face = tp.faces.front(); tool_ok = true; break; }
+                std::string tool_owner = selector_owner_id(*tit);
+                auto tool = results.find(tool_owner);
+                if (tool != results.end() && std::holds_alternative<SketchResult>(*tool->second)) {
+                    const auto faces = surf_profile_faces(json{{"profile", *tit}});
+                    if (faces.size() != 1)
+                        throw std::runtime_error("surf_trim: pick one region for the trim tool");
+                    tool_face = faces.front();
+                } else if (tit->is_object() && tit->value("kind", "") == "face") {
+                    // An ownerless geometry pick can search the live bodies. A named
+                    // pick must never jump to a different, coincident panel.
+                    if (consumed.count(tool_owner)) {
+                        tool_owner = live_owner_of(tool_owner, false).second;
+                        if (tool_owner.empty())
+                            throw std::runtime_error("surf_trim: tool face no longer has a live body");
                     }
+                    for (const std::string& cand : solid_order) {
+                        if (consumed.count(cand) || cand == surf_owner ||
+                            (!tool_owner.empty() && cand != tool_owner)) continue;
+                        const auto& shape = require_solid(results, cand, "tool");
+                        const auto picks = chudware::doc::resolve_face_picks(shape, *tit, "tool");
+                        if (picks.faces.size() == 1) { tool_face = picks.faces.front(); break; }
+                    }
+                } else {
+                    tool_owner = live_surface_id(*tit, "surf_trim: tool");
+                    const auto& shape = require_solid(results, tool_owner, "tool");
+                    TopTools_IndexedMapOfShape faces;
+                    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+                    if (faces.Extent() != 1)
+                        throw std::runtime_error("surf_trim: pick one face of the tool surface");
+                    tool_face = TopoDS::Face(faces(1));
                 }
-                if (!tool_ok)
-                    throw std::runtime_error("surf_trim: tool face did not resolve");
+                if (tool_face.IsNull() || tool_owner == surf_owner)
+                    throw std::runtime_error("surf_trim: select a separate tool face");
                 const std::string keep = feat.value("keep", std::string("both"));
                 int split_count = 0;
                 TopoDS_Shape trimmed =
@@ -10546,7 +10570,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto ssel = feat.find("surface");
                 if (ssel == feat.end())
                     throw std::runtime_error("surf_thicken: refs.surface is required");
-                const std::string surf_owner = selector_owner_id(*ssel);
+                const std::string surf_owner = live_surface_id(*ssel, "surf_thicken: surface");
                 const TopoDS_Shape& surface = require_solid(results, surf_owner, "surface");
                 const double thickness = feat.contains("thickness")
                     ? num_or_expr(feat.at("thickness"), env) : 2.0;

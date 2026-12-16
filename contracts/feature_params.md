@@ -1117,3 +1117,15 @@ Amends "Explicit queries and selectors":
   be rounded selects the latter; `data.fillet.seams_left_out` counts the others. So "the vertical
   edges" of a drilled block are its corners, not the seams of its holes. A query that matches only
   seams, and a selector naming one, still fail.
+
+## Live sheet references (append-only, 2026-12-16)
+
+`surf_trim.surface`, `surf_thicken.surface` and each `surf_knit.surfaces`
+entry refer to the whole surviving sheet. A face can retain the name of
+an earlier feature after a trim, move or face deletion. Follow recorded
+replacements to the current sheet. If the sheet has become a solid or no
+replacement survives, the operation fails and preserves the input bodies.
+
+Knit needs at least two distinct sheets. Trim accepts one sketch region,
+a picked face, or a separate single-face sheet as its tool. Keeping both
+sides of a trim still produces a single sheet.
