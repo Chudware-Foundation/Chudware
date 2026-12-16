@@ -31,33 +31,8 @@ const g = (p: string) => `/gallery/${p}`;
 
 const projects: Project[] = [
   {
-    id: 'rover',
-    index: '01',
-    name: 'Aries Mk IV rover',
-    kicker: 'ME 489/490 senior design · Two-rider, pedal-powered NASA HERC rover',
-    summary: 'A two-person, pedal-driven rover for a university senior design team, carried through to the final report in Chudware: welded frame, fold-and-stow hinge, steering, hydraulic brakes, and a two-rider drivetrain, with exploded drawings, motion studies, and stress checks on the load-bearing parts. A topology study reshaped the suspension bulkheads.',
-    stats: [
-      { value: '158°', label: 'fold that stows the rover inside a 5 ft cube' },
-      { value: '12', label: 'structural checks on the load path, FEA backed by hand calcs' },
-      { value: '−17%', label: 'weld-toe stress after the topology-led bulkhead redesign' },
-    ],
-    tiles: [
-      { kind: 'video', src: g('rover/rover.mp4'), poster: g('rover/rover.webp'), w: 1600, h: 830, size: 'lead', tag: 'Assembly', title: 'The full vehicle', caption: 'Turntable of the complete rover in its riding configuration.', alt: 'Animated turntable of the red-framed two-seat rover with silver wheels', light: true },
-      { kind: 'video', src: g('rover/exploded.mp4'), poster: g('rover/exploded.webp'), w: 1600, h: 904, size: 'wide', tag: 'Exploded view', title: 'Exploded assembly', caption: 'Frame, seats, drivetrain, steering, brakes, and wheel ends pulling apart and going back together.', alt: 'Animated exploded view of the rover assembly on a white background', light: true },
-      { kind: 'video', src: g('rover/fold.mp4'), poster: g('rover/fold.webp'), w: 1280, h: 724, size: 'wide', tag: 'Motion', title: 'Fold and stow', caption: 'The front half swings 158° over the rear to fit the 5 ft transport cube.', alt: 'Animation of the rover front half folding over the rear inside a transparent cube', light: true },
-      { kind: 'image', src: g('rover/hero-rear.webp'), w: 2000, h: 1250, size: 'wide', tag: 'Render', title: 'Rear three-quarter', caption: 'Final design: two seats with harnesses, the rear drive, and the steering wheel.', alt: 'Render of the rover from the rear three-quarter view', light: true },
-      { kind: 'video', src: g('rover/drivetrain.mp4'), poster: g('rover/drivetrain.webp'), w: 1280, h: 724, tag: 'Motion', title: 'Drivetrain', caption: 'Two independent pedal drives feeding one centre shaft, turning.', alt: 'Animation of the rover drivetrain with the frame ghosted', light: true },
-      { kind: 'video', src: g('rover/topology.mp4'), poster: g('rover/topology.webp'), w: 1280, h: 724, tag: 'Topology', title: 'Bulkhead topology study', caption: 'Where the suspension bulkhead plate actually carries load, iteration by iteration.', alt: 'Animation of a topology optimization converging on a bulkhead plate shape', light: true },
-      { kind: 'image', src: g('rover/front-corner.webp'), w: 2000, h: 1250, size: 'wide', tag: 'Drawing', title: 'Front corner, exploded', caption: 'Front corner and brake: wheel, hub, rotor, caliper, upright, and shock, ballooned with a parts list.', alt: 'Exploded drawing sheet of the rover front corner with numbered balloons and a parts list', light: true },
-      { kind: 'image', src: g('rover/arrangement.webp'), w: 2000, h: 1250, size: 'wide', tag: 'Drawing', title: 'General arrangement', caption: 'Side, front, and plan views with overall dimensions, wheelbase, and track.', alt: 'General arrangement drawing sheet of the rover with dimensions', light: true },
-      { kind: 'video', src: g('rover/fea-rearbox.mp4'), poster: g('rover/fea-rearbox.webp'), w: 1280, h: 724, tag: 'FEA', title: 'Rear suspension box', caption: 'Welded box with fillet welds modelled, 3 g corner load: 89 MPa peak.', alt: 'Animation of a von Mises stress contour building up on the welded rear suspension box', light: true },
-      { kind: 'video', src: g('rover/fea-bb.mp4'), poster: g('rover/fea-bb.webp'), w: 1280, h: 724, tag: 'FEA', title: 'Bottom bracket', caption: '1000 N pedal plus 3.8 kN chain pull on the crank bracket.', alt: 'Animation of a von Mises stress contour on the bottom bracket plate', light: true },
-      { kind: 'image', src: g('rover/stowed.webp'), w: 2000, h: 1250, size: 'wide', tag: 'Drawing', title: 'Stowed in the cube', caption: 'Folded vehicle checked against the 5 ft inspection cube.', alt: 'Drawing sheet of the folded rover inside a transparent cube', light: true },
-    ],
-  },
-  {
     id: 'trueshot',
-    index: '02',
+    index: '01',
     name: 'TrueShot',
     kicker: 'Vision-assisted clay shooting · Designed, built, and range-tested in 23 days',
     summary: 'A camera under the barrel finds the clay, a tracker predicts where it will be when the shot arrives, and a servo presses the trigger at the instant the two line up, only while the shooter holds an arming button. The gun was scanned with a phone and registered into the model, then the front module, trigger set, and wiring harness were designed around it in Chudware, printed, wired, and taken to the range.',
@@ -85,7 +60,7 @@ const projects: Project[] = [
   },
   {
     id: 'roboarm6',
-    index: '03',
+    index: '02',
     name: 'RoboArm6',
     kicker: 'Six-axis desktop robot arm · Designed, printed, wired, and running',
     summary: 'A six-axis arm with a gear-driven parallel gripper, modeled end to end in Chudware: printed parts, servo layout, an interference-checked motion study, and FDM manufacturability reviews. Then it was printed, wired, and built.',
@@ -106,12 +81,38 @@ const projects: Project[] = [
       { kind: 'image', src: g('robo/dfm-support-access.webp'), w: 1028, h: 772, tag: 'DFM', title: 'Support access', caption: 'Wrist faces that need print support, checked for tool access to remove it.', alt: 'Four views of the wrist part with faces needing support highlighted' },
     ],
   },
+  {
+    id: 'rover',
+    index: '03',
+    name: 'Aries Mk IV rover',
+    kicker: 'ME 489/490 senior design · Two-rider, pedal-powered NASA HERC rover',
+    summary: 'A two-person, pedal-driven rover for a university senior design team, carried through to the final report in Chudware: welded frame, fold-and-stow hinge, steering, hydraulic brakes, and a two-rider drivetrain, with exploded drawings, motion studies, and stress checks on the load-bearing parts. A topology study reshaped the suspension bulkheads.',
+    stats: [
+      { value: '158°', label: 'fold that stows the rover inside a 5 ft cube' },
+      { value: '12', label: 'structural checks on the load path, FEA backed by hand calcs' },
+      { value: '−17%', label: 'weld-toe stress after the topology-led bulkhead redesign' },
+    ],
+    note: 'Design and analysis only: the rover has not been built yet.',
+    tiles: [
+      { kind: 'video', src: g('rover/rover.mp4'), poster: g('rover/rover.webp'), w: 1600, h: 830, size: 'lead', tag: 'Assembly', title: 'The full vehicle', caption: 'Turntable of the complete rover in its riding configuration.', alt: 'Animated turntable of the red-framed two-seat rover with silver wheels', light: true },
+      { kind: 'video', src: g('rover/exploded.mp4'), poster: g('rover/exploded.webp'), w: 1600, h: 904, size: 'wide', tag: 'Exploded view', title: 'Exploded assembly', caption: 'Frame, seats, drivetrain, steering, brakes, and wheel ends pulling apart and going back together.', alt: 'Animated exploded view of the rover assembly on a white background', light: true },
+      { kind: 'video', src: g('rover/fold.mp4'), poster: g('rover/fold.webp'), w: 1280, h: 724, size: 'wide', tag: 'Motion', title: 'Fold and stow', caption: 'The front half swings 158° over the rear to fit the 5 ft transport cube.', alt: 'Animation of the rover front half folding over the rear inside a transparent cube', light: true },
+      { kind: 'image', src: g('rover/hero-rear.webp'), w: 2000, h: 1250, size: 'wide', tag: 'Render', title: 'Rear three-quarter', caption: 'Final design: two seats with harnesses, the rear drive, and the steering wheel.', alt: 'Render of the rover from the rear three-quarter view', light: true },
+      { kind: 'video', src: g('rover/drivetrain.mp4'), poster: g('rover/drivetrain.webp'), w: 1280, h: 724, tag: 'Motion', title: 'Drivetrain', caption: 'Two independent pedal drives feeding one centre shaft, turning.', alt: 'Animation of the rover drivetrain with the frame ghosted', light: true },
+      { kind: 'video', src: g('rover/topology.mp4'), poster: g('rover/topology.webp'), w: 1280, h: 724, tag: 'Topology', title: 'Bulkhead topology study', caption: 'Where the suspension bulkhead plate actually carries load, iteration by iteration.', alt: 'Animation of a topology optimization converging on a bulkhead plate shape', light: true },
+      { kind: 'image', src: g('rover/front-corner.webp'), w: 2000, h: 1250, size: 'wide', tag: 'Drawing', title: 'Front corner, exploded', caption: 'Front corner and brake: wheel, hub, rotor, caliper, upright, and shock, ballooned with a parts list.', alt: 'Exploded drawing sheet of the rover front corner with numbered balloons and a parts list', light: true },
+      { kind: 'image', src: g('rover/arrangement.webp'), w: 2000, h: 1250, size: 'wide', tag: 'Drawing', title: 'General arrangement', caption: 'Side, front, and plan views with overall dimensions, wheelbase, and track.', alt: 'General arrangement drawing sheet of the rover with dimensions', light: true },
+      { kind: 'video', src: g('rover/fea-rearbox.mp4'), poster: g('rover/fea-rearbox.webp'), w: 1280, h: 724, tag: 'FEA', title: 'Rear suspension box', caption: 'Welded box with fillet welds modelled, 3 g corner load: 89 MPa peak.', alt: 'Animation of a von Mises stress contour building up on the welded rear suspension box', light: true },
+      { kind: 'video', src: g('rover/fea-bb.mp4'), poster: g('rover/fea-bb.webp'), w: 1280, h: 724, tag: 'FEA', title: 'Bottom bracket', caption: '1000 N pedal plus 3.8 kN chain pull on the crank bracket.', alt: 'Animation of a von Mises stress contour on the bottom bracket plate', light: true },
+      { kind: 'image', src: g('rover/stowed.webp'), w: 2000, h: 1250, size: 'wide', tag: 'Drawing', title: 'Stowed in the cube', caption: 'Folded vehicle checked against the 5 ft inspection cube.', alt: 'Drawing sheet of the folded rover inside a transparent cube', light: true },
+    ],
+  },
 ];
 ---
 
 <BaseLayout
   title="Gallery"
-  description="Real projects built in Chudware: a six-axis robot arm, a two-rider senior design rover, and a vision-assisted clay-shooting rig. Assemblies, motion studies, DFM checks, FEA, and the finished builds."
+  description="Real projects built in Chudware: a vision-assisted clay-shooting rig, a six-axis robot arm, and a two-rider senior design rover. Assemblies, motion studies, DFM checks, FEA, and the finished builds."
 >
   <header class="page-hero gallery-hero">
     <div class="wrap gallery-hero-inner">
