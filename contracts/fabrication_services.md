@@ -294,3 +294,10 @@ Unit price divides this amount by quantity. Compare only within a currency.
 Prices can change and do not guarantee acceptance, freight, tax or delivery.
 Invalid requests return `ok=false` and `reason`. No cart, account, bid
 solicitation, payment or ordering operations are exposed.
+
+For an active metal-printing document, only the exported STL can go to
+Calloy. The local STEP file remains available for manual supplier review.
+This preset requires a single solid and passing serialized-facet and
+incidence/orientation checks. For CNC the same mesh checks determine
+whether a second estimate can accompany the STEP estimate. A skipped
+B-rep round trip alone gives no evidence about mesh validity.

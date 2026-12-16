@@ -666,7 +666,7 @@ def test_quick_quote_fabrication_and_machining_export(tmp_path, monkeypatch):
         packet = prepare({**request, "category_id": "custom_fab." + process}, None)
         assert packet["ok"] and Path(packet["path"]).suffix == ".step", packet
         assert len(packet["suppliers"]) >= 2
-    assert calls == ["ecad_export"] * 2 + ["export_file"] * 6
+    assert calls == ["ecad_export"] * 2 + ["export_file"] * 7
     for node in get_node("custom_fab")["children"]:
         assert set(node["fab_services"]) <= fabrication.SITES.keys()
 

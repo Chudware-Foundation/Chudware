@@ -62,6 +62,7 @@ changing inputs clears results. Delete temporary exports after review.
 | Two-layer PCB | Dimensions and quantity only to [JLCPCB](https://cart.jlcpcb.com/quote) and [PCBWay](https://www.pcbway.com/orderonline.aspx) | Enter 10–400 mm per side and 5, 10, 20, 30, 50 or 100 boards. FR-4, 1.6 mm, green, 1 oz, lead-free HASL. Prices assume a standard board. The ZIP is never uploaded. |
 | Cutting DXF in mm | DXF to [FoxFab](https://quote.foxfablaser.com/) and [Conroe](https://conroelasersolutions.com/instant-quote/) | 1–1000 pieces of as-cut 16 ga steel. Confirm the grade. FoxFab specifies A1008 and Conroe lists carbon steel. |
 | CNC | STEP to [MonteMachining](https://www.montemachining.com/instant-cnc-quote), plus an engine-exported STL to [Calloy](https://calloy.app/quote) for a checked single solid from an active part | 6061-T6 estimates. MonteMachining uses EUR and ±0.1 mm. Calloy uses USD and ±0.125 mm. A selected STEP alone goes to MonteMachining only. |
+| Metal printing | Active single solid exported as STL to Calloy only | Stainless 316L, direct metal laser sintering (DMLS), as printed. One USD marketplace estimate. The worker deselects the default CNC process and rejects combined-process totals. |
 
 Leave Material and Finish empty for the displayed preset. Files are limited
 to 10 MiB each. Check that the design and any embedded metadata may be
@@ -132,14 +133,15 @@ quantity, units and currency before accepting a changed page. Fail closed
 on a mismatch. Never substitute a cached result or a unit price for the lot.
 
 With the existing browser runtime and native core installed, run
-`python scripts/check_supplier_quotes.py --live-samples laser pcb cnc`
+`python scripts/check_supplier_quotes.py --live-samples laser pcb cnc metal`
 only to send these generated examples to the named calculators. Individual
 processes can be selected. The script goes through the desktop worker
 methods and exits unsuccessfully for a missing quote. On December 15, 2026
 the 100 × 50 mm plate with four 6 mm holes returned USD 32.42 and USD 50 for
 ten. Conroe's minimum overrode the lower part-card subtotal. The 50.8 ×
 25.4 mm coupon returned USD 6.40 and USD 19.22 for ten. The 30 × 20 × 10 mm
-block returned USD 45 and EUR 197.99 for five. These are examples from that
+block returned USD 45 and EUR 197.99 for five machined pieces. Printing five
+in stainless steel returned a Calloy estimate of USD 829.23. These are examples from that
 run, never expected constants. Check current prices on each site.
 
 ## Maintenance and regression checks

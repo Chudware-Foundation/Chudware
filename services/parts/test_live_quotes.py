@@ -107,6 +107,10 @@ def test_laser_shop_floor_quantity_and_grade():
         forms._conroe_result("$29.80", "$5.00 each for 10 parts", 10)
     fox = ("16 ga steel Finish As cut $3.24 each · $32.42 for 10 ✓ Exact "
            "Economy $32.42 Ships by Jan 4 or sooner Economy trades")
+    single = "16 ga steel Finish As cut $25.91 each ✓ Exact Economy $25.91 Ships by Jan 4 Economy trades"
+    assert forms._fox_result(single, 1)["subtotal"] == 25.91
+    with pytest.raises(ValueError):
+        forms._fox_result(fox, 1)
     assert forms._fox_result(fox, 10)["subtotal"] == 32.42
     for invalid in (fox.replace("16 ga", "18 ga"), fox.replace("for 10", "for 100"),
                     fox.replace("Economy $32.42", "Economy $40.00")):
@@ -126,12 +130,15 @@ def test_pcb_selected_build_row_ignores_freight():
 
 
 def test_cnc_reject_zero_volume_and_wrong_quantity():
-    calloy = ("part.stl · 5× VOLUME 6.00 cm³ 6061-T6 Aluminum As-Machined Standard (±0.125mm) "
+    calloy = ("part.stl · 5× VOLUME 6.00 cm³ CNC Machining Material 6061-T6 Aluminum "
+              "Cleaning None Finish As-Machined Standard (±0.125mm) "
               "Calloy's estimate Total $45.00 Includes")
     assert forms._calloy_result(calloy, 5)["unit_price"] == 9
     with pytest.raises(ValueError):
         forms._calloy_result(calloy.replace("6.00", "0.00"), 5)
-    monte = "€197.99 total for 5 pcs Lead time ≈ 5 working days Total (all 5 pieces) €197.99"
+    monte = "€197.99 total for 5 pcs Lead time ≈ 5 working days Total (all 5 pieces) €197.99 Estimated machining"
+    single = "€178.87 total for 1 pcs Lead time ≈ 5 working days Total €178.87 Estimated machining"
+    assert forms._monte_result(single, 1)["subtotal"] == 178.87
     assert forms._monte_result(monte, 5)["currency"] == "EUR"
     with pytest.raises(ValueError):
         forms._monte_result(monte, 1)
@@ -167,8 +174,21 @@ def test_mesh_uses_facet_checks_when_brep_round_trip_skipped(tmp_path, monkeypat
     monkeypatch.setattr(core_bridge, "call", export)
     jobs.offer_live(packet, "custom_fab.cnc_machining", {"doc_id": "example"})
     assert "Calloy" in packet["live_consent"]
+    jobs.offer_live(packet, "custom_fab.metal_printing", {"doc_id": "example"})
+    spec = jobs._jobs[packet["live_token"]]["spec"]
+    assert spec["metal"] and set(spec["files"]) == {"stl"}
     stages["serialized_facet_collapse"]["status"] = "failed"
     jobs.offer_live(packet, "custom_fab.cnc_machining", {"doc_id": "example"})
     assert "Calloy" not in packet["live_consent"]
     jobs.offer_live(packet, "custom_fab.cnc_machining", {})
     assert "Calloy" not in packet["live_consent"]
+
+
+def test_dmls_rejects_hybrid_milling_price():
+    quote = ("part.stl · 5× VOLUME 6.00 cm³ 3D Printing Material Stainless 316L (DMLS) "
+             "Cleaning None Finish As-Printed Standard (±0.125mm) Calloy's estimate Total $829.23 Get")
+    assert forms._calloy_result(quote, 5, metal=True)["subtotal"] == 829.23
+    with pytest.raises(ValueError):
+        forms._calloy_result(quote.replace("3D Printing", "2 processes CNC Mill 3D Print"), 5, metal=True)
+    with pytest.raises(ValueError):
+        forms._calloy_result(quote, 5)

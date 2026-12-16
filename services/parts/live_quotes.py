@@ -43,10 +43,13 @@ def offer_live(packet, category, params):
         spec["files"] = {"dxf": (path, sha256(_drawing(path)).digest())}
         message = ("Share this DXF with Conroe Laser Solutions and FoxFab. Use millimeters, "
                    "16 ga (0.060 in) carbon steel, as cut. FoxFab specifies A1008. Check material equivalence.")
-    elif category == "custom_fab.cnc_machining" and path.stat().st_size <= _MAX_FILE:
-        spec["files"] = {"step": (path, sha256(_drawing(path)).digest())}
-        message = ("Send STEP to MonteMachining (EUR, ±0.1 mm, file retention up to 30 days). "
-                   "6061-T6 aluminum, standard machining.")
+    elif category in ("custom_fab.cnc_machining", "custom_fab.metal_printing"):
+        metal = category == "custom_fab.metal_printing"
+        spec["files"] = {}
+        if not metal and path.stat().st_size <= _MAX_FILE:
+            spec["files"]["step"] = (path, sha256(_drawing(path)).digest())
+            message = ("Send STEP to MonteMachining (EUR, ±0.1 mm, file retention up to 30 days). "
+                       "6061-T6 aluminum, standard machining.")
         if params.get("doc_id"):
             # The marketplace STEP preview can report zero volume. Give it the
             # engine mesh of the same active part instead. Never send a sibling file.
@@ -62,9 +65,19 @@ def offer_live(packet, category, params):
                         and all(stages.get(k, {}).get("status") == "passed" for k in checks)
                         and mesh.is_file() and 84 < mesh.stat().st_size <= _MAX_FILE):
                     spec["files"]["stl"] = (mesh, sha256(_drawing(mesh)).digest())
-                    message += " Send STL to Calloy for a separate USD estimate at ±0.125 mm."
             except (OSError, RuntimeError, ValueError):
-                pass  # The STEP estimate remains available.
+                pass  # A STEP estimate can still be available.
+        if metal and "stl" in spec["files"]:
+            spec["metal"] = True
+            message = ("Send STL only to Calloy for a USD marketplace estimate. "
+                       "Stainless 316L, DMLS, as printed, ±0.125 mm. No bids requested.")
+        elif "step" in spec["files"]:
+            if "stl" in spec["files"]:
+                message += " Send STL to Calloy for a separate USD estimate at ±0.125 mm."
+        else:
+            packet["live_hint"] = ("Export an active single solid with a checked STL up to 10 MiB."
+                                   if metal else "Choose a STEP file up to 10 MiB.")
+            return
     else:
         return
     with _lock:

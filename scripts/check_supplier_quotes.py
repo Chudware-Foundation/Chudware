@@ -56,7 +56,7 @@ def check(kind, suppliers, quantity, **params):
             and all(row.get("quantity") == quantity and row["subtotal"] > 0 for row in rows))
 
 
-def block():
+def block(metal):
     from services.agent.agent_turn import _bind_tool
     from services.mcp import core_bridge
     doc = core_bridge.call("doc_new", {"name": "Quote test block"})["doc_id"]
@@ -65,6 +65,8 @@ def block():
         result = json.loads(_bind_tool("add_features")(doc_id=doc, ops=ops))
         if not result.get("ok"):
             raise RuntimeError("Could not generate the test block")
+        if metal:
+            return check("metal_printing", {"Calloy"}, 5, doc_id=doc)
         return check("cnc_machining", {"MonteMachining", "Calloy"}, 5, doc_id=doc)
     finally:
         core_bridge.call("doc_close", {"doc_id": doc})
@@ -72,9 +74,10 @@ def block():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live-samples", required=True, nargs="+", choices=("laser", "pcb", "cnc"),
+    parser.add_argument("--live-samples", required=True, nargs="+", choices=("laser", "pcb", "cnc", "metal"),
                         help="Send generated DXF to Conroe and FoxFab, board dimensions to PCBWay "
-                             "and JLCPCB or STEP/STL to MonteMachining and Calloy.")
+                             "and JLCPCB, CNC STEP/STL to MonteMachining and Calloy, "
+                             "or metal STL to Calloy.")
     selected = parser.parse_args().live_samples
     with tempfile.TemporaryDirectory() as temp:
         results = []
@@ -89,7 +92,9 @@ def main():
             results.append(check("pcb", {"JLCPCB", "PCBWay"}, 10, path=str(path),
                                  width_mm=50.8, height_mm=25.4, layers=2))
         if "cnc" in selected:
-            results.append(block())
+            results.append(block(False))
+        if "metal" in selected:
+            results.append(block(True))
     return 0 if all(results) else 1
 
 

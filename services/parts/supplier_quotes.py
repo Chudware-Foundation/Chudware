@@ -34,7 +34,9 @@ def _row(total, qty, lead, terms, currency="USD"):
 
 
 def _fox_result(text, qty):
-    total = _usd(_match(rf"each\s*·\s*({_MONEY}) for {qty}\b\s*✓ Exact", text)[1])
+    pattern = (rf"({_MONEY}) each\s*✓ Exact" if qty == 1 else
+               rf"each\s*·\s*({_MONEY}) for {qty}\b\s*✓ Exact")
+    total = _usd(_match(pattern, text)[1])
     economy = _match(rf"Economy\s*(?:ⓘ\s*)?({_MONEY}) (Ships [^$]{{1,70}}?) Economy trades", text)
     _require(total == _usd(economy[1]) and "16 ga steel" in text and "Finish As cut" in text)
     return _row(total, qty, economy[2], "A1008 cold-rolled steel, 16 ga, as cut. Economy.")
@@ -85,7 +87,7 @@ async def _fox(page, spec):
     await page.get_by_text("Steel, A1008 cold-rolled", exact=True).last.click()
     await page.locator("tr.pick").filter(has_text="Steel, A1008 cold-rolled").filter(
         has_text="16 ga (0.060 in)").click()
-    await page.locator(".gprice").filter(has_text=f"for {qty}").wait_for()
+    await page.locator(".gprice").filter(has_text="each" if qty == 1 else f"for {qty}").wait_for()
     _require(await page.locator("input.qty:visible").input_value() == str(qty))
     return _fox_result(await _body(page), qty)
 
@@ -162,17 +164,22 @@ async def _jlc(page, spec):
 def _monte_result(text, qty):
     match = _match(rf"€([\d,]+\.\d{{2}}) total for {qty} pcs? Lead time ≈ (\d+ working days?)", text)
     total = _usd("$" + match[1])
-    check = _match(rf"Total \(all {qty} pieces?\) €([\d,]+\.\d{{2}})", text)
+    label = "Total" if qty == 1 else rf"Total \(all {qty} pieces\)"
+    check = _match(rf"{label} €([\d,]+\.\d{{2}}) Estimated machining", text)
     _require(_usd("$" + check[1]) == total)
     return _row(total, qty, "Approx. " + match[2], "Supplier estimate, 6061-T6 ±0.1 mm. Engineering review required.", "EUR")
 
 
-def _calloy_result(text, qty):
-    _require(f"part.stl · {qty}×" in text and "6061-T6 Aluminum" in text and "As-Machined" in text
-             and "Standard (±0.125mm)" in text and "Calloy's estimate" in text)
+def _calloy_result(text, qty, metal=False):
+    preset = ("3D Printing Material Stainless 316L (DMLS) Cleaning None Finish As-Printed" if metal
+              else "CNC Machining Material 6061-T6 Aluminum Cleaning None Finish As-Machined")
+    _require(f"part.stl · {qty}×" in text and preset in text and "Standard (±0.125mm)" in text
+             and "Calloy's estimate" in text and "CNC Mill 3D Print" not in text)
     _require(float(_match(r"VOLUME ([\d.]+) cm³", text)[1]) > 0)
     total = _usd(_match(rf" Total ({_MONEY}) ", text)[1])
-    return _row(total, qty, "Lead time requires shop bids", "Marketplace estimate, 6061-T6 ±0.125 mm. No bid requested.")
+    material = "316L DMLS, as printed" if metal else "6061-T6, as machined"
+    return _row(total, qty, "Lead time requires shop bids",
+                f"Marketplace estimate, {material}, ±0.125 mm. No bid requested.")
 
 
 async def _monte(page, spec):
@@ -196,6 +203,20 @@ async def _calloy(page, spec):
     await page.locator('input[type=file][accept^=".step"]').set_input_files(
         {"name": "part.stl", "mimeType": "model/stl", "buffer": spec["stl"]})
     await page.get_by_text("6061-T6 Aluminum", exact=True).first.wait_for()
+    metal = spec.get("metal", False)
+    if metal:
+        # Multi-select starts on milling. Choosing printing alone adds a second
+        # process, which gives a different price even for the same material.
+        cnc = page.get_by_text("CNC Machining", exact=True)
+        await cnc.first.click()
+        await page.get_by_text("3D Printing", exact=True).first.click()
+        await cnc.last.click()
+        await page.keyboard.press("Escape")
+        await page.get_by_text("3D Printing", exact=True).first.wait_for()
+        await page.get_by_text("Material", exact=True).first.locator("..").locator("button").click()
+        await page.get_by_text("Stainless 316L (DMLS)", exact=True).first.click()
+        await page.keyboard.press("Escape")
+        await page.get_by_text("As-Printed", exact=True).first.wait_for()
     await _fill(page, "input[type=number]:visible", qty)
     await page.get_by_text(f"{qty}×", exact=False).first.wait_for()
     previous = None
@@ -203,7 +224,7 @@ async def _calloy(page, spec):
         await asyncio.sleep(1)
         text = await _body(page)
         if " Total $" in text and text == previous:
-            return _calloy_result(text, qty)
+            return _calloy_result(text, qty, metal)
         previous = text
     raise ValueError("Price did not settle")
 
@@ -247,7 +268,9 @@ async def _read(browser, key, spec, receive):
 async def _compare(spec, receive):
     from playwright.async_api import async_playwright
     from services.browser.driver import system_channel
-    if "step" in spec:
+    if spec.get("metal"):
+        keys = ("calloy",)
+    elif "step" in spec:
         keys = ("calloy", "monte") if "stl" in spec else ("monte",)
     else:
         keys = ("conroe", "fox") if "dxf" in spec else ("way", "jlc")
