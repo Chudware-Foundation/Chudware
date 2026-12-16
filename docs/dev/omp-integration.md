@@ -71,6 +71,11 @@ Each conversation remains owned by its worker; transfer requires release of the 
 
 Idle-runtime release, explicit close, and eviction keep a closing session
 registered until its process has actually stopped and flushed the journal.
+Proof of that is the runtime reaped with its process group empty, not the SDK's
+`stop()` returning: `stop()` can stay blocked closing a pipe after the runtime is
+gone. `_teardown_client` waits 3 s for `stop()`, then kills the group itself and
+reports a teardown failure only when the runtime is still there 5 s after that kill
+(uninterruptible I/O). Host shutdown stops every runtime even when one of them fails.
 A concurrent or repeated release refuses `session_busy`; a timed-out or failed
 teardown is not proof that another worker may resume the same file. Stop is
 also honored while a turn or maintenance request waits for a worker or a
