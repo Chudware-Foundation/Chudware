@@ -2905,14 +2905,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             }
             return targets;
         }
+        // Only certain bounds may rule a body out: a sampled box can end inside a
+        // revolved or offset surface and leave a touching boss as a separate body.
         Bnd_Box tool_box;
-        BRepBndLib::Add(tool, tool_box, Standard_False);
+        const bool tool_bounded = ::geom::enclosing_box(tool, tool_box);
         for (const std::string& id : solid_order) {
             if (consumed.count(id)) continue;
             const TopoDS_Shape& body = require_solid(results, id, "target");
             Bnd_Box body_box;
-            BRepBndLib::Add(body, body_box, Standard_False);
-            if (tool_box.IsOut(body_box)) continue;
+            if (tool_bounded && ::geom::enclosing_box(body, body_box) && tool_box.IsOut(body_box))
+                continue;
             BRepExtrema_DistShapeShape distance(body, tool);
             if (!distance.IsDone())
                 throw std::runtime_error("add: could not determine contact with body '" + id + "'");
@@ -7720,10 +7722,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         auto touches = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
                             try {
                                 Bnd_Box ba, bb;
-                                BRepBndLib::Add(a, ba, Standard_False);
-                                BRepBndLib::Add(b, bb, Standard_False);
-                                ba.Enlarge(1e-6);
-                                if (ba.IsOut(bb)) return false;
+                                if (::geom::enclosing_box(a, ba) && ::geom::enclosing_box(b, bb)) {
+                                    ba.Enlarge(1e-6);
+                                    if (ba.IsOut(bb)) return false;
+                                }
                                 BRepExtrema_DistShapeShape dss(a, b);
                                 return dss.IsDone() && dss.NbSolution() > 0 &&
                                        dss.Value() <= 1e-6;
