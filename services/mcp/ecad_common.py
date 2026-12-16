@@ -2146,7 +2146,8 @@ def _parts_extents(doc: dict) -> tuple[float, float, float, float] | None:
             # pad offset relative to the footprint origin (field name varies: pos/at/offset)
             off = pad.get("pos") or pad.get("at") or pad.get("offset")
             if isinstance(off, (list, tuple)) and len(off) >= 2:
-                xs.append(fx + float(off[0])); ys.append(fy + float(off[1]))
+                x, y = _pad_world(fp, {"pos": [float(off[0]), float(off[1])]})
+                xs.append(x); ys.append(y)
                 added_pad = True
         if not added_pad:
             xs.append(fx); ys.append(fy)

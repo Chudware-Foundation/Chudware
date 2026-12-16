@@ -1039,17 +1039,17 @@ def _board_cell_index(board: dict, layer: str, xmin: float, ymax: float,
         })
         for pad in fp.get("pads") or []:
             try:
-                px, py = _xy(pad.get("pos") or [0, 0])
+                px, py = _fp_point(fp, pad.get("pos") or [0, 0])
             except Exception:
-                px = py = 0.0
-            pcx, pcy = _to_cell(ox + px, oy + py, xmin, ymax, pitch, w, h)
+                px, py = ox, oy
+            pcx, pcy = _to_cell(px, py, xmin, ymax, pitch, w, h)
             add(pcx, pcy, {
                 "kind": "pad",
                 "footprint_id": fp.get("id"),
                 "ref": fp.get("ref"),
                 "pad": str(pad.get("number") or pad.get("pin") or pad.get("id") or "?"),
                 "net": pad.get("net"),
-                "pos": [ox + px, oy + py],
+                "pos": [px, py],
             })
     return {k: v for k, v in sorted(cells.items())}
 
@@ -1102,10 +1102,10 @@ def check_board(board: dict) -> list[dict]:
             if not net:
                 continue
             try:
-                px, py = _xy(pad.get("pos") or [0, 0])
+                px, py = _fp_point(fp, pad.get("pos") or [0, 0])
             except Exception:
-                px = py = 0.0
-            k = _key(ox + px, oy + py)
+                px, py = ox, oy
+            k = _key(px, py)
             parent.setdefault(k, k)
             num = str(pad.get("number") or pad.get("pin") or pad.get("id") or "?")
             pad_pos.setdefault(net, []).append((f"{ref}.{num}", k))
@@ -2614,9 +2614,7 @@ def _board_focus_crop(board: dict, fx: float, fy: float, radius: float) -> dict:
         # also keep if any pad is near
         for pad in fp.get("pads") or []:
             try:
-                px, py = _xy(pad.get("pos") or [0, 0])
-                ox, oy = float(pos[0]), float(pos[1])
-                if _near_pt([ox + px, oy + py]):
+                if _near_pt(list(_fp_point(fp, pad.get("pos") or [0, 0]))):
                     fps.append(fp)
                     break
             except Exception:

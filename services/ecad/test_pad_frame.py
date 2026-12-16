@@ -49,6 +49,10 @@ def test_every_reader_places_a_pad_alike(side, angle, pad_angle):
     assert visual_diff._pad_world(fp, pad) == centre
     assert ascii2d._fp_point(fp, pad["pos"]) == centre
     assert board_flow._parts_bbox({"footprints": [fp]})[:2] == centre
+    assert ecad_common._parts_extents({"footprints": [fp]})[:2] == centre
+    cells = ascii2d._board_cell_index({"footprints": [fp]}, "F.Cu", 0.0, 100.0, 1.0, 100, 100)
+    assert [o["pos"] for c in cells.values() for o in c if o["kind"] == "pad"] == [centre]
+    assert ascii2d._board_focus_crop({"footprints": [fp]}, (x0 + x1) / 2, (y0 + y1) / 2, 0.01)["footprints"] == [fp]
 
     direction = math.degrees(math.atan2(y1 - y0, x1 - x0))
     assert math.sin(math.radians(schema.pad_world_angle(fp, pad) - direction)) == pytest.approx(0, abs=1e-9)
@@ -101,3 +105,14 @@ def test_a_3d_part_sits_on_its_pads(side, angle):
     centre = threed._place_component(block, fp, 1.6, 0.0).center()
     assert (centre.X, centre.Y) == pytest.approx(schema.pad_world(fp, fp["pads"][0]))
     assert centre.Z == pytest.approx(-0.5 if side == "bottom" else 2.1)
+
+
+@pytest.mark.parametrize("side,angle", POSES)
+def test_the_text_check_joins_a_track_to_a_turned_pad(side, angle):
+    first, second = _part(side, angle), _part(side, angle)
+    second.update(id="fp2", ref="J2", pos=[40.0, 20.0])
+    board = {"footprints": [first, second], "tracks": [{
+        "id": "t1", "net": "A", "layer": first["pads"][0]["layers"][0], "width": 0.2,
+        "p1": list(schema.pad_world(first, first["pads"][0])),
+        "p2": list(schema.pad_world(second, second["pads"][0]))}]}
+    assert not [f for f in ascii2d.check_board(board) if f.get("code") == "unconnected_net"]
