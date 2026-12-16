@@ -794,9 +794,11 @@ private:
         bool isCircle = false;          // true for single-entity full circle (radius containment)
         float circleCenter[2] = {0, 0};
         float circleRadius = 0.0f;
-        std::vector<ImVec2> triangles;   // UV triangulation, rebuilt only when geometry changes
+        std::vector<ImVec2> fillVertices;  // UV rings in earcut order, outer then holes
+        std::vector<uint32_t> fillIndices;
     };
     std::vector<SketchRegion> regions_;
+    std::vector<int> materialRegions_;  // shallowest first, rebuilt with regions_
     void rebuildRegions();                            // refill regions_ from ents_
     int  hitTestRegion(const ImVec2& s) const;        // smallest region under screen pt, or -1
     int  regionContaining(const std::string& entId) const;   // multi-entity loop holding entId, or -1

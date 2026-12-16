@@ -8205,7 +8205,8 @@ void uxQualityTick(AppState& st) {
                 {"copy_failed_history", 4700}, {"copy_resync_race", 4800},
                 {"obsolete_rejection", 4900}, {"ecad_queued_origin", 5000},
                 {"parked_mutation", 5100}, {"parked_mechanical", 5200},
-                {"piping_footer", 5300}, {"hole_thread", 1159}, {"commands", 199}
+                {"piping_footer", 5300}, {"sketch_regions", 5400},
+                {"hole_thread", 1159}, {"commands", 199}
             };
             for (const auto& entry : cases)
                 if (s.regressionCase == entry.first) s.step = entry.second;
@@ -12485,6 +12486,52 @@ void uxQualityTick(AppState& st) {
                      st.activeTab == s.partTab && st.docMirror.docId() == s.part,
                      {{"opened", opened}, {"studies", list}, {"error", error}})) return;
         uxRegressionDone("piping_footer", 0); return;
+    }
+    case 5400: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("regions_new_part", st.docMirror.newPart(st.worker, error), {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        nlohmann::json circles = nlohmann::json::array();
+        auto circle = [&](double x, double y, double radius) {
+            circles.push_back({{"type", "circle"}, {"id", "e" + std::to_string(circles.size() + 1)},
+                               {"center", {x, y}}, {"radius", radius}, {"construction", false}});
+        };
+        // A perforated ring and an island inside the central hole. The canvas
+        // should show through every hole, with no diagonal seams on the ring.
+        circle(0, 0, 26);
+        circle(0, 0, 9);
+        circle(0, 0, 4);
+        for (int i = 0; i < 12; ++i) {
+            const double angle = i * std::acos(-1.0) / 6;
+            circle(18 * std::cos(angle), 18 * std::sin(angle), 3);
+        }
+        const auto made = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Bolt circle"},
+                {"params", {{"entities", circles}, {"constraints", nlohmann::json::array()}}},
+                {"refs", {{"plane", "plane.top"}}}}}}
+        }));
+        s.feature = made.id_map.is_object() ? made.id_map.value("$0", std::string()) : "";
+        if (!made.aicm_path.empty()) st.loadDocMesh(made.aicm_path, error);
+        if (!uxCheck("regions_open_sketch", made.ok && !s.feature.empty() &&
+                     st.sketchMode->enterForFeature(st, s.feature), {{"error", made.error_message}})) return;
+        uxNext(5401, 10); return;
+    }
+    case 5401: {
+        if (ui::cameraAnimating() || st.rpc.busy() || st.rebuildsInFlight) return;
+        nlohmann::json result;
+        const bool queried = st.worker.call("doc_sketch_regions",
+            {{"doc_id", st.docMirror.docId()}, {"sketch", s.feature}}, result, error);
+        int material = 0;
+        if (queried && result.contains("regions"))
+            for (const auto& region : result["regions"]) material += region.value("is_material", false);
+        const auto& io = ImGui::GetIO();
+        if (!uxCheck("regions_perforated_ring", st.sketchMode->active() && queried &&
+                     result["regions"].size() == 15 && material == 2,
+                     {{"error", error}, {"material", material}, {"frame_vertices", io.MetricsRenderVertices},
+                      {"frame_indices", io.MetricsRenderIndices}})) return;
+        uxRegressionDone("sketch_regions", 0); return;
     }
     default:
         uxCheck("unexpected_step", false, {{"step", s.step}});

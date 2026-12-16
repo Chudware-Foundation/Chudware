@@ -3640,48 +3640,6 @@ float polyAreaUV(const std::vector<ImVec2>& p) {
     return std::fabs(a) * 0.5f;
 }
 
-// ---- C56c: hole-aware polygon triangulation (screen space) ----
-// ImGui's concave tessellator has no hole support, so the profile shading can't "punch" holes
-// with a flat color (the sketch backdrop is the live 3D viewport — no flat color ever matches).
-// mapbox earcut triangulates the outer loop + hole loops into true-hole triangles the canvas
-// shows through. (Validated: 0/2000 fuzz failures on contained disjoint holes.)
-bool skTriangulateWithHoles(const std::vector<ImVec2>& outer,
-                            const std::vector<std::vector<ImVec2>>& holes,
-                            std::vector<ImVec2>& tris) {
-    if (outer.size() < 3) return false;
-    std::vector<std::vector<std::array<float, 2>>> poly;
-    poly.reserve(1 + holes.size());
-    std::vector<std::array<float, 2>> ring;
-    ring.reserve(outer.size());
-    for (const auto& p : outer) ring.push_back({p.x, p.y});
-    poly.push_back(std::move(ring));
-    for (const auto& h : holes) {
-        if (h.size() < 3) continue;
-        ring.clear();
-        ring.reserve(h.size());
-        for (const auto& p : h) ring.push_back({p.x, p.y});
-        poly.push_back(ring);
-    }
-    const std::vector<uint32_t> idx = mapbox::earcut<uint32_t>(poly);
-    if (idx.empty()) return false;
-    tris.reserve(tris.size() + idx.size());
-    for (uint32_t i : idx) {
-        size_t off = 0;
-        const std::array<float, 2>* pt = nullptr;
-        if (i < poly[0].size()) pt = &poly[0][i];
-        else {
-            off = poly[0].size();
-            for (size_t r = 1; r < poly.size(); ++r) {
-                if (i < off + poly[r].size()) { pt = &poly[r][i - off]; break; }
-                off += poly[r].size();
-            }
-        }
-        if (!pt) return false;
-        tris.push_back(ImVec2((*pt)[0], (*pt)[1]));
-    }
-    return !tris.empty();
-}
-
 // Representative interior point: circle centre, else polygon centroid (shoelace).
 ImVec2 loopCentroidUV(const std::vector<ImVec2>& poly, bool isCircle,
                       float cx0, float cy0) {
@@ -3947,6 +3905,29 @@ void SketchMode::rebuildRegions() {
         if (p >= 0 && regions_[p].isMaterial && !regions_[i].isMaterial)
             regions_[p].holeChildren.push_back((int)i);
     }
+
+    // Earcut addresses all rings as one vertex array. Keep its indices so a
+    // camera move projects each boundary point once, even on perforated parts.
+    materialRegions_.clear();
+    for (size_t i = 0; i < n; ++i) {
+        auto& rg = regions_[i];
+        if (!rg.isMaterial) continue;
+        materialRegions_.push_back((int)i);
+        std::vector<std::vector<std::array<float, 2>>> rings;
+        rings.reserve(1 + rg.holeChildren.size());
+        auto addRing = [&](const std::vector<ImVec2>& poly) {
+            auto& ring = rings.emplace_back();
+            ring.reserve(poly.size());
+            for (const auto& p : poly) ring.push_back({p.x, p.y});
+            rg.fillVertices.insert(rg.fillVertices.end(), poly.begin(), poly.end());
+        };
+        addRing(rg.poly);
+        for (int hole : rg.holeChildren) addRing(regions_[hole].poly);
+        rg.fillIndices = mapbox::earcut<uint32_t>(rings);
+    }
+    std::sort(materialRegions_.begin(), materialRegions_.end(), [&](int a, int b) {
+        return regions_[a].depth < regions_[b].depth;
+    });
 }
 
 // Material-region hit under the screen point. Among material loops containing the point, the
@@ -6107,6 +6088,10 @@ bool SketchMode::drawRegionPicker(AppState& st, ImGuiIO& io, const ImVec2& imgMi
             if ((sel || hov) && pr.tris.size() >= 6) {
                 ImU32 fillc = sel ? col(pal.accent, hov ? 0.42f : 0.28f)
                                   : col(pal.hoverHighlight, 0.5f);
+                // The outlines below own edge smoothing. Antialiasing internal
+                // triangle edges leaves visible seams in translucent fills.
+                const ImDrawListFlags flags = dl->Flags;
+                dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
                 for (size_t t = 0; t + 5 < pr.tris.size(); t += 6) {
                     bool ok = true;
                     for (int k = 0; k < 3; ++k) {
@@ -6118,6 +6103,7 @@ bool SketchMode::drawRegionPicker(AppState& st, ImGuiIO& io, const ImVec2& imgMi
                     }
                     if (ok) dl->AddTriangleFilled(tri[0], tri[1], tri[2], fillc);
                 }
+                dl->Flags = flags;
             }
             // Outline: outer + holes. Selected = accent bold, else faint dim line.
             ImU32 lc = sel ? col(pal.accent, 0.95f)
@@ -7328,13 +7314,6 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // fallback for pathological loops the triangulator rejects.
     if (regionsDirty_) {
         rebuildRegions();
-        for (auto& rg : regions_) {
-            std::vector<std::vector<ImVec2>> holes;
-            holes.reserve(rg.holeChildren.size());
-            for (int hi : rg.holeChildren)
-                if (hi >= 0 && hi < (int)regions_.size()) holes.push_back(regions_[(size_t)hi].poly);
-            skTriangulateWithHoles(rg.poly, holes, rg.triangles);
-        }
         regionsDirty_ = false;
     }
     if (hotRegion_ >= (int)regions_.size()) hotRegion_ = -1;
@@ -7342,42 +7321,50 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         const ImU32 fillCol = col(pal.accent, 0.13f);
         const ImU32 hotFill = col(pal.accent, 0.28f);
         const ImU32 hotEdge = col(pal.accent, 0.65f);
-        const ImU32 holePunch = col(pal.viewportTop, 1.0f);   // legacy fallback only
-        // Draw shallow material first so deeper islands land on top of outer holes (triple-nested:
-        // outer ring / void / island).
-        std::vector<int> matOrder;
-        matOrder.reserve(regions_.size());
-        for (size_t ri = 0; ri < regions_.size(); ++ri)
-            if (regions_[ri].isMaterial) matOrder.push_back((int)ri);
-        std::sort(matOrder.begin(), matOrder.end(), [&](int a, int b) {
-            return regions_[(size_t)a].depth < regions_[(size_t)b].depth;
-        });
-        for (int ri : matOrder) {
-            const auto& rg = regions_[(size_t)ri];
-            bool hot = (tool_ == SketchTool::None && ri == hotRegion_);
-            std::vector<ImVec2> sp; sp.reserve(rg.poly.size());
-            for (const auto& p : rg.poly) sp.push_back(uvToScreen(p.x, p.y));
-            std::vector<std::vector<ImVec2>> holePolys;
-            for (int hi : rg.holeChildren) {
-                if (hi < 0 || hi >= (int)regions_.size()) continue;
-                std::vector<ImVec2> hp;
-                for (const auto& p : regions_[(size_t)hi].poly) hp.push_back(uvToScreen(p.x, p.y));
-                if (hp.size() >= 3) holePolys.push_back(std::move(hp));
-            }
+        const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+        std::vector<ImVec2> outline;
+        auto project = [&](const std::vector<ImVec2>& poly) {
+            outline.clear();
+            outline.reserve(poly.size());
+            for (const auto& p : poly) outline.push_back(uvToScreen(p.x, p.y));
+        };
+        for (int ri : materialRegions_) {
+            const auto& rg = regions_[ri];
+            const bool hot = tool_ == SketchTool::None && ri == hotRegion_;
             const ImU32 fill = hot ? hotFill : fillCol;
-            if (!rg.triangles.empty()) {
-                for (size_t t = 0; t + 2 < rg.triangles.size(); t += 3)
-                    dl->AddTriangleFilled(uvToScreen(rg.triangles[t].x, rg.triangles[t].y),
-                                          uvToScreen(rg.triangles[t+1].x, rg.triangles[t+1].y),
-                                          uvToScreen(rg.triangles[t+2].x, rg.triangles[t+2].y), fill);
+            if (rg.fillIndices.empty()) {
+                // Preserve the legacy fallback for loops rejected by earcut.
+                project(rg.poly);
+                dl->AddConcavePolyFilled(outline.data(), (int)outline.size(), fill);
+                for (int hole : rg.holeChildren) {
+                    project(regions_[hole].poly);
+                    dl->AddConcavePolyFilled(outline.data(), (int)outline.size(), col(pal.viewportTop));
+                }
+            } else if (sizeof(ImDrawIdx) == 2 && rg.fillVertices.size() >= 65536) {
+                // A single ring set may exceed the renderer's 16-bit batch size.
+                const ImDrawListFlags flags = dl->Flags;
+                dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+                auto point = [&](size_t i) {
+                    const auto& p = rg.fillVertices[rg.fillIndices[i]];
+                    return uvToScreen(p.x, p.y);
+                };
+                for (size_t i = 0; i + 2 < rg.fillIndices.size(); i += 3)
+                    dl->AddTriangleFilled(point(i), point(i + 1), point(i + 2), fill);
+                dl->Flags = flags;
             } else {
-                // Fallback: fill the outer loop and punch holes with opaque canvas.
-                dl->AddConcavePolyFilled(sp.data(), (int)sp.size(), fill);
-                for (const auto& hp : holePolys)
-                    dl->AddConcavePolyFilled(hp.data(), (int)hp.size(), holePunch);
+                // Share vertices across triangles. Only the entity outlines need
+                // antialiasing, since adjacent triangles have identical color.
+                dl->PrimReserve((int)rg.fillIndices.size(), (int)rg.fillVertices.size());
+                const unsigned int base = dl->_VtxCurrentIdx;  // reserve may split the draw command
+                for (uint32_t i : rg.fillIndices) dl->PrimWriteIdx((ImDrawIdx)(base + i));
+                for (const auto& p : rg.fillVertices)
+                    dl->PrimWriteVtx(uvToScreen(p.x, p.y), white, fill);
             }
-            if (hot) dl->AddPolyline(sp.data(), (int)sp.size(), hotEdge, ImDrawFlags_Closed,
-                                     1.5f * ui::uiScale);
+            if (hot) {
+                project(rg.poly);
+                dl->AddPolyline(outline.data(), (int)outline.size(), hotEdge, ImDrawFlags_Closed,
+                                1.5f * ui::uiScale);
+            }
         }
     }
 
