@@ -4,6 +4,7 @@
 #ifndef _WIN32
 
 #include "ipc_transport.h"
+#include "line_buffer.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -15,6 +16,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -147,14 +149,13 @@ bool IpcConn::readLine(std::string& line, int timeoutMs) {
         size_t nl = readBuf_.find('\n', scanFrom);
         if ((nl != std::string::npos && nl > kMaxLine) ||
             (nl == std::string::npos && readBuf_.size() > kMaxLine)) {
-            readBuf_.clear();
+            clearLineBuffer(readBuf_);
             eof_.store(true, std::memory_order_release);
             return false;
         }
         scanFrom = readBuf_.size();
         if (nl != std::string::npos) {
-            line = readBuf_.substr(0, nl);
-            readBuf_.erase(0, nl + 1);
+            takeLine(readBuf_, nl, line);
             return true;
         }
         if (eof_) return false;
@@ -204,14 +205,20 @@ bool IpcConn::writeLine(const std::string& line) {
 #else
     constexpr int sendFlags = 0;
 #endif
-    std::string out = line;
-    out.push_back('\n');
+    // Send the existing frame and delimiter in one call without allocating
+    // another full frame. A partial write can leave just the delimiter.
+    char newline = '\n';
     size_t off = 0;
-    while (off < out.size()) {
-        ssize_t n = ::send(fd_, out.data() + off, out.size() - off, sendFlags);
+    while (off <= line.size()) {
+        iovec parts[] = {{const_cast<char*>(line.data() + off), line.size() - off},
+                         {&newline, 1}};
+        msghdr message{};
+        message.msg_iov = parts;
+        message.msg_iovlen = 2;
+        ssize_t n = ::sendmsg(fd_, &message, sendFlags);
         if (n > 0) {
             off += (size_t)n;
-        } else if (errno == EINTR) {
+        } else if (n < 0 && errno == EINTR) {
             continue;
         } else {
             // A slow/wedged peer whose recv buffer is full makes write() block;
