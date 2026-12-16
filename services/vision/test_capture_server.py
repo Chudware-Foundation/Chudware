@@ -66,7 +66,7 @@ def test_total_header_budget_closes_unauthenticated_peer(session):
         peer.sendall(b"GET / HTTP/1.1\r\n" + (b"X: " + b"x" * 900 + b"\r\n") * 20)
         try:
             reply = peer.recv(1)
-        except ConnectionResetError:
+        except (ConnectionResetError, ConnectionAbortedError):
             reply = b""
         assert reply == b""
         assert request(session)[0] == 200
@@ -156,14 +156,14 @@ def test_trickling_authenticated_body_expires_without_publishing(session, monkey
         while True:
             try:
                 chunk = peer.recv(4096)
-            except ConnectionResetError:
+            except (ConnectionResetError, ConnectionAbortedError):
                 break
             if not chunk:
                 break
             reply.extend(chunk)
             assert len(reply) <= 4096
-        # The absolute shutdown and read timeout can race: EOF and an HTTP
-        # refusal are both terminal rejection, never a successfully stored photo.
+        # A close can surface as EOF, a reset, or an abort (WinError 10053).
+        # Any HTTP response received before it must still be a refusal.
         if reply:
             status = int(reply.split(b"\r\n", 1)[0].split()[1])
             assert 400 <= status < 500

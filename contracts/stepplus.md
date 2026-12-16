@@ -531,7 +531,34 @@ save. Only a source on another drive, or one whose sole common ancestor is the f
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
 
-## 30. Equation-driven sketch profiles (additive)
+## 30. Multi-target Boolean results (additive)
+
+The native geometry key is `chudware-geomcache/23` plus the OCCT version from §29.
+Combine accepts two or more distinct targets without a separate tool. Combine and
+Intersect replace every selected target when **Keep tool bodies** is enabled.
+An older display, B-rep or checkpoint can include extra copies of targets
+and overstate mass. Earlier epochs miss on `engine_key` and rebuild through §17.
+The document and cache container formats are unchanged.
+
+## 31. Per-sheet bend history (additive)
+
+The geometry key is `chudware-geomcache/24` plus the OCCT version from §29.
+Each checkpoint records the thickness, K-factor and default bend radius by
+base feature ID. Bend records in checkpoints and in the full result retain
+the feature ID and document-wide parent index used by `eval_sheet_metal_bends`.
+The compiler develops only bends belonging to the active sheet, including
+after restoring a checkpoint. A developed blank starts a fresh bend history.
+Older caches can contain bends from a different solid or omit their owners.
+They miss on `engine_key` and rebuild from the original document through §17.
+
+## 32. Curved profiles and region picks (additive)
+
+The geometry key is `chudware-geomcache/25` plus the OCCT version from §29.
+An older result may omit an elliptical hole, a fitted segment or a nested
+material island. A reader misses on `engine_key` and rebuilds from the stored
+sketch under §17, even if every saved feature had a successful status.
+
+## 33. Equation-driven sketch profiles (additive)
 
 The geometry key is `chudware-geomcache/26` with the OCCT version from §29.
 Earlier builds could cache a valid solid with a missing equation-driven

@@ -625,6 +625,47 @@ static void parseEntities(const nlohmann::json& res, std::vector<SketchEntity>& 
     }
 }
 
+// A sketch is redrawn far more often than it changes. Keep the bounds in
+// sketch coordinates and apply the current plane frame when the view asks.
+static ImVec2 sketchCenterUV(const std::vector<SketchEntity>& entities) {
+    constexpr float D2R = 3.14159265f / 180.0f;
+    float u0 = 1e30f, v0 = 1e30f, u1 = -1e30f, v1 = -1e30f;
+    auto include = [&](float u, float v, float margin = 0.0f) {
+        u0 = std::min(u0, u - margin); u1 = std::max(u1, u + margin);
+        v0 = std::min(v0, v - margin); v1 = std::max(v1, v + margin);
+    };
+    for (const auto& e : entities) {
+        // p1 and p2 default to (0,0) on curves which do not have endpoints.
+        if (e.type == "line" || e.type == "slot") {
+            const float margin = e.type == "slot" ? 0.5f * e.width : 0.0f;
+            include(e.p1[0], e.p1[1], margin);
+            include(e.p2[0], e.p2[1], margin);
+        } else if (e.type == "point" || e.type == "text") {
+            include(e.p1[0], e.p1[1]);
+        } else if (e.type == "circle") {
+            include(e.center[0], e.center[1], e.radius);
+        } else if (e.type == "arc" || e.type == "arc_slot") {
+            const float margin = e.type == "arc_slot" ? 0.5f * e.width : 0.0f;
+            auto rim = [&](float a) {
+                include(e.center[0] + e.radius * std::cos(a * D2R),
+                        e.center[1] + e.radius * std::sin(a * D2R), margin);
+            };
+            rim(e.start); rim(e.end);
+            for (float a : {0.0f, 90.0f, 180.0f, 270.0f})
+                if (arcSweepContains(e, a)) rim(a);
+        } else if (e.type == "ellipse") {
+            const float ca = std::cos(e.rot * D2R), sa = std::sin(e.rot * D2R);
+            const float du = std::hypot(e.rx * ca, e.ry * sa);
+            const float dv = std::hypot(e.rx * sa, e.ry * ca);
+            include(e.center[0] - du, e.center[1] - dv);
+            include(e.center[0] + du, e.center[1] + dv);
+        } else {
+            for (const auto& p : e.pts) include(p.x, p.y);
+        }
+    }
+    return u0 <= u1 ? ImVec2((u0 + u1) * 0.5f, (v0 + v1) * 0.5f) : ImVec2(0, 0);
+}
+
 void SketchMode::applyEnterResult(const nlohmann::json& res) {
     dof_ = res.value("dof", 0);
     status_ = res.value("status", std::string("under"));
@@ -654,6 +695,7 @@ void SketchMode::applyEnterResult(const nlohmann::json& res) {
     const auto& geometry = res.contains("entities") ? res["entities"] : nlohmann::json();
     if (geometry != entitiesSnapshot_) {
         entitiesSnapshot_ = geometry;
+        orbitCenterUV_ = sketchCenterUV(ents_);
         ++entitiesRevision_;
         regionsDirty_ = true;
     }
@@ -1975,25 +2017,33 @@ bool SketchMode::cameraLock(float& yaw, float& pitch) const {
 
 bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     if (sketchFid.empty()) return false;
+    const bool refresh = active_ && fid_ == sketchFid && docId_ == st.docMirror.docId();
+    const auto previous = fid_;
     fid_ = sketchFid;
     nlohmann::json res;
-    if (!callSketch(st, "sketch_enter", nlohmann::json::object(), res)) { fid_.clear(); return false; }
+    if (!callSketch(st, "sketch_enter", nlohmann::json::object(), res)) {
+        fid_ = previous;
+        return false;
+    }
     sketchSessionId_ = res.value("session_id", uint64_t{0});
     sketchRevision_ = res.value("revision", -1L);
     applyEnterResult(res);
     active_ = true;
     docId_ = st.docMirror.docId();
-    isNewEmpty_ = false;
+    if (!refresh) isNewEmpty_ = false;
     resetTool();
     // C34: remember the pre-sketch camera so exit can restore the user's 3D view
     // (SolidWorks returns to the previous orientation when a sketch closes).
-    prevYaw_ = st.yaw; prevPitch_ = st.pitch; prevZoom_ = st.zoom;
-    prevPan_[0] = st.pan[0]; prevPan_[1] = st.pan[1]; prevPan_[2] = st.pan[2];
-    havePrevCam_ = true;
+    // A refresh of the active sketch is already looking down its normal.
+    if (!havePrevCam_) {
+        prevYaw_ = st.yaw; prevPitch_ = st.pitch; prevZoom_ = st.zoom;
+        prevPan_[0] = st.pan[0]; prevPan_[1] = st.pan[1]; prevPan_[2] = st.pan[2];
+        havePrevCam_ = true;
+    }
     // Recentre on the sketch: zero the pan so the orbit-centre override (the sketch geometry centre,
     // set each frame by the viewport) sits at screen centre — the sketch, not the origin, is framed.
     // prevPan_ is restored on exit, so the 3D view returns to where it was.
-    st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
+    if (!refresh) st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
     // Lock the camera looking down the plane normal (frame_ column 2 = z_dir in world).
     float nz0 = frame_[2], nz1 = frame_[6], nz2 = frame_[10];
     // The renderer's orbit convention (viewport_panel/renderer drawCurrent) is
@@ -2003,9 +2053,18 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     // (The old atan2(ny, nx) put Front/Right plane sketches EDGE-ON: the u-axis projected to
     // ~0 screen px, buildBasis went degenerate, and every sketch tool silently died.)
     camPitch_ = std::asin(std::fmax(-1.0f, std::fmin(1.0f, nz2))) * 57.2957795f;
-    camYaw_ = std::atan2(nz0, -nz1) * 57.2957795f;
+    // At a vertical normal atan2(+0, -0) returns 180°, flipping both axes
+    // relative to the Top view. Use the same yaw as the Top/Bottom presets.
+    camYaw_ = std::hypot(nz0, nz1) < 1e-7f ? 0.0f : std::atan2(nz0, -nz1) * 57.2957795f;
     if (std::fabs(camPitch_) > 88.9f) camPitch_ = camPitch_ > 0 ? 89.0f : -89.0f;
     st.yaw = camYaw_; st.pitch = camPitch_;
+    if (refresh) {
+        // Refresh the solver and overlay without moving the session's Cancel
+        // or Esc baseline. A revision we did not author still blocks a revert.
+        if (cancelRevision_ != sketchRevision_ || cancelRevision_ != st.docMirror.revision())
+            cancelRevision_ = -1;
+        return true;
+    }
     // C37-D: snapshot the doc so the confirmation-corner ✗ (cancel) can revert the whole session.
     // Best-effort: if the worker lacks doc_checkpoint the corner falls back to a plain exit.
     cancelCheckpoint_.clear();
@@ -2177,6 +2236,9 @@ void SketchMode::exitSketch(AppState& st, bool keep) {
         if (!exited)
             st.toast(ui::ToastLevel::Warn, "Sketch changed during editing; current changes were kept.");
     }
+    // The final mesh (or a new extrude) can arrive before the next viewport
+    // frame. Let that upload compute the new 3D bounds immediately.
+    if (st.renderer) st.renderer->setFramingFrozen(false);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
         if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
@@ -2275,6 +2337,7 @@ void SketchMode::cancelSketch(AppState& st) {
         return;
     }
     // The revert response is an ops-style envelope: load its mesh + resync the mirror revision.
+    if (st.renderer) st.renderer->setFramingFrozen(false);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
         if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
@@ -3657,48 +3720,6 @@ float polyAreaUV(const std::vector<ImVec2>& p) {
     return std::fabs(a) * 0.5f;
 }
 
-// ---- C56c: hole-aware polygon triangulation (screen space) ----
-// ImGui's concave tessellator has no hole support, so the profile shading can't "punch" holes
-// with a flat color (the sketch backdrop is the live 3D viewport — no flat color ever matches).
-// mapbox earcut triangulates the outer loop + hole loops into true-hole triangles the canvas
-// shows through. (Validated: 0/2000 fuzz failures on contained disjoint holes.)
-bool skTriangulateWithHoles(const std::vector<ImVec2>& outer,
-                            const std::vector<std::vector<ImVec2>>& holes,
-                            std::vector<ImVec2>& tris) {
-    if (outer.size() < 3) return false;
-    std::vector<std::vector<std::array<float, 2>>> poly;
-    poly.reserve(1 + holes.size());
-    std::vector<std::array<float, 2>> ring;
-    ring.reserve(outer.size());
-    for (const auto& p : outer) ring.push_back({p.x, p.y});
-    poly.push_back(std::move(ring));
-    for (const auto& h : holes) {
-        if (h.size() < 3) continue;
-        ring.clear();
-        ring.reserve(h.size());
-        for (const auto& p : h) ring.push_back({p.x, p.y});
-        poly.push_back(ring);
-    }
-    const std::vector<uint32_t> idx = mapbox::earcut<uint32_t>(poly);
-    if (idx.empty()) return false;
-    tris.reserve(tris.size() + idx.size());
-    for (uint32_t i : idx) {
-        size_t off = 0;
-        const std::array<float, 2>* pt = nullptr;
-        if (i < poly[0].size()) pt = &poly[0][i];
-        else {
-            off = poly[0].size();
-            for (size_t r = 1; r < poly.size(); ++r) {
-                if (i < off + poly[r].size()) { pt = &poly[r][i - off]; break; }
-                off += poly[r].size();
-            }
-        }
-        if (!pt) return false;
-        tris.push_back(ImVec2((*pt)[0], (*pt)[1]));
-    }
-    return !tris.empty();
-}
-
 // Representative interior point: circle centre, else polygon centroid (shoelace).
 ImVec2 loopCentroidUV(const std::vector<ImVec2>& poly, bool isCircle,
                       float cx0, float cy0) {
@@ -3966,6 +3987,29 @@ void SketchMode::rebuildRegions() {
         if (p >= 0 && regions_[p].isMaterial && !regions_[i].isMaterial)
             regions_[p].holeChildren.push_back((int)i);
     }
+
+    // Earcut addresses all rings as one vertex array. Keep its indices so a
+    // camera move projects each boundary point once, even on perforated parts.
+    materialRegions_.clear();
+    for (size_t i = 0; i < n; ++i) {
+        auto& rg = regions_[i];
+        if (!rg.isMaterial) continue;
+        materialRegions_.push_back((int)i);
+        std::vector<std::vector<std::array<float, 2>>> rings;
+        rings.reserve(1 + rg.holeChildren.size());
+        auto addRing = [&](const std::vector<ImVec2>& poly) {
+            auto& ring = rings.emplace_back();
+            ring.reserve(poly.size());
+            for (const auto& p : poly) ring.push_back({p.x, p.y});
+            rg.fillVertices.insert(rg.fillVertices.end(), poly.begin(), poly.end());
+        };
+        addRing(rg.poly);
+        for (int hole : rg.holeChildren) addRing(regions_[hole].poly);
+        rg.fillIndices = mapbox::earcut<uint32_t>(rings);
+    }
+    std::sort(materialRegions_.begin(), materialRegions_.end(), [&](int a, int b) {
+        return regions_[a].depth < regions_[b].depth;
+    });
 }
 
 // Material-region hit under the screen point. Among material loops containing the point, the
@@ -6131,6 +6175,10 @@ bool SketchMode::drawRegionPicker(AppState& st, ImGuiIO& io, const ImVec2& imgMi
             if ((sel || hov) && pr.tris.size() >= 6) {
                 ImU32 fillc = sel ? col(pal.accent, hov ? 0.42f : 0.28f)
                                   : col(pal.hoverHighlight, 0.5f);
+                // The outlines below own edge smoothing. Antialiasing internal
+                // triangle edges leaves visible seams in translucent fills.
+                const ImDrawListFlags flags = dl->Flags;
+                dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
                 for (size_t t = 0; t + 5 < pr.tris.size(); t += 6) {
                     bool ok = true;
                     for (int k = 0; k < 3; ++k) {
@@ -6142,6 +6190,7 @@ bool SketchMode::drawRegionPicker(AppState& st, ImGuiIO& io, const ImVec2& imgMi
                     }
                     if (ok) dl->AddTriangleFilled(tri[0], tri[1], tri[2], fillc);
                 }
+                dl->Flags = flags;
             }
             // Outline: outer + holes. Selected = accent bold, else faint dim line.
             ImU32 lc = sel ? col(pal.accent, 0.95f)
@@ -6955,25 +7004,7 @@ bool SketchMode::entityDragActive() const {
 
 bool SketchMode::sketchOrbitCenter(Vec3& world) const {
     if (!active_) return false;
-    // 2D bbox over the sketch entities (plane u,v); empty sketch -> plane origin (u=v=0).
-    float mnu = 1e30f, mnv = 1e30f, mxu = -1e30f, mxv = -1e30f;
-    bool any = false;
-    auto inc = [&](float u, float v) {
-        if (u < mnu) mnu = u; if (v < mnv) mnv = v;
-        if (u > mxu) mxu = u; if (v > mxv) mxv = v; any = true;
-    };
-    for (const auto& e : ents_) {
-        inc(e.p1[0], e.p1[1]);
-        if (e.type == "line" || e.type == "slot" || e.type == "arc_slot") inc(e.p2[0], e.p2[1]);
-        if (e.type == "circle" || e.type == "arc" || e.type == "ellipse" || e.type == "arc_slot") {
-            float rr = e.radius > 0 ? e.radius : std::fmax(e.rx, e.ry);
-            inc(e.center[0] - rr, e.center[1] - rr);
-            inc(e.center[0] + rr, e.center[1] + rr);
-        }
-        for (const auto& p : e.pts) inc(p.x, p.y);
-    }
-    float cu = any ? (mnu + mxu) * 0.5f : 0.0f;
-    float cv = any ? (mnv + mxv) * 0.5f : 0.0f;
+    const float cu = orbitCenterUV_.x, cv = orbitCenterUV_.y;
     // Lift (cu,cv,0) to world via frame_ (row-major, sketch(u,v,0)->world) — same pattern as buildBasis.
     const float* fr = frame_;
     world.x = fr[0] * cu + fr[1] * cv + fr[3];
@@ -7353,13 +7384,6 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // fallback for pathological loops the triangulator rejects.
     if (regionsDirty_) {
         rebuildRegions();
-        for (auto& rg : regions_) {
-            std::vector<std::vector<ImVec2>> holes;
-            holes.reserve(rg.holeChildren.size());
-            for (int hi : rg.holeChildren)
-                if (hi >= 0 && hi < (int)regions_.size()) holes.push_back(regions_[(size_t)hi].poly);
-            skTriangulateWithHoles(rg.poly, holes, rg.triangles);
-        }
         regionsDirty_ = false;
     }
     if (hotRegion_ >= (int)regions_.size()) hotRegion_ = -1;
@@ -7367,42 +7391,50 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         const ImU32 fillCol = col(pal.accent, 0.13f);
         const ImU32 hotFill = col(pal.accent, 0.28f);
         const ImU32 hotEdge = col(pal.accent, 0.65f);
-        const ImU32 holePunch = col(pal.viewportTop, 1.0f);   // legacy fallback only
-        // Draw shallow material first so deeper islands land on top of outer holes (triple-nested:
-        // outer ring / void / island).
-        std::vector<int> matOrder;
-        matOrder.reserve(regions_.size());
-        for (size_t ri = 0; ri < regions_.size(); ++ri)
-            if (regions_[ri].isMaterial) matOrder.push_back((int)ri);
-        std::sort(matOrder.begin(), matOrder.end(), [&](int a, int b) {
-            return regions_[(size_t)a].depth < regions_[(size_t)b].depth;
-        });
-        for (int ri : matOrder) {
-            const auto& rg = regions_[(size_t)ri];
-            bool hot = (tool_ == SketchTool::None && ri == hotRegion_);
-            std::vector<ImVec2> sp; sp.reserve(rg.poly.size());
-            for (const auto& p : rg.poly) sp.push_back(uvToScreen(p.x, p.y));
-            std::vector<std::vector<ImVec2>> holePolys;
-            for (int hi : rg.holeChildren) {
-                if (hi < 0 || hi >= (int)regions_.size()) continue;
-                std::vector<ImVec2> hp;
-                for (const auto& p : regions_[(size_t)hi].poly) hp.push_back(uvToScreen(p.x, p.y));
-                if (hp.size() >= 3) holePolys.push_back(std::move(hp));
-            }
+        const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+        std::vector<ImVec2> outline;
+        auto project = [&](const std::vector<ImVec2>& poly) {
+            outline.clear();
+            outline.reserve(poly.size());
+            for (const auto& p : poly) outline.push_back(uvToScreen(p.x, p.y));
+        };
+        for (int ri : materialRegions_) {
+            const auto& rg = regions_[ri];
+            const bool hot = tool_ == SketchTool::None && ri == hotRegion_;
             const ImU32 fill = hot ? hotFill : fillCol;
-            if (!rg.triangles.empty()) {
-                for (size_t t = 0; t + 2 < rg.triangles.size(); t += 3)
-                    dl->AddTriangleFilled(uvToScreen(rg.triangles[t].x, rg.triangles[t].y),
-                                          uvToScreen(rg.triangles[t+1].x, rg.triangles[t+1].y),
-                                          uvToScreen(rg.triangles[t+2].x, rg.triangles[t+2].y), fill);
+            if (rg.fillIndices.empty()) {
+                // Preserve the legacy fallback for loops rejected by earcut.
+                project(rg.poly);
+                dl->AddConcavePolyFilled(outline.data(), (int)outline.size(), fill);
+                for (int hole : rg.holeChildren) {
+                    project(regions_[hole].poly);
+                    dl->AddConcavePolyFilled(outline.data(), (int)outline.size(), col(pal.viewportTop));
+                }
+            } else if (sizeof(ImDrawIdx) == 2 && rg.fillVertices.size() >= 65536) {
+                // A single ring set may exceed the renderer's 16-bit batch size.
+                const ImDrawListFlags flags = dl->Flags;
+                dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+                auto point = [&](size_t i) {
+                    const auto& p = rg.fillVertices[rg.fillIndices[i]];
+                    return uvToScreen(p.x, p.y);
+                };
+                for (size_t i = 0; i + 2 < rg.fillIndices.size(); i += 3)
+                    dl->AddTriangleFilled(point(i), point(i + 1), point(i + 2), fill);
+                dl->Flags = flags;
             } else {
-                // Fallback: fill the outer loop and punch holes with opaque canvas.
-                dl->AddConcavePolyFilled(sp.data(), (int)sp.size(), fill);
-                for (const auto& hp : holePolys)
-                    dl->AddConcavePolyFilled(hp.data(), (int)hp.size(), holePunch);
+                // Share vertices across triangles. Only the entity outlines need
+                // antialiasing, since adjacent triangles have identical color.
+                dl->PrimReserve((int)rg.fillIndices.size(), (int)rg.fillVertices.size());
+                const unsigned int base = dl->_VtxCurrentIdx;  // reserve may split the draw command
+                for (uint32_t i : rg.fillIndices) dl->PrimWriteIdx((ImDrawIdx)(base + i));
+                for (const auto& p : rg.fillVertices)
+                    dl->PrimWriteVtx(uvToScreen(p.x, p.y), white, fill);
             }
-            if (hot) dl->AddPolyline(sp.data(), (int)sp.size(), hotEdge, ImDrawFlags_Closed,
-                                     1.5f * ui::uiScale);
+            if (hot) {
+                project(rg.poly);
+                dl->AddPolyline(outline.data(), (int)outline.size(), hotEdge, ImDrawFlags_Closed,
+                                1.5f * ui::uiScale);
+            }
         }
     }
 

@@ -263,6 +263,41 @@ TEST_CASE("circle rim drag resizes the radius through the doc_sketch_drag RPC") 
     CHECK(std::abs(rFinal - R0) > 1.0);
 }
 
+TEST_CASE("sketch responses preserve construction flags by id on successful and failed drags") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "ConstructionFlags").at("doc_id");
+    json entities = json::array();
+    // The solver's id map puts e10 before e2. A positional zip would corrupt the flags.
+    for (int i = 1; i <= 24; ++i)
+        entities.push_back({{"type", "point"}, {"id", "e" + std::to_string(i)},
+                            {"p", {i, 0}}, {"construction", i % 3 == 1}});
+    const json result = doc_apply_ops(doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Mixed"},
+            {"params", {{"entities", entities}, {"constraints", json::array()}}},
+            {"refs", {{"plane", "plane.top"}}}}}}
+    }), false);
+    const std::string fid = result.at("id_map").at("$0");
+    auto check = [&](const json& response) {
+        const auto& rows = response.at("entities");
+        REQUIRE(rows.size() == entities.size());
+        for (const auto& row : rows) {
+            const int index = std::stoi(row.at("id").get<std::string>().substr(1)) - 1;
+            CHECK(row.at("construction") == entities.at(index).at("construction"));
+        }
+    };
+    check(doc_sketch_enter(doc, fid));
+    check(doc_sketch_solve(doc, fid));
+    for (int x : {30, 35}) {
+        const auto move = doc_sketch_drag(doc, fid, "e1.p", json::array({x, 5}), json());
+        check(move);
+        CHECK(move.at("entities")[0].at("p")[0].get<double>() == doctest::Approx(x));
+    }
+    const auto failed = doc_sketch_drag(doc, fid, "e99.p", json::array({0, 0}), json());
+    CHECK_FALSE(failed.at("ok").get<bool>());
+    check(failed);
+    doc_close(doc);
+}
+
 TEST_CASE("a failed drag preserves the sketch entities (never wipes the overlay)") {
     json nr = doc_new("part", "DragNoWipe");
     const std::string doc_id = nr.at("doc_id").get<std::string>();

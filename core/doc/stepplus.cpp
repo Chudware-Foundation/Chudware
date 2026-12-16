@@ -1831,6 +1831,10 @@ std::string stepplus_cache_engine_key() {
     // successful unthreaded fallback or a silently shortened threaded run.
     // /22 a profile region picked by a point inside it takes that region; older snapshots
     // can hold a concentric pick's bore disc (a swept tube built as a solid rod).
+    // /23 Combine and Intersect replace every selected target even when keeping
+    // tools. Old snapshots may contain extra target bodies and double-count mass.
+    // /24 bends and sheet properties follow the input solid. Older checkpoints
+    // used a single sheet context and omitted bend feature IDs.
     // The new refine feature has no prior successful compiled topology to invalidate:
     // failed/unknown features cannot produce a solved display cache. Its safety inputs
     // are keyed at the refine checkpoint itself, leaving old documents' warm caches valid.

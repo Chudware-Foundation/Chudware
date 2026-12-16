@@ -27,7 +27,7 @@ SIMULATION BACKENDS (ecad_simulate / ecad_tf, param backend=):
                    AND ngspice is installed.
   HONEST DEGRADE: no ngspice (or a failed run) falls back to MNA and says so in
   backend_note; result.backend always names the solver that actually ran.
-  Install: `dnf install ngspice`; on Windows unpack the official zip to C:\ (Spice64\bin).
+  On Windows Chudware's setup installs it; on Linux `dnf install ngspice`.
   Or point CHUDWARE_NGSPICE at a binary; detection via
   the installer's --check (services/installer/provision.py: ngspice_provisioning_status).
 

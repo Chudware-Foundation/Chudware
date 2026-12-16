@@ -1155,7 +1155,7 @@ void SimManager::drawEmulationPanel(AppState &st) {
                           fwHint_.empty()
                               ? "No supported Renode, QEMU or simavr backend was found."
                               : fwHint_.c_str(),
-                          "Install a supported emulator for the project's MCU, then recheck.",
+                          "Choose Recheck once a supported emulator for the project's MCU is installed.",
                           "Recheck")) {
       fwStatus_ = 0;
       probeFwStatus(st);
