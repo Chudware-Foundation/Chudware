@@ -300,8 +300,10 @@ _LITE_INSTRUCTIONS = (
     "Build with the feature a person "
     "would use (sketch+revolve for round bodies, loft for blended shapes). "
     "Touching sketch endpoints auto-coincide on every edit, so profiles close on their own. "
-    "render_part() SEES the annotated result; describe_part()/describe_sketch()/describe_scene() "
-    "are the text-only read when you have no vision.\n"
+    "Use measure_between for dimensions and measure_part for mass and volume. Call render_part() "
+    "for one annotated four-view image. Use target= or section= for hidden details. "
+    "Use render_sketch(sketch) for the profile and sketch_health for constraints. "
+    "If images are unavailable use describe_part(), describe_sketch() or describe_scene().\n"
     "MODEL INTENT: edit original features, define critical dimensions and relations, and "
     "place structure before dress-ups; prefer meaningful features over minimizing count. "
     "check_model_history(doc_id) reports native history findings; simplify_part(doc_id, "
@@ -447,9 +449,9 @@ _FULL_INSTRUCTIONS = (
         "unless pending human edits require conflict resolution.\n"
         "TYPICAL LOOP: new_part(name) -> add_features([...ops...]) to build with standard "
         "editable features (boxes/sketch+extrude/revolve/loft/sweep, fillet/chamfer/shell, "
-        "holes, bolt_circle, patterns/mirror) -> render_part() to SEE the colour-coded, "
-        "face-labelled result and self-review against the request -> iterate add_features to "
-        "fix anything -> measure_part()/query_geometry() to check -> run_fea_static()/"
+        "holes, bolt_circle, patterns/mirror) -> measure_between()/query_geometry() to check "
+        "dimensions -> render_part() to inspect the annotated views against the request -> "
+        "iterate add_features to fix anything -> run_fea_static()/"
         "run_fea_modal()/run_cfd_flow() to prove it -> export_part() or make_drawing() to "
         "deliver.\n"
         "Prefer STRUCTURED geometry queries: {\"of\":\"face\",\"side\":\"top\"}, "
@@ -591,8 +593,8 @@ _FULL_INSTRUCTIONS = (
         "3D SKETCH + SKETCH PREVIEW: sketch3d_path_from_points (one-call routing path) -> "
         "sketch3d_add_constraints -> check_sketch3d (narrated dof/health) -> sketch3d_pipe "
         "(one-call tube along the path) — real engine `sketch3d` doc features (persist with "
-        "the part) that sweeps consume as path/guide; render_sketch/sketch_preview_text "
-        "to SEE or TEXT-read a 2D sketch before extruding; doc_sketch_contact_sheet for a "
+        "the part) that sweeps consume as path/guide. Use render_sketch to see the 2D "
+        "profile before extruding, sketch_preview_text for details and doc_sketch_contact_sheet for a "
         "multi-view part image + per-sketch health table in one call. "
         "See cad_guide('sketch3d') for the full workflow.\n"
         "REVERSE ENGINEERING: after reveng_start_session, search for an existing model "
@@ -1256,8 +1258,8 @@ register_mechanical_tools(_reg.view(mcp, "sim"))
 from services.mcp.sketch3d_tools import register_sketch3d_tools
 register_sketch3d_tools(_reg.view(mcp, "cad"))
 
-# ASCII / plaintext 2D representations for non-vision models (owner item 5):
-# render_board/sketch/schematic/sim_ascii, apply_ascii_edits, experimental render_ascii.
+# Preserve explicit external MCP calls. The in-app catalog exposes the grid
+# tools only with CHUDWARE_LEGACY_ASCII=1.
 from services.mcp.ascii2d import register_ascii2d_tools
 register_ascii2d_tools(_reg.view(mcp, "gsl"))
 

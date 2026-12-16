@@ -9462,10 +9462,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             log_preflight_override(d, "add_features", _pf_result)
                         except Exception:  # noqa: BLE001
                             pass
-                # Auto-readback for 2D sketch mutations (compact ASCII + NL summary).
+                # Keep exact sketch diagnostics on edits. Images are requested at
+                # inspection milestones, with grid addressing reserved for legacy clients.
                 # Best-effort: never fails the batch if the live sketch load is unavailable.
                 if ok:
                     try:
+                        from services.agent.tool_categories import LEGACY_ASCII_VIEWS
                         from services.mcp.ascii2d import (  # noqa: PLC0415
                             sketch_ids_from_ops, live_sketch_readback, sketch_define_additions,
                         )
@@ -9485,7 +9487,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             if isinstance(fid, str) and fid not in sids:
                                 sids.append(fid)
                         readback_cap = 4
-                        readbacks = [live_sketch_readback(d, sid) for sid in sids[:readback_cap]]
+                        readbacks = [live_sketch_readback(d, sid, include_ascii=LEGACY_ASCII_VIEWS)
+                                     for sid in sids[:readback_cap]]
                         if sids[readback_cap:]:
                             # Never a silent cap: name the sketches that got no readback.
                             out["sketch_readbacks_omitted"] = len(sids) - readback_cap
@@ -9493,18 +9496,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         good = [rb for rb in readbacks if rb.get("ok")]
                         if readbacks:
                             out["sketch_readbacks"] = readbacks
-                            # Say each thing ONCE. Live 2026-07-30: this block also
-                            # set out["ascii_readback"] = readbacks[0] (a full 7.6k
-                            # clone of the object already in sketch_readbacks),
-                            # out["ascii"] + out["ascii_block"] (two more copies of
-                            # the same drawing) and out["sketch_summary"] (a second
-                            # copy of the 3k summary) — 13k of a 25.9k reply was
-                            # duplicate bytes. The readback lives at exactly one
-                            # path now, and the hint names it.
-                            hint = ("sketch_readbacks[i] carries the ruled ASCII picture "
-                                    "(ascii_ruled), the constraint summary, grid/index for "
-                                    "cell-addressed edits, and findings. "
-                                    + (str(good[0].get("hint") or "") if good else ""))
+                            hint = ("Check sketch_readbacks for constraints and findings. "
+                                    "Use render_sketch for a profile and render_part() "
+                                    "for annotated views of the resulting solid.")
+                            if LEGACY_ASCII_VIEWS and good:
+                                hint = str(good[0].get("hint") or hint)
                             failed_ids = [rb.get("sketch_id") for rb in readbacks
                                           if not rb.get("ok")]
                             if failed_ids:

@@ -6,6 +6,8 @@ Look at your work, do not only measure it. After each part's main shape, after p
 
 Report only results actually observed, with limitations or blockers; never claim unverified work.
 
+Verify size with describe_part, critical dimensions with measure_between, and mass or volume with measure_part. For visual review use one render_part() grid. Use target= or section= for hidden details, render_sketch for a profile and sketch_health for constraints. Reuse views while geometry is unchanged. If a view is unavailable, report what remains unseen.
+
 Use ask_user for questions that need the user's input. Resolve available information using tools first. Preserve the user's work and follow their requested scope.
 
 {% if skills %}

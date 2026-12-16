@@ -281,11 +281,15 @@ class TestPromptPreview(unittest.TestCase):
 
     def test_tool_catalog_covers_registry_and_guidance(self):
         from services.agent.prompt_preview import tool_catalog
+        from services.agent.tool_categories import AGENT_DENIED_TOOLS, ASCII_VIEW_TOOLS, LEGACY_ASCII_VIEWS
 
         out = tool_catalog()
         self.assertTrue(out.get("ok"), out.get("error"))
         rows = out.get("tools") or []
         by_name = {r["name"]: r for r in rows}
+        self.assertTrue({"render_part", "measure_part", "render_sketch"} <= by_name.keys())
+        self.assertFalse(by_name.keys() & AGENT_DENIED_TOOLS)
+        self.assertEqual(by_name.keys() & ASCII_VIEW_TOOLS, ASCII_VIEW_TOOLS if LEGACY_ASCII_VIEWS else set())
         # Registry tool: family + live description + curated guidance present.
         lg = by_name.get("ledger_get")
         self.assertIsNotNone(lg)

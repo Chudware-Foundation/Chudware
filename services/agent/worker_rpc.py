@@ -3328,9 +3328,9 @@ def _ctx_render_ref(index: int, ref: Mapping[str, Any], resolver: _ContextRefRes
 
 _CONTEXT_TARGETING = (
     "HOW TO TARGET PICKED ITEMS: to LOOK at one, render_part(doc_id=…, target=\"<sid or "
-    "feature id>\") gives a single framed close-up of it; render_part(doc_id=…, "
-    "highlight=\"<sid>\") shows it in the context of the whole part; inspect_feature(target=…) "
-    "is a 4-panel sheet — use it only if one close-up is ambiguous. A face/edge sid (F…/E…) "
+    "feature id>\") frames four views of it. Add view=\"auto\" for a single close-up. "
+    "Use render_part(doc_id=…, highlight=\"<sid>\") for whole-part context or "
+    "render_sketch(doc_id=…, sketch=\"<sketch id>\") for a 2D profile. A face/edge sid (F…/E…) "
     "goes wherever a face/edge ref is accepted (e.g. add_features refs.faces:[\"<sid>\"]); "
     "feature/sketch ids (f4) go to feature edit ops; component ids (k2) name assembly "
     "components for asm_* tools and mates. Always pass the doc_id listed on the item. "

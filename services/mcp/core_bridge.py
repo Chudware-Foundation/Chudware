@@ -33,6 +33,7 @@ import atexit
 import ctypes
 import json
 import os
+import posixpath
 import sys
 import threading
 import time
@@ -781,7 +782,9 @@ def _workspace_relative_refs(value: Any, root: str, depth: int = 0, key: str = "
     if depth > 1 and key in _NESTED_PATH_KEYS and isinstance(value, str):
         prefix = root.rstrip("/") + "/"
         if value.startswith(prefix):
-            return os.path.normpath(value[len(prefix):])
+            # Cell document references use the workspace's POSIX separators
+            # even when a Windows client prepares the request.
+            return posixpath.normpath(value[len(prefix):])
     return value
 
 

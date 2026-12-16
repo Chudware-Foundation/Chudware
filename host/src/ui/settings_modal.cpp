@@ -7991,7 +7991,7 @@ static void drawToolsSections(AppState& st, float sc) {
     static constexpr int kToolGuidanceN = tool_panel_tables::kToolGuidanceN;
 
     // Live tool catalog (worker ai_tool_catalog RPC) — the
-    // panel shows every registered tool with its real
+    // panel shows the agent tools with their real
     // family + live description, and the curated
     // tool_guidance defaults in the per-tool Options popup.
     static bool s_liveCatTried = false;
@@ -8350,9 +8350,16 @@ static void drawToolsSections(AppState& st, float sc) {
     } else {
         for (int fi = 0; fi < kFamToolMapN; ++fi) {
             const FamTools& ft = kFamToolMap[fi];
-            famView.emplace_back(
-                ft.fam,
-                std::vector<std::string>(ft.tools, ft.tools + ft.n));
+            // The fallback snapshot includes external MCP tools. Wait for the
+            // worker to confirm legacy views before offering their settings.
+            auto& tools = famView.emplace_back(ft.fam, std::vector<std::string>{}).second;
+            for (int i = 0; i < ft.n; ++i) {
+                const std::string name = ft.tools[i];
+                if (name == "undo" || name == "redo" || name == "apply_ascii_edits" ||
+                    (name.rfind("render_", 0) == 0 && name.compare(name.size() - 6, 6, "_ascii") == 0))
+                    continue;
+                tools.push_back(name);
+            }
         }
     }
     for (const auto& famEntry : famView) {

@@ -136,6 +136,23 @@ class HostToolDefinitionTests(unittest.TestCase):
         for field in ("thinking", "reasoning_effort", "effort"):
             self.assertIn(field, binding.input_schema["properties"])
 
+    def test_visual_review_bootstrap_and_legacy_tool_visibility(self):
+        from services.agent.tool_categories import (
+            ASCII_VIEW_TOOLS, LEGACY_ASCII_VIEWS, MAIN_CHAT_CORE_TOOLS,
+        )
+
+        entries = {name: _entry(_alpha, "View") for name in
+                   ("measure_part", "render_part", "render_sketch", *sorted(ASCII_VIEW_TOOLS))}
+        # Even a persisted exact-name selection must respect the current catalog.
+        for allowed in (None, list(MAIN_CHAT_CORE_TOOLS), list(entries)):
+            bindings = {b.name: b for b in build_host_tools(
+                _context(entries, allowed_tools=allowed, mode="agent", categories=[]))}
+            self.assertTrue(bindings["measure_part"].active)
+            self.assertTrue(bindings["render_part"].active)
+            self.assertIn("render_sketch", bindings)
+            self.assertEqual(set(bindings) & ASCII_VIEW_TOOLS,
+                             ASCII_VIEW_TOOLS if LEGACY_ASCII_VIEWS else set())
+
     def test_general_agent_loads_domain_schemas_only_on_request(self):
         from services.agent.roles import load_role
         from services.agent.tool_categories import MAIN_CHAT_CORE_TOOLS
