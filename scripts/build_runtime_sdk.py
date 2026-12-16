@@ -3,7 +3,7 @@
 
 An operator-approved chudware-sdk-build-review-v1 manifest selects the exact Git
 export archive, separately trusted base executable/version,
-setuptools==83.0.0 wheel, target context and SOURCE_DATE_EPOCH. The supplied review
+setuptools==84.1.0 wheel, target context and SOURCE_DATE_EPOCH. The supplied review
 digest selects operator-chosen bytes, not a signature or owner authorization.
 Output remains an UNAPPROVED runtime wheel candidate requiring separate review.
 """
@@ -39,7 +39,7 @@ MAX_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_COMPRESSED_SOURCE_BYTES = 256 * 1024 * 1024
 MAX_PROCESS_OUTPUT = 2 * 1024 * 1024
 SDK_FILENAME = "omp_rpc-0.1.0-py3-none-any.whl"
-BACKEND_FILENAME = "setuptools-83.0.0-py3-none-any.whl"
+BACKEND_FILENAME = "setuptools-84.1.0-py3-none-any.whl"
 
 
 def _manifest(args, context):
@@ -86,8 +86,8 @@ def _manifest(args, context):
     backend = value["backend_wheel"]
     _keys(backend, preparation.WHEEL_FIELDS | {"source"}, "SDK backend wheel")
     if (backend["filename"] != BACKEND_FILENAME or backend["name"] != "setuptools"
-            or backend["version"] != "83.0.0" or not _sha(backend["sha256"])):
-        raise WheelhouseError("SDK build backend must be reviewed setuptools==83.0.0, matching the runtime pin")
+            or backend["version"] != "84.1.0" or not _sha(backend["sha256"])):
+        raise WheelhouseError("SDK build backend must be reviewed setuptools==84.1.0, matching the runtime pin")
     _source_identity(backend["source"], False, source)
     return value, raw
 
@@ -296,7 +296,7 @@ def add_parser(subparsers):
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--review-sha256", required=True)
     parser.add_argument("--source-archive", type=Path, required=True)
-    parser.add_argument("--wheel-directory", type=Path, required=True, help="offline reviewed setuptools==83.0.0 wheel directory")
+    parser.add_argument("--wheel-directory", type=Path, required=True, help="offline reviewed setuptools==84.1.0 wheel directory")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--timeout-seconds", type=int, default=300, help="explicit per-subprocess operator build timeout")
 
