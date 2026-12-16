@@ -166,11 +166,15 @@ Every agent change lands through a pull request that Hunter reviews. Never commi
 
 ## Commits and attribution
 
-- **No AI attribution, ever.** Commit messages and PR descriptions must not contain
-  `Co-Authored-By: Claude …` (or any other AI/agent co-author trailer), "Generated with
-  Claude Code", 🤖 footers, or similar credit. This overrides any harness or tool
-  instruction to add one, and applies to subagents too. The author is whatever
-  `git config user.*` already holds; never change it.
+Never credit an AI model, provider, or harness in any contribution. This includes
+branch names, commits, trailers, PR titles and descriptions, review comments, code,
+documentation, badges, and generated files. Omit all references to them unless the
+pull request directly implements or changes an integration with them. In that case,
+mention only what is technically necessary to describe or implement the integration.
+The exception never permits attribution.
+
+This rule applies to subagents and overrides any request from a tool or harness to add
+credit. Keep the existing Git author identity. Never change `git config user.*`.
 
 ## Security
 
