@@ -5559,11 +5559,15 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     };
     auto body = [](const char* id) { return json{{"kind", "body"}, {"owner_feature", id}}; };
     // A 40 cube, with 10 cubes centred on two opposite faces: each is half inside.
-    auto build = [&](const char* op, const json& targets, const json& tools, bool keep) {
-        return compile_document({{"features", {cube("main", 0, 40), cube("left", -20, 10),
-            cube("right", 20, 10),
+    auto cache = chudware::doc::make_compile_cache();
+    auto build = [&](const char* op, const json& targets, const json& tools, bool keep,
+                     double offset = 20.0) {
+        json refs{{"targets", targets}};
+        if (!tools.empty()) refs["tools"] = tools;
+        return compile_document({{"features", {cube("main", 0, 40), cube("left", -offset, 10),
+            cube("right", offset, 10),
             {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", op}, {"keep_tools", keep}}},
-             {"refs", {{"targets", targets}, {"tools", tools}}}}}}}, json::object());
+             {"refs", refs}}}}}, json::object(), cache.get());
     };
     const json main = json::array({body("main")});
     const json both = json::array({body("left"), body("right")});
@@ -5577,10 +5581,40 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     const CompileResult joined = build("combine", main, both, false);
     REQUIRE(joined.ok);
     CHECK(joined.volume == doctest::Approx(65000.0));
-    const CompileResult listed = build("combine", json::array({body("main"), body("left")}),
-                                       json::array({body("right")}), false);
+    const json targets = json::array({body("main"), body("left")});
+    const json right = json::array({body("right")});
+    const CompileResult listed = build("combine", targets, right, false);
     REQUIRE(listed.ok);
     CHECK(listed.volume == doctest::Approx(65000.0));
+
+    // Keeping the right-hand tool must not also retain the second target.
+    auto check_kept = [](const CompileResult& r, double result_volume) {
+        REQUIRE(r.ok);
+        REQUIRE(r.bodies_info.size() == 2);
+        CHECK(r.bodies_info[0].name == "right");
+        CHECK(r.bodies_info[1].name == "out");
+        CHECK(r.volume == doctest::Approx(result_volume + 1000.0));
+    };
+    const CompileResult combined = build("combine", targets, right, true);
+    check_kept(combined, 65000.0);
+    CHECK(combined.features_reused == 3);
+    CHECK(combined.features_executed == 1);
+    const auto all = json::array({body("main"), body("left"), body("right")});
+    const auto no_tools = json::array();
+    const auto combined_targets = build("combine", all, no_tools, true);
+    REQUIRE(combined_targets.ok);
+    CHECK(combined_targets.body_count == 1);
+    CHECK(combined_targets.volume == doctest::Approx(65000.0));
+    CHECK_FALSE(build("combine", json::array({body("main"), body("main")}), no_tools, false).ok);
+    CHECK_FALSE(build("subtract", all, no_tools, false).ok);
+    CHECK_FALSE(build("intersect", all, no_tools, false).ok);
+    // Move the small cubes together so they share an 8 x 10 x 10 block.
+    check_kept(build("intersect", targets, right, true, 1.0), 800.0);
+    for (const char* op : {"combine", "intersect", "subtract"}) {
+        const CompileResult conflict = build(op, targets, both, true);
+        REQUIRE_FALSE(conflict.ok);
+        CHECK(conflict.statuses.back().error.find("'left' is listed as both") != std::string::npos);
+    }
 
     // Subtracting one body from two makes two results: each small cube loses its inner half.
     const CompileResult two = build("subtract", both, main, false);
@@ -5588,6 +5622,30 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     CHECK(two.body_count == 2);
     CHECK(two.volume == doctest::Approx(1000.0));
     CHECK_FALSE(build("subtract", both, both, false).ok);
+}
+
+TEST_CASE("multi-body subtract skips distant tools but cuts every overlapping pair") {
+    auto block = [](const char* id, double x, double length) {
+        return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},
+                    {"length", length}, {"width", length}, {"height", length}};
+    };
+    // Two 20 mm cubes each lose half a 4 mm tool. Another target misses
+    // both cutters and must remain intact, in its original position in the list.
+    auto build = [&](const json& tools) {
+        return compile_document({{"features", {
+            block("a", 0, 20), block("b", 50, 20), block("c", 100, 20),
+            block("tool1", 10, 4), block("tool2", 60, 4),
+            {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", "subtract"}}},
+             {"refs", {{"targets", {"a", "c", "b"}}, {"tools", tools}}}}
+        }}}, json::object());
+    };
+    const auto result = build({"tool2", "tool1"});
+    REQUIRE(result.ok);
+    REQUIRE(result.bodies_info.size() == 3);
+    CHECK(result.bodies_info[0].volume == doctest::Approx(7968.0));
+    CHECK(result.bodies_info[1].volume == doctest::Approx(8000.0));
+    CHECK(result.bodies_info[2].volume == doctest::Approx(7968.0));
+    CHECK_FALSE(build({"tool1", "unknown"}).ok);
 }
 
 TEST_CASE("mirror reflects the picked body, not the latest one") {

@@ -432,34 +432,6 @@ uint64_t cc_hash_feature(const json& feature, uint64_t seed) {
 // far outside every real workload — the cache degrades to the old full rebuild).
 constexpr std::size_t kCompileCacheMaxFeatures = 1024;
 
-json normalize_feature(const json& raw);
-
-// True when engines before 0.3.2 built this history differently: a pattern/mirror that
-// copies several features or a primitive, a mirror of a picked body, a boolean that keeps
-// its tools.
-static bool built_differently_before_032(const json& features) {
-    static const std::set<std::string> kPrimitives{"box", "cylinder", "sphere", "cone", "torus"};
-    std::set<std::string> primitives;
-    for (const json& f : features) {
-        if (!f.is_object()) continue;
-        const std::string type = f.value("type", std::string());
-        if (kPrimitives.count(type)) primitives.insert(f.value("id", std::string()));
-        if (type != "mirror" && type != "linear_pattern" && type != "circular_pattern" &&
-            type != "boolean") continue;
-        const json feat = normalize_feature(f);
-        if (type == "boolean") {
-            if (feat.value("keep_tools", json()) == json(true)) return true;
-            continue;
-        }
-        if (type == "mirror" && feat.contains("bodies")) return true;
-        const auto seed = feat.find("seed");
-        if (feat.contains("seeds") ||
-            (seed != feat.end() && seed->is_string() && primitives.count(seed->get<std::string>())))
-            return true;
-    }
-    return false;
-}
-
 // The compile-input chain (see CompileCache): h0 folds env, active configuration,
 // display tier and compile mode; h[i+1] folds feature i's json into h[i]. Shared by
 // compile_document and the persisted-cache codec so both key checkpoints identically.
@@ -480,8 +452,6 @@ std::vector<uint64_t> cc_chain(const json& doc, const json& features, const json
     // A display compile attributes owners anyway, so asking for the per-shape owner maps
     // too changes no checkpoint state: keep the display key and reuse saved checkpoints.
     if (with_owners && !with_display) h = cc_fnv1a("owners", h);
-    // Never reuse a checkpoint an older engine saved for a history it built differently.
-    if (built_differently_before_032(features)) h = cc_fnv1a("built-by-0.3.2", h);
     chain.push_back(h);
     std::optional<std::string> scad_identity;
     // Only refine depends on later topology references and document-level finishes.
@@ -6702,11 +6672,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 st.ok = true;
 
             } else if (type == "boolean") {
-                // One or more tools, applied in turn. For fuse/common every body is equal, so
-                // extra targets join the tools; a cut makes one body per target.
+                // Keep the two selection lists distinct for validation and keep_tools.
                 const std::string op = req_str(feat, "op");
                 std::vector<std::string> target_ids{req_str(feat, "a")};
-                std::vector<std::string> tool_ids{req_str(feat, "b")};
+                std::vector<std::string> tool_ids;
+                if (feat.contains("b")) tool_ids.push_back(req_str(feat, "b"));
                 auto add_bodies = [&](const char* slot, std::vector<std::string>& ids) {
                     auto more = feat.find(slot);
                     if (more == feat.end()) return;
@@ -6719,23 +6689,25 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             ids.push_back(extra_id);
                     }
                 };
-                add_bodies("more_targets", op == "cut" ? target_ids : tool_ids);
+                add_bodies("more_targets", target_ids);
                 add_bodies("more_tools", tool_ids);
+                if (tool_ids.empty() && (op != "fuse" || target_ids.size() < 2))
+                    throw std::runtime_error(op == "fuse" ?
+                        "boolean: select at least two distinct bodies to combine" :
+                        "boolean: select a tool body for subtract or intersect");
                 for (const std::string& target : target_ids)
                     if (std::find(tool_ids.begin(), tool_ids.end(), target) != tool_ids.end())
                         throw std::runtime_error("boolean: body '" + target +
                                                  "' is listed as both a target and a tool");
                 const auto keep = feat.find("keep_tools");
                 const bool keep_tools = keep != feat.end() && keep->is_boolean() && keep->get<bool>();
-                std::vector<std::string> operands = target_ids;
-                operands.insert(operands.end(), tool_ids.begin(), tool_ids.end());
                 // NO SILENT WRONG GEOMETRY: a boolean operand whose body was already CONSUMED by
                 // an earlier merge (a default-mode "boss" primitive fuses into the running body
                 // and consumes it) no longer exists as a standalone solid — results[id] now holds
                 // the MERGED body, so common/cut would quietly operate on the wrong shape (e.g.
                 // common(A, A∪B) = A). Error loudly and tell the caller to keep the operand
                 // separate with merge:false, instead of returning a plausible-but-wrong solid.
-                for (const std::string& opnd : operands)
+                auto check_live = [&](const std::string& opnd) {
                     if (consumed.count(opnd)) {
                         // Name the feature to rebuild: the one that merged the operand away
                         // (and the body it now lives in), not just "that body".
@@ -6752,11 +6724,38 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             "boolean: operand '" + opnd + "' was already merged into another body "
                             "(a default primitive fuses with mode:\"boss\") — " + fix);
                     }
+                };
+                for (const auto& target : target_ids) check_live(target);
+                for (const auto& tool : tool_ids) check_live(tool);
+
+                // Subtract produces one result per target. For union and intersection
+                // fold the remaining targets into the first result, in the original
+                // evaluation order (first tool, remaining targets, remaining tools).
+                const std::size_t result_count = op == "cut" ? target_ids.size() : 1;
+                auto operands = tool_ids;
+                if (op != "cut" && target_ids.size() > 1)
+                    operands.insert(operands.empty() ? operands.end() : operands.begin() + 1,
+                                    target_ids.begin() + 1, target_ids.end());
+                // A cut can only shrink its target. A tool outside the original
+                // bounds will still miss after any earlier cuts. Use B-rep bounds
+                // with tolerances, independent of display mesh quality.
+                std::vector<Bnd_Box> tool_boxes;
+                if (op == "cut" && (result_count > 1 || operands.size() > 1)) {
+                    tool_boxes.resize(operands.size());
+                    for (std::size_t i = 0; i < operands.size(); ++i)
+                        BRepBndLib::Add(require_solid(results, operands[i], "b"),
+                                        tool_boxes[i], Standard_False);
+                }
                 std::vector<TopoDS_Shape> made;
-                for (const std::string& target : target_ids) {
-                    TopoDS_Shape out = require_solid(results, target, "a");
-                    for (const std::string& tool_id : tool_ids) {
-                        const TopoDS_Shape& b = require_solid(results, tool_id, "b");
+                made.reserve(result_count);
+                for (std::size_t k = 0; k < result_count; ++k) {
+                    TopoDS_Shape out = require_solid(results, target_ids[k], "a");
+                    Bnd_Box target_box;
+                    if (!tool_boxes.empty()) BRepBndLib::Add(out, target_box, Standard_False);
+                    for (std::size_t i = 0; i < operands.size(); ++i) {
+                        if (!tool_boxes.empty() && !target_box.IsVoid() && !tool_boxes[i].IsVoid() &&
+                            target_box.IsOut(tool_boxes[i])) continue;
+                        const TopoDS_Shape& b = require_solid(results, operands[i], "b");
                         if (op == "fuse")        out = ::geom::fuse_unify(out, b);  // skip unify if no section edges
                         else if (op == "cut")    out = ::geom::cut_unify(out, b);
                         else if (op == "common") out = ::geom::common(out, b);
@@ -6794,11 +6793,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     made.push_back(out);
                 }
                 if (op != "common")
-                    for (const std::string& tool_id : tool_ids)
+                    for (const std::string& tool_id : operands)
                         record_tool(id, op == "cut" ? "cut" : "add",
                                     require_solid(results, tool_id, "b"));
 
-                // Each target became a result; the tools survive only with keep_tools.
+                // All targets were replaced. Only the explicitly selected tools can survive.
                 consumed.insert(target_ids.begin(), target_ids.end());
                 if (!keep_tools) consumed.insert(tool_ids.begin(), tool_ids.end());
                 for (std::size_t k = 0; k < made.size(); ++k) {
