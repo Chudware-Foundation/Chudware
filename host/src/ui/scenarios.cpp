@@ -65,6 +65,7 @@
 #include "widgets/ribbon.h"
 #include "viewport_panel.h"
 #include "layout.h"  // overlayBand: demoreview Simulation-column clip check
+#include "metrics.h"
 #include "settings_modal.h"  // SettingsRoute: settings scenarios open pages/tabs by route
 #include "copilot/copilot_internal.h"  // projectchat: session store, root reconciliation, Sessions probe
 #include "ui/copilot/inline_image_refs.h"  // copilot_showcase: Sessions titles never show "[Image #N]"
@@ -2295,6 +2296,8 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // parts too), with a 30-minute open allowance for large assemblies.
 struct ExplodeShot {
     bool init = false, want = false, done = false, failed = false, viewOnly = false;
+    SceneShotInput input;
+    bool savedCollapse = false;
     int step = 0, settle = 0, captureWait = 0, shotNo = 0;
     double started = 0.0, stepStart = 0.0;
     std::string dir, capture, pendingShot;
@@ -2380,11 +2383,42 @@ void explodeTick(AppState& st) {
         next(E.viewOnly ? 90 : 2);
         return;
     }
-    case 90:  // docview: the collapsed capture is the whole run
+    case 90: {  // docview: check the unobstructed viewport after capture
+        const float left = ui::overlayColumnEdge(0), right = ui::overlayColumnEdge(1);
+        if (st.activeWorkspace == AppState::Workspace::Model && left >= 0.0f &&
+            right - left > 2.0f * ui::metrics::viewportGutter()) {
+            ImVec2 lo, hi;
+            const bool framed = ui::viewportClearRect(lo, hi) && lo.x >= left && hi.x <= right;
+            if (!check("model_between_columns", framed,
+                       {{"left", left}, {"right", right}, {"view", {lo.x, hi.x}}})) return;
+        }
+        const auto* chat = ImGui::FindWindowByName("Copilot###AI");
+        if (chat && chat->Active && chat->Size.x < ui::metrics::dockRightMin() &&
+            chat->Size.x == chat->Size.y) {
+            E.savedCollapse = st.settings.copilotCollapsed;
+            next(91);
+        } else next(93);
+        return;
+    }
+    case 91: case 92: {
+        const auto* chat = ImGui::FindWindowByName("Copilot###AI");
+        if (!chat) { explodeFail("missing_chat", {}); return; }
+        const ImVec2 p(chat->Pos.x + chat->Size.x - ui::metrics::px(18.0f),
+                       chat->Pos.y + ui::metrics::px(16.0f));
+        if (!E.input.click(p)) return;
+        const bool open = chat->Size.x >= ui::metrics::dockRightMin();
+        if (!check(E.step == 91 ? "expand_chat" : "restore_canvas",
+                   open == (E.step == 91) && E.savedCollapse == st.settings.copilotCollapsed,
+                   {{"width", chat->Size.x}, {"height", chat->Size.y}})) return;
+        next(E.step + 1);
+        return;
+    }
+    case 93: {
         E.report["feature_status"] = st.docMirror.featureStatus();
         E.report["ok"] = true;
         E.done = true;
         return;
+    }
     case 2:
         ap.handleCommand(st, "asm_explode");
         next(3);
