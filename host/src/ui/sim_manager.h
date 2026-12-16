@@ -858,6 +858,7 @@ private:
     int  capsStatus_ = 0;             // 0 = not probed, 1 = loaded, -1 = probe failed
     bool capsInflight_ = false;
     nlohmann::json caps_;             // cached sim_caps payload
+    unsigned toolSetupSteps_ = 0;     // AppState::toolSetupSteps at the last two probes
     bool thermalCfdCapabilityKnown_ = false;
     bool thermalCfdCapabilityAvailable_ = false;
     bool thermalCfdAwaitingIdle_ = false;

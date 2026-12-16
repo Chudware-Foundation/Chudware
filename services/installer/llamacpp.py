@@ -137,6 +137,10 @@ def find_server(root: Path | None = None, *, prefer_cuda: bool | None = None) ->
             p = d / name
             if p.exists():
                 return p
+    if root is None or root == APP_LLAMA:
+        from services.installer.tool_setup import managed
+
+        return managed("llama-cpp", "llama-server.exe")
     return None
 
 
