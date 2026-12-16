@@ -56,6 +56,7 @@
 #include "ui/sim/sim_fw_scenario.h"
 #include "ui/panel_collapse.h"
 #include "ui_theme.h"
+#include "util/managed_tools.h"
 
 namespace ui {
 namespace firmware {
@@ -1240,9 +1241,10 @@ static void drawDebugTab(AppState& st) {
     const bool haveProject = s.selected >= 0 && s.selected < (int)s.projects.size();
 
     if (s.statusLoaded && !s.canFlash) {
-        fwBanner("Debug backend unavailable: `cargo install probe-rs-tools` (Cortex-M) or "
+        fwBanner(chudware::platform::toolNotReady("The flashing and debugging tool",
+                 "Debug backend unavailable: `cargo install probe-rs-tools` (Cortex-M) or "
                  "`pip install esptool` (ESP32). The controls below still degrade to a "
-                 "per-command error instead of hiding.", palette.statusWarn);
+                 "per-command error instead of hiding.").c_str(), palette.statusWarn);
     }
     ImGui::TextDisabled("Target: %s", s.chipBuf[0] ? s.chipBuf : "(set a chip in the target bar)");
 

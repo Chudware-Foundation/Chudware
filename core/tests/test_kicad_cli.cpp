@@ -348,3 +348,67 @@ TEST_CASE("pours from KiCad are refilled by KiCad, keeping their priorities and 
     CHECK(filled["fill_summary"]["zones_filled"].get<int>() > 0);
     CHECK(contents(board) == before);
 }
+
+TEST_CASE("KiCad agrees that two overlapping pours are apart, and refills them the same way") {
+    if (!ecad_kicad_status().value("found", false)) return;
+    Fixture fixture;
+    const auto created = ecad_new("pcb", "Pours");
+    const auto id = created.at("doc_id").get<std::string>();
+    json doc = ecad_session_doc(id);
+    doc["nets"] = json::array({{{"name", "VCC"}, {"class", "default"}}, {{"name", "GND"}, {"class", "default"}}});
+    doc["outline"] = {{"closed", true}, {"shapes", json::array({{{"type", "rect"}, {"p1", {0, 0}}, {"p2", {40, 30}}}})}};
+    auto revision = ecad_swap_doc(id, doc, created.at("revision").get<long>(), json::array()).at("revision").get<long>();
+    auto zone = [](const char* net, double x0, double y0, double x1, double y1) {
+        return json{{"op", "pcb_add_zone"}, {"net", net}, {"layer", "F.Cu"},
+                    {"polygon", {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}}};
+    };
+    ecad_apply_ops(id, revision, json::array({zone("VCC", 10, 10, 20, 20), zone("GND", 1, 1, 39, 29)}));
+    const auto native = ecad_fill_zones(id, nullptr, -1);
+    CHECK(native["fill_summary"]["zones_filled"] == 2);
+    const auto clean = [](const std::string& doc_id) {
+        for (const auto& violation : ecad_kicad_check(doc_id)["violations"]) {
+            CAPTURE(violation.dump());
+            CHECK(violation.value("type", std::string()) != "clearance");
+            CHECK(violation.value("type", std::string()) != "shorting_items");
+            CHECK(violation.value("type", std::string()) != "zones_intersect");
+        }
+    };
+    clean(id);
+    const auto board = fixture.dir / "pours.kicad_pcb";
+    ecad_save(id, board.string());
+    ecad_close(id);
+
+    SessionGuard session(board);
+    const auto refilled = ecad_fill_zones(session.id, nullptr, -1);
+    CHECK(refilled["fill_summary"]["zones_filled"] == 2);
+    clean(session.id);
+}
+TEST_CASE("each pour gets its own copper back from KiCad, whatever order KiCad saves") {
+    auto zone = [](const char* uuid, const char* net, double x, double fill) {
+        return json{{"uuid", uuid}, {"net", net}, {"layer", "F.Cu"},
+                    {"polygon", {{x, 0}, {x + 4, 0}, {x + 4, 4}, {x, 4}}},
+                    {"filled_polys", {{{x, fill}, {x + 4, fill}, {x + 4, 4}}}}};
+    };
+    const json zones = json::array({zone("a", "GND", 0, 0), zone("b", "GND", 10, 0), zone("c", "VCC", 20, 0)});
+    const json poured = json::array({zone("a", "GND", 0, 1), zone("b", "GND", 10, 1), zone("c", "VCC", 20, 1)});
+
+    SUBCASE("another order") {
+        CHECK(match_kicad_fills(zones, json::array({poured[2], poured[0], poured[1]})) == poured);
+    }
+    SUBCASE("two pours swapped on one net and layer") {
+        CHECK(match_kicad_fills(zones, json::array({poured[1], poured[0], poured[2]})) == poured);
+    }
+    SUBCASE("swapped, with ids KiCad had to make up") {
+        json plain = zones, renamed = json::array({poured[1], poured[0], poured[2]});
+        for (auto& item : plain) item.erase("uuid");
+        for (auto& item : renamed) item["uuid"] = "new-" + item["uuid"].get<std::string>();
+        const json matched = match_kicad_fills(plain, renamed);
+        for (std::size_t i = 0; i < poured.size(); ++i)
+            CHECK(matched[i]["filled_polys"] == poured[i]["filled_polys"]);
+    }
+    SUBCASE("a pour that is missing or new is an error") {
+        CHECK_THROWS_AS(match_kicad_fills(zones, json::array({poured[0], poured[1]})), OpError);
+        CHECK_THROWS_AS(match_kicad_fills(json::array({zones[0]}), poured), OpError);
+        CHECK_THROWS_AS(match_kicad_fills(zones, json::array({poured[0], poured[1], zone("d", "VCC", 30, 1)})), OpError);
+    }
+}

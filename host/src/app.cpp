@@ -587,9 +587,13 @@ void ecadHubTick(AppState &st) {
   if (!st.workerStarted) return;
   static bool statusPending = false;
   static std::chrono::steady_clock::time_point nextStatus{};
+  static unsigned statusSteps = 0;
   const auto now = std::chrono::steady_clock::now();
-  if (!st.ecadKicadStatusKnown && !statusPending && now >= nextStatus) {
+  const bool lookAgain = !st.ecadKicadStatusKnown ||
+      (st.toolSetupSteps != statusSteps && !st.ecadKicadStatus.value("found", false));
+  if (lookAgain && !statusPending && now >= nextStatus) {
     statusPending = true;
+    statusSteps = st.toolSetupSteps;
     st.rpc.call("ecad_kicad_status", nlohmann::json::object(),
                 [&st](const core::RpcResult &r) {
       statusPending = false;

@@ -5,6 +5,7 @@
 #include "../../app_commands.h"
 #include "../../core/sim_client.h"
 #include "../../renderer.h"
+#include "util/managed_tools.h"
 #include "../layout.h" // ui::overlayColumnEdge — the study picker flies out beside the column
 
 namespace ui {
@@ -398,7 +399,7 @@ void SimManager::drawNewStudyPicker(AppState &st) {
   if (hasSch || hasPcb || fwProjects)
     addSpecial(GElec, "cat_electronics", "Firmware emulation", "Run firmware in an emulator.",
                fwStatus_ != 1 || fwCanEmulate_,
-               fwHint_.empty() ? std::string("Install Renode or QEMU.") : fwHint_, Act::Firmware);
+               fwHint_.empty() ? chudware::platform::toolNotReady("The firmware emulator", "Install Renode or QEMU.") : fwHint_, Act::Firmware);
 
   // Group order is fixed; entries keep their insertion order within a group.
   std::vector<kit::PickerItem> items;
