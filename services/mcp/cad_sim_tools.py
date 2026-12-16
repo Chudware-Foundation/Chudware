@@ -5585,6 +5585,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             if not caps.get("openfoam"):
                 import os as _os
 
+                from services.installer.tool_setup import not_ready
+
                 how = (
                     "`python -m tools.provision_openfoam --install` (user-space conda-forge "
                     "env, no sudo), or unpack an openfoam.com tarball under ~/OpenFOAM/, or "
@@ -5598,8 +5600,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                         "ok": False,
                         "skipped": True,
                         "reason": "openfoam_not_installed",
-                        "error": "OpenFOAM is not available on this machine. Provision it "
-                        f"with {how}. The coarse LBM run_cfd_flow still works.",
+                        "error": not_ready("OpenFOAM", "OpenFOAM is not available on this machine. "
+                                           f"Provision it with {how}.")
+                        + " The coarse LBM run_cfd_flow still works.",
                     }
                 )
             d = _doc(doc_id)

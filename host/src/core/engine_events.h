@@ -46,6 +46,7 @@ bool engineBootstrapped();
 void reloadDiskConflict(AppState& st, const std::string& docId);
 void requireDocMesh(const std::string& docId, int revision);
 void meshCatchupStarted(const std::string& docId, int revision);
+bool docMeshLoading(const std::string& docId, int revision);
 void forgetDocMesh(const std::string& docId);
 // Mesh loader completion keeps failed or superseded revisions retryable.
 void meshCatchupFinished(const std::string& docId, int revision, bool success);

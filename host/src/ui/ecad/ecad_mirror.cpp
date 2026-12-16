@@ -69,7 +69,7 @@ std::vector<std::string> padLayers(const nlohmann::json& specs, const std::strin
         if (item.is_string() && (item == "*.Cu" || item == "F&B.Cu"))
             explicitCopperSet = true;
     // Match the native model's legacy convention for through-hole pads without a KiCad set.
-    if (!explicitCopperSet && (type == "tht" || type == "np_tht" || type == "connector"))
+    if (!explicitCopperSet && (type == "tht" || type == "np_tht"))
         for (const auto& layer : copper) add(layer);
     for (const auto& item : specs) {
         if (!item.is_string()) continue;
@@ -92,6 +92,10 @@ std::vector<std::string> padLayers(const nlohmann::json& specs, const std::strin
             add(layer);
         }
     }
+    // An edge contact is only on the side it names.
+    if (type == "connector" && std::none_of(copper.begin(), copper.end(), [&](const std::string& layer) {
+            return std::find(result.begin(), result.end(), layer) != result.end(); }))
+        for (const auto& layer : copper) add(layer);
     return result;
 }
 
