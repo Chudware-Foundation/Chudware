@@ -2643,7 +2643,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.value("doc_id", std::string()),
                                 params.value("body_id", 0),
                                 params.value("kind", std::string()),
-                                params.value("topo_id", 0)),
+                                params.value("topo_id", 0),
+                                params.contains("revision") && params["revision"].is_number_integer()
+                                    ? params["revision"].get<long>() : -1),
                             out_json, 0);
             if (m == "doc_face_edges")
                 return emit(chudware::doc::doc_face_edges(

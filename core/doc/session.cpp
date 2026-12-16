@@ -12905,9 +12905,14 @@ json resolve_pick_assembly(Session& s, int body_id, const std::string& kind, int
 }
 
 json doc_resolve_pick(const std::string& doc_id, int body_id, const std::string& kind,
-                      int topo_id) {
+                      int topo_id, long revision) {
     DocLock lk;
     Session& s = require_session(doc_id);
+    if (revision >= 0 && revision != s.revision)
+        throw OpError("stale_revision",
+                      "revision " + std::to_string(revision) + " != current " +
+                          std::to_string(s.revision),
+                      {{"current_revision", s.revision}});
     if (s.is_assembly())
         return resolve_pick_assembly(s, body_id, kind, topo_id);
     json sel = resolve_pick(displayed_compiled(s), body_id, kind, topo_id);
