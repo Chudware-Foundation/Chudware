@@ -1838,6 +1838,14 @@ std::string stepplus_cache_engine_key() {
     // The new refine feature has no prior successful compiled topology to invalidate:
     // failed/unknown features cannot produce a solved display cache. Its safety inputs
     // are keyed at the refine checkpoint itself, leaving old documents' warm caches valid.
+    // /25 builds fitted sketch curves and uses the same region boundaries for picks
+    // and solids. Older caches can silently fill elliptical and other curved holes.
+    // /26 interpolates equation-driven sketch curves, including holes that
+    // previously vanished from an otherwise buildable sketch.
+    // /27 lofts use the selected region and preserve through holes. An older
+    // snapshot can show a solid plug where the model specifies a hollow loft.
+    // /28 rebuilds polygonal gussets. Earlier plates can have overlapping
+    // edges and fail BRep validation despite a positive volume.
     // /29 restores omitted surface panels, selected loft walls and all sewn shells.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
