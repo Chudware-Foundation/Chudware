@@ -1,14 +1,14 @@
 // DXF ASCII writer for 2D drawings, flat patterns and part export. CRLF line endings.
 //
-// Documents without ACIS bodies are written as R12 (AC1009) — the laser/waterjet path,
+// Millimetre documents without ACIS bodies are written as R12 (AC1009) — the laser/waterjet path,
 // byte-stable: HEADER ($ACADVER, code page, extents/limits), TABLES (LTYPE CONTINUOUS /
 // DASHED / CENTER, LAYER, STYLE STANDARD) and ENTITIES with native R12 entities only:
 // POLYLINE (optional constant width for thick ISO 128 lines, optional linetype override),
 // ARC, CIRCLE (with their OCS extrusion 210 when not +Z), SOLID (filled arrowheads), TEXT
 // with 72/73 alignment, and the 3D part-export entities LINE and 3DFACE.
 //
-// Documents with `acis` bodies are written as R2000 (AC1015), the oldest DXF that holds
-// solids: HEADER ($HANDSEED, $INSUNITS, $MEASUREMENT, 3D extents incl. the bodies),
+// Documents with `acis` bodies or in other units are written as R2000 (AC1015), the oldest
+// DXF that holds solids and units: HEADER ($HANDSEED, $INSUNITS, $MEASUREMENT, 3D extents incl. the bodies),
 // CLASSES, TABLES with handles/owners/subclass markers (VPORT *Active, LTYPE ByBlock /
 // ByLayer / Continuous / DASHED / CENTER, LAYER, STYLE Standard, VIEW, UCS, APPID ACAD,
 // DIMSTYLE Standard, BLOCK_RECORD *Model_Space / *Paper_Space), BLOCKS, ENTITIES
@@ -176,7 +176,7 @@ struct DxfDocument {
     }
 };
 
-// Build the DXF text (R12, or R2000 when `doc.acis` is non-empty). `entity_count` (out)
+// Build the DXF text (R12, or R2000 with `doc.acis` or units other than mm). `entity_count` (out)
 // receives the number of drawable entities. Throws std::runtime_error (R2000 only) on an
 // input it cannot represent, naming it.
 std::string build_dxf(const DxfDocument& doc, int* entity_count);

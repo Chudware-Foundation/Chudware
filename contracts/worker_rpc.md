@@ -482,7 +482,7 @@ the drawing units as the feature's `source_units` $INSUNITS code; per-entity ACI
 in `warnings`) ·
 `export_file {doc_id, path, format: "step"|"iges"|"brep"|"stl"|"3mf"|"obj"|"ply"|"gltf"|"glb"|"3dm"|"dxf"|"dwg"|"sat", lin_deflection?, ang_deflection?, relative?, units?}` → `{path, bytes, units?, solid_count?, valid_solids?, validated, validation_skipped?}`
 (`doc_formats` reports the live matrix). `dxf` and `dwg` write solid/shell bodies as exact ACIS
-`3DSOLID`/`BODY` entities (SAT 4.00; DXF then switches from R12 to R2000 AC1015) and 2D/wire bodies
+`3DSOLID`/`BODY` entities (SAT 4.00; DXF then switches from R12 to R2000 AC1015, as it does for units other than mm) and 2D/wire bodies
 as `LINE`/`ARC`/`CIRCLE`/`POLYLINE` (the tessellation options only shape free non-analytic curves);
 with 2+ bodies each body gets its own layer `BODY1..N`. `sat` writes ACIS 7.0 text, one body per
 document body. `units` (dxf/dwg/sat only; `invalid_op` elsewhere): `"mm"|"in"|"ft"|"cm"|"m"|"um"|

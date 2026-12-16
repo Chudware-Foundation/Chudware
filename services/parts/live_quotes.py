@@ -28,10 +28,10 @@ def offer_live(packet, category, params):
     qty = packet["quantity"]
     spec = {"quantity": qty}
     if category == "custom_fab.pcb":
-        w, h = params.get("width_mm"), params.get("height_mm")
+        w, h = packet["width_mm"], packet["height_mm"]
         if not packet.get("oshpark_prototype") or packet["layers"] != 2 or not (
                 10 <= w <= 400 and 10 <= h <= 400 and qty in (5, 10, 20, 30, 50, 100)):
-            packet["live_hint"] = "For live PCB prices enter a 2-layer board, 10–400 mm per side, quantity 5, 10, 20, 30, 50 or 100."
+            packet["live_hint"] = "Live PCB prices need a 2-layer board, 10–400 mm per side, quantity 5, 10, 20, 30, 50 or 100."
             return
         spec.update(width=round(w, 2), height=round(h, 2))
         message = ("Send dimensions and quantity only to PCBWay and JLCPCB. "

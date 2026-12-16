@@ -1447,30 +1447,27 @@ static void drawQuickQuote(AppState& st) {
     }
     const bool pcb = category == "custom_fab.pcb";
     const bool sheet = category == "custom_fab.sheet_bending" || category == "custom_fab.laser_waterjet";
+    const bool active = tab && (pcb ? board && !tab->ecadDocId.empty() :
+        tab->kind == AppState::DocTab::TabKind::Part && !tab->docId.empty());
     bool changed = ImGui::InputInt("Quantity", &q.quantity);
     q.quantity = std::max(1, q.quantity);
-    if (pcb) {
-        changed |= ImGui::InputInt("Copper layers", &q.layers);
-        changed |= ImGui::InputFloat2("Size (mm)", q.size, "%.2f");
-        ImGui::TextWrapped("Optional width and height give a prototype estimate for a rectangular board.");
-    } else {
+    if (!pcb) {
         changed |= ImGui::InputText("Material", q.material, sizeof(q.material));
         changed |= ImGui::InputText("Finish", q.finish, sizeof(q.finish));
     }
-    if (changed) q.reset();
-    const bool active = tab && (pcb ? board && !tab->ecadDocId.empty() :
-        tab->kind == AppState::DocTab::TabKind::Part && !tab->docId.empty());
     if (active) ImGui::TextWrapped("Active design: %s", tab->title.c_str());
     auto prepare = [&](const std::string& path) {
         q.reset();
         q.busy = true;
-        nlohmann::json args = {{"category_id", category}, {"quantity", q.quantity},
-            {"layers", q.layers}, {"width_mm", q.size[0]}, {"height_mm", q.size[1]}};
+        nlohmann::json args = {{"category_id", category}, {"quantity", q.quantity}};
         if (path.empty()) {
             args["doc_id"] = pcb ? tab->ecadDocId : tab->docId;
             q.design = tab->title;
         } else {
             args["path"] = path;
+            args["layers"] = q.layers;
+            args["width_mm"] = q.size[0];
+            args["height_mm"] = q.size[1];
             q.design = path;
         }
         st.rpc.call("parts_quote_prepare", args, [](const core::RpcResult& r) {
@@ -1482,6 +1479,16 @@ static void drawQuickQuote(AppState& st) {
         });
     };
     if (active && ImGui::Button(pcb ? "Export active PCB" : "Export active part")) prepare("");
+    if (pcb) {
+        // The worker reads an open board's layers and size; only a ZIP needs them typed.
+        ImGui::TextWrapped("%s", active
+            ? "Layers and size come from the active board. For a Gerber ZIP instead, enter them here."
+            : "Enter the layers of the board in the Gerber ZIP.");
+        changed |= ImGui::InputInt("Copper layers", &q.layers);
+        changed |= ImGui::InputFloat2("Size (mm)", q.size, "%.2f");
+        ImGui::TextWrapped("Optional width and height give a prototype estimate for a rectangular board.");
+    }
+    if (changed) q.reset();
     if (ImGui::Button(pcb ? "Choose Gerber ZIP..." : sheet ? "Choose DXF or STEP..." : "Choose STEP...")) {
         const auto path = ui::openFileDialog(pcb ? "Gerber ZIP\0*.zip\0" :
             sheet ? "DXF or STEP\0*.dxf;*.step;*.stp\0" : "STEP\0*.step;*.stp\0");
@@ -1495,12 +1502,18 @@ static void drawQuickQuote(AppState& st) {
     ImGui::Separator();
     const std::string path = q.packet.value("path", "");
     ImGui::TextWrapped("Prepared: %s", q.design.c_str());
+    const int layers = q.packet.value("layers", 0);
+    if (pcb) {
+        const double w = q.packet.value("width_mm", 0.0), h = q.packet.value("height_mm", 0.0);
+        if (w > 0 && h > 0) ImGui::TextWrapped("%d copper layers, %.2f x %.2f mm", layers, w, h);
+        else ImGui::TextWrapped("%d copper layers", layers);
+    }
     if (ImGui::Button("Show file")) ui::revealInFileManager(path);
     ImGui::SameLine();
     if (ImGui::Button("Copy path")) ImGui::SetClipboardText(path.c_str());
     if (ImGui::Button("Copy specifications")) {
         std::string spec = process->label + ", quantity " + std::to_string(q.quantity);
-        if (pcb) spec += ", " + std::to_string(q.layers) + " copper layers";
+        if (pcb) spec += ", " + std::to_string(layers) + " copper layers";
         if (!pcb && *q.material) spec += std::string(", material ") + q.material;
         if (!pcb && *q.finish) spec += std::string(", finish ") + q.finish;
         ImGui::SetClipboardText(spec.c_str());

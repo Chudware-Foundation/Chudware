@@ -1,4 +1,6 @@
 """Offline regression coverage for the Quick quote consent and price boundary."""
+from pathlib import Path
+import struct
 import threading
 import time
 import zipfile
@@ -22,9 +24,31 @@ def isolated(monkeypatch):
     monkeypatch.setattr(forms, "compare", forbidden)
 
 
+def dxf(*variables, newline="\n"):
+    """A text DXF with the given header variables: (name, group code, value)."""
+    pairs = [(0, "SECTION"), (2, "HEADER")]
+    for name, code, value in variables:
+        pairs += [(9, name), (code, value)]
+    pairs += [(0, "ENDSEC"), (0, "SECTION"), (2, "ENTITIES"), (0, "LINE"), (8, "0"), (10, 0.0),
+              (20, 0.0), (11, 1.0), (21, 1.0), (0, "ENDSEC"), (0, "EOF")]
+    return "".join(f"{code}{newline}{value}{newline}" for code, value in pairs).encode("ascii")
+
+
+def binary_dxf(units):
+    tags = [(0, b"SECTION"), (2, b"HEADER"), (9, b"$ACADVER"), (1, b"AC1015"), (9, b"$LTSCALE"), (40, 1.0)]
+    tags += [(9, b"$INSUNITS"), (70, units)] if units is not None else []
+    tags += [(0, b"ENDSEC"), (0, b"EOF")]
+    data = b"AutoCAD Binary DXF\r\n\x1a\x00"
+    for code, value in tags:
+        data += struct.pack("<H", code) + (
+            value + b"\0" if isinstance(value, bytes) else
+            struct.pack("<d" if isinstance(value, float) else "<h", value))
+    return data
+
+
 def laser(tmp_path):
     path = tmp_path / "plate.dxf"
-    path.write_bytes(b"0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n")
+    path.write_bytes(dxf(("$INSUNITS", 70, 4)))
     packet = prepare({"path": str(path), "category_id": "custom_fab.laser_waterjet", "quantity": 10}, None)
     assert "Conroe" in packet["live_consent"] and "FoxFab" in packet["live_consent"]
     return path, {"token": packet["live_token"]}
@@ -99,6 +123,119 @@ def test_board_never_leaves_machine(tmp_path, monkeypatch):
     status({**request, "approved": True}, None)
     assert not finish(request)["error"]
     assert observed == [{"quantity": 10, "width": 50.8, "height": 25.4}]
+
+
+def arc(cx, cy, r, a0, a1):
+    return {"type": "arc", "center": [cx, cy], "radius": r, "a0": a0, "a1": a1}
+
+
+def line(*points):
+    return {"type": "line", "p1": list(points[:2]), "p2": list(points[2:])}
+
+
+@pytest.fixture
+def open_board(tmp_path, monkeypatch):
+    """Quote an open PCB with the given outline. Typed layers and size are deliberately wrong."""
+    from services.mcp import core_bridge
+    from services.parts import fabrication
+
+    monkeypatch.setattr(fabrication.tempfile, "tempdir", str(tmp_path))
+
+    def quote(shapes, layers=2, graphics=()):
+        board = {"stackup": {"copper_layers": layers}, "graphics": list(graphics),
+                 "outline": {"shapes": shapes, "closed": True}}
+
+        def call(method, params):
+            if method == "ecad_tree":
+                return {"kind": "pcb", "tree": board}
+            path = Path(params["path"]) / ("top.gbr" if params["kind"] == "gerber" else "holes.drl")
+            path.write_text("G04*")
+            return {"paths": [str(path)]}
+
+        monkeypatch.setattr(core_bridge, "call", call)
+        return prepare({"doc_id": "board", "category_id": "custom_fab.pcb", "quantity": 10,
+                        "layers": 6, "width_mm": 11, "height_mm": 12}, None)
+    return quote
+
+
+def test_open_board_live_quote_uses_the_board(open_board, monkeypatch):
+    observed = []
+    monkeypatch.setattr(forms, "compare", lambda spec, receive: observed.append(spec))
+    # 60 x 30 mm, one corner rounded clockwise and a hole in the middle.
+    packet = open_board([line(0, 0, 60, 0), line(60, 0, 60, 30), line(60, 30, 5, 30),
+                         arc(5, 25, 5, 180, 90), line(0, 25, 0, 0),
+                         {"type": "circle", "center": [30, 15], "radius": 4}])
+    assert (packet["layers"], packet["width_mm"], packet["height_mm"]) == (2, 60, 30)
+    request = {"token": packet["live_token"]}
+    status({**request, "approved": True}, None)
+    assert not finish(request)["error"]
+    assert observed == [{"quantity": 10, "width": 60, "height": 30}]
+
+
+@pytest.mark.parametrize("shapes", [
+    [{"type": "circle", "center": [7, -7], "radius": 25}],
+    [arc(7, -7, 25, 13, 163), arc(7, -7, 25, 163, 373)],
+    [arc(7, -7, 25, 373, 163), arc(7, -7, 25, 163, 13)],
+])
+def test_round_board_size_is_exact(open_board, shapes):
+    packet = open_board(shapes, layers=4)
+    assert (packet["layers"], packet["width_mm"], packet["height_mm"]) == (4, 50, 50)
+
+
+def test_board_without_closed_outline_is_refused(open_board):
+    rect = {"type": "rect", "p1": [0, 0], "p2": [60, 30]}
+    polygon = {"type": "gr_poly", "kicad_extra": [["pts"], ["layer", "Edge.Cuts"]]}
+    for shapes, graphics in (([], ()), ([line(0, 0, 60, 0), line(60, 0, 60, 30)], ()),
+                             ([line(0, 0, 60, 0), line(60, 0, 0, 0)], ()), ([rect], [polygon]),
+                             ([rect, {"type": "arc", "p1": [0, 0], "p2": [1, 1]}], ())):
+        packet = open_board(shapes, graphics=graphics)
+        assert not packet["ok"] and "closed outline" in packet["reason"], (shapes, packet)
+    assert open_board([rect], graphics=[{"type": "gr_poly", "kicad_extra": [["layer", "F.SilkS"]]}])["ok"]
+
+
+# What core/doc/dxf.cpp writes for a flat pattern or drawing: R12, always millimeters.
+CHUDWARE_R12 = [("$ACADVER", 1, "AC1009"), ("$DWGCODEPAGE", 3, "ANSI_1252"), ("$INSBASE", 10, "0.0\r\n20\r\n0.0"),
+                ("$EXTMIN", 10, "0.0\r\n20\r\n0.0"), ("$EXTMAX", 10, "9.0\r\n20\r\n9.0"),
+                ("$LIMMIN", 10, "0.0\r\n20\r\n0.0"), ("$LIMMAX", 10, "9.0\r\n20\r\n9.0"),
+                ("$LTSCALE", 40, "1.0"), ("$TEXTSTYLE", 7, "STANDARD")]
+LONG = [(f"$USERR{i}", 40, "0.000000000000") for i in range(400)]  # past the first 4096 bytes
+
+
+@pytest.mark.parametrize("data, refusal", [
+    (dxf(("$INSUNITS", 70, 4)), None),
+    (dxf(("$INSUNITS", 70, "     4"), newline="\r\n"), None),
+    (dxf(*LONG, ("$INSUNITS", 70, 4)), None),
+    (dxf(*CHUDWARE_R12, newline="\r\n"), None),
+    (binary_dxf(4), None),
+    (dxf(("$INSUNITS", 70, 1)), "not in millimeters"),
+    (dxf(*LONG, ("$INSUNITS", 70, 1)), "not in millimeters"),
+    (dxf(*CHUDWARE_R12, ("$INSUNITS", 70, 1), newline="\r\n"), "not in millimeters"),
+    (binary_dxf(1), "not in millimeters"),
+    (dxf(("$INSUNITS", 70, 0)), "does not say"),
+    (dxf(("$ACADVER", 1, "AC1009")), "does not say"),
+    (dxf(("$MEASUREMENT", 70, 1)), "does not say"),
+    (b"0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n", "does not say"),
+    (binary_dxf(None), "does not say"),
+    (binary_dxf(4)[:60], "Check the file"),
+    (b"AutoCAD Binary DXF", "Check the file"),
+    (dxf(("$INSUNITS", 70, "mm")), "Check the file"),
+], ids=["mm", "mm-crlf", "mm-late", "own-export", "mm-binary", "inch", "inch-late", "r12-inch", "inch-binary",
+        "unitless", "r12-no-units", "metric-flag-only", "no-header", "binary-no-units", "binary-cut-short",
+        "binary-empty", "bad-value"])
+def test_only_millimeter_dxf_is_quoted(tmp_path, data, refusal):
+    from services.mcp.cost_tools import _prepare_quote
+
+    path = tmp_path / "plate.dxf"
+    path.write_bytes(data)
+    packet = prepare({"path": str(path), "category_id": "custom_fab.laser_waterjet", "quantity": 10}, None)
+    handoff = _prepare_quote(str(path), "oshcut", 1, None, 2, None, False)
+    if refusal is None:
+        assert packet["ok"] and packet["live_token"], packet
+        assert handoff["reason"] == "upload_handoff_required"
+    else:
+        assert not packet["ok"] and refusal in packet["reason"] and "live_token" not in packet
+        assert handoff["reason"] == "invalid_geometry"
+        assert refusal in handoff["hint"] or refusal == "Check the file"
 
 
 def test_laser_shop_floor_quantity_and_grade():

@@ -95,7 +95,7 @@ def register_cost_tools(mcp: FastMCP) -> None:
                       finish: Optional[str] = None, open_browser: bool = False) -> str:
         """Prepare a supplier website quote. The user uploads the design and verifies prices.
 
-        xometry, protolabs or fictiv take STEP. sendcutsend and oshcut take STEP or DXF.
+        xometry, protolabs or fictiv take STEP. sendcutsend and oshcut take STEP or a DXF in mm.
         oshpark, jlcpcb and pcbway take a Gerber ZIP. A native .step+ document exports to STEP.
         Call once per supplier. Only set open_browser after the user asks to open
         that supplier. No account keys, automatic upload, terms acceptance or order.
@@ -139,8 +139,12 @@ def _prepare_quote(doc_path, vendor, quantity, material, layers, finish, open_br
         finally:
             if not opened.get("reused"):
                 cb.call("doc_close", {"doc_id": doc_id})
-    if not valid_export(path, fmt):
-        return {"ok": False, "reason": "invalid_geometry", "hint": "Check the exported file contents."}
+    try:
+        hint = "" if valid_export(path, fmt) else "Check the exported file contents."
+    except ValueError as exc:
+        hint = str(exc)
+    if hint:
+        return {"ok": False, "reason": "invalid_geometry", "hint": hint}
     spec = {"quantity": quantity, "material": material, "finish": finish}
     if fmt == "zip":
         spec["layers"] = layers

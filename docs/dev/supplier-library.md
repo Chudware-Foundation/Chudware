@@ -40,11 +40,12 @@ quantity or seller.
 ## Quote a design
 
 In **Parts Library → Quick quote**, choose a process and quantity. For a
-mechanical part use **Export active part**. For a PCB, check the layer
-count and use **Export active PCB** with KiCad CLI installed. Both actions
-write to a new temporary folder. Alternatively select an existing STEP,
-cutting DXF or Gerber ZIP. The file check does not replace DRC, DFM or a
-visual check of the exported geometry. Verify units, drill files, outline,
+mechanical part use **Export active part**. For a PCB use **Export active
+PCB** with KiCad CLI installed; the layers and size come from the board,
+which needs a closed outline. Both actions write to a new temporary folder.
+Alternatively select an existing STEP, cutting DXF or Gerber ZIP. Enter the
+layers and size yourself for a ZIP. A DXF must be saved in millimeters. The
+file check does not replace DRC, DFM or a visual check of the exported geometry. Verify units, drill files, outline,
 revision and tolerances before sharing.
 
 ### Get prices without typing totals
@@ -86,7 +87,7 @@ consistently across offers.
 | Metal or polymer printing | Xometry and Protolabs · STEP, choose the matching technology on the site |
 | Sheet cutting and bending | [SendCutSend](https://app.sendcutsend.com/customer) and [OSH Cut](https://app.oshcut.com/) · DXF or STEP |
 
-For rectangular prototype boards, optionally enter width and height in mm.
+For a Gerber ZIP of a rectangular board, optionally enter width and height in mm.
 The estimate uses [OSH Park's standard prototype schedule](https://docs.oshpark.com/services/)
 as checked on 2026-12-15. For two, four and six layers, the rates are USD 5,
 10 and 15 per square inch per set of three, respectively. For example,

@@ -1,5 +1,5 @@
 // DXF writer version selection and the R2000 (AC1015) structure that carries ACIS bodies:
-// documents without ACIS stay R12; with ACIS every handle is unique and below $HANDSEED,
+// mm documents without ACIS stay R12, other units are recorded in R2000; with ACIS every handle is unique and below $HANDSEED,
 // every owner exists, SAT survives the 1/3 group encryption (incl. >255-char lines and
 // 'A' escapes), and unsupported inputs are refused by name.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
@@ -146,6 +146,23 @@ TEST_CASE("DXF without ACIS stays R12; with ACIS becomes R2000") {
     const Pairs r2k = parse(build_dxf(d, &n));
     CHECK(n == 5);
     CHECK(header_value(r2k, "$ACADVER") == "AC1015");
+}
+
+TEST_CASE("DXF without ACIS records units other than millimetres") {
+    DxfDocument d = doc_2d();
+    const Pairs mm = parse(build_dxf(d, nullptr));
+    // services/parts/fabrication.py knows an R12 file in millimetres by exactly these.
+    std::string vars;
+    for (const auto& [code, v] : mm)
+        if (code == 9) vars += v + " ";
+    CHECK(vars == "$ACADVER $DWGCODEPAGE $INSBASE $EXTMIN $EXTMAX $LIMMIN $LIMMAX $LTSCALE $TEXTSTYLE ");
+
+    d.insunits = 1;
+    int n = 0;
+    const Pairs inch = parse(build_dxf(d, &n));
+    CHECK(n == 4);
+    CHECK(header_value(inch, "$ACADVER") == "AC1015");
+    CHECK(header_value(inch, "$INSUNITS") == "1");
 }
 
 TEST_CASE("DXF R2000 handles are unique, owned and below $HANDSEED") {
