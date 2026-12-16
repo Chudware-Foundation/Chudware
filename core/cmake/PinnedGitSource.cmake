@@ -121,8 +121,10 @@ function(chudware_populate_pinned_git name repository commit)
         -c http.sslVerify=true -c credential.helper= -c core.hooksPath= fetch --depth 1 "${repository}" "${commit}" RESULT_VARIABLE _rc)
     endif()
     if(_rc EQUAL 0)
+      # A full commit in the cache path can push upstream files (e.g. doctest
+      # examples) past MAX_PATH. Limit the Git for Windows setting to checkout.
       execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${_cached}"
-        -c core.hooksPath= checkout --detach "${commit}" RESULT_VARIABLE _rc)
+        -c core.hooksPath= -c core.longpaths=true checkout --detach "${commit}" RESULT_VARIABLE _rc)
     endif()
     if(NOT _rc EQUAL 0)
       message(FATAL_ERROR "Pinned ${name} fetch failed (${_rc}); incomplete cache was not consumed")
