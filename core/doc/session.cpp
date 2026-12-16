@@ -10067,12 +10067,9 @@ json& find_sketch_feature(Session& s, const std::string& fid) {
 
 // The sketch feature's params dict ({entities, constraints}). Host canonical shape
 // stores them under "params"; a flat fallback reads them off the feature directly.
-json sketch_params(const json& feat) {
-    if (feat.contains("params") && feat["params"].is_object()) return feat["params"];
-    json p = json::object();
-    p["entities"] = feat.contains("entities") ? feat["entities"] : json::array();
-    p["constraints"] = feat.contains("constraints") ? feat["constraints"] : json::array();
-    return p;
+const json& sketch_params(const json& feat) {
+    const auto params = feat.find("params");
+    return params != feat.end() && params->is_object() ? *params : feat;
 }
 
 // Resolve a plane against the compile at the sketch's position in history.
@@ -10284,11 +10281,35 @@ json doc_entity_coords(const json& params) {
     return out;
 }
 
+// Convert the solver's id-keyed coordinates to the array used by both sketch
+// editors. Frozen coordinates on a rejected drag may lack construction flags.
+// Index the authored flags once instead of searching the sketch for every id.
+json sketch_entity_array(const json& coords, const json& params) {
+    json out = json::array();
+    if (!coords.is_object() || coords.empty()) return out;
+    std::unordered_set<std::string> construction;
+    if (params.contains("entities") && params["entities"].is_array()) {
+        for (const json& e : params["entities"]) {
+            if (e.is_object() && e.value("construction", false) && e.contains("id") &&
+                e["id"].is_string())
+                construction.insert(e["id"].get_ref<const std::string&>());
+        }
+    }
+    out.get_ref<json::array_t&>().reserve(coords.size());
+    for (auto it = coords.begin(); it != coords.end(); ++it) {
+        json rec = it.value();
+        rec["id"] = it.key();
+        rec["construction"] = construction.count(it.key()) != 0;
+        out.push_back(std::move(rec));
+    }
+    return out;
+}
+
 // session.py::_sketch_constraints — pack every constraint for the host's dimension
 // annotations: {id, type, refs, value, expr, driven, placement, measured, [axis], [cond]}.
 json sketch_constraints(const json& feat, const json& entity_coords) {
     json out = json::array();
-    json params = sketch_params(feat);
+    const json& params = sketch_params(feat);
     if (!params.contains("constraints") || !params["constraints"].is_array()) return out;
     for (const json& c : params["constraints"]) {
         if (!c.is_object()) continue;
@@ -10350,7 +10371,7 @@ struct SolveActive {
 SolveActive solve_active(Session& s, const json& feat,
                          const std::optional<chudware::sketch::SolveState>& warm) {
     json env = env_from_doc(s.doc);
-    json params = sketch_params(feat);
+    const json& params = sketch_params(feat);
     json sk;
     sk["entities"] = params.contains("entities") ? params["entities"] : json::array();
     sk["constraints"] = params.contains("constraints") ? params["constraints"] : json::array();
@@ -10369,25 +10390,8 @@ SolveActive solve_active(Session& s, const json& feat,
     out.statuses = json::object();
     for (const auto& kv : sol.statuses) out.statuses[kv.first] = kv.second;
 
-    json coord_map = out.rejected ? doc_entity_coords(params) : sol.entities;
-    out.entity_map = coord_map;
-
-    // construction flag lookup
-    auto construction_of = [&](const std::string& eid) -> bool {
-        if (params.contains("entities") && params["entities"].is_array())
-            for (const json& e : params["entities"])
-                if (e.is_object() && e.value("id", std::string()) == eid)
-                    return e.value("construction", false);
-        return false;
-    };
-    json entities = json::array();
-    for (auto it = coord_map.begin(); it != coord_map.end(); ++it) {
-        json rec = it.value();
-        rec["id"] = it.key();
-        rec["construction"] = construction_of(it.key());
-        entities.push_back(std::move(rec));
-    }
-    out.entities = std::move(entities);
+    out.entity_map = out.rejected ? doc_entity_coords(params) : std::move(sol.entities);
+    out.entities = sketch_entity_array(out.entity_map, params);
 
     out.constraints_by_id = json::object();
     if (params.contains("constraints") && params["constraints"].is_array())
@@ -10397,7 +10401,7 @@ SolveActive solve_active(Session& s, const json& feat,
 
     out.skipped_constraints = skipped_constraints_json(sol.skipped, sk["constraints"]);
 
-    out.state = out.rejected ? std::optional<chudware::sketch::SolveState>{} : sol.state;
+    if (!out.rejected) out.state = std::move(sol.state);
     return out;
 }
 
@@ -10413,7 +10417,7 @@ json strvec_json(const std::vector<std::string>& v) {
 // user-drawn entity. Shared by sketch_result (enter/solve) and doc_sketch_drag.
 json sketch_external_map(const json& feat) {
     json ext = json::object();
-    const json params = sketch_params(feat);
+    const json& params = sketch_params(feat);
     if (params.contains("external_refs") && params["external_refs"].is_array())
         for (const json& xr : params["external_refs"]) {
             if (!xr.is_object()) continue;
@@ -26719,7 +26723,7 @@ json doc_sketch_drag(const std::string& doc_id, const std::string& sketch_fid,
     // already embeds both); later frames skip that re-extraction entirely.
     SketchState& st = *s.active_sketch;
     if (st.drag_ctx && st.drag_ctx_revision != s.revision) st.drag_ctx.reset();
-    json params = sketch_params(feat);
+    const json& params = sketch_params(feat);
     json env, sk;
     if (!st.drag_ctx) {
         env = env_from_doc(s.doc);
@@ -26739,22 +26743,8 @@ json doc_sketch_drag(const std::string& doc_id, const std::string& sketch_fid,
     // returns `entities` (live coords on success, frozen coords on a rejected/empty drag), so
     // including them on EVERY return keeps the host overlay alive — a failed drag must never
     // wipe the on-screen sketch (the "sketch disappears while dragging" bug).
-    const json res_entities = res.contains("entities") ? res["entities"] : json::object();
-    auto construction_of = [&](const std::string& eid) -> bool {
-        if (params.contains("entities") && params["entities"].is_array())
-            for (const json& e : params["entities"])
-                if (e.is_object() && e.value("id", std::string()) == eid)
-                    return e.value("construction", false);
-        return false;
-    };
-    json entities = json::array();
-    if (res_entities.is_object())
-        for (auto it = res_entities.begin(); it != res_entities.end(); ++it) {
-            json rec = it.value();
-            rec["id"] = it.key();
-            rec["construction"] = construction_of(it.key());
-            entities.push_back(std::move(rec));
-        }
+    json res_entities = res.contains("entities") ? std::move(res["entities"]) : json::object();
+    json entities = sketch_entity_array(res_entities, params);
 
     if (res.is_object() && res.contains("ok") && !res["ok"].get<bool>()) {
         // Failed/empty drag: keep the frozen entities so the host overlay is preserved.
@@ -26764,7 +26754,7 @@ json doc_sketch_drag(const std::string& doc_id, const std::string& sketch_fid,
                            ? res["error"] : json("drag target did not resolve");
         err["rejected_handles"] = res.contains("rejected_handles") ? res["rejected_handles"]
                                                                     : json::array();
-        err["entities"] = entities;
+        err["entities"] = std::move(entities);
         err["statuses"] = res.contains("statuses") ? res["statuses"] : json::object();
         err["solve_rejected"] = false;
         err["constraints"] = sketch_constraints(feat, res_entities);
@@ -26774,17 +26764,17 @@ json doc_sketch_drag(const std::string& doc_id, const std::string& sketch_fid,
     }
 
     // Remember dragged coords so commit can persist them (transient; no warm churn).
-    st.last_entities = res_entities;
+    st.last_entities = std::move(res_entities);
     // Statuses are DIAGNOSTICS: the cached drag fast path no longer recomputes them
     // per frame (topology cannot change mid-drag), so keep serving the drag-start
     // snapshot already in st.last_statuses (set by enter/solve/previous commit).
     // Full diagnostics run once in doc_sketch_drag_commit's post-apply re-solve.
 
     json out;
-    out["entities"] = entities;
+    out["entities"] = std::move(entities);
     out["statuses"] = st.last_statuses;
     out["solve_rejected"] = false;
-    out["constraints"] = sketch_constraints(feat, res_entities);
+    out["constraints"] = sketch_constraints(feat, st.last_entities);
     out["revision"] = s.revision;
     out["session_id"] = st.session_id;
     out["external"] = sketch_external_map(feat);  // keep converted-entity styling alive mid-drag
@@ -30632,7 +30622,7 @@ json& find_sketch3d_feature(Session& s, const std::string& fid) {
 // — same injection compile_document's sketch3d branch does, kept in sync here so
 // sketch3d_health/sketch3d_drag see the exact same solve.
 json sketch3d_solver_input(const json& feat) {
-    const json p = sketch_params(feat);  // same params/flat duality as 2D
+    const json& p = sketch_params(feat);  // same params/flat duality as 2D
     json sk;
     sk["entities"] = p.contains("entities") ? p["entities"] : json::array();
     sk["constraints"] = p.contains("constraints") ? p["constraints"] : json::array();
@@ -30652,26 +30642,6 @@ json sketch3d_solver_input(const json& feat) {
     return sk;
 }
 
-// id-keyed solved-entity map -> the GUI-friendly array form [{id, type, …}, …],
-// preserving each entity's construction flag from the authored params.
-json sketch3d_entity_array(const json& coords, const json& sk) {
-    auto construction_of = [&](const std::string& eid) -> bool {
-        if (sk.contains("entities") && sk["entities"].is_array())
-            for (const json& e : sk["entities"])
-                if (e.is_object() && e.value("id", std::string()) == eid)
-                    return e.value("construction", false);
-        return false;
-    };
-    json out = json::array();
-    if (coords.is_object())
-        for (auto it = coords.begin(); it != coords.end(); ++it) {
-            json rec = it.value();
-            rec["id"] = it.key();
-            rec["construction"] = construction_of(it.key());
-            out.push_back(std::move(rec));
-        }
-    return out;
-}
 
 }  // namespace
 
@@ -30726,7 +30696,7 @@ json doc_sketch3d_health(const std::string& doc_id, const std::string& sketch_fi
                     {"conflicting", conflicting},
                     {"conflicts_with", conflicts_with},
                     {"free", free_vars},
-                    {"entities", sketch3d_entity_array(sol.entities, sk)},
+                    {"entities", sketch_entity_array(sol.entities, sk)},
                     {"wires", wires}};
     // The same text the compile error carries; present only when the solve failed.
     if (!sol.converged) out["nonconvergence_reason"] = chudware::sketch3d::nonconvergence_reason(sk, sol);
@@ -30753,8 +30723,8 @@ json doc_sketch3d_drag(const std::string& doc_id, const std::string& sketch_fid,
     json res = chudware::sketch3d::drag3(base.state, handle, target, sk, env,
                                       targets.is_null() ? json() : targets);
 
-    const json res_entities = res.contains("entities") ? res["entities"] : json::object();
-    json entities = sketch3d_entity_array(res_entities, sk);
+    json entities = res.contains("entities") ? sketch_entity_array(res["entities"], sk)
+                                             : json::array();
 
     if (res.is_object() && res.contains("ok") && !res["ok"].get<bool>()) {
         // Failed/empty drag: keep the frozen entities so the host overlay is
