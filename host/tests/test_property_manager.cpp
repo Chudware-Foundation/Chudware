@@ -95,6 +95,25 @@ void pick(PMField& f, const json& selector = {{"kind", "face"}}) {
     f.picks.push_back(std::move(entry));
 }
 
+void labels_and_segmented_choices_fit_the_padded_row() {
+    for (float scale : {1.0f, 1.25f, 2.0f}) {
+        // A dimension label includes its unit. Reserve the full editor, including "=".
+        const float offset = pmValueOffset(254 * scale, 116 * scale, 112 * scale,
+                                           7 * scale, 116 * scale);
+        assert(offset == 119 * scale);
+        assert(pmValueOffset(230 * scale, 116 * scale, 112 * scale, 7 * scale, 116 * scale) == 0);
+        // End Cap needs both long options. Boss/Cut stays inline.
+        assert(pmValueOffset(254 * scale, 116 * scale, 32 * scale, 7 * scale, 232 * scale) == 0);
+        assert(pmValueOffset(254 * scale, 116 * scale, 32 * scale, 7 * scale, 116 * scale)
+               == 116 * scale);
+        const auto pair = pmSegmentLayout(254 * scale, 4 * scale, 135 * scale, 88 * scale);
+        assert(!pair.stacked && pair.widths[0] >= 135 * scale && pair.widths[1] >= 88 * scale);
+        assert(pair.widths[0] + pair.widths[1] == 250 * scale);
+        const auto narrow = pmSegmentLayout(210 * scale, 4 * scale, 135 * scale, 88 * scale);
+        assert(narrow.stacked && narrow.widths[0] == 210 * scale && narrow.widths[1] == 210 * scale);
+    }
+}
+
 void parse_units_and_boundaries() {
     double v = -9.0; std::string error;
     assert(pmParseDim("1mm", v, error, false, 25.4) && v == 1.0);
@@ -688,6 +707,7 @@ void new_features_are_numbered_past_existing_names() {
 }
 
 int main() {
+    labels_and_segmented_choices_fit_the_padded_row();
     parse_units_and_boundaries();
     pending_text_flushes_into_the_feature();
     readiness_tracks_all_visible_fields_and_references();

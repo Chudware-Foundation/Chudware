@@ -35,6 +35,11 @@ logical sizes multiplied by `ui::uiScale`:
   them in `px()`.
 - `metrics.h` is append-only. Workspace token blocks (for example the `re*()` block the
   Reverse Engineering workspace sizes itself from) are called, never bypassed with literals.
+- PropertyManager rows measure the label including units from inside the card padding.
+  Use `metrics::pmLabelCol()` for the preferred value column. When a control needs more
+  room, put it below the label. Two-way choices share a row when both captions fit and
+  stack when the panel is too narrow. Check End Cap and Rib with `CHUDWARE_SHOT=pmform`
+  and `CHUDWARE_PMCMD=weld_end_cap` or `rib`.
 - **Density, not metric families.** `kit::pushDensity/popDensity` with
   `Density{Compact, Cozy, Roomy}`: Compact for streaming chat, Cozy (default) for docked panes
   and menus, Roomy for wizard/workspace bodies. Push once around a pane; the kit's

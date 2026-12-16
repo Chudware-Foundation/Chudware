@@ -14,6 +14,26 @@
 #include <vector>
 
 namespace ui {
+// All widths are measured from the start of the padded row, in screen pixels.
+// Zero puts the control on the next line.
+static float pmValueOffset(float available, float column, float label, float gap, float control) {
+    const float offset = std::max(column, label + gap);
+    return available >= offset + control ? offset : 0.0f;
+}
+
+struct PMSegmentLayout {
+    float widths[2];
+    bool stacked;
+};
+
+static PMSegmentLayout pmSegmentLayout(float available, float gap, float left, float right) {
+    const float space = available - gap;
+    if (space < left + right) return {{available, available}, true};
+    // Split equally wherever possible. A long option can borrow from its shorter neighbour.
+    const float first = std::clamp(std::floor(space * 0.5f), left, space - right);
+    return {{first, space - first}, false};
+}
+
 // Return the param-value string currently selected by a Combo field with the given key.
 static std::string_view comboValueView(const std::vector<PMField>& fields, const char* key) {
     for (const auto& f : fields) {
