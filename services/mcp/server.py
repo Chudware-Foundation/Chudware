@@ -214,6 +214,8 @@ _TOOL_CALL_GUIDANCE = (
     "cosmetic is an explicit no-geometry choice and preview is provisional, not a "
     "finished thread. See cad_guide('thread'). "
     "For surface extrusion, depth is required for blind/mid_plane, not through_all. "
+    "For ruled, fill and boundary surfaces, preserve each picked edge's owner_feature "
+    "and select one edge per query. "
     "Native surface sweep/loft do not support guide/centerline refs; see cad_guide('surfacing'). "
     "render_views accepts render_part's world-point target with radius; points are "
     "crosshairs, not face queries (cad_guide('gsl')). "

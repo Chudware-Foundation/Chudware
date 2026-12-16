@@ -20,6 +20,8 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 
 #include "doc/document.h"
 #include "doc/picks.h"
@@ -96,6 +98,11 @@ TEST_CASE("surf_ruled from two body edges builds a surface") {
     json eb = vertical_edge_selector_at(W, H, D, W, 0.0);
     REQUIRE_FALSE(ea.is_null());
     REQUIRE_FALSE(eb.is_null());
+    SUBCASE("typed edges") {}
+    SUBCASE("legacy compile input with raw edge geometry") {
+        ea.erase("kind");
+        eb.erase("kind");
+    }
 
     json doc;
     doc["features"] = json::array({
@@ -114,6 +121,57 @@ TEST_CASE("surf_ruled from two body edges builds a surface") {
     }
     CHECK(found);
     CHECK(r.body_count == 2);  // box + the new ruled surface body
+    REQUIRE(r.shapes.size() == 2);
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(r.shapes.back(), props);
+    CHECK(props.Mass() == doctest::Approx(W * D));
+}
+
+TEST_CASE("surface rails use the picked bodies and pair the nearest endpoints") {
+    json a = vertical_edge_selector_at(40, 30, 20, 40, 0);
+    json b = vertical_edge_selector_at(40, 30, 20, 0, 0);
+    a["owner_feature"] = b["owner_feature"] = "first";
+    json later = corner_box("later", 40, 30, 20);
+    later["at"] = {100, 0, 0};
+    later["merge"] = false;
+    json doc;
+    doc["features"] = json::array({corner_box("first", 40, 30, 20), later});
+    double span = 40, mid = 20;
+    bool reject = false;
+    SUBCASE("the older body is still live") {}
+    SUBCASE("bridge from one body to the other") {
+        b = {{"of", "edge"}, {"surf", "line"}, {"near", {100, 0, 10}},
+             {"count", 1}, {"owner_feature", "later"}};
+        span = 60;
+        mid = 70;
+    }
+    SUBCASE("the same edge cannot enclose a face") { b = a; reject = true; }
+    SUBCASE("a missing owner cannot fall back to the current body") {
+        doc["features"].erase(1);
+        a["owner_feature"] = "gone";
+        reject = true;
+    }
+    SUBCASE("one edge per slot") {
+        doc["features"].erase(1);
+        a = {{"of", "edge"}, {"surf", "line"}};
+        reject = true;
+    }
+    doc["features"].push_back({{"id", "sheet"}, {"type", "surf_ruled"}, {"edge_a", a}, {"edge_b", b}});
+    if (reject) {
+        CHECK_FALSE(compile_document(doc, json::object()).ok);
+        return;
+    }
+    doc["features"].push_back({{"id", "wall"}, {"type", "surf_thicken"},
+                               {"surface", {{"kind", "body"}, {"owner_feature", "sheet"}}},
+                               {"thickness", 2.0}, {"side", "mid"}});
+    CompileResult r = compile_document(doc, json::object());
+    for (const auto& s : r.statuses) CHECK_MESSAGE(s.ok, s.error);
+    REQUIRE(r.ok);
+    REQUIRE(r.shapes.size() == 3);
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(r.shapes.back(), props);
+    CHECK(props.Mass() == doctest::Approx(span * 20 * 2));
+    CHECK(props.CentreOfMass().X() == doctest::Approx(mid));
 }
 
 // (2) surf_fill from the FOUR body edges of the box's top face -> a filled planar patch
@@ -138,6 +196,28 @@ TEST_CASE("surf_fill from four body edges builds a patch") {
         edges.push_back(chudware::doc::make_selector(info));
     }
     REQUIRE(edges.size() == 4);  // the 4 perimeter edges of the top face
+
+    SUBCASE("surface patches stay on the first body after adding another solid") {
+        for (auto& edge : edges) edge["owner_feature"] = "x1";
+        json other = corner_box("other", W, H, D);
+        other["at"] = {100, 0, 0};
+        other["merge"] = false;
+        for (const std::string type : {"surf_fill", "surf_boundary"}) {
+            json op = {{"id", "patch"}, {"type", type}};
+            op[type == "surf_fill" ? "edges" : "dir1"] = edges;
+            json doc;
+            doc["features"] = json::array({corner_box("x1", W, H, D), other, op});
+            CompileResult r = compile_document(doc, json::object());
+            REQUIRE(r.ok);
+            REQUIRE(r.shapes.size() == 3);
+            GProp_GProps props;
+            BRepGProp::SurfaceProperties(r.shapes.back(), props);
+            CHECK(props.Mass() == doctest::Approx(W * H));
+            CHECK(props.CentreOfMass().X() == doctest::Approx(W / 2));
+        }
+        return;
+    }
+    SUBCASE("ownerless edges keep using the current body") {}
 
     json doc;
     doc["features"] = json::array({
@@ -166,6 +246,10 @@ TEST_CASE("surf_ruled from two sketch refs still works (no regression)") {
         seg_sketch("s2", "top", 0.0, 30.0, 40.0, 30.0),
         json{{"id", "r1"}, {"type", "surf_ruled"}, {"edge_a", "s1"}, {"edge_b", "s2"}},
     });
+    SUBCASE("parallel sketch direction") {}
+    SUBCASE("opposite sketch direction") {
+        doc["features"][1] = seg_sketch("s2", "top", 40.0, 30.0, 0.0, 30.0);
+    }
 
     CompileResult r = compile_document(doc, json::object());
     REQUIRE(r.ok);
@@ -175,6 +259,29 @@ TEST_CASE("surf_ruled from two sketch refs still works (no regression)") {
         CHECK(s.ok);
     }
     CHECK(found);
+    REQUIRE(r.shapes.size() == 1);
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(r.shapes.back(), props);
+    CHECK(props.Mass() == doctest::Approx(1200.0));
+}
+
+TEST_CASE("straight ruled rails reject folded sheets but allow triangles and skew lines") {
+    json a = seg_sketch("s1", "top", 0, 0, 40, 0);
+    json b = seg_sketch("s2", "top", 0, -10, 40, 10);
+    bool valid = false;
+    SUBCASE("crossing in the same plane") {}
+    SUBCASE("tee intersection") { b = seg_sketch("s2", "top", 15, 0, 15, 30); }
+    SUBCASE("coincident sketches") { b = seg_sketch("s2", "top", 40, 0, 0, 0); }
+    SUBCASE("crossing only in projection") { b["offset"] = 5; valid = true; }
+    SUBCASE("triangle") { b = seg_sketch("s2", "top", 0, 0, 0, 30); valid = true; }
+    json doc;
+    doc["features"] = json::array({a, b, json{{"id", "r1"}, {"type", "surf_ruled"},
+                                            {"edge_a", "s1"}, {"edge_b", "s2"}}});
+    CompileResult r = compile_document(doc, json::object());
+    CHECK(r.ok == valid);
+    REQUIRE(r.statuses.size() == 3);
+    CHECK(r.statuses.back().ok == valid);
+    if (!valid) CHECK(r.statuses.back().error.find("surf_ruled") != std::string::npos);
 }
 
 // (4) surf_boundary from body edges. Shares the exact add_wire_edges -> surf_sketch_wire

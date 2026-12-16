@@ -1834,10 +1834,12 @@ std::string stepplus_cache_engine_key() {
     // The new refine feature has no prior successful compiled topology to invalidate:
     // failed/unknown features cannot produce a solved display cache. Its safety inputs
     // are keyed at the refine checkpoint itself, leaving old documents' warm caches valid.
+    // /32 surface rails follow the picked body and pair open ends before ruling.
+    // Earlier sheets could be twisted or taken from an unrelated solid.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/22";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/32";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else

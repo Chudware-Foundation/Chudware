@@ -11,6 +11,7 @@
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -32,6 +33,7 @@
 #include <Geom_Surface.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <GProp_GProps.hxx>
+#include <Precision.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Solid.hxx>
 #include <TopAbs.hxx>
@@ -44,6 +46,7 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
@@ -247,9 +250,45 @@ TopoDS_Shape surf_ruled_surface(const TopoDS_Wire& rail_a, const TopoDS_Wire& ra
     };
     TopoDS_Edge ea, eb;
     if (single_edge(rail_a, ea) && single_edge(rail_b, eb)) {
-        // Exact ruled face between two single edges.
+        if (ea.IsSame(eb) || BRep_Tool::Degenerated(ea) || BRep_Tool::Degenerated(eb)) return {};
+        // Edges on opposite sides of a face often run in opposite directions.
+        // Joining start to start then crosses the rulings halfway along the
+        // strip. Choose the shorter endpoint pairing for open rails.
+        TopoDS_Vertex a0, a1, b0, b1;
+        TopExp::Vertices(ea, a0, a1, true);
+        TopExp::Vertices(eb, b0, b1, true);
+        if (!a0.IsNull() && !a1.IsNull() && !b0.IsNull() && !b1.IsNull() &&
+            !a0.IsSame(a1) && !b0.IsSame(b1)) {
+            const gp_Pnt p = BRep_Tool::Pnt(a0), q = BRep_Tool::Pnt(a1);
+            gp_Pnt r = BRep_Tool::Pnt(b0), s = BRep_Tool::Pnt(b1);
+            if (p.Distance(s) + q.Distance(r) < p.Distance(r) + q.Distance(s)) {
+                eb.Reverse();
+                std::swap(r, s);
+            }
+            if (BRepAdaptor_Curve(ea).GetType() == GeomAbs_Line &&
+                BRepAdaptor_Curve(eb).GetType() == GeomAbs_Line) {
+                // A planar bilinear patch folds if its normal changes sign.
+                // The normal is affine, so testing its four corners suffices.
+                // A shared endpoint (zero at one end) can form a triangle.
+                gp_Vec a(p, q), b(r, s);
+                const double tol = Precision::Confusion();
+                if (a.Magnitude() <= tol || b.Magnitude() <= tol) return {};
+                a.Normalize();
+                b.Normalize();
+                gp_Vec n = a.Crossed(b);
+                const gp_Vec start(p, r), end(q, s);
+                if (n.Magnitude() > Precision::Angular()) {
+                    n.Normalize();
+                    if (std::abs(n.Dot(start)) <= tol) {
+                        const auto range = std::minmax({n.Dot(a.Crossed(start)), n.Dot(a.Crossed(end)),
+                                                        n.Dot(b.Crossed(start)), n.Dot(b.Crossed(end))});
+                        if (range.first < -tol && range.second > tol) return {};
+                    }
+                }
+            }
+        }
         TopoDS_Face f = BRepFill::Face(ea, eb);
-        if (f.IsNull()) return {};
+        if (!(shape_area(f) > 1e-9)) return {};
         return f;
     }
     // Multi-edge rail: ruled ThruSections over the two wires (open shell).

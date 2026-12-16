@@ -37,9 +37,10 @@ INVOCATION:
   - surf_ruled (edge_a/edge_b), surf_fill (edges), surf_boundary (dir1/dir2) each take EITHER a
     sketch/region ref (a whole solved sketch becomes the rail/boundary curve) OR a BODY-EDGE
     selector — the {"kind":"edge","owner_feature":"$N",...} object a viewport edge pick produces
-    (the GUI ribbon wells emit these). A single picked edge becomes a one-edge rail; this is the
-    SolidWorks-style "ruled/boundary surface between body edges" path. Edges resolve against the
-    most-recent body, so keep the picked edges on the current body.
+    (the GUI ribbon wells emit these). A query must resolve to one edge per slot. Keep the
+    owner_feature from each pick, including when bridging two different bodies. An ownerless
+    edge uses the current body. Ruled surfaces pair the closer ends of two open single edges.
+    Pick distinct rails and use one entry per boundary edge.
   - face refs (offset / delete_face / replace_face) need the RESOLVED face selector object from a
     query — NOT the {"of":"face",...} shorthand. Unlike shell/fillet (which resolve a query
     internally), these surf_* slots resolve refs.faces directly and reject a bare query as
