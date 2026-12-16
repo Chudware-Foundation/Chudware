@@ -3632,7 +3632,7 @@ void fmPaneHeaderChip(AppState& st, const char* title, const char* titleIcon, fl
 // Win32 common-dialog layout: NUL-separated "label\0patterns\0"... pairs, double-NUL terminated
 // (the C string literal's own trailing NUL supplies the final one).
 static const char* kImportFilter =
-    "All CAD, electronics, drawing, mesh, splat & video files\0*.scad;*.draw+;*.step+;*.step;*.stp;*.iges;*.igs;*.brep;*.sat;*.sab;*.dxf;*.dwg;*.stl;*.3mf;*.obj;*.ply;*.gltf;*.glb;*.3dm;*.sldprt;*.sldasm;*.x_t;*.x_b;*.splat;*.spz;*.ksplat;*.mp4;*.mov;*.webm;*.mkv;*.avi;*.kicad_pro;*.kicad_sch;*.kicad_pcb;*.ecad+;*.ecad\0"
+    "All CAD, electronics, drawing, mesh, splat & video files\0*.scad;*.draw+;*.step+;*.step;*.stp;*.iges;*.igs;*.brep;*.sat;*.sab;*.dxf;*.dwg;*.stl;*.3mf;*.obj;*.ply;*.gltf;*.glb;*.3dm;*.sldprt;*.sldasm;*.x_t;*.x_b;*.prt;*.splat;*.spz;*.ksplat;*.mp4;*.mov;*.webm;*.mkv;*.avi;*.kicad_pro;*.kicad_sch;*.kicad_pcb;*.ecad+;*.ecad\0"
     "Chudware drawing (*.draw+)\0*.draw+\0"
     "KiCad projects and electronics\0*.kicad_pro;*.kicad_sch;*.kicad_pcb;*.ecad+;*.ecad\0"
     "Chudware part (*.step+)\0*.step+\0"
@@ -3647,6 +3647,7 @@ static const char* kImportFilter =
     "Video (*.mp4;*.mov;*.webm;*.mkv;*.avi)\0*.mp4;*.mov;*.webm;*.mkv;*.avi\0"
     // SolidWorks/Parasolid import is experimental (engine routes via SolidWorks COM -> STEP).
     "SolidWorks/Parasolid (*.sldprt;*.sldasm;*.x_t;*.x_b)\0*.sldprt;*.sldasm;*.x_t;*.x_b\0"
+    "Siemens NX (*.prt)\0*.prt\0"
     "All files (*.*)\0*.*\0";
 
 // Mesh import formats that can be sewn into a solid on import (engine doc_open `as_solid`). B-rep

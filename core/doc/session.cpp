@@ -23740,7 +23740,9 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
     // the same solids (count, validity, volume) back, so a writer defect fails here rather
     // than in the recipient's AutoCAD. A DWG's solids are re-read natively; a 2D-only DWG
     // needs LibreDWG dwg2dxf, without which the check is reported as skipped.
-    if (acis_fmt) {
+    // Solid round-trip: ACIS formats re-read natively; an NX part NX itself wrote is re-read with
+    // the native NX reader, which checks NX's own file rather than the STEP it was given.
+    if (acis_fmt || fmt == "nx") {
         auto solid_stats = [](const TopoDS_Shape& shape, std::size_t* n, std::size_t* valid,
                               double* volume) {
             for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
@@ -23767,6 +23769,12 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                 for (const auto& nb : import_bodies(out, fmt))
                     if (!nb.second.IsNull()) solid_stats(nb.second, &got, &got_valid, &got_volume);
             } catch (const std::exception& e) {
+                if (fmt == "nx") {
+                    // NX wrote the part; only Chudware's reader of it is missing or failed.
+                    meta["validated"] = false;
+                    meta["validation_skipped"] = std::string("re-reading the NX part: ") + e.what();
+                    return meta;
+                }
                 throw OpError("export_failed",
                               "export_file: " + out + " failed ACIS round-trip validation: " +
                                   e.what(),
@@ -23784,7 +23792,9 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                                   std::to_string(got) + "/" + std::to_string(want) + " solids (" +
                                   std::to_string(got_valid) + " valid, volume " +
                                   std::to_string(got_volume) + " vs " + std::to_string(want_volume) +
-                                  " mm^3) — the ACIS data is malformed",
+                                  " mm^3) — " +
+                                  (fmt == "nx" ? std::string("NX did not keep every solid")
+                                               : std::string("the ACIS data is malformed")),
                               {{"path", out}, {"format", fmt}});
         }
         return meta;
@@ -24068,14 +24078,15 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         return resp;
     }
 
-    // SolidWorks / Parasolid: the most exact lane that works here (sldprt_native.h) — the
-    // part's own Parasolid body read natively, SolidWorks COM -> STEP, or the saved display
-    // tessellation (modern SLDPRT/SLDASM only).
+    // SolidWorks / Parasolid / NX: the most exact lane that works here (sldprt_native.h) — the
+    // part's own Parasolid body read natively, SolidWorks COM or NX -> STEP, or the saved
+    // display tessellation (modern SLDPRT/SLDASM only).
     std::string import_path_ = path;
     bool solidworks_tessellation = false;
     std::optional<SolidWorksSource> sw_source;
-    if (f == "sldprt" || f == "sldasm" || f == "x_t" || f == "x_b") {
-        sw_source = resolve_solidworks_source(path, f);
+    const bool nx_source = f == "nx";
+    if (f == "sldprt" || f == "sldasm" || f == "x_t" || f == "x_b" || f == "nx") {
+        sw_source = f == "nx" ? resolve_nx_source(path) : resolve_solidworks_source(path, f);
         import_path_ = sw_source->path;
         f = sw_source->format;
         solidworks_tessellation = sw_source->fidelity == "saved_display_tessellation";
@@ -24173,7 +24184,10 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         for (const std::string& n : sw_source->notes) import_warnings.push_back(n);
         resp["import_fidelity"] = sw_source->fidelity;
         resp["feature_resolved"] = false;
-        if (!sw_source->provenance.empty()) resp["solidworks_source"] = sw_source->provenance;
+        if (!sw_source->provenance.empty())
+            resp[nx_source ? "nx_source" : "solidworks_source"] = sw_source->provenance;
+        if (nx_source && f == "nx_assembly")
+            resp["component_names"] = params.value("embedded_body_names", json::array());
     }
     if (!import_warnings.empty()) resp["warnings"] = import_warnings;
     if (solidworks_tessellation) {
@@ -24276,8 +24290,9 @@ json doc_vendor_part_insert(const std::string& into, const std::string& supplier
     // Same SolidWorks / Parasolid lane order as doc_import_file (sldprt_native.h).
     std::string import_path_ = cad_path;
     bool solidworks_tessellation = false;
-    if (fmt == "sldprt" || fmt == "sldasm" || fmt == "x_t" || fmt == "x_b") {
-        const SolidWorksSource sw = resolve_solidworks_source(cad_path, fmt);
+    if (fmt == "sldprt" || fmt == "sldasm" || fmt == "x_t" || fmt == "x_b" || fmt == "nx") {
+        const SolidWorksSource sw =
+            fmt == "nx" ? resolve_nx_source(cad_path) : resolve_solidworks_source(cad_path, fmt);
         import_path_ = sw.path;
         fmt = sw.format;
         solidworks_tessellation = sw.fidelity == "saved_display_tessellation";

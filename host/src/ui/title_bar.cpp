@@ -580,6 +580,10 @@ struct FilMenuDrawer {
             if (ImGui::MenuItem("BREP (.brep)...")) st.requestExportFormat = "brep";
             if (ImGui::MenuItem("ACIS SAT (.sat)...")) st.requestExportFormat = "sat";
             if (ImGui::MenuItem("OpenSCAD source (.scad)...")) st.requestExportFormat = "scad";
+            // Written by an installed Siemens NX (core sldprt_native.h nx_save_part_from_step).
+            if (ImGui::MenuItem("Siemens NX part (.prt)...")) st.requestExportFormat = "nx";
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Needs Siemens NX on this computer; without it, export STEP");
             ImGui::Separator();
             if (ImGui::MenuItem("STL (.stl)..."))   openMeshExport("stl");
             if (ImGui::MenuItem("OBJ (.obj)..."))   openMeshExport("obj");

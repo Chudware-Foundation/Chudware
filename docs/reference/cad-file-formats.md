@@ -233,13 +233,13 @@ transaction. See `contracts/doc_ops.md` §36 and `cad_guide('scad')`.
 | `.sldasm` | SolidWorks COM: component feature trees (exact solids where a part cannot be rebuilt); then COM → STEP; then the saved display tessellation | assembly doc / `solidworks_com_step` / `saved_display_tessellation` |
 
 The native reader is the vendored [sldprt](https://github.com/blussyya/solidworks-converters)
-converter (`vendor/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`, upstream files
-unmodified), run out of process by `vendor/sldprt/chudware_driver.js`. The JavaScript runtime is
+converter (`vendor/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`; upstream files are
+unmodified except the marked Parasolid node layouts in `src/parasolid/xt.js`), run out of process by `vendor/sldprt/chudware_driver.js`. The JavaScript runtime is
 found in this order: `CHUDWARE_JS_RUNTIME` (a node or bun executable), `CHUDWARE_OMP_BIN` or the
 user's official `omp` install (`PI_INSTALL_DIR`, `%LOCALAPPDATA%\omp` or `~/.local/bin`; run with
 `BUN_BE_BUN=1`), then `node`, `bun`, `omp` on `PATH`. The
 converter tree is `CHUDWARE_SLDPRT_ROOT`, `<exe dir>/sldprt` (staged by the host build and every
-release package), or the checkout's `vendor/sldprt`. `CHUDWARE_SLDPRT_TIMEOUT_S` (default 300)
+release package), or the checkout's `vendor/sldprt`. `CHUDWARE_SLDPRT_TIMEOUT_S` (default 300, 1800 for an NX `.prt`)
 bounds a conversion. Every lane skipped is named in the reply's `warnings`; `solidworks_source`
 records the saving release and the surface census.
 
@@ -300,3 +300,42 @@ brings the rest in as exact solids, sub-assemblies as nested assemblies; one uns
 longer refuses the whole assembly. Every rebuilt part is checked against the volume SolidWorks
 reports for it (1e-4); a tree that rebuilds into a different solid is replaced by the exact
 solid, which SolidWorks itself writes as STEP and the component placement turns Z-up.
+
+## Siemens NX interop
+
+**Import** (`doc_import_file`, File > Open, Insert Component, `import_part`; lanes in
+`resolve_nx_source`, `core/doc/sldprt_native.cpp`). A `.prt` is first checked for NX's
+`SPLMSSTR` container; Creo/Pro/ENGINEER `.prt` files are refused with that reason.
+
+| Source | Lanes, best first | Fidelity |
+|--------|-------------------|----------|
+| NX part `.prt` | native read of the part's Parasolid transmits → exact STEP → B-rep import; then NX `run_journal` → AP242 STEP | `exact_native_brep` / `nx_journal_step` |
+| NX assembly `.prt` | native read of the component list and placements; each child `.prt` (assembly folder first, then the folder NX recorded) read natively and placed; nested sub-assemblies compose | assembly bodies, `nx_source.components` |
+
+The native reader is `vendor/sldprt/chudware_nx.js` (Chudware's own), run by the same driver and
+JavaScript runtime as the SolidWorks reader. The `UG_PART` stream holds zlib-compressed Parasolid
+transmits: the `(partition)` transmit carries every body, plain part transmits carry one, and
+`(deltas)` is undo history. Solids from the partition are preferred, then part transmits; sheet
+bodies come in only when a part has no solid. The `FastLoad/JT` display areas are reported as a
+cross-check (`nx_source.nx.display_areas_mm2`). Exact STEP is written at 0.001 mm and retried at
+0.01 mm (NX's default distance tolerance) for blends the fitter cannot hold tighter;
+`nx_source.uncertaintyMM` says which. An assembly's `ExternalReferences` stream names the child
+parts and the `UG_PART` placement frames hold each occurrence's rotation and translation. The
+assembly unit is not decoded: translations are read as millimetres (`units_assumed`). Distinct
+child parts convert in parallel driver processes. Children not found are listed in
+`nx_source.missing`; NX constraints, feature history and PMI are not read (Recon recognizes an
+editable tree for a part).
+
+The format notes came from public reverse-engineering work, with none of its code used:
+[nx2parasolid](https://github.com/Hat000/nx2parasolid) (MIT) and the cadmpeg format notes
+(CC BY 4.0). Verified against the NIST CAD models (NX 1980 and SolidWorks copies of the
+same test cases agree in volume and area); the CTC-02 ring blend, whose spine is degenerate,
+is not readable natively and needs the NX lane.
+
+**NX lane and export.** `run_journal` is found through `CHUDWARE_NX_RUN_JOURNAL`, then
+`UGII_BASE_DIR`/`UGII_ROOT_DIR`, then the Siemens install folders; `CHUDWARE_NX_TIMEOUT_S`
+(default 600) bounds a run. Import runs an NX Open journal exporting AP242 STEP
+(`StepCreator`). Export (`export_file` format `nx`, MCP `export_part(fmt="nx")`, File > Export)
+writes STEP and has NX import it into a new `.prt` (`Step242Importer`); the result is re-read
+and checked like an ACIS export. Without NX, export fails with that reason: send STEP, which NX
+opens directly.

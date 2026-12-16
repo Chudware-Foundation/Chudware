@@ -1454,7 +1454,7 @@ def _sanitize_output_path(path: str) -> str:
 
 
 _FORMAT_ALIASES = {"stp": "step", "igs": "iges", "brp": "brep", "stepplus": "step+",
-                   "stp+": "step+", "native": "step+", "drawplus": "draw+"}
+                   "stp+": "step+", "native": "step+", "drawplus": "draw+", "prt": "nx"}
 
 
 def resolve_export_format(fmt: Optional[str], path: Optional[str], formats, default: str) -> str:

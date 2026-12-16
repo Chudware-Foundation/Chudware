@@ -70,6 +70,7 @@
 #include "doc/dwg.h"
 #include "doc/dwg_native.h"
 #include "doc/dxf.h"
+#include "doc/sldprt_native.h"
 #include "doc/solidworks_tessellation.h"
 
 #include <algorithm>
@@ -83,6 +84,7 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <random>
@@ -2156,7 +2158,7 @@ std::string detect_format(const std::string& path) {
         {".ply", "ply"},   {".gltf", "gltf"},{".glb", "glb"},  {".3dm", "3dm"},
         {".sldprt", "sldprt"}, {".sldasm", "sldasm"}, {".x_t", "x_t"}, {".x_b", "x_b"},
         {".dxf", "dxf"}, {".dwg", "dwg"}, {".sat", "sat"}, {".sab", "sat"},
-        {".scad", "scad"},
+        {".scad", "scad"}, {".prt", "nx"},
     };
     for (const auto& [e, f] : kMap)
         if (ext == e) return f;
@@ -2228,6 +2230,9 @@ const std::vector<FormatInfo>& format_registry() {
         {"sldasm", "SolidWorks assembly", {".sldasm"},       "proprietary", true,  false},
         {"x_t",    "Parasolid (text)",    {".x_t"},          "proprietary", true,  false},
         {"x_b",    "Parasolid (binary)",  {".x_b"},          "proprietary", true,  false},
+        // Siemens NX parts and assemblies: read without NX through resolve_nx_source
+        // (sldprt_native.h); written by an installed NX (nx_save_part_from_step).
+        {"nx",     "Siemens NX part",     {".prt"},          "proprietary", true,  true},
     };
     return kRegistry;
 }
@@ -4263,6 +4268,24 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
                           {{"format", fmt}, {"reason", "openNURBS not provisioned"}});
 #endif
         }
+        if (fmt == "nx") {
+            // NX writes the part: AP242 STEP here, then NX imports it into a new .prt.
+            const auto tmp_dir = std::filesystem::temp_directory_path() /
+                                 ("chudware-nx-export-" + std::to_string(std::chrono::steady_clock::now()
+                                                                             .time_since_epoch().count()));
+            std::error_code ec;
+            std::filesystem::create_directories(tmp_dir, ec);
+            const std::string step = (tmp_dir / "bodies.step").u8string();
+            export_bodies(bodies, step, "step", tess, provenance);
+            try {
+                nx_save_part_from_step(step, out);
+            } catch (...) {
+                std::filesystem::remove_all(tmp_dir, ec);
+                throw;
+            }
+            std::filesystem::remove_all(tmp_dir, ec);
+            return out;
+        }
         if (fmt == "sat") {
             // ACIS 7.0 text, one ACIS body per body with faces (AutoCAD ACISIN / IMPORT makes
             // one 3DSOLID each). Face-less bodies (2D profiles) have no ACIS form here.
@@ -4374,6 +4397,56 @@ TopoDS_Shape place_solidworks_body(const TopoDS_Shape& shape,
     return placed.Shape();
 }
 
+// The placed bodies of an NX assembly from the manifest resolve_nx_source wrote: each distinct
+// component STEP is read once and instanced by location. Occurrences of one part are numbered
+// "<part>", "<part>-2", ...; a component with several bodies adds "/Body<k>".
+std::vector<std::pair<std::string, TopoDS_Shape>> nx_assembly_bodies(const std::string& path) {
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+    const nlohmann::json m = nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
+    if (!m.is_object() || !m.contains("components") || !m["components"].is_array())
+        throw OpError("import_failed", "NX assembly manifest is unreadable", {{"path", path}});
+    std::map<std::string, std::vector<TopoDS_Shape>> parts;
+    std::map<std::string, int> seen;
+    std::vector<std::pair<std::string, TopoDS_Shape>> out;
+    for (const nlohmann::json& c : m["components"]) {
+        const std::string step = c.value("step", std::string());
+        auto it = parts.find(step);
+        if (it == parts.end()) {
+            std::vector<TopoDS_Shape> shapes;
+            for (auto& nb : import_bodies(step, "step")) shapes.push_back(nb.second);
+            it = parts.emplace(step, std::move(shapes)).first;
+        }
+        const auto& R = c.at("rotation");
+        const auto& t = c.at("translation");
+        const double k = c.value("scale", 1.0);
+        gp_Trsf trsf;
+        trsf.SetValues(R[0][0].get<double>() * k, R[0][1].get<double>() * k, R[0][2].get<double>() * k,
+                       t[0].get<double>(),
+                       R[1][0].get<double>() * k, R[1][1].get<double>() * k, R[1][2].get<double>() * k,
+                       t[1].get<double>(),
+                       R[2][0].get<double>() * k, R[2][1].get<double>() * k, R[2][2].get<double>() * k,
+                       t[2].get<double>());
+        std::string name = c.value("label", std::string("Component"));
+        if (const int n = ++seen[name]; n > 1) name += "-" + std::to_string(n);
+        for (std::size_t i = 0; i < it->second.size(); ++i) {
+            TopoDS_Shape placed;
+            if (std::abs(trsf.ScaleFactor() - 1.0) < 1e-12) {
+                placed = it->second[i].Moved(TopLoc_Location(trsf));
+            } else {
+                BRepBuilderAPI_Transform x(it->second[i], trsf, Standard_True);
+                if (!x.IsDone()) throw OpError("import_failed", "NX component transform failed",
+                                               {{"component", name}});
+                placed = x.Shape();
+            }
+            out.emplace_back(it->second.size() > 1 ? name + "/Body" + std::to_string(i + 1) : name,
+                             placed);
+        }
+    }
+    if (out.empty())
+        throw OpError("import_failed", "NX assembly has no readable component", {{"path", path}});
+    return out;
+}
+
 }  // namespace
 
 std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
@@ -4459,6 +4532,11 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
                 throw OpError("import_failed", "BREP reader returned failure", {{"path", path}});
             return name_bodies(split_import_bodies(shape));
         }
+        if (fmt == "nx") {
+            const SolidWorksSource src = resolve_nx_source(path);
+            return import_bodies(src.path, src.format, warnings, source_units);
+        }
+        if (fmt == "nx_assembly") return nx_assembly_bodies(path);
         if (fmt == "sldprt" || fmt == "sldasm") {
             // Portable modern-SolidWorks lane. Recover the saved display triangle strips, sew
             // each distinct component once, then instance its OCCT shape with the assembly's

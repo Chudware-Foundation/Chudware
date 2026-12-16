@@ -152,7 +152,7 @@ def _runtime_file_allowed(relative: Path) -> bool:
 # The native SolidWorks/Parasolid reader (vendor/sldprt, run by omp as Bun from
 # core/doc/sldprt_native.cpp). Its JavaScript is the one trusted script tree in the payload;
 # payload_manifest.py admits exactly this directory.
-SLDPRT_PAYLOAD = ("src", "chudware_driver.js", "chudware_provenance.js", "LICENSE", "NOTICE", "SLDPRT_ARTIFACT.lock")
+SLDPRT_PAYLOAD = ("src", "chudware_driver.js", "chudware_provenance.js", "chudware_nx.js", "LICENSE", "NOTICE", "SLDPRT_ARTIFACT.lock")
 
 
 def stage_sldprt_reader(dst: Path) -> None:
