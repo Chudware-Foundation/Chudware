@@ -67,9 +67,6 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <GC_MakeArcOfCircle.hxx>
-#include <GeomAPI_Interpolate.hxx>
-#include <Geom_BSplineCurve.hxx>
-#include <TColgp_HArray1OfPnt.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -26814,6 +26811,9 @@ json doc_sketch_drag_commit(const std::string& doc_id, const std::string& sketch
     // Build one sketch_edit_entity op per entity (patch minus "type").
     json ops = json::array();
     for (auto it = coords.begin(); it != coords.end(); ++it) {
+        // Equation curves have no movable coordinates. Their display samples
+        // are derived and are never fields of a sketch_edit_entity patch.
+        if (it.value().value("type", std::string()) == "eq_curve") continue;
         json patch = json::object();
         for (auto kit = it.value().begin(); kit != it.value().end(); ++kit)
             if (kit.key() != "type") patch[kit.key()] = kit.value();
@@ -26948,6 +26948,9 @@ json doc_sketch_exit(const std::string& doc_id, const std::string& sketch_fid,
                 std::string eid = ent["id"].get<std::string>();
                 if (!coords.contains(eid)) continue;
                 const json& c = coords[eid];
+                // Finishing an unmodified equation must not store its samples
+                // or create a spurious revision and undo step.
+                if (c.value("type", std::string()) == "eq_curve") continue;
                 for (auto kit = c.begin(); kit != c.end(); ++kit) {
                     if (kit.key() == "type") continue;
                     if (!ent.contains(kit.key()) || ent[kit.key()] != kit.value()) {
@@ -27061,28 +27064,11 @@ bool reg_build_edge(const json& ent, const chudware::geom::SketchPlane& pl, RegE
             }
             return true;
         }
-        if (t == "spline" || t == "style_spline") {
-            if (!ent.contains("points") || !ent["points"].is_array()) return false;
+        if (t == "spline" || t == "style_spline" || t == "eq_curve") {
             std::vector<Eigen::Vector2d> pts;
-            for (const json& q : ent["points"]) {
-                if (!q.is_array() || q.size() < 2) continue;
-                Eigen::Vector2d p(q[0].get<double>(), q[1].get<double>());
-                if (!pts.empty() && reg_near(pts.back(), p)) continue;
-                pts.push_back(p);
-            }
-            if (pts.size() < 2) return false;
-            const bool self_closed = pts.size() >= 4 && reg_near(pts.front(), pts.back());
-            if (self_closed) pts.pop_back();
-            const int n = static_cast<int>(pts.size());
-            Handle(TColgp_HArray1OfPnt) arr = new TColgp_HArray1OfPnt(1, n);
-            for (int i = 0; i < n; ++i) arr->SetValue(i + 1, reg_lift(pl, pts[i]));
-            GeomAPI_Interpolate interp(
-                arr, self_closed ? Standard_True : Standard_False, 1.0e-6);
-            interp.Perform();
-            if (!interp.IsDone() || interp.Curve().IsNull()) return false;
-            BRepBuilderAPI_MakeEdge mk(interp.Curve());
-            if (!mk.IsDone()) return false;
-            out.edge = mk.Edge();
+            bool self_closed = false;
+            out.edge = chudware::geom::sketch_spline_edge(ent, pl, pts, self_closed);
+            if (out.edge.IsNull()) return false;
             out.p_start = pts.front();
             out.p_end = self_closed ? pts.front() : pts.back();
             out.closed = self_closed;

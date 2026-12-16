@@ -21,6 +21,7 @@
 #include <GeomAPI_Interpolate.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
+#include <TColStd_HArray1OfReal.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
 #include <TopoDS.hxx>
@@ -167,41 +168,11 @@ bool build_edge(const nlohmann::json& ent, const SketchPlane& plane,
             out.closed = false;
             return true;
         }
-        if (t == "spline") {
-            // Through-point cubic spline. Build the OCCT edge by INTERPOLATION (the same
-            // GeomAPI_Interpolate path as curves.cpp::make_spline_wire / build123d
-            // Edge.make_spline), so a closed spline profile extrudes/revolves with the same
-            // geometry the rest of the kernel produces. The loop polygon uses the entity's
-            // own through-points (interpolation passes through every one), which is sampling-
-            // method independent and keeps area/orientation correct.
-            if (!ent.contains("points") || !ent["points"].is_array()) return false;
+        if (t == "spline" || t == "eq_curve") {
             std::vector<Eigen::Vector2d> pts2d;
-            for (const auto& q : ent["points"]) {
-                if (!q.is_array() || q.size() < 2) continue;
-                Eigen::Vector2d p(q[0].get<double>(), q[1].get<double>());
-                // Drop a point coincident with the previous one — GeomAPI_Interpolate
-                // rejects duplicate consecutive knots (and zero-length segments are noise).
-                if (!pts2d.empty() && near2(pts2d.back(), p)) continue;
-                pts2d.push_back(p);
-            }
-            if (pts2d.size() < 2) return false;
-            // A self-closing spline (first ~ last): drop the duplicate closing point and
-            // interpolate PERIODICALLY so the single edge is genuinely closed (one-edge loop,
-            // like a circle). Otherwise interpolate an open curve start->end.
-            const bool selfClosed = pts2d.size() >= 4 && near2(pts2d.front(), pts2d.back());
-            if (selfClosed) pts2d.pop_back();
-            const int np = static_cast<int>(pts2d.size());
-            Handle(TColgp_HArray1OfPnt) arr = new TColgp_HArray1OfPnt(1, np);
-            for (int i = 0; i < np; ++i)
-                arr->SetValue(i + 1, lift_pnt(plane, pts2d[i]));
-            GeomAPI_Interpolate interp(arr, selfClosed ? Standard_True : Standard_False, 1.0e-6);
-            interp.Perform();
-            if (!interp.IsDone()) return false;
-            Handle(Geom_BSplineCurve) curve = interp.Curve();
-            if (curve.IsNull()) return false;
-            BRepBuilderAPI_MakeEdge mk(curve);
-            if (!mk.IsDone()) return false;
-            out.edge = mk.Edge();
+            bool selfClosed = false;
+            out.edge = sketch_spline_edge(ent, plane, pts2d, selfClosed);
+            if (out.edge.IsNull()) return false;
             out.p_start = pts2d.front();
             out.p_end   = selfClosed ? pts2d.front() : pts2d.back();
             out.closed  = selfClosed;
@@ -286,6 +257,8 @@ void append_entity_edges(const nlohmann::json& ent, const SketchPlane& plane,
     if (parts.empty()) {
         SketchEdge se;
         if (build_edge(ent, plane, se)) out.push_back(std::move(se));
+        else if (t == "eq_curve")
+            throw std::runtime_error("equation curve could not be interpolated");
         else if (ignored && !is_non_profile_type(t) &&
                  t != "line" && t != "circle" && t != "arc" && t != "spline")
             ignored->insert(t);
@@ -594,6 +567,44 @@ TopoDS_Wire make_wire(const std::vector<TopoDS_Edge>& edges) {
 }
 
 }  // namespace
+
+TopoDS_Edge sketch_spline_edge(const nlohmann::json& entity, const SketchPlane& plane,
+                               std::vector<Eigen::Vector2d>& points, bool& closed) {
+    const bool equation = entity.at("type") == "eq_curve";
+    const auto& samples = entity.at(equation ? "samples" : "points");
+    if (!samples.is_array()) return {};
+    points.clear();
+    std::vector<double> parameters;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const auto& q = samples[i];
+        if (!q.is_array() || q.size() < 2) continue;
+        Eigen::Vector2d p(q[0].get<double>(), q[1].get<double>());
+        if (!points.empty() && near2(points.back(), p)) continue;
+        points.push_back(p);
+        if (equation) parameters.push_back(static_cast<double>(i));
+    }
+    if (points.size() < 2) return {};
+    closed = points.size() >= 4 && near2(points.front(), points.back());
+    if (closed) points.pop_back();  // periodic interpolation keeps the closing parameter
+    const int n = static_cast<int>(points.size());
+    Handle(TColgp_HArray1OfPnt) arr = new TColgp_HArray1OfPnt(1, n);
+    for (int i = 0; i < n; ++i) arr->SetValue(i + 1, lift_pnt(plane, points[i]));
+
+    // Equation samples are uniform in x or t. Preserve that parameterization
+    // even for a decreasing interval. Chord-length knots distort the integration
+    // of eccentric curves when an extrusion's mass properties are evaluated.
+    Handle(TColStd_HArray1OfReal) knots;
+    if (equation) {
+        knots = new TColStd_HArray1OfReal(1, static_cast<int>(parameters.size()));
+        for (int i = 1; i <= knots->Length(); ++i) knots->SetValue(i, parameters[i - 1]);
+    }
+    auto interp = equation ? GeomAPI_Interpolate(arr, knots, closed, kEps)
+                           : GeomAPI_Interpolate(arr, closed, kEps);
+    interp.Perform();
+    if (!interp.IsDone() || interp.Curve().IsNull()) return {};
+    BRepBuilderAPI_MakeEdge mk(interp.Curve());
+    return mk.IsDone() ? mk.Edge() : TopoDS_Edge();
+}
 
 std::vector<TopoDS_Face> faces_from_solved_sketch(
     const nlohmann::json& solved_entities, const SketchPlane& plane) {

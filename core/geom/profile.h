@@ -24,12 +24,18 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 
 #include "geom/plane.h"
 
 namespace chudware::geom {
+
+// Interpolate the edge shared by profile construction and region picking.
+// A periodic curve returns its ring of points without a duplicate endpoint.
+TopoDS_Edge sketch_spline_edge(const nlohmann::json& entity, const SketchPlane& plane,
+                               std::vector<Eigen::Vector2d>& points, bool& closed);
 
 // Build planar faces (in 3D world space, lifted onto `plane`) from solved sketch
 // entities. `solved_entities` is SketchSolution::entities (id -> param dict).

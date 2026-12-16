@@ -785,6 +785,28 @@ Handle scalar_handle(const std::vector<int>& idx) {
     return h;
 }
 
+// Equation-driven curves are fixed. Evaluate the same endpoints for handles
+// and the sampled spline, without introducing extra solver coordinates.
+std::vector<Vector2d> equation_points(const json& e, int segments) {
+    const bool explicit_y = e.contains("yx");
+    const double a = num(e.at(explicit_y ? "x1" : "t1"));
+    const double b = num(e.at(explicit_y ? "x2" : "t2"));
+    if (a == b) throw std::runtime_error("equation curve needs a nonzero parameter range");
+    std::vector<double> values;
+    values.reserve(segments + 1);
+    for (int i = 0; i < segments; ++i)
+        values.push_back(a + (b - a) * (double(i) / segments));
+    values.push_back(b);
+    using chudware::util::evaluate_curve;
+    const auto x = explicit_y ? values : evaluate_curve(e.at("xt"), "t", values);
+    const auto y = explicit_y ? evaluate_curve(e.at("yx"), "x", values)
+                              : evaluate_curve(e.at("yt"), "t", values);
+    std::vector<Vector2d> points;
+    points.reserve(values.size());
+    for (size_t i = 0; i < values.size(); ++i) points.emplace_back(x[i], y[i]);
+    return points;
+}
+
 Handle resolve_handle(const std::string& handle, const EntMap& entities,
                       const VarMap& var_map) {
     std::string eid = handle, sub;
@@ -803,6 +825,14 @@ Handle resolve_handle(const std::string& handle, const EntMap& entities,
 
     const json& ent = entities.at(eid);
     const std::string t = ent.at("type");
+    if (t == "eq_curve" && (sub == "start" || sub == "end")) {
+        const auto ends = equation_points(ent, 1);
+        const Vector2d point = sub == "start" ? ends.front() : ends.back();
+        Handle h;
+        h.val = [point](const VectorXd&) { return point; };
+        h.jac = [](const VectorXd&) { return MatrixXd(2, 0); };
+        return h;
+    }
     const std::vector<int>& vidx = var_map.at(eid);
     // Zero solver vars means the entity's allocation FAILED upstream (the solve loop
     // registers an empty vector to stay forward-tolerant). Every branch below indexes
@@ -3086,6 +3116,22 @@ json extract_entities(const VectorXd& x, const json& entities_list,
             json pts = json::array();
             for (int i = 0; i < n; ++i) pts.push_back({g(2 * i), g(2 * i + 1)});
             o["points"] = pts;
+        } else if (t == "eq_curve") {
+            o = e;
+            try {
+                const auto points = equation_points(e, 128);
+                bool distinct = false;
+                json samples = json::array();
+                for (const auto& p : points) {
+                    if (!p.allFinite()) throw std::runtime_error("non-finite coordinate");
+                    if ((p - points.front()).norm() > 1e-6) distinct = true;
+                    samples.push_back({p.x(), p.y()});
+                }
+                if (!distinct) throw std::runtime_error("all samples coincide");
+                o["samples"] = std::move(samples);
+            } catch (const std::exception& error) {
+                throw std::runtime_error("equation curve " + id + ": " + error.what());
+            }
         } else if (t == "text") {
             o["p"] = {g(0), g(1)};
         } else {
@@ -3137,7 +3183,8 @@ std::map<std::string, std::string> compute_statuses(
     const std::map<std::string, std::vector<int>>& tag_vars) {
     std::map<std::string, std::string> statuses;
     if (J.rows() == 0 || n_vars == 0) {
-        for (const auto& e : entities_list) statuses[jid(e)] = "under";
+        for (const auto& e : entities_list)
+            statuses[jid(e)] = e.value("type", std::string()) == "eq_curve" ? "full" : "under";
         return statuses;
     }
     const VectorXd null_proj = nullspace_projection(J);
@@ -3198,6 +3245,10 @@ std::optional<Vector2d> handle_point(const std::string& handle, const json& coor
     std::string et = ent.value("type", std::string());
     auto as_pt = [](const json& a) { return Vector2d(num(a[0]), num(a[1])); };
     if (et == "point") return as_pt(ent.at("p"));
+    if (et == "eq_curve" && (sub == "start" || sub == "end")) {
+        const auto ends = equation_points(ent, 1);
+        return sub == "start" ? ends.front() : ends.back();
+    }
     if (et == "line") {
         if (!has_sub || sub == "p1" || sub == "start") return as_pt(ent.at("p1"));
         if (sub == "p2" || sub == "end") return as_pt(ent.at("p2"));

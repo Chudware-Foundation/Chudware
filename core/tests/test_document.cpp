@@ -11274,6 +11274,37 @@ const json& dogfood_entity(const json& overview, const std::string& id) {
 }
 }  // namespace
 
+TEST_CASE("equation curves give the same region and extruded volume") {
+    using namespace chudware::doc;
+    json curve{{"id", "e1"}, {"type", "eq_curve"}, {"construction", false}};
+    json entities = json::array();
+    double area = 36 * PI;
+    SUBCASE("parametric ellipse preserves the sampling parameter") {
+        curve.update({{"xt", "12*cos(t)"}, {"yt", "3*sin(t)"}, {"t1", 0.0}, {"t2", 2 * PI}});
+    }
+    SUBCASE("explicit parabola and chord") {
+        curve.update({{"yx", "x^2/8"}, {"x1", -8.0}, {"x2", 8.0}});
+        entities.push_back(line("e2", 8, 8, -8, 8));
+        area = 256.0 / 3;
+    }
+    entities.push_back(curve);
+    DogfoodSketch d = dogfood_sketch(entities, json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 1);
+    CHECK(regions[0].at("area").get<double>() == doctest::Approx(area).epsilon(1e-6));
+    const json profile = {{"kind", "region"}, {"sketch", d.sketch}};
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * area).epsilon(1e-6));
+    doc_close(d.doc);
+}
+
 TEST_CASE("sketch probe uses a feature id without disturbing another active sketch") {
     using namespace chudware::doc;
     DogfoodSketch d = dogfood_sketch(json::array({line("e1", 0, 0, 10, 0)}), json::array());

@@ -8198,7 +8198,7 @@ void uxQualityTick(AppState& st) {
                 {"fillet_reopen", 3500},
                 {"thread_autosize", 3600}, {"surface_through_all", 3700},
                 {"presented_motion", 3800}, {"sketch2d_cancel", 3900},
-                {"equation_rejection", 4000}, {"study_identity", 4100},
+                {"equation_rejection", 4000}, {"equation_curve", 4050}, {"study_identity", 4100},
                 {"sketch3d_cancel", 4200}, {"sketch3d_foreign", 4250},
                 {"study_lifecycle", 4300}, {"feature_rejection", 4400},
                 {"flatten_rejection", 4500}, {"assembly_failed_component", 4600},
@@ -10746,7 +10746,66 @@ void uxQualityTick(AppState& st) {
     }
     case 4008:
         st.showEquations = false;
-        uxRegressionDone("equation_rejection", 4100); return;
+        uxRegressionDone("equation_rejection", 4050); return;
+    case 4050: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("curve_new_part", st.docMirror.newPart(st.worker, error), {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        st.yaw = 35; st.pitch = 24;
+        s.feature = st.sketchMode->createSketchOnPlane(st, "plane.top");
+        if (!uxCheck("curve_sketch", !s.feature.empty() && st.sketchMode->active(), {})) return;
+        uxNext(4051, 4); return;
+    }
+    case 4051:
+        if (!uxCheck("curve_tool", st.sketchMode->onRibbonCommand(st, "sk_spline_equation"), {})) return;
+        uxNext(4052, 4); return;
+    case 4052:
+        shoot("equation_curve_dialog");
+        uxNext(4058); return;
+    case 4058:
+        if (uxClick("Circle", "##SketchEqCurve")) uxNext(4053, 3);
+        return;
+    case 4053:
+        if (uxClick("OK", "##SketchEqCurve")) uxNext(4054, 6);
+        return;
+    case 4054: {
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        nlohmann::json result;
+        const bool queried = st.worker.call("doc_sketch_regions",
+            {{"doc_id", st.docMirror.docId()}, {"sketch", s.feature}}, result, error);
+        if (!uxCheck("curve_closed", queried && result.contains("regions") &&
+                     result["regions"].size() == 1 &&
+                     std::abs(result["regions"][0].value("area", 0.0) - 25.0 * std::acos(-1.0)) < 0.001,
+                     {{"error", error}, {"status", st.sketchMode->statusLine()},
+                      {"tree", st.docMirror.tree()}})) return;
+        shoot("equation_curve_sketch");
+        uxNext(4055); return;
+    }
+    case 4055:
+        st.sketchMode->exitSketch(st, true);
+        uxNext(4056, 4); return;
+    case 4056: {
+        if (ui::cameraAnimating() || st.rpc.busy() || st.rebuildsInFlight) return;
+        const auto profile = nlohmann::json::array({{{"kind", "region"}, {"sketch", s.feature}}});
+        const auto solid = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+                {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+                {"refs", {{"profile", profile}}}}}}
+        }));
+        if (!uxCheck("curve_extrude", solid.ok && !solid.aicm_path.empty() &&
+                     st.loadDocMesh(solid.aicm_path, error),
+                     {{"error", solid.error_message}, {"mesh_error", error}})) return;
+        uxNext(4057, 8); return;
+    }
+    case 4057: {
+        const auto mass = uxMass(st);
+        if (!uxCheck("curve_volume", uxSolid(mass) && mass.value("body_count", 0) == 1 &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 125.0 * std::acos(-1.0)) < 0.005,
+                     {{"mass", mass}})) return;
+        uxRegressionDone("equation_curve", 4100); return;
+    }
     case 4100:
         st.shotWorkspacePin = -1;
         st.activeWorkspace = AppState::Workspace::Model;

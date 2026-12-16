@@ -285,6 +285,42 @@ TEST_CASE("a failed drag preserves the sketch entities (never wipes the overlay)
         "a failed drag must still carry entities so the sketch is not wiped: " << drag.dump());
 }
 
+TEST_CASE("equation curve samples stay transient when finishing or dragging a neighbor") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "EquationDrag").at("doc_id");
+    const json curve{{"id", "e1"}, {"type", "eq_curve"}, {"construction", false},
+                     {"xt", "5*cos(t)"}, {"yt", "5*sin(t)"}, {"t1", 0.0}, {"t2", 2 * std::acos(-1.0)}};
+    const json point{{"id", "e2"}, {"type", "point"}, {"construction", true}, {"p", {1, 2}}};
+    const json built = doc_apply_ops(doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "S"},
+            {"params", {{"entities", json::array({curve, point})}, {"constraints", json::array()}}},
+            {"refs", {{"plane", "plane.top"}}}}}}
+    }), false);
+    const std::string fid = built.at("id_map").at("$0");
+    const json enter = doc_sketch_enter(doc, fid);
+    const auto token = enter.at("session_id").get<std::uint64_t>();
+    REQUIRE(enter.at("entities")[0].at("samples").size() > 2);
+    long revision = enter.at("revision");
+    json expected = point.at("p");
+    SUBCASE("finish without editing") {}
+    SUBCASE("drag a construction point") {
+        expected = json::array({3, 4});
+        const json drag = doc_sketch_drag(doc, fid, "e2.p", expected, json(), token);
+        REQUIRE(drag.at("entities")[0].at("samples") == enter.at("entities")[0].at("samples"));
+        revision = doc_sketch_drag_commit(doc, fid, revision, token).at("revision").get<long>();
+        CHECK(revision > enter.at("revision").get<long>());
+    }
+    doc_sketch_exit(doc, fid, revision, token);
+    const json saved = doc_tree(doc);
+    CHECK(saved.at("revision") == revision);
+    const auto& entities = saved.at("tree").at("features")[0].at("params").at("entities");
+    CHECK(entities[0] == curve);
+    for (int i = 0; i < 2; ++i)
+        CHECK(entities[1].at("p")[i].get<double>() ==
+              doctest::Approx(expected[i].get<double>()).epsilon(1e-12));
+    doc_close(doc);
+}
+
 TEST_CASE("guarded sketch preview preserves foreign edits and undo history") {
     using namespace chudware::doc;
     const std::string doc_id = doc_new("part", "GuardedSketch").at("doc_id");

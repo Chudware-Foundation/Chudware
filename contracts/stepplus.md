@@ -530,3 +530,10 @@ assembly's folder with POSIX separators whenever the two share a folder
 save. Only a source on another drive, or one whose sole common ancestor is the filesystem
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
+
+## 30. Equation-driven sketch profiles (additive)
+
+The geometry key is `chudware-geomcache/26` with the OCCT version from §29.
+Earlier builds could cache a valid solid with a missing equation-driven
+cutout. An engine key mismatch rebuilds the original expressions and
+profile from the document. The saved sketch needs no schema migration.

@@ -16,6 +16,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace chudware::util {
 
@@ -30,5 +31,10 @@ class ExprError : public std::runtime_error {
 // Evaluate one expression against an environment of resolved variable names.
 // Throws ExprError on any failure. Matches engine/doc/equations.evaluate().
 double evaluate(const std::string& expr, const std::map<std::string, double>& env);
+
+// The 2D equation-curve grammar uses radians, one parameter (t or x) and
+// constants pi and e. Tokenize once for the full set of sample parameters.
+std::vector<double> evaluate_curve(const std::string& expr, const std::string& parameter,
+                                   const std::vector<double>& values);
 
 }  // namespace chudware::util

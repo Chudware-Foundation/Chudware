@@ -119,7 +119,7 @@ struct SketchEntity {
     bool ccw = true;
     float width = 0;                        // slot/arc_slot
     float rx = 0, ry = 0, rot = 0;          // ellipse (rot in degrees)
-    std::vector<ImVec2> pts;                // spline solved through-points
+    std::vector<ImVec2> pts;                // spline through-points, poles or fixed equation samples
     // Curve cache lives with the entity; source equality guards hash collisions.
     mutable uint64_t splineHash = 0;
     mutable std::vector<ImVec2> splineControls, splineSamples;
@@ -332,7 +332,7 @@ private:
     void applyEnterResult(const nlohmann::json& res);
     void resolve(AppState& st);                 // sketch_solve -> refresh entities/statuses
     void commitDrag(AppState& st);              // sketch_drag_commit -> rebuild mesh
-    void addEntity(AppState& st, const nlohmann::json& entity, const nlohmann::json& constraints);
+    bool addEntity(AppState& st, const nlohmann::json& entity, const nlohmann::json& constraints);
     // Translate a stored snap handle (toolSnaps_ encoding) into the geometric constraint it
     // implies and append it to `cs`. `pt` is a "$self.<sub>" point handle on the new entity
     // (e.g. "$self.center"/"$self.start"). Plain handle -> coincident; "mid:" -> midpoint;
@@ -997,11 +997,10 @@ private:
     // parameter range. OK emits {"type":"eq_curve","xt":...,"yt":...,"t1":...,"t2":...,
     // "construction":false}. A closed curve (e.g. cos/sin over 0..2pi) extrudes as a region.
     bool  eqPopupOpen_ = false;
-    ImVec2 eqPopupPos_{0, 0};
     char   eqXt_[128] = "5*cos(t)";
     char   eqYt_[128] = "5*sin(t)";
-    float  eqT1_ = 0.0f;
-    float  eqT2_ = 6.2831853f;
+    double eqT1_ = 0.0;
+    double eqT2_ = 6.283185307179586;
     bool   eqFocus_ = false;           // request keyboard focus on the x(t) field next frame
     void   drawEqCurvePopup(AppState& st, bool& escHandled);
 
