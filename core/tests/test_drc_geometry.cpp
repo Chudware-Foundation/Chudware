@@ -1030,6 +1030,7 @@ TEST_CASE("a pour keeps clear of copper kept from KiCad") {
     kicad_zone["filled_polys"] = json::array({{{1, 1}, {6, 1}, {6, 6}, {1, 6}}});
     auto ours = zone("z2", "VCC", 3, 3, 9, 9);
     ours["priority"] = 1;
+    ours["filled_polys"] = json::array();
     b["zones"] = json::array({kicad_zone, ours});
     const json poured = fill_zones(b, 0.1, true);
     CHECK(poured["zones"][0] == kicad_zone);
@@ -1037,4 +1038,23 @@ TEST_CASE("a pour keeps clear of copper kept from KiCad") {
     CHECK_FALSE(filled_at(poured["zones"][1]["filled_polys"], 5.05, 5.05));
     CHECK_FALSE(has_rule(run_drc(poured), "zone_clearance"));
     CHECK(zone_short(poured).empty());
+}
+
+TEST_CASE("a raised priority is named, and zones without a net are left alone") {
+    json b = board();
+    b["nets"] = json::array({{{"name", "GND"}, {"class", "default"}}, {{"name", "VCC"}, {"class", "default"}}});
+    b["zones"] = json::array({zone("z1", "VCC", 3, 3, 7, 7), zone("z2", "GND", 0, 0, 10, 10)});
+    b["zones"][1]["net"] = nullptr;
+    const json add = {{"op", "pcb_add_zone"}, {"net", "GND"}, {"layer", "F.Cu"},
+                      {"polygon", {{0, 0}, {9, 0}, {9, 9}, {0, 9}}}};
+    json result = apply_ops(b, json::array({add}));
+    REQUIRE(result["warnings"].size() == 1);
+    CHECK(result["warnings"][0].get<std::string>().find("zone z1 (VCC, F.Cu) to 1") != std::string::npos);
+    CHECK_FALSE(result["doc"]["zones"][1].contains("priority"));
+
+    json tie = add;
+    tie["polygon"] = {{4, 4}, {5, 4}, {5, 5}, {4, 5}};
+    CHECK(apply_ops(b, json::array({tie}))["warnings"].empty());  // only its own, and it asked for none
+    tie["priority"] = 0;
+    CHECK(apply_ops(b, json::array({tie}))["warnings"].size() == 1);
 }

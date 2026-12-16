@@ -694,7 +694,7 @@ json fill_zone(const json& board, const json& zone, double resolution) {
     return mask_to_polygons(mask, ny, nx, minx, miny, res, min_cells);
 }
 
-json fill_zones(const json& board, double resolution, bool keep_kicad) {
+json fill_zones(const json& board, double resolution, bool keep_filled) {
     json out = board;  // deep copy
     if (!schema::is_board(out)) return out;
     std::set<std::string> cu;
@@ -704,7 +704,9 @@ json fill_zones(const json& board, double resolution, bool keep_kicad) {
         // stable for edits, serialization, and ties between equal priorities.
         std::vector<json*> order;
         for (auto& zone : out["zones"]) {
-            if (keep_kicad && zone.contains("kicad_extra")) continue;
+            if (keep_filled && (zone.contains("kicad_extra") ||
+                                !zone.value("filled_polys", json::array()).empty()))
+                continue;
             zone["filled_polys"] = json::array();
             if (cu.count(zone.value("layer", ""))) order.push_back(&zone);
         }
@@ -716,13 +718,16 @@ json fill_zones(const json& board, double resolution, bool keep_kicad) {
     return out;
 }
 
-void settle_zone_priority(json& board, const std::string& zone_id) {
+std::vector<std::string> settle_zone_priority(json& board, const std::string& zone_id) {
     struct Item {
         json* zone;
         double before, priority, area, x0, y0, x1, y1;
     };
     std::vector<Item> items;
+    std::vector<std::string> raised;
     for (auto& zone : board["zones"]) {
+        const json net = zone.value("net", json());
+        if (!net.is_string() || net == "") continue;
         const auto poly = json_to_poly(zone.value("polygon", json::array()));
         Item item{&zone, zone.value("priority", 0.0), zone.value("priority", 0.0),
                   std::abs(signed_area(poly)), 0, 0, 0, 0};
@@ -746,9 +751,12 @@ void settle_zone_priority(json& board, const std::string& zone_id) {
                 under.y0 <= over.y1)
                 over.priority = std::max(over.priority, under.priority + 1);
         }
-        if (over.priority != over.before && over.priority <= 2147483647)
+        if (over.priority != over.before && over.priority <= 2147483647) {
             (*over.zone)["priority"] = static_cast<int>(over.priority);
+            raised.push_back(over.zone->value("id", ""));
+        }
     }
+    return raised;
 }
 
 }  // namespace chudware::ecad

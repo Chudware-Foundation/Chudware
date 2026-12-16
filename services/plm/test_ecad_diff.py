@@ -248,6 +248,16 @@ def test_kicad_identities_survive_import_reordering():
     assert [entry["id"] for entry in diff["nets_removed"]] == ["VCC"]
 
 
+def test_each_layer_of_a_kicad_zone_is_compared():
+    def board(*filled):
+        return {"schema": "aicad.pcb/1", "zones": [
+            {"id": f"z{i}", "uuid": "plane", "layer": layer, "filled_polys": copper}
+            for i, (layer, copper) in enumerate(zip(("F.Cu", "B.Cu"), filled))]}
+    diff = ecad_diff.ecad_diff(board([1], [1]), board([2], [1]))
+    assert len(diff["zones_changed"]) == 1
+    assert not ecad_diff.ecad_diff(board([1], [1]), board([1], [1]))["zones_changed"]
+
+
 @pytest.mark.parametrize(("path", "expected"), [
     ("board.kicad_pcb", True), ("BOARD.KICAD_PCB", True),
     ("sheet.KICAD_SCH", True), ("sheet.kicad_sch.backup", False),

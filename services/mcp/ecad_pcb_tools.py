@@ -1000,6 +1000,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
         Pours of different nets on one layer may overlap: the higher ``priority`` keeps its copper
         and the other pours around it. Leave it out and the smaller pour goes on top.
+        A ``priority`` that ties with an overlapping pour is raised; ``warnings`` names each pour
+        whose priority changed.
 
         AUTO-READBACK: compact layer ASCII + findings after the zone is added. READ it before
         fill/DRC. Call render_board_ascii before declaring the board done.

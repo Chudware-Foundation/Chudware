@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#include "ecad/drc.h"
 #include "ecad/kicad.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/ops.h"
@@ -640,4 +641,129 @@ TEST_CASE("a slotted hole keeps both sizes from a library footprint to a new boa
         {"ref", "J1"}, {"pos", {5, 5}}, {"pads", fp["pads"]}}}))["doc"];
     ki::assign_uuids(board);
     CHECK(ki::write_kicad_pcb(board).find("(drill oval 0.6 1.7") != std::string::npos);
+}
+
+namespace {
+// One GND zone on `layers` with copper on each, and a rule area.
+std::string layered_board(const std::string& layers) {
+    std::string fills;
+    for (const char* layer : {"F.Cu", "In1.Cu", "In2.Cu", "B.Cu", "User.1"})
+        fills += "(filled_polygon (layer \"" + std::string(layer) +
+                 "\") (pts (xy 1 1) (xy 9 1) (xy 9 9)))";
+    return R"((kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+      (zone (net "GND") (layers )" + layers + R"() (uuid "aaaaaaaa-0000-4000-8000-000000000001") (hatch edge 0.5)
+        (connect_pads (clearance 0.3)) (min_thickness 0.25) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+        (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))) )" + fills + R"()
+      (zone (net "") (layers "F.Cu" "B.Cu") (uuid "aaaaaaaa-0000-4000-8000-000000000002")
+        (keepout (tracks allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+        (polygon (pts (xy 2 2) (xy 3 2) (xy 3 3)))))
+)";
+}
+std::size_t count(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+    return n;
+}
+json zone_layer_list(const json& board) {
+    json out = json::array();
+    for (const auto& zone : board["zones"]) out.push_back(zone["layer"]);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("a KiCad zone on several layers is read on all of them and saved as one") {
+    for (const auto& [layers, read] : std::vector<std::pair<std::string, json>>{
+             {R"("F.Cu" "B.Cu" "User.1")", {"F.Cu", "B.Cu"}},
+             {R"("F&B.Cu" "User.1")", {"F.Cu", "B.Cu"}},
+             {R"("*.Cu" "User.1")", {"F.Cu", "In1.Cu", "In2.Cu", "B.Cu"}},
+             {R"("In1.Cu" "In2.Cu" "User.1")", {"In1.Cu", "In2.Cu"}}}) {
+        CAPTURE(layers);
+        json board = ki::import_kicad_pcb(layered_board(layers));
+        CHECK(zone_layer_list(board) == read);
+        for (auto& zone : board["zones"]) {
+            CHECK(zone["filled_polys"].size() == 1);
+            zone["filled_polys"] = json::array({{{1, -2}, {8, -2}, {8, -8}}});
+        }
+        ki::assign_uuids(board);
+        const std::string saved = ki::write_kicad_pcb(board);
+        CHECK(count(saved, "(zone") == 2);
+        CHECK(count(saved, "(keepout") == 1);
+        CHECK(saved.find(layers.substr(0, layers.size() - 1)) != std::string::npos);
+        CHECK(count(saved, "(filled_polygon") == 5);  // also the copper on layers we did not read
+        const json again = ki::import_kicad_pcb(saved);
+        CHECK(zone_layer_list(again) == read);
+        for (const auto& zone : again["zones"]) CHECK(zone["filled_polys"] == board["zones"][0]["filled_polys"]);
+    }
+}
+
+TEST_CASE("editing one layer of a KiCad zone leaves the copper of the others") {
+    json board = ki::import_kicad_pcb(layered_board(R"("*.Cu" "User.1")"));
+    board["nets"].push_back({{"name", "VCC"}, {"class", "default"}});
+    json op;
+    json layers{"F.Cu", "In1.Cu", "In2.Cu", "B.Cu"};
+    int zones = 2;
+    SUBCASE("another net") {
+        op = {{"op", "pcb_edit_zone"}, {"id", "z2"}, {"net", "VCC"}};
+        layers = {"F.Cu", "In2.Cu", "B.Cu", "In1.Cu"};
+        zones = 3;
+    }
+    SUBCASE("the first layer, which the others then no longer follow") {
+        op = {{"op", "pcb_edit_zone"}, {"id", "z1"}, {"net", "VCC"}};
+        zones = 3;
+    }
+    SUBCASE("removed") {
+        op = {{"op", "pcb_delete_zone"}, {"zone", "z1"}, {"id", "z1"}};
+        layers = {"In1.Cu", "In2.Cu", "B.Cu"};
+    }
+    board = chudware::ecad::apply_ops(board, json::array({op}))["doc"];
+    ki::assign_uuids(board);
+    const std::string saved = ki::write_kicad_pcb(board);
+    CHECK(count(saved, "(zone") == zones);
+    const json again = ki::import_kicad_pcb(saved);
+    CHECK(zone_layer_list(again) == layers);
+    std::set<std::string> ids;
+    for (const auto& zone : again["zones"]) {
+        CHECK(zone["filled_polys"].empty() == (zone["net"] == "VCC"));
+        ids.insert(zone["uuid"].get<std::string>() + zone["net"].get<std::string>());
+    }
+    CHECK(ids.size() == static_cast<std::size_t>(zones - 1));
+}
+
+TEST_CASE("KiCad 10 buried vias stay buried") {
+    json board = ki::import_kicad_pcb(R"((kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+      (via buried (at 5 5) (size 0.8) (drill 0.4) (layers "In1.Cu" "In2.Cu") (net "GND") (uuid "bbbbbbbb-0000-4000-8000-000000000001"))))");
+    REQUIRE(board["vias"].size() == 1);
+    CHECK(board["vias"][0]["type"] == "buried");
+    board["vias"][0]["type"] = "through";
+    const std::string through = ki::write_kicad_pcb(board);
+    CHECK(through.find("(via buried") == std::string::npos);
+    json again = ki::import_kicad_pcb(through);
+    again["vias"][0]["type"] = "buried";
+    CHECK(ki::import_kicad_pcb(ki::write_kicad_pcb(again))["vias"][0]["type"] == "buried");
+}
+
+TEST_CASE("a buried via joins only the layers it reaches") {
+    const std::string head = R"((kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)) (via )";
+    const std::string tail = R"( (at 10 10) (size 0.8) (drill 0.4) (layers "In1.Cu" "In2.Cu") (net "GND"))
+      (segment (start 5 10) (end 10 10) (width 0.25) (layer "F.Cu") (net "GND"))
+      (segment (start 10 10) (end 15 10) (width 0.25) (layer "B.Cu") (net "GND"))
+      (segment (start 5 10.5) (end 15 10.5) (width 0.25) (layer "F.Cu") (net "VCC"))
+      (footprint "T:A" (layer "F.Cu") (at 5 10) (property "Reference" "A1")
+        (pad "1" smd circle (at 0 0) (size 0.4 0.4) (layers "F.Cu") (net "GND")))
+      (footprint "T:B" (layer "F.Cu") (at 15 10) (property "Reference" "B1")
+        (pad "1" smd circle (at 0 0) (size 0.4 0.4) (layers "B.Cu") (net "GND")))))";
+    const auto via_near_track = [](const json& board) {
+        for (const auto& item : chudware::ecad::run_drc(board))
+            if (item.dump().find("v1") != std::string::npos && item["rule"] == "clearance") return true;
+        return false;
+    };
+    const json through = ki::import_kicad_pcb(head + tail);
+    CHECK(chudware::ecad::ratsnest(through).empty());
+    CHECK(via_near_track(through));
+    const json buried = ki::import_kicad_pcb(head + "buried" + tail);
+    CHECK(chudware::ecad::ratsnest(buried).size() == 2);
+    CHECK_FALSE(via_near_track(buried));
 }

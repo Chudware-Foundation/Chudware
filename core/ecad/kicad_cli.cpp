@@ -213,6 +213,7 @@ struct Input {
     fs::path original_dir;
     bool pcb = false;
     bool staged = false;
+    json zones = json::array();  // the document's, with the ids they have in `file`
 
     explicit Input(const std::string& doc_id) {
         json info = session_file_info(doc_id, false);
@@ -253,6 +254,7 @@ struct Input {
         json doc = std::move(info["doc"]);
         kicad::assign_uuids(doc);
         if (pcb) {
+            zones = doc.value("zones", json::array());
             fs::path settings_path = file;
             settings_path.replace_extension(".kicad_pro");
             json settings{{"meta", {{"version", 1}, {"filename", text_path(settings_path.filename())}}}};
@@ -624,6 +626,29 @@ json match_kicad_fills(json zones, json filled) {
     return zones;
 }
 
+// A via dropped into a plane of another net would take that plane's net from the old fill, so
+// KiCad starts without one. Cuts every `(filled_polygon ...)` outside a string.
+std::string without_fills(const std::string& text) {
+    static const std::string key = "(filled_polygon";
+    std::string out;
+    out.reserve(text.size());
+    bool quoted = false;
+    int depth = 0;  // inside a fill
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (!quoted && !depth && text.compare(i, key.size(), key) == 0) depth = 1;
+        else if (quoted && c == '\\') {
+            if (!depth) out += c;
+            if (++i < text.size() && !depth) out += text[i];
+            continue;
+        } else if (c == '"') quoted = !quoted;
+        else if (depth && !quoted && c == '(') ++depth;
+        else if (depth && !quoted && c == ')' && --depth == 0) continue;
+        if (!depth) out += c;
+    }
+    return out;
+}
+
 json ecad_kicad_fill(const std::string& doc_id) {
     const auto& install = require_install();
     Input input(doc_id);
@@ -639,9 +664,11 @@ json ecad_kicad_fill(const std::string& doc_id) {
                                   "json", "-o", text_path(input.scratch.path / "fill.json")};
     input.define_project(args);
     args.push_back(text_path(board));
-    const json before = kicad::import_kicad_pcb(read_file(board));
+    const std::string text = read_file(board);
+    if (!input.staged) input.zones = kicad::import_kicad_pcb(text).at("zones");
+    write_text(board, without_fills(text));
     invoke(install, args);
-    return match_kicad_fills(before.at("zones"),
+    return match_kicad_fills(input.zones,
                              kicad::import_kicad_pcb(read_file(board)).at("zones"));
 }
 

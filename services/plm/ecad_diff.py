@@ -62,6 +62,8 @@ def _by_id(section: str, items: Any) -> dict[str, dict]:
             key = item.get("name")
         if not key and section == "outline":
             key = f"outline-{index + 1}"
+        if isinstance(key, str) and key in indexed and section == "zones":
+            key = f"{key}/{item.get('layer')}"  # one KiCad zone on several layers
         if isinstance(key, str) and key:
             indexed[key] = item
     return indexed
