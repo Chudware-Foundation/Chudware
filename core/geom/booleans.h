@@ -24,6 +24,7 @@
 
 #include <vector>
 
+#include <Bnd_Box.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Face.hxx>
 
@@ -67,6 +68,15 @@ struct PairSplit {
 };
 PairSplit split_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
                      bool want_b_minus_a);
+
+// A box that certainly holds `shape`, so a pair whose boxes miss cannot interfere.
+// BRepBndLib samples revolved, swept and other free-form surfaces, and its box can end
+// inside the real surface. This one bounds each face from its control points or analytic
+// extent, and planar, cylindrical, conical and extruded faces from their edges (a
+// straight line through any point of such a face meets its boundary on both sides), then
+// adds the largest tolerance. Returns false when some geometry cannot be bounded this
+// way; the caller must then treat the shape as touching everything.
+bool enclosing_box(const TopoDS_Shape& shape, Bnd_Box& box);
 
 // Merge co-planar/co-cylindrical adjacent faces sharing a domain into single faces
 // (ShapeUpgrade_UnifySameDomain). build123d runs this in its `.clean()` after every
