@@ -49,7 +49,16 @@
       <p id="sleeping-detail" class="muted"></p>
       <div class="buttons">
         <button id="resume" type="button" class="primary">Resume my workspace</button>
+        <button id="make-link" type="button" class="secondary">Open in another browser</button>
         <button id="delete-workspace" type="button" class="secondary">Delete my saved files</button>
+      </div>
+      <div id="link-box" class="link-box" hidden>
+        <label for="link">Open this link in the other browser or device within 24 hours to
+          continue this workspace there. Anyone with the link can open your files.</label>
+        <div class="buttons">
+          <input id="link" type="text" readonly spellcheck="false">
+          <button id="copy-link" type="button" class="secondary">Copy</button>
+        </div>
       </div>
     </div>
     <div id="conflict" class="conflict" hidden>
@@ -67,10 +76,11 @@
     <h2 id="before">Before you start</h2>
     <ul>
       <li><strong>Your files persist</strong>
-        <span>Your workspace is saved on the server and the same browser reopens it next time.
-        There is no total time limit; after 15 minutes without activity the workspace goes to
-        sleep (its container stops) and resuming starts it again. Download a copy of anything
-        important anyway.</span></li>
+        <span>Your workspace is saved on the server and kept until you delete it; the same
+        browser reopens it next time, and <em>Open in another browser</em> moves it to another
+        one. There is no total time limit: after 15 minutes without activity (yours or the AI
+        assistant's) the workspace goes to sleep and resuming starts it again with your files
+        and chats. Download a copy of anything important anyway.</span></li>
       <li><strong>Running limits</strong>
         <span>Up to <span id="max-sessions">3</span> people at a time, and each saved workspace is
         capped at 1 GiB. A workspace over the cap is put to sleep, not deleted.</span></li>

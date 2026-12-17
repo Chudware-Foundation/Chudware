@@ -76,6 +76,8 @@ def short_dir():
 # --- availability -----------------------------------------------------------------------
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the lane is a Unix socket mounted into a POSIX "
+                    "tenant cell; hostd refuses --cell on Windows")
 def test_lane_exists_only_in_a_cell_of_a_demo_container_with_a_mounted_socket(short_dir, monkeypatch):
     path = short_dir / "provider.sock"
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -90,7 +90,7 @@ if __name__ == "__main__":
 
 from mcp.server.fastmcp import FastMCP
 
-from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS
+from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS, MATERIALS
 
 # Profile selects how much scaffolding the server exposes + how prescriptive its instructions
 # are. `full` (default) is the supervised experience tuned for small local models: the long
@@ -316,7 +316,7 @@ _LITE_INSTRUCTIONS = (
     "User-opened documents receive live edits and refresh after external file rewrites "
     "unless pending human edits require conflict resolution.\n"
     "SOURCING: part_search with vendors and quantity for catalog prices, category_id=references "
-    "for standards and prints. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
+    "for standards and prints. Offer price is per piece; pack offers carry pack_qty, an unknown basis only listed_price, and price_stale flags old prices. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
     "confirms supplier terms. Never infer a quote or an order from a handoff.\n"
     "REFERENCE ACQUISITION ORDER: (1) part_search / make_standard_part for catalog and "
     "standard parts (servos, steppers, bearings, fasteners, extrusions); part_get confirms "
@@ -406,7 +406,8 @@ _FULL_INSTRUCTIONS = (
         "apply=False, refine=False) previews conservative cleanup, and explicit apply=True "
         "commits it. Refine is opt-in, editable and never flattens history "
         "(cad_guide('model_history')).\n"
-        "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
+        + MATERIALS
+        + "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
         "Explicit delegation settings govern the depth cap; absent a setting, an explicit "
         "request to use subagents can enable delegation for the turn. "
         "Pass the doc_id returned by new_part/new_assembly/import explicitly for "
@@ -513,7 +514,7 @@ _FULL_INSTRUCTIONS = (
         "Print artifacts reject symlink/hardlink aliases; temporary exports use .part, never "
         "firmware filenames. Root firmware checks include FAT trailing-dot/space aliases.\n"
         "SOURCING: part_search with vendors and quantity for catalog prices, category_id=references "
-        "for standards and prints. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
+        "for standards and prints. Offer price is per piece; pack offers carry pack_qty, an unknown basis only listed_price, and price_stale flags old prices. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
         "confirms supplier terms. Never infer a quote or an order from a handoff.\n"
         "REFERENCE ACQUISITION ORDER: (1) part_search / make_standard_part for catalog "
         "and standard parts (servos, steppers, bearings, fasteners, extrusions); "
@@ -551,7 +552,9 @@ _FULL_INSTRUCTIONS = (
         "Use before executing multi-feature parts to catch missing prerequisites.\n"
         "UNKNOWNS: batch all user questions into ONE ask_user([{id, prompt, type, default}, ...]) "
         "call with defaults for every field (cad_guide('interaction')). Prefer a native questions "
-        "array; JSON-encoded arrays/objects are decoded, while ordinary text is one text question.\n"
+        "array; JSON-encoded arrays/objects are decoded, while ordinary text is one text question. "
+        "Never call it with an empty list or placeholder text; blocking=false records the "
+        "questions and continues on their defaults without showing a form.\n"
         "BOM + COST: after placing parts, bom_rollup() → bom_price() for a costed BOM; "
         "cam_cost_estimate() for made-part cost seeds (cad_guide('sourcing'), cad_guide('cost')).\n"
         "CAM FEEDS & SPEEDS: feeds_speeds(material, tool_type, tool_dia, operation, machine=?) returns a "
@@ -633,7 +636,8 @@ _FULL_INSTRUCTIONS = (
         "(cad_guide('plm')).\n"
         "DELIVERABLES: make_report/make_presentation/make_workbook build real office files "
         "(cad_guide('deliverables')). RESEARCH: research_web_search/research_fetch_page "
-        "for missing specs/datasheets, never recall a load-bearing number from memory.\n"
+        "for missing specs/datasheets/prices (tier='pricing' for a vendor page), never "
+        "recall a load-bearing number or a price from memory.\n"
         "DESIGN LEDGER: ledger_get(run_id, budget_tokens) / ledger_note(run_id, kind, "
         "payload) persist mission state (brief, decisions, dimensions, requirements, questions, "
         "stage_log, artifacts) across role handoffs — the anti-context-loss mechanism for "

@@ -504,6 +504,24 @@ conversion, tax, shipping, pack rounding or availability guarantee is implied.
 An explicit CSV of registered adapter keys targets only those suppliers,
 intersected with an explicit category's routes.
 
+### 11.1 Pack prices and price age (additive)
+
+A sourcing row or browser hit may carry `price_basis`: `unit`, `pack` or
+`unknown`, with `listed_price` (the figure as shown). `pack` adds `pack_qty`
+(an integer above 1) and `pack_price`; `price` is then `pack_price /
+pack_qty`. McMaster, Grainger and Fastenal mark a price per piece only when
+the page says "each" or names the pack size; any other figure is `unknown`
+and has no `price` or `ext_price`. For a pack offer the projection adds
+`price_basis`, `pack_qty`, `pack_price` and `packs`, and `ext_price` is whole
+packs times `pack_price`, which overrides the "no pack rounding" note in §11
+for these offers. An `unknown` offer adds `price_basis` and `listed_price`.
+
+A browser price is dated by the oldest page it was read from, including a
+page served from the page cache. When `fetched_ts` (ISO-8601 or epoch
+seconds) is present the projection adds `price_age_s` and `price_stale`,
+true after one hour. The GUI details text states the pack, an unknown basis
+and when the price was read, warning when it is stale.
+
 ## 12. Reference records (additive)
 
 The reference domain uses the same index with geometry_ref=null, no sourcing

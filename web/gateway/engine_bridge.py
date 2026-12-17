@@ -237,13 +237,16 @@ def _publish_mesh(principal, value, docs, inherited_doc=""):
 
 
 class _Bridge:
-    """One admitted /engine connection: its slot, last browser activity and eviction flag."""
+    """One admitted /engine connection: its slot, last browser activity, requests in flight and eviction flag."""
 
     def __init__(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.evicted = asyncio.Event()
         self.last_active = time.monotonic()
         self.evicting = False
+        # Requests forwarded to the cell and not yet answered. An agent turn keeps one in
+        # flight for its whole run while the browser sends nothing on that socket.
+        self.in_flight = 0
 
     def touch(self) -> None:
         self.last_active = time.monotonic()
@@ -255,13 +258,19 @@ def active_bridge_count():
 
 
 async def _reserve_bridge() -> _Bridge | None:
-    """A slot for a new connection; when all are taken, evict the least active one.
+    """A slot for a new connection; when all are taken, evict the least active idle one.
 
     Every bridge belongs to the same operator, and the client keeps one open per tab and
     reconnects when it drops. A reconnect can arrive while its predecessor (or a tab that
-    went away without a clean close) still holds a slot, so a newcomer always wins over
-    the bridge that heard from its browser least recently. That bridge is closed with
-    4000 and its client reconnects if it is still alive.
+    went away without a clean close) still holds a slot, so a newcomer wins over the idle
+    bridge that heard from its browser least recently. That bridge is closed with 4000 and
+    its client reconnects if it is still alive.
+
+    A bridge with a request in flight is never evicted. An agent turn holds one request
+    open for its whole run and the browser sends nothing else on that socket, so it always
+    looked least active: evicting it failed the turn in the browser ("daemon connection
+    closed") while the turn kept running in the cell. When every slot is busy the
+    newcomer is refused with 4429 and retries.
     """
     deadline = time.monotonic() + _EVICT_WAIT_SECONDS
     while True:
@@ -270,7 +279,7 @@ async def _reserve_bridge() -> _Bridge | None:
                 bridge = _Bridge()
                 _bridges[id(bridge)] = bridge
                 return bridge
-            victim = min((b for b in _bridges.values() if not b.evicting),
+            victim = min((b for b in _bridges.values() if not b.evicting and not b.in_flight),
                          key=lambda b: b.last_active, default=None)
             if victim is not None:
                 victim.evicting = True
@@ -341,6 +350,7 @@ async def engine_ws(ws: WebSocket):
                         await ws.close(code=4429, reason="too many or duplicate pending requests")
                         return
                     pending[ident] = request
+                    bridge.in_flight = len(pending)
                     writer.write(json.dumps(request, separators=(",", ":"), allow_nan=False).encode() + b"\n")
                     await writer.drain()
                 except InvalidRequest as exc:
@@ -375,6 +385,7 @@ async def engine_ws(ws: WebSocket):
                         continue
                 else:
                     request = pending.pop(reply["id"], None)
+                    bridge.in_flight = len(pending)
                     if not request:
                         continue
                     inherited_doc = request["params"].get("doc_id", "")

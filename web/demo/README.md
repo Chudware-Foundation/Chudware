@@ -21,15 +21,25 @@ stranger.
 * **Queue.** At most 3 sessions run at once; everyone else waits in a FIFO queue with a
   waiting page (position, estimated wait, automatic hand-over to the app).
 * **Sessions.** No total time limit: a session in use runs indefinitely. After 15 minutes
-  idle its container stops ("sleeps") and frees the slot. There is no countdown banner in the
-  app: after the sleep it shows a "workspace asleep" panel (saying why, from `note`) with a
-  link to resume. Sleeping never deletes files.
+  idle its container stops ("sleeps") and frees the slot. Activity is the visitor's proxied
+  requests, input the app reports with `POST /demo/touch` (orbiting, typing a prompt), and
+  the in-app agent's model calls through the AI lane: a running agent turn keeps the
+  session awake for up to `AGENT_KEEPALIVE_SECONDS` (4 h) after the visitor was last active.
+  In the last `WARN_SECONDS` before a sleep the app shows a "Still there?" strip with
+  Keep working and Download your work; after the sleep it shows a "workspace asleep" panel
+  (saying why, from `note`) with a link to resume. Sleeping never deletes files.
 * **Workspaces.** Each visitor's `/work` and `/data` are a persistent directory on disk
   (`<state dir>/workspaces/<sid>/`), bind-mounted into their container. The same cookie
   resumes the same workspace in a fresh container, across sleeps, restarts and upgrades.
   Per-workspace cap 1 GiB (over it the workspace is slept, not deleted) and a 20 GiB total
   cap on brand-new workspaces (returning ones always reopen); see `config.example.env`.
-  Only the visitor (`POST /demo/workspace/delete`) or the admin can ever delete one.
+  Only the visitor (`POST /demo/workspace/delete`) or the admin can ever delete one, and
+  there is no automatic expiry: files are kept until then.
+* **Moving a workspace.** `POST /demo/workspace/link` (the waiting page's *Open in another
+  browser*) returns a signed transfer token valid 24 h; opening `/#claim=<token>` in another
+  browser posts it to `/demo/workspace/claim`, which sets that browser's cookie to the same
+  workspace. The token travels in the URL fragment, so it never reaches a server log. The
+  admin page can mint the same link for any workspace (`POST /admin/api/workspace/link`).
 * **Isolation.** Every session is its own rootless podman container running as a dedicated
   host user whose network egress is firewalled away from the LAN/tailnet (below).
 * **AI.** Free OpenRouter models plus Claude Opus/Sonnet/Haiku 5.5 on the owner's Claude API
@@ -90,8 +100,10 @@ and neither the daily nor the monthly USD budget is spent), the workspace fields
 states `sleeping` (container stopped, files on disk; `POST /demo/join` resumes) and
 `none`, returned only to a caller without a valid cookie (an in-app caller whose session
 no longer exists gets `expired`). `?wait=N` (clamped to 25)
-holds the request until the state or position changes. `warn` is true when the idle
-deadline is ≤ 5 minutes away. `eta_seconds` is a rough estimate: current
+holds the request until the state or position changes. `idle_expires_at` includes the
+agent keepalive; `warn` is true when it is ≤ `WARN_SECONDS` (5 minutes) away.
+`POST /demo/touch` (same-origin, admitted session) records activity and returns the same
+document. `eta_seconds` is a rough estimate: current
 occupants free their slot at idle sleep; visitors ahead are assumed to hold one
 for the median of recent sessions (the idle timeout until there is history).
 

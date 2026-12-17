@@ -1108,6 +1108,10 @@ void launchAgentTurn(AppState& st, const std::string& request, nlohmann::json ex
         st.statusKind = 0;
         st.livePhase = "Compacting context\xe2\x80\xa6";
     }
+    // The cell may have lost this chat's session (a restarted container): the transcript
+    // seeds the replacement session jobs.cpp then mints (issueCellAgentHandles).
+    if (kBrowserCellClient && !compaction && !cellAgentSessionHandle(st.activeConvId()).empty())
+        payload["resume_seed"] = cellResumeSeed(st.chat);
     // Single agent entry: jobs.cpp flattens this payload into `agent_admin_turn`.
     st.addLog("[..] agent turn (" + modeName + "): " + request);
     st.agentV2Running = true;

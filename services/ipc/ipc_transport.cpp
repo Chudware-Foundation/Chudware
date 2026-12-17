@@ -214,13 +214,12 @@ bool IpcConn::writeLine(const std::string& line) {
         } else if (errno == EINTR) {
             continue;
         } else {
-            // A slow/wedged peer whose recv buffer is full makes write() block;
+            // A wedged peer whose recv buffer stays full makes write() block;
             // accepted daemon sockets carry SO_SNDTIMEO so that surfaces here as
             // EAGAIN/EWOULDBLOCK instead of an unbounded hang. Either way the
             // stream is now desynced (a partial line may have gone out), so the
             // connection is dead: flag EOF (the owning client loop tears it down)
-            // and fail. This is the backstop that stops one stuck GUI from
-            // stalling event fanout to every other client — see Server fanout.
+            // and fail.
             eof_.store(true, std::memory_order_release);
             return false;
         }
@@ -333,16 +332,19 @@ IpcConn IpcListener::accept(int timeoutMs) {
     if (pr <= 0) return IpcConn();
     int c = cloexecAccept(fd_);
     if (c < 0) return IpcConn();
-    // Bound every write to this client. Without it, a client whose recv buffer
-    // fills (a busy/wedged GUI under a heavy multi-agent event stream) makes the
-    // daemon's write() block forever — and event fanout runs on the acting
-    // client's dispatch thread and on the accept loop (tick flush), so ONE stuck
-    // consumer could stall the whole daemon. On timeout the write fails
-    // (EAGAIN) and the connection is dropped. Configurable; 0 disables.
+    // Bound every write to this client. hostd writes each connection from its own outbox
+    // writer thread (core/hostd/conn_outbox.h), so a slow reader only delays itself, its
+    // unread events are capped by CHUDWARE_HOSTD_EVENT_BACKLOG_MB, and shutdown() wakes a
+    // blocked write. This bound is only the backstop for a peer that has stopped reading
+    // entirely: on timeout the write fails (EAGAIN) and the connection is dropped. It must
+    // not fire on a reader that is merely slow for a while. A browser's turn socket goes
+    // through the web gateway and the browser's main thread, which can stall for well over
+    // 10 s (the old default) during a long turn; dropping it there disconnected the turn's
+    // request and the GUI reported a live turn as failed. Configurable; 0 disables.
     static const int sndTimeoutS = [] {
         if (const char* s = std::getenv("CHUDWARE_HOSTD_WRITE_TIMEOUT_S"); s && *s)
             return std::max(0, std::atoi(s));
-        return 10;  // headroom for a merely-busy GUI; a dropped client reconnects
+        return 300;
     }();
     if (sndTimeoutS > 0) {
         struct timeval tv{sndTimeoutS, 0};
