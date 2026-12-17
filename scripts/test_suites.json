@@ -405,6 +405,7 @@
       "services/dfam",
       "services/manufacturing",
       "services/mcp/test_cam_audit.py",
+      "services/mcp/test_cam_nest.py",
       "services/mcp/test_cam_setup_sheet_enrichment.py",
       "services/mcp/test_cam_tools.py",
       "services/mcp/test_dfm_reinforce.py",

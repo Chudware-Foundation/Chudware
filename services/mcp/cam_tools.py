@@ -302,7 +302,7 @@ def _resolve_extract_kind(value: Any) -> str:
 
 #: Geometry containers `cam_add_operation` forwards to the engine. An operation whose
 #: geometry dict carries ONLY empty ones cannot generate a single move.
-_GEOMETRY_SLOTS = ("regions", "contours", "points", "profile", "mesh")
+_GEOMETRY_SLOTS = ("regions", "contours", "open_paths", "points", "profile", "mesh")
 
 
 def _current_part_step() -> Optional[str]:
@@ -787,7 +787,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         bore2d|engrave|adaptive2d|drill|thread_mill|parallel3d|contour3d|scallop3d|pencil3d|
         pocket3d|adaptive_clear3d|radial3d|spiral_finish3d|turn_face|turn_rough|turn_finish|
         turn_groove|turn_thread|turn_part|turn_drill|cut2d|probe (cam_op_types lists all).
-        `geometry`: {regions|contours|points|profile|mesh} (use cam_extract to get it).
+        `geometry`: {regions|contours|open_paths|points|profile|mesh} (use cam_extract to get it;
+        cam_nest for nested cut2d sheets).
         `heights`: {clearance,retract,top,bottom}, absolute Z in PART coordinates, like the stock
         and the cam_extract geometry: an 8 mm pocket in a part whose top is Z20 is top=20,
         bottom=12, retract=25, clearance=35, wherever the WCS origin is. `params`: any extra op fields (stepover,
@@ -834,7 +835,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
             r = _apply([o])
             r["op_id"] = r.get("id_map", {}).get("_o")
             stats = r.get("job_stats") or {}
-            geo_kinds = sorted(k for k in ("regions", "contours", "points", "profile", "mesh")
+            geo_kinds = sorted(k for k in _GEOMETRY_SLOTS
                                 if geometry and geometry.get(k)) if geometry else []
             r["changes"] = (f"{type} operation added (tool #{tool_number}"
                              + (f", geometry={'+'.join(geo_kinds)}" if geo_kinds else "")
@@ -1091,6 +1092,71 @@ def register_cam_tools(mcp: FastMCP) -> None:
                                  f"{stats['tools']} tool(s), {stats['operations']} operation(s))")
             else:
                 r["changes"] = f"opened CAM job from {in_path}"
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    # ------------------------------------------------------------------ sheet nesting
+    @mcp.tool()
+    def cam_nest(sheets: list, parts: Optional[list] = None, contours: Optional[list] = None,
+                 open_paths: Optional[list] = None, quantity: int = 1, spacing: float = 0.0,
+                 margin: float = 0.0, rotation_step_deg: float = 90.0, allow_mirror: bool = False,
+                 part_in_part: bool = True, tolerance: float = 0.05, add_cut_ops: bool = False,
+                 tool_number: int = 1, setup_id: Optional[str] = None,
+                 op_params: Optional[dict] = None) -> str:
+        """True-shape nest flat parts on sheets for laser / plasma / waterjet cutting.
+
+        `sheets`: [{id?, width, height, quantity?, origin?:[x,y]} | {id?, contour:[[x,y]...]}],
+        optional `exclusions` (defect loops) per sheet; filled in order. Parts: either
+        `parts` [{id, contours:[outline, holes...], open_paths?, quantity?, rotation_step_deg?,
+        allow_mirror?}] or a plain `contours` list (every outline with its holes becomes a part,
+        `quantity` copies each; `open_paths` mark lines go with the part they lie in).
+        `spacing` is the part-to-part gap (make it >= kerf), `margin` the gap to the sheet edge,
+        `rotation_step_deg` 90 tries 0/90/180/270 (0 = keep orientation), `part_in_part` puts
+        small parts in the holes of big ones. Deterministic.
+
+        Returns placements (part, sheet, rotation, mirror, translate), per-sheet utilization,
+        used bbox and the reusable remnant right of the parts, and `unplaced` with reasons.
+        With `add_cut_ops=True` it adds one cut2d operation per sheet to the current CAM job
+        (geometry = that sheet's placed contours, comp_side left = kerf outside outlines /
+        inside holes; `op_params` merges extra op fields such as feed_rate, lead_in or extra)
+        and leaves the raw contours out of the reply."""
+        try:
+            sheets = coerce_json_or_repr(sheets)
+            params: dict = {"sheets": sheets, "spacing": spacing, "margin": margin,
+                            "rotation_step_deg": rotation_step_deg, "allow_mirror": allow_mirror,
+                            "part_in_part": part_in_part, "tolerance": tolerance}
+            if parts:
+                params["parts"] = coerce_json_or_repr(parts)
+            if contours:
+                params["contours"] = coerce_json_or_repr(contours)
+                params["quantity"] = quantity
+                if open_paths:
+                    params["open_paths"] = coerce_json_or_repr(open_paths)
+            op_params = require_mapping(op_params, "op_params", "an op-params dict") if op_params else {}
+            r = cb.call("cam_nest", params)
+            if not r.get("ok") or not add_cut_ops:
+                return _dumps(r)
+            ops = []
+            for sheet in r.get("sheets", []):
+                geometry = {"contours": sheet.get("contours", [])}
+                if sheet.get("open_paths"):
+                    geometry["open_paths"] = sheet["open_paths"]
+                op = {"type": "cut2d", "tool_number": tool_number, "comp_side": "left",
+                      "name": f"Sheet {sheet.get('index', len(ops)) + 1}", "geometry": geometry}
+                op.update(op_params)
+                o = {"op": "add_operation", "operation": op, "ref": f"_s{len(ops)}"}
+                if setup_id:
+                    o["setup_id"] = setup_id
+                ops.append(o)
+            applied = _apply(ops) if ops else {}
+            id_map = applied.get("id_map", {})
+            for i, sheet in enumerate(r.get("sheets", [])):
+                sheet.pop("contours", None)
+                sheet.pop("open_paths", None)
+                sheet["op_id"] = id_map.get(f"_s{i}")
+            r["job_stats"] = applied.get("job_stats")
+            r["changes"] = f"{len(ops)} cut2d operation(s) added, one per nested sheet"
             return _dumps(r)
         except Exception as e:  # noqa: BLE001
             return _err(e)
