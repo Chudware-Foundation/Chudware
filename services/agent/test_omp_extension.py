@@ -738,7 +738,7 @@ def _run_extension_fixture(tmp_path, binary, docs_mode):
         "OMP_SCHEMA_CAD_EXTENSION": str(repo / "services" / "agent" / "omp_extension.ts"),
     })
     completed = subprocess.run([sys.executable, "-c", _RUNNER], cwd=tmp_path,
-                               env=environment, capture_output=True, text=True,
+                               env=environment, capture_output=True, encoding="utf-8", errors="replace",
                                check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     return json.loads(completed.stdout)
@@ -1170,7 +1170,7 @@ def test_installed_omp_restores_mounted_devices_in_new_worker(tmp_path):
 
     def run_worker(**extra):
         completed = subprocess.run([sys.executable, "-c", _RESUME_RUNNER], cwd=tmp_path,
-                                   env={**environment, **extra}, capture_output=True, text=True,
+                                   env={**environment, **extra}, capture_output=True, encoding="utf-8", errors="replace",
                                    check=False, timeout=150)
         assert completed.returncode == 0, completed.stderr + completed.stdout
         return json.loads(completed.stdout)
@@ -1232,7 +1232,7 @@ def test_official_omp_automatic_compaction_never_runs_snapcompact(tmp_path):
         "ANTHROPIC_API_KEY": "placeholder",  # the runtime needs a selectable model to start
     })
     completed = subprocess.run([sys.executable, "-c", _POLICY_RUNNER], cwd=tmp_path,
-                               env=environment, capture_output=True, text=True,
+                               env=environment, capture_output=True, encoding="utf-8", errors="replace",
                                check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     orders = json.loads(completed.stdout.strip().splitlines()[-1])
@@ -1364,7 +1364,7 @@ def test_official_omp_settings_round_trip_through_the_users_omp_config_and_chudw
         "ANTHROPIC_API_KEY": "placeholder",
     })
     completed = subprocess.run([sys.executable, "-c", _CONFIG_RUNNER], cwd=tmp_path,
-                               env=environment, capture_output=True, text=True,
+                               env=environment, capture_output=True, encoding="utf-8", errors="replace",
                                check=False, timeout=240)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     steps = json.loads(completed.stdout.strip().splitlines()[-1])
@@ -1645,7 +1645,7 @@ def test_official_omp_gives_the_model_a_tools_image_on_every_call_path(tmp_path)
         "OMP_IMAGE_CAD_EXTENSION": str(repo / "services" / "agent" / "omp_extension.ts"),
     })
     completed = subprocess.run([sys.executable, "-c", _IMAGE_RUNNER], cwd=tmp_path,
-                               env=environment, capture_output=True, text=True,
+                               env=environment, capture_output=True, encoding="utf-8", errors="replace",
                                check=False, timeout=540)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     report = json.loads(completed.stdout.strip().splitlines()[-1])

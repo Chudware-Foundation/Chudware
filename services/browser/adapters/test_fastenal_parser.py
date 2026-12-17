@@ -56,7 +56,9 @@ def test_fastenal_search_parses_server_rendered_cards(fastenal_mod, monkeypatch)
         "Socket Head Cap Screw")
     assert first["url"] == "https://www.fastenal.com/product/details/924835414"
     assert first["sku"] == "924835414"
-    assert first["price"] == 19.83
+    # "$19.83 / package of 100" is a pack price: totalled per piece, pack kept.
+    assert (first["price"], first["pack_qty"], first["pack_price"]) == (0.1983, 100, 19.83)
+    assert first["price_basis"] == "pack"
     assert first["currency"] == "USD"
     assert first["kind"] == "product"
     assert first["thumbnail"] == "https://img4.fastenal.com/infp360pmm/derivates/2/001/243/159/0135931.jpg"
@@ -66,7 +68,7 @@ def test_fastenal_search_parses_server_rendered_cards(fastenal_mod, monkeypatch)
     assert second["sku"] == "M42510040A20000"
     assert second["url"].endswith("/product/details/M42510040A20000")
     assert "Flat Head Socket Cap Screw" in second["title"]
-    assert second["price"] == 0.19
+    assert (second["price"], second["price_basis"]) == (0.19, "unit")
     assert second["thumbnail"] and second["thumbnail"] != first["thumbnail"]
 
 

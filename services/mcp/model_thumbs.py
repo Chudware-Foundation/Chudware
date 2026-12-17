@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from services import file_lock
+
 from .model_card import EXCHANGE_3D_FORMATS, contents_text, dims_text
 
 SHEET_COLS = 4
@@ -134,7 +136,7 @@ def _render_mesh(card: dict[str, Any], out: Path) -> None:
         return
     from services.sim.tessellate import read_aicm
 
-    with zipfile.ZipFile(card["file"]) as zf:
+    with file_lock.open_shared(card["file"]) as stream, zipfile.ZipFile(stream) as zf:
         if "cache.aicm" not in zf.namelist():
             raise ValueError("no cached mesh in the file")
         raw = zf.read("cache.aicm")

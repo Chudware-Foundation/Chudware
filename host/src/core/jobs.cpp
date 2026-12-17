@@ -53,13 +53,11 @@ bool opaqueHandle(const nlohmann::json& value) {
 bool mintCellAgentHandles(WorkerClient& worker, const std::shared_ptr<JobState>& job,
                           AgentJobRpcRoute& route, std::string& err) {
     if (!route.cell) return true;
-    nlohmann::json request = nlohmann::json::object(), reply;
-    const auto session = route.params.find("session_id");
-    if (session != route.params.end()) request["session_id"] = *session;
-    if (!worker.call("agent_handles_new", request, reply, err, 30000) ||
-        !applyCellAgentHandles(route, reply, err)) return false;
-    bindCellAgentSessionHandle(job->convId, route.params["session_id"].get<std::string>(),
-                              jsonString(route.params, "provider"));
+    const CellHandleCall call = [&worker](const nlohmann::json& request, nlohmann::json& reply,
+                                          std::string& callErr) {
+        return worker.call("agent_handles_new", request, reply, callErr, 30000);
+    };
+    if (!issueCellAgentHandles(call, route, job->convId, err)) return false;
     const auto pendingCancel = publishCellAgentRunHandle(
         *job, route.params["run_id"].get<std::string>());
     if (!pendingCancel.empty()) {
@@ -147,20 +145,75 @@ bool applyCellAgentHandles(AgentJobRpcRoute& route, const nlohmann::json& reply,
     if (!reply.is_object() || !reply.contains("ok") || reply["ok"] != true ||
         !reply.contains("run_id") || !opaqueHandle(reply["run_id"]) ||
         !reply.contains("session_id") || !opaqueHandle(reply["session_id"])) {
-        // Name the cell's own refusal (worker_lane_busy, not_found, ...), not just its absence.
-        std::string why;
-        if (reply.is_object())
-            for (const char* key : {"message", "reason", "code"}) {
-                why = jsonString(reply, key);
-                if (!why.empty()) break;
-            }
-        err = "Cell did not issue agent handles" + (why.empty() ? std::string() : ": " + why);
+        // Surface the cell's own refusal (reason, else code) rather than hiding it.
+        std::string reason = jsonString(reply, "reason");
+        if (reason.empty()) reason = jsonString(reply, "code");
+        err = reason.empty() ? "Cell did not issue agent handles"
+                             : "Cell did not issue agent handles: " + reason;
         return false;
     }
     route.params["run_id"] = reply["run_id"];
     route.params["session_id"] = reply["session_id"];
     route.params["options"]["session_id"] = reply["session_id"];
     return true;
+}
+
+bool issueCellAgentHandles(const CellHandleCall& call, AgentJobRpcRoute& route,
+                           const std::string& convId, std::string& err) {
+    nlohmann::json request = nlohmann::json::object(), reply;
+    const auto session = route.params.find("session_id");
+    if (session != route.params.end()) request["session_id"] = *session;
+    if (!call(request, reply, err)) return false;
+    if (request.contains("session_id") && jsonString(reply, "code") == "not_found") {
+        // The chat outlived the cell's session state (e.g. an idle-stopped demo container
+        // resumed on the same /work and /data): continue in a fresh session instead of
+        // refusing every later turn, and hand it the visible conversation. The binding
+        // (and its provider) is replaced only once the new session is issued.
+        route.params.erase("session_id");
+        route.params["options"].erase("session_id");
+        reply = nlohmann::json();
+        if (!call(nlohmann::json::object(), reply, err)) return false;
+        if (!route.resumeSeed.empty() && route.params.contains("request") &&
+            route.params["request"].is_string())
+            route.params["request"] =
+                route.params["request"].get<std::string>() + "\n\n" + route.resumeSeed;
+    }
+    if (!applyCellAgentHandles(route, reply, err)) return false;
+    bindCellAgentSessionHandle(convId, route.params["session_id"].get<std::string>(),
+                               jsonString(route.params, "provider"));
+    return true;
+}
+
+namespace {
+constexpr size_t kResumeSeedMaxChars = 12000;
+constexpr size_t kResumeSeedMessageMaxChars = 2000;
+}  // namespace
+
+std::string cellResumeSeed(const std::vector<ChatMsg>& chat) {
+    std::vector<const ChatMsg*> turns;
+    for (const ChatMsg& m : chat)
+        if (!m.running && !m.compactionRun && m.errKind == ERR_NONE && !m.text.empty())
+            turns.push_back(&m);
+    if (!turns.empty() && turns.back()->fromUser) turns.pop_back();
+    std::vector<std::string> lines;
+    size_t total = 0;
+    for (auto it = turns.rbegin(); it != turns.rend(); ++it) {
+        std::string text = (*it)->text;
+        if (text.size() > kResumeSeedMessageMaxChars)
+            text = text.substr(0, kResumeSeedMessageMaxChars) + " [...]";
+        std::string line = ((*it)->fromUser ? "User: " : "Assistant: ") + text;
+        if (total + line.size() > kResumeSeedMaxChars) break;
+        total += line.size();
+        lines.push_back(std::move(line));
+    }
+    if (lines.empty()) return {};
+    std::string seed =
+        "RESUMED CONVERSATION\n"
+        "- The previous agent session for this chat is no longer available, so this turn "
+        "starts a new one. The visible conversation so far, oldest first, is below for "
+        "context; ids it quotes may be stale.";
+    for (auto it = lines.rbegin(); it != lines.rend(); ++it) seed += "\n\n" + *it;
+    return seed;
 }
 std::string requestCellAgentStop(JobState& job) {
     std::lock_guard<std::mutex> lock(job.mtx);
@@ -199,9 +252,11 @@ AgentJobRpcRoute buildAgentJobRpcRoute(const std::string& request, const std::st
     route.params = {{"request", request}, {"doc_id", docId}, {"options", options}};
     if (extra.is_object()) {
         for (auto it = extra.begin(); it != extra.end(); ++it) {
-            if (it.key() != "options" && !route.params.contains(it.key()))
+            if (it.key() != "options" && it.key() != "resume_seed" &&
+                !route.params.contains(it.key()))
                 route.params[it.key()] = it.value();
         }
+        if (cell) route.resumeSeed = jsonString(extra, "resume_seed");
     }
 
     // agent_admin_turn consumes these values at the top level. Keep the options object too:
