@@ -44,6 +44,9 @@ struct Handle {
     std::vector<int> idx;
     ValFn val;
     JacFn jac;
+    // A curve end (arc, arc_slot, ellipse_arc or parabola start/end) owns no
+    // coordinates: it sits at one curve parameter, the last entry of idx.
+    bool curve_end = false;
 };
 
 using EntMap = std::map<std::string, json>;
@@ -888,6 +891,7 @@ Handle resolve_handle(const std::string& handle, const EntMap& entities,
                      0.0, 1.0, std::sin(a), r * std::cos(a) * kDeg;
                 return j;
             };
+            h.curve_end = true;
             return h;
         }
         // Rim drag handle: host pre-computes the target RADIUS (mm) into xy[0]. "<id>.rim".
@@ -905,16 +909,21 @@ Handle resolve_handle(const std::string& handle, const EntMap& entities,
         if (sub.empty() || sub == "center") return ident_point(pick(vidx, {0, 1}));
         if (sub == "start" || sub == "end") {
             int ai = (sub == "start") ? 5 : 6;
-            return derived_point(pick(vidx, {0, 1, 2, 3, 4, ai}),
-                                 ellipse_arc_pt_val, ellipse_arc_pt_jac);
+            Handle h = derived_point(pick(vidx, {0, 1, 2, 3, 4, ai}),
+                                     ellipse_arc_pt_val, ellipse_arc_pt_jac);
+            h.curve_end = true;
+            return h;
         }
     }
     if (t == "parabola") {
         if (sub.empty() || sub == "vertex") return ident_point(pick(vidx, {0, 1}));
+        if (sub == "focus") return ident_point(pick(vidx, {2, 3}));
         if (sub == "start" || sub == "end") {
             int ti = (sub == "start") ? 4 : 5;
-            return derived_point(pick(vidx, {0, 1, 2, 3, ti}),
-                                 parabola_pt_val, parabola_pt_jac);
+            Handle h = derived_point(pick(vidx, {0, 1, 2, 3, ti}),
+                                     parabola_pt_val, parabola_pt_jac);
+            h.curve_end = true;
+            return h;
         }
     }
     if (t == "conic") {
@@ -931,8 +940,10 @@ Handle resolve_handle(const std::string& handle, const EntMap& entities,
         if (sub.empty() || sub == "center") return ident_point(pick(vidx, {0, 1}));
         if (sub == "start" || sub == "end") {
             int ai = (sub == "start") ? 3 : 4;
-            return derived_point(pick(vidx, {0, 1, 2, ai}),
-                                 arc_slot_pt_val, arc_slot_pt_jac);
+            Handle h = derived_point(pick(vidx, {0, 1, 2, ai}),
+                                     arc_slot_pt_val, arc_slot_pt_jac);
+            h.curve_end = true;
+            return h;
         }
     }
     if (t == "spline" || t == "style_spline") {
@@ -3269,6 +3280,10 @@ std::optional<Vector2d> handle_point(const std::string& handle, const json& coor
             return Vector2d(cx + r * std::cos(ar), cy + r * std::sin(ar));
         }
     }
+    if (et == "parabola") {
+        if (sub == "vertex" && ent.contains("vertex")) return as_pt(ent.at("vertex"));
+        if (sub == "focus" && ent.contains("focus")) return as_pt(ent.at("focus"));
+    }
     if (et == "slot") {
         if (!has_sub || sub == "p1" || sub == "start") return as_pt(ent.at("p1"));
         if (sub == "p2" || sub == "end") return as_pt(ent.at("p2"));
@@ -4360,6 +4375,54 @@ DragComp build_drag_comp(const SketchComponent& sc, const json& env) {
     return dc;
 }
 
+// A curve end only controls its own parameter (an angle in degrees, or the
+// parabola's t). Pulling the first two handle variables toward the cursor
+// would move the centre or vertex and carry the whole curve along. Project
+// the cursor onto the curve with the shape held, and return that parameter.
+double curve_end_parameter(const Handle& h, const std::string& type, VectorXd xs,
+                           const Vector2d& target) {
+    const int k = static_cast<int>(xs.size()) - 1;
+    const double current = xs(k);
+    double p = current;
+    if (type == "parabola") {
+        const Vector2d axis(xs(2) - xs(0), xs(3) - xs(1));
+        if (axis.norm() > 1e-12)
+            p = (target - Vector2d(xs(0), xs(1))).dot(Vector2d(-axis.y(), axis.x())) / axis.norm();
+    } else {
+        Vector2d d = target - Vector2d(xs(0), xs(1));
+        if (type == "ellipse_arc") {
+            const double rot = xs(4) * kDeg;
+            const double lx = std::cos(rot) * d.x() + std::sin(rot) * d.y();
+            const double ly = -std::sin(rot) * d.x() + std::cos(rot) * d.y();
+            d = Vector2d(lx / std::max(std::abs(xs(2)), 1e-12),
+                         ly / std::max(std::abs(xs(3)), 1e-12));
+        }
+        if (d.norm() > 1e-12) {
+            p = std::atan2(d.y(), d.x()) / kDeg;
+            p = current + std::remainder(p - current, 360.0);  // keep the sweep's side
+        }
+    }
+    // Newton on the squared distance refines the guess to the closest point.
+    auto distance = [&](double value) {
+        xs(k) = value;
+        return (h.val(xs) - target).squaredNorm();
+    };
+    double best = distance(p);
+    for (int i = 0; i < 12; ++i) {
+        xs(k) = p;
+        const Vector2d r = h.val(xs) - target;
+        const Vector2d g = h.jac(xs).col(k);
+        const double gg = g.squaredNorm();
+        if (gg < 1e-18) break;
+        const double next = p - g.dot(r) / gg;
+        const double d2 = distance(next);
+        if (!std::isfinite(d2) || d2 >= best) break;
+        best = d2;
+        p = next;
+    }
+    return p;
+}
+
 json drag(const SolveState& state, const std::string& handle,
           const std::pair<double, double>& target_xy, const json& sketch,
           const json& env, const json& targets,
@@ -4487,8 +4550,48 @@ json drag(const SolveState& state, const std::string& handle,
     const json& entities_list = ctx->entities_list;
     const json& constraints_list = ctx->constraints_list;
 
+    // A curve end soft-targets only its parameter; see curve_end_parameter.
+    auto soft_target = [](System& sys, const Handle& hd, const EntMap& entities,
+                          const std::string& h, const VectorXd& current, double tx, double ty) {
+        if (hd.curve_end) {
+            VectorXd xs(hd.idx.size());
+            for (size_t i = 0; i < hd.idx.size(); ++i) xs(i) = current(hd.idx[i]);
+            const std::string type = entities.at(eid_of_handle(h)).value("type", std::string());
+            sys.soft_target(hd.idx.back(), curve_end_parameter(hd, type, xs, Vector2d(tx, ty)), 0.01);
+            return;
+        }
+        sys.soft_target(hd.idx[0], tx, 0.01);
+        if (hd.idx.size() > 1) sys.soft_target(hd.idx[1], ty, 0.01);
+    };
+
     // ---- multi-component drag path ----------------------------------------
     if (ctx->multi) {
+        // Per-entity warm start from the full state into a component's layout.
+        auto warm_start = [&](DragComp& dc) {
+            Eigen::VectorXd base = dc.sys.init_vector();
+            bool any_warm = false;
+            for (const auto& kv : dc.var_map) {
+                auto wit = state.var_map.find(kv.first);
+                if (wit == state.var_map.end()) continue;
+                if (wit->second.size() != kv.second.size()) continue;
+                if (state.x.size() < 1) continue;
+                bool ok = true;
+                for (int wi : wit->second)
+                    if (wi < 0 || wi >= state.x.size()) {
+                        ok = false;
+                        break;
+                    }
+                if (!ok) continue;
+                for (size_t i = 0; i < kv.second.size(); ++i)
+                    base(kv.second[i]) = state.x(wit->second[i]);
+                any_warm = true;
+            }
+            // Also warm from the previous frame's component solution when sizes match.
+            if (!any_warm && state.n_vars == dc.sys.n_vars() &&
+                state.x.size() == dc.sys.n_vars())
+                base = state.x;
+            return base;
+        };
         bool any_target = false;
         std::vector<std::string> rejected_handles;
         std::set<int> touched_comps;
@@ -4513,8 +4616,8 @@ json drag(const SolveState& state, const std::string& handle,
                 rejected_handles.push_back(h);
                 continue;
             }
-            dc.sys.soft_target(hd.idx[0], tx, 0.01);
-            if (hd.idx.size() > 1) dc.sys.soft_target(hd.idx[1], ty, 0.01);
+            soft_target(dc.sys, hd, dc.entities, h,
+                        hd.curve_end ? warm_start(dc) : Eigen::VectorXd(), tx, ty);
             any_target = true;
             touched_comps.insert(cit->second);
         }
@@ -4539,33 +4642,7 @@ json drag(const SolveState& state, const std::string& handle,
         const double budget_ms = 10.0;
         for (int ci : touched_comps) {
             DragComp& dc = ctx->comps[static_cast<size_t>(ci)];
-            // Per-entity warm start from the full state into this component's layout.
-            std::optional<Eigen::VectorXd> x0;
-            {
-                Eigen::VectorXd base = dc.sys.init_vector();
-                bool any_warm = false;
-                for (const auto& kv : dc.var_map) {
-                    auto wit = state.var_map.find(kv.first);
-                    if (wit == state.var_map.end()) continue;
-                    if (wit->second.size() != kv.second.size()) continue;
-                    if (state.x.size() < 1) continue;
-                    bool ok = true;
-                    for (int wi : wit->second)
-                        if (wi < 0 || wi >= state.x.size()) {
-                            ok = false;
-                            break;
-                        }
-                    if (!ok) continue;
-                    for (size_t i = 0; i < kv.second.size(); ++i)
-                        base(kv.second[i]) = state.x(wit->second[i]);
-                    any_warm = true;
-                }
-                // Also warm from the previous frame's component solution when sizes match.
-                if (!any_warm && state.n_vars == dc.sys.n_vars() &&
-                    state.x.size() == dc.sys.n_vars())
-                    base = state.x;
-                x0 = base;
-            }
+            std::optional<Eigen::VectorXd> x0 = warm_start(dc);
             auto res = dc.sys.solve(x0, 1e-10, 50, budget_ms);
             Eigen::VectorXd x = res.x;
             if (!x.allFinite()) {
@@ -4602,6 +4679,7 @@ json drag(const SolveState& state, const std::string& handle,
     // is unused -- the size>1 guard skips it).
     bool any_target = false;
     std::vector<std::string> rejected_handles;
+    const bool warm = state.n_vars == sys.n_vars() && state.x.size() == sys.n_vars();
     for (const auto& tp : target_pairs) {
         const std::string& h = tp.first;
         double tx = tp.second.first, ty = tp.second.second;
@@ -4616,8 +4694,9 @@ json drag(const SolveState& state, const std::string& handle,
             rejected_handles.push_back(h);  // zero-var virtual handle (origin)
             continue;
         }
-        sys.soft_target(hd.idx[0], tx, 0.01);
-        if (hd.idx.size() > 1) sys.soft_target(hd.idx[1], ty, 0.01);
+        soft_target(sys, hd, entities, h,
+                    hd.curve_end ? (warm ? state.x : sys.init_vector()) : Eigen::VectorXd(),
+                    tx, ty);
         any_target = true;
     }
 

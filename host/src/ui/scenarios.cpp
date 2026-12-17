@@ -11858,7 +11858,10 @@ void uxQualityTick(AppState& st) {
              {"apex",{-15,2}}, {"rho",0.5}},
             {{"id","e6"}, {"type","line"}, {"p1",{-5,-14}}, {"p2",{-25,-14}}},
             {{"id","e7"}, {"type","style_spline"}, {"points",{{5,-14},{5,-2},{25,-2},{25,-14}}}},
-            {{"id","e8"}, {"type","line"}, {"p1",{25,-14}}, {"p2",{5,-14}}}
+            {{"id","e8"}, {"type","line"}, {"p1",{25,-14}}, {"p2",{5,-14}}},
+            // An open arc whose end is dragged below.
+            {{"id","e9"}, {"type","ellipse_arc"}, {"center",{0,22}}, {"rx",8}, {"ry",4},
+             {"rot",0}, {"a0",0}, {"a1",90}}
         });
         const auto made = st.docMirror.applyOps(st.worker, nlohmann::json::array({
             {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Fitted curves"},
@@ -11872,7 +11875,8 @@ void uxQualityTick(AppState& st) {
         uxNext(4371, 12); return;
     }
     case 4371:
-        if (ui::cameraAnimating() || st.rpc.busy() || st.rebuildsInFlight) return;
+        // Background metadata (models, prompt baseline) does not affect the sketch.
+        if (ui::cameraAnimating() || st.rpc.interactionBusy() || st.rebuildsInFlight) return;
         shoot("sketch_fitted_curves");
         uxNext(4372, 1); return;
     case 4372: case 4373: case 4374: case 4375: {
@@ -11895,7 +11899,48 @@ void uxQualityTick(AppState& st) {
         st.sketchMode->clearEntitySelection();
         uxNext(s.step + 1, 1); return;
     }
-    case 4376:
+    case 4376: {
+        // Drag the open arc's end along the ellipse. Only its end angle may change.
+        const float a = 135.0f * 3.14159265f / 180.0f;
+        const float from[3] = {0, 26, 0}, to[3] = {8 * std::cos(a), 22 + 4 * std::sin(a), 0};
+        ImVec2 p0, p1;
+        if (!sceneShotPoint(st, from, p0) || !sceneShotPoint(st, to, p1)) {
+            uxCheck("fitted_drag_in_view", false, {}); return;
+        }
+        constexpr int moves = 12;
+        auto& io = ImGui::GetIO();
+        const int k = s.input.phase;
+        if (k > moves + 1 && st.rpc.interactionBusy()) {   // let the last drag sample land
+            io.AddMousePosEvent(p1.x, p1.y); return;
+        }
+        ++s.input.phase;
+        const float t = std::clamp(float(k - 1) / moves, 0.0f, 1.0f);
+        io.AddMousePosEvent(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t);
+        if (k == 1) io.AddMouseButtonEvent(0, true);
+        if (k == moves + 4) io.AddMouseButtonEvent(0, false);
+        if (k < moves + 8) return;
+        s.input.phase = 0;
+        uxNext(4377, 12); return;
+    }
+    case 4377: {
+        if (st.rpc.interactionBusy() || st.rebuildsInFlight) return;
+        nlohmann::json arc;
+        for (const auto& f : st.docMirror.tree().value("features", nlohmann::json::array()))
+            if (f.value("id", std::string()) == s.feature)
+                for (const auto& e : f.at("params").at("entities"))
+                    if (e.value("id", std::string()) == "e9") arc = e;
+        const bool moved = arc.is_object() &&
+            std::abs(arc.at("center")[0].get<double>()) < 1e-6 &&
+            std::abs(arc.at("center")[1].get<double>() - 22) < 1e-6 &&
+            std::abs(arc.at("rx").get<double>() - 8) < 1e-6 &&
+            std::abs(arc.at("ry").get<double>() - 4) < 1e-6 &&
+            std::abs(arc.at("a0").get<double>()) < 1e-6 &&
+            std::abs(arc.at("a1").get<double>() - 135) < 5;
+        if (!uxCheck("fitted_end_drag_keeps_shape", moved, {{"arc", arc}})) return;
+        shoot("sketch_fitted_end_drag");
+        uxNext(4378, 1); return;
+    }
+    case 4378:
         uxRegressionDone("sketch_fitted", 0); return;
     case 4400: {
         if (!uxSheetFixture(st, SheetFixture::SuppressedBend)) return;

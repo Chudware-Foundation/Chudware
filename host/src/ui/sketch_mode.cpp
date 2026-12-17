@@ -169,7 +169,10 @@ static void curveHandles(const SketchEntity& e, Fn&& fn) {
         fn(e.id + ".start", e.pts.front().x, e.pts.front().y);
         fn(e.id + ".end", e.pts.back().x, e.pts.back().y);
         if (e.type == "ellipse_arc") fn(e.id + ".center", e.center[0], e.center[1]);
-        if (e.type == "parabola") fn(e.id + ".vertex", e.center[0], e.center[1]);
+        if (e.type == "parabola") {
+            fn(e.id + ".vertex", e.center[0], e.center[1]);
+            fn(e.id + ".focus", e.focus[0], e.focus[1]);
+        }
         if (e.type == "conic") fn(e.id + ".apex", e.center[0], e.center[1]);
     }
 }
@@ -692,9 +695,8 @@ static void parseEntities(const nlohmann::json& res, std::vector<SketchEntity>& 
                                   e.value("a0", 0.0f) * rad, e.value("a1", 0.0f) * rad);
         } else if (se.type == "parabola") {
             v2("vertex", se.center);
-            float focus[2] = {};
-            v2("focus", focus);
-            se.pts = parabolaUV({se.center[0], se.center[1]}, {focus[0], focus[1]},
+            v2("focus", se.focus);
+            se.pts = parabolaUV({se.center[0], se.center[1]}, {se.focus[0], se.focus[1]},
                                 e.value("t0", 0.0f), e.value("t1", 0.0f));
         } else if (se.type == "conic") {
             float p0[2] = {};
@@ -887,6 +889,10 @@ bool SketchMode::relationPointUV(const std::string& h, float& u, float& v) const
         }
         if (sub == "center" || sub == "vertex" || sub == "apex") {
             u = e->center[0]; v = e->center[1];
+            return true;
+        }
+        if (e->type == "parabola" && sub == "focus") {
+            u = e->focus[0]; v = e->focus[1];
             return true;
         }
         if (sub.size() < 2 || sub[0] != 'p') return false;
@@ -4220,6 +4226,10 @@ void SketchMode::entityDragHandles(const SketchEntity& e,
         out.emplace_back(e.id + ".p", ImVec2(e.p1[0], e.p1[1]));
     } else if (e.type == "ellipse_arc") {
         out.emplace_back(e.id + ".center", ImVec2(e.center[0], e.center[1]));
+    } else if (e.type == "parabola") {
+        // Its ends follow the curve parameters; vertex and focus carry the shape.
+        out.emplace_back(e.id + ".vertex", ImVec2(e.center[0], e.center[1]));
+        out.emplace_back(e.id + ".focus", ImVec2(e.focus[0], e.focus[1]));
     } else if (!e.pts.empty()) {
         curveHandles(e, [&](const std::string& id, float u, float v) {
             out.emplace_back(id, ImVec2(u, v));

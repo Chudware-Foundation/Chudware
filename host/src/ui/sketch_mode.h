@@ -119,6 +119,7 @@ struct SketchEntity {
     bool ccw = true;
     float width = 0;                        // slot/arc_slot
     float rx = 0, ry = 0, rot = 0;          // ellipse (rot in degrees)
+    float focus[2] = {0, 0};                // parabola focus
     std::vector<ImVec2> pts;                // sampled curve in sketch coordinates
     std::vector<ImVec2> controls;           // spline through-points or control poles
 };

@@ -531,3 +531,79 @@ TEST_CASE("sketch session and preview keep convert references in the rolled-back
     CHECK_FALSE(final_edit.at("rebuild").at("doc_status").contains("rolled_back_to"));
     doc_close(doc_id);
 }
+
+// Dragging a curve end must slide that end along the curve. The end has no
+// coordinates of its own, so pulling the curve's first two variables used to
+// drag the ellipse centre or the parabola vertex, and the whole curve, along.
+TEST_CASE("dragging a fitted curve end changes only that end's parameter") {
+    using namespace chudware::doc;
+    const json ellipse{{"id", "e1"}, {"type", "ellipse_arc"}, {"construction", false},
+                       {"center", {0, 0}}, {"rx", 10}, {"ry", 5}, {"rot", 0},
+                       {"a0", 0}, {"a1", 90}};
+    // Opens along +v: point(t) = (30 - t, t^2 / 8).
+    const json parabola{{"id", "e2"}, {"type", "parabola"}, {"construction", false},
+                        {"vertex", {30, 0}}, {"focus", {30, 2}}, {"t0", -4}, {"t1", 4}};
+    const double pi = std::acos(-1.0);
+    auto run = [&](const json& entities) {
+        const std::string doc = doc_new("part", "CurveEndDrag").at("doc_id");
+        const json built = doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "S"},
+                {"params", {{"entities", entities}, {"constraints", json::array()}}},
+                {"refs", {{"plane", "plane.top"}}}}}}
+        }), false);
+        const std::string fid = built.at("id_map").at("$0");
+        const json enter = doc_sketch_enter(doc, fid);
+        const auto token = enter.at("session_id").get<std::uint64_t>();
+        auto row = [](const json& response, const std::string& id) {
+            for (const auto& e : response.at("entities"))
+                if (e.at("id") == id) return e;
+            FAIL("missing entity " << id);
+            return json();
+        };
+        auto same_point = [](const json& a, const json& b) {
+            CHECK(a[0].get<double>() == doctest::Approx(b[0].get<double>()).epsilon(1e-6));
+            CHECK(a[1].get<double>() == doctest::Approx(b[1].get<double>()).epsilon(1e-6));
+        };
+        for (const auto& source : entities) {
+            const std::string id = source.at("id");
+            json moved;
+            if (source.at("type") == "ellipse_arc") {
+                // Slightly off the curve, near eccentric angle 135 degrees.
+                const double a = 135 * pi / 180;
+                moved = doc_sketch_drag(doc, fid, id + ".end",
+                                        json::array({10.2 * std::cos(a), 5.2 * std::sin(a)}),
+                                        json(), token);
+                const json e = row(moved, id);
+                same_point(e.at("center"), source.at("center"));
+                CHECK(e.at("rx").get<double>() == doctest::Approx(10));
+                CHECK(e.at("ry").get<double>() == doctest::Approx(5));
+                CHECK(e.at("rot").get<double>() == doctest::Approx(0).epsilon(1e-6));
+                CHECK(e.at("a0").get<double>() == doctest::Approx(0).epsilon(1e-6));
+                CHECK(e.at("a1").get<double>() == doctest::Approx(135).epsilon(0.02));
+            } else {
+                moved = doc_sketch_drag(doc, fid, id + ".end", json::array({24.0, 4.5}),
+                                        json(), token);
+                json e = row(moved, id);
+                same_point(e.at("vertex"), source.at("vertex"));
+                same_point(e.at("focus"), source.at("focus"));
+                CHECK(e.at("t0").get<double>() == doctest::Approx(-4));
+                CHECK(e.at("t1").get<double>() == doctest::Approx(6).epsilon(0.02));
+                // The focus is a handle of its own and reshapes the curve about the vertex.
+                moved = doc_sketch_drag(doc, fid, id + ".focus", json::array({30.0, 3.0}),
+                                        json(), token);
+                e = row(moved, id);
+                same_point(e.at("vertex"), source.at("vertex"));
+                CHECK(e.at("focus")[1].get<double>() == doctest::Approx(3).epsilon(0.02));
+            }
+            CHECK(moved.value("ok", true));
+            // Each gesture ends in a commit, which also starts the next one fresh.
+            doc_sketch_drag_commit(doc, fid, -1, token);
+        }
+        doc_close(doc);
+    };
+    SUBCASE("one curve per sketch") {
+        run(json::array({ellipse}));
+        run(json::array({parabola}));
+    }
+    SUBCASE("independent curves in one sketch") { run(json::array({ellipse, parabola})); }
+}
