@@ -2340,6 +2340,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         ]
         if n_err:
             next_actions.insert(0, f"ecad_run_drc()  # {n_err} residual error(s)")
+        if rep.get("off_board") or max((rep.get("fill") or {}).values(), default=0) > 0.6:
+            next_actions.insert(0, "the board is too small for its parts: enlarge the outline "
+                                   "(ecad_make_board or pcb_set_outline), then ecad_autoplace()")
         payload = {
             "ok": True,
             "doc_id": session.doc_id,
@@ -2351,6 +2354,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 "ratsnest_len_mm": rn,
                 "moved": moved,
                 "overlaps": rep.get("overlaps", 0),
+                "off_board": rep.get("off_board", []),
+                "fill": rep.get("fill", {}),
                 "n_footprints": n_fp,
                 "seed": rep.get("seed", 0),
             },

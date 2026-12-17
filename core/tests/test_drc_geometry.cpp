@@ -119,6 +119,67 @@ void check_fill_cells(const json& polys, const std::vector<std::string>& expecte
 }
 }  // namespace
 
+// A part with a 3.4 x 2 mm courtyard, turned by `angle`.
+json courtyard_part(const std::string& id, const std::string& ref, double x, double y,
+                    double angle) {
+    const double c[4][2] = {{-1.7, -1.0}, {1.7, -1.0}, {1.7, 1.0}, {-1.7, 1.0}};
+    json graphics = json::array();
+    for (int i = 0; i < 4; ++i)
+        graphics.push_back(json{{"type", "line"},
+                                {"layer", "F.CrtYd"},
+                                {"width", 0.05},
+                                {"p1", json::array({c[i][0], c[i][1]})},
+                                {"p2", json::array({c[(i + 1) % 4][0], c[(i + 1) % 4][1]})}});
+    return json{{"id", id},
+                {"ref", ref},
+                {"pos", json::array({x, y})},
+                {"angle", angle},
+                {"side", "top"},
+                {"pads", json::array({pad(id + "p", "A", -1.0, 0.0, 0.6)})},
+                {"graphics", graphics}};
+}
+
+bool warns(const json& warnings, const std::string& text) {
+    for (const auto& w : warnings)
+        if (w.is_string() && w.get<std::string>().find(text) != std::string::npos) return true;
+    return false;
+}
+
+TEST_CASE("DRC flags two parts placed on each other, turned ones included") {
+    json b = board();
+    b["footprints"].push_back(courtyard_part("fp1", "C1", 0.0, 0.0, 0.0));
+    // turned a quarter, its courtyard reaches 1.0 mm left of its centre: into C1's
+    b["footprints"].push_back(courtyard_part("fp2", "C2", 2.5, 0.0, 90.0));
+    b["footprints"].push_back(courtyard_part("fp3", "C3", 10.0, 0.0, 0.0));
+    int overlaps = 0;
+    for (const auto& x : run_drc(b))
+        if (x["rule"] == "courtyard_overlap") {
+            ++overlaps;
+            CHECK(x["severity"].get<std::string>() == "error");
+            CHECK(x["message"].get<std::string>().find("C1 and C2") != std::string::npos);
+        }
+    CHECK(overlaps == 1);
+}
+
+TEST_CASE("a footprint edit that lands a part on another warns, naming both") {
+    json b = board();
+    b["footprints"].push_back(courtyard_part("fp1", "C1", 0.0, 0.0, 0.0));
+    b["footprints"].push_back(courtyard_part("fp3", "C3", 10.0, 0.0, 0.0));
+    const json moved = apply_ops(b, json::array({json{{"op", "pcb_edit_footprint"},
+                                                      {"id", "fp3"},
+                                                      {"pos", json::array({1.0, 0.5})}}}));
+    CHECK(warns(moved["warnings"], "C3 now overlaps C1"));
+    // moving it clear again, or editing something else, says nothing about overlaps
+    const json clear = apply_ops(moved["doc"], json::array({json{{"op", "pcb_edit_footprint"},
+                                                                 {"id", "fp3"},
+                                                                 {"pos", json::array({20.0, 0.0})}}}));
+    CHECK_FALSE(warns(clear["warnings"], "overlaps"));
+    const json renamed = apply_ops(moved["doc"], json::array({json{{"op", "pcb_edit_footprint"},
+                                                                   {"id", "fp1"},
+                                                                   {"value", "10u"}}}));
+    CHECK_FALSE(warns(renamed["warnings"], "overlaps"));
+}
+
 TEST_CASE("footprint-local pad ids and via ids do not collapse disconnected terminals") {
     json b = board();
     add_pad(b, pad("p1", "GND", 0.0, 0.0), "fp1");

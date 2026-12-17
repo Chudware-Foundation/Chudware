@@ -15,6 +15,7 @@
 #include <set>
 #include <vector>
 
+#include "ecad/dfm.h"
 #include "ecad/kicad.h"
 #include "ecad/kicad_frame.h"
 #include "ecad/schema.h"
@@ -2469,6 +2470,47 @@ void apply_one(json& doc, const json& op, int index, json& id_map, json& warning
                        {"suggestions", suggest_ecad_ops(k, 5)}});
 }
 
+// Footprints the batch added, moved, turned or flipped, by id.
+std::set<std::string> placed_footprints(const json& before, const json& after) {
+    std::map<std::string, const json*> old;
+    if (before.contains("footprints") && before["footprints"].is_array())
+        for (const auto& fp : before["footprints"]) old[fp.value("id", std::string())] = &fp;
+    std::set<std::string> out;
+    if (!after.contains("footprints") || !after["footprints"].is_array()) return out;
+    for (const auto& fp : after["footprints"]) {
+        const std::string id = fp.value("id", std::string());
+        auto it = old.find(id);
+        if (it == old.end()) {
+            out.insert(id);
+            continue;
+        }
+        for (const char* k : {"pos", "angle", "side"})
+            if (fp.value(k, json()) != it->second->value(k, json())) {
+                out.insert(id);
+                break;
+            }
+    }
+    return out;
+}
+
+// A warning per courtyard overlap the batch created: a part placed on another one can
+// never be routed legally, so the agent learns it while the move is fresh.
+void warn_new_overlaps(const json& before, const json& after, json& warnings) {
+    const std::set<std::string> moved = placed_footprints(before, after);
+    if (moved.empty()) return;
+    std::set<std::pair<std::string, std::string>> had;
+    for (const auto& o : courtyard_overlaps(before, &moved)) had.insert({o.id_a, o.id_b});
+    for (const auto& o : courtyard_overlaps(after, &moved)) {
+        if (had.count({o.id_a, o.id_b})) continue;
+        const bool a_moved = moved.count(o.id_a) > 0;
+        const std::string& mover = a_moved ? o.ref_a : o.ref_b;
+        const std::string& other = a_moved ? o.ref_b : o.ref_a;
+        warnings.push_back("footprint " + mover + " now overlaps " + other + " (" + o.layer +
+                           " courtyards intersect): move one of them apart; a placement "
+                           "overlap can never be routed or fabricated");
+    }
+}
+
 std::string join_errs(const std::vector<std::string>& errs, size_t n) {
     std::string out;
     for (size_t i = 0; i < errs.size() && i < n; ++i) {
@@ -2506,6 +2548,7 @@ json apply_ops(const json& doc, const json& ops) {
                       {{"index", -1}, {"reason", errs.empty() ? "invalid document" : errs[0]},
                        {"all_errors", all}});
     }
+    if (schema::is_board(working)) warn_new_overlaps(doc, working, warnings);
     return json{{"id_map", id_map}, {"warnings", warnings}, {"doc", working}};
 }
 
