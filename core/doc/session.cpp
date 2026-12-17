@@ -11184,6 +11184,19 @@ json doc_live_source(const std::string& doc_id) {
                                : std::string()}};
 }
 
+bool doc_live_part_shapes(const std::string& doc_id, long revision,
+                          std::vector<TopoDS_Shape>& shapes, json& owners) {
+    DocLock lk;
+    if (!pin_session(doc_id)) return false;
+    Session& s = lk.acquire(doc_id);
+    if (s.is_assembly() || s.revision != revision) return false;
+    const CompileResult& r = ensure_compiled(s);
+    if (!r.ok || s.revision != revision) return false;
+    shapes = r.shapes;
+    owners = r.owner_map;
+    return true;
+}
+
 template<class Visit>
 static void visit_open_by_path(const std::string& path, const std::string& exclude, Visit&& visit) {
     if (path.empty()) return;
