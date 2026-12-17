@@ -83,6 +83,18 @@ inline std::string resolve_reference(const std::string& reference, const std::st
             throw std::invalid_argument("native reference escapes allowed root");
     return path_utf8(resolved);
 }
+// True when *path* lies under the native root (always true when unrooted).
+inline bool inside_root(const std::string& path) {
+    namespace fs = std::filesystem;
+    const std::string root = setting(false);
+    if (root.empty()) return true;
+    const auto allowed = fs::weakly_canonical(fs::u8path(root));
+    const auto candidate = fs::weakly_canonical(fs::u8path(path));
+    auto c = candidate.begin();
+    for (auto a = allowed.begin(); a != allowed.end(); ++a, ++c)
+        if (c == candidate.end() || *c != *a) return false;
+    return true;
+}
 // Native RPCs may already map a user-relative path to an OS path. Persist only its
 // rooted relative spelling; document-controlled references still use the strict
 // resolve_reference entrypoint above and never gain absolute-path acceptance.

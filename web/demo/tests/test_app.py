@@ -31,7 +31,8 @@ def test_waiting_page_is_static_strict_and_self_contained(tmp_path):
         assert not re.search(r"https?://", html)
         # What the page tells visitors (the owner's required disclosures).
         for phrase in ("Your files persist", "15 minutes", "AI models", "Privacy",
-                       "Delete my saved files", "cookie"):
+                       "Delete my saved files", "cookie", "Open in another browser",
+                       "keeps it awake"):
             assert phrase in html
         js = fd.client.get("/demo/static/waiting.js")
         css = fd.client.get("/demo/static/waiting.css")
@@ -294,3 +295,65 @@ def test_factory_reads_the_environment_and_scrubs_secrets_from_it(tmp_path, monk
     assert "CHUDWARE_DEMO_OPENROUTER_KEY" not in os.environ and "CHUDWARE_DEMO_COOKIE_KEY" not in os.environ
     assert (tmp_path / "state").is_dir() and ((tmp_path / "state").stat().st_mode & 0o777) == 0o700
     assert "sk-or-from-env" not in repr(demo.cfg)
+
+
+def test_model_requests_through_the_ai_lane_count_as_agent_activity(tmp_path):
+    with front_door(tmp_path) as fd:
+        visitor = fd.visitor()
+        visitor.join()
+        visitor.wait_for("active")
+        sid = next(iter(fd.manager.entries))
+        assert fd.app.state.demo.broker.activity_hook == fd.manager.agent_touch
+        fd.app.state.demo.broker.activity_hook(sid)
+        assert fd.manager.entries[sid].last_agent_activity is not None
+
+
+def test_touch_reports_input_without_traffic_for_admitted_sessions_only(tmp_path):
+    with front_door(tmp_path) as fd:
+        stranger = fd.visitor("198.51.100.20")
+        assert stranger.post("/demo/touch", headers={"origin": ORIGIN}).status_code == 401
+        visitor = fd.visitor()
+        visitor.join()
+        visitor.wait_for("active")
+        entry = next(iter(fd.manager.entries.values()))
+        entry.last_activity -= 600
+        before = entry.last_activity
+        touched = visitor.post("/demo/touch", headers={"origin": ORIGIN})
+        assert touched.status_code == 200 and touched.json()["state"] == "active"
+        assert entry.last_activity > before
+        assert visitor.post("/demo/touch", headers={"origin": "https://evil.example"}).status_code == 403
+
+
+def test_a_workspace_link_moves_the_workspace_to_another_browser(tmp_path):
+    with front_door(tmp_path) as fd:
+        first = fd.visitor("203.0.113.5")
+        first.join()
+        first.wait_for("active")
+        assert first.end().json()["state"] == "sleeping"
+        link = first.post("/demo/workspace/link", headers={"origin": ORIGIN})
+        assert link.status_code == 200
+        token = link.json()["token"]
+        # Another browser on another network: no cookie, so a fresh "none" page ...
+        other = fd.visitor("198.51.100.40")
+        assert other.get("/demo/status").json()["state"] == "none"
+        claimed = other.post("/demo/workspace/claim", json={"token": token}, headers={"origin": ORIGIN})
+        assert claimed.status_code == 200 and claimed.json()["state"] == "sleeping"
+        assert other.cookie and other.cookie == first.cookie       # ... now the same workspace
+        assert other.join().status_code == 200
+        other.wait_for("active")
+        # Forged, tampered and expired tokens are refused; a cookie is not a token.
+        for bad in ("x", token[:-1] + ("A" if token[-1] != "A" else "B"), first.cookie):
+            refused = fd.visitor("198.51.100.41").post(
+                "/demo/workspace/claim", json={"token": bad}, headers={"origin": ORIGIN})
+            assert refused.status_code == 410, bad
+        assert fd.visitor("198.51.100.42").post(
+            "/demo/workspace/link", headers={"origin": ORIGIN}).status_code == 409
+
+
+def test_transfer_tokens_expire(tmp_path):
+    from demo import cookies
+    key = b"k" * 32
+    token = cookies.sign_transfer(key, "a" * 24, 1000)
+    assert cookies.verify_transfer(key, token, 999) == "a" * 24
+    assert cookies.verify_transfer(key, token, 1001) is None
+    assert cookies.verify(key, token) is None          # never usable as a session cookie

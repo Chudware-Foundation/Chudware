@@ -15,7 +15,7 @@ import re
 from ._rendered_cards import first, parse
 
 from . import register
-from ._retail import RetailAdapter
+from ._retail import RetailAdapter, priced
 
 SITE = "grainger"
 BASE_URL = "https://www.grainger.com"
@@ -46,6 +46,7 @@ class GraingerAdapter(RetailAdapter):
     login_wall_markers = _LOGIN_WALL_MARKERS
     challenge_markers = _CHALLENGE_MARKERS
     currency = "USD"
+    pack_prices = True
 
     def parse_search(self, content: str) -> list[dict]:
         hits = super().parse_search(content)
@@ -57,10 +58,16 @@ class GraingerAdapter(RetailAdapter):
             image = first(card, lambda n: n.tag == "img" and n.attrs.get("data-testid") == "scaled-image")
             if not link or not link.attrs.get("href") or not link.text():
                 continue
-            price = re.search(r"\$\s*([\d,]+(?:\.\d{2})?)", card.text())
-            hits.append({"title": link.text(), "url": link.attrs["href"],
-                         "thumbnail": image.attrs.get("src") if image else None,
-                         "price": price.group(1) if price else None})
+            text = card.text()
+            price = re.search(r"\$\s*([\d,]+(?:\.\d{2})?)", text)
+            hit = {"title": link.text(), "url": link.attrs["href"],
+                   "thumbnail": image.attrs.get("src") if image else None, "price": None}
+            if price:
+                # "$12.34 / pkg of 100" or "/ each": anything else stays a listed price.
+                hit.update(priced(price.group(1), text[price.end():price.end() + 80]))
+                if hit["price_basis"] == "unknown":
+                    hit.update(self._unstated_basis(price.group(1), link.text()))
+            hits.append(hit)
         return hits
 
 

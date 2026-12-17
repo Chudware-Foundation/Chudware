@@ -1,4 +1,5 @@
-"""One exclusive interprocess file lock, and one atomic replace, for POSIX and Windows.
+"""One exclusive interprocess file lock, one atomic replace, and replace-tolerant reads, for
+POSIX and Windows.
 
 Windows takes byte 0, the range the C++ side locks with ``LockFileEx`` (core/agent/auth.cpp,
 host/src/core/app_state.cpp), so Python and native writers of one file exclude each other.
@@ -9,7 +10,7 @@ import errno
 import os
 import time
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, BinaryIO, Iterator
 
 
 def replace(source: Any, target: Any) -> None:
@@ -36,6 +37,41 @@ def read_text(path: Any) -> str:
             if os.name != "nt" or time.monotonic() >= deadline:
                 raise
             time.sleep(0.01)
+
+
+def open_shared(path: Any) -> BinaryIO:
+    """Open *path* for binary reading while a writer may be renaming a new file over it.
+
+    A native save (``publish_open_file`` in core/doc/stepplus.cpp) renames its stage over
+    the target and keeps that handle, with delete access, until it closes. Python's
+    ``open`` on Windows shares only read and write, so it fails with a sharing violation
+    in that window. Opening with delete sharing too, as the core reader does, reads
+    either the old or the new file and does not block the rename. Elsewhere this is
+    ``open(path, "rb")``.
+    """
+    if os.name != "nt":
+        return open(path, "rb")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    name = os.fsdecode(path)
+    # GENERIC_READ; FILE_SHARE_READ | WRITE | DELETE; OPEN_EXISTING; FILE_ATTRIBUTE_NORMAL.
+    handle = create(name, 0x80000000, 0x7, None, 3, 0x80, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        code = ctypes.get_last_error()
+        raise OSError(None, ctypes.FormatError(code), name, code)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        raise
+    return os.fdopen(fd, "rb")
 
 
 @contextmanager

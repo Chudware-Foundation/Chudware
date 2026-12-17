@@ -3207,41 +3207,107 @@ static void wasmDrainHudCommands(AppState &st) {
   }
 }
 
+// Keyboard text for the focused ImGui field reaches the app through the shell's
+// hidden textarea (typing, IME, paste, autofill, software keyboards); keys the
+// field needs as keys (navigation, editing, shortcuts) arrive as DOM codes.
 // Browser events can arrive during ASYNCIFY yields. Queue them until the next
 // NewFrame rather than mutating ImGui while a widget is running.
 struct WasmTextEvent {
   std::string text;
   ImGuiKey key = ImGuiKey_None;
+  int mods = 0; // 1 shift, 2 ctrl, 4 alt, 8 meta: the DOM event's modifier state
 };
 static std::deque<WasmTextEvent> g_wasmTextEvents;
 static ImGuiKey g_wasmTextKeyDown = ImGuiKey_None;
+static int g_wasmAppFocus = -1; // last focus state reported to ImGui
+
+static ImGuiKey wasmKeyFromDomCode(const char *code) {
+  if (!code || !*code)
+    return ImGuiKey_None;
+  const std::string c = code;
+  if (c.size() == 4 && c.compare(0, 3, "Key") == 0 && c[3] >= 'A' && c[3] <= 'Z')
+    return (ImGuiKey)(ImGuiKey_A + (c[3] - 'A'));
+  if (c.size() == 6 && c.compare(0, 5, "Digit") == 0 && c[5] >= '0' && c[5] <= '9')
+    return (ImGuiKey)(ImGuiKey_0 + (c[5] - '0'));
+  if (c.size() >= 2 && c.size() <= 3 && c[0] == 'F') {
+    const int n = std::atoi(c.c_str() + 1);
+    if (n >= 1 && n <= 12)
+      return (ImGuiKey)(ImGuiKey_F1 + (n - 1));
+  }
+  static const std::pair<const char *, ImGuiKey> named[] = {
+      {"Backspace", ImGuiKey_Backspace}, {"Delete", ImGuiKey_Delete},
+      {"Enter", ImGuiKey_Enter},         {"NumpadEnter", ImGuiKey_KeypadEnter},
+      {"Escape", ImGuiKey_Escape},       {"Tab", ImGuiKey_Tab},
+      {"ArrowLeft", ImGuiKey_LeftArrow}, {"ArrowRight", ImGuiKey_RightArrow},
+      {"ArrowUp", ImGuiKey_UpArrow},     {"ArrowDown", ImGuiKey_DownArrow},
+      {"Home", ImGuiKey_Home},           {"End", ImGuiKey_End},
+      {"PageUp", ImGuiKey_PageUp},       {"PageDown", ImGuiKey_PageDown},
+      {"Insert", ImGuiKey_Insert},       {"Space", ImGuiKey_Space},
+  };
+  for (const auto &[name, key] : named)
+    if (c == name)
+      return key;
+  return ImGuiKey_None;
+}
+
+static void wasmSetKeyMods(ImGuiIO &io, int mods) {
+  io.AddKeyEvent(ImGuiMod_Shift, (mods & 1) != 0);
+  io.AddKeyEvent(ImGuiMod_Ctrl, (mods & 2) != 0);
+  io.AddKeyEvent(ImGuiMod_Alt, (mods & 4) != 0);
+  io.AddKeyEvent(ImGuiMod_Super, (mods & 8) != 0);
+}
 
 static void wasmDrainTextInput() {
   ImGuiIO &io = ImGui::GetIO();
-  // Moving focus to the browser IME is still focus inside this application.
-  // GLFW reports canvas blur; without the matching focus event NewFrame drops
-  // the first text batch while clearing input for the apparent focus loss.
-  if (EM_ASM_INT({
-        return document.hasFocus() &&
-               document.activeElement === document.getElementById('mobile-input');
-      }))
-    io.AddFocusEvent(true);
+  // The page is the application window: focus moving between the canvas and the
+  // shell's text input is not an app focus change. GLFW's canvas focus callback
+  // is not forwarded (see wasmSetupInput); a reported loss would clear ImGui's
+  // keys and mouse buttons and drop a click in progress.
+  const int focused = EM_ASM_INT({ return document.hasFocus() ? 1 : 0; });
+  if (focused != g_wasmAppFocus) {
+    g_wasmAppFocus = focused;
+    io.AddFocusEvent(focused != 0);
+  }
   if (g_wasmTextKeyDown != ImGuiKey_None) {
     io.AddKeyEvent(g_wasmTextKeyDown, false);
+    wasmSetKeyMods(io, 0);
     g_wasmTextKeyDown = ImGuiKey_None;
     return; // Release gets its own frame, including repeated Backspace.
   }
   if (g_wasmTextEvents.empty()) return;
   const auto &event = g_wasmTextEvents.front();
   if (event.key != ImGuiKey_None) {
+    wasmSetKeyMods(io, event.mods);
     io.AddKeyEvent(event.key, true);
     g_wasmTextKeyDown = event.key;
-  } else {
-    io.AddInputCharactersUTF8(event.text.c_str());
+    g_wasmTextEvents.pop_front();
+    return;
   }
-  // Text must be consumed before a following Enter can submit the widget.
-  g_wasmTextEvents.pop_front();
+  // Consecutive text commits share one frame; text must still be consumed before
+  // a following key (Enter submits the widget).
+  while (!g_wasmTextEvents.empty() && g_wasmTextEvents.front().key == ImGuiKey_None) {
+    io.AddInputCharactersUTF8(g_wasmTextEvents.front().text.c_str());
+    g_wasmTextEvents.pop_front();
+  }
 }
+
+static bool wasmTextInputPending() {
+  return !g_wasmTextEvents.empty() || g_wasmTextKeyDown != ImGuiKey_None;
+}
+
+static void wasmSetupInput(GLFWwindow *win) {
+  // Replaces imgui_impl_glfw's focus callback; wasmDrainTextInput reports focus.
+  glfwSetWindowFocusCallback(win, nullptr);
+}
+
+// Waits for the next frame: the next animation frame when busy, otherwise until
+// the shell reports input, network activity or a worker wake, or `ms` passes.
+EM_ASYNC_JS(void, wasmFrameWait, (double ms), {
+  if (typeof window !== 'undefined' && window.chudwareFrameWait)
+    await window.chudwareFrameWait(ms);
+  else
+    await new Promise(function(resolve) { setTimeout(resolve, Math.max(0, ms)); });
+});
 
 static void wasmPublishTextInput() {
   const auto &ime = ImGui::GetCurrentContext()->PlatformImeData;
@@ -3290,14 +3356,35 @@ EMSCRIPTEN_KEEPALIVE void chudware_mobile_toggle_panel(int panel) {
   if (panel == 0 || panel == 1)
     g_wasmHudCmd = (int)(panel == 0 ? WasmHudCmd::ToggleFiles : WasmHudCmd::ToggleChat);
 }
-EMSCRIPTEN_KEEPALIVE void chudware_mobile_text(const char *utf8) {
+EMSCRIPTEN_KEEPALIVE void chudware_text_insert(const char *utf8) {
   if (utf8 && *utf8)
-    g_wasmTextEvents.push_back({utf8, ImGuiKey_None});
+    g_wasmTextEvents.push_back({utf8, ImGuiKey_None, 0});
 }
-EMSCRIPTEN_KEEPALIVE void chudware_mobile_key(int key) {
-  constexpr ImGuiKey keys[] = {ImGuiKey_Backspace, ImGuiKey_Enter, ImGuiKey_Escape};
-  if (key >= 0 && key < 3)
-    g_wasmTextEvents.push_back({{}, keys[key]});
+EMSCRIPTEN_KEEPALIVE void chudware_text_key(const char *code, int mods) {
+  const ImGuiKey key = wasmKeyFromDomCode(code);
+  if (key != ImGuiKey_None)
+    g_wasmTextEvents.push_back({{}, key, mods});
+}
+// The active text field's selection for a browser copy/cut event (the whole
+// text of a single-line field without one, as ImGui's own Ctrl+C). Empty when
+// no field is active, nothing is selected in a multiline field, or the field
+// is a password.
+EMSCRIPTEN_KEEPALIVE const char *chudware_text_selection(void) {
+  static std::string out;
+  out.clear();
+  const ImGuiInputTextState *state = ImGui::GetInputTextState(ImGui::GetActiveID());
+  if (!state || (state->Flags & ImGuiInputTextFlags_Password))
+    return out.c_str();
+  const bool multiline = (state->Flags & ImGuiInputTextFlags_Multiline) != 0;
+  int a = 0, b = state->TextLen;
+  if (state->HasSelection()) {
+    a = std::clamp(std::min(state->GetSelectionStart(), state->GetSelectionEnd()), 0, state->TextLen);
+    b = std::clamp(std::max(state->GetSelectionStart(), state->GetSelectionEnd()), 0, state->TextLen);
+  } else if (multiline) {
+    return out.c_str();
+  }
+  out.assign(state->TextA.Data + a, state->TextA.Data + b);
+  return out.c_str();
 }
 
 } // extern "C"
@@ -3589,6 +3676,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   WASM_BOOT_LOG("[wasm-boot] loadFonts done\n");
   ImGui_ImplGlfw_InitForOpenGL(win, true);
 #ifdef __EMSCRIPTEN__
+  wasmSetupInput(win);
   ImGui_ImplOpenGL3_Init("#version 300 es");
   std::fprintf(stderr, "[wasm-boot] ImGui_ImplOpenGL3_Init done\n");
 #else
@@ -4558,11 +4646,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // Stop/steer when hostd is already down is a quiet local finalize — log
     // only, no red Error toast. The model list is a background poll that retries
     // in seconds; on a first start its worker is still unpacking and times out.
-    // A failed agent turn (agent_admin_turn) is reported once, by the turn's own
-    // error card: a second "Worker error" toast for the same failure is noise.
-    if (method == "omp_models_list" || method == "agent_cancel" || method == "agent_steer" ||
-        method == "agent_withdraw_steer" || method == "agent_answer" ||
-        method == "agent_admin_turn") {
+    // A turn's own transport loss is the job's to report: it re-attaches and shows
+    // "Reconnecting to the engine…", and only a turn it cannot recover becomes a failure card.
+    // That card is the one report of the failure: a "Worker error" toast would repeat it.
+    if (method == "agent_admin_turn" || method == "agent_turn_attach" ||
+        method == "omp_models_list" || method == "agent_cancel" || method == "agent_steer" ||
+        method == "agent_withdraw_steer" || method == "agent_answer") {
       st.addLog("[worker] " + method + ": " + err);
       return;
     }
@@ -5655,14 +5744,23 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const bool wantFrames = ui::anim::consumeFrameRequest();
       if (st.simClient && st.simClient->busy())
         ui::anim::requestFramesAt(15.0f);
+#ifdef __EMSCRIPTEN__
+      // The browser build renders on demand: every frame is main-thread work that
+      // input, WebSocket callbacks and the engine pump wait behind. The shell wakes
+      // the wait on input, network activity and worker wakes (anim::wakeLoop).
+      const bool wasmActive = st.anyRunActive() || (st.simClient && st.simClient->busy());
+      const double ambientWait = ui::anim::consumeAmbientWait(
+          wasmActive ? 0.05 : ImGui::GetIO().WantTextInput ? 0.2 : 0.5);
+#else
       const double ambientWait = ui::anim::consumeAmbientWait();
+#endif
       const bool busy = wantFrames || postInputFrames > 0 || st.animActive ||
                         st.rebuildsInFlight > 0 || st.rpc.interactionBusy();
       core::framestats::Scope timing("event_wait");
 #ifdef __EMSCRIPTEN__
-      (void)ambientWait;
-      (void)busy;
-      core::framestats::setIdle(false); // browser waits stall PROXY_TO_PTHREAD + contrib.glfw3
+      const bool poll = busy || wasmTextInputPending();
+      core::framestats::setIdle(!poll);
+      wasmFrameWait(poll ? 0.0 : ambientWait * 1000.0);
       glfwPollEvents();
 #else
       const bool hidden = !shot && (chrome::iconified(win) ||
@@ -9583,11 +9681,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       s_nativeStartup.interactiveMarked = true;
       startup_trace::mark("first interactive frame after starter");
     }
-#endif
-#ifdef __EMSCRIPTEN__
-    // ASYNCIFY: yield to the browser event loop so WebSocket/timer callbacks
-    // run.
-    emscripten_sleep(0);
 #endif
   }
   core::framestats::flushReport();

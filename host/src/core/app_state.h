@@ -482,6 +482,9 @@ struct JobState {
     // Active agent run_id (from run_started event or result). Used by
     // requestStopRun → agent_cancel so Stop aborts the in-flight provider call.
     std::string runId;
+    // Highest turn_seq hostd stamped on this run's events. A re-attach (agent_turn_attach)
+    // asks for the events after it and duplicates at or below it are dropped.
+    std::uint64_t lastTurnSeq = 0;
     std::string provider;            // launched provider; browser controls never use the current picker
     bool errorIsCad = false;          // error came from CAD code that didn't build (expected,
                                       // the loop self-corrects) — NOT an app/runtime failure

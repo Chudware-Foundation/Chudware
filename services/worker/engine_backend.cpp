@@ -105,7 +105,9 @@ std::mutex g_runClientMtx;
 // The simulation connection discards pushes not consumed live and never falls back
 // to g_client, since a long solve would otherwise freeze GUI document calls.
 bool isAgentLongRunMethod(const std::string& method) {
-    return method == "agent_admin_turn";
+    // agent_turn_attach re-joins a running turn after its connection dropped and then streams
+    // and waits exactly like the turn itself.
+    return method == "agent_admin_turn" || method == "agent_turn_attach";
 }
 
 bool isSimLongRunMethod(const std::string& method) {

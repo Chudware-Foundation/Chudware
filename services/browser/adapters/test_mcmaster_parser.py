@@ -271,7 +271,11 @@ def test_mcmaster_search_encodes_query_and_preserves_product_data(mcmaster_mods,
     assert hit["kind"] == "product"
     assert hit["sku"] == "91290A115"
     assert hit["thumbnail"] == "https://www.mcmaster.com/images/screw.jpg"
-    assert (hit["price"], hit["currency"]) == (1234.50, "USD")
+    # No "each" or pack size after the figure: shown, never totalled as a unit price.
+    assert (hit["price"], hit["listed_price"], hit["currency"]) == (None, 1234.50, "USD")
+    card = card.replace("</span></a>", "</span> per pack of 50</a>")
+    hit = mcmaster.ADAPTER.search("bolt")[0]
+    assert (hit["price"], hit["pack_qty"], hit["pack_price"]) == (24.69, 50, 1234.50)
 
 
 @pytest.mark.parametrize(("content", "reason"), [

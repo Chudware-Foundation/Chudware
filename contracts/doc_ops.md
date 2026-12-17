@@ -1179,3 +1179,26 @@ clears human dirty only when it covers the last human changes. `doc_reload` rese
 state. The document creator's `origin_kind` is not a substitute for this attribution.
 See the hostd persistence amendment in [worker_rpc.md](worker_rpc.md) for wire fields,
 save refusal and recovery semantics.
+
+## 39. Pose-preserving coaxial alignment and mate reference drift (append-only, 2026-12-17)
+
+`asm_add_mate` accepts `mate.align` omitted or `"auto"`. For a `concentric` or
+`coincident` mate whose first two refs resolve to axes, the engine stores
+`"anti"` when the two axis directions, rotated by the components' current
+transforms, point in opposite directions, and `"aligned"` otherwise. Every other
+mate, or one whose refs do not resolve, stores `"aligned"` as before. The stored
+document always holds `aligned` or `anti`; `asm_edit_mate` with `align` changes it.
+An explicit `align` is stored unchanged.
+
+A face ref that fails the exact rules of §18 and the unchanged-fingerprint rule is
+accepted on drift when its stored SID names exactly one distinct current face,
+that face is planar with the same signed normal and plane (within 2e-6 mm), or
+cylindrical with the same axis line and radius (within 2e-6 mm), and its area
+differs from the stored `area_or_len` by at most 10 %. The mate's rebuild status row
+then carries `reference_drift`, an array of `{ref, component, sid, surf,
+area_or_len:{stored, current}, relative_change, centroid_shift_mm}`.
+`doc_solve_mates` writes the current fingerprint (and, when the selector had one, a
+renewed `_mate_source_state`) into that ref's stored selector. A same-SID face that
+fails the plane, axis, radius or area test is not remapped: the mate is
+`unresolved`, its row carries `needs_review: true`, and `reason` states the old and
+new measure. Edges, other surfaces, missing or shared SIDs keep the earlier rules.

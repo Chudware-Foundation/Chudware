@@ -41,16 +41,35 @@ public:
         if (!writer_.joinable() && !closed_) writer_ = std::thread([this] { writeLoop(); });
     }
 
-    // Queue a pushed event without waiting on the peer. `overflow` means the unwritten
-    // events would exceed the bound: nothing was queued and the caller must disconnect
-    // the client, which then reconnects and re-syncs.
-    Queued event(std::string line) {
+    // Queue a pushed event without waiting on the peer. A `progress` event only reports
+    // state that a later one supersedes (a solver's current phase), so when the backlog is
+    // full the unwritten progress events are discarded first, and a progress event that
+    // still does not fit is dropped. `overflow` means a non-progress event does not fit:
+    // nothing was queued and the caller must disconnect the client, which then reconnects
+    // and re-syncs.
+    Queued event(std::string line, bool progress = false) {
         std::lock_guard<std::mutex> lock(mtx_);
         if (closed_) return Queued::closed;
-        if (eventBytes_ + line.size() > maxEventBytes_) return Queued::overflow;
+        if (eventBytes_ + line.size() > maxEventBytes_) {
+            for (auto it = lines_.begin();
+                 it != lines_.end() && eventBytes_ + line.size() > maxEventBytes_;) {
+                if (!it->progress) {
+                    ++it;
+                    continue;
+                }
+                eventBytes_ -= it->text.size();
+                it = lines_.erase(it);
+                ++droppedProgress_;
+                written_cv_.notify_all();
+            }
+            if (eventBytes_ + line.size() > maxEventBytes_) {
+                if (!progress) return Queued::overflow;
+                ++droppedProgress_;
+                return Queued::ok;
+            }
+        }
         eventBytes_ += line.size();
-        lines_.push_back({std::move(line), true});
-        ++queued_;
+        lines_.push_back({std::move(line), true, progress, ++queued_});
         wake_.notify_one();
         return Queued::ok;
     }
@@ -60,8 +79,8 @@ public:
     bool reply(std::string line) {
         std::unique_lock<std::mutex> lock(mtx_);
         if (closed_) return false;
-        lines_.push_back({std::move(line), false});
         const std::uint64_t mine = ++queued_;
+        lines_.push_back({std::move(line), false, false, mine});
         wake_.notify_one();
         written_cv_.wait(lock, [&] { return written_ >= mine || closed_; });
         return written_ >= mine;
@@ -71,8 +90,19 @@ public:
     bool flush(std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(mtx_);
         const std::uint64_t upTo = queued_;
-        written_cv_.wait_for(lock, timeout, [&] { return written_ >= upTo || closed_; });
-        return written_ >= upTo;
+        // Discarded progress lines count as done: what is left is anything at or before
+        // `upTo` still queued or being written.
+        const auto done = [&] {
+            return inFlight_ == 0 && (lines_.empty() || lines_.front().seq > upTo);
+        };
+        written_cv_.wait_for(lock, timeout, [&] { return done() || closed_; });
+        return done();
+    }
+
+    // Progress events discarded because the backlog was full.
+    std::uint64_t droppedProgress() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return droppedProgress_;
     }
 
     // Discard unwritten lines and join the writer. Shutting the connection down ends a
@@ -93,6 +123,8 @@ private:
     struct Line {
         std::string text;
         bool event;
+        bool progress;
+        std::uint64_t seq;  // send order; a reply waits for the write of its own
     };
 
     void writeLoop() {
@@ -102,12 +134,14 @@ private:
             if (closed_) return;
             Line line = std::move(lines_.front());
             lines_.pop_front();
+            inFlight_ = line.seq;
             lock.unlock();
             const bool ok = conn_.writeLine(line.text);
             lock.lock();
             if (line.event) eventBytes_ -= line.text.size();
             if (ok) {
-                ++written_;
+                inFlight_ = 0;  // left set after a failure: those lines were never written
+                written_ = line.seq;
                 written_cv_.notify_all();
                 continue;
             }
@@ -134,7 +168,9 @@ private:
     std::deque<Line> lines_;
     std::size_t eventBytes_ = 0;  // unwritten event bytes, including the one being written
     std::uint64_t queued_ = 0;
-    std::uint64_t written_ = 0;
+    std::uint64_t written_ = 0;   // seq of the last line written
+    std::uint64_t inFlight_ = 0;  // seq of the line being written, 0 when idle
+    std::uint64_t droppedProgress_ = 0;
     bool closed_ = false;
     std::thread writer_;
 };

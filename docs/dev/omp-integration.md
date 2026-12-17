@@ -54,11 +54,17 @@ the worker state without pausing it (for example, `py-spy dump --pid <worker-pid
 --nonblocking`, without `--locals`). A surviving turn may be waiting for an unanswered
 question even after its GUI was closed. Do not terminate that session to apply this fix.
 
-A desktop turn streams only to the connection that started it. Once that connection is
-gone (GUI crash or quit), nobody can see the run's events or answer its `ask_user`, so
-the conversation's next `agent_admin_turn` cancels that orphaned run over the worker
-control lane before it queues, then resumes from the journal, which already holds the
-orphan's finished work. A run whose requester is still connected is never superseded.
+A turn belongs to hostd, not to the connection that started it (`core/hostd/turn_streams.h`).
+hostd numbers the turn's events (`turn_seq`) and keeps the recent ones and, for a while, its
+reply. When the GUI's connection drops mid-turn (a hostd write stall, a gateway bridge recycle,
+an IPC hiccup) the job shows "Reconnecting to the engine…" and re-attaches on a new connection
+(`agent_turn_attach {run_id, after_seq}`): it gets the events it missed, the live ones and the
+turn's own reply. Never report a turn failed while it still runs: a GUI that cannot re-attach
+within 90 s cancels the run, and hostd cancels any turn left with no attached connection for
+`CHUDWARE_HOSTD_TURN_ORPHAN_GRACE_S` (120 s). Nobody can answer a detached run's `ask_user`, so
+the conversation's next `agent_admin_turn` also cancels its detached runs at once before it
+queues, then resumes from the journal, which already holds their finished work. A run with a
+live attached connection is never superseded.
 
 For user-requested recovery of an already-stalled legacy chat, back up its journal and
 target only the stale run's persisted `run_id` with `agent_cancel`; never stop the shared
@@ -143,7 +149,7 @@ Pickers retain last-confirmed availability during transient refresh failures and
 explicit sign-out or disabled credentials revoke it. A disk-cached catalog alone never
 authorizes a model, and online selections preserve OMP's exact provider/model identity.
 
-Compaction uses the selected method exactly: Automatic follows the runtime's effective order with the experimental `snapcompact` removed (an order of only `snapcompact` becomes `soft`), so snapcompact never runs unless selected; Off disables it; explicit Snapcompact, Shake and Summary select `snapcompact`, `shake` and `soft` respectively as singleton orders. No silent fallback or substitution is allowed. If an exact manual operation cannot be supported, report that rather than changing the selected policy. Memory selections are off, local, hindsight, mnemopi and sharpshooter; the historical `mnemo` value migrates explicitly to `mnemopi`, without backend fallback.
+Compaction uses the selected method exactly: Automatic follows the runtime's effective order with the experimental `snapcompact` removed (an order of only `snapcompact` becomes `soft`), so snapcompact never runs unless selected; Off disables it; explicit Snapcompact, Shake and Summary select `snapcompact`, `shake` and `soft` respectively as singleton orders. No silent fallback or substitution is allowed. If an exact manual operation cannot be supported, report that rather than changing the selected policy. Automatic compaction starts at the threshold of Settings → AI → Compaction (`agent.compaction.threshold_tokens` and per-model `agent.compaction.model_thresholds`; `services/agent/compaction_threshold.py`). The defaults are 400k for every Anthropic model, 500k for other models with a window of at least 1M tokens and 250k otherwise, never above 90% of the window. They reach OMP with the rest of `compaction_settings` as a fixed global `compaction.thresholdTokens` plus a `compaction.modelThresholds` record of fixed `f<N>` triggers (`anthropic/*` and per-model entries computed from the windows `omp_models_list` records in `cache/model_windows.json`), so OMP resolves the threshold of whichever model a session or sub-agent runs; only session-stable inputs (config and the recorded catalog) feed them, never the turn's model. A fixed trigger above a model's standard window makes OMP present its extended window (which may be priced higher above a long-context threshold, e.g. Haiku 5.5 above 100k); a trigger at or above the actual window compacts at the window minus OMP's reserve. The shared catalog process runs with `extendedContext: true` so the catalog reports each model's largest window, which is also what the composer's context meter shows, with a tick and tooltip at the compaction point. The GUI mirrors the rule in `host/src/ui/compaction_threshold.h`. Memory selections are off, local, hindsight, mnemopi and sharpshooter; the historical `mnemo` value migrates explicitly to `mnemopi`, without backend fallback.
 
 OMP runtime settings that Chudware does not own are never copied into `config.json`.
 Settings → AI shows rows of OMP's own settings panel under Chudware's tabs (Models, Context,
