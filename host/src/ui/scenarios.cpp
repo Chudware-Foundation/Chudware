@@ -1,6 +1,7 @@
 // Scripted screenshot/test scenarios — implementation. Mechanically extracted from
 // app.cpp's run_gui frame loop (behavior-preserving; see scenarios.h).
 #include "scenarios.h"
+#include "memsoak_scenario.h"
 
 #include "gl_compat.h"
 #include "ui/feature_tree.h"
@@ -23485,6 +23486,7 @@ void ScenarioRunner::tick(AppState& st) {
     pipingShotTick(st);
     pipeDrawTick(st);
     thicknessShotTick(st);
+    ui::memSoakTick(st);
     modelHistoryTick(st);
     meshReferenceShotTick(st);
 
@@ -25127,6 +25129,10 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool thicknessBreak = false;
     if (thicknessShotEndFrame(st, dw, dh, screenshotPath, thicknessBreak))
         return thicknessBreak ? FrameAction::Break : FrameAction::Continue;
+
+    bool memSoakBreak = false;
+    if (ui::memSoakEndFrame(st, memSoakBreak))
+        return memSoakBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelHistoryBreak = false;
     if (modelHistoryEndFrame(st, dw, dh, screenshotPath, modelHistoryBreak))
