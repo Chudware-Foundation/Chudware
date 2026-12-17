@@ -10,7 +10,7 @@ MOCKED node ``agent_fn`` (no COLMAP / OpenMVS / LLM), and asserts:
   3. ``executor.resume(decision="approve")`` continues past each gate.
 
 Hermetic: runs_dir and the EventJournal cache dir are redirected to tmp via
-``XDG_DATA_HOME`` so nothing touches the real user cache.  The reveng launch helpers
+``XDG_DATA_HOME`` (``APPDATA`` on Windows) so nothing touches the real user cache.  The reveng launch helpers
 under test live in ``services/mcp/reveng_tools.py`` — we import the module-level
 ``make_reveng_emit`` / ``_SCAN_NODE_STAGE`` / ``_make_pipeline_agent_fn`` (the same
 seams ``reveng_reconstruct`` uses) so this test exercises the production wiring, not a
@@ -88,18 +88,19 @@ class TestRevengScanMissionWalk(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         # Redirect BOTH the executor runs-dir and the EventJournal cache dir.
-        self._old_xdg = os.environ.get("XDG_DATA_HOME")
-        os.environ["XDG_DATA_HOME"] = self.tmp
+        self._old_xdg = {k: os.environ.get(k) for k in ("XDG_DATA_HOME", "APPDATA")}
+        os.environ["XDG_DATA_HOME"] = os.environ["APPDATA"] = self.tmp  # APPDATA: Windows
         self.runs_dir = Path(self.tmp) / "runs"
         self.cache_root = Path(self.tmp)
 
     def tearDown(self):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
-        if self._old_xdg is None:
-            os.environ.pop("XDG_DATA_HOME", None)
-        else:
-            os.environ["XDG_DATA_HOME"] = self._old_xdg
+        for k, v in self._old_xdg.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def _run_scan(self, run_id: str):
         graph = rt._load_template("reveng_scan")
@@ -252,8 +253,8 @@ class TestRevengScanNodeOrder(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._old_xdg = os.environ.get("XDG_DATA_HOME")
-        os.environ["XDG_DATA_HOME"] = self.tmp
+        self._old_xdg = {k: os.environ.get(k) for k in ("XDG_DATA_HOME", "APPDATA")}
+        os.environ["XDG_DATA_HOME"] = os.environ["APPDATA"] = self.tmp  # APPDATA: Windows
         self.runs_dir = Path(self.tmp) / "runs"
         self.cache_root = Path(self.tmp)
         self.order: list = []
@@ -278,10 +279,11 @@ class TestRevengScanNodeOrder(unittest.TestCase):
     def tearDown(self):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
-        if self._old_xdg is None:
-            os.environ.pop("XDG_DATA_HOME", None)
-        else:
-            os.environ["XDG_DATA_HOME"] = self._old_xdg
+        for k, v in self._old_xdg.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def _emit(self, run_id: str):
         """Recording emitter: node order for us, reveng stage events for the GUI."""
@@ -562,10 +564,10 @@ class TestMissionGateTools(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self._old_env = {
             k: os.environ.get(k) for k in (
-                "XDG_DATA_HOME", "CHUDWARE_REVENG_DIR", "CHUDWARE_REVENG_RUNS_DIR",
+                "XDG_DATA_HOME", "APPDATA", "CHUDWARE_REVENG_DIR", "CHUDWARE_REVENG_RUNS_DIR",
             )
         }
-        os.environ["XDG_DATA_HOME"] = self.tmp
+        os.environ["XDG_DATA_HOME"] = os.environ["APPDATA"] = self.tmp  # APPDATA: Windows
         os.environ["CHUDWARE_REVENG_DIR"] = str(Path(self.tmp) / "reveng")
         os.environ["CHUDWARE_REVENG_RUNS_DIR"] = str(Path(self.tmp) / "runs")
         self.cache_root = Path(self.tmp)

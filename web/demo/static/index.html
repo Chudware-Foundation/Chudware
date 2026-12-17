@@ -7,7 +7,6 @@
 <meta name="theme-color" content="#111310">
 <title>Chudware live demo</title>
 <link rel="icon" href="/demo/static/logo.svg" type="image/svg+xml">
-<link rel="preload" href="/demo/static/Rubik-VF.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/demo/static/waiting.css">
 </head>
 <body>
@@ -32,12 +31,11 @@
       <p id="notice" class="notice" hidden></p>
       <button id="join" type="button" class="primary">Start the demo <span aria-hidden="true">&rarr;</span></button>
       <p class="muted small">Usually ready in under a minute.</p>
-      <p id="error" class="error" role="alert" hidden></p>
     </div>
     <div id="queue" hidden>
       <p class="position">You are number <strong id="position">-</strong> in line</p>
       <p id="eta" class="muted"></p>
-      <p id="capacity" class="muted" hidden>The server is busy right now. Your place is kept.</p>
+      <p id="capacity" class="muted" hidden></p>
       <p class="muted">Keep this page open. It continues automatically when it is your turn and
         you do not need to refresh. A tab that stops checking in loses its place after a minute.</p>
       <button id="leave" type="button" class="secondary">Leave the line</button>
@@ -53,8 +51,15 @@
         <button id="resume" type="button" class="primary">Resume my workspace</button>
         <button id="delete-workspace" type="button" class="secondary">Delete my saved files</button>
       </div>
-      <p id="sleeping-error" class="error" role="alert" hidden></p>
     </div>
+    <div id="conflict" class="conflict" hidden>
+      <p><strong>You already have the demo open in another browser.</strong></p>
+      <p class="muted">Only one session per network runs at a time, so this browser cannot start
+        one while the other is open or waiting. Use the other browser, or close that session
+        and continue here. Its saved files stay with that browser.</p>
+      <button id="takeover" type="button" class="secondary">Close the other session and start here</button>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
     <p id="load" class="load"></p>
   </section>
 
@@ -84,6 +89,7 @@
     <p class="caveat">Experimental software: results may be wrong. Do not upload confidential or personal data.</p>
   </section>
 </main>
+<script src="/demo/static/fonts.js"></script>
 <script src="/demo/static/waiting.js"></script>
 <noscript><p class="notice wrap">This page needs JavaScript to join the queue.</p></noscript>
 </body>

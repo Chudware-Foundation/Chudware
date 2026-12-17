@@ -10,6 +10,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 import time
 
@@ -203,7 +204,7 @@ def test_install_verifies_the_published_sha256_before_replacing_anything(runtime
         "download": "https://example.invalid/omp", "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen",
                         lambda request, timeout: _Download(payload + (b"!" if tampered else b"")))
-    monkeypatch.setattr(omp_runtime, "_run_version", lambda path: "omp 19.4.9")
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "omp 19.4.9")
     progress = []
     destination = runtime["dir"] / omp_runtime.executable_name()
     if tampered:
@@ -224,10 +225,43 @@ def test_a_download_that_does_not_start_is_discarded(runtime, monkeypatch):
         "version": "19.4.9", "name": "omp", "size": 0, "download": "https://example.invalid/omp",
         "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
-    monkeypatch.setattr(omp_runtime, "_run_version", lambda path: "")
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "")
     with pytest.raises(omp_runtime.OmpRuntimeError, match="does not start"):
         omp_runtime.install()
     assert list(runtime["dir"].iterdir()) == []
+
+
+def test_an_install_cut_off_earlier_leaves_no_download_behind(runtime, monkeypatch):
+    payload = b"MZ the official omp build"
+    monkeypatch.setattr(omp_runtime, "latest_build", lambda target=None: {
+        "version": "19.4.9", "name": "omp", "size": len(payload), "download": "https://example.invalid/omp",
+        "sha256": hashlib.sha256(payload).hexdigest()})
+    monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
+    seen = []
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: seen.append(timeout) or "omp 19.4.9")
+    runtime["dir"].mkdir(parents=True, exist_ok=True)
+    (runtime["dir"] / ".omp.download.cutoff.exe").write_bytes(b"x" * 64)
+    destination = Path(omp_runtime.install())
+    assert [item.name for item in runtime["dir"].iterdir()] == [destination.name]
+    # A fresh download gets the longer first-run allowance.
+    assert seen == [omp_runtime._FIRST_RUN_TIMEOUT_SECONDS]
+
+
+def test_a_version_check_that_hangs_is_ended_with_everything_it_started(tmp_path):
+    # A child that outlives the check and keeps its output open: with a pipe this
+    # waited forever on Windows; through a file it returns at the timeout.
+    script = tmp_path / "hang.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        "time.sleep(120)\n", encoding="utf-8")
+    launcher = tmp_path / ("omp.cmd" if os.name == "nt" else "omp")
+    launcher.write_text(f'@"{sys.executable}" "{script}" %*\n' if os.name == "nt"
+                        else f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+    launcher.chmod(0o755)
+    started = time.monotonic()
+    assert omp_runtime._run_version(str(launcher), timeout=2) == ""
+    assert time.monotonic() - started < 60
 
 
 def test_only_one_process_installs_at_a_time_and_a_stale_lock_is_reclaimed(runtime):
@@ -359,7 +393,7 @@ def test_a_fresh_install_counts_as_the_update_check(runtime, monkeypatch):
         "version": "19.4.9", "name": "omp", "size": len(payload),
         "download": "https://example.invalid/omp", "sha256": hashlib.sha256(payload).hexdigest()})
     monkeypatch.setattr(omp_runtime.urllib.request, "urlopen", lambda request, timeout: _Download(payload))
-    monkeypatch.setattr(omp_runtime, "_run_version", lambda path: "omp 19.4.9")
+    monkeypatch.setattr(omp_runtime, "_run_version", lambda path, timeout=0: "omp 19.4.9")
     assert omp_runtime._update_due()
     omp_runtime.install()
     # No `omp update` re-downloads the build that was just installed.
