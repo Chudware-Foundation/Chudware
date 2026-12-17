@@ -2,7 +2,7 @@
 
 Load-bearing conventions and invariants for non-GUI work: engine, daemon, documents,
 simulation, manufacturing, scripts and tests. Repository layout and ownership live in
-[`AGENTS.md`](../../AGENTS.md) and [`ARCHITECTURE.md`](../../ARCHITECTURE.md); the online
+[`AGENTS.md`](../../AGENTS.md) and [`ARCHITECTURE.md`](../ARCHITECTURE.md); the online
 agent boundary is in [omp-integration.md](omp-integration.md); GUI conventions are
 in [gui-architecture.md](gui-architecture.md). Each rule below names the test or code that
 pins it, so the rule can be checked against the source rather than trusted.
@@ -39,7 +39,7 @@ scripts/run_mission.py --workspace <project> --sessions-dir ~/Documents/Chudware
   MCP/hostd call, or a headless `run_mission.py` turn). For UI changes, inspect the actual
   changed surface, not only the existence of a capture.
 - Run one `./build.sh` at a time; concurrent builds race on the Ninja lock.
-- See [Running tests](../../CONTRIBUTING.md#running-tests) for suites and isolation.
+- See [Running tests](../../.github/CONTRIBUTING.md#running-tests) for suites and isolation.
   Scripted GUI launches use `xvfb-run -a`; `CHUDWARE_SHOT_HEADED=1` shows a window.
 - Gate Python coverage includes service units, scripts, assets, tools and training; the
   packaging stage covers the whole `packaging/` suite. `check.py`

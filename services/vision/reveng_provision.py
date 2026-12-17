@@ -8,7 +8,7 @@ binary via env var. This module holds the SHA-pinned descriptor table and a
 pure, offline-safe ``reveng_status()`` probe that reports per-capability
 availability without ever touching the network.
 
-License discipline (CONTRIBUTING.md guardrails):
+License discipline (.github/CONTRIBUTING.md guardrails):
 - **OpenMVS is AGPL** -> ``mode: "download"``: the SHA-256-pinned upstream Linux
   release is fetched on demand into the managed tools dir by
   ``scripts/provision_reveng.py``. Chudware is MIT and the project owner has

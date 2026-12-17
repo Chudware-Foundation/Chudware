@@ -1,7 +1,7 @@
 """``datasheet_fetch(source)`` — PDF -> markdown (text + best-effort table layout) for
 datasheets. Contract ``contracts/research_tools.md`` §1/§3/§9.
 
-Pillar 8 legal (CONTRIBUTING.md, ``contracts/licenses.md``): the PDF extractor must be
+Pillar 8 legal (.github/CONTRIBUTING.md, ``contracts/licenses.md``): the PDF extractor must be
 **MIT/permissive** — ``pdfminer.six`` (MIT) is used when present. **PyMuPDF / pymupdf4llm
 are AGPL and are never imported in-process here.** The dep is *optional and
 feature-detected*: with no PDF tool installed the helper returns the §6 degradation shape

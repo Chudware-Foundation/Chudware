@@ -170,7 +170,7 @@ Run the full Linux gate in a private testbox snapshot:
 scripts/testbox.py --gate
 ```
 
-See [Running tests](../../CONTRIBUTING.md#running-tests) for host selection and
+See [Running tests](../../.github/CONTRIBUTING.md#running-tests) for host selection and
 suite runs. The testbox image and available SDKs can differ from CI: CI also
 installs emsdk 6.0.3 and the CEF SDK and enables strict mode. Missing toolchains
 can therefore cause local gate stages to skip rather than reproduce CI exactly.

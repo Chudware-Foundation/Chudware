@@ -438,5 +438,5 @@ mesh result: it is the only statement of which mesher source the engine actually
 - Native watchdog policy: CTest **`engine_watchdog`**
   (`core/hostd/test_engine_watchdog.cpp`), not a `test_hostd` CTest target.
 - Run the isolated `platform` and `agent` suites with `scripts/testbox.py --suite platform,agent`;
-  see [Running tests](../../CONTRIBUTING.md#running-tests).
+  see [Running tests](../../.github/CONTRIBUTING.md#running-tests).
 - Windows validation: `PACKAGING_WINDOWS.md`.

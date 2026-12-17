@@ -265,7 +265,7 @@ mkdir -p "$STATE/home" "$STATE/work"
 ```
 
 For automated tests, use the isolated suites described in
-[Running tests](../../CONTRIBUTING.md#running-tests).
+[Running tests](../../.github/CONTRIBUTING.md#running-tests).
 
 As with the gate, set `CHUDWARE_PYTHON` and `CHUDWARE_LIBCHUDWARE` when the runtime or
 libchudware build cannot be discovered automatically.

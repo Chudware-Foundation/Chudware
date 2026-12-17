@@ -47,7 +47,7 @@ node_modules/
 .plm/
 
 # Per-machine MCP client configs (absolute paths); regenerate with
-# services/installer/setup_mcp_clients.py (Windows: mcp_setup.bat)
+# services/installer/setup_mcp_clients.py (Windows: scripts/mcp_setup.bat)
 /.mcp.json
 /opencode.json
 /.cursor/mcp.json
