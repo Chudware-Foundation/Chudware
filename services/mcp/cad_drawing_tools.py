@@ -752,6 +752,75 @@ def _target_face_distance(full: dict, source: str, view_id: str,
                      "in this view; use an orthogonal view or aligned_dim")
 
 
+def _section_cut_lines(view: dict, sid: str) -> list:
+    """The straight visible lines a section plane cut out of face *sid* in *view*."""
+    out = []
+    for line, provenance in zip(view.get("visible") or [], view.get("visible_src") or []):
+        if (isinstance(provenance, dict) and provenance.get("kind") == "section"
+                and provenance.get("sid") == sid and isinstance(line, list) and len(line) == 2
+                and all(isinstance(p, list) and len(p) == 2 for p in line)
+                and math.hypot(line[1][0] - line[0][0], line[1][1] - line[0][1]) > 1e-8):
+            out.append(line)
+    return out
+
+
+def _target_section_face_distance(full: dict, source: str, view_id: str,
+                                  first: str, second: str, dtype: str) -> tuple[list, list, dict]:
+    """Witness points on the section cut lines of two curved faces (a tube's wall, say).
+
+    A plane through a cylinder cuts its face into straight lines, so a face pair that is no
+    pair of parallel planes still has a measurable distance on the cut. The nearest pair of
+    parallel, overlapping cut lines is taken; for two coaxial cylinders it must read the
+    difference of their radii.
+    """
+    view = _find_view(full, view_id) or {}
+    lines = [_section_cut_lines(view, sid) for sid in (first, second)]
+    if not lines[0] or not lines[1]:
+        raise ValueError("add_dimension: a face pair that is not two parallel planes needs a "
+                         "section view whose cut plane crosses both faces")
+    radii = {}
+    for m in _source_entities(source):
+        if m.get("kind") == "face" and m.get("sid") in (first, second):
+            radius = m.get("radius")
+            if isinstance(radius, (int, float)) and radius > 0 and m.get("surf") == "cylinder":
+                radii[m["sid"]] = float(radius)
+    best = None
+    for line_a in lines[0]:
+        da = [line_a[1][i] - line_a[0][i] for i in (0, 1)]
+        la = math.hypot(*da)
+        direction = [da[0] / la, da[1] / la]
+        for line_b in lines[1]:
+            db = [line_b[1][i] - line_b[0][i] for i in (0, 1)]
+            if abs(direction[0] * db[0] + direction[1] * db[1]) < (1 - 1e-6) * math.hypot(*db):
+                continue
+            projections = [[sum(p[i] * direction[i] for i in (0, 1)) for p in line]
+                           for line in (line_a, line_b)]
+            lo = max(min(p) for p in projections)
+            hi = min(max(p) for p in projections)
+            if hi - lo < 1e-6:
+                continue
+            at = (lo + hi) * 0.5
+            points = []
+            for line, projection in zip((line_a, line_b), projections):
+                t = (at - projection[0]) / (projection[1] - projection[0])
+                points.append([line[0][i] * (1 - t) + line[1][i] * t for i in (0, 1)])
+            dx, dy = points[1][0] - points[0][0], points[1][1] - points[0][1]
+            measured = (max(abs(dx), abs(dy)) if dtype == "linear_dim" else
+                        math.hypot(dx, dy)) / _view_scale(view)
+            if measured > 1e-6 and (best is None or measured < best[0] - 1e-6):
+                best = (measured, points)
+    if best is None:
+        raise ValueError("add_dimension: the two faces' section cut lines are not parallel and "
+                         "overlapping in this view; use aligned_dim or another section")
+    if len(radii) == 2:
+        expected = abs(radii[first] - radii[second])
+        if not math.isclose(best[0], expected, rel_tol=1e-6, abs_tol=1e-4):
+            raise ValueError(f"add_dimension: the nearest cut lines of these cylinders measure "
+                             f"{round(best[0], 6)} mm, not their radial distance "
+                             f"{round(expected, 6)} mm; use a section through their common axis")
+    return best[1][0], best[1][1], {"a": first, "b": second}
+
+
 def _drawn_as_lines(view: dict, sids: set) -> bool:
     """True when *view* draws any polyline whose provenance answers to one of *sids*."""
     for key in ("visible_src", "hidden_src"):
@@ -1072,6 +1141,73 @@ def _rect_overlap(p: list, q: list) -> Optional[list]:
     w = min(p[2], q[2]) - max(p[0], q[0])
     h = min(p[3], q[3]) - max(p[1], q[1])
     return [round(w, 3), round(h, 3)] if w > 1e-6 and h > 1e-6 else None
+
+
+def _bbox_centre(bbox: list) -> list:
+    return [(bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0]
+
+
+def _view_position(view: dict) -> list:
+    at = view.get("position") if isinstance(view, dict) else None
+    if (isinstance(at, list) and len(at) == 2
+            and all(isinstance(v, (int, float)) for v in at)):
+        return [float(at[0]), float(at[1])]
+    return [0.0, 0.0]
+
+
+def _view_sheet_size(full: dict, view_id: str) -> Optional[list]:
+    """[width, height] mm of the sheet that holds *view_id* (the first sheet as fallback)."""
+    for sheet in full.get("sheets") or []:
+        if any(view_id in (v.get("view_id"), v.get("id"))
+               for v in sheet.get("views") or [] if isinstance(v, dict)):
+            size = sheet.get("size_mm")
+            if (isinstance(size, list) and len(size) == 2
+                    and all(isinstance(v, (int, float)) and v > 0 for v in size)):
+                return [float(size[0]), float(size[1])]
+    return _sheet_size(full)
+
+
+def _settle_view_centre(doc_id: str, view_id: str, full: dict, want: list, *,
+                        keep_on_sheet: bool, notes: list) -> dict:
+    """Translate *view_id* so its drawn geometry is centred on *want* sheet mm.
+
+    A view is positioned by where its model origin lands, so a reorientation (or anything
+    else that moves the bbox relative to that origin) is corrected here by one translation,
+    read back from the engine's own projection. With *keep_on_sheet* the centre is first
+    pulled in just far enough for a view that fits the paper not to hang off it.
+    Returns the drawing as it now stands.
+    """
+    view = _find_view(full, view_id)
+    bbox = _bbox_of(view) if view else None
+    if bbox is None:
+        return full
+    target = list(want)
+    size = _view_sheet_size(full, view_id)
+    if keep_on_sheet and size:
+        for i in (0, 1):
+            half = (bbox[i + 2] - bbox[i]) / 2.0
+            if 2.0 * half <= size[i]:
+                target[i] = min(max(target[i], half), size[i] - half)
+        if any(abs(target[i] - want[i]) > 1e-6 for i in (0, 1)):
+            notes.append(f"view {view_id} was moved to centre "
+                         f"{[round(v, 3) for v in target]} so it stays on the sheet")
+    centre = _bbox_centre(bbox)
+    delta = [target[i] - centre[i] for i in (0, 1)]
+    if max(abs(delta[0]), abs(delta[1])) <= 1e-3:
+        return full
+    at = _view_position(view)
+    cb.call("drawing_set_view", {"doc_id": doc_id, "view_id": view_id,
+                                 "position": [at[0] + delta[0], at[1] + delta[1]]})
+    return cb.call("drawing_get", {"doc_id": doc_id})
+
+
+def _place_view_centre(doc_id: str, view_id: Optional[str], centre: Optional[list]) -> dict:
+    """Centre a just-added view's drawn geometry on *centre*; returns the drawing."""
+    full = cb.call("drawing_get", {"doc_id": doc_id})
+    if view_id and centre is not None:
+        full = _settle_view_centre(doc_id, view_id, full, [float(centre[0]), float(centre[1])],
+                                   keep_on_sheet=False, notes=[])
+    return full
 
 
 def _layout_report(full: dict, view_id: str) -> tuple[dict, list]:
@@ -2020,9 +2156,9 @@ def _model_drawing_coverage(full: dict, source: str) -> list[dict]:
                 if akind != kind:
                     continue
                 anchors = ann.get("model_anchors") or {}
-                owners = {a.get("selector", {}).get("owner_feature")
+                owners = {(a.get("selector") or a.get("section_face")).get("owner_feature")
                           for a in anchors.values() if isinstance(a, dict)
-                          and isinstance(a.get("selector"), dict)}
+                          and isinstance(a.get("selector") or a.get("section_face"), dict)}
                 if feature not in owners:
                     continue
                 actual = ann.get("value")
@@ -2474,7 +2610,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def make_drawing(doc_id: Optional[str] = None, views: Optional[list] = None,
                      sections: Optional[list] = None, sheet: Optional[str] = None,
-                     hole_callouts: bool = True, model_items: Optional[Any] = None,
+                     hole_callouts: Optional[bool] = None, model_items: Optional[Any] = None,
                      title: Optional[Any] = None, template: Optional[str] = None,
                      source_doc: Optional[str] = None,
                      source_doc_id: Optional[str] = None,
@@ -2501,7 +2637,10 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                   with its ISO 5456-2 symbol. Re-lay later with arrange_drawing().
         model_items: true (default) runs the engine's auto-dimension pass on the ortho views —
                   overall width/height plus one "N× ⌀d" per distinct hole diameter. A switch
-                  only: individual dimensions are placed with add_dimension.
+                  only: individual dimensions are placed with add_dimension. false leaves the
+                  sheet free of automatic dimensions AND hole-callout notes.
+        hole_callouts: the automatic "N× ⌀d" hole notes; follows model_items unless given
+                  (model_items=false, hole_callouts=true keeps only the hole notes).
         title   : the drawing title as a plain string ("90x50x12 Plate"), or the full
                   title-block fields dict {"title":..,"material":..,"scale":"1:1","rev":"A",...}.
         scale   : the GEOMETRIC view scale applied to every view — 1.0 (1:1), 0.5 or "1:2"
@@ -2658,6 +2797,8 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             title = require_mapping(title, "title",
                                     'a title-block fields dict (or just the title as a string, '
                                     'e.g. title="90x50x12 Plate")') if title else None
+            if hole_callouts is None:
+                hole_callouts = bool(model_items)
             spec = {"views": views or ["front", "top", "right", "iso"],
                     "model_items": model_items, "hole_callouts": bool(hole_callouts)}
             if sections:
@@ -3141,7 +3282,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                          show_hidden: bool = False) -> str:
         """Add one projected view. orientation is front|back|top|bottom|left|right|iso;
         view_type is base|projected|iso. ``show_hidden`` controls hidden-line display.
-        x,y are the view centre in sheet millimetres."""
+        x,y are the view centre (the centre of its drawn geometry) in sheet millimetres."""
         try:
             orientation = _canon_word(orientation)
             view_type = _canon_word(view_type)
@@ -3160,7 +3301,7 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             out = {"ok": True, "view_id": vid, "orientation": orientation,
                    "show_hidden": bool(show_hidden)}
             if vid:
-                report, warnings = _layout_report(cb.call("drawing_get", {"doc_id": d}), vid)
+                report, warnings = _layout_report(_place_view_centre(d, vid, [x, y]), vid)
                 out.update(report)
                 if warnings:
                     out["warnings"] = warnings
@@ -3183,6 +3324,8 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
         Without a plane, axis=vertical|horizontal creates a centre cut shifted by ``offset``
         sheet mm. ``multipoint`` replaces that straight line with [[x,y], ...] for an offset/
         jogged cut. ``depth`` is a positive model distance; reverse flips the retained side.
+        ``position`` is the [x,y] sheet-mm centre of the section's drawn geometry, as for
+        set_view; omitted, the section goes beside its parent.
         """
         try:
             axis_c, bad = _canon_section_axis(axis)
@@ -3280,8 +3423,8 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 "depth": depth, "reverse": bool(reverse), "show_hidden": bool(show_hidden),
             }
             if r.get("view_id"):
-                report, warnings = _layout_report(cb.call("drawing_get", {"doc_id": d}),
-                                                  r["view_id"])
+                report, warnings = _layout_report(
+                    _place_view_centre(d, r["view_id"], position), r["view_id"])
                 out.update(report)
                 if warnings:
                     out["warnings"] = warnings
@@ -3617,7 +3760,9 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                only `a`. A note also takes only `a`, plus text="...".
                angular_dim takes four sheet points a,b,c,d or two visible line edge SIDs a,b.
                linear_dim/aligned_dim also accept one straight edge SID, or two parallel
-               planar face SIDs when the view exposes their true distance.
+               planar face SIDs when the view exposes their true distance, or, in a section
+               view, two face SIDs its cut plane crosses (a tube's outer face and bore read
+               as the wall between their nearest cut lines).
                A model anchor that cannot be re-resolved is reported stale, not authoritative.
         To auto-dimension a whole view instead, use make_drawing's model_items.
 
@@ -3741,8 +3886,19 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                 src = full.get("source_doc_id") or drawing_id
                 planar = {m.get("sid") for m in _source_entities(src)
                           if m.get("kind") == "face" and m.get("surf") == "plane"}
+                faces = {m.get("sid") for m in _source_entities(src)
+                         if m.get("kind") == "face"}
+                cut = _find_view(full, view_id) or {}
                 if a_target[0] in planar and b_target[0] in planar:
                     a_pt, b_pt, source_refs = _target_face_distance(
+                        full, src, view_id, a_target[0], b_target[0], dtype)
+                    resolved["a"] = {"from": a_target[0], "sheet_point": a_pt}
+                    resolved["b"] = {"from": b_target[0], "sheet_point": b_pt}
+                    a_target = b_target = None
+                elif (a_target[0] in faces and b_target[0] in faces
+                      and _section_cut_lines(cut, a_target[0])
+                      and _section_cut_lines(cut, b_target[0])):
+                    a_pt, b_pt, source_refs = _target_section_face_distance(
                         full, src, view_id, a_target[0], b_target[0], dtype)
                     resolved["a"] = {"from": a_target[0], "sheet_point": a_pt}
                     resolved["b"] = {"from": b_target[0], "sheet_point": b_pt}
@@ -4267,8 +4423,12 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                  show_hidden: Optional[bool] = None) -> str:
         """Move, rescale, reorient, and/or toggle hidden lines for a view.
 
-        x/y are sheet mm; scale is geometric; orientation is front|back|top|bottom|left|right|
-        iso; show_hidden is an explicit boolean.  Omitted fields are unchanged.
+        x/y are the sheet-mm CENTRE of the view's drawn geometry (its bbox centre), for every
+        view type — base, projected, iso, section and detail alike. scale is geometric;
+        orientation is front|back|top|bottom|left|right|iso; show_hidden is an explicit
+        boolean. Omitted fields are unchanged: a rescale or reorientation without x/y keeps
+        the view's centre where it was, and shifts the view back onto the sheet if the new
+        size would hang off it while it still fits. The reply's `centre` is where it landed.
         """
 
         try:
@@ -4288,10 +4448,21 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
                                    + ", ".join(_VIEW_ORIENTATIONS)
                                    + ". Nothing was changed."})
             params = {"doc_id": d, "view_id": view_id}
-            if x is not None or y is not None:
-                at = target.get("position")
-                at = ([float(at[0]), float(at[1])]
-                      if isinstance(at, list) and len(at) == 2 else [0.0, 0.0])
+            at = _view_position(target)
+            bbox = _bbox_of(target)
+            old_scale = _view_scale(target)
+            ratio = (float(scale) / old_scale
+                     if scale is not None and old_scale > 0 else 1.0)
+            want = None
+            if bbox is not None:
+                # The engine places a view by its `position` (where the model origin, or for a
+                # detail the circle centre, lands); geometry sits at offset*scale from it, so the
+                # centre's offset scales with the view.
+                centre = _bbox_centre(bbox)
+                want = [float(x) if x is not None else centre[0],
+                        float(y) if y is not None else centre[1]]
+                params["position"] = [want[i] - (centre[i] - at[i]) * ratio for i in (0, 1)]
+            elif x is not None or y is not None:
                 params["position"] = [float(x) if x is not None else at[0],
                                       float(y) if y is not None else at[1]]
             if scale is not None:
@@ -4301,12 +4472,21 @@ def register_cad_drawing_tools(mcp: FastMCP) -> None:
             if show_hidden is not None:
                 params["show_hidden"] = bool(show_hidden)
             r = cb.call("drawing_set_view", params)
-            view = r.get("view") or {}
+            full = cb.call("drawing_get", {"doc_id": d})
+            notes: list = []
+            if want is not None:
+                full = _settle_view_centre(d, view_id, full, want,
+                                           keep_on_sheet=x is None and y is None, notes=notes)
+            view = _find_view(full, view_id) or r.get("view") or {}
             out = {"ok": True, "view_id": r.get("view_id", view_id),
                    "position": view.get("position"), "scale": view.get("scale"),
                    "orientation": view.get("orientation"),
                    "show_hidden": view.get("show_hidden")}
-            full = cb.call("drawing_get", {"doc_id": d})
+            placed = _bbox_of(view)
+            if placed is not None:
+                out["centre"] = [round(v, 3) for v in _bbox_centre(placed)]
+            if notes:
+                out["interpreted"] = notes
             report, warnings = _layout_report(full, view_id)
             if scale is not None:
                 warnings.extend(finding["message"] for finding in _drawing_scale_findings(full))
