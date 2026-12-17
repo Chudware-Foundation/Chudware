@@ -680,8 +680,9 @@ bool admit_fea(uint64_t n_elements, int nodes_per_element, int dof_per_node,
 bool low_memory_now() {
     if (disabled()) return false;
     // Inside a memory limit, low means close to it: less than an eighth of the limit
-    // (at least 256 MiB) left beyond what this process and the others hold. With an
-    // inherited limit alone the others' share is an assumption, so low means this
+    // (at least 256 MiB, at most a quarter of a small limit, so a tiny container can
+    // still run a small job) left beyond what this process and the others hold. With
+    // an inherited limit alone the others' share is an assumption, so low means this
     // process has used up the share a job may plan on.
     const CgroupMem cg = cgroup_mem();
     if (cg.capped()) {
@@ -689,7 +690,9 @@ bool low_memory_now() {
         const uint64_t own = process_anon_rss_bytes();
         const uint64_t left = claimable > own ? claimable - own : 0;
         const uint64_t reserve =
-            cg.measured ? std::max<uint64_t>(256ull << 20, cg.limit / 8) : 1;
+            cg.measured ? std::min(std::max<uint64_t>(256ull << 20, cg.limit / 8),
+                                   cg.limit / 4)
+                        : 1;
         if (left < reserve) return true;
     }
     const HostMem m = host_mem();
