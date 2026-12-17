@@ -85,6 +85,24 @@ def resolvable() -> set[str]:
     return out
 
 
+def test_legacy_views_match_worker_setting_across_discovery_and_roles():
+    from services.agent import roles, tool_categories as tc
+    from services.mcp import tool_registry
+
+    tool_registry.warm_catalog()
+    assert tc.ASCII_VIEW_TOOLS <= tool_registry.catalog().keys()
+    expected = tc.ASCII_VIEW_TOOLS if tc.LEGACY_ASCII_VIEWS else set()
+    menu = {name for _, _, names in tc.tool_menu_groups() for name in names}
+    packs = set().union(*(tc.resolve_categories([key]) for key in tc.CATEGORY_PACKS))
+    exact, unknown = tc.resolve_tool_requests(sorted(tc.ASCII_VIEW_TOOLS))
+    assert exact == expected and set(unknown) == tc.ASCII_VIEW_TOOLS - expected
+    assert menu & tc.ASCII_VIEW_TOOLS == packs & tc.ASCII_VIEW_TOOLS == expected
+    assert {"render_part", "measure_part"} <= set(roles.load_role("general_agent").concrete_tools)
+    assert "render_sketch" in roles.load_role("sketch2d").concrete_tools
+    for role in roles.load_all_roles().values():
+        assert tc.AGENT_DENIED_TOOLS.isdisjoint(role.concrete_tools)
+
+
 def test_compact_menu_omits_default_off_manufacture(monkeypatch):
     monkeypatch.setattr(tcat, "tool_menu_groups", lambda: [
         ("modeling", "models", ["new_part"]),

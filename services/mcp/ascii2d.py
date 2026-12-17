@@ -9,11 +9,9 @@ apply targeted edits via :func:`apply_ascii_edits` / the MCP tool of the same na
 Pure helpers accept plain dicts so tests run offline; MCP wrappers optionally
 load live ECAD / sketch sessions when a doc_id is given.
 
-Mutation tools (``add_features`` sketch ops, board place/route/via, schematic
-place/wire/label) auto-append a **compact** readback so non-vision models get an
-immediate ASCII + NL loop without a second tool call. Full renders stay on the
-explicit tools. Edit tools accept cell coords from those grids and emit engine
-ops (sch_*/pcb_*/sketch_*) for surgical component swaps and section replaces.
+Mutation tools normally request structured checks only. The legacy text view
+also supplies a grid for cell-based edits. Explicit ASCII calls keep their
+original readback and editing contracts.
 """
 from __future__ import annotations
 
@@ -2409,6 +2407,7 @@ def sketch_mutation_readback(sketch: dict, *, pitch: float = 1.0,
                              near_tol: float = 1e-2,
                              max_h: int = READBACK_MAX_H,
                              max_w: int = READBACK_MAX_W,
+                             include_ascii: bool = True,
                              sketch_id: str = "") -> dict:
     """Compact deterministic ASCII + NL block for sketch mutation tool responses.
 
@@ -2427,12 +2426,6 @@ def sketch_mutation_readback(sketch: dict, *, pitch: float = 1.0,
     constraints = list(sketch.get("constraints") or [])
     if health is None and isinstance(sketch.get("health"), dict):
         health = sketch["health"]
-    # Render with a hard max_dim so the raster itself never exceeds the cap.
-    max_dim = max(8, min(max_h, max_w))
-    rendered = render_sketch_ascii(entities, pitch=pitch, max_dim=max_dim)
-    ascii_txt, h, w, truncated = _cap_ascii(rendered["ascii"], max_h=max_h, max_w=max_w)
-    grid, index, clipped = _clip_grid_index_to_picture(
-        rendered.get("grid") or {}, rendered.get("index") or {}, w=w, h=h)
     findings = check_sketch_geometry(
         entities, near_tol=near_tol, health=health, constraints=constraints,
         feeds_feature=bool(sketch.get("feeds_feature")),
@@ -2442,8 +2435,8 @@ def sketch_mutation_readback(sketch: dict, *, pitch: float = 1.0,
     if solve_rejected:
         findings = [{
             "code": "solve_rejected", "severity": "error",
-            "message": ("The solver REJECTED this sketch's constraints: the picture and "
-                        "coordinates below are the AUTHORED seed geometry, not a solved shape. "
+            "message": ("The solver REJECTED this sketch's constraints. "
+                        "Coordinates reflect the AUTHORED seed geometry. "
                         "Fix the conflicting/skipped constraints (sketch_health names them) "
                         "before trusting any dimension or position."),
         }] + findings
@@ -2457,7 +2450,7 @@ def sketch_mutation_readback(sketch: dict, *, pitch: float = 1.0,
     summary = summarize_sketch(entities, constraints, findings, health=health,
                                profile_usage=sketch.get("profile_usage") or "unknown")
     if solve_rejected:
-        summary = ("SOLVE REJECTED: shown geometry is the AUTHORED seed, not a solved shape.\n"
+        summary = ("SOLVE REJECTED. Geometry is the AUTHORED seed.\n"
                    + summary)
     # compact findings payload
     compact_findings = [
@@ -2465,6 +2458,30 @@ def sketch_mutation_readback(sketch: dict, *, pitch: float = 1.0,
         for f in findings[:READBACK_MAX_FINDINGS]
     ]
     sid = sketch_id or sketch.get("id") or ""
+    out = {
+        "ok": True,
+        "kind": "sketch_readback",
+        "sketch_id": sid or None,
+        "summary": summary,
+        "findings": compact_findings,
+        "findings_total": len(findings),
+        "dof": (health or {}).get("dof"),
+    }
+    intent = sketch_design_intent(entities, constraints, health=health,
+                                  feeds_feature=bool(sketch.get("feeds_feature")))
+    out.update({key: value for key, value in intent.items() if key != "findings"})
+    if solve_rejected:
+        out["solve_rejected"] = True
+    if health_error:
+        out["health_error"] = health_error
+    if not include_ascii:
+        return out
+
+    max_dim = max(8, min(max_h, max_w))
+    rendered = render_sketch_ascii(entities, pitch=pitch, max_dim=max_dim)
+    ascii_txt, h, w, truncated = _cap_ascii(rendered["ascii"], max_h=max_h, max_w=max_w)
+    grid, index, clipped = _clip_grid_index_to_picture(
+        rendered.get("grid") or {}, rendered.get("index") or {}, w=w, h=h)
     header = f"[sketch_readback id={sid or '?'} {w}x{h}"
     if truncated:
         header += " truncated=1"
@@ -2475,14 +2492,8 @@ def sketch_mutation_readback(sketch: dict, *, pitch: float = 1.0,
             "Use apply_ascii_edits(kind='sketch', sketch_id=..., edits=[...]) "
             "for cell-targeted entity add/delete. Call render_sketch_ascii + "
             "sketch_health before declaring the sketch done.")
-    out = {
-        "ok": True,
-        "kind": "sketch_readback",
-        "sketch_id": sid or None,
+    out.update({
         "ascii_ruled": f"{header}\n{annotate_ascii_with_rulers(ascii_txt)}",
-        "summary": summary,
-        "findings": compact_findings,
-        "findings_total": len(findings),
         "width": w,
         "height": h,
         "pitch": grid.get("pitch", rendered.get("pitch")),
@@ -2490,15 +2501,7 @@ def sketch_mutation_readback(sketch: dict, *, pitch: float = 1.0,
         "index": index,
         "truncated": truncated,
         "caps": {"max_h": max_h, "max_w": max_w},
-    }
-    intent = sketch_design_intent(entities, constraints, health=health,
-                                  feeds_feature=bool(sketch.get("feeds_feature")))
-    out.update({key: value for key, value in intent.items() if key != "findings"})
-    out["dof"] = (health or {}).get("dof")
-    if solve_rejected:
-        out["solve_rejected"] = True
-    if health_error:
-        out["health_error"] = health_error
+    })
     if clipped:
         out["clipped_entities"] = sorted(set(clipped))
         hint = (f"PICTURE IS CROPPED to {w}x{h} cells — grid/index describe only what "
@@ -2514,6 +2517,7 @@ def board_mutation_readback(board: dict, *, layer: Optional[str] = None,
                             max_h: int = READBACK_MAX_H,
                             max_w: int = READBACK_MAX_W,
                             focus: Optional[Sequence[float]] = None,
+                            include_ascii: bool = True,
                             focus_radius_mm: float = 25.0) -> dict:
     """Compact per-layer ASCII + NL connectivity delta for board mutation responses.
 
@@ -2524,18 +2528,6 @@ def board_mutation_readback(board: dict, *, layer: Optional[str] = None,
     if not layers:
         layers = ["F.Cu"]
     L = layers[0]
-    # Optional focus crop: build a shallow board view with only nearby geometry so
-    # the ASCII excerpt centres on the mutation without changing check_board.
-    view_board = board
-    if focus is not None and len(focus) >= 2:
-        fx, fy = float(focus[0]), float(focus[1])
-        r = float(focus_radius_mm)
-        view_board = _board_focus_crop(board, fx, fy, r)
-
-    max_dim = max(8, min(max_h, max_w))
-    block = render_board_layer_ascii(view_board, layer=L, pitch_mm=pitch_mm,
-                                     max_dim=max_dim)
-    ascii_txt, h, w, truncated = _cap_ascii(block["ascii"], max_h=max_h, max_w=max_w)
     findings = check_board(board)  # full-board findings (not cropped)
     summary = summarize_board(board, findings, [L])
     compact_findings = [
@@ -2556,21 +2548,38 @@ def board_mutation_readback(board: dict, *, layer: Optional[str] = None,
         "courtyard_overlaps": sum(
             1 for f in findings if f.get("code") == "courtyard_overlap"),
     }
+    out = {
+        "ok": True,
+        "kind": "board_readback",
+        "layer": L,
+        "summary": summary,
+        "findings": compact_findings,
+        "findings_total": len(findings),
+        "net_delta": net_delta,
+    }
+    if not include_ascii:
+        return out
+
+    # Optional focus crop: build a shallow board view with only nearby geometry so
+    # the ASCII excerpt centres on the mutation without changing check_board.
+    view_board = board
+    if focus is not None and len(focus) >= 2:
+        fx, fy = float(focus[0]), float(focus[1])
+        r = float(focus_radius_mm)
+        view_board = _board_focus_crop(board, fx, fy, r)
+
+    max_dim = max(8, min(max_h, max_w))
+    block = render_board_layer_ascii(view_board, layer=L, pitch_mm=pitch_mm,
+                                     max_dim=max_dim)
+    ascii_txt, h, w, truncated = _cap_ascii(block["ascii"], max_h=max_h, max_w=max_w)
     header = f"[board_readback layer={L} {w}x{h}"
     if truncated:
         header += " truncated=1"
     if focus is not None and len(focus) >= 2:
         header += f" focus=({float(focus[0]):g},{float(focus[1]):g})"
     header += "]"
-    return {
-        "ok": True,
-        "kind": "board_readback",
-        "layer": L,
+    out.update({
         "ascii_ruled": f"{header}\n{annotate_ascii_with_rulers(ascii_txt)}",
-        "summary": summary,
-        "findings": compact_findings,
-        "findings_total": len(findings),
-        "net_delta": net_delta,
         "width": w,
         "height": h,
         "pitch_mm": block.get("pitch_mm"),
@@ -2581,7 +2590,8 @@ def board_mutation_readback(board: dict, *, layer: Optional[str] = None,
         "hint": ("READ this ASCII + net_delta before the next board edit. "
                  "Use apply_ascii_edits(kind='pcb', edits=[...]) for cell-targeted "
                  "moves/swaps/section replaces. Call render_board_ascii before done."),
-    }
+    })
+    return out
 
 
 def _board_focus_crop(board: dict, fx: float, fy: float, radius: float) -> dict:
@@ -2673,13 +2683,16 @@ def attach_board_readback(response: dict, board: dict, **kwargs: Any) -> dict:
     col/row rulers are what ``apply_ascii_edits(kind='pcb')`` resolves cells against.
     ``summary`` is still filled when the tool has none of its own (it is the headline).
     """
+    key = "ascii_readback" if kwargs.get("include_ascii", True) else "board_readback"
     try:
         rb = board_mutation_readback(board, **kwargs)
-        response["ascii_readback"] = rb
+        response[key] = rb
         if not response.get("summary"):
             response["summary"] = rb["summary"]
+        if key != "ascii_readback":
+            rb.pop("summary", None)
     except Exception as e:  # noqa: BLE001
-        response["ascii_readback"] = {
+        response[key] = {
             "ok": False, "error": f"board readback unavailable: {e}",
         }
     return response
@@ -3300,7 +3313,22 @@ def schematic_mutation_readback(sch: dict, *, pitch_mm: float = 2.54,
                                 max_h: int = READBACK_MAX_H,
                                 max_w: int = READBACK_MAX_W,
                                 focus: Optional[Sequence[float]] = None,
+                                include_ascii: bool = True,
                                 focus_radius_mm: float = 30.0) -> dict:
+    findings = check_schematic(sch)
+    summary = summarize_schematic(sch, findings)
+    compact = [{"code": f.get("code"), "severity": f.get("severity"),
+                "message": f.get("message")} for f in findings[:READBACK_MAX_FINDINGS]]
+    out = {
+        "ok": True,
+        "kind": "schematic_readback",
+        "summary": summary,
+        "findings": compact,
+        "findings_total": len(findings),
+    }
+    if not include_ascii:
+        return out
+
     view = sch
     if focus is not None and len(focus) >= 2:
         fx, fy = float(focus[0]), float(focus[1])
@@ -3329,23 +3357,14 @@ def schematic_mutation_readback(sch: dict, *, pitch_mm: float = 2.54,
     # temporarily render with max_dim via pitch coarsen inside renderer
     rendered = render_schematic_ascii(view, pitch_mm=pitch_mm, max_dim=max_dim)
     ascii_txt, h, w, truncated = _cap_ascii(rendered["ascii"], max_h=max_h, max_w=max_w)
-    findings = check_schematic(sch)
-    summary = summarize_schematic(sch, findings)
-    compact = [{"code": f.get("code"), "severity": f.get("severity"),
-                "message": f.get("message")} for f in findings[:READBACK_MAX_FINDINGS]]
     header = f"[schematic_readback {w}x{h}"
     if truncated:
         header += " truncated=1"
     if focus is not None and len(focus) >= 2:
         header += f" focus=({float(focus[0]):g},{float(focus[1]):g})"
     header += "]"
-    return {
-        "ok": True,
-        "kind": "schematic_readback",
+    out.update({
         "ascii_ruled": f"{header}\n{annotate_ascii_with_rulers(ascii_txt)}",
-        "summary": summary,
-        "findings": compact,
-        "findings_total": len(findings),
         "width": w,
         "height": h,
         "pitch_mm": rendered.get("pitch_mm"),
@@ -3356,7 +3375,8 @@ def schematic_mutation_readback(sch: dict, *, pitch_mm: float = 2.54,
         "hint": ("READ this ASCII + summary before the next schematic edit. "
                  "Call render_schematic_ascii before declaring the schematic done. "
                  "Targeted edits: apply_ascii_edits(kind='schematic', ...)."),
-    }
+    })
+    return out
 
 
 def attach_schematic_readback(response: dict, sch: dict, **kwargs: Any) -> dict:
@@ -3368,13 +3388,16 @@ def attach_schematic_readback(response: dict, sch: dict, **kwargs: Any) -> dict:
     copy of the 871-char summary and of the 22k ``index``. One ruled picture remains —
     its col/row rulers are the addressing ``apply_ascii_edits(kind='schematic')`` reads.
     """
+    key = "ascii_readback" if kwargs.get("include_ascii", True) else "schematic_readback"
     try:
         rb = schematic_mutation_readback(sch, **kwargs)
-        response["ascii_readback"] = rb
+        response[key] = rb
         if not response.get("summary"):
             response["summary"] = rb["summary"]
+        if key != "ascii_readback":
+            rb.pop("summary", None)
     except Exception as e:  # noqa: BLE001
-        response["ascii_readback"] = {
+        response[key] = {
             "ok": False, "error": f"schematic readback unavailable: {e}",
         }
     return response
