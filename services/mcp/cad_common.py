@@ -2544,6 +2544,28 @@ def note_drawing_file_written(doc_id: str) -> None:
             record["wrote_drawing_file"] = True
 
 
+# Detached mate readers live only as long as their assembly. Engine document ids
+# can be reused after a daemon restart and are local to the current workspace.
+_ASM_QUERY_LOCK = threading.RLock()
+_ASM_QUERY_DOCS: dict[tuple, dict[str, tuple[str, tuple]]] = {}
+
+
+def _asm_query_key(asm_doc: str) -> tuple:
+    return owner_key(), cb._engine_start_id(), asm_doc
+
+
+def close_asm_query_docs(asm_doc: str) -> None:
+    with _ASM_QUERY_LOCK:
+        if not _ASM_QUERY_DOCS:
+            return
+        readers = _ASM_QUERY_DOCS.pop(_asm_query_key(asm_doc), {})
+    # Closing each reader re-enters document cleanup. Drain all of them even
+    # if one close fails, after releasing the lease lock.
+    with contextlib.ExitStack() as stack:
+        for doc_id, _stamp in readers.values():
+            stack.callback(cb.call, "doc_close", {"doc_id": doc_id})
+
+
 def forget_touched_doc(doc_id: str, run_id=None) -> None:
     with _TOUCHED_LOCK:
         records = _TOUCHED_DOCS.get(_touch_scope(run_id), {})

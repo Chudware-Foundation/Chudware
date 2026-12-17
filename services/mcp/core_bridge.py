@@ -874,8 +874,9 @@ def call(method: str, params: Optional[dict] = None) -> dict:
     if method in ("doc_close", "doc_discard") and doc_id and not result.get("detached"):
         with _INTERNAL_DOCS_LOCK:
             _INTERNAL_DOCS.discard((owner, str(doc_id)))
-        from .cad_common import forget_touched_doc
+        from .cad_common import close_asm_query_docs, forget_touched_doc
         forget_touched_doc(str(doc_id))
+        close_asm_query_docs(str(doc_id))
     if method == "doc_save" and doc_id and not args.get("preserve_path"):
         from .cad_common import note_document_saved
         note_document_saved(str(doc_id), result)

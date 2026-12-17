@@ -56,12 +56,59 @@ def test_internal_source_open_is_closed_even_on_failure(monkeypatch, tmp_path):
     assert events[2] == ("doc_close", {"doc_id": "private"})
 
 
-def test_mate_source_prefers_open_unsaved_document(monkeypatch, tmp_path):
+@pytest.mark.parametrize("close", ["doc_close", "doc_discard"])
+def test_mate_readers_reused_until_their_assembly_closes(tmp_path, monkeypatch, close):
+    paths = [tmp_path / f"part{i}.step+" for i in range(2)]
+    for path in paths:
+        path.touch()
+    opened, closed = [], []
+
+    def dispatch(method, args):
+        if method == "doc_list":
+            return {"docs": []}
+        if method == "doc_tree":
+            return {"tree": {"schema": "aicad.part/1"}}
+        if method == "doc_open":
+            assert args["internal"] and args["detach_path"]
+            reader = f"reader-{len(opened)}"
+            opened.append(reader)
+            return {"doc_id": reader}
+        if method in ("doc_close", "doc_discard"):
+            closed.append(args["doc_id"])
+            return {"ok": True}
+        raise AssertionError(method)
+
+    monkeypatch.setattr(cb, "_dispatch_call", dispatch)
+    monkeypatch.setattr(cb, "active_daemon_mode", lambda: False)
+    with asm._asm_component_doc(str(paths[0]), "assembly-a") as first:
+        assert first == "reader-0"
+    with asm._asm_component_doc(str(paths[0]), "assembly-a") as again:
+        assert again == first
+    with asm._asm_component_doc(str(paths[1]), "assembly-b") as other:
+        assert other != first
+    assert len(opened) == 2 and not closed
+    # The same assembly id in a different engine must never close this engine's reader.
+    with monkeypatch.context() as other_engine:
+        other_engine.setattr(cb, "_engine_start_id", lambda: "other-engine")
+        cb.call(close, {"doc_id": "assembly-a"})
+        assert closed == ["assembly-a"]
+    closed.clear()
+    cb.call(close, {"doc_id": "assembly-a"})
+    assert closed == ["assembly-a", first]
+    with asm._asm_component_doc(str(paths[1]), "assembly-b") as still_open:
+        assert still_open == other
+    cb.call("doc_close", {"doc_id": "assembly-b"})
+    assert closed == ["assembly-a", first, "assembly-b", other]
+
+
+@pytest.mark.parametrize("assembly", [None, "assembly"])
+def test_mate_source_prefers_open_unsaved_document(monkeypatch, tmp_path, assembly):
+    monkeypatch.setattr(asm, "component_source_base", lambda doc: None)
     path = str(tmp_path / "part.step+")
     monkeypatch.setattr(asm, "_open_docs_by_path", lambda: {
         path: {"doc_id": "live", "path": path, "dirty": True}})
     monkeypatch.setattr(asm.cb, "call", lambda *args: pytest.fail("unexpected source open"))
-    with asm._asm_component_doc(path) as doc:
+    with asm._asm_component_doc(path, assembly) as doc:
         assert doc == "live"
 
 
