@@ -141,22 +141,22 @@ another workstream's surface.
 | `host/src/ui/manufacture/cut_process_panel.h/.cpp` | process + head + recipe editor (unit-labeled fields, never an "S/RPM" field), capability truth table with the fidelity manifest rendered beside every result, emulator scrub, plasma state timeline with fault markers, Tier-0 refusal rendered at the action entry point |
 | `host/src/ui/cam/**` | **one** seam only: a registration call `ui::cam::registerCutProcessSeam()`. No new canvas, no new dockspace, no `ui/mfg`. |
 
-### 3.5 Fixtures — `fixtures/mfg/cut/**`
+### 3.5 Fixtures — `testdata/fixtures/mfg/cut/**`
 
 ```
-fixtures/mfg/cut/geometry/plate_100x60_3holes.json      shared planning input
-fixtures/mfg/cut/geometry/open_path_bracket.json        open-path kerf/lead case
-fixtures/mfg/cut/recipes/laser_co2_ss_3mm.json          measured/vendor provenance rows
-fixtures/mfg/cut/recipes/plasma_45a_ms_6mm.json
-fixtures/mfg/cut/recipes/waterjet_abrasive_al_12mm.json
-fixtures/mfg/cut/programs/laser_grbl_expected.nc        post golden
-fixtures/mfg/cut/programs/laser_power_on_traverse.nc    MUTATED — parser must flag
-fixtures/mfg/cut/plasma/nominal_run.jsonl               recorded signal ledger
-fixtures/mfg/cut/plasma/arc_lost_midcut.jsonl
-fixtures/mfg/cut/plasma/probe_no_contact.jsonl
-fixtures/mfg/cut/plasma/breakaway_trip.jsonl
-fixtures/mfg/cut/plasma/thc_void_lock.jsonl
-fixtures/mfg/cut/plasma/stale_arc_ok.jsonl              FreshValue state != ok
+testdata/fixtures/mfg/cut/geometry/plate_100x60_3holes.json      shared planning input
+testdata/fixtures/mfg/cut/geometry/open_path_bracket.json        open-path kerf/lead case
+testdata/fixtures/mfg/cut/recipes/laser_co2_ss_3mm.json          measured/vendor provenance rows
+testdata/fixtures/mfg/cut/recipes/plasma_45a_ms_6mm.json
+testdata/fixtures/mfg/cut/recipes/waterjet_abrasive_al_12mm.json
+testdata/fixtures/mfg/cut/programs/laser_grbl_expected.nc        post golden
+testdata/fixtures/mfg/cut/programs/laser_power_on_traverse.nc    MUTATED — parser must flag
+testdata/fixtures/mfg/cut/plasma/nominal_run.jsonl               recorded signal ledger
+testdata/fixtures/mfg/cut/plasma/arc_lost_midcut.jsonl
+testdata/fixtures/mfg/cut/plasma/probe_no_contact.jsonl
+testdata/fixtures/mfg/cut/plasma/breakaway_trip.jsonl
+testdata/fixtures/mfg/cut/plasma/thc_void_lock.jsonl
+testdata/fixtures/mfg/cut/plasma/stale_arc_ok.jsonl              FreshValue state != ok
 ```
 
 Recorded plasma ledgers are **data**, structurally modeled on the documented QtPlasmaC

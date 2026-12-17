@@ -170,12 +170,15 @@ def _monte_result(text, qty):
     return _row(total, qty, "Approx. " + match[2], "Supplier estimate, 6061-T6 ±0.1 mm. Engineering review required.", "EUR")
 
 
-def _calloy_result(text, qty, metal=False):
+def _calloy_result(text, qty, volume_cm3, metal=False):
     preset = ("3D Printing Material Stainless 316L (DMLS) Cleaning None Finish As-Printed" if metal
               else "CNC Machining Material 6061-T6 Aluminum Cleaning None Finish As-Machined")
     _require(f"part.stl · {qty}×" in text and preset in text and "Standard (±0.125mm)" in text
              and "Calloy's estimate" in text and "CNC Mill 3D Print" not in text)
-    _require(float(_match(r"VOLUME ([\d.]+) cm³", text)[1]) > 0)
+    # The marketplace must have read the same solid: compare with the engine's volume.
+    # 3% covers the STL tessellation and the two decimals shown.
+    shown = float(_match(r"VOLUME ([\d.]+) cm³", text)[1])
+    _require(volume_cm3 > 0 and abs(shown - volume_cm3) <= 0.03 * volume_cm3 + 0.005)
     total = _usd(_match(rf" Total ({_MONEY}) ", text)[1])
     material = "316L DMLS, as printed" if metal else "6061-T6, as machined"
     return _row(total, qty, "Lead time requires shop bids",
@@ -224,7 +227,7 @@ async def _calloy(page, spec):
         await asyncio.sleep(1)
         text = await _body(page)
         if " Total $" in text and text == previous:
-            return _calloy_result(text, qty, metal)
+            return _calloy_result(text, qty, spec["stl_volume_cm3"], metal)
         previous = text
     raise ValueError("Price did not settle")
 

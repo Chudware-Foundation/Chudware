@@ -233,13 +233,13 @@ transaction. See `contracts/doc_ops.md` §36 and `cad_guide('scad')`.
 | `.sldasm` | SolidWorks COM: component feature trees (exact solids where a part cannot be rebuilt); then COM → STEP; then the saved display tessellation | assembly doc / `solidworks_com_step` / `saved_display_tessellation` |
 
 The native reader is the vendored [sldprt](https://github.com/blussyya/solidworks-converters)
-converter (`vendor/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`, upstream files
-unmodified), run out of process by `vendor/sldprt/chudware_driver.js`. The JavaScript runtime is
+converter (`extern/sldprt/`, Apache-2.0, pinned in `SLDPRT_ARTIFACT.lock`, upstream files
+unmodified), run out of process by `extern/sldprt/chudware_driver.js`. The JavaScript runtime is
 found in this order: `CHUDWARE_JS_RUNTIME` (a node or bun executable), `CHUDWARE_OMP_BIN` or the
 user's official `omp` install (`PI_INSTALL_DIR`, `%LOCALAPPDATA%\omp` or `~/.local/bin`; run with
 `BUN_BE_BUN=1`), then `node`, `bun`, `omp` on `PATH`. The
 converter tree is `CHUDWARE_SLDPRT_ROOT`, `<exe dir>/sldprt` (staged by the host build and every
-release package), or the checkout's `vendor/sldprt`. `CHUDWARE_SLDPRT_TIMEOUT_S` (default 300)
+release package), or the checkout's `extern/sldprt`. `CHUDWARE_SLDPRT_TIMEOUT_S` (default 300)
 bounds a conversion. Every lane skipped is named in the reply's `warnings`; `solidworks_source`
 records the saving release and the surface census.
 

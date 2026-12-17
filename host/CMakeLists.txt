@@ -1482,7 +1482,7 @@ add_custom_command(TARGET Chudware POST_BUILD
 # The native SolidWorks/Parasolid reader (core/doc/sldprt_native.cpp looks for <exe dir>/sldprt).
 add_custom_command(TARGET Chudware POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
-          "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/sldprt"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../extern/sldprt"
           "$<TARGET_FILE_DIR:Chudware>/sldprt"
   COMMENT "Copying the native SolidWorks reader next to chudware.exe")
 

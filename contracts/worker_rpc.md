@@ -3944,7 +3944,37 @@ The wire format, event payloads and per-connection order are unchanged.
 - On a daemon exit or an actor revocation hostd waits up to 2 s for a client to take its
   queued events (`daemon.exiting`, `run_stopped`) before closing the connection.
 
-## Thermal loaded-area check and explicit element size (append-only, 2026-12-16)
+## Hosted cells: actor scratch paths and named path refusals (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.11. The wire protocol major remains 2. Additive changes.
+
+- An actor sandbox's `TMPDIR` is `/actor/tmp` (created by the launcher), not its private `/tmp`,
+  which hostd cannot see: the STEP a study exports and render tiles are files both sides share.
+- A path field nested in a request (a study's `step_path`) may name the actor's own directory as
+  `/actor/...`, from an actor connection only. hostd confines and rewrites it like a top-level
+  argument, so it never resolves outside that actor's directory. Gateway (browser) clients and
+  document content (`doc_apply_ops`) still get every nested absolute path refused.
+- A `cell_refused` path error names the field: `error.field` is its dotted location (for example
+  `study.step_path`, `ops[0].source.path`) and the message gives the value and the reason.
+
+## Heavy child tools and out-of-memory turns (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.12. The wire protocol major remains 2. Additive changes.
+
+- Heavy child tools (the polymesh CLI, slicers, OpenFOAM) start with `oom_score_adj` 1000 on
+  Linux (`services/child_memory.py`), so the kernel kills the tool rather than hostd, the
+  worker or the agent runtime. `polymesh_cli` sizes `--max-elems`/`--max-mem` from a memory
+  budget (60 % of the cgroup limit, else of physical memory), refuses a request beyond it
+  before launch, and reports a SIGKILL as `reason: "out_of_memory"`.
+- A cell's actor launcher passes the container's `memory.max` as `CHUDWARE_MEMORY_LIMIT_BYTES`
+  (the sandbox has no `/sys`).
+- `agent_admin_turn`: when the worker dies mid-turn and the cgroup's `oom_kill` count rose
+  meanwhile, the error code is `worker_out_of_memory` (otherwise `worker_lost_mid_turn`), with a
+  message that says so. The turn is still never replayed.
+
+## Thermal loaded-area check and explicit element size (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.13. The wire protocol major remains 2. Additive changes.
 
 `doc_face_points` replies carry `cad_area_mm2`, the exact BRep area of the face, beside
 `points`/`tol_mm` (omitted when it is not finite and positive).

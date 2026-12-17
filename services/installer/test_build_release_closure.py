@@ -41,7 +41,7 @@ def _sidecars(tmp_path: Path) -> dict[str, Path]:
 
 def _sldprt_reader_files() -> set[str]:
     """The vendored native SolidWorks reader as build_release stages it."""
-    root = build_release.REPO / "vendor" / "sldprt"
+    root = build_release.REPO / "extern" / "sldprt"
     files: set[str] = set()
     for name in build_release.SLDPRT_PAYLOAD:
         source = root / name

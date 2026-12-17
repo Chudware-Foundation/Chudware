@@ -13,7 +13,7 @@ from services.manufacturing.monitor.normalize import (
     value_snapshot,
 )
 
-FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "mfg" / "monitor" / "mtconnect"
+FIXTURES = Path(__file__).resolve().parents[3] / "testdata" / "fixtures" / "mfg" / "monitor" / "mtconnect"
 
 
 def fixture(name: str) -> str:

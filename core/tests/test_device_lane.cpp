@@ -129,7 +129,7 @@ TEST_CASE("verbatim unparseable Grbl raw is bounded and visibly marked truncated
 TEST_CASE("identify binds banner, build options, settings, and a stable reconnect fingerprint") {
     LaneHarness lane;
     lane.openAndIdentify();
-    const auto expected = readLines("fixtures/mfg/gateway/grbl/emulator_identity.txt");
+    const auto expected = readLines("testdata/fixtures/mfg/gateway/grbl/emulator_identity.txt");
     REQUIRE(expected.size() == 11);
 
     const auto first_fingerprint = lane.adapter.fingerprint()->str();
@@ -162,7 +162,7 @@ TEST_CASE("identify binds banner, build options, settings, and a stable reconnec
 TEST_CASE("character-counted streaming fills but never exceeds RX and acknowledges the full program") {
     LaneHarness lane;
     lane.openAndIdentify();
-    const auto program = readLines("fixtures/mfg/gateway/grbl/character_count_stream.nc");
+    const auto program = readLines("testdata/fixtures/mfg/gateway/grbl/character_count_stream.nc");
     REQUIRE(program.size() == 18);
     REQUIRE(lane.adapter.startProgram(program));
 
@@ -207,7 +207,7 @@ TEST_CASE("realtime hold resume abort operations are real Grbl bytes and polling
     lane.tick(10);
     CHECK(lane.emulator.statusQueryCount() == polls + 1);
 
-    const auto program = readLines("fixtures/mfg/gateway/grbl/character_count_stream.nc");
+    const auto program = readLines("testdata/fixtures/mfg/gateway/grbl/character_count_stream.nc");
     REQUIRE(lane.adapter.startProgram(program));
     REQUIRE(lane.adapter.requestHold());
     CHECK(lane.emulator.holdRequestCount() == 1);

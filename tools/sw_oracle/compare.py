@@ -8,7 +8,7 @@ field of the intermediate representation against what SolidWorks reported: the f
 (names and kinds, in order), each sketch's plane, entities and relations, and each feature's
 parameters. Prints per-field agreement and the first mismatches of each field.
 
-With ``--prov-dir``, each part's body provenance (``vendor/sldprt/chudware_driver.js
+With ``--prov-dir``, each part's body provenance (``extern/sldprt/chudware_driver.js
 --provenance``, run with ``node``) is cached there and given to the reader, as the importer does.
 """
 from __future__ import annotations
@@ -81,7 +81,7 @@ def provenance_for(src: str, cache: Path):
     key = hashlib.sha1(src.encode()).hexdigest()[:12]
     out = cache / f"{Path(src).stem}.{key}.json"
     if not out.exists():
-        driver = Path(__file__).resolve().parents[2] / "vendor" / "sldprt" / "chudware_driver.js"
+        driver = Path(__file__).resolve().parents[2] / "extern" / "sldprt" / "chudware_driver.js"
         subprocess.run(["node", str(driver), src, str(out.with_suffix(".step")), "--provenance",
                         str(out)], capture_output=True, timeout=240, check=False)
         out.with_suffix(".step").unlink(missing_ok=True)

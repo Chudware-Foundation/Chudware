@@ -49,6 +49,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from services import child_memory
 from services.installer.tool_setup import tools_root
 
 OnLine = Optional[Callable[[str], None]]
@@ -359,7 +360,7 @@ class LinuxRunner(FoamRunner):
             body = f"source {shlex.quote(self._bashrc)} >/dev/null 2>&1; {body}"
         try:
             proc = subprocess.Popen(
-                ["bash", "-c", body],
+                child_memory.disposable_argv(["bash", "-c", body]),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, bufsize=1, start_new_session=True,
             )

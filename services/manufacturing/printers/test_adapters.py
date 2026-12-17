@@ -8,7 +8,7 @@ import ssl
 
 import pytest
 
-from fixtures.mfg.printers import VirtualPrinter
+from testdata.fixtures.mfg.printers import VirtualPrinter
 from services.manufacturing.print_safety import UnsafePrintFile
 from services.manufacturing.printers import (
     Artifact,

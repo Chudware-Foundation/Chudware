@@ -21,6 +21,7 @@ from .cad_common import (
     resolve_agent_path,
     _autosave_all_open,
     _canonical_material_keys,
+    _material_placeholder,
     material_thermal_props,
     _doc,
     _dumps,
@@ -386,6 +387,12 @@ def _material_for_doc(material, doc_id: str, notes: list):
     if key is None:
         raise ValueError("No material is applied to the document. Assign a material or "
                          "pass material= explicitly before running FEA.")
+    if _material_placeholder(doc_id):
+        notes.append(f"material: none was set on this part, so the solve used the placeholder "
+                     f"{key!r} every new part starts with; set_material(...) on the part (or "
+                     f"pass material=) for a result that describes the real part")
+    else:
+        notes.append(f"material: used the part's applied material {key!r}")
     return key
 
 

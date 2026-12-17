@@ -1,6 +1,6 @@
 """The native SolidWorks feature-tree reader against what SolidWorks itself reports.
 
-``corpora/sw_fixtures/com_oracle.json`` is SolidWorks 2026's own COM reading of the fixture
+``testdata/corpora/sw_fixtures/com_oracle.json`` is SolidWorks 2026's own COM reading of the fixture
 parts (``tools/sw_oracle/com_dump.py``); ``provenance/`` holds each part's body provenance as
 the native import writes it. No SolidWorks is needed to run these.
 """
@@ -18,7 +18,7 @@ from services.sw_import.sw_translate import translate
 from tools.sw_oracle.compare import compare_part
 
 FIXTURES = Path(os.environ.get("CHUDWARE_SW_FIXTURES")
-                or Path(__file__).resolve().parents[2] / "corpora" / "sw_fixtures")
+                or Path(__file__).resolve().parents[2] / "testdata" / "corpora" / "sw_fixtures")
 ORACLE = json.loads((FIXTURES / "com_oracle.json").read_text(encoding="utf-8"))["parts"]
 
 
