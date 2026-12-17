@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import types
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import hashlib
 
 import pytest
@@ -423,6 +423,11 @@ def _wait_submitted(host, client, run_id):
     raise AssertionError(f"{run_id} was never submitted")
 
 
+def _private_mode(path, mode):
+    """*path* has permission bits *mode*; Windows has none (the profile's ACL applies)."""
+    return os.name == "nt" or (Path(path).stat().st_mode & 0o777) == mode
+
+
 def call_names(client):
     return [name for name, _payload in client.calls]
 
@@ -446,7 +451,7 @@ def test_byok_process_isolated_and_live_session_rejects_credential_switch(
     assert child_env["OPENAI_API_KEY"] == "sk-alice-only"
     assert child_env["ANTHROPIC_API_KEY"] == ""
     assert client.kwargs["session_dir"].startswith(str(tmp_path / "byok-"))
-    assert Path(client.kwargs["session_dir"]).stat().st_mode & 0o777 == 0o700
+    assert _private_mode(client.kwargs["session_dir"], 0o700)
     home = Path(child_env["HOME"])
     assert home.is_dir()
     assert child_env["PI_CODING_AGENT_DIR"].startswith(str(home))
@@ -2415,7 +2420,7 @@ def test_video_attachment_reaches_prompt_with_metadata_and_keeps_images(tmp_path
     call = next(payload for name, payload in factory.clients[0].calls if name == "prompt")
     assert result["ok"] is True
     assert len(call["images"]) == 1 and call["images"][0]["mimeType"] == "image/png"
-    for part in ('"kind": "video"', str(video), '"duration_s": 3.25',
+    for part in ('"kind": "video"', json.dumps(str(video)), '"duration_s": 3.25',
                  '"width": 1920', '"height": 1080', '"orientation_degrees_clockwise": 90',
                  "reveng_add_video", "reveng_start_splat", "reveng_reconstruct",
                  "spec: /project/spec.txt"):
@@ -2438,7 +2443,7 @@ def test_video_attachment_probe_uses_tenant_resolved_path(monkeypatch):
 
     seen = []
     monkeypatch.setattr(omp_host_module.tenancy, "cell_path",
-                        lambda path: Path("/work") / path)
+                        lambda path: PurePosixPath("/work") / path)
     monkeypatch.setattr(frames, "probe_video",
                         lambda path, timeout: seen.append(path) or {})
     prompt, _ = omp_host_module._prompt_payload(
@@ -5424,9 +5429,9 @@ def test_demo_client_state_is_actor_private_and_points_openrouter_at_the_lane(de
             agent = Path(env["PI_CODING_AGENT_DIR"])
             assert state in agent.parents  # beneath /actor: visible to the nested OMP sandbox
             assert Path(session_dir) == state / "Sessions" / "demo-abc123"
-            assert (Path(session_dir).stat().st_mode & 0o777) == 0o700
+            assert _private_mode(session_dir, 0o700)
             config = agent / "models.yml"
-            assert (config.stat().st_mode & 0o777) == 0o600
+            assert _private_mode(config, 0o600)
             provider = json.loads(config.read_text())["providers"]["openrouter"]
             assert provider["baseUrl"] == "http://127.0.0.1:18081/v1"
             assert [m["id"] for m in provider["models"]] == [r["id"] for r in ROWS]
@@ -5477,7 +5482,10 @@ def test_demo_client_scope_refuses_a_journal_from_another_scope_and_symlinked_ro
         stray.write_text("{}")
         with pytest.raises(RuntimeError, match="another credential scope"):
             omp_host_module._demo_client_scope("abc123", str(stray))
-        (state / "Sessions").symlink_to(demo_cell)
+        try:
+            (state / "Sessions").symlink_to(demo_cell, target_is_directory=True)
+        except OSError:
+            pytest.skip("creating a symlink needs Developer Mode or elevation on Windows")
         with pytest.raises(RuntimeError, match="symlink"):
             omp_host_module._demo_client_scope("abc123", None)
 
@@ -5490,7 +5498,7 @@ def test_cell_extension_bridge_lives_beneath_the_actor_runtime_root(monkeypatch,
     assert omp_host_module._bridge_parent() is None  # desktop: the system temporary directory
     monkeypatch.setattr(tenancy, "in_cell", lambda: True)
     assert omp_host_module._bridge_parent() == str(runtime_root)
-    assert runtime_root.is_dir() and (runtime_root.stat().st_mode & 0o777) == 0o700
+    assert runtime_root.is_dir() and _private_mode(runtime_root, 0o700)
 
 
 def test_demo_cell_launches_omp_with_the_lane_config_and_a_bridge_the_sandbox_shares(

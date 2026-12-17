@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import zipfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -215,8 +216,8 @@ def test_render_budget_leaves_the_rest_pending_and_a_repeat_continues(project):
 def test_browse_models_returns_numbered_sheets_live_models_first(project):
     out = _tools()["browse_models"](".")
     assert out["ok"] and out["count"] == 4  # hidden folder skipped, notes.txt ignored
-    assert [m["file"] for m in out["models"]] == [
-        "part.step", "parts/block.stl", "parts/bracket.step+", "archive/bracket_old.step+"]
+    assert [m["file"] for m in out["models"]] == [str(Path(name)) for name in (  # native separators
+        "part.step", "parts/block.stl", "parts/bracket.step+", "archive/bracket_old.step+")]
     assert [m["n"] for m in out["models"]] == [1, 2, 3, 4]
     assert "summary" not in out["models"][0]  # the tile caption carries it
     assert out["models"][0]["preview"].startswith("unavailable")
@@ -231,7 +232,8 @@ def test_browse_models_without_sheets_is_text_only_with_summaries(project):
     out = _tools()["browse_models"](".", sheets=False, limit=2)
     assert "sheets" not in out and out["shown"] == 2
     assert "40×40×10 mm" not in out["models"][0]["summary"]  # part.step: header card only
-    assert out["not_shown"] == ["parts/bracket.step+", "archive/bracket_old.step+"]
+    assert out["not_shown"] == [str(Path(name)) for name in (
+        "parts/bracket.step+", "archive/bracket_old.step+")]
 
 
 def test_fs_list_card_and_fs_read_preview_image(project):
