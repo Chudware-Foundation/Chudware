@@ -22806,10 +22806,7 @@ std::string field_write_temp_aicm(const aicm::AicmBody& body,
     if (blob.empty())
         throw OpError("invalid_op", "failed to encode field aicm",
                       {{"reason", "aicm encode failed"}});
-    static std::atomic<unsigned long long> seq{1};
-    unsigned long long n = seq.fetch_add(1);
-    const std::string key = "field_" + std::to_string(n);
-    std::string uri = chudware::aicm_handoff::publish(key, blob);
+    std::string uri = chudware::aicm_handoff::publish_recent("field", blob);
     if (uri.empty())
         throw OpError("invalid_op", "failed to publish field aicm",
                       {{"reason", "aicm publish failed"}});

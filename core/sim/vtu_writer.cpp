@@ -1,10 +1,15 @@
 // vtu_writer.cpp — see sim/vtu_writer.h.
 #include "sim/vtu_writer.h"
 
+#include <miniz.h>
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -14,17 +19,11 @@ namespace {
 
 // Chudware mid-edge order {0,1},{1,2},{2,0},{3,0},{3,2},{3,1} mapped onto VTK's
 // VTK_QUADRATIC_TETRA order {0,1},{1,2},{2,0},{0,3},{1,3},{2,3}: only the last
-// two mid-edge nodes differ, so 8 and 9 swap.
+// two mid-edge nodes differ, so 8 and 9 swap. The permutation is its own inverse.
 constexpr int kTet10ToVtk[10] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 8};
 
-// %.10g keeps a double round-trippable at display width and never emits
-// locale-dependent separators (the stream operator<< would honour the global
-// locale, which a host may have changed).
-void append_number(std::string &out, double value) {
-  char buf[32];
-  const int n = std::snprintf(buf, sizeof(buf), "%.10g", value);
-  if (n > 0) out.append(buf, static_cast<size_t>(n));
-}
+// VTK's own default block size for compressed arrays.
+constexpr std::size_t kBlockBytes = 32768;
 
 void append_int(std::string &out, long long value) {
   char buf[24];
@@ -32,12 +31,125 @@ void append_int(std::string &out, long long value) {
   if (n > 0) out.append(buf, static_cast<size_t>(n));
 }
 
+template <typename T> void put(std::vector<uint8_t> &raw, T value) {
+  uint8_t bytes[sizeof(T)];
+  std::memcpy(bytes, &value, sizeof(T));
+  raw.insert(raw.end(), bytes, bytes + sizeof(T));
+}
+
+// One array in VTK's compressed layout: UInt64 header {blocks, block size, last
+// block size, compressed size of each block}, then the zlib streams.
+bool append_compressed(std::string &appended, const std::vector<uint8_t> &raw,
+                       std::string &error) {
+  const std::size_t blocks = raw.empty() ? 0 : (raw.size() + kBlockBytes - 1) / kBlockBytes;
+  const std::size_t last = raw.empty() ? 0 : raw.size() - (blocks - 1) * kBlockBytes;
+  std::vector<uint64_t> header{blocks, kBlockBytes, last};
+  std::string streams;
+  std::vector<unsigned char> buffer(mz_compressBound(static_cast<mz_ulong>(kBlockBytes)));
+  for (std::size_t b = 0; b < blocks; ++b) {
+    const std::size_t size = b + 1 == blocks ? last : kBlockBytes;
+    mz_ulong packed = static_cast<mz_ulong>(buffer.size());
+    if (mz_compress2(buffer.data(), &packed, raw.data() + b * kBlockBytes,
+                     static_cast<mz_ulong>(size), 6) != MZ_OK) {
+      error = "vtu: zlib compression failed";
+      return false;
+    }
+    header.push_back(packed);
+    streams.append(reinterpret_cast<const char *>(buffer.data()), packed);
+  }
+  appended.append(reinterpret_cast<const char *>(header.data()),
+                  header.size() * sizeof(uint64_t));
+  appended += streams;
+  return true;
+}
+
+// Values as Float32 or Float64. A non-finite value is written as zero, as the
+// ASCII writer did: ParaView's filters reject nan/inf.
+std::vector<uint8_t> real_bytes(const std::vector<double> &values, bool float64) {
+  std::vector<uint8_t> raw;
+  raw.reserve(values.size() * (float64 ? 8 : 4));
+  for (double v : values) {
+    const double finite = std::isfinite(v) ? v : 0.0;
+    if (float64) put(raw, finite);
+    else put(raw, static_cast<float>(finite));
+  }
+  return raw;
+}
+
+// The XML attribute `name="..."` inside `tag`, or empty.
+std::string attribute(const std::string &tag, const std::string &name) {
+  const std::string key = " " + name + "=\"";
+  const std::size_t at = tag.find(key);
+  if (at == std::string::npos) return {};
+  const std::size_t from = at + key.size();
+  const std::size_t to = tag.find('"', from);
+  return to == std::string::npos ? std::string() : tag.substr(from, to - from);
+}
+
+bool decompress(const std::string &data, std::size_t offset, std::vector<uint8_t> &raw,
+                std::string &error) {
+  auto read_u64 = [&](std::size_t at, uint64_t &v) {
+    if (at + 8 > data.size()) return false;
+    std::memcpy(&v, data.data() + at, 8);
+    return true;
+  };
+  uint64_t blocks = 0, block = 0, last = 0;
+  if (!read_u64(offset, blocks) || !read_u64(offset + 8, block) ||
+      !read_u64(offset + 16, last) || blocks > (uint64_t(1) << 32) ||
+      block > (uint64_t(1) << 31) || last > block) {
+    error = "vtu: truncated or malformed compressed array header";
+    return false;
+  }
+  std::size_t at = offset + 24 + blocks * 8;
+  raw.clear();
+  for (uint64_t b = 0; b < blocks; ++b) {
+    uint64_t packed = 0;
+    if (!read_u64(offset + 24 + b * 8, packed) || at + packed > data.size()) {
+      error = "vtu: compressed block runs past the end of the file";
+      return false;
+    }
+    const uint64_t size = b + 1 == blocks ? last : block;
+    const std::size_t start = raw.size();
+    raw.resize(start + size);
+    mz_ulong out = static_cast<mz_ulong>(size);
+    if (mz_uncompress(raw.data() + start, &out,
+                      reinterpret_cast<const unsigned char *>(data.data() + at),
+                      static_cast<mz_ulong>(packed)) != MZ_OK ||
+        out != size) {
+      error = "vtu: zlib block does not decompress to its declared size";
+      return false;
+    }
+    at += packed;
+  }
+  return true;
+}
+
+template <typename T> std::vector<T> as(const std::vector<uint8_t> &raw) {
+  std::vector<T> values(raw.size() / sizeof(T));
+  if (!values.empty()) std::memcpy(values.data(), raw.data(), values.size() * sizeof(T));
+  return values;
+}
+
+bool reals(const std::string &type, const std::vector<uint8_t> &raw,
+           std::vector<double> &out) {
+  if (type == "Float64") {
+    out = as<double>(raw);
+    return true;
+  }
+  if (type == "Float32") {
+    const auto f = as<float>(raw);
+    out.assign(f.begin(), f.end());
+    return true;
+  }
+  return false;
+}
+
 } // namespace
 
 bool write_vtu(const std::string &path, const std::vector<double> &points,
                const std::vector<int> &tets, int nodes_per_elem,
                const std::vector<VtuPointField> &fields, std::string &error,
-               const std::vector<uint16_t>& material_id) {
+               const std::vector<uint16_t> &material_id, bool float64) {
   error.clear();
   if (path.empty()) {
     error = "vtu: empty output path";
@@ -70,8 +182,8 @@ bool write_vtu(const std::string &path, const std::vector<double> &points,
     }
   }
   for (const VtuPointField &field : fields) {
-    if (field.name.empty()) {
-      error = "vtu: point field requires a name";
+    if (field.name.empty() || field.name.find_first_of("\"<>&") != std::string::npos) {
+      error = "vtu: point field requires a plain name";
       return false;
     }
     if (field.components != 1 && field.components != 3) {
@@ -99,11 +211,24 @@ bool write_vtu(const std::string &path, const std::vector<double> &points,
       }
     }
 
-    std::string body;
-    // Points + connectivity dominate; ~24 chars per number is a close upper
-    // bound for %.10g output, so this reserve avoids repeated reallocation on
-    // multi-million-node meshes.
-    body.reserve(points.size() * 24 + tets.size() * 10 + 1024);
+    const char *real = float64 ? "Float64" : "Float32";
+    std::string xml, appended;
+    // Each array is described in the XML; its bytes go to the appended block at the
+    // offset the description names.
+    auto array = [&](const std::string &type, const std::string &name, int components,
+                     const std::vector<uint8_t> &raw) {
+      xml += "        <DataArray type=\"" + type + "\"";
+      if (!name.empty()) xml += " Name=\"" + name + "\"";
+      if (components > 1) {
+        xml += " NumberOfComponents=\"";
+        append_int(xml, components);
+        xml += "\"";
+      }
+      xml += " format=\"appended\" offset=\"";
+      append_int(xml, static_cast<long long>(appended.size()));
+      xml += "\"/>\n";
+      return append_compressed(appended, raw, error);
+    };
 
     // Name the first scalar/vector field as the Piece's active array so a
     // viewer colours by something meaningful on open.
@@ -115,99 +240,66 @@ bool write_vtu(const std::string &path, const std::vector<double> &points,
         active_scalar = field.name;
     }
 
-    body += "<?xml version=\"1.0\"?>\n";
-    body += "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" "
-            "byte_order=\"LittleEndian\">\n";
-    body += "  <UnstructuredGrid>\n";
-    body += "    <Piece NumberOfPoints=\"";
-    append_int(body, static_cast<long long>(n_nodes));
-    body += "\" NumberOfCells=\"";
-    append_int(body, static_cast<long long>(n_cells));
-    body += "\">\n";
+    xml += "<?xml version=\"1.0\"?>\n";
+    xml += "<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" "
+           "byte_order=\"LittleEndian\" header_type=\"UInt64\" "
+           "compressor=\"vtkZLibDataCompressor\">\n";
+    xml += "  <UnstructuredGrid>\n";
+    xml += "    <Piece NumberOfPoints=\"";
+    append_int(xml, static_cast<long long>(n_nodes));
+    xml += "\" NumberOfCells=\"";
+    append_int(xml, static_cast<long long>(n_cells));
+    xml += "\">\n";
 
-    body += "      <Points>\n        <DataArray type=\"Float64\" "
-            "NumberOfComponents=\"3\" format=\"ascii\">\n";
-    for (size_t i = 0; i < n_nodes; ++i) {
-      body += "         ";
-      for (int k = 0; k < 3; ++k) {
-        body += ' ';
-        append_number(body, points[i * 3 + static_cast<size_t>(k)]);
-      }
-      body += '\n';
-    }
-    body += "        </DataArray>\n      </Points>\n";
-
-    body += "      <Cells>\n        <DataArray type=\"Int32\" "
-            "Name=\"connectivity\" format=\"ascii\">\n";
-    for (size_t e = 0; e < n_cells; ++e) {
-      const int *element = &tets[e * stride];
-      body += "         ";
-      for (size_t j = 0; j < stride; ++j) {
-        body += ' ';
-        append_int(body, nodes_per_elem == 10 ? element[kTet10ToVtk[j]]
-                                              : element[j]);
-      }
-      body += '\n';
-    }
-    body += "        </DataArray>\n        <DataArray type=\"Int32\" "
-            "Name=\"offsets\" format=\"ascii\">\n         ";
-    for (size_t e = 1; e <= n_cells; ++e) {
-      body += ' ';
-      append_int(body, static_cast<long long>(e * stride));
-      if (e % 20 == 0 && e != n_cells) body += "\n         ";
-    }
-    body += "\n        </DataArray>\n        <DataArray type=\"UInt8\" "
-            "Name=\"types\" format=\"ascii\">\n         ";
-    const int cell_type = nodes_per_elem == 10 ? 24 : 10;
-    for (size_t e = 0; e < n_cells; ++e) {
-      body += ' ';
-      append_int(body, cell_type);
-      if ((e + 1) % 40 == 0 && e + 1 != n_cells) body += "\n         ";
-    }
-    body += "\n        </DataArray>\n      </Cells>\n";
-
-    body += "      <PointData";
-    if (!active_scalar.empty()) body += " Scalars=\"" + active_scalar + "\"";
-    if (!active_vector.empty()) body += " Vectors=\"" + active_vector + "\"";
-    body += ">\n";
-    for (const VtuPointField &field : fields) {
-      body += "        <DataArray type=\"Float64\" Name=\"" + field.name +
-              "\" NumberOfComponents=\"";
-      append_int(body, field.components);
-      body += "\" format=\"ascii\">\n";
-      for (size_t i = 0; i < n_nodes; ++i) {
-        body += "         ";
-        for (int k = 0; k < field.components; ++k) {
-          const double value =
-              field.values[i * static_cast<size_t>(field.components) +
-                           static_cast<size_t>(k)];
-          body += ' ';
-          // ParaView rejects the XML outright on nan/inf tokens; a missing
-          // value is reported as zero rather than a corrupt file.
-          append_number(body, std::isfinite(value) ? value : 0.0);
-        }
-        body += '\n';
-      }
-      body += "        </DataArray>\n";
-    }
-    body += "      </PointData>\n";
+    xml += "      <PointData";
+    if (!active_scalar.empty()) xml += " Scalars=\"" + active_scalar + "\"";
+    if (!active_vector.empty()) xml += " Vectors=\"" + active_vector + "\"";
+    xml += ">\n";
+    for (const VtuPointField &field : fields)
+      if (!array(real, field.name, field.components, real_bytes(field.values, float64)))
+        return false;
+    xml += "      </PointData>\n";
     if (!material_id.empty()) {
-      body += "      <CellData Scalars=\"material_id\">\n"
-              "        <DataArray type=\"UInt16\" Name=\"material_id\" format=\"ascii\">\n";
-      for (uint16_t id : material_id) {
-        body += ' ';
-        append_int(body, id);
-      }
-      body += "\n        </DataArray>\n      </CellData>\n";
+      xml += "      <CellData Scalars=\"material_id\">\n";
+      std::vector<uint8_t> raw;
+      raw.reserve(material_id.size() * 2);
+      for (uint16_t id : material_id) put(raw, id);
+      if (!array("UInt16", "material_id", 1, raw)) return false;
+      xml += "      </CellData>\n";
     }
-    body += "    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
+
+    xml += "      <Points>\n";
+    if (!array(real, "", 3, real_bytes(points, float64))) return false;
+    xml += "      </Points>\n      <Cells>\n";
+    {
+      std::vector<uint8_t> raw;
+      raw.reserve(tets.size() * 4);
+      for (size_t e = 0; e < n_cells; ++e) {
+        const int *element = &tets[e * stride];
+        for (size_t j = 0; j < stride; ++j)
+          put(raw, static_cast<int32_t>(nodes_per_elem == 10 ? element[kTet10ToVtk[j]]
+                                                             : element[j]));
+      }
+      if (!array("Int32", "connectivity", 1, raw)) return false;
+      raw.clear();
+      for (size_t e = 1; e <= n_cells; ++e) put(raw, static_cast<int64_t>(e * stride));
+      if (!array("Int64", "offsets", 1, raw)) return false;
+      raw.assign(n_cells, static_cast<uint8_t>(nodes_per_elem == 10 ? 24 : 10));
+      if (!array("UInt8", "types", 1, raw)) return false;
+    }
+    xml += "      </Cells>\n";
+    xml += "    </Piece>\n  </UnstructuredGrid>\n";
+    xml += "  <AppendedData encoding=\"raw\">\n   _";
 
     std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
     if (!out) {
       error = "vtu: cannot open '" + path + "' for writing";
       return false;
     }
-    out.write(body.data(), static_cast<std::streamsize>(body.size()));
+    out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    out.write(appended.data(), static_cast<std::streamsize>(appended.size()));
+    static const char kTail[] = "\n  </AppendedData>\n</VTKFile>\n";
+    out.write(kTail, sizeof(kTail) - 1);
     out.flush();
     if (!out) {
       error = "vtu: write to '" + path + "' failed";
@@ -219,6 +311,101 @@ bool write_vtu(const std::string &path, const std::vector<double> &points,
     return false;
   } catch (...) {
     error = "vtu: unknown failure";
+    return false;
+  }
+}
+
+bool read_vtu(const std::string &path, VtuContents &out, std::string &error) {
+  error.clear();
+  out = VtuContents{};
+  try {
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+    if (!in) {
+      error = "vtu: cannot open '" + path + "'";
+      return false;
+    }
+    const std::string file((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    const std::size_t marker = file.find("<AppendedData encoding=\"raw\">");
+    const std::size_t underscore =
+        marker == std::string::npos ? marker : file.find('_', marker);
+    const std::size_t root = file.find("<VTKFile");
+    const std::size_t root_end = root == std::string::npos ? root : file.find('>', root);
+    if (underscore == std::string::npos || root_end == std::string::npos ||
+        attribute(file.substr(root, root_end - root), "header_type") != "UInt64" ||
+        attribute(file.substr(root, root_end - root), "compressor") !=
+            "vtkZLibDataCompressor") {
+      error = "vtu: not the appended zlib layout write_vtu produces";
+      return false;
+    }
+    const std::string data = file.substr(underscore + 1);
+    const std::string xml = file.substr(0, marker);
+    std::vector<int32_t> connectivity;
+    std::vector<int64_t> offsets;
+    std::vector<uint8_t> types;
+    enum class Section { None, PointData, CellData, Points, Cells } section = Section::None;
+    for (std::size_t at = xml.find('<'); at != std::string::npos; at = xml.find('<', at + 1)) {
+      const std::size_t end = xml.find('>', at);
+      if (end == std::string::npos) break;
+      const std::string tag = xml.substr(at, end - at + 1);
+      if (tag.rfind("<PointData", 0) == 0) section = Section::PointData;
+      else if (tag.rfind("<CellData", 0) == 0) section = Section::CellData;
+      else if (tag.rfind("<Points", 0) == 0) section = Section::Points;
+      else if (tag.rfind("<Cells", 0) == 0) section = Section::Cells;
+      else if (tag.rfind("</", 0) == 0) section = Section::None;
+      if (tag.rfind("<DataArray", 0) != 0) continue;
+      if (attribute(tag, "format") != "appended") {
+        error = "vtu: array is not appended data";
+        return false;
+      }
+      std::vector<uint8_t> raw;
+      if (!decompress(data, std::stoull(attribute(tag, "offset")), raw, error)) return false;
+      const std::string type = attribute(tag, "type"), name = attribute(tag, "Name");
+      const std::string components = attribute(tag, "NumberOfComponents");
+      bool known = true;
+      if (section == Section::Points) {
+        known = reals(type, raw, out.points);
+      } else if (section == Section::PointData) {
+        VtuPointField field;
+        field.name = name;
+        field.components = components.empty() ? 1 : std::stoi(components);
+        known = reals(type, raw, field.values);
+        out.fields.push_back(std::move(field));
+      } else if (section == Section::CellData && name == "material_id" && type == "UInt16") {
+        out.material_id = as<uint16_t>(raw);
+      } else if (section == Section::Cells) {
+        if (name == "connectivity" && type == "Int32") connectivity = as<int32_t>(raw);
+        else if (name == "offsets" && type == "Int64") offsets = as<int64_t>(raw);
+        else if (name == "types" && type == "UInt8") types = raw;
+        else known = false;
+      }
+      if (!known) {
+        error = "vtu: unexpected array '" + name + "' of type " + type;
+        return false;
+      }
+    }
+    if (out.points.empty() || offsets.empty() || types.empty()) {
+      error = "vtu: points or cells are missing";
+      return false;
+    }
+    const int cell = types.front();
+    out.nodes_per_elem = cell == 24 ? 10 : cell == 10 ? 4 : 0;
+    const std::size_t stride = static_cast<std::size_t>(out.nodes_per_elem);
+    if (!stride || std::any_of(types.begin(), types.end(), [&](uint8_t t) { return t != cell; }) ||
+        connectivity.size() != offsets.size() * stride ||
+        offsets.back() != static_cast<int64_t>(connectivity.size())) {
+      error = "vtu: cells are not one tetrahedron family";
+      return false;
+    }
+    out.tets.resize(connectivity.size());
+    for (std::size_t e = 0; e < offsets.size(); ++e)
+      for (std::size_t j = 0; j < stride; ++j)
+        out.tets[e * stride + static_cast<std::size_t>(stride == 10 ? kTet10ToVtk[j]
+                                                                   : static_cast<int>(j))] =
+            connectivity[e * stride + j];
+    return true;
+  } catch (const std::exception &e) {
+    error = std::string("vtu: ") + e.what();
     return false;
   }
 }

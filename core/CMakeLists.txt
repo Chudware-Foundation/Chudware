@@ -1244,7 +1244,8 @@ if(CHUDWARE_WITH_OCCT)
       "CHUDWARE_POLYMESH_COMMIT=\"${POLYMESH_COMMIT}\"")
     target_compile_features(chudware_mesh PRIVATE cxx_std_20)
     target_link_libraries(chudware_mesh
-      PUBLIC chudware_sim nlohmann_json::nlohmann_json)
+      PUBLIC chudware_sim nlohmann_json::nlohmann_json
+      PRIVATE chudware_miniz)  # zlib streams of the compressed .vtu
     if(POLYMESH_ADVISOR_ENABLED)
       target_link_libraries(chudware_mesh PRIVATE polymesh::advisor ${CMAKE_DL_LIBS})
       target_compile_definitions(chudware_mesh PRIVATE

@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <set>
 #include <string>
 #include <stdexcept>
@@ -88,6 +89,69 @@ uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, int nodes_pe
     const long double total = sparse + lists + vectors + ordering + recovery + (40ull << 20);
     return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX
                                                          : static_cast<uint64_t>(total);
+}
+
+uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_per_elem,
+                                  uint64_t n_nodes) {
+    if (nodes_per_elem <= 0 || n_nodes == 0 || n_nodes > 600000000ull ||
+        elements.size() % static_cast<std::size_t>(nodes_per_elem) != 0)
+        return 0;
+    const int nn = static_cast<int>(n_nodes);
+    const std::size_t npe = static_cast<std::size_t>(nodes_per_elem);
+    try {
+        // Lower-triangle node graph (diagonal included), compressed by column. Two
+        // passes over the elements size each column for its pairs, duplicates included,
+        // so nothing beyond the final pattern is ever held per node.
+        std::vector<int64_t> start(static_cast<std::size_t>(nn) + 1, 0);
+        for (std::size_t e = 0; e < elements.size(); e += npe)
+            for (std::size_t a = 0; a < npe; ++a)
+                for (std::size_t b = 0; b < npe; ++b) {
+                    const int r = elements[e + a], c = elements[e + b];
+                    if (r < 0 || c < 0 || r >= nn || c >= nn) return 0;
+                    if (r > c) ++start[static_cast<std::size_t>(c) + 1];
+                }
+        for (int c = 0; c < nn; ++c) start[c + 1] += start[c] + 1;  // + the diagonal
+        if (start[nn] > 2000000000LL) return 0;
+        std::vector<int> rows(static_cast<std::size_t>(start[nn]));
+        std::vector<int64_t> at(start.begin(), start.end() - 1);
+        for (int c = 0; c < nn; ++c) rows[static_cast<std::size_t>(at[c]++)] = c;
+        for (std::size_t e = 0; e < elements.size(); e += npe)
+            for (std::size_t a = 0; a < npe; ++a)
+                for (std::size_t b = 0; b < npe; ++b) {
+                    const int r = elements[e + a], c = elements[e + b];
+                    if (r > c) rows[static_cast<std::size_t>(at[c]++)] = r;
+                }
+        std::vector<int> outer(static_cast<std::size_t>(nn) + 1, 0);
+        int64_t kept = 0;
+        for (int c = 0; c < nn; ++c) {
+            auto first = rows.begin() + start[c], last = rows.begin() + start[c + 1];
+            std::sort(first, last);
+            last = std::unique(first, last);
+            outer[c] = static_cast<int>(kept);
+            kept = std::copy(first, last, rows.begin() + kept) - rows.begin();
+        }
+        outer[nn] = static_cast<int>(kept);
+        rows.resize(static_cast<std::size_t>(kept));
+        std::vector<double> values(static_cast<std::size_t>(kept), 1.0);
+        Eigen::Map<const Eigen::SparseMatrix<double>> graph(nn, nn, kept, outer.data(),
+                                                             rows.data(), values.data());
+        SupernodalLLT symbolic;
+        if (!symbolic.analyze(graph)) return 0;
+        // Each node pair is a 3x3 block of the displacement system.
+        const long double lower_pairs = static_cast<long double>(kept - nn);
+        const long double factor = 9.0L * static_cast<long double>(symbolic.factor_entries()) *
+                                   sizeof(double);
+        // Assembled stiffness (both triangles) and its reduced copy, values and indices.
+        const long double matrix = 2.0L * 9.0L * (2.0L * lower_pairs + nn) *
+                                   (sizeof(double) + sizeof(int));
+        // Load, displacement, residual and recovered stress fields per node.
+        const long double vectors = static_cast<long double>(nn) * 3 * 24 * sizeof(double);
+        const long double total = factor + matrix + vectors + (64ull << 20);
+        return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX
+                                                             : static_cast<uint64_t>(total);
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
 }
 
 nlohmann::json fea_iterative_report_json(const FeaStaticResult& r) {

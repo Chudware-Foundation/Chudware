@@ -1264,10 +1264,41 @@ def _err(e: Exception) -> str:
     return _dumps(_envelopes.error_payload(str(e)))
 
 
+#: A scratch file older than this belongs to no running tool call.
+_SCRATCH_MAX_AGE_S = 86400.0
+
+
 def _tmp(suffix: str) -> str:
+    if _prune_due("scratch"):
+        _prune_scratch()
     fd, path = tempfile.mkstemp(suffix=suffix, prefix="chudware_mcp_")
     os.close(fd)
     return path
+
+
+def _prune_scratch() -> int:
+    """Delete day-old ``chudware_mcp_*`` scratch files from the temp directory.
+
+    Nothing deletes a scratch render or export once the tool that made it returns, so a
+    long-lived worker left thousands behind; where the temp directory is a tmpfs they are
+    memory. Never raises: a racing unlink or another user's file must not break a tool."""
+    removed = 0
+    cutoff = time.time() - _SCRATCH_MAX_AGE_S
+    try:
+        with os.scandir(tempfile.gettempdir()) as entries:
+            for entry in entries:
+                if not entry.name.startswith("chudware_mcp_"):
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False) and \
+                            entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.unlink(entry.path)
+                        removed += 1
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return removed
 
 
 # A long-lived worker renders for days: each cache directory is re-pruned at most this often,

@@ -4381,8 +4381,39 @@ static nlohmann::json fea_run_static_impl(
     {
         std::string why;
         const size_t n_elems_est = tets.size() / static_cast<size_t>(nodes_per_elem);
-        if (!fea_static_uses_iccg() && !chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
-                                           "static FEA solve", why)) {
+        bool direct_fits = fea_static_uses_iccg() ||
+                           chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
+                                                         "static FEA solve", why);
+        if (!direct_fits) {
+            // The element-count model carries a solid's 3-D fill. Before refusing or
+            // switching solver, size the factor this mesh's graph actually fills: a thin
+            // plate of the same element count needs a fraction of it.
+            const uint64_t storage = fea_direct_storage_bytes(tets, nodes_per_elem,
+                                                              points.size() / 3);
+            if (storage > 0) {
+                const uint64_t resident = chudware::governor::process_rss_bytes();
+                const uint64_t peak =
+                    storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
+                if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
+                mesh_quality.governor["symbolic_estimate_gb"] =
+                    static_cast<double>(peak) / 1073741824.0;
+                std::string symbolic_why;
+                if (chudware::governor::admit(peak, "static FEA solve (direct, symbolic)",
+                                              symbolic_why)) {
+                    direct_fits = true;
+                    mesh_quality.governor["admitted_on"] = "symbolic_factor";
+                    notes.push_back(
+                        "memory: admitted on this mesh's symbolic factorization (" +
+                        std::to_string(static_cast<long long>(peak / 1048576ull)) +
+                        " MiB) rather than the solid-calibrated element-count estimate (" +
+                        std::to_string(static_cast<long long>(
+                            chudware::governor::fea_peak_bytes(n_elems_est, nodes_per_elem, 3) /
+                            1048576ull)) +
+                        " MiB)");
+                }
+            }
+        }
+        if (!direct_fits) {
             if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
             auto refuse = [&](const std::string& error) {
                 mesh_quality.governor["reason"] = "memory_admission";

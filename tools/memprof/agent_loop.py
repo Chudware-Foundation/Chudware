@@ -15,6 +15,11 @@ Usage:
   python tools/memprof/agent_loop.py --parts 6 --components 12 --iterations 4 --json out.json
   heaptrack python tools/memprof/agent_loop.py --iterations 5   # attribute the growth
 
+--session replaces the iteration with the short cycle a long agent chat repeats: open one
+part, add features, render it, run a coarse static study, close it, then open, mate and
+close a small assembly. With --hostd every process of the session is sampled: this driver
+(the tool host), the daemon (which holds the engine) and each of the daemon's children.
+
 Output: one line per iteration (resident and, on glibc, resident after malloc_trim), then a
 summary with the growth per iteration over the second half of the run. --json writes the
 samples and per-step failures. --max-growth-mib makes the run fail when the per-iteration
@@ -101,6 +106,34 @@ def _hostd_process():
         except (psutil.Error, OSError):
             continue
     return None
+
+
+def _process_rss(daemon) -> dict:
+    """Resident bytes of this driver, the daemon and each daemon descendant, by role."""
+    import psutil  # noqa: PLC0415
+
+    out = {"driver": _rss_bytes()}
+    if daemon is None:
+        return out
+    try:
+        out["hostd"] = daemon.memory_info().rss
+        children = daemon.children(recursive=True)
+    except psutil.Error:
+        return out
+    for child in children:
+        try:
+            cmd = " ".join(child.cmdline())
+            rss = child.memory_info().rss
+        except psutil.Error:
+            continue
+        if "worker_main" in cmd or "--module worker" in cmd:
+            role = "worker"
+        elif "job_worker" in cmd:
+            role = "sim_job"
+        else:
+            role = child.name()
+        out[role] = out.get(role, 0) + rss
+    return out
 
 
 def _trimmed_rss_bytes() -> int | None:
@@ -373,9 +406,68 @@ def _run_fea(session: Session, iteration: int) -> None:
     session.tool("close_part", doc_id=doc_id, discard=True)
 
 
+def _session_cycle(session: Session, iteration: int, outdir: Path) -> None:
+    """One agent turn's worth of work: a part through FEA, then a small assembly."""
+    label, ops = _templates()[iteration % len(_templates())]
+    created = session.tool("new_part", name=f"soak_{iteration}_{label}", fresh=True)
+    doc_id = created.get("doc_id") if isinstance(created, dict) else None
+    if doc_id:
+        session.tool("add_features", doc_id=doc_id, ops=_part_ops(ops))
+        session.tool("render_part", doc_id=doc_id, view="iso")
+        session.solve("run_fea_static", doc_id=doc_id, material="aluminum_6061",
+                      fixtures=["-z"], loads=[{"face": "+z", "force": [0, 0, -500]}],
+                      mesh_size_mm=6.0)
+        session.tool("close_part", doc_id=doc_id, discard=True)
+    parts = _build_parts_saved(session, iteration, outdir)
+    if not parts:
+        return
+    created = session.tool("new_assembly", name=f"soak_asm_{iteration}", fresh=True)
+    asm = created.get("doc_id") if isinstance(created, dict) else None
+    if not asm:
+        return
+    placed = []
+    for index in range(3):
+        reply = session.tool("asm_add_component", doc_id=asm, path=str(parts[index % len(parts)]),
+                             fixed=index == 0, at=[index * 140.0, 0.0, 0.0])
+        comp = None
+        if isinstance(reply, dict):
+            comp = reply.get("component") or reply.get("component_id") or reply.get("id")
+        if comp:
+            placed.append(comp)
+    for comp in placed[1:]:
+        session.tool("asm_mate", doc_id=asm, mate_type="coincident", align="aligned",
+                     a={"component": placed[0], "query": {"of": "face", "side": "top"}},
+                     b={"component": comp, "query": {"of": "face", "side": "bottom"}})
+    session.tool("solve_mates", doc_id=asm)
+    session.tool("render_part", doc_id=asm, view="iso")
+    session.tool("close_part", doc_id=asm, discard=True)
+
+
+def _build_parts_saved(session: Session, iteration: int, outdir: Path) -> list[Path]:
+    """Two small saved parts for the cycle's assembly."""
+    saved = []
+    for index, (label, ops) in enumerate(_templates()[:2]):
+        created = session.tool("new_part", name=f"soak_{iteration}_c{index}_{label}", fresh=True)
+        doc_id = created.get("doc_id") if isinstance(created, dict) else None
+        if not doc_id:
+            continue
+        session.tool("add_features", doc_id=doc_id, ops=_part_ops(ops))
+        path = outdir / f"soak_{iteration}_c{index}.step+"
+        session.tool("save_part", doc_id=doc_id, path=str(path))
+        session.tool("close_part", doc_id=doc_id)
+        if path.exists():
+            saved.append(path)
+    return saved
+
+
 def _iteration(session: Session, args, iteration: int) -> None:
     outdir = session.workdir / "project" / f"it{iteration}"
     outdir.mkdir(parents=True, exist_ok=True)
+    if args.session:
+        _session_cycle(session, iteration, outdir)
+        session.drain()
+        shutil.rmtree(outdir, ignore_errors=True)
+        return
     parts = _build_parts(session, args.parts, iteration, outdir, args.keep_open)
     if args.components:
         _build_assembly(session, parts, args.components, iteration, outdir, args.keep_open)
@@ -413,6 +505,9 @@ def main(argv=None) -> int:
     parser.add_argument("--keep-open", action="store_true",
                         help="leave parts and assemblies open, as a long GUI session does; "
                              "growth per iteration is then the cost of the open documents")
+    parser.add_argument("--session", action="store_true",
+                        help="run the short agent-turn cycle (part, render, coarse FEA, close, "
+                             "small assembly) instead of the bulk iteration")
     parser.add_argument("--json", help="write samples and failures to this file")
     parser.add_argument("--max-growth-mib", type=float, default=None,
                         help="fail when second-half growth per iteration exceeds this")
@@ -445,23 +540,33 @@ def main(argv=None) -> int:
         if args.hostd:
             time.sleep(2.0)  # no activity census over IPC; let deferred work settle
             daemon = _hostd_process()
-            rss = daemon.memory_info().rss if daemon else 0
+            processes = _process_rss(daemon)
+            rss = processes.get("hostd", 0)
             trimmed = None
         else:
             rss = _rss_bytes()
             trimmed = _trimmed_rss_bytes()
+            processes = {"driver": rss}
         sample = {"iteration": iteration, "seconds": round(time.monotonic() - started, 2),
                   "rss": rss, "rss_trimmed": trimmed, "steps": session.steps,
-                  "failures": len(session.failures) - before_failures}
+                  "failures": len(session.failures) - before_failures, "processes": processes}
         samples.append(sample)
         if args.tracemalloc and iteration == 0:
             python_baseline = tracemalloc.take_snapshot()
         print(f" {iteration:4d}  {sample['seconds']:8.1f}  {_mib(rss)}  {_mib(trimmed):>11}  "
-              f"{session.steps:5d}  {sample['failures']:8d}", flush=True)
+              f"{session.steps:5d}  {sample['failures']:8d}  "
+              + " ".join(f"{role}={value / 1048576.0:.1f}" for role, value in sorted(processes.items())),
+              flush=True)
 
     series = [s["rss_trimmed"] if s["rss_trimmed"] is not None else s["rss"] for s in samples]
     growth = _growth_per_iteration(series)
     print(f"growth per iteration (second half): {growth / 1048576.0:.2f} MiB")
+    roles = sorted({role for s in samples for role in s["processes"]})
+    per_process = {role: _growth_per_iteration([s["processes"].get(role, 0) for s in samples])
+                   for role in roles}
+    if len(roles) > 1:
+        print("per process (second half): " + ", ".join(
+            f"{role} {value / 1048576.0:+.2f} MiB/iter" for role, value in per_process.items()))
     distinct = {}
     for failure in session.failures:
         distinct.setdefault((failure["step"], failure["detail"][:120]), 0)
@@ -480,6 +585,7 @@ def main(argv=None) -> int:
     if args.json:
         Path(args.json).write_text(json.dumps({
             "samples": samples, "growth_bytes_per_iteration": growth,
+            "growth_bytes_per_iteration_by_process": per_process,
             "failures": session.failures}, indent=2), encoding="utf-8")
     if args.hostd:
         import subprocess  # noqa: PLC0415

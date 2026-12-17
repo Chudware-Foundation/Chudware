@@ -14,7 +14,6 @@
 // vectors are passed in as plain doubles, so there is no link dep on the mesher libs.
 #pragma once
 
-#include <atomic>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -30,11 +29,11 @@ namespace chudware::sim {
 // already linked by the numerical simulation library.
 inline std::string publish_overlay_aicm(
     const aicm::AicmBody& body, const std::vector<std::vector<uint8_t>>& chunks) {
-    static std::atomic<unsigned long long> sequence{0};
     const auto blob = aicm::write_aicm({body}, chunks);
     if (blob.empty()) return {};
-    return chudware::aicm_handoff::publish(
-        "overlay_" + std::to_string(sequence.fetch_add(1)), blob);
+    // A result overlay belongs to no document, so nothing else releases it: every study a
+    // session ran stayed published (heap copy and shared object) until the engine exited.
+    return chudware::aicm_handoff::publish_recent("overlay", blob);
 }
 
 

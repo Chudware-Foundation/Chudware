@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -734,6 +735,38 @@ void release_doc(const std::string& doc_id) {
         }
     }
     for (const auto& k : drop) release(k);
+}
+
+std::string publish_recent(const std::string& family, const uint8_t* data, size_t n) {
+    struct Recent {
+        unsigned long long next = 0;
+        std::deque<std::pair<std::string, std::size_t>> keys;  // oldest first
+        std::size_t bytes = 0;
+    };
+    static std::mutex recent_mu;
+    static std::unordered_map<std::string, Recent> families;
+    std::string key;
+    {
+        std::lock_guard<std::mutex> lk(recent_mu);
+        key = family + "_" + std::to_string(families[family].next++);
+    }
+    const std::string uri = publish(key, data, n);
+    if (uri.empty()) return uri;
+    std::vector<std::string> drop;
+    {
+        std::lock_guard<std::mutex> lk(recent_mu);
+        Recent& recent = families[family];
+        recent.keys.emplace_back(key, n);
+        recent.bytes += n;
+        while (recent.keys.size() > kRecentFloor &&
+               (recent.keys.size() > kRecentKeep || recent.bytes > kRecentBytes)) {
+            recent.bytes -= recent.keys.front().second;
+            drop.push_back(std::move(recent.keys.front().first));
+            recent.keys.pop_front();
+        }
+    }
+    for (const auto& k : drop) release(k);
+    return uri;
 }
 
 }  // namespace aicm_handoff

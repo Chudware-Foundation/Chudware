@@ -74,6 +74,20 @@ void release_older_than(const std::string& doc_id, long keep_rev);
 // Release every key for this document (all revisions). Call from doc_close.
 void release_doc(const std::string& doc_id);
 
+// Publish a mesh that belongs to no document (a compile preview, a result overlay, a
+// field plot) under "<family>_<n>" and keep only the family's recent publications: the
+// newest kRecentKeep, within kRecentBytes, never fewer than the newest kRecentFloor.
+// Older ones are released, so a long session holds a bounded number of these; a client
+// that maps a released URI gets a clean error and re-runs. Returns the URI, or empty on
+// failure (nothing is published or released then).
+inline constexpr std::size_t kRecentKeep = 16;
+inline constexpr std::size_t kRecentBytes = std::size_t(256) << 20;
+inline constexpr std::size_t kRecentFloor = 2;
+std::string publish_recent(const std::string& family, const uint8_t* data, size_t n);
+inline std::string publish_recent(const std::string& family, const std::vector<uint8_t>& bytes) {
+    return publish_recent(family, bytes.data(), bytes.size());
+}
+
 // Release every cached publish (all docs). Call from hostd process teardown so
 // kill/drain does not leave orphaned shm objects or cell mesh files. atexit-registered
 // on first publish as a backstop for clean process exit.

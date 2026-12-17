@@ -35,7 +35,6 @@
 #if defined(__linux__) && defined(__GLIBC__)
 #include <malloc.h>
 #endif
-#include <deque>
 #include <exception>
 #include <regex>
 #include <filesystem>
@@ -316,27 +315,9 @@ std::string publish_or_write_aicm(const json& params, const std::vector<uint8_t>
         if (!f) return {};
         return std::filesystem::absolute(target).string();
     }
-    static std::atomic<unsigned long long> seq{0};
-    unsigned long long n = seq.fetch_add(1);
-    const std::string key = "compile_" + std::to_string(n);
-    const std::string uri = chudware::aicm_handoff::publish(key, aicm);
-    if (uri.empty()) return uri;
     // The caller maps the URI after this reply, so the mesh cannot be released here. Nothing
     // else ever releases these keys (they belong to no document): keep only the recent ones.
-    constexpr size_t kKeepCompiles = 16;
-    static std::mutex recent_mutex;
-    static std::deque<std::string> recent;
-    std::string oldest;
-    {
-        std::lock_guard<std::mutex> lk(recent_mutex);
-        recent.push_back(key);
-        if (recent.size() > kKeepCompiles) {
-            oldest = std::move(recent.front());
-            recent.pop_front();
-        }
-    }
-    if (!oldest.empty()) chudware::aicm_handoff::release(oldest);
-    return uri;
+    return chudware::aicm_handoff::publish_recent("compile", aicm);
 }
 
 // doc_compile_cpp: compile a document tree to AICM + statuses (diagnostic).

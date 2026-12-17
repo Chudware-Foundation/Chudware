@@ -63,6 +63,15 @@ private:
 // resident process. The kernel re-admits on the pattern it actually builds.
 uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, int nodes_per_elem);
 
+// Storage forecast of a direct solve on THIS mesh, from the supernodal Cholesky's own
+// symbolic analysis of the node graph: the factor its ordering would fill, plus the
+// assembled and reduced stiffness and the per-node vectors. Excludes the resident
+// process. The element-count model is calibrated on a solid box and so charges a thin
+// plate or shell-like part the 3-D fill it never has; this one sees the actual graph.
+// 0 when the analysis cannot run (empty or malformed mesh, allocation failure).
+uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_per_elem,
+                                  uint64_t n_nodes);
+
 struct FeaLinearSolveStep {
     int iterations = 0;
     double relative_residual = 0.0;  // independently evaluated ||K*u-rhs|| / ||rhs||

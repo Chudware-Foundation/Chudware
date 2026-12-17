@@ -174,6 +174,30 @@ def test_prune_render_cache_never_raises(cache):
         locked.chmod(0o700)
 
 
+def test_scratch_files_are_pruned_after_a_day(tmp_path, monkeypatch):
+    """_tmp scratch is never deleted by its tool; _tmp itself drops day-old scratch."""
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(cad_common, "_CACHE_PRUNED_AT", {})
+    stale = tmp_path / "chudware_mcp_stale.png"
+    recent = tmp_path / "chudware_mcp_recent.png"
+    other = tmp_path / "someone_else.png"
+    old = time.time() - 2 * 86400
+    for path in (stale, recent, other):
+        path.write_bytes(b"x")
+    for path in (stale, other):
+        os.utime(path, (old, old))
+    fresh = cad_common._tmp(".png")
+    assert Path(fresh).parent == tmp_path and Path(fresh).exists()
+    assert not stale.exists()
+    assert recent.exists() and other.exists()
+    # Within the interval the directory is not scanned again.
+    os.utime(recent, (old, old))
+    cad_common._tmp(".png")
+    assert recent.exists()
+
+
 def test_cad_output_paths_resolve_symlinks_and_block_credentials(tmp_path):
     secret = tmp_path / ".ssh"
     secret.mkdir()

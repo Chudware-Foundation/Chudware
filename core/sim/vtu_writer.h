@@ -1,11 +1,16 @@
 // VTK XML UnstructuredGrid (.vtu) writer for simulation results.
 //
 // An evidence packet for an FEA run has to be independently inspectable: a
-// reviewer opens the .vtu in ParaView (or reads it with meshio / a plain XML
-// parser) and sees the SAME mesh and the SAME nodal fields the result JSON
-// summarised. This writer is therefore deliberately dumb — ASCII, one Piece,
-// no compression, no appended binary — so the file is diffable and parseable
-// without VTK itself.
+// reviewer opens the .vtu in ParaView (or reads it with meshio / pyvista) and sees
+// the SAME mesh and the SAME nodal fields the result JSON summarised.
+//
+// The arrays are appended raw binary, zlib-compressed in VTK's block format
+// (header_type UInt64, compressor vtkZLibDataCompressor), which every VTK reader,
+// ParaView, pyvista and meshio read natively. ASCII made a 3-4 mm plate study 14 MB
+// per run, which filled a hosted workspace within one refinement session. Points
+// and fields are Float32 unless the caller asks for Float64: a single-precision
+// stress or displacement still resolves 1e-7 of its own magnitude, far inside any
+// mesh discretisation error. read_vtu() decodes exactly this layout.
 //
 // "The SAME nodal fields the result JSON summarised" is load-bearing and is more
 // than shipping the array: an FEA summary scalar may be a MASKED reduction of the
@@ -41,10 +46,25 @@ struct VtuPointField {
 };
 
 // Write `path` as a VTK XML UnstructuredGrid. Parent directories are created.
+// `float64` stores points and fields in double precision instead of single.
 // Never throws: every failure returns false with a diagnostic in `error`.
 bool write_vtu(const std::string &path, const std::vector<double> &points,
                const std::vector<int> &tets, int nodes_per_elem,
                const std::vector<VtuPointField> &fields, std::string &error,
-               const std::vector<uint16_t>& material_id = {});
+               const std::vector<uint16_t>& material_id = {}, bool float64 = false);
+
+// What read_vtu returns: connectivity in Chudware's node order, values widened to
+// double whatever precision the file stored.
+struct VtuContents {
+  std::vector<double> points;
+  std::vector<int> tets;
+  int nodes_per_elem = 0;
+  std::vector<VtuPointField> fields;
+  std::vector<uint16_t> material_id;
+};
+
+// Read a .vtu that write_vtu produced (appended, zlib-compressed, UInt64 headers).
+// Not a general VTK reader: any other layout is refused with a diagnostic.
+bool read_vtu(const std::string &path, VtuContents &out, std::string &error);
 
 } // namespace chudware::sim

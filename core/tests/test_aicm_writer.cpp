@@ -414,6 +414,21 @@ TEST_CASE("mapped mesh survives replacement and release of its publication") {
     CHECK(new_mesh.bodies[0].name == "Replacement");
 }
 
+TEST_CASE("documentless publications keep only the recent ones") {
+    using namespace chudware::aicm_handoff;
+    const std::string family = "test_aicm_recent";
+    std::vector<std::string> uris;
+    for (std::size_t i = 0; i < kRecentKeep + 3; ++i) {
+        const std::string uri = publish_recent(family, named_mesh(("Recent" + std::to_string(i)).c_str()));
+        REQUIRE_FALSE(uri.empty());
+        uris.push_back(uri);
+    }
+    // The three oldest were released; the newest kRecentKeep still map to their own mesh.
+    for (std::size_t i = 0; i < 3; ++i) CHECK(is_error(mapped_body_name(uris[i])));
+    for (std::size_t i = 3; i < uris.size(); ++i)
+        CHECK(mapped_body_name(uris[i]) == "Recent" + std::to_string(i));
+}
+
 TEST_CASE("processes publishing one key keep isolated objects across replacement and exit") {
     using namespace chudware::aicm_handoff;
     struct Cleanup {

@@ -133,6 +133,7 @@ def main() -> None:
     parser.add_argument("--module", required=True, choices=(
         "worker", "mcp", "prewarm", "services.reveng.gaussian_jobs", "services.vision.gaussian_pipeline",
         "services.sim.job_worker", "services.mcp.fs_grep_worker", "services.vision.splat_depth",
+        "services.mcp.fea_film_frames",
     ))
     parser.add_argument("--skip-tools", action="store_true", help="prewarm: leave the helper programs to the app")
     args, remaining = parser.parse_known_args()
@@ -151,6 +152,10 @@ def main() -> None:
         # job_worker.main takes a full argv (program name, then the job id), exactly as
         # ``python -m services.sim.job_worker <job_id>`` hands it sys.argv.
         raise SystemExit(run_job(["services.sim.job_worker", *remaining]))
+    if args.module == "services.mcp.fea_film_frames":
+        from services.mcp.fea_film_frames import main as render_frames
+
+        raise SystemExit(render_frames(["services.mcp.fea_film_frames", *remaining]))
     if args.module == "services.vision.splat_depth":
         from services.vision.splat_depth import _render_worker
 

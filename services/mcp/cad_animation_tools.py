@@ -49,6 +49,9 @@ import subprocess
 import tempfile
 import time
 from .cad_motion_tools import _clone_detached
+from . import fea_film_frames as _film_frames
+from services.child_memory import disposable_argv, killed_for_memory
+from services.reentry import module_argv
 from .cad_asm_tools import run_motion_sweep
 
 from .cad_common import (
@@ -740,133 +743,52 @@ def _collision_legend(measured: dict, index: int) -> tuple:
 
 
 # ------------------------------------------------------------------------- FEA frames
-_GENERIC_VON_MISES = ("von_mises", "vonmises", "von_mises_mpa")
-_CELL_AVERAGED_NOTE = ("The file has this field only as cell data. The frames show, at each "
-                       "node, the volume-weighted average of the retained incident cells.")
-
-
-def _cell_to_point_average(grid, values):
-    """Volume-weighted nodal average of a cell scalar, the rule the topology engine uses
-    for reanalysis.vtu point von Mises: only cells with retained == 1 count (all cells when
-    the file has no `retained` array); a node with no counted cell gets 0."""
-    import numpy as np  # noqa: PLC0415
-    vol = np.abs(np.asarray(grid.compute_cell_sizes(length=False, area=False, volume=True)
-                            .cell_data["Volume"], dtype=float))
-    if "retained" in grid.cell_data:
-        vol = vol * (np.asarray(grid.cell_data["retained"], dtype=float) > 0)
-    offsets = np.asarray(grid.offset, dtype=np.int64)
-    conn = np.asarray(grid.cell_connectivity, dtype=np.int64)
-    owner = np.repeat(np.arange(grid.n_cells), np.diff(offsets))
-    weight = np.zeros(grid.n_points)
-    total = np.zeros(grid.n_points)
-    np.add.at(weight, conn, vol[owner])
-    np.add.at(total, conn, vol[owner] * np.asarray(values, dtype=float)[owner])
-    out = np.zeros(grid.n_points)
-    np.divide(total, weight, out=out, where=weight > 0)
-    return out
-
-
-def _fea_field(grid, field: str) -> tuple:
-    """Resolve (point field, displacement field or None, source) for an FEA film.
-
-    source is "point" for a solved point field. If the requested von Mises exists only as
-    cell data (a topology reanalysis.vtu written before point stress), it becomes a point
-    field of the same name in `grid` and source is "cell_averaged". A per-case stress
-    (von_mises@<case>) warps only by displacement@<case>; without it there is no warp."""
-    names = list(grid.point_data.keys())
-    cells = list(grid.cell_data.keys())
-    generic = field.lower() in _GENERIC_VON_MISES
-    fld = field if field in names else next(
-        (n for n in names if generic and n.lower() in _GENERIC_VON_MISES), None)
-    source = "point"
-    if fld is None:
-        cell = field if field in cells else next(
-            (n for n in cells if generic and n.lower() in _GENERIC_VON_MISES), None)
-        if cell is not None:
-            grid.point_data[cell] = _cell_to_point_average(grid, grid.cell_data[cell])
-            fld, source = cell, "cell_averaged"
-    if fld is None:
-        per_case = sorted({n for n in names + cells if n.startswith("von_mises@")})
-        hint = (f"Set field to one of {per_case}." if per_case else
-                "Solve with run_fea_static(vtu_path=...) to get one.")
-        raise ValueError(f"no von Mises field '{field}' (point fields: {names or 'none'}; "
-                         f"cell fields: {cells or 'none'}). {hint}")
-    case = fld.partition("@")[2]
-    if case:
-        disp = f"displacement@{case}" if f"displacement@{case}" in names else None
-    else:
-        disp = next((n for n in names if n.lower().startswith("disp")), None)
-    return fld, disp, source
+# The renderer lives in fea_film_frames and runs in a child: pyvista's offscreen context
+# keeps hundreds of MiB that the process never returns, so it must not be this worker.
+_GENERIC_VON_MISES = _film_frames._GENERIC_VON_MISES
+_CELL_AVERAGED_NOTE = _film_frames._CELL_AVERAGED_NOTE
+_cell_to_point_average = _film_frames.cell_to_point_average
+_fea_field = _film_frames.fea_field
+#: A frame takes well under a second; this only ends a renderer that hangs.
+_FEA_FRAMES_TIMEOUT_S = 1800
 
 
 def _fea_frames(vtu_path: str, out_dir: str, frames: int, size: tuple, view,
                 warp_mm: Optional[float], field: str) -> dict:
-    """Frames of a SOLVED field: von Mises on the warped mesh over the undeformed outline.
+    """Render the FEA film frames in a disposable child (fea_film_frames.render_frames).
 
-    The warp ramps 0 -> `warp_mm` of peak displacement so the deformation reads at all (a
-    real 0.44 mm deflection on a 230 mm post is invisible at true scale); the grey wireframe
-    of the UNDEFORMED grid stays behind it, which is what makes the exaggeration honest —
-    the viewer sees both states. Returns the measured record (peak field value, peak
-    displacement, node/cell counts, warp factor, field source)."""
-    import numpy as np  # noqa: PLC0415
-    import pyvista as pv  # noqa: PLC0415
-    pv.OFF_SCREEN = True
-    grid = pv.read(vtu_path)
-    try:
-        fld, disp, source = _fea_field(grid, field)
-    except ValueError as exc:
-        raise ValueError(f"{vtu_path}: {exc}") from None
-    vals = np.asarray(grid.point_data[fld], dtype=float)
-    peak = float(np.nanmax(vals))
-    peak_disp = 0.0
-    if disp is not None:
-        d = np.asarray(grid.point_data[disp], dtype=float)
-        peak_disp = float(np.nanmax(np.linalg.norm(d, axis=1))) if d.ndim == 2 else \
-            float(np.nanmax(np.abs(d)))
-    span = float(np.linalg.norm(np.asarray(grid.bounds[1::2]) - np.asarray(grid.bounds[::2])))
-    # Default exaggeration: peak deflection drawn at 6 % of the model diagonal — the same
-    # rule ParaView's "auto" warp uses, stated in the caption as a factor so it is never
-    # mistaken for true scale.
-    target = float(warp_mm) if warp_mm else 0.06 * span
-    factor = (target / peak_disp) if (peak_disp > 1e-12) else 0.0
+    Returns its measured record; a field the file lacks raises the child's own ValueError
+    text, and a child the kernel killed for memory says so."""
     az, el = _view_angles(view)
-    cam_dir = _dir_from_angles(az, el)
-    # Only the boundary is ever seen: warp and draw the surface, which carries the
-    # point fields, and let the volume go. Warping the whole volume once per frame
-    # copied every node and cell of a fine tet10 result each time.
-    surf = grid.extract_surface(algorithm="dataset_surface")
-    center, n_points, n_cells = tuple(grid.center), int(grid.n_points), int(grid.n_cells)
-    cell_order = (("tet10" if grid.get_cell(0).n_points == 10 else "tet4")
-                  if n_cells else "unknown")
-    del grid
-    written = []
-    for i in range(frames):
-        t = 0.5 - 0.5 * math.cos(math.pi * i / max(1, frames - 1))
-        pl = pv.Plotter(off_screen=True, window_size=[int(size[0]), int(size[1])])
-        pl.set_background("#101114")
-        pl.add_mesh(surf, style="wireframe", color="#4a4d55", line_width=1, opacity=0.55)
-        warped = (surf.warp_by_vector(disp, factor=factor * t) if disp is not None else surf)
-        pl.add_mesh(warped, scalars=fld, cmap="turbo", clim=[0.0, peak],
-                    scalar_bar_args={"title": f"{fld} (MPa)", "color": "#e0e2e8",
-                                     "n_labels": 5, "vertical": True, "position_x": 0.88,
-                                     "position_y": 0.12, "height": 0.72, "width": 0.06},
-                    smooth_shading=True)
-        pl.camera_position = [
-            tuple(c + d * span * 2.4 for c, d in zip(center, cam_dir)),
-            center, (0.0, 0.0, 1.0)]
-        pl.camera.zoom(1.25)
-        png = os.path.join(out_dir, f"f{i:05d}.png")
-        pl.screenshot(png)
-        pl.close()
-        written.append(png)
-    record = {"frames": written, "field": fld, "field_source": source,
-              "displacement_field": disp, "peak_field": peak, "peak_disp_mm": peak_disp,
-              "warp_factor": factor, "warp_target_mm": target,
-              "n_points": n_points, "n_cells": n_cells,
-              "model_diag_mm": span, "cell_order": cell_order}
-    if source == "cell_averaged":
-        record["field_note"] = _CELL_AVERAGED_NOTE
-    return record
+    spec_path = os.path.join(out_dir, "fea_frames_spec.json")
+    result_path = os.path.join(out_dir, "fea_frames_result.json")
+    with open(spec_path, "w", encoding="utf-8") as fh:
+        json.dump({"vtu_path": vtu_path, "out_dir": out_dir, "frames": int(frames),
+                   "size": [int(size[0]), int(size[1])],
+                   "cam_dir": list(_dir_from_angles(az, el)), "warp_mm": warp_mm,
+                   "field": field, "result_path": result_path}, fh)
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = repo + os.pathsep + env.get("PYTHONPATH", "")
+    argv = disposable_argv([*module_argv("services.mcp.fea_film_frames"), spec_path])
+    try:
+        done = subprocess.run(argv, cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              timeout=_FEA_FRAMES_TIMEOUT_S, check=False)
+    finally:
+        os.remove(spec_path)
+    if killed_for_memory(done.returncode):
+        raise RuntimeError("the FEA film renderer ran out of memory; render a smaller "
+                           "size or fewer frames")
+    if done.returncode or not os.path.exists(result_path):
+        detail = done.stderr.decode(errors="replace").strip()[-2000:]
+        raise RuntimeError(f"the FEA film renderer failed (exit {done.returncode}): {detail}")
+    with open(result_path, encoding="utf-8") as fh:
+        outcome = json.load(fh)
+    os.remove(result_path)
+    if "error" in outcome:
+        raise ValueError(outcome["error"])
+    return outcome["record"]
 
 
 def _keyframe_indices(frame_count: int, count: int,
