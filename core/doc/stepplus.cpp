@@ -1859,10 +1859,12 @@ std::string stepplus_cache_engine_key() {
     // are keyed at the refine checkpoint itself, leaving old documents' warm caches valid.
     // /25 builds fitted sketch curves and uses the same region boundaries for picks
     // and solids. Older caches can silently fill elliptical and other curved holes.
+    // /26 interpolates equation-driven sketch curves, including holes that
+    // previously vanished from an otherwise buildable sketch.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/25";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/26";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else

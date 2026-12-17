@@ -841,3 +841,23 @@ use a weighted quadratic Bézier. A `style_spline` follows its control poles.
 Straight and curved slots contribute their complete outline. The polygon
 samples support winding, containment and picking. The CAD faces themselves
 retain the fitted curves for extrusion, measurement and STEP export.
+
+## Native equation-driven sketch curves (append-only, 2026-12-16)
+
+For a 2D `eq_curve`, supply either `xt`, `yt`, `t1`, `t2` for a parametric
+curve or `yx`, `x1`, `x2` for an explicit function. The former binds `t`
+and the latter binds `x`. Trigonometric functions use radians in these
+expressions. Document equations and 3D sketch curves keep their degree
+convention.
+
+The curve has no movable parameters. Its `start` and `end` references can
+anchor other entities. Reversing the interval reverses the curve. Equal
+bounds, evaluation errors at sample positions and an entirely collapsed
+curve fail the sketch rebuild.
+
+The solved entity includes `samples` as ordered sketch-space points for
+display and picking. A cubic spline interpolates these uniform parameter
+samples. A coincident last point closes the spline periodically. This
+is a sampled approximation, so use a continuous expression and limit the
+range to resolve fine detail. Only the expressions and bounds are authored.
+Finishing a sketch or dragging another entity never writes back the samples.

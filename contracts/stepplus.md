@@ -557,3 +557,10 @@ The geometry key is `chudware-geomcache/25` plus the OCCT version from §29.
 An older result may omit an elliptical hole, a fitted segment or a nested
 material island. A reader misses on `engine_key` and rebuilds from the stored
 sketch under §17, even if every saved feature had a successful status.
+
+## 33. Equation-driven sketch profiles (additive)
+
+The geometry key is `chudware-geomcache/26` with the OCCT version from §29.
+Earlier builds could cache a valid solid with a missing equation-driven
+cutout. An engine key mismatch rebuilds the original expressions and
+profile from the document. The saved sketch needs no schema migration.

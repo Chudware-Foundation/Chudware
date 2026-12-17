@@ -26802,6 +26802,9 @@ json doc_sketch_drag_commit(const std::string& doc_id, const std::string& sketch
     // Build one sketch_edit_entity op per entity (patch minus "type").
     json ops = json::array();
     for (auto it = coords.begin(); it != coords.end(); ++it) {
+        // Equation curves have no movable coordinates. Their display samples
+        // are derived and are never fields of a sketch_edit_entity patch.
+        if (it.value().value("type", std::string()) == "eq_curve") continue;
         json patch = json::object();
         for (auto kit = it.value().begin(); kit != it.value().end(); ++kit)
             if (kit.key() != "type") patch[kit.key()] = kit.value();
@@ -26936,6 +26939,9 @@ json doc_sketch_exit(const std::string& doc_id, const std::string& sketch_fid,
                 std::string eid = ent["id"].get<std::string>();
                 if (!coords.contains(eid)) continue;
                 const json& c = coords[eid];
+                // Finishing an unmodified equation must not store its samples
+                // or create a spurious revision and undo step.
+                if (c.value("type", std::string()) == "eq_curve") continue;
                 for (auto kit = c.begin(); kit != c.end(); ++kit) {
                     if (kit.key() == "type") continue;
                     if (!ent.contains(kit.key()) || ent[kit.key()] != kit.value()) {
