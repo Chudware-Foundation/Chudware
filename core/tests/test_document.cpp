@@ -5295,11 +5295,13 @@ TEST_CASE("assembly without explode steps explodes automatically out of its pare
             CHECK(b.at("bbox").at("min")[2].get<double>() > 20.0);
     // The factor scales the same plan linearly; collapsed returns every body home.
     doc_set_explode_state(id, true, 0.5);
-    for (const json& b : doc_asm_world_bodies(id, true, false).at("bodies"))
+    const json half = doc_asm_world_bodies(id, true, false);  // a loop over a temporary's member dangles
+    for (const json& b : half.at("bodies"))
         if (b.at("component") == "pin_a")
             CHECK(b.at("bbox").at("min")[2].get<double>() == doctest::Approx(15.0 + 0.5 * vec["pin_a"][2]));
     doc_set_explode_state(id, false, 1.0);
-    for (const json& b : doc_asm_world_bodies(id, true, false).at("bodies"))
+    const json collapsed = doc_asm_world_bodies(id, true, false);
+    for (const json& b : collapsed.at("bodies"))
         if (b.at("component") != "base")
             CHECK(b.at("bbox").at("min")[2].get<double>() == doctest::Approx(15.0));
     doc_close(id);
