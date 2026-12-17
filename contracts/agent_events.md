@@ -477,3 +477,11 @@ falls back to `thumb_path`; `delivered:false` shows a "not shown to the model" c
 images of the calls nested under it and "+N more inside". The extra fields persist in the row's
 private detail trailer (`\x1eIMG\x1e`, `host/src/ui/copilot/copilot_internal.h`); sessions saved
 before it load unchanged. Additive; the `/2` schema is unchanged.
+
+## Turn event sequence numbers (append-only, 2026-12-17)
+
+hostd adds `turn_seq` (unsigned, from 1, per turn) to every `agent.event` it streams for an
+`agent_admin_turn`, as it streams them. A connection that re-attaches to the turn
+(`agent_turn_attach`, `contracts/worker_rpc.md`) passes the last `turn_seq` it showed and
+receives only later events; a client drops an event whose `turn_seq` it already showed. Events
+of other streaming methods carry no `turn_seq`. Additive; existing payloads are unchanged.

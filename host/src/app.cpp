@@ -4556,7 +4556,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // Stop/steer when hostd is already down is a quiet local finalize — log
     // only, no red Error toast. The model list is a background poll that retries
     // in seconds; on a first start its worker is still unpacking and times out.
-    if (method == "omp_models_list" || method == "agent_cancel" || method == "agent_steer" ||
+    // A turn's own transport loss is the job's to report: it re-attaches and shows
+    // "Reconnecting to the engine…", and only a turn it cannot recover becomes a failure card.
+    if (method == "agent_admin_turn" || method == "agent_turn_attach" ||
+        method == "omp_models_list" || method == "agent_cancel" || method == "agent_steer" ||
         method == "agent_withdraw_steer" || method == "agent_answer") {
       st.addLog("[worker] " + method + ": " + err);
       return;
