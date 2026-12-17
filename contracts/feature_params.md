@@ -1173,3 +1173,11 @@ replacement survives, the operation fails and preserves the input bodies.
 Knit needs at least two distinct sheets. Trim accepts one sketch region,
 a picked face, or a separate single-face sheet as its tool. Keeping both
 sides of a trim still produces a single sheet.
+
+## Sweep path selections (append-only, 2026-12-16)
+
+`sweep.path`, the optional single `sweep.guides` entry and `surf_sweep.path` accept the same
+wire sources. Use a sketch, a curve feature, a wire of a 3D sketch, a picked body edge or a
+query matching exactly one edge. A picked edge follows its named body through replacements.
+An ownerless edge uses the current body. An open edge starts at the endpoint nearer the first
+profile's center. Two different edges of the same body can be the path and guide.

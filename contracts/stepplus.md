@@ -589,3 +589,9 @@ The geometry key is `chudware-geomcache/30` with the OCCT version from §29.
 An earlier snapshot can store material made from a consumed, untrimmed
 surface alongside the surviving panel. A miss rebuilds the saved feature
 references under §17.
+
+## 38. Parallel sweep guides (additive)
+
+The geometry key is `chudware-geomcache/31` with the OCCT version from §29.
+Snapshots with parallel straight guides can contain an incorrectly scaled
+profile. A miss rebuilds those sweeps from the original inputs under §17.
