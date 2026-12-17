@@ -64,17 +64,33 @@ tool required by the updater HTTPS regression fixture; its libraries alone
 are insufficient. The `gate` profile also installs the RPM and Debian inspection
 tools exercised by the packaging suite.
 
+### Test parallelism
+
+The Linux gate sets `CTEST_PARALLEL_LEVEL` to the runner's available CPU
+count for `gate.sh`, matching the existing pytest worker count. The gate
+still runs one suite at a time. CTest can overlap independent tests within
+each suite and respects `RUN_SERIAL`.
+
+Both Windows core CTest runs allow two tests at a time. CTest still runs
+`RUN_SERIAL` tests alone. The suites job also installs the same pytest-xdist
+and execnet versions as Linux. `test_lite.py` uses the two-worker limit for
+multi-file units and keeps each file on one worker. Single files still run
+in-process. Each MCP worker starts a private daemon.
+
 ### Compiler cache
 
 The core and host CMake projects compile through ccache whenever it is
 installed (`core/cmake/Ccache.cmake`); MSVC targets use `/Z7`, not `/Zi`, so
 their objects are cacheable. `linux-gate.yml` restores the newest
 `linux-gate-ccache-*` entry (ccache plus Emscripten's `EM_CACHE`) before the
-gate and saves a new one after it, even when it failed; `windows-gate.yml`
-does the same with `windows-gate-ccache-*` through
-`.github/actions/windows-core-build`, where only the `windows` job saves.
-Caches saved on `master` seed pull requests. A push then recompiles only what
-it changed.
+gate and saves a new one after it, even when it failed.
+
+Both Windows build jobs restore `windows-gate-ccache-*` through
+`.github/actions/windows-core-build`. Only the native `windows` job on
+`master` saves a new archive, including after a build failure. This keeps
+multi-gigabyte PR copies from evicting the shared caches. A subsequent
+push to a PR rebuilds its own changes against the latest available master
+cache.
 
 ### ONNX Runtime archive
 

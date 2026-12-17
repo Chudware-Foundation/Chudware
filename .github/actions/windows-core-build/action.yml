@@ -3,7 +3,7 @@
 # ccache with the gate's compiler cache restored, the source junctions and the pinned
 # ONNX Runtime archive. The jobs of windows-gate.yml share it; run it after checkout.
 #
-# Only restores the compiler cache. The job that builds the most saves it, under
+# Only restores the compiler cache. On master the native job saves it under
 # windows-gate-ccache-<run id>.
 name: Build the Windows core
 description: Provision a hosted Windows runner and build build/windows-occt without LTO.
