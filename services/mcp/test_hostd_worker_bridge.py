@@ -247,7 +247,7 @@ for raw in sys.stdin:
                                 register_cad_doc_tools(tools)
                                 with cad_common.agent_doc_context("builder", scope=run_id):
                                     resume_result = json.loads(
-                                        tools._tool_manager._tools["new_part"].fn(name="resume_part_v2"))
+                                        tools._tool_manager._tools["new_part"].fn(name="resume_part_v1"))
                             return {"result": result, "doc_id": target, "pid": os.getpid(),
                                     "writer_group": conn.writer_group, "job_result": job_result,
                                     "resume_result": resume_result}
@@ -1694,3 +1694,100 @@ def test_sigterm_mid_turn_ends_the_turn_and_the_daemon(
     assert all(not Path(f"/proc/{pid}").exists() for pid in worker_pids)
     if mode == "normal":
         assert outcome.get("result", {}).get("control") == "cancel"
+
+
+
+def _start_turn(client: DaemonClient, params: dict) -> tuple[threading.Thread, dict]:
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["result"] = client.call("agent_admin_turn", params)
+        except Exception as exc:  # noqa: BLE001 — the connection is dropped on purpose
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def _drop(client: DaemonClient) -> None:
+    client._sock.shutdown(socket.SHUT_RDWR)
+
+
+def _turn_events(client: DaemonClient) -> list[dict]:
+    return [m["data"] for m in client._events if m.get("event") == "agent.event"]
+
+
+def test_turn_outlives_its_connection_and_a_new_one_reattaches(worker_daemon):
+    # 2026-12-17 web demo: the GUI's turn connection dropped mid-turn, the GUI declared the
+    # turn dead and the agent kept running unseen. The turn belongs to hostd: a new
+    # connection re-attaches, gets the events it missed and the turn's own reply.
+    first, second, controller = DaemonClient(), DaemonClient(), DaemonClient()
+    first.connect()
+    worker_daemon["pids"].append(_pid(first))
+    second.connect()
+    controller.connect()
+    turn, dropped = _start_turn(
+        first, {"session_id": "chat-reattach", "run_id": "reattach-1", "request": "work"})
+    deadline = time.monotonic() + 10.0
+    while not any(e.get("kind") == "agent.tool_call" for e in _turn_events(first)):
+        assert time.monotonic() < deadline, "the turn never streamed its tool call"
+        time.sleep(0.01)
+    seen = _turn_events(first)
+    assert [e["turn_seq"] for e in seen] == list(range(1, len(seen) + 1))
+    _drop(first)  # the connection drops; the turn keeps running in its worker
+    turn.join(timeout=5.0)
+    assert "error" in dropped
+    assert worker_daemon["active"].exists()
+
+    attached: dict = {}
+
+    def attach() -> None:
+        attached["reply"] = second.call(
+            "agent_turn_attach", {"run_id": "reattach-1", "after_seq": 1})
+
+    attacher = threading.Thread(target=attach, daemon=True)
+    attacher.start()
+    deadline = time.monotonic() + 10.0
+    while not _turn_events(second):
+        assert time.monotonic() < deadline, "the re-attached connection got no replay"
+        time.sleep(0.01)
+    replayed = _turn_events(second)[0]
+    assert replayed["turn_seq"] == 2  # only what the client had not shown yet
+    assert replayed["kind"] == "agent.tool_call"
+    assert controller.call("agent_steer", {"run_id": "reattach-1", "text": "go"})["steered"]
+    attacher.join(timeout=15.0)
+    assert not attacher.is_alive(), "the re-attached connection never got the reply"
+    assert attached["reply"]["control"] == "steer:go"
+    assert attached["reply"]["run_id"] == "reattach-1"
+
+    # A late attach after the turn ended still gets its reply; an unknown run is named.
+    late = controller.call("agent_turn_attach", {"run_id": "reattach-1"})
+    assert late["control"] == "steer:go"
+    unknown = controller.call("agent_turn_attach", {"run_id": "never-ran"})
+    assert unknown.get("code") == "unknown_run"
+    for client in (second, controller):
+        client.close()
+
+
+def test_a_turn_nobody_reattaches_to_is_stopped(worker_daemon, monkeypatch: pytest.MonkeyPatch):
+    # Never "failed" in the GUI while "running" in the backend: a turn left without any
+    # attached connection for the grace period is cancelled in its worker.
+    monkeypatch.setenv("CHUDWARE_HOSTD_TURN_ORPHAN_GRACE_S", "1")
+    first, controller = DaemonClient(), DaemonClient()
+    first.connect()
+    worker_daemon["pids"].append(_pid(first))
+    controller.connect()
+    turn, _ = _start_turn(
+        first, {"session_id": "chat-orphan", "run_id": "orphan-1", "request": "work"})
+    _wait_for(worker_daemon["turn_dir"] / "run-orphan-1.json")
+    _drop(first)
+    turn.join(timeout=5.0)
+    deadline = time.monotonic() + 8.0
+    while worker_daemon["active"].exists():
+        assert time.monotonic() < deadline, "the detached turn was never stopped"
+        time.sleep(0.05)
+    outcome = controller.call("agent_turn_attach", {"run_id": "orphan-1"})
+    assert outcome["control"] == "cancel"
+    controller.close()

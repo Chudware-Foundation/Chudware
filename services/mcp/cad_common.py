@@ -749,18 +749,14 @@ def _doc_new_scope() -> dict:
     return {"project_dir": project} if project else {}
 
 # ---------------------------------------------------------------------------
-# Version-series resolution — "the next version" is a REVISION, not a new part.
+# Version series — the open EARLIER VERSION of a requested name.
 # ---------------------------------------------------------------------------
-# Live 2026-08-05: one holster request left NINE documents open at once —
-# ruger_lcp_iwb_holster_v3 … _v11, each 2-6 features, each a successive iteration of
-# the SAME design. new_part's resume contract is keyed on the NAME, so it only catches
-# a model that asks for the same name twice; a model that bumps a version suffix every
-# iteration sails straight past it and mints. Each mint then costs a tab, a .step+ in
-# the user's project folder, its own AI-VC delta chain (services/plm/ai_vc.py keys the
-# chain by doc_id), its own auto-registered PLM item (services/plm/vault.py
-# _explode_project_into_shadow registers every *.step+ it finds under the project as a
-# fresh item), and — because nothing closes mission docs — its own row in the next
-# launch's "Recover unsaved parts?" prompt.
+# new_part/new_assembly mint a version-bumped name ("holster_v4") as the new document
+# the caller asked for, and name the open earlier version ("holster_v3") in the reply.
+# Live 2026-08-05 one holster request left NINE tabs (_v3 … _v11) when a model bumped
+# the name every iteration; live 2026-12-17 the opposite rule silently resumed the
+# user's imported "quadcopter_3p5in" when they asked for a new "_v2" file. Pointing at
+# the earlier version lets the caller decide which one it meant.
 #
 # A trailing EXPLICIT version token is an unambiguous statement of "version N of the
 # thing I already have". A trailing bare NUMBER is not (PN-1235 is a different part from
@@ -794,34 +790,15 @@ def _version_series_base(name: Optional[str]) -> str:
     return base if base != n else ""
 
 
-def _strip_version_suffix(name: str) -> str:
-    """Return the one-document mint name, with any explicit version token removed.
-
-    One design is one document: leaving a version token in the mint name creates a
-    second tab, a second .step+ file, a second vault item, and a recovery row, so the
-    mint name is always the series base and the revision lives in PLM.
-
-    This deliberately carries the shared version regex's known false-positive class:
-    a genuine designator such as ``Intake_Manifold_V8`` is minted as
-    ``Intake_Manifold``. That tradeoff is accepted rather than forking a second
-    definition of "version token"; the tool reply reports the normalization so the
-    caller can see it. This only normalizes new document names, never a save path or
-    an existing document/file.
-    """
-    return _version_series_base(name) or (name or "").strip()
-
-
 def _docs_in_version_series(docs: list, name: str, kind: str = "part") -> list:
     """Open, non-empty `kind` docs that are an EARLIER VERSION of `name`.
 
     Membership is base-to-base, so "holster", "holster_v3", "holster-rev C",
     and "holster_revD_final5" are one series. Excluded deliberately:
       * the exact name asked for — that is the engine's own resume_if_open path, decided
-        under its mint lock, and second-guessing it here reintroduces the unlocked
-        check-then-mint race that produced three tabs for one part (run-42508173312214);
+        under its mint lock;
       * a different `kind` — a part is never a version of an assembly;
-      * EMPTY siblings — a zero-content leftover is not the design. Resuming one would
-        hand the model an empty document while its real work sat in another tab;
+      * EMPTY siblings — a zero-content leftover is not the design;
         _discard_unbuilt_orphans closes those instead.
     """
     base = _version_series_base(name)
@@ -3796,9 +3773,6 @@ _MATERIAL_SAME_ALLOY = {
 # All property values are public-handbook nominals (ASM Metals Reference / ASTM grade
 # minimums), the same provenance class as core/data/materials/registry.json.
 _MATERIAL_NOT_MODELLED = {
-    "316": ("Stainless 316", "stainless (304)", "316 yields 290 MPa vs 304's 215 MPa",
-            "{'E_mpa': 193000, 'nu': 0.30, 'density_g_cm3': 8.0, 'yield_mpa': 290, "
-            "'ultimate_mpa': 580}"),
     "316l": ("Stainless 316L", "stainless (304)", "316L yields 170 MPa vs 304's 215 MPa",
              "{'E_mpa': 193000, 'nu': 0.30, 'density_g_cm3': 8.0, 'yield_mpa': 170, "
              "'ultimate_mpa': 485}"),
@@ -3869,6 +3843,66 @@ def _material_registry_record(name: str) -> Optional[dict]:
         _reraise_transport(exc)  # ... but a lost or draining engine is an outage, not a miss
         return None
     return rec if isinstance(rec, dict) else None
+
+
+def _is_look_name(material: str) -> bool:
+    """True when a free-text name is appearance vocabulary (a preset or one of its aliases:
+    "black", "wood", "plastic", "plywood"), not an engineering designation."""
+    key = " ".join(str(material).strip().lower().split())
+    return key in _APPEARANCE_PRESETS or key in _APPEARANCE_ALIASES
+
+
+def _material_suggestions(material: str, n: int = 5) -> list:
+    """Registry names nearest to an unresolved designation, one per row, best first."""
+    import difflib  # noqa: PLC0415
+
+    path = os.environ.get("CHUDWARE_MATERIALS_REGISTRY") or str(
+        Path(__file__).resolve().parents[2] / "core" / "data" / "materials" / "registry.json")
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8")).get("materials") or {}
+    except (OSError, ValueError):
+        return []
+    by_norm: dict = {}
+    for key, rec in rows.items():
+        for alias in [rec.get("name"), *(rec.get("aliases") or [])]:
+            if isinstance(alias, str) and alias.strip():
+                by_norm.setdefault(_material_norm(alias), (key, alias))
+    want = _material_norm(material)
+    head = re.match(r"[a-z]*\d+", want.replace(" ", ""))
+    picks = difflib.get_close_matches(want, list(by_norm), n=4 * n, cutoff=0.5)
+    if head and len(head.group(0)) >= 2:
+        # Same alloy family first: "5754-H22" -> the 5xxx rows, "6082" -> 6061/6063.
+        h = head.group(0)
+        stem = h[0] if h.isdigit() and len(h) == 4 else (h[:-2] if len(h) > 2 else h)
+        def same_family(alias: str) -> bool:
+            m = re.match(r"[a-z]*\d+", alias.replace(" ", ""))
+            return bool(m) and m.group(0).startswith(stem) and len(m.group(0)) == len(h)
+
+        family = sorted((a for a in by_norm if same_family(a)), key=len)
+        picks = family[:2 * n] + picks
+    out: list = []
+    seen: set = set()
+    for norm in picks:
+        key, alias = by_norm[norm]
+        if key not in seen:
+            seen.add(key)
+            out.append(alias)
+        if len(out) == n:
+            break
+    return out
+
+
+def _unknown_material_error(material: str) -> str:
+    near = _material_suggestions(material)
+    return (
+        f"set_material: {material!r} is not in the engineering materials registry, so nothing "
+        "was stored (a look-only change would leave mass and FEA on the old material). "
+        + (f"Nearest registry names: {', '.join(repr(a) for a in near)}; use one only if it "
+           "is genuinely that grade. " if near else "")
+        + "Otherwise pass the datasheet values as a custom material: set_material({'name': "
+        f"{material!r}, 'density_g_cm3': ..., 'E_mpa': ..., 'nu': ..., 'yield_mpa': ..., "
+        "'color': [r, g, b]}) (stored as a self-describing 'custom:' key), or "
+        "{'color': [r, g, b]} to change only the look.")
 
 
 def _material_registry_density(key: Optional[str]) -> Optional[float]:

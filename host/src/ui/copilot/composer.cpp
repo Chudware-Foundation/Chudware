@@ -2859,8 +2859,23 @@ static int64_t contextMeterCompactionPoint(const AppState& st, int window) {
                   agent["compaction_strategy"] == "off";
         } catch (...) {}
     }
-    if (off || window <= 0 || st.settings.ompProvider.empty() || !st.settings.model[0]) return 0;
-    const auto t = ui::compaction::resolve(st.settings.ompProvider, st.settings.model, window, cfg);
+    if (off || window <= 0) return 0;
+    // The meter's model: an explicit pick, else the fixed chat assignment the chip shows, else
+    // the model the last run reported (its id alone; the Anthropic default keys on "claude").
+    const Settings& s = st.settings;
+    const auto& assigned = s_composerAssignment;
+    std::string provider, model;
+    if (!s.composerFollowRoles && !s.ompProvider.empty() && s.model[0]) {
+        provider = s.ompProvider; model = s.model;
+    } else if (s.composerFollowRoles && assigned.valid && assigned.mode == "fixed" &&
+               !assigned.model.empty()) {
+        provider = assigned.provider; model = assigned.model;
+    } else {
+        for (auto it = st.chat.rbegin(); it != st.chat.rend() && model.empty(); ++it)
+            model = it->model;
+    }
+    if (model.empty()) return 0;
+    const auto t = ui::compaction::resolve(provider, model, window, cfg);
     return ui::compaction::effectiveTrigger(t.tokens, window);
 }
 

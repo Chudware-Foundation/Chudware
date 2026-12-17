@@ -3085,6 +3085,9 @@ void compactUiTick(AppState& st) {
         ChatMsg user; user.fromUser = true; user.text = "Keep the mounting holes and dimensions.";
         st.chat.push_back(std::move(user));
         ChatMsg answer; answer.text = "The mounting holes are preserved.";
+        // A Claude run in a 200k window (the hosted demo's cap): the meter marks automatic
+        // compaction at 90% of it, 180k.
+        answer.model = "claude-sonnet-5-5";
         st.chat.push_back(std::move(answer));
         st.designStarted = true;
         st.settings.contextWindow = 200000;

@@ -92,6 +92,13 @@ struct AsmMateStatus {
     // contributed no rows (suppressed / unresolved).
     double residual = 0.0;
     std::string reason;
+    // Refs accepted despite a small fingerprint drift (see kMateDriftFraction in
+    // assembly.cpp): one {ref, component, sid, surf, area_or_len{stored,current},
+    // relative_change, centroid_shift_mm} row each. Empty when no ref drifted.
+    nlohmann::json reference_drift = nlohmann::json::array();
+    // A ref's SID still names exactly one subshape, but its geometry changed more
+    // than a drift: status stays "unresolved" and `reason` gives old and new measures.
+    bool needs_review = false;
 };
 
 // One RESOLVED mate reference: which component owns it + the local-frame geometry
@@ -124,6 +131,9 @@ struct AssemblyResult {
     chudware::mate::WarmMap warm;                               // component_id -> (t,w)
     // mate_id -> its resolved refs (only refs whose selector resolved; used by dynamics)
     std::map<std::string, std::vector<AsmMateRefGeom>> mate_geometry;
+    // mate_id -> ref index -> the stored selector refreshed to the current geometry,
+    // for every ref accepted on drift. doc_solve_mates writes these back.
+    std::map<std::string, std::map<int, nlohmann::json>> refreshed_selectors;
 };
 
 // Immutable committed state of a path-backed open document. Assembly loads never

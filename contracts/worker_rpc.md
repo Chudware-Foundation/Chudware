@@ -3971,3 +3971,40 @@ Worker RPC contract revision 2.12. The wire protocol major remains 2. Additive c
 - `agent_admin_turn`: when the worker dies mid-turn and the cgroup's `oom_kill` count rose
   meanwhile, the error code is `worker_out_of_memory` (otherwise `worker_lost_mid_turn`), with a
   message that says so. The turn is still never replayed.
+
+## Turns outlive their connection: agent_turn_attach (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.13. The wire protocol major remains 2. Additive changes.
+Supersedes "A desktop turn streams only to the connection that started it" in
+`docs/dev/omp-integration.md`.
+
+- An `agent_admin_turn` belongs to hostd once dispatched, not to the connection that sent it.
+  hostd numbers its streamed events (`turn_seq`, from 1, on every `agent.event` of the turn)
+  and keeps the recent ones (at most 4096 events / 8 MiB per turn) and, for 10 minutes after
+  it ends, its reply.
+- `agent_turn_attach {run_id, after_seq?}` (hostd-native; cell policy `run`/`actor`): the calling
+  connection receives the buffered events with `turn_seq > after_seq`, then the turn's live
+  events, and the reply is the turn's own `agent_admin_turn` reply (result or error envelope)
+  when it ends, at once if it already has. An unknown or expired run answers the error
+  `unknown_run`; in a cell another actor's run answers `not_found`. Clients drop events whose
+  `turn_seq` they already showed.
+- A turn with no live attached connection (its requester and every attacher are gone) for
+  `CHUDWARE_HOSTD_TURN_ORPHAN_GRACE_S` (default 120 s) is cancelled over its worker's control
+  lane, once. A desktop conversation's next `agent_admin_turn` still stops its detached turns
+  at once.
+- The GUI re-attaches on a transport loss of a turn (connection closed or timed out) for up to
+  90 s, showing a `status` event "Reconnecting to the engine…" instead of a failure; only a turn
+  it cannot recover is reported failed, and it then cancels that run.
+
+## Gateway frame cap and progress coalescing (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.14. The wire protocol major remains 2. Additive changes.
+
+- In a cell, no line hostd sends a web gateway connection exceeds
+  `CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES` (default 4 MiB, the gateway's own frame cap). A longer
+  event is sent as `{event, data}` where `data` keeps the original's numbers, booleans and
+  strings of at most 256 characters and adds `truncated: true` and `original_bytes`. A longer
+  reply becomes the error `reply_too_large`. The connection stays open in both cases.
+- A connection whose event backlog is full loses its unwritten `sim.progress` events (a later
+  one supersedes each) before it is disconnected for re-sync; any other event that does not
+  fit still disconnects it.
