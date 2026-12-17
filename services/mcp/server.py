@@ -697,7 +697,7 @@ _FULL_INSTRUCTIONS = (
 mcp = FastMCP(
     "Chudware",
     instructions=(_LITE_INSTRUCTIONS if _LITE else _FULL_INSTRUCTIONS) + (
-        "\nTOOL CALLS: await embedded eval calls and check ok:false before indexing results. "
+        "\nTOOL CALLS: await embedded eval calls (tool.<name>(...) is async; un-awaited it is a coroutine that never ran) and check ok:false before indexing results. "
         "Python forwarding helpers must use a positional-only tool selector, "
         "e.g. async def cad(tool_name, /, **args), so name= remains a CAD argument. "
         "Read each tool's actual reply shape instead of assuming shared success keys. "
@@ -767,8 +767,8 @@ mcp = FastMCP(
         "BOM components are bought with saved catalog part_id as part_ref; vendor, MPN "
         "and price remain unknown unless separately available. "
         "For flat sheet metal add sm_flat_pattern before export_flat_dxf (DXF/DWG layers "
-        "OUTLINE, BEND, CUTS), then suppress it to leave the part folded. For static/contact FEA fill-guard failures use smaller "
-        "mesh_size_mm and, if needed, min_size_mm, then check mesh quality/convergence; "
+        "OUTLINE, BEND, CUTS), then suppress it to leave the part folded. For static/contact/thermal FEA fill-guard failures use "
+        "smaller mesh_size_mm and, if needed, min_size_mm, then check mesh quality/convergence; "
         "CLI -h is metres, MCP sizes are millimetres. "
         "STRENGTH: use find_stress_risers and wall_thickness to inspect load paths, "
         "reinforce thin regions and smooth re-entrant corners when feasible. A dry-run "

@@ -274,5 +274,53 @@ def test_public_steady_6061_bar_temperature_and_flux(tmp_path):
     assert "frames" not in result
 
 
+@needs_engine
+def test_public_fin_matches_1d_fin_theory_and_checks_loaded_area():
+    """A straight rectangular fin, base held at T_b, film on every other face (tip
+    included), meshed at an explicit mesh_size_mm. The tip temperature follows the 1-D
+    fin solution with a convective tip, and every film face reports its CAD area against
+    the mesh area it was integrated over (#78), with no rescale on a box mesh."""
+    import json
+    from services.agent.agent_turn import _bind_tool
+    from services.mcp.test_fea_advanced import _cad_tools
+
+    L, w, t = 50.0, 20.0, 2.0          # mm: length (x), width (y), thickness (z)
+    k, h, t_b, t_a = 20.0, 50.0, 100.0, 20.0
+    created = json.loads(_bind_tool("new_part")(name="thermal_fin", fresh=True))
+    assert created["ok"], created
+    doc = created["doc_id"]
+    added = json.loads(_bind_tool("add_features")(doc_id=doc, ops=[
+        {"op": "add_feature", "feature": {"type": "box", "name": "Fin",
+         "params": {"length": L, "width": w, "height": t}, "at": [L / 2, 0, t / 2]}}]))
+    assert added["ok"], added
+    run = _cad_tools()["run_fea_thermal"]
+    result = json.loads(run(
+        hot_faces=[{"face": "-x", "temperature": t_b}],
+        loads=[{"face": f, "h_w_m2k": h, "t_amb_c": t_a}
+               for f in ("+x", "+y", "-y", "+z", "-z")],
+        material={"name": "fin", "conductivity_w_mk": k}, mesh_size_mm=1.0, doc_id=doc))
+    assert result["ok"], result
+    perimeter, area = 2 * (w + t) / 1000, w * t / 1e6
+    m = math.sqrt(h * perimeter / (k * area))
+    ml, hk = m * L / 1000, h / (m * k)
+    tip = t_a + (t_b - t_a) / (math.cosh(ml) + hk * math.sinh(ml))
+    # The coldest node sits at the tip's outer corners, a little under the 1-D tip value.
+    assert result["temperature_min_c"] == pytest.approx(tip, abs=0.3), (result, tip)
+    checks = result["mesh_quality"]["load_area"]
+    assert sorted(c["cad_area_mm2"] for c in checks) == pytest.approx(
+        sorted([w * t, L * w, L * w, L * t, L * t]))
+    for check in checks:
+        assert check["coverage"] == pytest.approx(1.0, abs=1e-6), check
+        assert check["load_scale"] == 1.0, check
+    assert "warnings" not in result
+
+    both = json.loads(run(
+        hot_faces=[{"face": "-x", "temperature": t_b}],
+        loads=[{"face": "+x", "h_w_m2k": h, "t_amb_c": t_a}],
+        material={"name": "fin", "conductivity_w_mk": k}, mesh_size_mm=1.0,
+        mesh_fineness=0.75, doc_id=doc))
+    assert both["ok"] is False and "mesh_size_mm" in both["error"], both
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

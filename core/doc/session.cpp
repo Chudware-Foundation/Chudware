@@ -12590,6 +12590,13 @@ static std::string session_bound_path(const std::string& doc_id) {
     return pin->path_index;
 }
 
+void trim_idle_caches() {
+    // Components first: a mesh goes once nothing else holds its shape.
+    trim_component_caches();
+    std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
+    trim_asm_tess_cache();
+}
+
 bool doc_close(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
     // A save-as can rebind the doc between the read and the lock: retry on the new file.
     for (;;) {
@@ -12598,10 +12605,7 @@ bool doc_close(const std::string& doc_id, long expected_revision, long expected_
         if (session_bound_path(doc_id) != bound) continue;
         const bool closed = doc_close_with_path_lock(doc_id, expected_revision, expected_metadata_revision);
         if (closed) {
-            // Components first: a mesh goes once nothing else holds its shape.
-            trim_component_caches();
-            std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
-            trim_asm_tess_cache();
+            trim_idle_caches();
         }
         return closed;
     }
@@ -17112,6 +17116,14 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     json points = json::array();
     for (const auto& p : pts) points.push_back({p[0], p[1], p[2]});
     json result = json{{"points", points}, {"tol_mm", tol_mm}};
+    // Exact BRep area of the face: a thermal study compares it with the mesh boundary
+    // its flux or film is integrated over (fea_run.cpp, loaded-area check).
+    {
+        GProp_GProps area_props;
+        BRepGProp::SurfaceProperties(face, area_props);
+        const double cad_area = area_props.Mass();
+        if (std::isfinite(cad_area) && cad_area > 0.0) result["cad_area_mm2"] = cad_area;
+    }
     if (!surface_desc.is_null()) {
         result["surface"] = surface_desc;
         // Same tight ON-face threshold as the planar path: the analytic distance replaces
@@ -19512,6 +19524,7 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
             std::string si_reason;
             int si_count = 0;
             int si_completed = 0;
+            int si_faces_checked = 0, si_faces_total = 0;
             const int si_units = has_solid ? somap.Extent() : 1;
             std::set<std::string> si_kinds;
             try {
@@ -19536,15 +19549,54 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                         break;
                     }
                     const gp_Trsf& placement = frame.Transformation();
-                    const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                    const TopoDS_Shape checked =
                         placement.ScaleFactor() == 1.0 && !placement.IsNegative()
                             ? constituent.Moved(frame.Inverted())
-                            : constituent,
-                        si_deadline);
+                            : constituent;
+                    const auto record = [&](const ::geom::SelfCheckResult& check) {
+                        for (const ::geom::SelfInterference& pair : check.found) {
+                            TopAbs_ShapeEnum t1 = pair.first, t2 = pair.second;
+                            if (t1 < t2) std::swap(t1, t2);
+                            si_kinds.insert(std::string(si_shape_kind(t1)) + "_" +
+                                            si_shape_kind(t2));
+                            ++si_count;
+                        }
+                    };
+                    // The whole check gets most of what is left of the budget. If it cannot
+                    // finish, the rest goes to checking the faces in batches against the whole
+                    // constituent, so a slow body still reports which of its faces were checked
+                    // and any interference found among them.
+                    const auto si_now = std::chrono::steady_clock::now();
+                    const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                        checked, si_now + (si_deadline - si_now) * 7 / 10);
                     if (check.status == ::geom::SelfCheckStatus::incomplete) {
-                        si_reason = "not checked — the self-intersection check hit its " +
+                        TopTools_IndexedMapOfShape faces;
+                        TopExp::MapShapes(checked, TopAbs_FACE, faces);
+                        const int n = faces.Extent();
+                        const int batch = std::max(1, (n + 7) / 8);
+                        int done = 0;
+                        while (done < n && std::chrono::steady_clock::now() < si_deadline) {
+                            ::geom::FaceFocus focus(static_cast<std::size_t>(n), 0);
+                            for (int f = done; f < std::min(n, done + batch); ++f) focus[f] = 1;
+                            const ::geom::SelfCheckResult part =
+                                ::geom::check_self_intersection(checked, si_deadline, focus);
+                            if (part.status == ::geom::SelfCheckStatus::incomplete ||
+                                part.status == ::geom::SelfCheckStatus::failed)
+                                break;
+                            record(part);
+                            done = std::min(n, done + batch);
+                        }
+                        si_faces_checked += done;
+                        si_faces_total += n;
+                        si_reason = "partly checked — the whole-body self-intersection check "
+                                    "did not finish within the " +
                                     std::to_string(static_cast<int>(SI_BUDGET_S)) +
-                                    " s per-body budget; not every constituent was checked";
+                                    " s per-body budget; " + std::to_string(done) + " of " +
+                                    std::to_string(n) + " faces of constituent " +
+                                    std::to_string(unit) +
+                                    " were checked against the whole constituent" +
+                                    (unit < si_units ? "; later constituents were not checked"
+                                                     : "");
                         break;
                     }
                     if (check.status == ::geom::SelfCheckStatus::failed) {
@@ -19552,23 +19604,17 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                                     si_one_line(check.error);
                         break;
                     }
-                    for (const ::geom::SelfInterference& pair : check.found) {
-                        TopAbs_ShapeEnum t1 = pair.first, t2 = pair.second;
-                        if (t1 < t2) std::swap(t1, t2);
-                        si_kinds.insert(std::string(si_shape_kind(t1)) + "_" +
-                                        si_shape_kind(t2));
-                        ++si_count;
-                    }
+                    record(check);
                     ++si_completed;
                 }
                 si_checked = si_completed == si_units;
-                si_self_intersecting = si_count > 0;
             } catch (const Standard_Failure& f) {
                 const char* m = f.GetMessageString();
                 si_reason = std::string("not checked — BOPAlgo_CheckerSI raised on this "
                                         "body: ") +
                             (m && *m ? m : f.DynamicType()->Name());
             }
+            si_self_intersecting = si_count > 0;
             const double si_ms = std::chrono::duration<double, std::milli>(
                                      std::chrono::steady_clock::now() - si_t0).count();
             if (si_checked) {
@@ -19580,10 +19626,23 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                                               {"kinds", std::move(kinds)},
                                               {"elapsed_ms", std::round(si_ms * 10.0) / 10.0}};
             } else {
+                // An interference found by a partial check is real; finding none proves
+                // nothing about the faces that were not checked.
                 b["self_intersection"] = json{{"checked", false},
-                                              {"self_intersecting", nullptr},
+                                              {"self_intersecting", si_self_intersecting
+                                                                        ? json(true)
+                                                                        : json(nullptr)},
                                               {"reason", si_reason},
                                               {"elapsed_ms", std::round(si_ms * 10.0) / 10.0}};
+                if (si_faces_total > 0) {
+                    json kinds = json::array();
+                    for (const std::string& k : si_kinds) kinds.push_back(k);
+                    b["self_intersection"]["partial"] =
+                        json{{"faces_checked", si_faces_checked},
+                             {"faces", si_faces_total},
+                             {"interference_count", si_count},
+                             {"kinds", std::move(kinds)}};
+                }
             }
             b["self_intersection"]["scope"] = has_solid ? "within_each_solid" : "surface_body";
             b["self_intersection"]["constituents_checked"] = si_completed;
@@ -19593,10 +19652,10 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
         const bool watertight =
             somap.Extent() >= 1 && free_sids.empty() && nm_sids.empty();
         // A self-intersecting body is NOT sound: it will mesh, boolean and export wrong.
-        // A check that did not run cannot make a body unsound — that stays in not_checked.
+        // A check that did not run cannot make a body unsound — that stays in not_checked —
+        // but an interference that a partial check did find is real.
         const bool sound = watertight && vol > 1e-9 && brep_checked && brep_valid &&
-                           (!orient_checked || orient_ok) &&
-                           !(si_checked && si_self_intersecting);
+                           (!orient_checked || orient_ok) && !si_self_intersecting;
         b["watertight"] = watertight;
         b["is_watertight"] = watertight;  // trimesh spelling — the one models actually write
         b["sound"] = sound;
@@ -27448,12 +27507,40 @@ bool sketch_auto_coincident_enabled(const json& doc) {
 // Entity id of a handle ("L4.p2" -> "L4"; bare "P3" -> "P3").
 std::string handle_eid(const std::string& h) { return h.substr(0, h.find('.')); }
 
-// Existing point links, normalized to the handles used by entity_endpoints.
+// Existing point links, normalized to the handles used by entity_endpoints, grouped
+// transitively: two handles already joined through a chain (both arc centers coincident
+// to the origin, say) are linked. Pairwise-only checking re-added a redundant
+// center-to-center coincident on every edit of a concentric profile, and deleting it
+// only brought it back under a new id (live 2026-12-17, prop guard BridgeProfile).
 // Concentricity of bare round entities links their centers, not their arc ends.
-std::unordered_set<std::string> coincident_pair_set(const json& constraints,
-                                                     const json& solved_coords) {
-    std::unordered_set<std::string> linked;
-    if (!constraints.is_array()) return linked;
+struct CoincidentGroups {
+    std::unordered_map<std::string, std::string> parent;
+    std::string find(const std::string& h) {
+        auto it = parent.find(h);
+        if (it == parent.end()) return h;
+        std::string root = h;
+        while (true) {
+            auto next = parent.find(root);
+            if (next == parent.end() || next->second == root) break;
+            root = next->second;
+        }
+        for (std::string at = h; at != root;) {  // path compression
+            std::string next = parent[at];
+            parent[at] = root;
+            at = next;
+        }
+        return root;
+    }
+    void join(const std::string& a, const std::string& b) {
+        const std::string ra = find(a), rb = find(b);
+        if (ra != rb) parent[ra] = rb;
+    }
+    bool linked(const std::string& a, const std::string& b) { return find(a) == find(b); }
+};
+
+CoincidentGroups coincident_groups(const json& constraints, const json& solved_coords) {
+    CoincidentGroups groups;
+    if (!constraints.is_array()) return groups;
     auto handle = [&](const std::string& ref) {
         if (ref.find('.') != std::string::npos || !solved_coords.contains(ref)) return ref;
         const std::string type = solved_coords[ref].value("type", std::string());
@@ -27469,12 +27556,9 @@ std::unordered_set<std::string> coincident_pair_set(const json& constraints,
         std::vector<std::string> hs;
         for (const json& r : c["refs"])
             if (r.is_string()) hs.push_back(handle(r.get<std::string>()));
-        for (size_t a = 0; a < hs.size(); ++a)
-            for (size_t b = a + 1; b < hs.size(); ++b)
-                linked.insert(hs[a] < hs[b] ? hs[a] + '\x1f' + hs[b]
-                                            : hs[b] + '\x1f' + hs[a]);
+        for (size_t a = 1; a < hs.size(); ++a) groups.join(hs[0], hs[a]);
     }
-    return linked;
+    return groups;
 }
 
 // Proximity scan: pairs of coincidence-eligible endpoints within tol_mm that are NOT
@@ -27491,7 +27575,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
                           const std::unordered_set<std::string>& touched_eids = {}) {
     std::vector<chudware::sketch::Endpoint> eps =
         chudware::sketch::entity_endpoints(solved_coords);
-    const std::unordered_set<std::string> linked = coincident_pair_set(constraints, solved_coords);
+    CoincidentGroups linked = coincident_groups(constraints, solved_coords);
     const bool scope = !touched_eids.empty();
     struct Cand { int i, j; double gap; };
     std::vector<Cand> cands;
@@ -27506,7 +27590,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
             if (gap > tol_mm) continue;
             const std::string& ha = eps[i].handle;
             const std::string& hb = eps[j].handle;
-            if (linked.count(ha < hb ? ha + '\x1f' + hb : hb + '\x1f' + ha)) continue;
+            if (linked.linked(ha, hb)) continue;
             cands.push_back({(int)i, (int)j, gap});
         }
     std::sort(cands.begin(), cands.end(),

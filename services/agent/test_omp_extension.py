@@ -307,7 +307,10 @@ export default function (pi) {
         const refused = await observed(session, "bash", "lazy-refused", { command: "omp_dormant_probe --help" });
         const unknown = await observed(session, "bash", "lazy-unknown", { command: "omp_inactive_prob --help" });
         const shell = await observed(session, "bash", "lazy-shell", { command: "definitely_not_a_command_xyz" });
-        lazyDevices.push({ refused, unknown, shell });
+        const unawaited = textOf(await session.extensionRunner.emitToolResult({ type: "tool_result",
+          toolCallId: "lazy-unawaited", toolName: "eval", input: {}, isError: true, details: undefined,
+          content: [{ type: "text", text: "TypeError: argument of type 'coroutine' is not iterable" }] }) ?? {});
+        lazyDevices.push({ refused, unknown, shell, unawaited });
       }
       const concurrentEnable = [];
       for (const session of [root, child]) {
@@ -758,6 +761,7 @@ def _assert_activation_preserves_prefix(output):
         assert "list_tool_categories" in lazy[offset + 2]["unknown"]
         assert "Closest: omp_inactive_probe" in lazy[offset + 2]["unknown"]
         assert "[Chudware]" not in lazy[offset + 2]["shell"]
+        assert "r = await tool.<name>" in lazy[offset + 2]["unawaited"]
     assert len(output["report"]["concurrentEnable"]) == 2
     for item in output["report"]["concurrentEnable"]:
         assert item["docsVisible"] and item["executable"], json.dumps(item)

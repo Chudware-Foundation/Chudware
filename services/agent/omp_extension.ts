@@ -727,10 +727,21 @@ export default async function cadExtension(pi: ExtensionAPI) {
       ? [...text.matchAll(/(?:^|\n)(?:[^\n:]*: )?(?:line \d+: )?([A-Za-z_][\w-]*): command not found/g)].map(match => match[1])
       : [...text.matchAll(/(?:registered but not available in this session|Unknown tool from js runtime): ([A-Za-z_][\w-]*)/g)].map(match => match[1]);
     const names = [...new Set(missing)];
-    if (!names.length) return;
+    // Eval's tool.<name>(...) is async (OMP's bridge; there is no sync facade to
+    // install from here). An un-awaited call hands the cell a coroutine/Promise, and
+    // the next line fails on it with a TypeError that never names the cause (live
+    // demo: "argument of type 'coroutine' is not iterable" after `r = tool.x(...)`).
+    // A Python coroutine never ran; a JS Promise may have, so the note says which.
+    const unawaited = event.toolName === "eval" &&
+      /'coroutine' object|type 'coroutine'|coroutine '[^']*' was never awaited|\[object Promise\]|Promise \{/.test(text);
+    if (!names.length && !unawaited) return;
+    const notes: string[] = unawaited
+      ? ["CAD helpers in Eval are async: tool.<name>(args) returns a coroutine (Python; that call did not " +
+         "run) or a Promise (JS; it may have run, so check before repeating an edit). " +
+         "Write `r = await tool.<name>({...})`."]
+      : [];
     const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session;
-    if (!session || session.sessionManager !== ctx.sessionManager) return;
-    const notes: string[] = [];
+    if (names.length && (!session || session.sessionManager !== ctx.sessionManager)) return;
     for (const name of names) {
       const note = await enableMissing(session, name, `${event.toolCallId}-${name}`);
       if (note) notes.push(note);

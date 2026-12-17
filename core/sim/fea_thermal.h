@@ -148,6 +148,13 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
                                 int nodes_per_elem = 4,
                                 const SimCancelToken& cancel_token = {});
 
+// Area (L^2) of the exterior surface a flux or convection load with this selection is
+// integrated over: the same facet selection and surface quadrature as the solve. NaN when
+// the selection or a facet is invalid. Lets a caller compare it with the CAD face area.
+double thermal_boundary_area(const std::vector<double>& points, const std::vector<int>& tets,
+                             int nodes_per_elem, const std::vector<int>& nodes,
+                             const std::vector<std::size_t>& exterior_face_ids);
+
 // Maximum Fourier heat-flux magnitude at element integration points, in W/L^2.
 // Inputs must be the validated mesh and temperature field of a successful solve.
 double thermal_flux_max(const std::vector<double>& points, const std::vector<int>& tets,

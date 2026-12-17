@@ -1188,7 +1188,7 @@ TEST_CASE("fillet searches between rejected sizes after a multi-edge constructio
     CHECK(free_blend_edges(result.shape) == 0);
 }
 
-TEST_CASE("fillet keeps a validated corrected radius when later validation times out") {
+TEST_CASE("a validation timeout fails the fillet even after a corrected radius validated") {
     const ScopedInProcessBlend isolation;
     const TopoDS_Shape box = geom::make_box(40, 6, 20);
     const std::vector<TopoDS_Edge> edges = narrow_box_vertical_edges(box);
@@ -1210,18 +1210,14 @@ TEST_CASE("fillet keeps a validated corrected radius when later validation times
     INFO("failure=" << static_cast<int>(result.failure) << ", reason=" << result.reason
          << ", probes=" << result.probes << ", effective=" << result.effective_radius);
     REQUIRE(saw_timeout);
-    REQUIRE_MESSAGE(result.failure == geom::FilletFailure::none, result.reason);
-    REQUIRE_FALSE(result.shape.IsNull());
+    // Which radius had validated before the timeout depends on how far the search got, so
+    // keeping it would make the result depend on machine speed: the fillet fails instead.
+    CHECK(result.failure == geom::FilletFailure::timed_out);
+    CHECK(result.shape.IsNull());
     CHECK(result.requested_radius == 100.0);
-    CHECK(result.effective_radius > 0.0);
-    CHECK(result.effective_radius <= 2.6);
-    CHECK(result.selected_edges == 4);
-    CHECK(result.covered_edges == 4);
-    CHECK(result.probes > 1);
-    CHECK(result.tolerance_mm >= result.requested_radius - result.effective_radius);
-    CHECK(cylinders_at_radius(result.shape, result.effective_radius) >= 4);
-    CHECK(BRepCheck_Analyzer(result.shape).IsValid());
-    CHECK(free_blend_edges(result.shape) == 0);
+    CHECK(result.effective_radius == 100.0);
+    CHECK(result.covered_edges == 0);
+    CHECK(result.reason.find("validation timed out") != std::string::npos);
 }
 
 TEST_CASE("fillet returns failure when no selected-edge candidate validates") {
@@ -2525,6 +2521,79 @@ TEST_CASE("blends that collide when built together merge where they meet") {
     REQUIRE(united - solid_volume(body) < 2.0 * single - 1.0);  // the blends really overlap
     check_runoff(geom::fillet_edges(body, kRadius, edges), body, kRadius,
                  united - solid_volume(body));
+}
+
+// A rebuild must give the same shape however busy the machine is. The fillet search is
+// bounded by its probes; its wall-clock limit is only a safety stop, and a search that stop
+// interrupts must fail rather than return another radius. Each case runs once at the default
+// limit, then under limits that cut the same search short at different points.
+namespace {
+
+class ScopedFilletSafetyLimit {
+public:
+    explicit ScopedFilletSafetyLimit(std::chrono::milliseconds limit) {
+        geom::set_fillet_safety_limit(limit);
+    }
+    ~ScopedFilletSafetyLimit() { geom::set_fillet_safety_limit(std::chrono::milliseconds(0)); }
+};
+
+void check_same_result_or_timed_out(const std::function<geom::FilletResult()>& build) {
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    const geom::FilletResult reference = build();
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
+    INFO("reference: failure=" << static_cast<int>(reference.failure) << ", reason="
+         << reference.reason << ", probes=" << reference.probes << ", effective="
+         << reference.effective_radius << ", took=" << took.count() << " ms");
+    REQUIRE(reference.failure == geom::FilletFailure::none);
+    const double volume = solid_volume(reference.shape);
+    for (const double fraction : {0.0, 0.3, 0.7}) {
+        const auto limit = std::max(std::chrono::milliseconds(1), std::chrono::milliseconds(
+            static_cast<long long>(static_cast<double>(took.count()) * fraction)));
+        const ScopedFilletSafetyLimit scoped(limit);
+        const geom::FilletResult stopped = build();
+        INFO("limit=" << limit.count() << " ms: failure=" << static_cast<int>(stopped.failure)
+             << ", reason=" << stopped.reason << ", probes=" << stopped.probes
+             << ", effective=" << stopped.effective_radius);
+        if (stopped.failure == geom::FilletFailure::none) {
+            CHECK(stopped.effective_radius == reference.effective_radius);
+            CHECK(stopped.probes == reference.probes);
+            CHECK(stopped.tolerance_mm == reference.tolerance_mm);
+            REQUIRE_FALSE(stopped.shape.IsNull());
+            CHECK(solid_volume(stopped.shape) == doctest::Approx(volume).epsilon(1e-9));
+        } else {
+            CHECK(stopped.failure == geom::FilletFailure::timed_out);
+            CHECK(stopped.shape.IsNull());
+            CHECK(stopped.reason.find("fillet search stopped") != std::string::npos);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("a fillet search cut short by its safety limit fails instead of changing the radius") {
+    SUBCASE("run-off of blends that collide") {
+        const TopoDS_Shape body = plate_with(geom::fuse(cylinder_z(gp_Pnt(15, 20, 5), 8.0, 15.0),
+                                                        cylinder_z(gp_Pnt(35, 20, 5), 8.0, 15.0)));
+        const auto edges = foot_edges(body);
+        REQUIRE(edges.size() == 2);
+        check_same_result_or_timed_out([&] { return geom::fillet_edges(body, 5.0, edges); });
+    }
+    SUBCASE("radius correction of an oversize contact join") {
+        const TopoDS_Shape body = geom::fuse(
+            geom::make_box(0.1, 1000, 0.1), translated(geom::make_box(0.1, 1000, 0.1), 0.1, 0, 0.1));
+        const TopoDS_Edge contact = edge_between(body, gp_Pnt(0.1, 0, 0.1), gp_Pnt(0.1, 1000, 0.1));
+        REQUIRE_FALSE(contact.IsNull());
+        check_same_result_or_timed_out([&] {
+            return geom::fillet_edges(body, 31.25, std::vector<TopoDS_Edge>{contact});
+        });
+    }
+    SUBCASE("radius correction of outside edges") {
+        const TopoDS_Shape box = geom::make_box(40, 30, 20);
+        check_same_result_or_timed_out([&] {
+            return geom::fillet_edges(box, 20.0, Eigen::Vector3d(0, 0, 1));
+        });
+    }
 }
 
 TEST_CASE("run-off continues over a chamfered plate edge") {

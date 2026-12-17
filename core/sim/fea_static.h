@@ -36,7 +36,10 @@ struct FeaMaterials {
 
 // Explicit opt-in only; direct solver selection/defaults are unchanged.
 // ICCG supports linear elasticity (including unilateral penalty contact), not plasticity.
-// True relative residual tolerance is 1e-10 (never degraded). The per-linear-solve
+// True relative residual tolerance is 1e-10, or where larger the rounding floor of
+// evaluating K*u in double (eps*|| |K||u| ||/||f||), which no double-precision
+// solution can beat; a solve accepted there reports that floor
+// (accepted_at_rounding_floor). The per-linear-solve
 // budget defaults to 10000 iterations; CHUDWARE_FEA_ICCG_MAX_ITERATIONS accepts
 // 1..1000000. Reports always contain the actual limit and all active-set solves.
 bool fea_static_uses_iccg();
@@ -63,6 +66,7 @@ uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, int nodes_pe
 struct FeaLinearSolveStep {
     int iterations = 0;
     double relative_residual = 0.0;  // independently evaluated ||K*u-rhs|| / ||rhs||
+    double attained_floor = 0.0;     // >0: accepted at this rounding floor, above tolerance
     bool converged = false;
 };
 

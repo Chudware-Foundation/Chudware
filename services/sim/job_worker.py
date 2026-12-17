@@ -200,6 +200,34 @@ def _make_disposable() -> None:
         pass  # not Linux, or /proc refuses: the solve still runs
 
 
+#: Per-node and per-element result arrays an FEA reply carries. No collector reads them
+#: (the solve writes them into its .vtu when asked, and fea_probe/render_animation read
+#: that), yet they were 97% of result.json: 100 MB for one fine convergence leg, parsed
+#: again in the agent's worker on every status poll and kept in the spool.
+_FIELD_ARRAYS = frozenset((
+    "displacement", "disp_magnitude", "von_mises", "principal1", "principal3", "max_shear",
+    "stress_xx", "stress_yy", "stress_zz", "summary_node", "element_von_mises",
+    "factor_of_safety", "element_factor_of_safety", "material_id"))
+
+
+def _omit_field_arrays(result: dict, _depth: int = 0) -> None:
+    """Drop bulk field arrays from a stage result in place, naming what was dropped."""
+    omitted = [key for key, value in result.items()
+               if key in _FIELD_ARRAYS and isinstance(value, list) and len(value) > 64]
+    for key in omitted:
+        del result[key]
+    if omitted:
+        result["field_arrays_omitted"] = sorted(omitted)
+    if _depth < 3:
+        for value in result.values():
+            if isinstance(value, dict):
+                _omit_field_arrays(value, _depth + 1)
+            elif isinstance(value, list):
+                for item in value[:256]:
+                    if isinstance(item, dict):
+                        _omit_field_arrays(item, _depth + 1)
+
+
 def main(argv: list) -> int:
     _make_disposable()
     if len(argv) < 2:
@@ -309,6 +337,8 @@ def _main(job_id: str, d: Path, spec: dict) -> int:
     emit({"state": "failed" if outcome.get("error") else "done"})
 
     outcome["done_at"] = time.time()
+    if isinstance(outcome.get("result"), dict):
+        _omit_field_arrays(outcome["result"])
     _atomic_write(d / "result.json", outcome)
     return 1 if outcome.get("error") else 0
 
