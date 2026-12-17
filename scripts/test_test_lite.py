@@ -675,6 +675,19 @@ def test_suite_units_run_in_parallel_but_change_runs_stay_per_file(tmp_path, mon
 
 
 
+@pytest.mark.parametrize('code, allow_no_tests, expected, output', [
+    (0, False, 'PASS', ''),
+    (5, True, 'NO TESTS', ''),
+    (5, False, 'FAIL (5)', 'first\nlast\n'),
+    (1, True, 'FAIL (1)', 'first\nlast\n'),
+])
+def test_command_only_returns_output_for_failures(tmp_path, code, allow_no_tests, expected, output):
+    command = [sys.executable, '-c', f'print("first"); print("last"); raise SystemExit({code})']
+    result, _, log = lite.run_command(command, tmp_path, os.environ.copy(), 3, allow_no_tests)
+    assert result == expected
+    assert log == output
+
+
 def test_unbudgeted_command_waits_without_timeout(tmp_path, monkeypatch):
     class Process:
         def wait(self, timeout):

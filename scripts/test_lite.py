@@ -663,6 +663,9 @@ def run_command(command: list[str], root: Path, environment: dict[str, str], tim
                     except ProcessLookupError:
                         pass
             result = 'BUDGET'
+        # Only failures are printed. Avoid decoding a successful build's entire log.
+        if result in {'PASS', 'NO TESTS'}:
+            return result, time.monotonic() - start, ''
         output.seek(0)
         return result, time.monotonic() - start, output.read()
 
