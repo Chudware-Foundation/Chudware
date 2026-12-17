@@ -3915,3 +3915,15 @@ native simulation lane with actor-scoped run permission, returns
 [`aicad.composite_fea/1`](composite_fea.md), and accepts a `job_id` for `sim_cancel`.
 CAD extraction and optional VTU export belong to the `run_fea_composite` MCP tool,
 which runs this method as a durable `core_rpc` simulation job.
+
+## Agent edits against an open feature form (append-only, 2026-12-16)
+
+This supersedes the 30 s `busy_preview` wait in "Writer groups, event delivery, busy
+doc_list". Python `core_bridge` retries a mutating call refused `busy_preview` at the
+server's `retry_ms` for up to 3 s, which covers a preview that is finishing. An open
+PropertyManager form renews its hold until the user accepts or cancels it, so a longer
+wait only delays the caller. The error then raised keeps code `busy_preview` and the
+refusal as `detail`. It states that the user has a feature form open on the document,
+that nothing was changed, and that the caller should ask the user to finish or close the
+form or work on another document. A `holder` other than `gui` is named instead. The
+hostd refusal and `edit_hold` semantics are unchanged.

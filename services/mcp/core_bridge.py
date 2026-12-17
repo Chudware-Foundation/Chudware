@@ -384,7 +384,9 @@ def _agent_call() -> bool:
 CURRENT_AGENT: ContextVar[object] = ContextVar("cad_current_agent", default=None)
 _FOREIGN_EDITS_PENDING: dict[object, list] = {}
 _FOREIGN_EDITS_LOCK = threading.Lock()
-_BUSY_PREVIEW_BUDGET_S = 30.0
+# A hold that outlasts this is not a preview finishing: the user has a feature form
+# open, which renews its hold every second until they accept or cancel it.
+_BUSY_PREVIEW_BUDGET_S = 3.0
 _DOC_RESOLUTION_ROWS: ContextVar[dict] = ContextVar("cad_resolution_rows", default={})
 
 
@@ -450,9 +452,14 @@ def _call_via_daemon(method: str, params: Optional[dict]) -> dict:
             left = busy_deadline - now
             if left <= 0:
                 doc = original.get("doc_id") or "this document"
+                holder = str(result.get("holder") or "")
+                who = ("The user has a feature form open on" if holder in ("", "gui")
+                       else f"Another client ({holder}) is holding")
                 raise CoreError(
-                    f"The user is editing {doc} in the app right now; "
-                    "work on something else and retry.",
+                    f"{who} {doc} in the app, which locks it against other edits. "
+                    "Nothing was changed. Ask the user to finish or close that form "
+                    "(OK or Cancel) and then retry, or work on a different document "
+                    "meanwhile.",
                     code=code, detail=result,
                 )
             retry_ms = result.get("retry_ms", (result.get("detail") or {}).get("retry_ms", 500))
