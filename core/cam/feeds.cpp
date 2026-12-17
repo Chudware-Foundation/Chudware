@@ -368,7 +368,7 @@ std::vector<MachineRecord> builtin_machines() {
         MachineRecord{"lathe_basic", "Basic CNC lathe",
                       mk_machine(MachineKind::Lathe, "Basic CNC lathe", 200, 0, 400,
                                  5000, 3000, 4000, 50, 3000, 4.0, 0.0),
-                      "linuxcnc", "Small 2-axis CNC lathe."},
+                      "linuxcnc_lathe", "Small 2-axis CNC lathe."},
     };
 }
 
