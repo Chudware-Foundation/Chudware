@@ -34,6 +34,9 @@ class RpcFrameState:
         self._calls: OrderedDict[str, dict[str, str]] = OrderedDict()
         self._terminals: OrderedDict[str, None] = OrderedDict()
         self._subagents: OrderedDict[str, str] = OrderedDict()
+        self._nested_images: OrderedDict[str, set[str]] = OrderedDict()
+        self._nested_blocks: dict[str, int] = {}
+        self._image_blocks: OrderedDict[str, None] = OrderedDict()
         self._compactions = 0
         self._open_compaction = ""
         self._run_finished = False
@@ -102,6 +105,32 @@ class RpcFrameState:
 
     def subagent_parent(self, subagent_id: str) -> str:
         return self._subagents.get(subagent_id, "")
+
+    def remember_images(self, owner: str, paths: list[str], blocks: list[str]) -> None:
+        """Record what one call's row shows: for its owning Eval/bash call, the image
+        paths; for every later row, the digests of the image blocks it accounted for."""
+        if owner and (paths or blocks):
+            self._nested_images.setdefault(owner, set()).update(paths)
+            self._nested_images.move_to_end(owner)
+            self._nested_blocks[owner] = self._nested_blocks.get(owner, 0) + len(blocks)
+            if len(self._nested_images) > _MAX_CALLS:
+                dropped, _ = self._nested_images.popitem(last=False)
+                self._nested_blocks.pop(dropped, None)
+        for digest in blocks:
+            self._image_blocks[digest] = None
+            if len(self._image_blocks) > _MAX_TERMINALS:
+                self._image_blocks.popitem(last=False)
+
+    def nested_images(self, call_id: str) -> set[str]:
+        """Image paths already shown at the rows of the calls nested under *call_id*."""
+        return self._nested_images.get(call_id, set())
+
+    def nested_blocks(self, call_id: str) -> int:
+        """How many image blocks the calls nested under *call_id* were sent."""
+        return self._nested_blocks.get(call_id, 0)
+
+    def image_block_seen(self, digest: str) -> bool:
+        return digest in self._image_blocks
 
     def remember(self, call_id: str, data: Mapping[str, Any]) -> None:
         if not call_id or call_id in self._terminals:
@@ -629,6 +658,46 @@ def cad_result_payload(result: Any) -> Mapping[str, Any] | None:
     return details if isinstance(details, Mapping) else None
 
 
+def _image_refs(result: Any) -> list[dict[str, Any]]:
+    """Every image reference a tool result's CAD payloads carry, in call order.
+
+    A ``bash`` call can run several tool commands; each one's images count, not only
+    those of the payload :func:`cad_result_payload` picks for the outcome.
+    """
+    details = result.get("details") if isinstance(result, Mapping) else None
+    if isinstance(details, Mapping) and isinstance(details.get("toolCommands"), list):
+        payloads = [record.get("inner") for record in details["toolCommands"]
+                    if isinstance(record, Mapping) and record.get("mode") == "execute"]
+    else:
+        payloads = [cad_result_payload(result)]
+    return tool_images.image_refs([item for item in payloads if isinstance(item, Mapping)])
+
+
+def _withheld_images(paths: list[str], attached: int) -> set[str]:
+    """The referenced images the model got no pixels for.
+
+    The host attaches one image block per reference it could load
+    (``omp_tools._model_image_blocks``), so a result with fewer blocks than references
+    left some out: the unreadable files first, then the last ones listed.
+    """
+    missing = len(paths) - attached
+    if missing <= 0:
+        return set()
+    withheld: list[str] = []
+    for path in paths:
+        try:
+            tool_images.read_image_bytes(path)
+        except tool_images.ImageUnavailable:
+            withheld.append(path)
+    withheld = withheld[:missing]
+    for path in reversed(paths):
+        if len(withheld) >= missing:
+            break
+        if path not in withheld:
+            withheld.append(path)
+    return set(withheld)
+
+
 def _cad_failure(result: Any) -> Mapping[str, Any] | None:
     payload = cad_result_payload(result)
     return payload if payload is not None and payload.get("ok") is False else None
@@ -658,6 +727,7 @@ def _tool_end(
     data: Mapping[str, Any],
     context: Mapping[str, Any],
     saved: Mapping[str, str] | None = None,
+    state: RpcFrameState | None = None,
 ) -> tuple[str, dict[str, Any]]:
     saved = saved or {}
     link = _link(data, context, event)
@@ -750,14 +820,18 @@ def _tool_end(
         executed = _bool(failure, "executed")
     if executed is not None:
         payload["executed"] = executed
-    bounded: list[dict[str, str]] = []
+    bounded: list[dict[str, Any]] = []
+    omitted = 0
     artifacts = data.get("artifacts")
     if isinstance(artifacts, list):
-        for item in artifacts[:_MAX_ARTIFACTS]:
+        for item in artifacts:
             if not isinstance(item, Mapping):
                 continue
             path = _str(item, "path", limit=_MAX_PREVIEW)
             if not path:
+                continue
+            if len(bounded) >= _MAX_ARTIFACTS:
+                omitted += 1
                 continue
             kind = _name(_str(item, "kind"))
             bounded.append(
@@ -770,26 +844,83 @@ def _tool_end(
     # views) rides as path references, never inline bytes; failed geometry
     # checks carry diagnostic images too.
     evidence = cad_result_payload(result)
-    images = tool_images.image_refs(evidence) if evidence is not None else []
+    referenced = [
+        _cap(ref["path"], _MAX_PREVIEW) for ref in _image_refs(result) if ref["path"].strip()
+    ]
+    blocks = tool_images.content_image_blocks(result)
+    # Only a result that carries a content list says what the model was sent.
+    withheld = (
+        _withheld_images(referenced, len(blocks))
+        if isinstance(result, Mapping) and isinstance(result.get("content"), list)
+        else set()
+    )
+    # A CAD call made from Eval or as a bash tool command has its own row, which
+    # already shows its images: the owning row does not repeat them.
+    nested = state.nested_images(call_id) if state is not None and call_id else set()
     seen = {item["path"] for item in bounded}
+    shown: list[str] = []
     took_image = False
-    for ref in images:
-        path = ref.get("path")
-        if not isinstance(path, str) or not path.strip():
+    for path in referenced:
+        if path in nested:
             continue
-        path = _cap(path, _MAX_PREVIEW)
         if path in seen:
             took_image = took_image or any(
                 item["path"] == path and item["kind"] == "image" for item in bounded
             )
             continue
-        if len(bounded) >= _MAX_ARTIFACTS:
-            break
         seen.add(path)
-        bounded.append({"path": path, "kind": "image"})
+        if len(bounded) >= _MAX_ARTIFACTS:
+            omitted += 1
+            continue
+        entry: dict[str, Any] = {"path": path, "kind": "image"}
+        if path in withheld:
+            entry["delivered"] = False
+        bounded.append(entry)
+        shown.append(path)
         took_image = True
+    # Pixels the model received with no path reference: what a runtime tool attached
+    # itself (``read`` of an image file, a browser screenshot). Written to the render
+    # cache so the row can show them. Eval attaches its bridged calls' images to the
+    # cell result, resized or re-encoded: those are already on the nested rows, so they
+    # are told apart by count as well as by content.
+    digests = [
+        hashlib.sha1(block["data"].encode("ascii", "replace")).hexdigest() for block in blocks
+    ]
+    fresh = [
+        block for block, digest in zip(blocks, digests)
+        if state is None or not state.image_block_seen(digest)
+    ]
+    accounted = state.nested_blocks(call_id) if state is not None and call_id else 0
+    surplus = len(blocks) - max(len(referenced), accounted)
+    for block in fresh[-surplus:] if surplus > 0 else []:
+        if len(bounded) >= _MAX_ARTIFACTS:
+            omitted += 1
+            continue
+        path = tool_images.materialize_block(block)
+        if path is None:
+            continue
+        bounded.append({"path": path, "kind": "image"})
+        shown.append(path)
+    if state is not None:
+        owner = call_id.partition(":cmd:")[0] if ":cmd:" in call_id else (
+            _str(data, "parentToolCallId", "parent_tool_call_id", "parentId", "parent_id")
+            or saved.get("parent_id", "")
+        )
+        state.remember_images(owner, shown, digests)
+    # A bounded copy per image under the conversation, which outlives the render cache.
+    # A delegate session's id is not a conversation the GUI stores or deletes.
+    conversation = None if context.get("delegate_session") else context.get("session_id")
+    if isinstance(conversation, str) and conversation:
+        for item in bounded:
+            if item["kind"] != "image":
+                continue
+            copy = tool_images.transcript_copy(item["path"], conversation)
+            if copy:
+                item["thumb_path"] = copy
     if bounded:
         payload["artifacts"] = bounded
+    if omitted:
+        payload["artifacts_omitted"] = omitted
     caption = evidence.get("caption") if took_image and evidence is not None else None
     if isinstance(caption, str) and caption.strip():
         payload["image_caption"] = _cap(caption.strip(), _MAX_PREVIEW)
@@ -1931,7 +2062,7 @@ def map_rpc_frame(
             return [_wait_row(event, data, ctx, call_id, terminal)]
         if terminal:
             saved = state.complete(call_id) if state is not None else None
-            mapped = [_tool_end(event, data, ctx, saved)]
+            mapped = [_tool_end(event, data, ctx, saved, state)]
             if root and _name(mapped[0][1]["tool_name"]) == "todo" and mapped[0][1]["ok"]:
                 plan = _todo_phases(data, ctx, event, call_id)
                 if plan is not None:

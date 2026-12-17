@@ -74,6 +74,26 @@ bool has(const std::vector<std::string>& v, const std::string& s) {
 
 }  // namespace
 
+TEST_CASE("equation endpoints constrain the closing line without moving the curve") {
+    const json eq{{"type", "eq_curve"}, {"id", "e1"}, {"xt", "t"}, {"yt", "t*t/8"},
+                  {"t1", -8.0}, {"t2", 8.0}, {"construction", false}};
+    const auto sol = solve_sketch(json{
+        {"entities", json::array({eq, line("e2", 7, 8, -6, 9)})},
+        {"constraints", json::array({rel("c1", "coincident", {"e1.start", "e2.p2"}),
+                                     rel("c2", "coincident", {"e1.end", "e2.p1"})})}}, json::object());
+    REQUIRE(sol.converged);
+    CHECK(sol.skipped.empty());
+    CHECK(sol.dof == 0);
+    const auto& points = sol.entities.at("e1").at("samples");
+    REQUIRE(points.size() >= 3);
+    CHECK(points.front() == json::array({-8, 8}));
+    CHECK(points.back() == json::array({8, 8}));
+    for (int i = 0; i < 2; ++i) {
+        CHECK(sol.entities.at("e2").at("p1")[i].get<double>() == doctest::Approx(8.0));
+        CHECK(sol.entities.at("e2").at("p2")[i].get<double>() == doctest::Approx(i ? 8.0 : -8.0));
+    }
+}
+
 TEST_CASE("bracket fully defined: dof 0, all full, width 80") {
     auto sol = solve_sketch(bracket(), json::object());
     REQUIRE(sol.converged);

@@ -386,12 +386,17 @@ export default function (pi) {
         };
       } finally { await replacement.dispose(); }
       // OMP's persisted-agent reviver supplies its saved enabled names as an
-      // explicit toolNames list without the original mounted partition.
+      // explicit toolNames list without the original mounted partition. Revive
+      // the names of a session with the device enabled: root mirrors the shared
+      // registry only through its own refresh, which can still trail the child's
+      // last enable, so pass through its enable_tools barrier first.
+      await enable(root);
+      const pinnedStartupNames = root.getEnabledToolNames();
       const pinnedCreated = await pi.pi.createAgentSession({
         cwd: ctx.cwd, taskDepth: 1, agentId: "schema-pinned-replacement", parentAgentId: ctx.agent.id,
         sessionManager: pi.pi.SessionManager.inMemory(ctx.cwd), model: prefixModel,
         modelRegistry: ctx.modelRegistry, settings: root.settings.overlay(),
-        toolNames: root.getEnabledToolNames(), preloadedPreparedExtensions: root.preparedExtensions,
+        toolNames: pinnedStartupNames, preloadedPreparedExtensions: root.preparedExtensions,
         disableExtensionDiscovery: true, bindProcessState: false,
       });
       const pinnedReplacement = pinnedCreated.session;
@@ -410,6 +415,7 @@ export default function (pi) {
         let error = "";
         try { await enable(pinnedReplacement); } catch (caught) { error = String(caught); }
         pinnedState = { error, mountedAfterExplicitRestore,
+          startupPinned: pinnedStartupNames.includes("omp_inactive_probe"),
           mounted: pinnedReplacement.getMountedToolCommandNames().includes("omp_inactive_probe"),
           topLevel: pinnedReplacement.agent.state.tools.some(tool => tool.name === "omp_inactive_probe"),
           executable: await dispatchDevice(pinnedReplacement, "omp_inactive_probe", { doc_id: "fixture" }) };
@@ -901,9 +907,11 @@ def test_installed_omp_remounts_devices_after_transition(tmp_path, docs_mode):
     # aborting: omp 19.4.9 pins them top-level, omp 19.4.10 on Linux mounts them
     # as commands. Either is fine; both at once (a duplicate) is not.
     pinned = output["report"]["pinnedState"]
+    assert pinned["startupPinned"], pinned
     assert pinned["error"] == "" and pinned["executable"], pinned
     assert pinned["mounted"] != pinned["topLevel"], pinned
-    assert not pinned["mountedAfterExplicitRestore"]
+    # An explicit restore cannot mount a name OMP pinned top-level at startup.
+    assert not pinned["mountedAfterExplicitRestore"], pinned
     for item in output["report"]["lostMounts"]:
         assert "omp_inactive_probe" in item["originalMounted"]
         assert not any(name.startswith("omp_") for name in item["remaining"])
@@ -1055,7 +1063,7 @@ def fixture_tool(name):
 
 schema = {"type": "object", "properties": {"doc_id": {"type": "string"}}}
 entries = {name: _entry(fixture_tool(name), name, schema)
-           for name in ("measure_part", "add_features", "new_assembly")}
+           for name in ("asm_mate", "asm_add_component", "new_assembly")}
 
 def factory(**kwargs):
     kwargs["extra_args"] = ("--trusted-extension", str(root / "mount-probe.ts"), *kwargs.get("extra_args", ()))
@@ -1094,7 +1102,9 @@ try:
     resume = os.environ.get("OMP_MOUNT_JOURNAL") or None
     session = host._get_or_create_session("mount-conversation", params, resume)
     host._configure_turn(session, params)
-    names = ["measure_part", "add_features"]
+    # Tools the main chat loads on request: the bootstrap surface (MAIN_CHAT_MODELING_TOOLS)
+    # is active from the first message, so enabling it would add nothing.
+    names = ["asm_mate", "asm_add_component"]
     if resume is None:
         identity = probe("seed")
         enabled = probe("enable", names=names)
@@ -1128,7 +1138,7 @@ try:
         assert boundary["dropped"] == [], boundary
         assert set(names + ["new_assembly"]) <= set(boundary["captured"]["mounted"]), boundary
         assert not (set(names + ["new_assembly"]) & set(boundary["captured"]["provider"]))
-        result = json.dumps(probe("eval", name="add_features"))
+        result = json.dumps(probe("eval", name="asm_mate"))
         assert "not available" not in result and "resume-fixture" in result, result
         print(json.dumps({"restored": restored, "repaired": repaired, "refreshed": refreshed}))
 finally:
@@ -1461,3 +1471,204 @@ def test_bridge_keeps_runtime_presentation_across_category_updates(tmp_path):
     bridge.publish_tools([bootstrap, activated])
     restored = bridge._handle("bootstrap", {})
     assert next(item for item in restored["tools"] if item["name"] == "deferred")["presentation"] == "discoverable"
+
+
+# The model sees a CAD tool's image whichever way the tool was called. The fixture scripts one
+# tool call per path and reads the tool result out of the context OMP hands the next provider
+# request: nothing is sent to a provider.
+_IMAGE_FIXTURE = r'''
+import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
+import { getBundledModels } from "@oh-my-pi/pi-catalog/models";
+
+const report = process.env.OMP_IMAGE_TEST_REPORT;
+const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+export default function (pi) {
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.agent.kind !== "main") return;
+    // Outside the hook: the session is not promptable until session_start has returned.
+    setTimeout(async () => {
+      try {
+        const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session;
+        if (!session || session.sessionManager !== ctx.sessionManager) throw new Error("root session unavailable");
+        const model = getBundledModels("anthropic").find(item => item.id === "claude-opus-5-5");
+        if (!model?.input?.includes("image")) throw new Error("image-capable fixture model unavailable");
+        session.agent.setModel(model);
+        session.agent.getApiKey = async () => "fixture-only-never-sent";
+        for (let waited = 0; !session.getToolByName("omp_image_top"); waited += 100) {
+          if (waited > 60000) throw new Error("CAD tools were not mounted");
+          await sleep(100);
+        }
+        // One scripted tool call, then the context of the request that follows its result.
+        const attempt = async (label, name, args) => {
+          const contexts = [];
+          const original = session.agent.streamFn;
+          session.agent.streamFn = (selected, context) => {
+            const first = contexts.length === 0;
+            contexts.push(context);
+            const output = { role: "assistant", api: selected.api, provider: selected.provider,
+              model: selected.id, usage, timestamp: Date.now(),
+              content: first ? [{ type: "toolCall", id: label, name, arguments: args }]
+                             : [{ type: "text", text: "done" }],
+              stopReason: first ? "toolUse" : "stop" };
+            const stream = new AssistantMessageEventStream();
+            stream.push({ type: "start", partial: output });
+            stream.push({ type: "done", reason: output.stopReason, message: output });
+            return stream;
+          };
+          let error = "";
+          try { await session.prompt(`fixture ${label}`); }
+          catch (failure) { error = String(failure); }
+          finally { session.agent.streamFn = original; }
+          const result = contexts.length < 2 ? undefined
+            : contexts.at(-1).messages.find(item => item.role === "toolResult" && item.toolCallId === label);
+          return { error, requests: contexts.length, isError: !!result?.isError,
+            blocks: (result?.content ?? []).map(block => ({ type: block.type, mime: block.mimeType,
+              bytes: block.data?.length ?? 0, text: block.text?.slice(0, 2000) })) };
+        };
+        // A loaded machine can refuse the first prompt or time out starting a kernel: a path
+        // is judged on a tool result that ran, never on one that did not.
+        const run = async (label, name, args) => {
+          let last;
+          for (let turn = 0; turn < 3; turn++) {
+            last = await attempt(`${label}-${turn}`, name, args);
+            if (last.requests === 2 && last.blocks.length && !last.isError) break;
+            await sleep(1000);
+          }
+          return last;
+        };
+        const command = "omp_image_cmd - <<'JSON'\n{}\nJSON";
+        const out = {
+          top: await run("top", "omp_image_top", {}),
+          bash: await run("bash", "bash", { command: `${command}\n${command}` }),
+          eval_js: await run("eval-js", "eval", { language: "js", timeout: 60,
+            code: "const a = await tool.omp_image_cmd({});\nconst b = await tool.omp_image_cmd({});\n" +
+                  "return Object.keys(a).sort().join() + ' ' + Object.keys(b).sort().join();" }),
+          eval_py: await run("eval-py", "eval", { language: "py", timeout: 120,
+            code: "r = await tool.omp_image_cmd({})\nprint('cell saw', r.text)" }),
+        };
+        await Bun.write(report + ".tmp", JSON.stringify(out));
+        const { rename } = await import("node:fs/promises");
+        await rename(report + ".tmp", report);
+      } catch (error) {
+        await Bun.write(report, JSON.stringify({ error: String(error?.stack ?? error) }));
+      }
+    }, 2000);
+  });
+}
+'''
+
+_IMAGE_RUNNER = r'''
+import json
+import os
+from pathlib import Path
+import time
+from omp_rpc import RpcClient
+from PIL import Image
+from services.agent.omp_bridge import ExtensionBridge
+from services.agent.omp_host import CAD_SESSION_TOOLS, _CAD_SESSION_SETTINGS, _CAD_MEMORY_SETTINGS, _binary_supports_flag, _NO_MCP_ARGS
+from services.agent.omp_tools import host_tool_result
+
+root = Path(os.environ["OMP_IMAGE_TEST_ROOT"])
+picture = root / "render.png"
+Image.new("RGB", (64, 48), (200, 30, 30)).save(picture)
+
+def dispatch(name, args, ctx):
+    return host_tool_result([{"kind": "image", "path": str(picture), "mime": "image/png"}, "fixture caption"])
+
+definitions = [
+    {"name": "omp_image_top", "description": "Image fixture", "active": True, "load_mode": "essential",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "omp_image_cmd", "description": "Image command fixture", "active": True,
+     "load_mode": "discoverable", "input_schema": {"type": "object", "properties": {}}},
+]
+bridge = ExtensionBridge(root / "bridge", dispatch).start()
+bridge.publish_tools(definitions)
+overlay = root / "omp-test.yml"
+overlay.write_text(_CAD_SESSION_SETTINGS + _CAD_MEMORY_SETTINGS["off"], encoding="utf-8")
+binary = os.environ["OMP_IMAGE_TEST_BIN"]
+extra = ["--no-lsp", *_NO_MCP_ARGS]
+if _binary_supports_flag(binary, "--config"):
+    extra.extend(["--config", str(overlay)])
+extra.extend(["--no-extensions", "--trusted-extension", os.environ["OMP_IMAGE_CAD_EXTENSION"],
+              "--trusted-extension", str(root / "fixture.ts")])
+info = bridge.info()
+client = RpcClient(
+    executable=binary, cwd=root, session_dir=root / "sessions", no_skills=True, tools=CAD_SESSION_TOOLS,
+    env={"OMP_CAD_BRIDGE_ENDPOINT": info["endpoint"], "OMP_CAD_BRIDGE_TOKEN": info["token"],
+         "OMP_CAD_BRIDGE_TRANSPORT": info["transport"]},
+    extra_args=extra, startup_timeout=120, request_timeout=120,
+)
+try:
+    client.start()
+    path = Path(os.environ["OMP_IMAGE_TEST_REPORT"])
+    deadline = time.monotonic() + 420
+    report = None
+    while report is None:
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("OMP image fixture did not report")
+            time.sleep(0.1)
+    print(json.dumps(report))
+finally:
+    client.stop()
+    bridge.stop()
+'''
+
+
+def test_official_omp_gives_the_model_a_tools_image_on_every_call_path(tmp_path):
+    configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
+    if not configured:
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official OMP binary")
+    pytest.importorskip("omp_rpc")
+    binary = Path(configured).expanduser().resolve(strict=True)
+    repo = Path(__file__).resolve().parents[2]
+    (tmp_path / "fixture.ts").write_text(_IMAGE_FIXTURE, encoding="utf-8")
+    (tmp_path / "sessions").mkdir()
+    environment = {key: os.environ[key] for key in (
+        "PATH", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL",
+    ) if key in os.environ}
+    environment.update({
+        "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+        "APPDATA": str(tmp_path / "appdata"), "LOCALAPPDATA": str(tmp_path / "local"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"), "PYTHONPATH": str(repo),
+        "OMP_IMAGE_TEST_ROOT": str(tmp_path), "OMP_IMAGE_TEST_BIN": str(binary),
+        "OMP_IMAGE_TEST_REPORT": str(tmp_path / "report.json"),
+        "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path),
+        "CHUDWARE_RENDER_DIR": str(tmp_path / "renders"),
+        # The runtime refuses to start without a selectable model; no request is ever sent.
+        "ANTHROPIC_API_KEY": "placeholder",
+        "OMP_IMAGE_CAD_EXTENSION": str(repo / "services" / "agent" / "omp_extension.ts"),
+    })
+    completed = subprocess.run([sys.executable, "-c", _IMAGE_RUNNER], cwd=tmp_path,
+                               env=environment, capture_output=True, text=True,
+                               check=False, timeout=540)
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert "error" not in report, report
+
+    def images(path):
+        result = report[path]
+        assert result["requests"] == 2 and not result["isError"] and not result["error"], (path, result)
+        text = "\n".join(block["text"] or "" for block in result["blocks"] if block["type"] == "text")
+        assert "[image not attached" not in text, (path, text)
+        found = [block for block in result["blocks"] if block["type"] == "image"]
+        assert all(block["mime"].startswith("image/") and block["bytes"] > 0 for block in found), (path, found)
+        return text, found
+
+    # Called directly: the caption and the picture are in the next request.
+    text, found = images("top")
+    assert "fixture caption" in text and len(found) == 1
+    # As commands inside one bash call: one picture per command.
+    text, found = images("bash")
+    assert text.count("fixture caption") == 2 and len(found) == 2
+    # Through Eval: the bridged call returns {text, details, images} to the cell, and OMP
+    # attaches every bridged call's pictures to the cell result the model reads.
+    text, found = images("eval_js")
+    assert "details,images,text details,images,text" in text and len(found) == 2
+    text, found = images("eval_py")
+    assert "cell saw" in text and "fixture caption" in text and len(found) == 1

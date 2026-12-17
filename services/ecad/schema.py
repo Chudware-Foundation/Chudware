@@ -192,9 +192,27 @@ def pin_root_world(symbol: dict, pin: dict) -> tuple[float, float]:
 
 
 def pad_world(footprint: dict, pad: dict) -> tuple[float, float]:
-    """World position of a footprint pad. Bottom-side footprints are mirrored across x."""
-    mirror = "x" if footprint.get("side") == "bottom" else "none"
+    """World position of a footprint pad. Bottom-side footprints are turned over the x axis."""
+    mirror = "y" if footprint.get("side") == "bottom" else "none"
     return local_to_world(pad["pos"], footprint["pos"], footprint.get("angle", 0.0), mirror)
+
+
+def pad_world_angle(footprint: dict, pad: dict) -> float:
+    """Direction of a pad's width on the board, degrees CCW.
+
+    ``pad.angle`` is footprint-local; turning the part over reverses the turn."""
+    local = float(pad.get("angle") or 0.0)
+    return float(footprint.get("angle") or 0.0) + (
+        -local if footprint.get("side") == "bottom" else local)
+
+
+def pad_local_half(pad: dict, default: float = 0.5) -> tuple[float, float]:
+    """Half extents of a pad's box along the footprint's own axes."""
+    size = [float(v) for v in pad.get("size") or [default]]
+    w, h = size[0] / 2.0, size[-1] / 2.0
+    a = math.radians(float(pad.get("angle") or 0.0))
+    c, s = abs(math.cos(a)), abs(math.sin(a))
+    return w * c + h * s, w * s + h * c
 
 
 def oval_pad_axis(footprint: dict, pad: dict) -> tuple[tuple[float, float], tuple[float, float]]:

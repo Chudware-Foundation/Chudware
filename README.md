@@ -67,7 +67,7 @@ with von Mises stress on the deformed shape (exaggerated 318×). Minimum factor 
 
 The app is a thin client over `chudware-hostd`, which hosts the C++ engine. Copyleft tools
 such as CalculiX, OpenFOAM and KiCad only ever run as separate processes.
-[ARCHITECTURE.md](ARCHITECTURE.md) goes deeper.
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) goes deeper.
 
 ## Get it
 
@@ -106,8 +106,8 @@ The [Copilot setup](docs/dev/omp-integration.md) and the experimental
 
 Chudware is pre-1.0, so file formats and APIs can still change. I use it for real work
 anyway and fix things as I hit them. If something breaks for you, open an issue.
-Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), and report security
-issues privately through [SECURITY.md](SECURITY.md).
+Contributions are welcome: see [CONTRIBUTING.md](.github/CONTRIBUTING.md), and report security
+issues privately through [SECURITY.md](.github/SECURITY.md).
 
 ## Code signing policy
 

@@ -172,6 +172,37 @@ def check_fillet(mcp: Sidecar, _tmp: Path) -> str:
     return "a plate with four rounded corners"
 
 
+# Every exchange format a user can send to another program; each must open again as the same solid.
+EXCHANGE_FORMATS = ("step", "iges", "brep", "sat", "dxf", "dwg", "3dm",
+                    "stl", "3mf", "obj", "ply", "glb", "gltf")
+
+
+def check_exchange(mcp: Sidecar, tmp: Path) -> str:
+    """Writers and readers load data files and libraries that only a release can lose."""
+    part = json.loads(tool(mcp, "new_part", {"name": "Exchange"}))["doc_id"]
+    ops = [{"op": "add_feature", "feature": {"type": "box", "params": {"length": 40, "width": 30, "height": 20}}},
+           {"op": "add_feature", "feature": {"type": "cylinder",
+                                             "params": {"radius": 4, "height": 60, "mode": "cut"}}}]
+    built = json.loads(tool(mcp, "add_features", {"doc_id": part, "ops": ops}))
+    assert built.get("ok") is True, built
+    expected = 40 * 30 * 20 - math.pi * 16 * 20
+    broken = []
+    for fmt in EXCHANGE_FORMATS:
+        target = tmp / "exchange" / f"part.{fmt}"
+        target.parent.mkdir(exist_ok=True)
+        try:
+            written = json.loads(tool(mcp, "export_part", {"path": str(target), "doc_id": part}))
+            assert written.get("ok") is True, f"export: {written}"
+            opened = json.loads(tool(mcp, "import_part", {"path": str(target)}))
+            assert opened.get("ok") is True, f"import: {opened}"
+            volume = json.loads(tool(mcp, "measure_part", {"doc_id": opened["doc_id"]}))["volume_mm3"]
+            assert abs(volume - expected) <= 1e-3 * expected, f"{volume:.1f} mm3, not {expected:.1f}"
+        except Exception as exc:  # noqa: BLE001 — name every broken format at once
+            broken.append(f"{fmt}: {str(exc)[:300]}")
+    assert not broken, "; ".join(broken)
+    return f"{len(EXCHANGE_FORMATS)} formats written and opened again"
+
+
 def tool(mcp: Sidecar, name: str, arguments: dict) -> str:
     reply = mcp.call({"jsonrpc": "2.0", "method": "tools/call",
                       "params": {"name": name, "arguments": arguments}}, 120)
@@ -188,7 +219,7 @@ def check_initialize(mcp: Sidecar, _tmp: Path) -> str:
 
 CHECKS = {
     ("chudware-worker", "worker"): (check_skills, check_copilot, check_simulation),
-    ("chudware-mcp", "mcp"): (check_initialize, check_search, check_guide, check_fillet),
+    ("chudware-mcp", "mcp"): (check_initialize, check_search, check_guide, check_fillet, check_exchange),
 }
 
 

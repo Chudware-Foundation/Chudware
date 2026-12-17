@@ -133,7 +133,7 @@ services/manufacturing/pnp/
   rpc.py                  # WORKER_METHODS = {...} — the mfg_pnp_* surface
   mcp_tools.py            # register_pnp_tools(view) — tools join the shared family "manufacture"
   test_*.py               # §11
-fixtures/mfg/pnp/**        # §10
+testdata/fixtures/mfg/pnp/**        # §10
 host/src/ui/manufacture/pnp_panel.{h,cpp}
 scripts/smoke_pnp_offline.sh
 scripts/qualify_pnp_q1.sh
@@ -470,7 +470,7 @@ not invented.
 
 The design does not invent OpenPnP XML element names. `export_openpnp.py` is **schema-profile driven**:
 
-- `fixtures/mfg/pnp/openpnp_schema/<version>.profile.json` is a hand-authored, human-verified mapping
+- `testdata/fixtures/mfg/pnp/openpnp_schema/<version>.profile.json` is a hand-authored, human-verified mapping
   from our model fields to that OpenPnP version's element/attribute names, carrying
   `{openpnp_version, authored_by, authored_at, verified_against:"<install path + sha256>", files:[...]}`.
 - `openpnp_schema.py` loads and validates the profile. **If no profile is present for any version,
@@ -793,7 +793,7 @@ and the panel keys nothing on `age_ms`.
 
 ---
 
-## 10. Test fixtures — `fixtures/mfg/pnp/`
+## 10. Test fixtures — `testdata/fixtures/mfg/pnp/`
 
 ```
 kicad_pos/simple_top.pos                  kicad_pos/simple_bottom.pos

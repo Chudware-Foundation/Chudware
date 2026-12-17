@@ -5,6 +5,7 @@ import io
 import json
 import os
 import queue
+import signal
 import subprocess
 import sys
 import tempfile
@@ -4914,8 +4915,12 @@ def resolve(tokens):
     return found, unknown
 
 tool_categories.resolve_tool_requests = resolve
-# cad_guide is an always-on meta tool; this fixture needs one real, lazily loaded tool.
+# cad_guide is an always-on meta tool and both fixture tools start active in the main
+# chat (MAIN_CHAT_MODELING_TOOLS); this fixture needs real, lazily loaded tools.
 tool_categories.META_TOOLS = tool_categories.META_TOOLS - {"cad_guide"}
+tool_categories.MAIN_CHAT_MODELING_TOOLS = tuple(
+    name for name in tool_categories.MAIN_CHAT_MODELING_TOOLS
+    if name not in {"cad_guide", "add_features"})
 mcp = FastMCP("cad-loads-persistence-test")
 register_cad_doc_tools(mcp)
 entries = {name: mcp._tool_manager._tools[name] for name in ("cad_guide", "add_features")}
@@ -5699,3 +5704,88 @@ def test_failed_stop_still_removes_the_credential_directory(tmp_path):
     with pytest.raises(RuntimeError, match="surviving process"):
         omp_host_module._teardown_client(Client())
     assert not Path(directory.name).exists()
+
+
+# A stand-in runtime that answers the ready frame, then leaves a process in its own session
+# holding its stdout and stderr. omp_rpc's stop() kills the runtime's group at once but then
+# blocks closing those pipes until the holder exits, the way it blocks while a stalled
+# runtime is still in uninterruptible sleep.
+_PIPE_HOLDING_RUNTIME = (
+    "import json, subprocess, sys, time\n"
+    "holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],"
+    " start_new_session=True)\n"
+    "open(sys.argv[1], 'w').write(str(holder.pid))\n"
+    "print(json.dumps({'type': 'ready'}), flush=True)\n"
+    "time.sleep(60)\n"
+)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups and inherited pipe holders are POSIX")
+def test_teardown_accepts_a_reaped_runtime_while_the_sdk_still_closes_its_pipes(tmp_path, monkeypatch):
+    rpc = pytest.importorskip("omp_rpc")
+    monkeypatch.setattr(omp_host_module, "_STOP_SECONDS", 0.5)
+    script = tmp_path / "runtime.py"
+    script.write_text(_PIPE_HOLDING_RUNTIME, encoding="utf-8")
+    holder_file = tmp_path / "holder.pid"
+    client = rpc.RpcClient(command=[sys.executable, str(script), str(holder_file)], startup_timeout=30.0)
+    client.start()
+    holder = int(holder_file.read_text(encoding="utf-8"))
+    try:
+        process, pgid = client._process, client._pgid
+        started = time.monotonic()
+        omp_host_module._teardown_client(client)  # was: "OMP process teardown did not settle"
+        assert time.monotonic() - started < 5.0
+        assert process.poll() is not None
+        with pytest.raises(ProcessLookupError):
+            os.killpg(pgid, 0)
+    finally:
+        os.kill(holder, signal.SIGKILL)
+
+
+def test_teardown_reports_a_runtime_that_outlives_its_kill(monkeypatch):
+    monkeypatch.setattr(omp_host_module, "_STOP_SECONDS", 0.2)
+    monkeypatch.setattr(omp_host_module, "_KILLED_EXIT_SECONDS", 0.3)
+    stuck = threading.Event()
+
+    class Process:
+        pid = None
+        killed = False
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            self.killed = True
+
+    class Client:
+        _process = Process()
+        _pgid = None
+
+        def stop(self):
+            stuck.wait(10)
+            return True
+
+    client = Client()
+    try:
+        with pytest.raises(RuntimeError, match="did not settle"):
+            omp_host_module._teardown_client(client)
+        assert client._process.killed
+    finally:
+        stuck.set()
+
+
+def test_shutdown_stops_every_runtime_when_one_cannot_be_stopped():
+    factory = FakeFactory()
+    host = OmpSessionHost(client_factory=factory)
+    for key in ("a", "b", "c"):
+        assert run(host, key)[0]["ok"]
+    first = factory.clients[0]
+
+    def fail():
+        first.stop_count += 1
+        raise RuntimeError("OMP process teardown did not settle")
+
+    first.stop = fail
+    with pytest.raises(RuntimeError, match="did not settle"):
+        host.shutdown()
+    assert [client.stop_count for client in factory.clients] == [1, 1, 1]

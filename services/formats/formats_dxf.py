@@ -28,7 +28,7 @@ Scope: this Python module **imports only**; DXF writing is the native engine's `
 into millimetres; unset/unitless drawings retain their coordinates. rhino3dm/OCCT NURBS fidelity
 is out of scope here.
 
-License: ezdxf is MIT — in-process use is inside the CONTRIBUTING.md guardrails (no debt row).
+License: ezdxf is MIT — in-process use is inside the .github/CONTRIBUTING.md guardrails (no debt row).
 """
 
 from __future__ import annotations

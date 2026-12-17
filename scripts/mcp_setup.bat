@@ -9,17 +9,17 @@ REM      Claude Code, Cursor, VS Code, opencode, Antigravity.
 REM
 REM  What it does:
 REM    1. Finds a Python that already has the engine deps (the Chudware runtime,
-REM       or a repo-local .venv). If none is found, it builds a .venv here and
+REM       or a repo-local .venv). If none is found, it builds a .venv at the repo root and
 REM       installs requirements.txt.
 REM    2. Verifies the MCP server actually starts.
 REM    3. Writes/merges the right config file for each client (non-destructive).
 REM
-REM  Usage:   mcp_setup.bat              install / re-register (full profile)
-REM           mcp_setup.bat lite         install lite profile (capable models)
-REM           mcp_setup.bat uninstall    remove the chudware (and legacy ai-cad) entries
+REM  Usage:   scripts\mcp_setup.bat              install / re-register (full profile)
+REM           scripts\mcp_setup.bat lite         install lite profile (capable models)
+REM           scripts\mcp_setup.bat uninstall    remove the chudware (and legacy ai-cad) entries
 REM ===========================================================================
 
-set "REPO=%~dp0"
+for %%I in ("%~dp0..") do set "REPO=%%~fI"
 if "%REPO:~-1%"=="\" set "REPO=%REPO:~0,-1%"
 cd /d "%REPO%"
 

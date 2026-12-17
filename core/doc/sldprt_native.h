@@ -2,7 +2,7 @@
 // SolidWorks / Parasolid source resolution for import.
 //
 // A SolidWorks part stores its finished solid as a Parasolid transmit body. The vendored sldprt
-// converter (vendor/sldprt, Apache-2.0, run out of process under omp's Bun or Node) reads that
+// converter (extern/sldprt, Apache-2.0, run out of process under omp's Bun or Node) reads that
 // body without SolidWorks and writes it as exact AP214 STEP. resolve_solidworks_source() picks
 // the most exact lane that works on this machine and returns the file the B-rep importer reads:
 //

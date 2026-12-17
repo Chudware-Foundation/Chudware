@@ -131,7 +131,7 @@ services/mcp/mfg_tools.py                   MCP read/propose tools (shared famil
 host/src/ui/manufacture/device_panel.h|.cpp        device list / claim / capability truth levels
 host/src/ui/manufacture/run_panel.h|.cpp           run state, gate results, waiver rates
 host/src/ui/manufacture/approval_dialog.h|.cpp     approval authoring (renders frozen binding in Live)
-fixtures/mfg/gateway/**                     golden Grbl/Moonraker/OctoPrint transcripts, journals
+testdata/fixtures/mfg/gateway/**                     golden Grbl/Moonraker/OctoPrint transcripts, journals
 ```
 
 ### 2.1 Shared contracts
@@ -595,7 +595,7 @@ Each guard is a named, both-way-testable predicate over already-admitted evidenc
 
 | guard | passes when | fails when (concrete input) | machine classes in required set |
 |---|---|---|---|
-| `artifact_hash_matches_approval` | run artifact hash == `approval.artifact.hash_sha256` | NC re-posted after approval (`fixtures/mfg/gateway/repost_after_approval/`) | all |
+| `artifact_hash_matches_approval` | run artifact hash == `approval.artifact.hash_sha256` | NC re-posted after approval (`testdata/fixtures/mfg/gateway/repost_after_approval/`) | all |
 | `machine_fingerprint_matches` | live fingerprint == approval fingerprint | `$$` step/mm edited between approval and start | all |
 | `envelope_within_travel` | NC extents ⊂ `$130..$132`/profile travel | fixture NC exceeding X travel by 3 mm | router/mill, printer, `emulated` |
 | `wcs_established_this_setup` | WCS-establishing evidence seq ≥ setup-revision seq | setup revision bumped after last `[PRB:]` | router/mill |
@@ -1075,7 +1075,7 @@ physical execution additionally requires the attended hardware qualification in 
 C++ targets appended to `core/CMakeLists.txt` with the existing `add_executable(... tests/...)` +
 doctest include pattern (line 458 is the template):
 
-1. `core/tests/test_grbl_protocol.cpp` (E0) — golden transcripts from `fixtures/mfg/gateway/grbl/`:
+1. `core/tests/test_grbl_protocol.cpp` (E0) — golden transcripts from `testdata/fixtures/mfg/gateway/grbl/`:
    unordered/optional status fields; `Hold:0` vs `Hold:1`; `ALARM:1`/`:3` → `position_lost`;
    alarm 4/5 → `probe_fail`; `[PRB:x,y,z:0]` failure never yields an offset; `Ov:` passthrough;
    realtime byte encodings; malformed frames contained (no throw, no partial state).

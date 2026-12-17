@@ -47,7 +47,7 @@ Out of scope:
 ## Handling secrets
 
 Never include credentials, API keys, or personal data in a report attachment, an issue, or a
-pull request. Configuration templates live in `config.example.json`; real configuration and
+pull request. Configuration templates live in `docs/reference/config.example.json`; real configuration and
 `.env` files are ignored by git.
 
 Chudware keeps API keys, sign-in tokens and account email addresses in `config.json` in the

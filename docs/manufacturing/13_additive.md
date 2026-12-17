@@ -61,7 +61,7 @@ keys on the same ids.
 | `GW-SUBJECT-NS` | subjects are namespaced `art:`/`job:`/`res:`/`dev:`, and each guard declares `accepts{subject_ns, admission}` |
 | `GW-TIER0-PREREQ` | Tier-0 register rows are always `class:"PREREQ"`, total over action × artifact_kind × machine_class, and rendered at the action entry point |
 | `GW-FAMILY-MANUFACTURE` | one shared MCP family id `manufacture` covers the entire overhaul, off by default until commissioning |
-| `GW-PATHS-ROOTS` | GUI only under `host/src/ui/manufacture/**`; cross-domain services under `services/manufacturing/**`; domain engines at `core/<domain>/**`; fixtures under `fixtures/mfg/**`; RPC/events `mfg_*`/`mfg.*` |
+| `GW-PATHS-ROOTS` | GUI only under `host/src/ui/manufacture/**`; cross-domain services under `services/manufacturing/**`; domain engines at `core/<domain>/**`; fixtures under `testdata/fixtures/mfg/**`; RPC/events `mfg_*`/`mfg.*` |
 | `GW-ABI-NO-DEVICE-ENTRY` | the public `libchudware` C ABI carries no `mfg_*` symbol **and** no transport, lease, run, approval or device-command entry point regardless of prefix |
 
 ---
@@ -123,7 +123,7 @@ services/manufacturing/slicer/           # sidecar orchestration (Python — sub
   progress.py                            # tolerant stderr progress parse (unknown, never interpolated)
   test_sidecar_contract.py  test_golden_slices.py  test_provenance.py
 
-fixtures/mfg/print/                      # ratified fixtures root; every entry is manifest-marked virtual
+testdata/fixtures/mfg/print/                      # ratified fixtures root; every entry is manifest-marked virtual
   fake_slicer.py                         # argv-contract-honoring fake binary
   fake_moonraker.py  fake_octoprint.py   # printer-lane E4/E5 fixtures (additive spec, Gateway-run)
   goldens/                               # owned golden projects + expected invariants
@@ -137,7 +137,7 @@ host/src/ui/manufacture/print/
   print_panel.h   print_panel.cpp        # Begin/End-free body draws (cam_panel pattern)
   print_preview.h print_preview.cpp      # world-space layer batches for the existing color FBO
 
-vendor/slicer/
+extern/slicer/
   SLICER_VENDOR.lock                     # the pin (§4.3)
   patches/NNNN-<subject>.patch           # patch queue, in-tree and reviewable (hard cap 12)
   profiles/                              # OWNED preset bundles — the first customization seam
@@ -421,7 +421,7 @@ interpolated percentage.
 
 ### 4.3 Pin, patches, update mechanics
 
-`vendor/slicer/SLICER_VENDOR.lock` (shape mirrors `OMP_VENDOR.lock`):
+`extern/slicer/SLICER_VENDOR.lock` (shape mirrors `OMP_VENDOR.lock`):
 
 ```json
 { "upstream": "https://github.com/prusa3d/PrusaSlicer.git",
@@ -469,7 +469,7 @@ silent.
 
 **Code and profile updates are separate streams.** Upstream ships printer profiles through its
 own configuration wizard on a different cadence from code; ours are owned files under
-`vendor/slicer/profiles/` with their own `rev` and `bundle_sha256`.
+`extern/slicer/profiles/` with their own `rev` and `bundle_sha256`.
 
 ### 4.4 Why PrusaSlicer, and what was rejected
 
@@ -870,7 +870,7 @@ that limitation being accepted, it fails closed. Additive's two applications:
   an unrelated declaration, which is corroboration in name only.
 - `pin_status` is a claim about **our own producer**, so it is never taken from the sidecar's
   self-report. The sidecar's `--version` string is not evidence — a fork can print anything. The
-  corroborating source is `vendor/slicer/SLICER_VENDOR.lock`: we hash the binary ourselves and
+  corroborating source is `extern/slicer/SLICER_VENDOR.lock`: we hash the binary ourselves and
   compare against the lock's `binary_sha256` and `patch_queue_sha`. Same for the feature probe,
   which is keyed by `binary_sha256` and may never be the basis of a non-blocking gate row.
 
@@ -1401,12 +1401,12 @@ call), `test_print_invalidation.cpp`'s guard-liveness leg (a guard reachable onl
 
 ### Sidecar (`services/manufacturing/slicer/`)
 
-- `test_sidecar_contract.py` against **`fixtures/mfg/print/fake_slicer.py`** (a Python binary
+- `test_sidecar_contract.py` against **`testdata/fixtures/mfg/print/fake_slicer.py`** (a Python binary
   honoring our argv contract): argv shape, working-directory layout, `cmd.txt` fidelity, timeout
   kills the **process tree**, cancel mid-slice, non-zero exit ⇒ `status:"failed"` (never
   fabricated success), unparseable progress ⇒ `unknown` (never interpolated), `artifact_id` equals
   the sha256 of the produced bytes, `.part` is never hashed or exposed.
-- `test_golden_slices.py` — owned golden projects under `fixtures/mfg/print/goldens/`: single
+- `test_golden_slices.py` — owned golden projects under `testdata/fixtures/mfg/print/goldens/`: single
   material; multimaterial with toolchanges; supports; per-object overrides; a non-manifold mesh; a
   model exceeding the build volume. Asserts **deterministic invariants** — layer count, max Z,
   toolchange count, filament within tolerance, bbox — **not file hashes**, because timestamps and
@@ -1416,7 +1416,7 @@ call), `test_print_invalidation.cpp`'s guard-liveness leg (a guard reachable onl
   unpinned binary stamps `pin_status:"unpinned"`; corresponding-source URL and hash present on
   every artifact; `--source-bundle` produces all five release artifacts of §4.5.
 
-### Virtual printers (`fixtures/mfg/print/**` — additive spec, run by Gateway's qualification scripts)
+### Virtual printers (`testdata/fixtures/mfg/print/**` — additive spec, run by Gateway's qualification scripts)
 
 Emulator-first progression, per the printer-monitoring research (`90_research_printers.md`). **None of these raises a capability
 level.** Every endpoint below is recorded in the fixture manifest as virtual, so
@@ -1427,11 +1427,11 @@ printer remains the only thing that unlocks `execute`.
   checksums/line numbers, resends, temps, SD, pause/resume, disconnect, errors. It has
   explicitly **no physical motion, thermal or safety plant**, so it validates protocol, not
   process.
-- `fixtures/mfg/print/fake_moonraker.py` — HTTP + WebSocket implementing upload / print / pause /
+- `testdata/fixtures/mfg/print/fake_moonraker.py` — HTTP + WebSocket implementing upload / print / pause /
   resume / cancel and `notify_status_update` for `print_stats` / `virtual_sdcard` / temps, with
   fault injection: disconnect mid-print, Klipper `shutdown`, 401, duplicate command id, upload
   checksum mismatch, clock jump, sequence gap.
-- `fixtures/mfg/print/fake_octoprint.py` — deterministic CI counterpart to the bundled virtual
+- `testdata/fixtures/mfg/print/fake_octoprint.py` — deterministic CI counterpart to the bundled virtual
   printer.
 - All three run **only** from `scripts/qualify_print_e{4,5}.sh`, never from `scripts/gate.sh`. An
   unrun stage pins the level at `assumed` with `missing_level` named — which is not a SKIP, and is
@@ -1484,7 +1484,7 @@ about them either way. The gate is strengthened to the property that actually ma
 of relying on everyone remembering it:
 
 1. No `libslic3r` / `CuraEngine` / `Slic3r::` symbol reference anywhere outside
-   `services/manufacturing/slicer/` and `vendor/slicer/`. **Fails the fast gate.**
+   `services/manufacturing/slicer/` and `extern/slicer/`. **Fails the fast gate.**
 2. `scripts/vendor_slicer.py --verify` — every patch hash matches the lock, every lock field
    non-empty, patch count ≤ 12.
 3. Release-artifact check: for a build marked distributable, all five §4.5 artifacts exist with

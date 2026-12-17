@@ -369,14 +369,33 @@ static bool sync_parent_directory(const std::filesystem::path& path) {
 }
 
 // miniz's CFILE reader never owns its FILE*. Close both layers before replacing
-// a source archive: a CRT read handle otherwise denies deletion on Windows.
+// a source archive.
 struct NativeArchiveReader {
     mz_zip_archive zip{};
     std::FILE* stream = nullptr;
 
     bool open(const std::filesystem::path& path) {
 #if defined(_WIN32)
-        stream = _wfopen(path.c_str(), L"rb");
+        // Share delete: a publication renames its staged file over the archive and holds
+        // that handle (with DELETE access) until its directory sync and close. A CRT open
+        // shares only read and write, so it failed with a sharing violation in that window
+        // and a component load read as a missing part. With it, this read sees either the
+        // old or the new archive, and it no longer blocks a rename over the file.
+        const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return false;
+        const int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(handle),
+                                               _O_RDONLY | _O_BINARY);
+        if (descriptor < 0) {
+            CloseHandle(handle);
+            return false;
+        }
+        stream = _fdopen(descriptor, "rb");
+        if (!stream) {
+            _close(descriptor);
+            return false;
+        }
 #else
         stream = std::fopen(path.c_str(), "rb");
 #endif
@@ -1831,13 +1850,33 @@ std::string stepplus_cache_engine_key() {
     // successful unthreaded fallback or a silently shortened threaded run.
     // /22 a profile region picked by a point inside it takes that region; older snapshots
     // can hold a concentric pick's bore disc (a swept tube built as a solid rod).
+    // /23 Combine and Intersect replace every selected target even when keeping
+    // tools. Old snapshots may contain extra target bodies and double-count mass.
+    // /24 bends and sheet properties follow the input solid. Older checkpoints
+    // used a single sheet context and omitted bend feature IDs.
     // The new refine feature has no prior successful compiled topology to invalidate:
     // failed/unknown features cannot produce a solved display cache. Its safety inputs
     // are keyed at the refine checkpoint itself, leaving old documents' warm caches valid.
+    // /25 builds fitted sketch curves and uses the same region boundaries for picks
+    // and solids. Older caches can silently fill elliptical and other curved holes.
+    // /26 interpolates equation-driven sketch curves, including holes that
+    // previously vanished from an otherwise buildable sketch.
+    // /27 lofts use the selected region and preserve through holes. An older
+    // snapshot can show a solid plug where the model specifies a hollow loft.
+    // /28 rebuilds polygonal gussets. Earlier plates can have overlapping
+    // edges and fail BRep validation despite a positive volume.
+    // /29 restores omitted surface panels, selected loft walls and all sewn shells.
+    // /30 follows inherited surface picks through trims, face deletions and moves.
+    // /31 sweeps with a parallel straight guide on the profile rim translate
+    // the section. Older snapshots can contain a distorted, variable-radius pipe.
+    // /32 surface rails follow the picked body and pair open ends before ruling.
+    // Earlier sheets could be twisted or taken from an unrelated solid.
+    // /33 builds exact planar patches and checks the selected boundary before
+    // fitting. Older caches can include invented edges or a partial patch.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/22";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/33";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else

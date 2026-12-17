@@ -446,3 +446,34 @@ as `<bash toolCallId>:cmd:<n>`, so the parent is exact, never inferred. The `bas
 its own `agent.tool_call`; it is marked failed when one of its CAD commands returned a
 structured `ok:false` (`details.toolCommands[].inner`). Rows replayed from OMP 18 journals keep
 their `write xd://...` projection. Additive; the `/2` schema is unchanged.
+
+## Tool-row images the model was shown (append-only, 2026-12-16)
+
+`agent.tool_call.artifacts` lists every image the call's result put in front of the model, not
+only the ones a CAD payload names by path (`services/agent/omp_events.py::_tool_end`). Events
+still carry paths only, never image bytes.
+
+- An image content block (`{"type":"image","data","mimeType"}`) with no path reference in
+  `details` (OMP's `read` of an image file, a browser or computer screenshot) is written to
+  the render cache and listed as `{path, kind:"image"}`.
+- An image entry gains optional `thumb_path`: a PNG or JPEG copy of at most 1024 px on the
+  longest edge and 256 KiB, under `<data>/cache/agent_images/<conversation>/`
+  (`tool_images.transcript_copy`). The 7-day render-cache prune does not touch it; each
+  conversation keeps at most 48 MiB of copies, oldest dropped first, and the GUI removes the
+  folder with the conversation. `<conversation>` is the GUI's session file stem. Delegate
+  sessions (`delegate_session`) get no copy.
+- An image entry gains optional `delivered: false` when `details` references the image but the
+  result's `content` has no image block for it (the file could not be loaded): the model was
+  sent the path, not the picture. Absent means delivered or not known.
+- `artifacts_omitted` (int > 0): artifacts beyond the 8 an event lists.
+- A `bash` call lists the images of all its tool commands (`details.toolCommands[].inner`)
+  except those a nested `<bash id>:cmd:<n>` row already listed; an `eval` call does not relist
+  the images OMP attaches to the cell result for its bridged calls. Each image is therefore
+  listed once, at the row of the call that produced it.
+
+GUI: every listed image is drawn under its row and opens the viewer on click; a missing `path`
+falls back to `thumb_path`; `delivered:false` shows a "not shown to the model" chip;
+`artifacts_omitted` shows "+N more". A closed Eval row or sub-agent card shows the latest four
+images of the calls nested under it and "+N more inside". The extra fields persist in the row's
+private detail trailer (`\x1eIMG\x1e`, `host/src/ui/copilot/copilot_internal.h`); sessions saved
+before it load unchanged. Additive; the `/2` schema is unchanged.

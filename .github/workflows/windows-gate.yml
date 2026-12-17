@@ -39,6 +39,7 @@ concurrency:
 jobs:
   windows:
     name: Windows x86_64
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
     timeout-minutes: 330
     defaults:
@@ -83,10 +84,10 @@ jobs:
           cmake --build host/build-webview2 --target Chudware test_webview2_browser -- -k 0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # This job builds both trees, so it alone saves the compiler cache: even when a
-      # build fails, so the next run reuses whatever compiled.
+      # Only master can seed other PRs. A PR-only archive takes over 2 GB
+      # and competes with the shared Linux and Windows caches for space.
       - name: Save the compiler cache
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\ccache
@@ -100,7 +101,7 @@ jobs:
       # one run reports every failure.
       - name: ctest core
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: ctest --test-dir build/windows-occt/core --output-on-failure --no-tests=error
+        run: ctest --parallel 2 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
 
       - name: ctest host GUI
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
@@ -113,6 +114,7 @@ jobs:
   # Keep the Python suites independent so a failure cannot suppress GUI CTest.
   suites:
     name: Windows suites (Python)
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
     timeout-minutes: 330
     defaults:
@@ -132,7 +134,14 @@ jobs:
       - name: Build the core
         uses: ./.github/actions/windows-core-build
 
+      # Use the same file-level scheduling as the Linux gate. Bound both CTest
+      # and pytest to two workers since each worker can run its own engine.
+      - name: Install parallel test workers
+        run: .venv-mcp\Scripts\python -m pip install --disable-pip-version-check pytest-xdist==3.8.0 execnet==2.1.2
+
       - name: Run Windows suites
+        env:
+          CTEST_PARALLEL_LEVEL: '2'
         run: |
           .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -141,6 +150,7 @@ jobs:
   # installer script fails here and not at the end of a release build.
   installers:
     name: Windows installer scripts
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:

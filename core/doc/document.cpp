@@ -395,6 +395,12 @@ struct CheckpointTable {
 
 using CheckpointSet = CheckpointTable<std::monostate>;
 
+struct SheetBase {
+    double thickness;
+    double k_factor;
+    double default_bend_radius;
+};
+
 // ------------------------------------------------ incremental-rebuild prefix cache
 // One checkpoint = the compiler's complete loop-carried state after feature i ran.
 // Results and owner maps are captured by comparing entries in order, sharing
@@ -412,9 +418,7 @@ struct CompileCkpt {
     CheckpointTable<TopoDS_Shape> tool_body_of;
     CheckpointTable<std::string> feature_op_of;
     CheckpointSet seen_names;
-    // sheet-metal context (flattened SheetCtx) + bend history
-    bool sheet_active = false;
-    double sheet_thickness = 0.0, sheet_k_factor = 0.0, sheet_default_bend_radius = 0.0;
+    std::map<std::string, SheetBase> sheet_bases;
     std::vector<::geom::BendRecord> bend_records;
     ImportCache import_cache;
     // Per-status shared_ptr so appending status N does not re-copy statuses 0..N-1
@@ -553,34 +557,6 @@ uint64_t cc_hash_feature(const json& feature, uint64_t seed) {
 // far outside every real workload — the cache degrades to the old full rebuild).
 constexpr std::size_t kCompileCacheMaxFeatures = 1024;
 
-json normalize_feature(const json& raw);
-
-// True when engines before 0.3.2 built this history differently: a pattern/mirror that
-// copies several features or a primitive, a mirror of a picked body, a boolean that keeps
-// its tools.
-static bool built_differently_before_032(const json& features) {
-    static const std::set<std::string> kPrimitives{"box", "cylinder", "sphere", "cone", "torus"};
-    std::set<std::string> primitives;
-    for (const json& f : features) {
-        if (!f.is_object()) continue;
-        const std::string type = f.value("type", std::string());
-        if (kPrimitives.count(type)) primitives.insert(f.value("id", std::string()));
-        if (type != "mirror" && type != "linear_pattern" && type != "circular_pattern" &&
-            type != "boolean") continue;
-        const json feat = normalize_feature(f);
-        if (type == "boolean") {
-            if (feat.value("keep_tools", json()) == json(true)) return true;
-            continue;
-        }
-        if (type == "mirror" && feat.contains("bodies")) return true;
-        const auto seed = feat.find("seed");
-        if (feat.contains("seeds") ||
-            (seed != feat.end() && seed->is_string() && primitives.count(seed->get<std::string>())))
-            return true;
-    }
-    return false;
-}
-
 // The compile-input chain (see CompileCache): h0 folds env, active configuration,
 // display tier and compile mode; h[i+1] folds feature i's json into h[i]. Shared by
 // compile_document and the persisted-cache codec so both key checkpoints identically.
@@ -601,8 +577,6 @@ std::vector<uint64_t> cc_chain(const json& doc, const json& features, const json
     // A display compile attributes owners anyway, so asking for the per-shape owner maps
     // too changes no checkpoint state: keep the display key and reuse saved checkpoints.
     if (with_owners && !with_display) h = cc_fnv1a("owners", h);
-    // Never reuse a checkpoint an older engine saved for a history it built differently.
-    if (built_differently_before_032(features)) h = cc_fnv1a("built-by-0.3.2", h);
     chain.push_back(h);
     std::optional<std::string> scad_identity;
     // Only refine depends on later topology references and document-level finishes.
@@ -1933,7 +1907,18 @@ std::vector<TopoDS_Face> resolve_profile_faces(const FeatureResultMap& results,
             // into a solid rod (HERC BOM01a upper arm, 2026-11-15). A point that lies inside
             // exactly one region picks that region, unless it sits on a centroid that several
             // regions share (the {"centroid":[0,0]} washer pick keeps the rule above).
-            if (best >= 0) {
+            // A region read back from doc_sketch_regions has both fields. Its
+            // centroid may be shared with another loop or lie inside a hole.
+            // Only trust an explicit index while its centroid still matches.
+            // Keep stale picks on the normal path and check duplicates below.
+            const double idx = s.contains("index") && s["index"].is_number()
+                                   ? s["index"].get<double>() : -1.0;
+            const Eigen::Vector2d requested(cu, cv);
+            if (idx >= 0 && idx < rows.size() && std::floor(idx) == idx &&
+                (rows[static_cast<size_t>(idx)].uv - requested).squaredNorm() <= 1e-12) {
+                best = static_cast<int>(idx);
+                best_d2 = (rows[static_cast<size_t>(best)].uv - requested).squaredNorm();
+            } else if (best >= 0) {
                 const gp_Pnt q(src.plane.origin.x() + cu * src.plane.uAxis.x() + cv * src.plane.vAxis.x(),
                                src.plane.origin.y() + cu * src.plane.uAxis.y() + cv * src.plane.vAxis.y(),
                                src.plane.origin.z() + cu * src.plane.uAxis.z() + cv * src.plane.vAxis.z());
@@ -2968,17 +2953,22 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     // break existing flows) — instead the SECOND+ occurrence carries a status.warning.
     std::set<std::string> seen_names;
 
-    // --- sheet-metal part state (the C++ analogue of the oracle's ctx.datums
-    // _sheet_metal / _sheet_metal_bends). A base flange establishes the part as
-    // sheet metal (thickness / k-factor / default bend radius); later edge flanges /
-    // hems / jogs inherit it and each appends a bend record the flat pattern reads. ---
-    struct SheetCtx {
-        bool active = false;
-        double thickness = 0.0;
-        double k_factor = 0.0;
-        double default_bend_radius = 0.0;
-    } sheet_ctx;
+    // Bends are reported in document order. Follow the input body through
+    // intervening cuts and dress features to find the sheet it belongs to.
+    std::map<std::string, SheetBase> sheet_bases;
     std::vector<::geom::BendRecord> bend_records;
+    auto sheet_base = [&](const std::string& body, std::set<std::string>* history = nullptr) {
+        const std::string* sid = &body;
+        for (std::size_t depth = 0; depth <= source_of.size(); ++depth) {
+            auto base = sheet_bases.find(*sid);
+            if (base != sheet_bases.end()) return base;
+            auto parent = source_of.find(*sid);
+            if (parent == source_of.end()) break;
+            if (history) history->insert(*sid);
+            sid = &parent->second;
+        }
+        return sheet_bases.end();
+    };
 
     // The "current top body": the most-recently-produced solid not yet consumed.
     // Canonical features that omit an explicit body/seed ref (fillet/chamfer/hole/
@@ -3036,14 +3026,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             }
             return targets;
         }
+        // Only certain bounds may rule a body out: a sampled box can end inside a
+        // revolved or offset surface and leave a touching boss as a separate body.
         Bnd_Box tool_box;
-        BRepBndLib::Add(tool, tool_box, Standard_False);
+        const bool tool_bounded = ::geom::enclosing_box(tool, tool_box);
         for (const std::string& id : solid_order) {
             if (consumed.count(id)) continue;
             const TopoDS_Shape& body = require_solid(results, id, "target");
             Bnd_Box body_box;
-            BRepBndLib::Add(body, body_box, Standard_False);
-            if (tool_box.IsOut(body_box)) continue;
+            if (tool_bounded && ::geom::enclosing_box(body, body_box) && tool_box.IsOut(body_box))
+                continue;
             BRepExtrema_DistShapeShape distance(body, tool);
             if (!distance.IsDone())
                 throw std::runtime_error("add: could not determine contact with body '" + id + "'");
@@ -3101,9 +3093,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     // For a CONSUMED solid id: {the feature that consumed it, the surviving body it now lives
     // in}. Walks forward through consumers (source_of records a modifying feature's input;
     // superseded_by an in-place move). A secondary merge operand is recorded in neither, so
-    // its owner falls back to the newest live body whose bounds hold the consumed body's
-    // centre (and its consumer stays unknown). Empty strings when nothing resolves.
-    auto live_owner_of = [&](const std::string& gone) -> std::pair<std::string, std::string> {
+    // its owner can fall back to the newest live body whose bounds hold the consumed
+    // body's centre. Sheet operations require an explicit link, never a bounds guess.
+    auto live_owner_of = [&](const std::string& gone, bool infer_merge = true)
+        -> std::pair<std::string, std::string> {
         std::map<std::string, std::vector<std::string>> consumers;
         for (const auto& kv : source_of) consumers[kv.second].push_back(kv.first);
         for (const auto& kv : superseded_by) consumers[kv.first].push_back(kv.second);
@@ -3125,7 +3118,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 stack.insert(stack.end(), c->second.begin(), c->second.end());
         }
         auto git = results.find(gone);
-        if (owner.empty() && git != results.end() &&
+        if (infer_merge && owner.empty() && git != results.end() &&
             std::holds_alternative<SolidResult>(*git->second)) {
             Bnd_Box cb;
             BRepBndLib::Add(std::get<SolidResult>(*git->second).shape, cb);
@@ -3256,6 +3249,21 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     auto surf_profile_faces = [&](const json& feat) -> std::vector<TopoDS_Face> {
         return resolve_profile_faces(results, feat);
     };
+    // A picked face retains its creating feature even after a trim or deletion.
+    // Follow the recorded replacements before reading or consuming the sheet.
+    auto live_surface_id = [&](const json& sel, const char* slot) {
+        const std::string source = selector_owner_id(sel);
+        const std::string owner = consumed.count(source)
+            ? live_owner_of(source, false).second : source;
+        if (owner.empty())
+            throw std::runtime_error(std::string(slot) + ": select a surviving surface body");
+        const TopoDS_Shape& shape = require_solid(results, owner, slot);
+        if (TopExp_Explorer(shape, TopAbs_SOLID).More() ||
+            !TopExp_Explorer(shape, TopAbs_FACE).More())
+            throw std::runtime_error(std::string(slot) + ": '" + owner +
+                                     "' is not a surface body. Select a sheet.");
+        return owner;
+    };
     // Planar-face normal (build123d face.normal_at() analogue): the geometric surface
     // normal at the face's UV midpoint, used to set the surf_extrude sweep direction.
     auto src_face_normal = [&](const TopoDS_Face& f) -> Eigen::Vector3d {
@@ -3381,15 +3389,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         return fp.faces.front();
     };
-    // Resolve an EDGE selector against the running body -> the unique TopoDS_Edge.
-    auto resolve_edge_sel = [&](const json& sel, const char* slot) -> TopoDS_Edge {
-        const TopoDS_Shape& body = last_body_shape(slot);
+    auto resolve_edge_on = [&](const TopoDS_Shape& body, const json& sel, const char* slot,
+                               bool require_single) -> TopoDS_Edge {
         if (chudware::doc::is_geom_query(sel)) {  // word-vocabulary query (see resolve_face_sel)
             chudware::doc::QueryPicks qp = chudware::doc::resolve_geom_query(body, sel);
             if (!qp.error.empty())
                 throw std::runtime_error(std::string(slot) + ": " + qp.error);
             if (qp.edges.empty())
                 throw std::runtime_error(std::string(slot) + ": query matched no edge");
+            if (require_single && qp.edges.size() != 1)
+                throw std::runtime_error(std::string(slot) + ": select a single edge");
             return qp.edges.front();
         }
         chudware::doc::EdgePicks ep = chudware::doc::resolve_edge_picks(body, sel);
@@ -3400,35 +3409,104 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         return ep.edges.front();
     };
-    // Resolve a curve ref for the ruled/fill/boundary surface forms to a wire. Two ref
-    // shapes are accepted:
-    //   (1) a SKETCH/region ref (bare sketch id or {kind:region,sketch:fN}) — build a
-    //       wire from the whole solved sketch (the MCP path + profile-well GUI picks);
-    //   (2) a BODY-EDGE selector (the K_EDGE ribbon wells emit these) — resolve the
-    //       picked edge against its body and lift it into a single-edge wire. This is the
-    //       SolidWorks-style "ruled/boundary surface between body edges" UX the forms
-    //       advertise; previously the engine rejected it ("… is a solid body, not a
-    //       sketch"). Edge resolution reuses resolve_edge_sel (geom-query + dangling
-    //       errors + last_body_shape), so cross-body picks resolve against the most-recent
-    //       body — the v1 limit; a single-body ruled/fill/boundary is the common case.
-    // Discriminator: owner resolves to a SketchResult -> sketch path; ANYTHING ELSE
-    // (including a null-owner raw-geometry selector, selector_owner_id() == "") -> edge
-    // path, so a body-edge pick is never misrouted into require_sketch.
-    auto surf_sketch_wire = [&](const json& ref, const char* slot) -> TopoDS_Wire {
-        const std::string sk = selector_owner_id(ref);
-        auto it = sk.empty() ? results.end() : results.find(sk);
-        if (it != results.end() && std::holds_alternative<SketchResult>(*it->second)) {
-            const SketchResult& src = std::get<SketchResult>(*it->second);
+    auto resolve_edge_sel = [&](const json& sel, const char* slot) -> TopoDS_Edge {
+        return resolve_edge_on(last_body_shape(slot), sel, slot, false);
+    };
+    // The path and guide wells accept a picked edge, a tree curve, or a sketch.
+    // Only ownerless picks refer to the running body. An intervening feature can
+    // replace the named body, but a nearby unrelated solid is never a substitute.
+    auto edge_ref = [](const json& ref) {
+        return ref.is_object() && (ref.value("kind", "") == "edge" ||
+                                   chudware::doc::is_geom_query(ref));
+    };
+    auto sweep_wire = [&](const json& ref, const char* slot, const gp_Pnt& center) -> TopoDS_Wire {
+        std::string owner = selector_owner_id(ref);
+        if (edge_ref(ref)) {
+            if (consumed.count(owner)) {
+                owner = live_owner_of(owner, false).second;
+                if (owner.empty())
+                    throw std::runtime_error(std::string(slot) + ": picked body no longer exists");
+            }
+            const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot)
+                                                    : require_solid(results, owner, slot);
+            TopoDS_Edge edge = resolve_edge_on(body, ref, slot, true);
+            if (BRep_Tool::Degenerated(edge))
+                throw std::runtime_error(std::string(slot) + ": degenerate edge");
+            // The same edge may be visited in either direction depending on the
+            // incident face. Start at the endpoint nearest the section.
+            TopoDS_Vertex a, b;
+            TopExp::Vertices(edge, a, b, true);
+            if (!a.IsNull() && !b.IsNull() &&
+                center.SquareDistance(BRep_Tool::Pnt(b)) < center.SquareDistance(BRep_Tool::Pnt(a)))
+                edge.Reverse();
+            BRepBuilderAPI_MakeWire builder(edge);
+            if (!builder.IsDone())
+                throw std::runtime_error(std::string(slot) + ": edge produced no wire");
+            return builder.Wire();
+        }
+        if (owner.empty())
+            throw std::runtime_error(std::string("sweep: malformed ") + slot + " ref");
+        auto it = results.find(owner);
+        if (it != results.end()) {
+            if (auto* cr = std::get_if<CurveResult>(it->second.get())) {
+                // Lift local (x,y,z) through the curve's base plane.
+                const auto& b = cr->base;
+                gp_Trsf lift;
+                lift.SetValues(
+                    b.uAxis.x(), b.vAxis.x(), b.normal.x(), b.origin.x(),
+                    b.uAxis.y(), b.vAxis.y(), b.normal.y(), b.origin.y(),
+                    b.uAxis.z(), b.vAxis.z(), b.normal.z(), b.origin.z());
+                return TopoDS::Wire(BRepBuilderAPI_Transform(cr->wire, lift, true).Shape());
+            }
+            if (auto* s3 = std::get_if<Sketch3DResult>(it->second.get()))
+                return sketch3d_ref_wire(*s3, ref, slot);
+        }
+        const SketchResult& sk = require_sketch(results, owner, slot);
+        return chudware::geom::wire_from_solved_sketch(sk.entities, sk.plane);
+    };
+    // A picked edge always belongs to its named body, even if a newer
+    // body was added or an intervening edit replaced the original.
+    auto surf_sketch_wire = [&](const json& ref, const char* slot,
+                                TopoDS_Face* support = nullptr) -> TopoDS_Wire {
+        std::string owner = selector_owner_id(ref);
+        // Direct compile callers can supply an older untagged edge fingerprint.
+        const bool raw_edge = ref.is_object() && ref.contains("centroid") &&
+                              !ref.contains("kind") && !ref.contains("sketch");
+        const bool edge = raw_edge || (ref.is_object() && ref.value("kind", "") == "edge") ||
+                          chudware::doc::is_geom_query(ref);
+        if (!edge) {
+            const SketchResult& src = require_sketch(results, owner, slot);
+            if (support)
+                throw std::runtime_error(std::string(slot) + ": a sketch has no tangent support. Use g0.");
             TopoDS_Wire w = chudware::geom::wire_from_solved_sketch(src.entities, src.plane);
             if (w.IsNull())
                 throw std::runtime_error(std::string("surf: ") + slot + " sketch produced no wire");
             return w;
         }
-        TopoDS_Edge e = resolve_edge_sel(ref, slot);
-        TopoDS_Wire w = BRepBuilderAPI_MakeWire(e).Wire();
-        if (w.IsNull())
+        if (consumed.count(owner)) {
+            owner = live_owner_of(owner, false).second;
+            if (owner.empty())
+                throw std::runtime_error(std::string(slot) + ": picked body no longer exists");
+        }
+        const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot)
+                                                : require_solid(results, owner, slot);
+        TopoDS_Edge e = resolve_edge_on(body, ref, slot, true);
+        if (BRep_Tool::Degenerated(e))
+            throw std::runtime_error(std::string(slot) + ": degenerate edge");
+        if (support) {
+            // A free edge has one unambiguous tangent support on the picked body.
+            // A solid rim can have two different normals, with no face selected.
+            TopTools_IndexedDataMapOfShapeListOfShape adjacent;
+            TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, adjacent);
+            if (!adjacent.Contains(e) || adjacent.FindFromKey(e).Extent() != 1)
+                throw std::runtime_error(std::string(slot) + ": G1 needs a free edge of one face. "
+                                         "Use g0 for a shared edge.");
+            *support = TopoDS::Face(adjacent.FindFromKey(e).First());
+        }
+        BRepBuilderAPI_MakeWire wire(e);
+        if (!wire.IsDone())
             throw std::runtime_error(std::string("surf: ") + slot + " edge produced no wire");
-        return w;
+        return wire.Wire();
     };
     // Validate that any FEATURE id a selector names (refs.<slot>.feature / owner_feature)
     // refers to a feature that actually exists in this compile (Bug K4). The picks
@@ -3815,10 +3893,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             tool_body_of = ck.tool_body_of.restore();
             feature_op_of = ck.feature_op_of.restore();
             seen_names = ck.seen_names.restore();
-            sheet_ctx.active = ck.sheet_active;
-            sheet_ctx.thickness = ck.sheet_thickness;
-            sheet_ctx.k_factor = ck.sheet_k_factor;
-            sheet_ctx.default_bend_radius = ck.sheet_default_bend_radius;
+            sheet_bases = ck.sheet_bases;
             bend_records = ck.bend_records;
             import_cache = ck.import_cache;
             face_owners = ck.face_owners.restore();
@@ -3988,10 +4063,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         ck->tool_body_of.capture(tool_body_of, prev.tool_body_of);
         ck->feature_op_of.capture(feature_op_of, prev.feature_op_of);
         ck->seen_names.capture(seen_names, prev.seen_names);
-        ck->sheet_active = sheet_ctx.active;
-        ck->sheet_thickness = sheet_ctx.thickness;
-        ck->sheet_k_factor = sheet_ctx.k_factor;
-        ck->sheet_default_bend_radius = sheet_ctx.default_bend_radius;
+        ck->sheet_bases = sheet_bases;
         ck->bend_records = bend_records;
         ck->import_cache = import_cache;
         ck->statuses = status_ptrs;
@@ -4095,16 +4167,21 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                        same_input(plane->get<std::string>()) &&
                        std::holds_alternative<SketchResult>(*saved);
         } else if (type == "sweep" && solid_mode(feat, "boss") == "new") {
+            // An edge can now resolve against a different live descendant even if
+            // the picked ancestor is unchanged. Resolve it again on prefix edits.
+            auto same_wire = [&](const json& ref) {
+                return !edge_ref(ref) && same_input(selector_owner_id(ref));
+            };
             auto path = feat.find("path");
             auto profile = feat.find("profile");
             eligible = before && path != feat.end() && profile != feat.end() &&
-                       same_input(selector_owner_id(*path)) &&
+                       same_wire(*path) &&
                        same_input(profile_sketch_id(*profile)) &&
                        standalone_solid() && tool && op;
             auto guides = feat.find("guides");
             if (eligible && guides != feat.end() && guides->is_array())
                 for (const json& guide : *guides)
-                    if (!same_input(selector_owner_id(guide))) eligible = false;
+                    if (!same_wire(guide)) eligible = false;
             restore_solid = eligible;
         } else if ((type == "extrude" || type == "revolve") && solid_mode(feat, "new") == "new") {
             auto profile = feat.find("profile");
@@ -4119,9 +4196,17 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             eligible = before && sections != feat.end() && sections->is_array() &&
                        sections->size() >= 2 && standalone_solid() &&
                        tool && op;
-            if (eligible)
-                for (const json& section : *sections)
-                    if (!same_input(selector_owner_id(section))) eligible = false;
+            if (eligible) {
+                for (const json& section : *sections) {
+                    // A face can be modified by a later cut even when its
+                    // original owner is unchanged. Only reuse sketch sections.
+                    if ((section.is_object() && section.value("kind", std::string()) != "region") ||
+                        !same_input(selector_owner_id(section))) {
+                        eligible = false;
+                        break;
+                    }
+                }
+            }
             restore_solid = eligible;
         } else if ((type == "box" || type == "cylinder" || type == "sphere" ||
                     type == "cone" || type == "torus") &&
@@ -5106,26 +5191,39 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 st.ok = true;
 
             } else if (type == "loft") {
-                // Loft a solid through >= 2 section profiles (region selectors naming
-                // sketches). Each section -> its first face's outer wire -> ThruSections.
                 auto sit = feat.find("sections");
                 if (sit == feat.end() || !sit->is_array() || sit->size() < 2)
                     throw std::runtime_error("loft needs >= 2 sections");
-                std::vector<TopoDS_Wire> wires;
+                std::vector<TopoDS_Face> sections;
+                sections.reserve(sit->size());
                 for (const json& s : *sit) {
-                    const std::string sk = selector_owner_id(s);
-                    if (sk.empty())
-                        throw std::runtime_error("loft: malformed section selector");
-                    const SketchResult& src = require_sketch(results, sk, sk.c_str());
-                    if (src.faces.empty())
-                        throw std::runtime_error("loft: section '" + sk + "' has no face");
-                    TopoDS_Wire w = BRepTools::OuterWire(src.faces.front());
-                    if (w.IsNull())
-                        throw std::runtime_error("loft: section '" + sk + "' has no outer wire");
-                    wires.push_back(w);
+                    const std::string slot = "loft section " + std::to_string(sections.size() + 1);
+                    const std::string kind = s.is_object() ? s.value("kind", std::string()) : "";
+                    if (kind == "face" || chudware::doc::is_geom_query(s)) {
+                        std::string owner = selector_owner_id(s);
+                        if (consumed.count(owner)) {
+                            owner = live_owner_of(owner).second;
+                            if (owner.empty())
+                                throw std::runtime_error(slot + ": face no longer has a live body");
+                        }
+                        const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot.c_str())
+                            : require_solid(results, owner, slot.c_str());
+                        const auto picks = chudware::doc::resolve_face_picks(body, s, slot);
+                        if (!picks.dangling.empty()) throw std::runtime_error(picks.dangling.front());
+                        if (picks.faces.size() != 1 ||
+                            BRepAdaptor_Surface(picks.faces.front()).GetType() != GeomAbs_Plane)
+                            throw std::runtime_error(slot + ": select one planar face");
+                        sections.push_back(picks.faces.front());
+                    } else {
+                        if ((!kind.empty() && kind != "region") || selector_owner_id(s).empty())
+                            throw std::runtime_error(slot + ": select a sketch region or planar face");
+                        const auto faces = resolve_profile_faces(results, json{{"profile", s}});
+                        if (faces.size() != 1)
+                            throw std::runtime_error(slot + ": select one closed region in the sketch");
+                        sections.push_back(faces.front());
+                    }
                 }
-                const bool ruled = feat.value("ruled", false);
-                TopoDS_Shape solid = ::geom::loft_sections(wires, ruled);
+                TopoDS_Shape solid = ::geom::loft_profiles(sections, feat.value("ruled", false));
                 if (solid.IsNull())
                     throw std::runtime_error("loft produced an empty solid");
                 // Guard the silent-degenerate case: if every section sits on the SAME plane
@@ -6456,34 +6554,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto pit = feat.find("path");
                 if (pit == feat.end())
                     throw std::runtime_error("sweep: a 'path' ref is required");
-                const std::string path_id = selector_owner_id(*pit);
-                if (path_id.empty())
-                    throw std::runtime_error("sweep: malformed path ref");
-                // The path may be a SKETCH (raw wire) OR a CURVE feature (a helix /
-                // spiral, lifted from its local frame through the curve's base plane).
-                TopoDS_Wire spine;
-                auto path_it = results.find(path_id);
-                if (path_it != results.end() &&
-                    std::holds_alternative<CurveResult>(*path_it->second)) {
-                    const CurveResult& cr = std::get<CurveResult>(*path_it->second);
-                    // Lift local (x,y,z) -> origin + x*u + y*v + z*n (the base frame).
-                    const chudware::geom::SketchPlane& b = cr.base;
-                    gp_Trsf lift;
-                    lift.SetValues(
-                        b.uAxis.x(), b.vAxis.x(), b.normal.x(), b.origin.x(),
-                        b.uAxis.y(), b.vAxis.y(), b.normal.y(), b.origin.y(),
-                        b.uAxis.z(), b.vAxis.z(), b.normal.z(), b.origin.z());
-                    spine = TopoDS::Wire(BRepBuilderAPI_Transform(cr.wire, lift, true).Shape());
-                } else if (path_it != results.end() &&
-                           std::holds_alternative<Sketch3DResult>(*path_it->second)) {
-                    // A 3D free-space sketch: its wires are already in world
-                    // coordinates — no lift. Wire choice per sketch3d_ref_wire.
-                    spine = sketch3d_ref_wire(std::get<Sketch3DResult>(*path_it->second),
-                                              *pit, "path");
-                } else {
-                    const SketchResult& pathsk = require_sketch(results, path_id, "path");
-                    spine = chudware::geom::wire_from_solved_sketch(pathsk.entities, pathsk.plane);
-                }
+                GProp_GProps pg;
+                BRepGProp::SurfaceProperties(sw_faces.front(), pg);
+                TopoDS_Wire spine = sweep_wire(*pit, "path", pg.CentreOfMass());
                 if (spine.IsNull())
                     throw std::runtime_error(
                         "sweep: path sketch produced no wire — the path edges do not "
@@ -6500,9 +6573,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     else if (o == "keep_normal") orient = 2;
                 }
 
-                // Optional guide curve(s): each resolves to a wire the SAME way the
-                // path does — a whole sketch's raw wire, or a curve/helix datum lifted
-                // from its local frame through its base plane. A guide is an auxiliary
+                // A guide resolves the same way as the path. It is an auxiliary
                 // spine that steers the profile's orientation + scaling as it sweeps
                 // (SolidWorks "Guide Curves"). MakePipeShell drives ONE auxiliary
                 // spine, so a single guide is supported; more than one is rejected
@@ -6515,46 +6586,23 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             "sweep: only a single guide curve is supported — remove the "
                             "extra guide(s) (multi-guide sweeps are not implemented yet)");
                     const nlohmann::json& gsel = git->front();
-                    const std::string gid = selector_owner_id(gsel);
-                    if (gid.empty())
-                        throw std::runtime_error("sweep: malformed guide-curve ref");
-                    if (gid == path_id)
-                        throw std::runtime_error(
-                            "sweep: the guide curve must be a different sketch/curve "
-                            "than the path");
-                    TopoDS_Wire gw;
-                    auto git2 = results.find(gid);
-                    if (git2 != results.end() &&
-                        std::holds_alternative<CurveResult>(*git2->second)) {
-                        const CurveResult& cr = std::get<CurveResult>(*git2->second);
-                        const chudware::geom::SketchPlane& b = cr.base;
-                        gp_Trsf lift;
-                        lift.SetValues(
-                            b.uAxis.x(), b.vAxis.x(), b.normal.x(), b.origin.x(),
-                            b.uAxis.y(), b.vAxis.y(), b.normal.y(), b.origin.y(),
-                            b.uAxis.z(), b.vAxis.z(), b.normal.z(), b.origin.z());
-                        gw = TopoDS::Wire(BRepBuilderAPI_Transform(cr.wire, lift, true).Shape());
-                    } else if (git2 != results.end() &&
-                               std::holds_alternative<Sketch3DResult>(*git2->second)) {
-                        gw = sketch3d_ref_wire(std::get<Sketch3DResult>(*git2->second),
-                                               gsel, "guide");
-                    } else {
-                        const SketchResult& gsk = require_sketch(results, gid, "guide");
-                        gw = chudware::geom::wire_from_solved_sketch(gsk.entities, gsk.plane);
-                    }
+                    TopoDS_Wire gw = sweep_wire(gsel, "guide", pg.CentreOfMass());
                     if (gw.IsNull())
                         throw std::runtime_error(
                             "sweep: guide-curve sketch produced no wire — its edges must "
                             "form a single connected chain (check consecutive entities "
                             "share endpoints)");
+                    const bool same_path = edge_ref(gsel) && edge_ref(*pit)
+                        ? BRepTools_WireExplorer(gw).Current().IsSame(
+                              BRepTools_WireExplorer(spine).Current())
+                        : selector_owner_id(gsel) == selector_owner_id(*pit);
+                    if (same_path)
+                        throw std::runtime_error(
+                            "sweep: the guide curve must be different from the path");
                     guides.push_back(gw);
                 }
 
-                if (!sw_faces.empty()) {
-                    GProp_GProps pg;
-                    BRepGProp::SurfaceProperties(sw_faces.front(), pg);
-                    spine = start_closed_path_at(spine, pg.CentreOfMass(), 1e-4);
-                }
+                spine = start_closed_path_at(spine, pg.CentreOfMass(), 1e-4);
                 TopoDS_Shape solid;
                 for (const TopoDS_Face& f : sw_faces) {
                     TopoDS_Shape pipe = ::geom::sweep_profile(f, spine, orient, guides);
@@ -6835,11 +6883,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 st.ok = true;
 
             } else if (type == "boolean") {
-                // One or more tools, applied in turn. For fuse/common every body is equal, so
-                // extra targets join the tools; a cut makes one body per target.
+                // Keep the two selection lists distinct for validation and keep_tools.
                 const std::string op = req_str(feat, "op");
                 std::vector<std::string> target_ids{req_str(feat, "a")};
-                std::vector<std::string> tool_ids{req_str(feat, "b")};
+                std::vector<std::string> tool_ids;
+                if (feat.contains("b")) tool_ids.push_back(req_str(feat, "b"));
                 auto add_bodies = [&](const char* slot, std::vector<std::string>& ids) {
                     auto more = feat.find(slot);
                     if (more == feat.end()) return;
@@ -6852,23 +6900,25 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             ids.push_back(extra_id);
                     }
                 };
-                add_bodies("more_targets", op == "cut" ? target_ids : tool_ids);
+                add_bodies("more_targets", target_ids);
                 add_bodies("more_tools", tool_ids);
+                if (tool_ids.empty() && (op != "fuse" || target_ids.size() < 2))
+                    throw std::runtime_error(op == "fuse" ?
+                        "boolean: select at least two distinct bodies to combine" :
+                        "boolean: select a tool body for subtract or intersect");
                 for (const std::string& target : target_ids)
                     if (std::find(tool_ids.begin(), tool_ids.end(), target) != tool_ids.end())
                         throw std::runtime_error("boolean: body '" + target +
                                                  "' is listed as both a target and a tool");
                 const auto keep = feat.find("keep_tools");
                 const bool keep_tools = keep != feat.end() && keep->is_boolean() && keep->get<bool>();
-                std::vector<std::string> operands = target_ids;
-                operands.insert(operands.end(), tool_ids.begin(), tool_ids.end());
                 // NO SILENT WRONG GEOMETRY: a boolean operand whose body was already CONSUMED by
                 // an earlier merge (a default-mode "boss" primitive fuses into the running body
                 // and consumes it) no longer exists as a standalone solid — results[id] now holds
                 // the MERGED body, so common/cut would quietly operate on the wrong shape (e.g.
                 // common(A, A∪B) = A). Error loudly and tell the caller to keep the operand
                 // separate with merge:false, instead of returning a plausible-but-wrong solid.
-                for (const std::string& opnd : operands)
+                auto check_live = [&](const std::string& opnd) {
                     if (consumed.count(opnd)) {
                         // Name the feature to rebuild: the one that merged the operand away
                         // (and the body it now lives in), not just "that body".
@@ -6885,11 +6935,42 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             "boolean: operand '" + opnd + "' was already merged into another body "
                             "(a default primitive fuses with mode:\"boss\") — " + fix);
                     }
+                };
+                for (const auto& target : target_ids) check_live(target);
+                for (const auto& tool : tool_ids) check_live(tool);
+
+                // Subtract produces one result per target. For union and intersection
+                // fold the remaining targets into the first result, in the original
+                // evaluation order (first tool, remaining targets, remaining tools).
+                const std::size_t result_count = op == "cut" ? target_ids.size() : 1;
+                auto operands = tool_ids;
+                if (op != "cut" && target_ids.size() > 1)
+                    operands.insert(operands.empty() ? operands.end() : operands.begin() + 1,
+                                    target_ids.begin() + 1, target_ids.end());
+                // A cut can only shrink its target, so a tool clear of the original target
+                // stays clear after earlier cuts. Skip a pair only when certain bounds
+                // prove it apart: BRepBndLib samples revolved and swept surfaces and can
+                // end inside them, which silently dropped shallow cuts. A shape that
+                // cannot be bounded for certain keeps a void box and is never skipped.
+                auto certain_bounds = [](const TopoDS_Shape& shape) {
+                    Bnd_Box box;
+                    if (!::geom::enclosing_box(shape, box)) box.SetVoid();
+                    return box;
+                };
+                std::vector<Bnd_Box> tool_boxes;
+                if (op == "cut" && (result_count > 1 || operands.size() > 1))
+                    for (const auto& tool : operands)
+                        tool_boxes.push_back(certain_bounds(require_solid(results, tool, "b")));
                 std::vector<TopoDS_Shape> made;
-                for (const std::string& target : target_ids) {
-                    TopoDS_Shape out = require_solid(results, target, "a");
-                    for (const std::string& tool_id : tool_ids) {
-                        const TopoDS_Shape& b = require_solid(results, tool_id, "b");
+                made.reserve(result_count);
+                for (std::size_t k = 0; k < result_count; ++k) {
+                    TopoDS_Shape out = require_solid(results, target_ids[k], "a");
+                    Bnd_Box target_box;
+                    if (!tool_boxes.empty()) target_box = certain_bounds(out);
+                    for (std::size_t i = 0; i < operands.size(); ++i) {
+                        if (!tool_boxes.empty() && !target_box.IsVoid() && !tool_boxes[i].IsVoid() &&
+                            target_box.IsOut(tool_boxes[i])) continue;
+                        const TopoDS_Shape& b = require_solid(results, operands[i], "b");
                         if (op == "fuse")        out = ::geom::fuse_unify(out, b);  // skip unify if no section edges
                         else if (op == "cut")    out = ::geom::cut_unify(out, b);
                         else if (op == "common") out = ::geom::common(out, b);
@@ -6927,11 +7008,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     made.push_back(out);
                 }
                 if (op != "common")
-                    for (const std::string& tool_id : tool_ids)
+                    for (const std::string& tool_id : operands)
                         record_tool(id, op == "cut" ? "cut" : "add",
                                     require_solid(results, tool_id, "b"));
 
-                // Each target became a result; the tools survive only with keep_tools.
+                // All targets were replaced. Only the explicitly selected tools can survive.
                 consumed.insert(target_ids.begin(), target_ids.end());
                 if (!keep_tools) consumed.insert(tool_ids.begin(), tool_ids.end());
                 for (std::size_t k = 0; k < made.size(); ++k) {
@@ -7836,10 +7917,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         auto touches = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
                             try {
                                 Bnd_Box ba, bb;
-                                BRepBndLib::Add(a, ba, Standard_False);
-                                BRepBndLib::Add(b, bb, Standard_False);
-                                ba.Enlarge(1e-6);
-                                if (ba.IsOut(bb)) return false;
+                                if (::geom::enclosing_box(a, ba) && ::geom::enclosing_box(b, bb)) {
+                                    ba.Enlarge(1e-6);
+                                    if (ba.IsOut(bb)) return false;
+                                }
                                 BRepExtrema_DistShapeShape dss(a, b);
                                 return dss.IsDone() && dss.NbSolution() > 0 &&
                                        dss.Value() <= 1e-6;
@@ -7873,6 +7954,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     consumed.insert(eff_id);            // move in place: source replaced
                     superseded_by[eff_id] = id;         // a later transform composes on `id`
                 }
+                if (auto it = body_kinds.find(eff_id); it != body_kinds.end())
+                    body_kinds[id] = it->second;
                 tool_body_of[id] = out;                // patternable/mirrorable downstream
                 feature_op_of[id] = "add";
                 results[id] = SolidResult{out};
@@ -9512,10 +9595,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 if (sheet.IsNull())
                     throw std::runtime_error("sm_base_flange: produced no solid");
 
-                sheet_ctx.active = true;
-                sheet_ctx.thickness = thickness;
-                sheet_ctx.k_factor = k_factor;
-                sheet_ctx.default_bend_radius = default_bend_radius;
+                sheet_bases[id] = {thickness, k_factor, default_bend_radius};
 
                 results[id] = SolidResult{sheet};
                 solid_order.push_back(id);
@@ -9528,15 +9608,14 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // true bend+wall (edge flange) or constant-thickness strip (hem / jog)
                 // solid, fused to the running sheet, then appends a bend record for
                 // the flat pattern. Ports of compile_sm_edge_flange / _hem / _jog.
-                if (!sheet_ctx.active)
-                    throw std::runtime_error(type + ": part is not sheet metal — add a base flange first");
                 const std::string body_id = current_solid_id();
-                if (body_id.empty())
-                    throw std::runtime_error(type + ": no sheet body — add a base flange first");
+                const auto base = sheet_base(body_id);
+                if (base == sheet_bases.end())
+                    throw std::runtime_error(type + ": the active body is not sheet metal — add a base flange first");
                 const TopoDS_Shape& body = require_solid(results, body_id, "body");
-                const double thickness = sheet_ctx.thickness;
-                const double k_default = sheet_ctx.k_factor;
-                const double radius_default = sheet_ctx.default_bend_radius;
+                const double thickness = base->second.thickness;
+                const double k_default = base->second.k_factor;
+                const double radius_default = base->second.default_bend_radius;
 
                 // Resolve the single straight bend edge (reuse the dress edge picker).
                 auto edge_it = feat.find("edge");
@@ -9782,26 +9861,34 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
 
             } else if (type == "sm_flat_pattern") {
                 // Develop the actual base and flange faces in a common frame.
-                if (!sheet_ctx.active)
-                    throw std::runtime_error("sm_flat_pattern: the active body is not sheet metal");
                 const std::string body_id = current_solid_id();
-                if (body_id.empty())
-                    throw std::runtime_error("sm_flat_pattern: no body to flatten");
+                std::set<std::string> history;
+                const auto sheet = sheet_base(body_id, &history);
+                if (sheet == sheet_bases.end())
+                    throw std::runtime_error("sm_flat_pattern: the active body is not sheet metal");
                 const TopoDS_Shape& body = require_solid(results, body_id, "body");
-                if (bend_records.empty())
-                    throw std::runtime_error("sm_flat_pattern: the part has no bends to unfold");
-                std::string base_id;
-                for (auto it = result.statuses.rbegin(); it != result.statuses.rend(); ++it)
-                    if (it->ok && !it->rolled_back && it->type == "sm_base_flange") {
-                        base_id = it->id;
-                        break;
+                const TopoDS_Shape& base = require_solid(results, sheet->first, "base flange");
+                // A jog's second bend refers to the first by its document-wide index.
+                // Remap explicit parents without changing the public bend report.
+                std::vector<::geom::BendRecord> bends;
+                std::vector<int> local(bend_records.size(), -1);
+                for (std::size_t i = 0; i < bend_records.size(); ++i) {
+                    if (!history.count(bend_records[i].feature_id)) continue;
+                    auto bend = bend_records[i];
+                    if (bend.parent_index >= 0) {
+                        const auto parent = static_cast<std::size_t>(bend.parent_index);
+                        if (parent >= i || local[parent] < 0)
+                            throw std::runtime_error("sm_flat_pattern: missing parent bend on this sheet");
+                        bend.parent_index = local[parent];
                     }
-                if (base_id.empty())
-                    throw std::runtime_error("sm_flat_pattern: original base flange is unavailable");
-                const TopoDS_Shape& base = require_solid(results, base_id, "base flange");
+                    local[i] = static_cast<int>(bends.size());
+                    bends.push_back(std::move(bend));
+                }
+                if (bends.empty())
+                    throw std::runtime_error("sm_flat_pattern: this sheet has no bends to unfold");
 
                 ::geom::FlatPattern fpat =
-                    ::geom::sm_flat_pattern(body, base, sheet_ctx.thickness, bend_records);
+                    ::geom::sm_flat_pattern(body, base, sheet->second.thickness, bends);
                 const TopoDS_Shape& flat = fpat.solid;
                 if (flat.IsNull())
                     throw std::runtime_error("sm_flat_pattern: " +
@@ -9826,6 +9913,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                              {"bend_lines", bls}};
                 }
 
+                // A developed blank can be bent again, starting from its flat outline.
+                sheet_bases[id] = sheet->second;
                 consumed.insert(body_id);
                 source_of[id] = body_id;
                 results[id] = SolidResult{flat};
@@ -10147,7 +10236,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 if (type == "weld_end_cap") {
                     const double thickness = feat.contains("thickness")
                         ? num_or_expr(feat.at("thickness"), env) : 5.0;
-                    const std::string cap_type = feat.value("hem_type", feat.value("type", std::string("outer")));
+                    // normalize_feature puts params.type in hem_type. The
+                    // top-level type is the feature name, never the plate style.
+                    const std::string cap_type = feat.value("hem_type", std::string("outer"));
                     const double offset = feat.contains("offset") && !feat.at("offset").is_null()
                         ? num_or_expr(feat.at("offset"), env) : 0.0;
                     const double overhang = feat.contains("overhang") && !feat.at("overhang").is_null()
@@ -10181,7 +10272,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         ? num_or_expr(feat.at("thickness"), env) : 5.0;
                     const double d1 = feat.contains("d1") ? num_or_expr(feat.at("d1"), env) : 30.0;
                     const double d2 = feat.contains("d2") ? num_or_expr(feat.at("d2"), env) : 30.0;
-                    const std::string gtype = feat.value("hem_type", feat.value("type", std::string("triangular")));
+                    const std::string gtype = feat.value("hem_type", std::string("triangular"));
                     const std::string location = feat.value("location", std::string("centered"));
                     const double offset = feat.contains("offset") && !feat.at("offset").is_null()
                         ? num_or_expr(feat.at("offset"), env) : 0.0;
@@ -10248,8 +10339,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (gtype == "triangular") {
                         corners = {p_a, p_b, p_c};
                     } else {
-                        Eigen::Vector3d pb2 = apex + leg1 * (d1 * 0.7);
-                        Eigen::Vector3d pc2 = apex + leg2 * (d2 * 0.7);
+                        // Clip 70% of each side from the far corner. Returning
+                        // along either leg would retrace an edge of the plate.
+                        const Eigen::Vector3d outer_corner = p_b + leg2 * d2;
+                        const Eigen::Vector3d pb2 = outer_corner - leg2 * (d2 * 0.7);
+                        const Eigen::Vector3d pc2 = outer_corner - leg1 * (d1 * 0.7);
                         corners = {p_a, p_b, pb2, pc2, p_c};
                     }
 
@@ -10262,9 +10356,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error("weld_gusset: plate build failed");
                 }
 
+                if (!BRepCheck_Analyzer(plate).IsValid())
+                    throw std::runtime_error(type + ": produced an invalid plate");
                 GProp_GProps gp;
                 BRepGProp::VolumeProperties(plate, gp);
-                if (gp.Mass() <= 1e-9)
+                if (!(gp.Mass() > 1e-9))
                     throw std::runtime_error(type + ": produced an empty/degenerate plate");
                 // The plate is a SEPARATE new body (members survive untouched).
                 results[id] = SolidResult{plate};
@@ -10272,9 +10368,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 st.ok = true;
 
             } else if (type == "surf_planar") {
-                // The bounding sketch FACE is the surface body (no thickness).
                 std::vector<TopoDS_Face> faces = surf_profile_faces(feat);
-                results[id] = SolidResult{faces.front()};
+                TopoDS_Shape sheet = faces.front();
+                if (faces.size() > 1) {
+                    TopoDS_Compound panels;
+                    BRep_Builder builder;
+                    builder.MakeCompound(panels);
+                    for (const auto& face : faces) builder.Add(panels, face);
+                    sheet = panels;
+                }
+                results[id] = SolidResult{sheet};
                 solid_order.push_back(id);
                 body_kinds[id] = "surface";
                 st.ok = true;
@@ -10334,12 +10437,15 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto pit = feat.find("path");
                 if (pit == feat.end())
                     throw std::runtime_error("surf_sweep: a 'path' ref is required");
-                const std::string path_id = selector_owner_id(*pit);
-                const SketchResult& pathsk = require_sketch(results, path_id, "path");
-                TopoDS_Wire spine =
-                    chudware::geom::wire_from_solved_sketch(pathsk.entities, pathsk.plane);
+                if (faces.empty())
+                    throw std::runtime_error("surf_sweep: profile sketch has no closed face");
+                GProp_GProps pg;
+                BRepGProp::SurfaceProperties(faces.front(), pg);
+                TopoDS_Wire spine = sweep_wire(*pit, "path", pg.CentreOfMass());
                 if (spine.IsNull())
                     throw std::runtime_error("surf_sweep: path produced no wire");
+                if (edge_ref(*pit))
+                    spine = start_closed_path_at(spine, pg.CentreOfMass(), 1e-4);
                 TopoDS_Shape shell = ::geom::surf_sweep_walls(faces, spine);
                 if (shell.IsNull())
                     throw std::runtime_error("surf_sweep: build failed");
@@ -10355,10 +10461,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 std::vector<TopoDS_Wire> wires;
                 for (const json& s : *sit) {
                     const std::string sk = selector_owner_id(s);
-                    const SketchResult& src = require_sketch(results, sk, sk.c_str());
-                    if (src.faces.empty())
-                        throw std::runtime_error("surf_loft: section '" + sk + "' has no face");
-                    TopoDS_Wire w = BRepTools::OuterWire(src.faces.front());
+                    const auto faces = surf_profile_faces(json{{"profile", s}});
+                    if (faces.size() != 1)
+                        throw std::runtime_error("surf_loft: pick one region for section '" + sk + "'");
+                    TopoDS_Wire w = BRepTools::OuterWire(faces.front());
                     if (w.IsNull())
                         throw std::runtime_error("surf_loft: section '" + sk + "' has no wire");
                     wires.push_back(w);
@@ -10379,7 +10485,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 TopoDS_Wire wb = surf_sketch_wire(feat.at("edge_b"), "edge_b");
                 TopoDS_Shape surf = ::geom::surf_ruled_surface(wa, wb);
                 if (surf.IsNull())
-                    throw std::runtime_error("surf_ruled: build failed");
+                    throw std::runtime_error("surf_ruled: could not form a sheet. "
+                                             "Choose two distinct rails that do not cross.");
                 results[id] = SolidResult{surf};
                 solid_order.push_back(id);
                 body_kinds[id] = "surface";
@@ -10414,9 +10521,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             } else if (type == "surf_fill" || type == "surf_boundary") {
                 // Boundary edges come from sketch region curve(s). For surf_fill the
                 // ref slot is "edges"; for surf_boundary it is "dir1" (+ optional dir2).
+                const std::string continuity = feat.value("continuity", std::string("g0"));
+                const bool tangent = continuity == "g1" || continuity == "G1";
+                if (!tangent && continuity != "g0" && continuity != "G0")
+                    throw std::runtime_error(type + ": continuity must be g0 or g1");
                 std::vector<TopoDS_Edge> edges;
+                std::vector<TopoDS_Face> supports;
                 auto add_wire_edges = [&](const json& ref, const char* slot) {
-                    TopoDS_Wire w = surf_sketch_wire(ref, slot);
+                    TopoDS_Face support;
+                    TopoDS_Wire w = surf_sketch_wire(ref, slot, tangent ? &support : nullptr);
+                    if (tangent) supports.push_back(support);
                     for (TopExp_Explorer ex(w, TopAbs_EDGE); ex.More(); ex.Next())
                         edges.push_back(TopoDS::Edge(ex.Current()));
                 };
@@ -10437,10 +10551,15 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         else add_wire_edges(*d2, "dir2");
                     }
                 }
-                const int cont = (feat.value("continuity", std::string("g0")) == "g1") ? 1 : 0;
-                TopoDS_Shape patch = ::geom::surf_fill_patch(edges, cont);
+                TopoDS_Shape patch;
+                try {
+                    patch = ::geom::surf_fill_patch(edges, tangent ? 1 : 0, supports);
+                } catch (const Standard_Failure&) {
+                    // Report a selection error below.
+                }
                 if (patch.IsNull())
-                    throw std::runtime_error(type + ": BRepFill_Filling failed");
+                    throw std::runtime_error(type + ": choose one closed boundary without crossings or gaps." +
+                        (tangent ? " If the tangents are incompatible, use g0." : ""));
                 results[id] = SolidResult{patch};
                 solid_order.push_back(id);
                 body_kinds[id] = "surface";
@@ -10451,14 +10570,14 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 if (sit == feat.end() || !sit->is_array() || sit->size() < 2)
                     throw std::runtime_error("surf_knit: needs >= 2 surface bodies");
                 std::vector<TopoDS_Shape> inputs;
-                std::vector<std::string> consumed_ids;
+                std::set<std::string> consumed_ids;
                 for (const json& s : *sit) {
-                    const std::string owner = selector_owner_id(s);
-                    if (owner.empty())
-                        throw std::runtime_error("surf_knit: malformed surface selector");
+                    const std::string owner = live_surface_id(s, "surf_knit: surfaces");
+                    if (!consumed_ids.insert(owner).second) continue;
                     inputs.push_back(require_solid(results, owner, "surfaces"));
-                    consumed_ids.push_back(owner);
                 }
+                if (inputs.size() < 2)
+                    throw std::runtime_error("surf_knit: pick at least two different surface bodies");
                 // Sew tolerance: 1e-3 * combined bbox diagonal, clamped [1e-4, 0.1].
                 Bnd_Box bb;
                 for (const TopoDS_Shape& s : inputs) BRepBndLib::Add(s, bb);
@@ -10564,39 +10683,45 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto ssel = feat.find("surface");
                 if (ssel == feat.end())
                     throw std::runtime_error("surf_trim: refs.surface is required");
-                const std::string surf_owner = selector_owner_id(*ssel);
+                const std::string surf_owner = live_surface_id(*ssel, "surf_trim: surface");
                 const TopoDS_Shape& surface = require_solid(results, surf_owner, "surface");
                 auto tit = feat.find("tool");
                 if (tit == feat.end())
                     throw std::runtime_error("surf_trim: refs.tool is required");
-                // The tool is a FACE selector (split._resolve_tool_face searches every
-                // running body), a sketch id whose face is the planar tool, or a body
-                // owner whose picked face is the tool. Try, in order: a named sketch
-                // face, then a face pick against every surviving solid body.
                 TopoDS_Face tool_face;
-                bool tool_ok = false;
-                const std::string tool_owner = selector_owner_id(*tit);
-                if (!tool_owner.empty() && results.count(tool_owner) &&
-                    std::holds_alternative<SketchResult>(*results.at(tool_owner))) {
-                    const SketchResult& tsk = std::get<SketchResult>(*results.at(tool_owner));
-                    if (!tsk.faces.empty()) { tool_face = tsk.faces.front(); tool_ok = true; }
-                }
-                if (!tool_ok && tit->is_object() &&
-                    tit->value("kind", std::string()) == "face") {
-                    // Resolve the face pick against every surviving solid body (the split
-                    // tool-face resolver scans all bodies); take the first that resolves.
-                    for (const std::string& cand : solid_order) {
-                        if (consumed.count(cand)) continue;
-                        if (!std::holds_alternative<SolidResult>(*results.at(cand))) continue;
-                        const TopoDS_Shape& cb = std::get<SolidResult>(*results.at(cand)).shape;
-                        if (cb.IsNull()) continue;
-                        chudware::doc::FacePicks tp =
-                            chudware::doc::resolve_face_picks(cb, *tit, "tool");
-                        if (!tp.faces.empty()) { tool_face = tp.faces.front(); tool_ok = true; break; }
+                std::string tool_owner = selector_owner_id(*tit);
+                auto tool = results.find(tool_owner);
+                if (tool != results.end() && std::holds_alternative<SketchResult>(*tool->second)) {
+                    const auto faces = surf_profile_faces(json{{"profile", *tit}});
+                    if (faces.size() != 1)
+                        throw std::runtime_error("surf_trim: pick one region for the trim tool");
+                    tool_face = faces.front();
+                } else if (tit->is_object() && tit->value("kind", "") == "face") {
+                    // An ownerless geometry pick can search the live bodies. A named
+                    // pick must never jump to a different, coincident panel.
+                    if (consumed.count(tool_owner)) {
+                        tool_owner = live_owner_of(tool_owner, false).second;
+                        if (tool_owner.empty())
+                            throw std::runtime_error("surf_trim: tool face no longer has a live body");
                     }
+                    for (const std::string& cand : solid_order) {
+                        if (consumed.count(cand) || cand == surf_owner ||
+                            (!tool_owner.empty() && cand != tool_owner)) continue;
+                        const auto& shape = require_solid(results, cand, "tool");
+                        const auto picks = chudware::doc::resolve_face_picks(shape, *tit, "tool");
+                        if (picks.faces.size() == 1) { tool_face = picks.faces.front(); break; }
+                    }
+                } else {
+                    tool_owner = live_surface_id(*tit, "surf_trim: tool");
+                    const auto& shape = require_solid(results, tool_owner, "tool");
+                    TopTools_IndexedMapOfShape faces;
+                    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+                    if (faces.Extent() != 1)
+                        throw std::runtime_error("surf_trim: pick one face of the tool surface");
+                    tool_face = TopoDS::Face(faces(1));
                 }
-                if (!tool_ok)
-                    throw std::runtime_error("surf_trim: tool face did not resolve");
+                if (tool_face.IsNull() || tool_owner == surf_owner)
+                    throw std::runtime_error("surf_trim: select a separate tool face");
                 const std::string keep = feat.value("keep", std::string("both"));
                 int split_count = 0;
                 TopoDS_Shape trimmed =
@@ -10679,7 +10804,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 auto ssel = feat.find("surface");
                 if (ssel == feat.end())
                     throw std::runtime_error("surf_thicken: refs.surface is required");
-                const std::string surf_owner = selector_owner_id(*ssel);
+                const std::string surf_owner = live_surface_id(*ssel, "surf_thicken: surface");
                 const TopoDS_Shape& surface = require_solid(results, surf_owner, "surface");
                 const double thickness = feat.contains("thickness")
                     ? num_or_expr(feat.at("thickness"), env) : 2.0;
@@ -12282,6 +12407,17 @@ public:
         return it->second;
     }
 
+    json bends(const std::vector<::geom::BendRecord>& records) {
+        json rows = json::array();
+        for (const auto& b : records)
+            rows.push_back(json::array({b.angle, b.radius, b.thickness, b.bend_allowance,
+                                        b.wall_length, b.position, ckpt_vec_json(b.p_start),
+                                        ckpt_vec_json(b.p_end), ckpt_vec_json(b.e_dir),
+                                        ckpt_vec_json(b.length_dir), ckpt_vec_json(b.fold_dir),
+                                        b.parent_index, str(b.feature_id)}));
+        return rows;
+    }
+
     SnapshotRow snap(std::size_t index, const CompileCkpt& ck) {
         SnapshotRow row;
         auto table = [&](const char* key, const auto& source, auto value) {
@@ -12293,13 +12429,9 @@ public:
         };
         table("r", ck.results, [&](const auto& v) { return v ? result(v) : -1; });
         table("tb", ck.tool_body_of, [&](const auto& v) { return shape(v); });
-        json bends = json::array();
-        for (const ::geom::BendRecord& b : ck.bend_records)
-            bends.push_back(json::array({b.angle, b.radius, b.thickness, b.bend_allowance,
-                                         b.wall_length, b.position, ckpt_vec_json(b.p_start),
-                                         ckpt_vec_json(b.p_end), ckpt_vec_json(b.e_dir),
-                                         ckpt_vec_json(b.length_dir), ckpt_vec_json(b.fold_dir),
-                                         b.parent_index}));
+        json sheets = json::array();
+        for (const auto& [id, base] : ck.sheet_bases)
+            sheets.push_back(json::array({str(id), base.thickness, base.k_factor, base.default_bend_radius}));
         json imports = json::array();
         for (const auto& [h, shapes] : ck.import_cache) {
             json idx = json::array();
@@ -12329,9 +12461,8 @@ public:
         table("op", ck.feature_op_of, string_id);
         table("sn", ck.seen_names, no_value);
         row.fields = {{"i", index},
-                      {"sh", json::array({ck.sheet_active, ck.sheet_thickness, ck.sheet_k_factor,
-                                          ck.sheet_default_bend_radius})},
-                      {"br", std::move(bends)},
+                      {"sh", std::move(sheets)},
+                      {"br", bends(ck.bend_records)},
                       {"ic", std::move(imports)},
                       {"wm", blob(ck.weld_members)},
                       {"sm", blob(ck.sheet_metal_flat)}};
@@ -12360,6 +12491,7 @@ public:
                 {"tool_recs", std::move(trs)},
                 {"wm", blob(r.weld_members)},
                 {"sm", blob(r.sheet_metal_flat)},
+                {"br", bends(r.sheet_metal_bends)},
                 {"datums", r.datums},
                 {"ok", r.ok},
                 {"active_configuration", r.active_configuration},
@@ -12537,6 +12669,29 @@ public:
         return slot;
     }
 
+    std::vector<::geom::BendRecord> bends(const json& rows) const {
+        std::vector<::geom::BendRecord> records;
+        records.reserve(rows.size());
+        for (const json& b : rows) {
+            ::geom::BendRecord r;
+            r.angle = b.at(0).get<double>();
+            r.radius = b.at(1).get<double>();
+            r.thickness = b.at(2).get<double>();
+            r.bend_allowance = b.at(3).get<double>();
+            r.wall_length = b.at(4).get<double>();
+            r.position = b.at(5).get<std::string>();
+            r.p_start = ckpt_vec(b.at(6), 0);
+            r.p_end = ckpt_vec(b.at(7), 0);
+            r.e_dir = ckpt_vec(b.at(8), 0);
+            r.length_dir = ckpt_vec(b.at(9), 0);
+            r.fold_dir = ckpt_vec(b.at(10), 0);
+            r.parent_index = b.at(11).get<int>();
+            r.feature_id = str(b.at(12));
+            records.push_back(std::move(r));
+        }
+        return records;
+    }
+
     std::shared_ptr<const CompileCkpt> snap(const SnapshotRow& row, uint64_t chain_hash,
                                             uint64_t parent_hash, const CompileCkpt& prev) {
         auto ck = std::make_shared<CompileCkpt>();
@@ -12560,27 +12715,10 @@ public:
                                  [&](const IndexEntry& kv) { return shape(kv[1]); });
         ck->feature_op_of.capture(columns.at("op"), prev.feature_op_of, key, value);
         ck->seen_names.capture(columns.at("sn"), prev.seen_names, key, no_value);
-        const json& sh = e.at("sh");
-        ck->sheet_active = sh.at(0).get<bool>();
-        ck->sheet_thickness = sh.at(1).get<double>();
-        ck->sheet_k_factor = sh.at(2).get<double>();
-        ck->sheet_default_bend_radius = sh.at(3).get<double>();
-        for (const json& b : e.at("br")) {
-            ::geom::BendRecord r;
-            r.angle = b.at(0).get<double>();
-            r.radius = b.at(1).get<double>();
-            r.thickness = b.at(2).get<double>();
-            r.bend_allowance = b.at(3).get<double>();
-            r.wall_length = b.at(4).get<double>();
-            r.position = b.at(5).get<std::string>();
-            r.p_start = ckpt_vec(b.at(6), 0);
-            r.p_end = ckpt_vec(b.at(7), 0);
-            r.e_dir = ckpt_vec(b.at(8), 0);
-            r.length_dir = ckpt_vec(b.at(9), 0);
-            if (b.size() > 10) r.fold_dir = ckpt_vec(b.at(10), 0);
-            if (b.size() > 11) r.parent_index = b.at(11).get<int>();
-            ck->bend_records.push_back(std::move(r));
-        }
+        for (const json& sh : e.at("sh"))
+            ck->sheet_bases.emplace(str(sh.at(0)), SheetBase{sh.at(1).get<double>(),
+                sh.at(2).get<double>(), sh.at(3).get<double>()});
+        ck->bend_records = bends(e.at("br"));
         for (const json& kv : e.at("ic")) {
             std::vector<TopoDS_Shape> shapes;
             for (const json& s : kv.at(1)) shapes.push_back(shape(s));
@@ -12612,6 +12750,7 @@ public:
         for (const json& t : e.at("tool_recs")) r->tool_recs.push_back(*tool_rec(t));
         r->weld_members = blob(e.at("wm"));
         r->sheet_metal_flat = blob(e.at("sm"));
+        r->sheet_metal_bends = bends(e.at("br"));
         r->datums = e.at("datums");
         r->ok = e.at("ok").get<bool>();
         r->active_configuration = e.at("active_configuration").get<std::string>();
