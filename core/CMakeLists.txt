@@ -357,7 +357,8 @@ add_library(chudware_cam STATIC
   cam/audit.cpp
   cam/session.cpp
   cam/turn/process.cpp              # single-spindle XZ turning process model
-  cam/cut/process.cpp)              # laser / plasma / waterjet process profiles
+  cam/cut/process.cpp               # laser / plasma / waterjet process profiles
+  cam/cut/nest.cpp)                 # true-shape sheet nesting (Clipper2 no-fit polygons)
 target_include_directories(chudware_cam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_cam PUBLIC
   chudware_clipper2 chudware_miniz nlohmann_json::nlohmann_json)

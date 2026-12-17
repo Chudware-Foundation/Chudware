@@ -3865,6 +3865,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (m == "cam_tool_types") return emit(chudware::cam::cam_tool_types(), out_json, 0);
             if (m == "cam_op_types") return emit(chudware::cam::cam_op_types(), out_json, 0);
             if (m == "cam_machines") return emit(chudware::cam::cam_machines(), out_json, 0);
+            if (m == "cam_nest") return emit(chudware::cam::cam_nest(params), out_json, 0);
             if (m == "cam_feeds") return emit(chudware::cam::cam_feeds(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_audit") return emit(chudware::cam::cam_audit(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_save")
