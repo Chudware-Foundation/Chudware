@@ -34,6 +34,18 @@ run per workflow and replaces it when a newer push arrives, so a burst of pushes
 costs two runs, the one in progress and the newest. Pull-request runs are
 cancelled by a newer push to the same pull request.
 
+A maintainer can put the `ci-light` label on a pull request whose change cannot
+affect a build or a test, such as a typo in a document, a screenshot, a comment or a
+workflow that only runs by hand, or on a pull request whose exact code another pull
+request is already testing (a stacked pull request below the top of its stack, or one
+batched with others). Its next run skips the Linux gate, the three Windows gate jobs and
+the browser image build; `fast-gate` still runs. The label is read when a run starts, so
+put it on before pushing, or cancel the runs already going. Every push to `master` still
+runs the full gates, so a mistake is caught there. To give a labelled pull request a
+full run, remove the label and push, or start the gates by hand on its branch
+(`gh workflow run linux-gate.yml --ref <branch>`, and the same for `windows-gate.yml`
+and `self-host.yml`).
+
 Strict mode makes `gate.sh` fail instead of skipping when a toolchain is missing.
 The Linux workflow sets `CHUDWARE_RUN_MODELING=full` to run the modeling
 battery against the OCCT engine. An unavailable engine fails this stage.
@@ -170,7 +182,7 @@ Run the full Linux gate in a private testbox snapshot:
 scripts/testbox.py --gate
 ```
 
-See [Running tests](../../CONTRIBUTING.md#running-tests) for host selection and
+See [Running tests](../../.github/CONTRIBUTING.md#running-tests) for host selection and
 suite runs. The testbox image and available SDKs can differ from CI: CI also
 installs emsdk 6.0.3 and the CEF SDK and enables strict mode. Missing toolchains
 can therefore cause local gate stages to skip rather than reproduce CI exactly.

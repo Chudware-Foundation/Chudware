@@ -182,6 +182,17 @@ TEST_CASE("sketch3d multi-wire path ref: explicit wire index required") {
         if (!s.ok) MESSAGE("feat " << s.id << ": " << s.error);
     REQUIRE(r2.ok);
     CHECK(r2.volume == doctest::Approx(kPi * R * R * 15.0).epsilon(5e-2));
+
+    // The surface tool accepts the same tree selection, including the wire index.
+    doc["features"].back()["type"] = "surf_sweep";
+    CHECK_FALSE(compile_document(doc, json::object()).ok);
+    doc2["features"].back()["type"] = "surf_sweep";
+    doc2["features"].back()["path"]["kind"] = "datum";
+    CompileResult walls = compile_document(doc2, json::object());
+    REQUIRE(walls.ok);
+    REQUIRE(walls.bodies_info.size() == 1);
+    CHECK(walls.bodies_info.front().kind == "surface");
+    CHECK(walls.bodies_info.front().area == doctest::Approx(2 * kPi * R * 15.0).epsilon(1e-3));
 }
 
 // 3. Sweep with a sketch3d GUIDE: same profile+2D path that sweeps a plain

@@ -231,7 +231,7 @@ previews).
 ## Verification
 
 For automated tests use the isolated suites in
-[Running tests](../../CONTRIBUTING.md#running-tests).
+[Running tests](../../.github/CONTRIBUTING.md#running-tests).
 
 ```bash
 CHUDWARE_SHOT=<asm|fea|flow|drawing|cam|manufacture|topology|workspaces|motion|firmware|reveng> \

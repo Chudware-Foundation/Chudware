@@ -104,7 +104,7 @@ translation in **mm** plus an **absolute rotation vector** `w` in Rodrigues / ex
 cell adopts *that* pose convention verbatim so a robot frame and an assembly mate frame are the
 same kind of object and can be composed without a conversion table. `services/manufacturing/robot/
 rotation.py` is a Python mirror of those three functions. `test_rotation_parity.py` is **hermetic**:
-it checks the Python implementation against `fixtures/mfg/robot/expected/rotation_vectors.json`,
+it checks the Python implementation against `testdata/fixtures/mfg/robot/expected/rotation_vectors.json`,
 golden triples generated once from the C++ convention and committed. The live `mate_cli` cross-check
 (`core/mate/mate.h:87,96`) moves to `scripts/qualify_robot_e3.sh`, so no gate SKIP is introduced.
 We do **not** call `solve_mates`, and we do **not** introduce a
@@ -247,7 +247,7 @@ struct RobotBackplot {
 ### 3.6 New — fixtures (synthetic, project-owned)
 
 ```
-fixtures/mfg/robot/
+testdata/fixtures/mfg/robot/
   make_fixtures.py                   # generates every URDF/SRDF/STL below, deterministically
   synth6r.urdf  synth6r.srdf         # 6R articulated arm, OUR OWN DH parameters
   synth_scara.urdf  synth_scara.srdf # RRPR — prismatic-joint coverage
@@ -1001,7 +1001,7 @@ observable contract and fails on a plausible bug.
 |---|---|
 | `services/manufacturing/robot/test_urdf_import.py` | metre→mm conversion applied exactly once; `rpy` fixed-XYZ composition order; `package://`/`file://`/relative mesh resolution; unsupported joint types enumerated not dropped; DTD/external entity rejected (`broken_xxe.urdf`); missing mesh is an error not a silent empty hull |
 | `services/manufacturing/robot/test_srdf_groups.py` | groups + group states + virtual joints parsed; chain base→tip resolution; `disable_collisions` pairs **enumerated in the report**, and a filtered pair that would have collided is surfaced |
-| `services/manufacturing/robot/test_rotation_parity.py` | **hermetic**: Python `rodrigues`/`mat_to_rotvec` match committed golden triples in `fixtures/mfg/robot/expected/rotation_vectors.json`. The live `mate_cli` cross-check lives in the qualification script, so no gate SKIP |
+| `services/manufacturing/robot/test_rotation_parity.py` | **hermetic**: Python `rodrigues`/`mat_to_rotvec` match committed golden triples in `testdata/fixtures/mfg/robot/expected/rotation_vectors.json`. The live `mate_cli` cross-check lives in the qualification script, so no gate SKIP |
 | `services/manufacturing/robot/test_kinematics.py` | FK matches our own closed-form solution for `synth6r` within declared tolerance; FK↔IK round trip; joint-limit clamping; prismatic (`synth_scara`) and rank-deficient (`synth_gantry`) coverage; `ik()` **refuses** a `time_budget_ms` kwarg |
 | `services/manufacturing/robot/test_reach_map.py` | authored-unreachable voxels classify `unreachable`; guard-band cells classify `indeterminate`; refining `res_mm` never flips a confident cell to its opposite; re-run emits `superseded`, not `falsified` |
 | `services/manufacturing/robot/test_singularity.py` | authored wrist/elbow-singular configs → `singular`; nominal → `ok`; guard band → `indeterminate`; non-6R chains report `type:"unknown"` rather than an invented label |

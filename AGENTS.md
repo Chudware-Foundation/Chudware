@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI coding agents working in this repository. Human contributors should start
-with [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md); everything here applies
+with [README.md](README.md) and [CONTRIBUTING.md](.github/CONTRIBUTING.md); everything here applies
 to them too.
 
 ## Project overview
@@ -21,7 +21,7 @@ drawings, sheet metal, CAM, ECAD/firmware, FEA/CFD, and sourcing.
   agent turns run in the official OMP runtime (`omp --mode rpc`), hosted by
   `services/agent/omp_host.py`; `core/agent/` holds only provider/auth/http/config helpers.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) for components and data flow,
+Read [ARCHITECTURE.md](docs/ARCHITECTURE.md) for components and data flow,
 [contracts/](contracts/README.md) for the frozen interface seams, and
 [docs/dev/](docs/dev/README.md) for subsystem conventions and invariants.
 
@@ -33,13 +33,13 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for components and data flow,
 | `host/` | GUI (native + WASM): ribbon, feature tree, property panels, sketcher, copilot chat (`host/src/ui/`), OpenGL renderer (`host/src/render/`) |
 | `services/` | C++ routing/IPC seam (`worker/`, `ipc/`, compiled into `host/`); Python: `worker_main.py`, `agent/` (OMP session host, host tools, roles/missions), `mcp/` (MCP server), `installer/`, domain helpers (`ecad/`, `sim/`, `structural/`, `piping/`, `formats/`, `plm/`, …). Imports use `services.*` names |
 | `contracts/` | Frozen, append-only interface contracts |
-| `corpora/`, `fixtures/`, `samples/` | Test fixtures (canonical `corpora/...` paths) and sample parts |
+| `testdata/` | Test inputs: `corpora/` (canonical `testdata/corpora/...` paths), `fixtures/` (manufacturing fixtures), `samples/` (sample parts) |
 | `docs/` | Design docs, references, developer notes, generated manual (`docs/README.md` indexes it) |
 | `scripts/`, `tools/` | Gates and audits (`check.py`, `gate.sh`), build and packaging helpers, dev tools |
 | `packaging/` | Installers and release packaging |
 | `web/` | Experimental self-hosted browser app (gateway, deployment) |
 | `website/` | chudware.com promotional site (Astro) |
-| `assets/`, `vendor/`, `extern/` | Icons and fonts, pinned vendored artifacts, vendored third-party code |
+| `assets/`, `extern/` | Icons and fonts; vendored third-party code and pinned artifacts (`extern/sldprt`) |
 | `benchmarks/` | Performance and validity benchmarks |
 
 Subsystem `AGENTS.md` files exist under `services/agent/`, `services/mcp/`,
@@ -63,7 +63,7 @@ scripts/testbox.py --gate                                        # full Linux ga
   macOS building block a change. The macOS code paths stay in the tree untouched.
 - Verify a change with the suite(s) for the touched area (or `scripts/testbox.py`
   change-selected mode); run the full gate only before a release or when tracking down
-  breakage. See [Running tests](CONTRIBUTING.md#running-tests) for isolation and the
+  breakage. See [Running tests](.github/CONTRIBUTING.md#running-tests) for isolation and the
   suite list (`geom`, `sketch`, `drawing`, `assembly`, `mesh_fea`, `sim`, `topopt`,
   `cam_mfg`, `ecad`, `formats`, `agent`, `parts`, `platform`, `render`, `gui`, `infra`).
 - `build.sh` modes: `default|app|core|daemon|wasm|all|stage|clean` (see its header).
@@ -186,10 +186,10 @@ credit. Keep the existing Git author identity. Never change `git config user.*`.
 
 ## Security
 
-- Never commit secrets; configuration templates live in `config.example.json`. Do not read
+- Never commit secrets; configuration templates live in `docs/reference/config.example.json`. Do not read
   or transmit credential-bearing files such as `.env`.
 - Dependencies must be license-compatible per `contracts/licenses.md`; copyleft tools stay
   out of process.
 - CEF ships `chrome-sandbox` and related files under `host/build-linux/bin/`; packaging
   handles their permissions, so do not modify them by hand.
-- Security issues are reported privately ([SECURITY.md](SECURITY.md)).
+- Security issues are reported privately ([SECURITY.md](.github/SECURITY.md)).

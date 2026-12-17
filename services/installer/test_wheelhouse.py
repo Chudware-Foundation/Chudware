@@ -596,7 +596,7 @@ def test_linux_builder_rejects_runtime_before_asset_generation_or_compilation(re
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
     shutil.copyfile(reviewed["requirements"], root / "requirements.txt")
-    destination = root / "vendor/python/RUNTIME_WHEELS.lock"
+    destination = root / "extern/python/RUNTIME_WHEELS.lock"
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(reviewed["lock_path"], destination)
     (root / "packaging/requirements-release.txt").write_text("omp-rpc==0.1.0\n")

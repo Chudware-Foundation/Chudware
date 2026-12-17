@@ -165,7 +165,7 @@ malformed URL, rate-limit exhaustion) returns:
 optional external binaries/keys** — the DDG-unreachable / no-key path returns this shape,
 never raises.
 
-## 7. License posture (see `CONTRIBUTING.md` + `contracts/licenses.md`)
+## 7. License posture (see `.github/CONTRIBUTING.md` + `contracts/licenses.md`)
 
 | dependency | license | linkage | used for |
 |---|---|---|---|

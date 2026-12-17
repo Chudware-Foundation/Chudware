@@ -4923,8 +4923,12 @@ def resolve(tokens):
     return found, unknown
 
 tool_categories.resolve_tool_requests = resolve
-# cad_guide is an always-on meta tool; this fixture needs one real, lazily loaded tool.
+# cad_guide is an always-on meta tool and both fixture tools start active in the main
+# chat (MAIN_CHAT_MODELING_TOOLS); this fixture needs real, lazily loaded tools.
 tool_categories.META_TOOLS = tool_categories.META_TOOLS - {"cad_guide"}
+tool_categories.MAIN_CHAT_MODELING_TOOLS = tuple(
+    name for name in tool_categories.MAIN_CHAT_MODELING_TOOLS
+    if name not in {"cad_guide", "add_features"})
 mcp = FastMCP("cad-loads-persistence-test")
 register_cad_doc_tools(mcp)
 entries = {name: mcp._tool_manager._tools[name] for name in ("cad_guide", "add_features")}

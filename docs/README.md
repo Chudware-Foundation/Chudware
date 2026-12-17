@@ -14,7 +14,7 @@ gateway, and more) live in [`contracts/`](../contracts/README.md), not in `docs/
   including the [release](reference/RELEASING.md) and [signing](reference/SIGNING.md)
   runbooks, CI, Windows build/packaging, and host daemon operations.
 - **Contributors:** use the [developer index](dev/README.md), the source-linked
-  program and GUI flows in [architecture](../ARCHITECTURE.md), and the
+  program and GUI flows in [architecture](ARCHITECTURE.md), and the
   [UX quality map](dev/ux-quality.md) for audited defects, acceptance boundaries
   and evidence status. As-built routing and required, unverified cutover policy
   are identified separately.
@@ -120,12 +120,12 @@ clean-room policy for using KiCad as an ECAD reference.
 ## Repository-root documents
 
 - [`README.md`](../README.md) — project overview, building, running
-- [`ARCHITECTURE.md`](../ARCHITECTURE.md) — system architecture
-- [`CONTRIBUTING.md`](../CONTRIBUTING.md) — contributor guide
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — system architecture
+- [`CONTRIBUTING.md`](../.github/CONTRIBUTING.md) — contributor guide
 - [`AGENTS.md`](../AGENTS.md) — guidance for AI coding agents
-- [`SECURITY.md`](../SECURITY.md) — vulnerability reporting
+- [`SECURITY.md`](../.github/SECURITY.md) — vulnerability reporting
 - [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) — third-party licenses
-- [`corpora/`](../corpora/README.md) — consolidated test fixtures
+- [`testdata/corpora/`](../testdata/corpora/README.md) — consolidated test fixtures
 
 ## Maintenance
 

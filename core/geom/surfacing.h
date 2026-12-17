@@ -59,8 +59,8 @@ TopoDS_Shape surf_sweep_walls(const std::vector<TopoDS_Face>& faces,
 // (BRepOffsetAPI_ThruSections, isSolid=false). `ruled` -> straight transitions.
 TopoDS_Shape surf_loft_shell(const std::vector<TopoDS_Wire>& sections, bool ruled);
 
-// --- surf_ruled: ruled surface between two rails. Two single-edge rails ->
-// BRepFill::Face_s (a Face); a multi-edge rail -> ruled ThruSections (a Shell).
+// --- surf_ruled: pair open single edges by the shorter endpoint connections
+// and build a ruled face. Multi-edge rails use ruled ThruSections (a shell).
 TopoDS_Shape surf_ruled_surface(const TopoDS_Wire& rail_a, const TopoDS_Wire& rail_b);
 
 // --- surf_offset: parallel surface offset of the face set, signed `distance`
@@ -72,9 +72,9 @@ TopoDS_Shape surf_offset_surface(const std::vector<TopoDS_Face>& faces, double d
 // (BRepFill_Filling). `continuity` 0/1/2 -> GeomAbs_C0/C1/C2.
 TopoDS_Shape surf_fill_patch(const std::vector<TopoDS_Edge>& edges, int continuity);
 
-// --- surf_knit: sew the surface bodies into one shell; if watertight, promote to
-// a solid. `tol` is the sew tolerance. `out_solid` is set true when the result is
-// a closed solid (volume meaningful), false for an open shell (area meaningful).
+// --- surf_knit: sew the panels at tolerance `tol`. Promote only when all shells
+// enclose separate, watertight solids. Otherwise preserve the complete sheet.
+// `out_solid` distinguishes solid volume from surface area.
 TopoDS_Shape surf_knit_bodies(const std::vector<TopoDS_Shape>& bodies, double tol,
                               bool& out_solid);
 
@@ -114,7 +114,7 @@ TopoDS_Shape surf_replace_face_solid(const TopoDS_Shape& solid,
                                      const std::vector<Eigen::Vector3d>& target_centroids,
                                      const TopoDS_Shape& surface, double diag);
 
-// --- surf_thicken: offset an open sheet (Face/Shell) into a solid. `side` ∈
+// --- surf_thicken: offset an open sheet (Face/Shell or compound) into material. `side` ∈
 // "one"|"both"|"mid"; `thickness` > 0; `flip` reverses the one-side direction.
 TopoDS_Shape surf_thicken_solid(const TopoDS_Shape& surface, double thickness,
                                 const std::string& side, bool flip);
