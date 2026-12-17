@@ -1510,7 +1510,14 @@ def cancel(job_id: str, timeout_s: float = 5.0) -> dict:
 def _killed_for_memory(job_id: str) -> bool:
     """True when this process started the job and its solver ended by SIGKILL."""
     proc = _LOCAL_PROCS.get(_rc.scoped_key(job_id))
-    return proc is not None and _child_memory.killed_for_memory(proc.poll())
+    if proc is None:
+        return False
+    try:
+        # Not poll(): it answers None while another thread holds the wait lock.
+        code = proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        return False
+    return _child_memory.killed_for_memory(code)
 
 
 def _reap_nb(job_id: str) -> None:
