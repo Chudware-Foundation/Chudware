@@ -2930,7 +2930,7 @@ int fillet_worker_main(int argc, char** argv, FilletValidationFn document_valida
                     TopExp::MapShapes(source, TopAbs_FACE, faces);
                     focus.assign(static_cast<std::size_t>(faces.Extent()), 0);
                     for (const ShapeWorkerEdge& ref : refs) {
-                        if (ref.index > focus.size()) return {};
+                        if (ref.index == 0 || ref.index > focus.size()) return {};
                         focus[ref.index - 1] = 1;
                     }
                 }
