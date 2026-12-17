@@ -7,6 +7,7 @@
 // Pure JSON; no OCCT.
 
 #include "ecad/kicad.h"
+#include "ecad/kicad_frame.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1545,7 +1546,7 @@ std::vector<std::string> zone_layers(const json& zone, const std::vector<std::st
     return out;
 }
 
-json import_kicad_pcb(const std::string& source) {
+json import_kicad_pcb(const std::string& source, BoardUpgrade* upgrade) {
     std::string text, src_name;
     if (raw_sexpr(source)) {
         text = source;
@@ -1555,9 +1556,13 @@ json import_kicad_pcb(const std::string& source) {
         src_name = path_stem(source);
     }
 
-    const json tree = sexpr_parse(text);
-    if (tag(tree) != "kicad_pcb")
-        throw std::runtime_error("Expected kicad_pcb root, got '" + tag(tree) + "'");
+    json parsed = sexpr_parse(text);
+    if (tag(parsed) != "kicad_pcb")
+        throw std::runtime_error("Expected kicad_pcb root, got '" + tag(parsed) + "'");
+    BoardUpgrade upgraded;
+    upgraded.changed = upgrade_board_file(parsed, upgraded.warnings);
+    if (upgrade) *upgrade = std::move(upgraded);
+    const json& tree = parsed;
 
     json doc = schema::new_board(src_name);
     doc["kicad"] = root_metadata(tree);
@@ -1683,7 +1688,16 @@ json import_kicad_pcb(const std::string& source) {
 
         if (ct == "footprint") {
             ++fp_counter;
-            const json fp_def = parse_footprint(child);
+            // Pads and graphics enter the document in the footprint's own frame. The nodes kept
+            // for saving stay as the file has them.
+            const FootprintFrame frame = footprint_frame(child);
+            json reframed;
+            if (frame != FootprintFrame{}) {
+                reframed = child;
+                for (json& part : reframed) reframe(part, frame, {}, false);
+            }
+            const json& local = reframed.is_null() ? child : reframed;
+            const json fp_def = parse_footprint(local);
 
             double fx = 0.0, fy = 0.0, fangle = 0.0;
             at_xy(child, fx, fy, fangle);
@@ -1717,7 +1731,7 @@ json import_kicad_pcb(const std::string& source) {
                 const json& fp_child = child[j];
                 if (!fp_child.is_array() || tag(fp_child) != "pad") continue;
                 ++pad_idx;
-                json pad = parse_pad(fp_child, pad_idx);
+                json pad = parse_pad(local[j], pad_idx);
 
                 json pad_net = json(nullptr);
                 if (const json* net_node = find(fp_child, "net"); net_node && net_node->size() >= 2)

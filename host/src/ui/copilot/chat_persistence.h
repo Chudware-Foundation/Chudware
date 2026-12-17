@@ -25,6 +25,9 @@ struct Snapshot {
     std::map<std::string, std::function<Bytes()>> serialized;
     std::string indexPath;
     std::string directory;
+    // Where the agent's per-conversation image copies live, one folder per session stem
+    // (services/agent/tool_images.py: transcript_dir). A removed session's folder goes with it.
+    std::string imagesDirectory;
     std::set<std::string> keep;
     std::set<std::string> owned;
     bool history = false;
@@ -166,6 +169,9 @@ private:
             if (fs::remove_all(base + ".subagents", ec)) pruneNeedsSync_.insert(*it);
             ec.clear();
             if (fs::remove(base + ".raw.jsonl", ec)) pruneNeedsSync_.insert(*it);
+            ec.clear();
+            if (!snapshot.imagesDirectory.empty() && !it->empty())
+                fs::remove_all(snapshot.imagesDirectory + "/" + *it, ec);
             durable_.erase(base + ".json");
             if (pruneNeedsSync_.count(*it) && !fsyncPath(snapshot.directory, true)) {
                 error = "[chat] session removal flush failed: " + snapshot.directory;

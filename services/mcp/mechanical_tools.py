@@ -1,9 +1,9 @@
-"""Mechanical engineering MCP tools — AGMA gear tooth stress + ISO 281 bearing life.
+"""Mechanical engineering MCP tools — laminate analysis, gear tooth stress and bearing life.
 
   gear_check(...)   -> AGMA bending + contact stress, safety factors, disclaimer
   bearing_life(...) -> ISO 281 L10 life from load + speed + dynamic load rating (C)
 
-Both tools expose deterministic closed-form engineering checks — no solver required.
+These tools expose deterministic engineering checks without a document.
 Dynamic load rating C is a required explicit input: the parts catalog (bearing:ISO 15:*)
 carries geometry (bore/od/width) only, not C. Supply C from the bearing's own datasheet.
 """
@@ -18,6 +18,32 @@ from services.mcp.cad_tools import _dumps, _err
 
 
 def register_mechanical_tools(mcp: FastMCP) -> None:
+
+    @mcp.tool()
+    def composite_layup(
+        plies: list[dict],
+        membrane_n_per_mm: Optional[list[float]] = None,
+        moment_n: Optional[list[float]] = None,
+        delta_t_c: float = 0.0,
+        panel: Optional[dict] = None,
+        custom_cards: Optional[dict] = None,
+    ) -> str:
+        """Screen a flat laminate and optionally plan its vacuum-bag layup and tooling.
+
+        List plies tool side first, each with material, angle_deg and cured thickness_mm.
+        Use ud_carbon_epoxy_55, ud_eglass_epoxy_55 or ud_aramid_epoxy_55 for comparison
+        only. Supply custom_cards for tested systems. Loads are [x,y,xy] resultants
+        per width (N/mm, N mm/mm). delta_t_c is uniform from the stress-free state.
+        Returns ABD, effective moduli, local face stresses, maximum-stress utilization
+        and governing limit. A panel adds stock, supplies, part_search inputs and tool
+        sizing. See cad_guide('composites') for the panel and custom card formats.
+        """
+        params = {"plies": plies, "delta_t_c": delta_t_c, "membrane_n_per_mm": membrane_n_per_mm,
+                  "moment_n": moment_n, "panel": panel, "custom_cards": custom_cards}
+        try:
+            return _dumps(cb.call("composite_layup", {k: v for k, v in params.items() if v is not None}))
+        except Exception as e:
+            return _err(e)
 
     @mcp.tool()
     def gear_check(

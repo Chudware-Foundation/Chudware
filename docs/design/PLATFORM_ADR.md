@@ -1,7 +1,7 @@
 # ADR-001: Idea-to-Production Platform on Chudware
 
 This record captures the platform design decisions. Current implementation boundaries
-are described in [ARCHITECTURE.md](../../ARCHITECTURE.md) and
+are described in [ARCHITECTURE.md](../ARCHITECTURE.md) and
 [engineering notes](../dev/engineering-notes.md).
 
 ## Context
@@ -41,7 +41,7 @@ commercial certification.
 
 **Extend in place.** Prefer existing subsystem boundaries and contract-first interfaces
 over a rewrite or re-platform. Current implementation boundaries are described in
-[ARCHITECTURE.md](../../ARCHITECTURE.md).
+[ARCHITECTURE.md](../ARCHITECTURE.md).
 
 
 ## Options Considered

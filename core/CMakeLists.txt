@@ -246,6 +246,8 @@ endif()
 # later layer on top of these correct CPU cores.
 add_library(chudware_sim STATIC
   sim/fea_static.cpp
+  sim/fea_composite.cpp
+  sim/composite_mesh.cpp
   sim/supernodal_llt.cpp
   sim/fea_modal.cpp
   sim/fea_thermal.cpp
@@ -263,7 +265,8 @@ target_include_directories(chudware_sim PRIVATE ${spectra_SOURCE_DIR}/include)
 # chudware_util: host resource_governor (memory admission/degrade). chudware_prof: the per-phase
 # sim timers (prof/phases.h) every solver records into. PUBLIC so chudware_mesh (fea_run/mesher)
 # and the final chudware DLL inherit both links.
-target_link_libraries(chudware_sim PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json chudware_util chudware_prof)
+target_link_libraries(chudware_sim PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json chudware_util chudware_prof
+  PRIVATE chudware_materials)
 
 # --- Optional CHOLMOD (SuiteSparse) supernodal Cholesky for the SPD FEA solve ------
 # Eigen's SimplicialLDLT is scalar + single-threaded; on a bulky 3D solid its fill-in
@@ -387,6 +390,7 @@ add_library(chudware_ecad STATIC
   ecad/sync.cpp
   ecad/container.cpp
   ecad/kicad.cpp
+  ecad/kicad_frame.cpp
   ecad/kicad_write.cpp
   ecad/kicad_libs.cpp
   ecad/kicad_cli.cpp
@@ -972,9 +976,10 @@ target_include_directories(chudware_tolerance PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(chudware_tolerance PUBLIC nlohmann_json::nlohmann_json)
 
 add_library(chudware_mechanical STATIC
-  mechanical/mechanical.cpp)
+  mechanical/mechanical.cpp
+  mechanical/composite.cpp)
 target_include_directories(chudware_mechanical PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(chudware_mechanical PUBLIC nlohmann_json::nlohmann_json PRIVATE Eigen3::Eigen chudware_materials)
 
 add_library(chudware_materials STATIC
   materials/materials.cpp)
@@ -1000,7 +1005,7 @@ set_target_properties(test_tolerance PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME tolerance COMMAND test_tolerance)
 
-add_executable(test_mechanical tests/test_mechanical.cpp)
+add_executable(test_mechanical tests/test_mechanical.cpp tests/test_composite.cpp)
 target_include_directories(test_mechanical PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_mechanical PRIVATE chudware_mechanical)
 target_compile_definitions(test_mechanical PRIVATE
@@ -1008,6 +1013,8 @@ target_compile_definitions(test_mechanical PRIVATE
 set_target_properties(test_mechanical PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME mechanical COMMAND test_mechanical)
+set_tests_properties(mechanical PROPERTIES
+  ENVIRONMENT "CHUDWARE_MATERIALS_REGISTRY=${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
 
 add_executable(test_materials tests/test_materials.cpp)
 target_include_directories(test_materials PRIVATE ${doctest_SOURCE_DIR})
@@ -2408,6 +2415,22 @@ set_target_properties(test_engine_watchdog PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME engine_watchdog COMMAND test_engine_watchdog)
 
+# hostd's per-connection outbox (hostd/conn_outbox.h) over the real local transport: a
+# client that is not reading its events must not delay the client whose edit caused them.
+add_executable(test_hostd_conn_outbox tests/test_hostd_conn_outbox.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport_win.cpp)
+target_include_directories(test_hostd_conn_outbox PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_hostd_conn_outbox PRIVATE Threads::Threads)
+if(WIN32)
+  target_compile_definitions(test_hostd_conn_outbox PRIVATE _WIN32_WINNT=0x0A00)
+  target_link_libraries(test_hostd_conn_outbox PRIVATE advapi32)
+endif()
+set_target_properties(test_hostd_conn_outbox PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hostd_conn_outbox COMMAND test_hostd_conn_outbox)
+set_tests_properties(hostd_conn_outbox PROPERTIES TIMEOUT 120)
+
 # Exercise the production Windows worker bridge with owned native child processes.
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
@@ -2648,6 +2671,15 @@ target_link_libraries(test_fea_contact PRIVATE chudware_sim)
 set_target_properties(test_fea_contact PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME fea_contact COMMAND test_fea_contact)
+
+# 3D orthotropic solids and cohesive interfaces.
+add_executable(test_fea_composite tests/test_fea_composite.cpp)
+target_include_directories(test_fea_composite PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_fea_composite PRIVATE chudware_sim)
+set_target_properties(test_fea_composite PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME fea_composite COMMAND test_fea_composite)
+set_tests_properties(fea_composite PROPERTIES
+  ENVIRONMENT "CHUDWARE_MATERIALS_REGISTRY=${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
 
 # ── Small-strain J2 plasticity (elastic-plastic statics and contact) ────────────
 # The material law that lets a bearing edge redistribute: radial return at every

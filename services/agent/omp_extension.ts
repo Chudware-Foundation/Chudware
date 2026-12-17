@@ -35,7 +35,7 @@ const MAX_FRAME = 16 * 1024 * 1024;
 type Descriptor = { name: string; description: string; input_schema: Record<string, unknown>; load_mode: string; active?: boolean; presentation?: "essential" | "discoverable" };
 type Command = { id: string; operation: string; arguments: Record<string, unknown> };
 type ToolResult = { content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>; details: unknown };
-type ToolState = { done: boolean; updates: ToolResult[]; result: ToolResult; error?: string; error_detail?: string; generation: number };
+type ToolState = { done: boolean; updates: ToolResult[]; result: ToolResult; error?: string; error_detail?: string; generation: number; long_poll?: boolean };
 const CAD_TOOL_LOADS_ENTRY = "chudware.cad-tool-loads.v1";
 const MAX_IMAGE_BLOB_BYTES = 64 * 1024 * 1024;
 const IMAGE_HASH = /^[0-9a-f]{64}$/;
@@ -227,7 +227,8 @@ function sleep(ms: number): Promise<void> {
 // Connecting to a dead worker fails at once; the idle timeout only bounds how long a live
 // but stalled one is given.
 const REQUEST_TIMEOUT_MS = 5000;
-// A poll for a running call gets a far longer wait. It must not be timed out and re-sent:
+// A poll for a running call gets a far longer wait: the bridge holds it open for a few seconds
+// until the call finishes or reports progress. It must not be timed out and re-sent:
 // the server still executes the abandoned poll, which drains progress updates and drops a
 // finished call's state, so the re-sent poll would lose the result.
 const POLL_TIMEOUT_MS = 60_000;
@@ -883,7 +884,10 @@ export default async function cadExtension(pi: ExtensionAPI) {
             } while (true);
             return state.result;
           }
-          await sleep(100);
+          // A poll the bridge held open (`long_poll`) is followed by the next at once. Pace
+          // the loop only after progress, so a chatty tool cannot spin it, and for a bridge
+          // that answered without waiting.
+          if (!state.long_poll || state.updates?.length) await sleep(100);
         }
         } finally {
           signal?.removeEventListener("abort", cancelCall);

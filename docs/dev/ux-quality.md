@@ -5,7 +5,7 @@ architecture/contract authority. IDs preserve the numeric/form, command and fill
 cases; R1–R19, A1–A5 and G1–G4 retain additional form, availability and geometry cases.
 Each row records a failure mode and the required behavioral result. Source links identify
 ownership. See
-[architecture and route diagrams](../../ARCHITECTURE.md),
+[architecture and route diagrams](../ARCHITECTURE.md),
 [GUI subsystem notes](gui-architecture.md) and the append-only
 [contracts](../../contracts/README.md) for the corresponding boundaries.
 

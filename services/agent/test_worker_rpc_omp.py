@@ -663,7 +663,7 @@ def test_persisted_loads_are_revalidated_for_scope_role_policy_and_registry(
     from services.agent.test_omp_tools import _Entry, _NEUTRAL_TOOL_OPTIONS, _Policy
 
     safe = "inspect_section"
-    mutate = "add_features"
+    mutate = "asm_mate"
     removed = "render_animation"
     names = {safe, mutate, removed}
 

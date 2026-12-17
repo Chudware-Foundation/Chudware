@@ -192,7 +192,7 @@ def test_result_contract_survives_registry_guards():
     "assembly_dof", "fastener_check", "tool_access_check", "disassembly_check",
     "mate_fit_check", "bom_consistency_check",
     "recommend_fit", "cam_audit", "piping_spec_check", "ecad_run_drc", "ecad_run_erc",
-    "ecad_run_dfm", "ecad_run_sicheck", "gear_check", "bearing_life",
+    "ecad_run_dfm", "ecad_run_sicheck", "gear_check", "bearing_life", "composite_layup",
 ])
 def test_read_only_analysis_tools_classify_as_read(name):
     assert reg.classify_risk(name) == reg.RISK_READ

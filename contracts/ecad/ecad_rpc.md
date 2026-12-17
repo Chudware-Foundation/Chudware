@@ -121,7 +121,7 @@ All other RPCs retain their existing contracts.
 | `ecad_new` | `{kind:"sch"\|"pcb", name?, path?}` → ops-response + `doc_id`, `path` (bound file or `""`). With a path, writes the KiCad file and creates its sibling `.kicad_pro` if absent. |
 | `ecad_new_project` | `{dir, name}` → `{project:"<dir>/<name>.kicad_pro", sch:<ops-response+doc_id>, pcb:<ops-response+doc_id>}`; creates project, schematic and board files. |
 | `ecad_open` | `{path}` for `.kicad_sch`, `.kicad_pcb`, `.ecad+`, `.ecad`, or `.json` → ops-response + `doc_id`, `path`, `warnings`; legacy sessions are unbound (`path:""`). |
-| `ecad_open_project` | `{path}` for a `.kicad_pro` or project file → `{project, sch:ops-response\|null, pcb:ops-response\|null}`. |
+| `ecad_open_project` | `{path}` for a `.kicad_pro` or project file → `{project, sch:ops-response\|null, pcb:ops-response\|null, warnings}` (`warnings` holds those of both responses). |
 | `ecad_save` | `{doc_id, path?}` → `{path, format:"kicad", saved_revision}`. Unbound without path: `needs_path`; target locked by KiCad `~<file>.lck`: `kicad_locked`; bound file changed since load/save: `external_change`. Recovery snapshots (`recovery:true`) write to the recovery location, never the user's file. |
 | `ecad_reload` | `{doc_id, discard?:bool}` → ops-response; re-imports the bound file, refusing `dirty` on unsaved edits unless `discard:true`. |
 | `ecad_tree` | Existing shape plus `path`, `file_changed:bool`, `kicad_locked:bool`; a changed clean bound session auto-reloads. |
