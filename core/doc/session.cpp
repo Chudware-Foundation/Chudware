@@ -27448,12 +27448,40 @@ bool sketch_auto_coincident_enabled(const json& doc) {
 // Entity id of a handle ("L4.p2" -> "L4"; bare "P3" -> "P3").
 std::string handle_eid(const std::string& h) { return h.substr(0, h.find('.')); }
 
-// Existing point links, normalized to the handles used by entity_endpoints.
+// Existing point links, normalized to the handles used by entity_endpoints, grouped
+// transitively: two handles already joined through a chain (both arc centers coincident
+// to the origin, say) are linked. Pairwise-only checking re-added a redundant
+// center-to-center coincident on every edit of a concentric profile, and deleting it
+// only brought it back under a new id (live 2026-12-17, prop guard BridgeProfile).
 // Concentricity of bare round entities links their centers, not their arc ends.
-std::unordered_set<std::string> coincident_pair_set(const json& constraints,
-                                                     const json& solved_coords) {
-    std::unordered_set<std::string> linked;
-    if (!constraints.is_array()) return linked;
+struct CoincidentGroups {
+    std::unordered_map<std::string, std::string> parent;
+    std::string find(const std::string& h) {
+        auto it = parent.find(h);
+        if (it == parent.end()) return h;
+        std::string root = h;
+        while (true) {
+            auto next = parent.find(root);
+            if (next == parent.end() || next->second == root) break;
+            root = next->second;
+        }
+        for (std::string at = h; at != root;) {  // path compression
+            std::string next = parent[at];
+            parent[at] = root;
+            at = next;
+        }
+        return root;
+    }
+    void join(const std::string& a, const std::string& b) {
+        const std::string ra = find(a), rb = find(b);
+        if (ra != rb) parent[ra] = rb;
+    }
+    bool linked(const std::string& a, const std::string& b) { return find(a) == find(b); }
+};
+
+CoincidentGroups coincident_groups(const json& constraints, const json& solved_coords) {
+    CoincidentGroups groups;
+    if (!constraints.is_array()) return groups;
     auto handle = [&](const std::string& ref) {
         if (ref.find('.') != std::string::npos || !solved_coords.contains(ref)) return ref;
         const std::string type = solved_coords[ref].value("type", std::string());
@@ -27469,12 +27497,9 @@ std::unordered_set<std::string> coincident_pair_set(const json& constraints,
         std::vector<std::string> hs;
         for (const json& r : c["refs"])
             if (r.is_string()) hs.push_back(handle(r.get<std::string>()));
-        for (size_t a = 0; a < hs.size(); ++a)
-            for (size_t b = a + 1; b < hs.size(); ++b)
-                linked.insert(hs[a] < hs[b] ? hs[a] + '\x1f' + hs[b]
-                                            : hs[b] + '\x1f' + hs[a]);
+        for (size_t a = 1; a < hs.size(); ++a) groups.join(hs[0], hs[a]);
     }
-    return linked;
+    return groups;
 }
 
 // Proximity scan: pairs of coincidence-eligible endpoints within tol_mm that are NOT
@@ -27491,7 +27516,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
                           const std::unordered_set<std::string>& touched_eids = {}) {
     std::vector<chudware::sketch::Endpoint> eps =
         chudware::sketch::entity_endpoints(solved_coords);
-    const std::unordered_set<std::string> linked = coincident_pair_set(constraints, solved_coords);
+    CoincidentGroups linked = coincident_groups(constraints, solved_coords);
     const bool scope = !touched_eids.empty();
     struct Cand { int i, j; double gap; };
     std::vector<Cand> cands;
@@ -27506,7 +27531,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
             if (gap > tol_mm) continue;
             const std::string& ha = eps[i].handle;
             const std::string& hb = eps[j].handle;
-            if (linked.count(ha < hb ? ha + '\x1f' + hb : hb + '\x1f' + ha)) continue;
+            if (linked.linked(ha, hb)) continue;
             cands.push_back({(int)i, (int)j, gap});
         }
     std::sort(cands.begin(), cands.end(),
