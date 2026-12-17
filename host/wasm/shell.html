@@ -229,7 +229,7 @@
     #mobile-hud [hidden] { display: none; }
     #mobile-hud.text-input .camera-controls,
     #mobile-hud.text-input [data-cmd="undo"] { display: none; }
-    #mobile-input {
+    #text-input {
       position: absolute;
       z-index: 19;
       width: 2px;
@@ -252,7 +252,7 @@
 <body>
   <div id="app-surface">
     <canvas id="canvas" tabindex="0" aria-label="Chudware modeling workspace"></canvas>
-    <textarea id="mobile-input" aria-label="Keyboard input for the selected Chudware field"
+    <textarea id="text-input" aria-label="Keyboard input for the selected Chudware field"
               tabindex="-1" autocomplete="off" autocorrect="off" autocapitalize="off"
               spellcheck="false" enterkeyhint="enter"></textarea>
     <div id="status">Loading Chudware…</div>
@@ -292,6 +292,79 @@
       } catch (e) {}
       if (kind === 'err') console.error(text); else console.log(text);
     }
+    // ---- Frame pacing ----------------------------------------------------------------
+    // The app renders on demand (wasmFrameWait in app.cpp): it waits here between frames
+    // until something can change what it shows. Busy frames follow animation frames;
+    // idle waits end early on input, on network activity, or on a wake from C++
+    // (anim::wakeLoop, including worker threads). Without this the main thread rendered
+    // back to back and input queued behind it.
+    (function framePacing() {
+      var waiter = null, timer = 0, raf = 0, pending = false;
+      function fire() {
+        var resolve = waiter;
+        waiter = null;
+        clearTimeout(timer);
+        timer = 0;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        if (resolve) resolve();
+      }
+      function nextFrame() {
+        if (!raf) raf = requestAnimationFrame(function() { raf = 0; fire(); });
+        clearTimeout(timer);
+        timer = setTimeout(fire, 100); // hidden tabs pause animation frames
+      }
+      function wake() {
+        if (waiter) nextFrame();
+        else pending = true; // mid-frame: the next wait returns at once
+      }
+      window.chudwareWake = wake;
+      window.chudwareFrameWait = function(ms) {
+        return new Promise(function(resolve) {
+          waiter = resolve;
+          if (pending || !(ms > 0)) {
+            pending = false;
+            nextFrame();
+          } else {
+            timer = setTimeout(fire, ms);
+          }
+        });
+      };
+      ['keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove', 'wheel', 'pointerdown',
+       'pointerup', 'pointermove', 'pointercancel', 'touchstart', 'touchmove', 'touchend',
+       'touchcancel', 'input', 'compositionstart', 'compositionupdate', 'compositionend',
+       'paste', 'copy', 'cut', 'focus', 'blur', 'resize', 'contextmenu', 'dragenter',
+       'dragover', 'dragleave', 'drop'].forEach(function(type) {
+        window.addEventListener(type, wake, { capture: true, passive: true });
+      });
+      document.addEventListener('visibilitychange', wake);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', wake);
+      // Engine socket, gateway fetches (emscripten_fetch uses XHR) and fetch().
+      var NativeWebSocket = window.WebSocket;
+      if (NativeWebSocket) {
+        window.WebSocket = class extends NativeWebSocket {
+          constructor(url, protocols) {
+            super(url, protocols);
+            ['open', 'message', 'error', 'close'].forEach(function(type) {
+              this.addEventListener(type, wake);
+            }, this);
+          }
+        };
+      }
+      var xhrSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function() {
+        this.addEventListener('loadend', wake);
+        return xhrSend.apply(this, arguments);
+      };
+      if (window.fetch) {
+        var fetchFn = window.fetch;
+        window.fetch = function() {
+          var p = fetchFn.apply(window, arguments);
+          p.then(wake, wake);
+          return p;
+        };
+      }
+    })();
+
     var statusEl = document.getElementById('status');
     function setStatus(text, isError) {
       if (!statusEl) return;
@@ -565,60 +638,99 @@
       }, true);
     })();
 
-    // ---- Mobile HUD → WASM ccall -------------------------------------------------
-    function callChudware(name, sig, args) {
+    // ---- Mobile HUD / text input → WASM ccall --------------------------------------
+    function callChudware(name, sig, args, ret) {
       if (!runtimeReady || window.__chudwareUnsupported) return null;
       try {
         if (typeof Module !== 'undefined' && typeof Module.ccall === 'function') {
-          return Module.ccall(name, null, sig || [], args || []);
+          return Module.ccall(name, ret || null, sig || [], args || []);
         }
         // Numeric KEEPALIVE calls may use direct exports; UTF-8 strings require ccall.
         var fn = (typeof Module !== 'undefined') ? Module['_' + name] : null;
-        if (typeof fn === 'function' && (!sig || sig.indexOf('string') < 0))
+        if (typeof fn === 'function' && !ret && (!sig || sig.indexOf('string') < 0))
           return fn.apply(null, args || []);
       } catch (e) {
         chudwareLog('err', 'hud call ' + name + ': ' + e);
       }
       return null;
     }
-    // The textarea is a transient IME/clipboard buffer, not a second document.
-    // A sentinel gives software keyboards something to delete even between commits.
-    var textInput = document.getElementById('mobile-input');
+    // ---- Text input -------------------------------------------------------------------
+    // One path for every text source. While an ImGui text field is active, focus sits on
+    // this textarea at the field's caret, so the browser's own editing delivers typed
+    // text, IME commits, paste, autofill, dictation and automation insertText as input
+    // events. keydown forwards only what the field needs as keys (navigation, editing,
+    // shortcuts) and never printable text, so nothing is typed twice. Clipboard shortcuts
+    // stay with the browser, which fires copy/cut/paste on the textarea.
+    // The textarea is a transient buffer, not a second document. A sentinel gives
+    // software keyboards something to delete even between commits.
+    var textInput = document.getElementById('text-input');
+    var appCanvas = document.getElementById('canvas');
+    var keyboardButton = hud.querySelector('[data-cmd="keyboard"]');
     var textInputWanted = false;
     var composing = false;
     var compositionCommit = null;
     var compositionResetTimer = 0;
-    var inputSentinel = '\u200b';
+    var clipboardKey = '';
+    var pasteSeen = false;
+    var inputSentinel = '​';
+    var applePlatform = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+    var finePointer = window.matchMedia('(pointer: fine)');
+    var editingKeys = /^(Backspace|Delete|Enter|NumpadEnter|Escape|Tab|Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown|Insert|F([1-9]|1[0-2]))$/;
     function resetTextInput() {
       textInput.value = inputSentinel;
       textInput.setSelectionRange(1, 1);
     }
-    function sendInputKey(key) {
+    function keyMods(ev) {
+      return (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
+    }
+    // DOM code, falling back to the key for synthetic events that carry none.
+    function domCode(ev) {
+      if (ev.code) return ev.code;
+      var key = ev.key || '';
+      if (/^[a-z]$/i.test(key)) return 'Key' + key.toUpperCase();
+      if (/^[0-9]$/.test(key)) return 'Digit' + key;
+      return key === ' ' ? 'Space' : key;
+    }
+    function sendInputKey(code, mods) {
       if (textInputWanted)
-        callChudware('chudware_mobile_key', ['number'], [key]);
+        callChudware('chudware_text_key', ['string', 'number'], [code, mods || 0]);
     }
     function sendInputText(text) {
       if (!textInputWanted || !text) return;
       // A pasted newline is text, not the Enter shortcut that submits a composer.
-      callChudware('chudware_mobile_text', ['string'], [text.replace(/\r\n?/g, '\n')]);
+      callChudware('chudware_text_insert', ['string'], [text.replace(/\r\n?/g, '\n')]);
     }
     resetTextInput();
     window.chudwareTextInput = function(visible, x, y, lineHeight) {
-      var wanted = !!visible && runtimeReady && mobileSurface();
+      var wanted = !!visible && runtimeReady && !window.__chudwareUnsupported;
+      var mobile = wanted && mobileSurface();
       textInputWanted = wanted;
-      hud.classList.toggle('text-input', wanted);
-      hud.querySelector('[data-cmd="keyboard"]').hidden = !wanted;
+      hud.classList.toggle('text-input', mobile);
+      keyboardButton.hidden = !mobile;
+      var active = document.activeElement;
       if (!wanted) {
-        if (document.activeElement === textInput) textInput.blur();
+        // Keys go back to the canvas (GLFW) once the field is done.
+        if (active === textInput) {
+          textInput.blur();
+          appCanvas.focus({ preventScroll: true });
+        }
         return;
       }
       // Keep the real focus target at the ImGui caret, inside the visible editor
       // above the reserved HUD strip. 16px font avoids Safari's focus zoom.
       var height = Math.max(16, Math.min(Number(lineHeight) || 16, 48));
+      var bottomReserve = mobile ? 56 : 0;
       textInput.style.left = Math.max(0, Math.min(Number(x) || 0, surface.clientWidth - 2)) + 'px';
-      textInput.style.top = Math.max(0, Math.min(Number(y) || 0, surface.clientHeight - 56 - height)) + 'px';
+      textInput.style.top = Math.max(0, Math.min(Number(y) || 0, surface.clientHeight - bottomReserve - height)) + 'px';
       textInput.style.height = height + 'px';
-      // Do not focus here: this callback runs outside a trusted user gesture.
+      // With a fine pointer the field's activation moves focus here. Touch devices wait
+      // for the Keyboard button: this runs outside a trusted gesture, which iOS needs to
+      // open the software keyboard, and focusing anyway would pop it up uninvited.
+      if (finePointer.matches && document.hasFocus() &&
+          (active === appCanvas || active === document.body || !active)) {
+        resetTextInput();
+        textInput.focus({ preventScroll: true });
+      }
     };
     ['keydown', 'keyup', 'keypress'].forEach(function(type) {
       window.addEventListener(type, function(ev) {
@@ -626,15 +738,34 @@
           ev.stopImmediatePropagation();
           return;
         }
-        if (ev.target !== textInput) return;
-        ev.stopImmediatePropagation();
-        if (type !== 'keydown' || composing || ev.isComposing || ev.keyCode === 229) return;
-        var key = ev.key === 'Backspace' ? 0 : ev.key === 'Enter' ? 1 : ev.key === 'Escape' ? 2 : -1;
-        if (key >= 0) {
+        // keyup still reaches GLFW: it releases keys (and modifiers) it saw go down
+        // before focus moved here, so none stays stuck.
+        if (ev.target !== textInput || type !== 'keydown') return;
+        ev.stopPropagation(); // GLFW listens on document; window listeners still see it
+        if (composing || ev.isComposing || ev.keyCode === 229) return;
+        var code = domCode(ev);
+        // Ctrl+Alt is AltGr on Windows layouts: it types text.
+        var command = (ev.ctrlKey || ev.metaKey) && !(ev.ctrlKey && ev.altKey);
+        if (command && (code === 'KeyC' || code === 'KeyX' || code === 'KeyV')) {
+          // The browser follows with copy/cut/paste on this element. An automated
+          // Ctrl+V can arrive without one; read the clipboard instead.
+          clipboardKey = code;
+          if (code === 'KeyV') pasteSeen = false;
+          setTimeout(function() {
+            if (code === 'KeyV' && !pasteSeen && textInputWanted &&
+                navigator.clipboard && navigator.clipboard.readText) {
+              navigator.clipboard.readText().then(sendInputText, function() {});
+            }
+            clipboardKey = '';
+          }, 0);
+          return;
+        }
+        var printable = Array.from(ev.key || '').length === 1;
+        if (printable && !command) return; // arrives as an input event
+        if (command || editingKeys.test(code)) {
           ev.preventDefault();
-          sendInputKey(key);
+          sendInputKey(code, keyMods(ev));
           resetTextInput();
-          if (key === 2) textInput.blur();
         }
       }, true);
     });
@@ -642,9 +773,14 @@
       ev.stopPropagation();
       if (composing || ev.isComposing || !ev.cancelable) return;
       var type = ev.inputType || '';
+      if (clipboardKey && type === 'insertText') {
+        ev.preventDefault(); // the shortcut's own letter, never text
+        return;
+      }
       if (type.indexOf('delete') === 0 || type === 'insertParagraph' || type === 'insertLineBreak') {
         ev.preventDefault();
-        sendInputKey(type.indexOf('delete') === 0 ? 0 : 1);
+        sendInputKey(type === 'deleteContentForward' ? 'Delete' :
+                     type.indexOf('delete') === 0 ? 'Backspace' : 'Enter');
         resetTextInput();
       }
     });
@@ -659,8 +795,9 @@
         resetTextInput();
         return;
       }
-      if (type.indexOf('delete') === 0) sendInputKey(0);
-      else if (type === 'insertParagraph' || type === 'insertLineBreak') sendInputKey(1);
+      if (type === 'deleteContentForward') sendInputKey('Delete');
+      else if (type.indexOf('delete') === 0) sendInputKey('Backspace');
+      else if (type === 'insertParagraph' || type === 'insertLineBreak') sendInputKey('Enter');
       else {
         var value = textInput.value;
         sendInputText(value.charAt(0) === inputSentinel ? value.slice(1) : value);
@@ -684,19 +821,45 @@
         if (!composing) resetTextInput();
       }, 0);
     });
-    textInput.addEventListener('paste', function(ev) {
-      ev.stopPropagation();
+    // Copy/cut read the field's selection synchronously, so the clipboard write happens
+    // inside the user's gesture (no async Clipboard API permission involved).
+    ['copy', 'cut'].forEach(function(type) {
+      textInput.addEventListener(type, function(ev) {
+        ev.stopPropagation();
+        if (composing || !ev.clipboardData) return;
+        ev.preventDefault(); // never the sentinel
+        var text = callChudware('chudware_text_selection', [], [], 'string');
+        if (!text) return;
+        ev.clipboardData.setData('text/plain', text);
+        if (type === 'cut') sendInputKey('KeyX', applePlatform ? 8 : 2); // ImGui deletes it
+      });
+    });
+    function pasteText(ev) {
+      pasteSeen = true;
       if (!ev.clipboardData || composing) return;
       ev.preventDefault();
       sendInputText(ev.clipboardData.getData('text/plain'));
       resetTextInput();
+    }
+    textInput.addEventListener('paste', function(ev) {
+      ev.stopPropagation();
+      pasteText(ev);
     });
+    // A paste aimed at the page rather than the textarea (focus still on the canvas, or a
+    // scripted ClipboardEvent) goes into the active field too, before GLFW's document
+    // listener would only cache it for a Ctrl+V that never comes.
+    window.addEventListener('paste', function(ev) {
+      if (ev.target === textInput || !textInputWanted) return;
+      if (ev.target !== appCanvas && ev.target !== document.body && ev.target !== document &&
+          ev.target !== document.documentElement) return;
+      ev.stopImmediatePropagation();
+      pasteText(ev);
+    }, true);
     ['focus', 'blur'].forEach(function(type) {
       textInput.addEventListener(type, function() {
         var focused = document.activeElement === textInput;
-        var button = hud.querySelector('[data-cmd="keyboard"]');
-        button.textContent = focused ? 'Hide keyboard' : 'Keyboard';
-        button.setAttribute('aria-pressed', String(focused));
+        keyboardButton.textContent = focused ? 'Hide keyboard' : 'Keyboard';
+        keyboardButton.setAttribute('aria-pressed', String(focused));
       });
     });
 
