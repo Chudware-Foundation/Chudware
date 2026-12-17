@@ -539,3 +539,71 @@ Intersect replace every selected target when **Keep tool bodies** is enabled.
 An older display, B-rep or checkpoint can include extra copies of targets
 and overstate mass. Earlier epochs miss on `engine_key` and rebuild through §17.
 The document and cache container formats are unchanged.
+
+## 31. Per-sheet bend history (additive)
+
+The geometry key is `chudware-geomcache/24` plus the OCCT version from §29.
+Each checkpoint records the thickness, K-factor and default bend radius by
+base feature ID. Bend records in checkpoints and in the full result retain
+the feature ID and document-wide parent index used by `eval_sheet_metal_bends`.
+The compiler develops only bends belonging to the active sheet, including
+after restoring a checkpoint. A developed blank starts a fresh bend history.
+Older caches can contain bends from a different solid or omit their owners.
+They miss on `engine_key` and rebuild from the original document through §17.
+
+## 32. Curved profiles and region picks (additive)
+
+The geometry key is `chudware-geomcache/25` plus the OCCT version from §29.
+An older result may omit an elliptical hole, a fitted segment or a nested
+material island. A reader misses on `engine_key` and rebuilds from the stored
+sketch under §17, even if every saved feature had a successful status.
+
+## 33. Equation-driven sketch profiles (additive)
+
+The geometry key is `chudware-geomcache/26` with the OCCT version from §29.
+Earlier builds could cache a valid solid with a missing equation-driven
+cutout. An engine key mismatch rebuilds the original expressions and
+profile from the document. The saved sketch needs no schema migration.
+
+## 34. Loft section contours (additive)
+
+The geometry key is `chudware-geomcache/27` with the OCCT version from §29.
+Older caches can contain a loft through the first loop of each sketch with
+every bore filled. A cache miss rebuilds the saved sections under §17.
+
+## 35. Weldment plates (additive)
+
+The geometry key is `chudware-geomcache/28` with the OCCT version from §29.
+Earlier keys can cache invalid polygonal gussets. A miss rebuilds the
+plate from its original member faces and dimensions under §17.
+
+## 36. Surface regions and sewn shells (additive)
+
+The geometry key is `chudware-geomcache/29` with the OCCT version from §29.
+Earlier keys can store incomplete planar or sewn sheets and lofts through
+the wrong region. A miss rebuilds the original selections under §17.
+
+## 37. Live sheet references (additive)
+
+The geometry key is `chudware-geomcache/30` with the OCCT version from §29.
+An earlier snapshot can store material made from a consumed, untrimmed
+surface alongside the surviving panel. A miss rebuilds the saved feature
+references under §17.
+
+## 38. Parallel sweep guides (additive)
+
+The geometry key is `chudware-geomcache/31` with the OCCT version from §29.
+Snapshots with parallel straight guides can contain an incorrectly scaled
+profile. A miss rebuilds those sweeps from the original inputs under §17.
+
+## 39. Surface edge picks and ruled orientation (additive)
+
+The engine key advances to `chudware-geomcache/32`. Earlier display and rebuild
+caches can contain a crossed ruled sheet or a patch resolved on a different
+body. The feature data is unchanged. Rebuild from the saved references.
+
+## 40. Surface patch perimeters (additive)
+
+The engine key advances to `chudware-geomcache/33`. Older fills and boundary
+patches can contain invented closing curves, omitted edges or an approximated
+plane. Rebuild from the selected edges before reusing their geometry.

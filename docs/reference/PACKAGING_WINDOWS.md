@@ -53,7 +53,7 @@ from the same generated version header.
   `windows-gate` workflow runs it on every push.
 - **Developer path (not used by the packaged installer)** — `services/installer/install.ps1`
   provisions a managed Python venv from an unpacked payload that carries a reviewed offline
-  wheelhouse and `vendor/python/RUNTIME_WHEELS.lock` (produced by a maintainer with
+  wheelhouse and `extern/python/RUNTIME_WHEELS.lock` (produced by a maintainer with
   `scripts/prepare_runtime_wheels.py`; neither is in the repository), then registers MCP
   clients. Missing identities fail closed. For source development use a plain venv instead:
   `py -3.13 -m venv .venv-mcp; .venv-mcp\Scripts\python -m pip install -r requirements.txt`,
@@ -67,7 +67,7 @@ from the same generated version header.
    `requirements.txt` and `packaging/requirements-release.txt` installed. Optionally set
    `CHUDWARE_WHEELHOUSE` (reviewed offline wheelhouse) and `CHUDWARE_BASE_PYTHON` (separate
    base interpreter); `build_sidecars.ps1` then authenticates the venv against
-   `vendor/python/RUNTIME_WHEELS.lock` before compiling.
+   `extern/python/RUNTIME_WHEELS.lock` before compiling.
 3. [Inno Setup 6](https://jrsoftware.org/isinfo.php), with `ISCC.exe` on `PATH` or its full
    path in `ISCC`.
 4. The release key id/public key for payload signing, and for Authenticode the certificate and

@@ -13,8 +13,8 @@ from typing import Any
 from services.agent.providers.base import image_part, text_part
 
 _REPO = Path(__file__).resolve().parents[5]
-_RENDER_A = _REPO / "corpora" / "reveng" / "bracket_fixture" / "render_000.png"
-_RENDER_B = _REPO / "corpora" / "reveng" / "bracket_fixture" / "render_001.png"
+_RENDER_A = _REPO / "testdata" / "corpora" / "reveng" / "bracket_fixture" / "render_000.png"
+_RENDER_B = _REPO / "testdata" / "corpora" / "reveng" / "bracket_fixture" / "render_001.png"
 
 # describe_part text fixtures (canned; no engine needed)
 _DESCRIBE_GOOD = (

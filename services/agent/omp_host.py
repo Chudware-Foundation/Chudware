@@ -1231,6 +1231,10 @@ class OmpSessionHost:
                         timeout=timeout,
                     )
 
+                # The turn's model, for host tools that record it (bug reports).
+                helper_runtime.model_id = "/".join(
+                    str(helper_settings[k]) for k in ("provider", "model")
+                    if helper_settings.get(k))
                 for context in observed_contexts:
                     context["daemon_connections"] = daemon_connections
                     context["helper_runtime"] = helper_runtime

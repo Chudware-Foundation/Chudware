@@ -61,7 +61,7 @@ core/tests/                                 # doctest, appended to core/CMakeLis
   test_twin_fidelity.cpp  test_twin_contracts.cpp  test_twin_env.cpp
 
 contracts/manufacturing_twin.md             # new contract doc (append-only registry entry)
-fixtures/mfg/twin/                          # golden traces, machine/tool/fixture profiles, hashes
+testdata/fixtures/mfg/twin/                          # golden traces, machine/tool/fixture profiles, hashes
   shapeoko3xl_grbl11.profile.json  tools.json  e0..e3 scenario dirs, each with trace.json + hashes
 services/manufacturing/twin/                # non-GUI service side only
   __init__.py  env.py                       # TwinEnv Python binding over twin_cli / RPC, offline
@@ -804,7 +804,7 @@ and one negative fixture per exception, so it is both-way testable rather than a
   reports `{tick, expected, actual, phase}`.
 - **D13 Cross-build claim, stated exactly.** Bitwise-identical binaries reproduce hashes exactly.
   Across compilers/platforms the claim is *quantized-hash equality at the declared quantum*, and
-  `fixtures/mfg/twin/**` stores hashes per `twin_build_fp`. Where quantized equality fails, that is a
+  `testdata/fixtures/mfg/twin/**` stores hashes per `twin_build_fp`. Where quantized equality fails, that is a
   reported defect, not a tolerated tolerance: no test is loosened to hide it.
 - **D14 Geometry advances with time.** No phase sweeps more than one tick of travel. The CAM
   "several frame thresholds share one stock state" behavior cannot occur.
@@ -1166,7 +1166,7 @@ full-suite safe.
 | `test_twin_stock.cpp` | Tick-stepped removal equals `simulate_setup`'s final `HeightField` for a fault-free program at sub-half-cell per-tick travel; removed volume is monotone; resolution sensitivity is *measured and asserted as a range*, not hidden; `stock_step` extraction leaves `test_cam` results unchanged. |
 | `test_twin_collide.cpp` | One episode per contact, not one per cell; each of the ten `CollisionEvent::Class` values is produced by a purpose-built fixture; `halt_on` halts at the first-contact tick; soft wasteboard contact does not halt; `UnsupportedGeometry` fires on an undercut fixture. |
 | `test_twin_faults.cpp` | Every `FaultKind` fires at its exact tick with its declared consequence; a fault-free run is byte-identical to a run whose schedule is empty; order-independence of counter-based RNG (shuffled equivalent schedules → identical hashes); duration expiry; latched faults survive `snapshot`/`restore`. |
-| `test_twin_replay.cpp` | `D2`, `D10`, `D11`, `D12`; mid-program snapshot/restore hash equality; injected single-bit divergence is caught with the correct `{tick, phase}`; golden traces in `fixtures/mfg/twin/**` reproduce; `restore` refuses mismatched `twin_build_fp`. |
+| `test_twin_replay.cpp` | `D2`, `D10`, `D11`, `D12`; mid-program snapshot/restore hash equality; injected single-bit divergence is caught with the correct `{tick, phase}`; golden traces in `testdata/fixtures/mfg/twin/**` reproduce; `restore` refuses mismatched `twin_build_fp`. |
 | `test_twin_camera.cpp` | Frame hash stability across repeated runs and across `step` batching; occlusion and exposure faults change the hash; depth is integer and monotone with geometry; a known cube renders the analytically expected depth at the principal point. |
 | `test_twin_fidelity.cpp` | Declaration table is complete (every aspect present, canonical order); `fidelity_unsupported` refusal for each over-request; prohibited-**claim-phrase** grep (§7) — word-boundary matched over twin UI strings, capability text (`why`/`remedy`/`missing_level`), `FidelityDeclaration::basis`/`known_error`, refusal and `HaltCause` text, and `contracts/manufacturing_twin.md` — with one positive fixture per prohibited phrase and one negative fixture per enumerated exception (`safety*`, `unsafe`, "full-suite safe", negated phrases), design prose being out of scope by construction. |
 | `test_twin_contracts.cpp` | Policy boundaries as tests (DoD v4 §19): no `mfg_*` symbol in the public C ABI export list; no `std::chrono`/`now()`/`getenv`/thread creation in `core/twin/**`; no `solve_mates` outside `reset`; twin exposes no approval/nonce/device/serial/transport symbol and implements neither `ITransport` nor `IReadTransport`; twin composes `CapabilityTruth` without redeclaring any level or truth value, and reports `monitor`/`transport`/`execute`/`safety_integration` as `unsupported` with a `why` (never `not_applicable`, never `assumed`); the four device-side capability flips are each attempted through a procedural fact and refused; twin never mints a `seq` and never sets `src` or `admission` — every durable row goes through `mfg_event_append` with `derived_from[]` and every notice through `mfg_result_invalidate`, and a hand-built `affected[]` fan-out is rejected; all four `result_kind`s declare BOTH an epoch policy and runtime triggers, `twin_procedural_fact` sets `supersede_with_parent` (omitting it is refused `mfg_procedural_fact_must_follow_parent`), `twin_capability` explicitly does NOT (setting it is refused), `twin_trace_verification` carries its declared one-line supersession reason, and an unregistered kind is refused rather than falling back; **advertising `simulate` above `unsupported` without a registered `twin_capability` kind is refused `mfg_capability_requires_durable_kind`, and falsifying any single cited evidence row produces a fresh capability row AND drops `simulate` to `unsupported` with the missing level named — asserted with no path left on which a level stays verified on falsified evidence**; appends naming a `dev:` or `src:` subject are refused `mfg_subject_namespace_not_permitted` while `art:`/`job:`/`run:`/`res:` are accepted; every surviving guard is fed every subject namespace and admission class it did not declare — including a fresh probed `src:` monitor observation — and must refuse by name; `mfg.twin.invalidated` validates against the exact envelope and rejects a missing `class` or `at_seq`; twin never emits `FreshValue`, `t_mono_ns`, `age_ms` or `ttl_ms`; `tier0::registerRows` is driven with an invalid batch to prove atomicity and with an uncovered tuple to prove the totality response is a startup failure; registered rows match refusal codes in both directions; each surviving guard is driven to both pass and fail; `TwinFactBody` and the composed `ProceduralFact` contain no verdict field; the MCP family id is `manufacture` and is OFF by default. |
@@ -1197,7 +1197,7 @@ scope for this design**, and no twin output may raise any device's advertised ca
 the highest stage actually passed. Passing E0-E3 raises **nothing**: it qualifies `simulate` only,
 and only for the declared fidelity id. `execute` remains unadvertised.
 
-Each scenario lives in `fixtures/mfg/twin/e<N>/` with `config.json`, `program.nc`, `actions.json`,
+Each scenario lives in `testdata/fixtures/mfg/twin/e<N>/` with `config.json`, `program.nc`, `actions.json`,
 `expect.json` (refusals, event classes, halt cause, counts) and `hashes.json` keyed by
 `twin_build_fp`.
 

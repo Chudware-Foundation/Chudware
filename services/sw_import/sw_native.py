@@ -21,7 +21,7 @@ Sources, all inside the .sldprt:
     :func:`decode_sketch`), its relations, and at its end the sketch placement: a row-major
     3x3 rotation and a translation (metres) in model space, omitted for the identity.
 
-* The feature provenance of the part's Parasolid body (``vendor/sldprt/chudware_provenance.js``):
+* The feature provenance of the part's Parasolid body (``extern/sldprt/chudware_provenance.js``):
   every face names the feature that made it (``FACE_ID_2001``), with its surface, area and an
   interior point. Feature parameters that the archive does not give directly (an extrusion's
   direction, a pattern's direction, a fillet's edges) are read from the faces each feature made.

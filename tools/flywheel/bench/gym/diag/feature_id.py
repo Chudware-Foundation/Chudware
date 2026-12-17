@@ -14,7 +14,7 @@ from typing import Any
 from services.agent.providers.base import image_part, text_part
 
 _REPO = Path(__file__).resolve().parents[5]
-_RENDER = _REPO / "corpora" / "reveng" / "bracket_fixture" / "render_002.png"
+_RENDER = _REPO / "testdata" / "corpora" / "reveng" / "bracket_fixture" / "render_002.png"
 
 FEATURE_ID_TASKS: list[dict[str, Any]] = [
     {

@@ -216,6 +216,11 @@ _TOOL_CALL_GUIDANCE = (
     "cosmetic is an explicit no-geometry choice and preview is provisional, not a "
     "finished thread. See cad_guide('thread'). "
     "For surface extrusion, depth is required for blind/mid_plane, not through_all. "
+    "For ruled, fill and boundary surfaces, preserve each picked edge's owner_feature "
+    "and select one edge per query. "
+    "For surf_fill and surf_boundary, select one closed loop without gaps or crossings. "
+    "A closed circular edge works alone. Use surf_ruled for two open rails. "
+    "Use g0 for sketches or shared solid edges. G1 needs one supporting face per free edge. "
     "Native surface sweep/loft do not support guide/centerline refs; see cad_guide('surfacing'). "
     "render_views accepts render_part's world-point target with radius; points are "
     "crosshairs, not face queries (cad_guide('gsl')). "
@@ -271,6 +276,9 @@ _LITE_INSTRUCTIONS = (
     "resend add_features with expect_revision=<revision read before the first try> (a landed "
     "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
     "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
+    "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
+    "submit_bug_report; it files a GitHub issue when credentials exist - give the user github.url "
+    "(cad_guide('bug_reports')). "
     "After an engine restart a doc_id can name a different part; writes to it are refused "
     "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
     "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -380,6 +388,9 @@ _FULL_INSTRUCTIONS = (
         "resend add_features with expect_revision=<revision read before the first try> (a landed "
         "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
         "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
+        "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
+        "submit_bug_report; it files a GitHub issue when credentials exist - give the user github.url "
+        "(cad_guide('bug_reports')). "
         "After an engine restart a doc_id can name a different part; writes to it are refused "
         "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
         "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -568,7 +579,9 @@ _FULL_INSTRUCTIONS = (
         "3D SKETCH + SKETCH PREVIEW: sketch3d_path_from_points (one-call routing path) -> "
         "sketch3d_add_constraints -> check_sketch3d (narrated dof/health) -> sketch3d_pipe "
         "(one-call tube along the path) — real engine `sketch3d` doc features (persist with "
-        "the part) that sweeps consume as path/guide; render_sketch/sketch_preview_text "
+        "the part) that sweeps consume as path/guide. Both sweep and surf_sweep also "
+        "accept a single picked edge or curve as path. See cad_guide('sweep'). "
+        "Use render_sketch/sketch_preview_text "
         "to SEE or TEXT-read a 2D sketch before extruding; doc_sketch_contact_sheet for a "
         "multi-view part image + per-sketch health table in one call. "
         "See cad_guide('sketch3d') for the full workflow.\n"
@@ -1155,9 +1168,12 @@ def design_recipe(query: str = "", max_results: int = 3) -> dict:
     return _design_recipe_fn(query=query, max_results=max_results)
 
 # Bug reports (Settings → AI → Tools "Send bug reports"): submit_bug_report lets the
-# agent file a local markdown report (Documents/Chudware/Bug-Reports/) when it hits a
-# tool error that looks like our bug. Self-gates on agent.bug_reports at call time;
-# failure context is auto-captured by agent_turn via services.agent.bugreport_context.
+# agent file a markdown report (Documents/Chudware/Bug-Reports/) when it hits a tool
+# error that looks like our bug, and — given a gh login or token, outside offline /
+# compliance modes and the web demo — the same report as a GitHub issue (or a comment
+# on the open issue with the same fingerprint), services.agent.bugreport_github.
+# Self-gates on agent.bug_reports at call time; failure context is auto-captured by
+# agent_turn via services.agent.bugreport_context.
 from services.mcp.bugreport_tools import register_bugreport_tools
 register_bugreport_tools(_reg.view(mcp, "workspace"))
 # task_list (contracts/agent_events.md §plan_state) — the LIVE plan the copilot's Task

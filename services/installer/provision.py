@@ -6,7 +6,7 @@ can run independent of the source tree. Idempotent and version-stamped: a ready
 runtime is detected and reused without re-installing.
 
 This provisioner installs only a reviewed, complete offline wheelhouse matching
-vendor/python/RUNTIME_WHEELS.lock (prepared by scripts/prepare_runtime_wheels.py) and
+extern/python/RUNTIME_WHEELS.lock (prepared by scripts/prepare_runtime_wheels.py) and
 never consults a package index. Source checkouts without that lock use a plain venv
 instead (scripts/provision_venv.sh, or ``pip install -r requirements.txt``). Release
 installers ship compiled sidecars and do not run this provisioner.
@@ -76,7 +76,7 @@ def _find_repo() -> Path:
 
 REPO = _find_repo()
 REQUIREMENTS = REPO / "requirements.txt"
-WHEEL_LOCK = REPO / "vendor" / "python" / "RUNTIME_WHEELS.lock"
+WHEEL_LOCK = REPO / "extern" / "python" / "RUNTIME_WHEELS.lock"
 # Top-level packages under the staged app/ directory.
 APP_PACKAGES = ("engine",)
 # Canonical ``services.X`` packages used by the worker and packaged tools.
