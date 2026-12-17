@@ -35,6 +35,16 @@ using nlohmann::json;
 
 namespace {
 
+// Informational connection lines. In the browser, stderr surfaces as console.error, so a
+// healthy boot read as a list of errors; there they go to stdout (console.log) instead.
+FILE* infoLog() {
+#ifdef __EMSCRIPTEN__
+    return stdout;
+#else
+    return stderr;
+#endif
+}
+
 chudware_ipc::EngineClient* g_client = nullptr;  // non-null iff daemon mode won
 bool g_daemon = false;
 // True only when daemon mode was WANTED (no explicit CHUDWARE_ENGINE_DAEMON=0)
@@ -285,7 +295,7 @@ void initOnce() {
     auto* c = new chudware_ipc::EngineClient();
     g_client = c;
     g_daemon = true;
-    std::fprintf(stderr, "[engine] WASM daemon mode armed (connect deferred)\n");
+    std::fprintf(infoLog(), "[engine] WASM daemon mode armed (connect deferred)\n");
     return;
 #else
     // Phase-8 flip: daemon mode is the DEFAULT. Only an explicit
@@ -748,7 +758,7 @@ DaemonConnState maintainConnection() {
 #ifndef __EMSCRIPTEN__
         g_nextGuiTry.store(0, std::memory_order_release);
 #endif
-        std::fprintf(stderr, "[engine] daemon reconnected (gen=%llu)\n",
+        std::fprintf(infoLog(), "[engine] daemon reconnected (gen=%llu)\n",
                      (unsigned long long)g_client->reconnectGeneration());
         return DaemonConnState::Connected;
     }
