@@ -20,7 +20,6 @@
 
 #include "util/aicm_handoff.h"
 #include "util/resource_governor.h"
-#include "version_info.h"  // CMake-configured CHUDWARE_HOSTD_BUILD_ID (shared with chudware-hostd)
 
 #include <algorithm>
 #include <array>
@@ -575,10 +574,6 @@ nlohmann::json run_flow_sim(const std::string& doc_id, const std::string& reques
 extern "C" {
 
 CHUDWARE_API const char* chudware_abi_version(void) { return "1"; }
-
-// Same configure_file'd id chudware-hostd embeds (core/hostd/version_info.h.in) —
-// one source of truth, so a matched-build daemon + engine report ONE id.
-CHUDWARE_API const char* chudware_build_id(void) { return CHUDWARE_HOSTD_BUILD_ID; }
 
 CHUDWARE_API void chudware_free(char* s) { std::free(s); }
 // Optional host hook, scoped to a single call on this thread.
@@ -1902,7 +1897,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         }
         if (m == "sim_run_composite") {
             json r = chudware::sim::fea_run_composite(params.at("study"));
-            if (r.value("ok", false)) r["provenance"]["engine_build_id"] = CHUDWARE_HOSTD_BUILD_ID;
+            if (r.value("ok", false)) r["provenance"]["engine_build_id"] = chudware_build_id();
             return emit(std::move(r), out_json, 0);
         }
         if (m == "sim_fea_static") {
@@ -2857,7 +2852,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     r = chudware::sim::run_pipe_flow(shells, p, &chudware::piping::run_loss_1d);
                 }
                 if (r.value("ok", false) && r.contains("provenance"))
-                    r["provenance"]["engine_build_id"] = CHUDWARE_HOSTD_BUILD_ID;
+                    r["provenance"]["engine_build_id"] = chudware_build_id();
                 return emit(std::move(r), out_json, 0);
             }
             if (m == "engine_trim_idle_caches") {
