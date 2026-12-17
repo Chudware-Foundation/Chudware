@@ -125,6 +125,7 @@ def test_dag_run_starts_new_run():
 def test_dag_run_resumes_with_run_id(tmp_path, monkeypatch):
     """A run_id whose checkpoint EXISTS is a resume."""
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))  # the Windows data root
     tools = _build_clients()
     rid = str(uuid.uuid4())
     runs = tmp_path / "Chudware" / "runs"
@@ -147,6 +148,7 @@ def test_dag_run_starts_under_a_run_id_with_no_checkpoint(tmp_path, monkeypatch)
     documented sequence with "Run not found" (live 2026-08-06).
     """
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))  # the Windows data root
     tools = _build_clients()
     with patch("services.dag.executor.run", return_value=_done_result(run_id="mission")) as mock_run, \
          patch("services.dag.executor.resume") as mock_resume:
@@ -182,6 +184,7 @@ def test_dag_run_executor_error_returns_ok_false():
 def test_dag_run_not_found_returns_ok_false(tmp_path, monkeypatch):
     """resume() losing its DB mid-flight is still ok=False, not a crash."""
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))  # the Windows data root
     tools = _build_clients()
     rid = str(uuid.uuid4())
     runs = tmp_path / "Chudware" / "runs"
@@ -415,6 +418,7 @@ def test_actual_fastmcp_dag_run_and_native_schema_do_not_expose_session_authorit
 
     unscoped = bind()
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))  # the Windows data root
     ctx = {"cell": True, "workspace_key": "team:dag/scope", "actor_key": "alice",
            "actor_hex": hashlib.sha256(b"alice").hexdigest()[:32], "right": "editor", "epoch": 1}
     with tenancy.bind_context(ctx):
