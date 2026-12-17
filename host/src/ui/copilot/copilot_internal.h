@@ -309,15 +309,47 @@ const std::string& timelineProseTail(const ChatMsg& m);
 // <cache-read-tokens>" — the timestamp + prompt-cache read of the completion that produced the
 // call). ActivityItem gains no fields — app_state.h stays unchanged. chatActivityCopyText
 // (ui_common) splits the same way so a clipboard copy never carries the raw \x1e marker bytes.
+// What ART's "<kind>\t<path>" lines cannot say about the images rides in an IMG trailer after
+// "\n\x1eIMG\x1e\n", between CAP and ART (so every reader that scans from ART to the end of the
+// detail is unaffected, and a session saved before the trailer existed simply has none):
+//   "+\t<N>"                      N artifacts the event left out (artifacts_omitted)
+//   "i\t<flags>\t<thumb>\t<path>"  one image: flags "n" = the model was sent the path but no
+//                                 pixels (delivered:false), "-" = none; thumb = the bounded
+//                                 per-conversation copy (thumb_path), empty when there is none
 struct ToolRowDetail {
     std::string args;
     std::string err;
     std::string cap;     // CAP trailer: the text the tool returned beside its images
+    std::string imgs;    // IMG trailer: per-image extras + the omitted count
     std::string arts;
     double ts = 0.0;     // META trailer: when the call ran (epoch s); 0 = unknown
     int cacheRead = 0;   // META trailer: tokens the producing completion read from cache
 };
 ToolRowDetail splitToolRowDetail(const std::string& detail);
+
+// The images of one tool row, as the transcript shows them: ART's image lines joined with IMG.
+struct ToolRowImage {
+    std::string path;        // the file the tool reported
+    std::string thumb;       // bounded copy kept with the conversation; shown when `path` is gone
+    bool withheld = false;   // the model was sent the path only, not the pixels
+};
+struct ToolRowEvidence {
+    std::vector<ToolRowImage> images;
+    int omitted = 0;         // artifacts the event did not list
+};
+ToolRowEvidence toolRowEvidence(const ToolRowDetail& detail);
+// The trailer feed.cpp appends for `artifacts` (the event's array) and `omitted`; empty when there
+// is nothing ART does not already say.
+std::string toolRowImageTrailer(const nlohmann::json& artifacts, int omitted);
+// What the timeline drew on the frame before this call: the scripted captures assert on it.
+struct TimelineEvidenceStats {
+    int rowImages = 0;       // thumbnails under the rows that returned them
+    int ownerImages = 0;     // thumbnails a closed Eval / sub-agent card shows for its calls
+    int withheldChips = 0;   // "not shown to the model" chips
+    int moreLines = 0;       // "+N more" lines
+    ImVec2 firstRowImage{};  // screen centre of the first row thumbnail
+};
+TimelineEvidenceStats timelineEvidenceStats();
 
 // "12.3k" / "482" token counts — shared by the tool-row cache chip and the
 // assistant bubble's meta row (both in k-token prompt-cache readouts).

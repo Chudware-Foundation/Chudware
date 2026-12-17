@@ -1404,7 +1404,8 @@ void feedTurnActivity(ChatMsg& m, const std::string& kind, const nlohmann::json&
         // image_caption — the text the tool returned WITH its images (what the agent read beside
         // the pixels) — rides just ahead of ART after "\n\x1eCAP\x1e\n". It precedes ART so the
         // session-artifact scan (conversations.cpp, ART to end of detail) never reads caption
-        // lines as file paths.
+        // lines as file paths. IMG (per-image extras and the count the event left out) rides
+        // between the two for the same reason.
         if (data.contains("artifacts") && data["artifacts"].is_array()) {
             std::string arts;
             int n = 0;
@@ -1429,6 +1430,14 @@ void feedTurnActivity(ChatMsg& m, const std::string& kind, const nlohmann::json&
                     if (!ni.detail.empty()) ni.detail += "\n\x1e" "CAP\x1e\n";
                     else ni.detail = "\x1e" "CAP\x1e\n";
                     ni.detail += caption;
+                }
+                // What ART cannot say about the images (copilot_internal.h: ToolRowDetail).
+                const std::string extras = ui::toolRowImageTrailer(
+                    data["artifacts"], jint(data, "artifacts_omitted"));
+                if (!extras.empty()) {
+                    if (!ni.detail.empty()) ni.detail += "\n\x1e" "IMG\x1e\n";
+                    else ni.detail = "\x1e" "IMG\x1e\n";
+                    ni.detail += extras;
                 }
                 if (!ni.detail.empty()) ni.detail += "\n\x1e" "ART\x1e\n";
                 else ni.detail = "\x1e" "ART\x1e\n";

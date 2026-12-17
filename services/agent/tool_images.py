@@ -14,6 +14,8 @@ accepts, downscaling rather than dropping an image over the provider limits.
 from __future__ import annotations
 
 import base64
+import binascii
+import hashlib
 import io
 import json
 import os
@@ -36,6 +38,13 @@ MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_SOURCE_PIXELS = 20 * 1024 * 1024
 #: Downscaling stops at this edge: vision backends reject images below 200 px.
 MIN_EDGE_PX = 200
+
+#: Transcript copy of an image the chat shows: longest edge and encoded bytes. The copy
+#: is what a reopened chat displays once the render cache has pruned the original.
+TRANSCRIPT_EDGE_PX = 1024
+TRANSCRIPT_BYTES = 256 * 1024
+#: Transcript copies kept per conversation; the oldest go first.
+TRANSCRIPT_DIR_BYTES = 48 * 1024 * 1024
 
 # Formats every vision provider accepts unchanged (PIL format name -> MIME type).
 _MODEL_FORMATS = {
@@ -326,3 +335,148 @@ def _reencode(img: Any, original: tuple[int, int]) -> ModelImage:
         if min(size) <= MIN_EDGE_PX:
             raise ImageUnavailable("image cannot fit the model byte limit at the minimum edge")
         scale *= 0.8
+
+
+def content_image_blocks(result: Any) -> list[dict[str, str]]:
+    """The ``{"type": "image", "data", "mimeType"}`` blocks of an OMP tool result.
+
+    These are the pixels the model receives: a CAD render, or what a runtime tool
+    (``read`` of an image file, a browser screenshot) attached itself.
+    """
+    content = result.get("content") if isinstance(result, Mapping) else None
+    if not isinstance(content, list):
+        return []
+    return [
+        {"data": block["data"], "mime": block["mimeType"]}
+        for block in content
+        if isinstance(block, Mapping)
+        and block.get("type") == "image"
+        and isinstance(block.get("data"), str)
+        and block["data"]
+        and isinstance(block.get("mimeType"), str)
+        and block["mimeType"].startswith("image/")
+    ]
+
+
+def materialize_block(block: Mapping[str, str]) -> str | None:
+    """Write one base64 image content block to the render cache; None when it is not usable."""
+    data = block["data"]
+    if len(data) > 4 * ((MAX_SOURCE_BYTES + 2) // 3):
+        return None
+    try:
+        return materialize(base64.b64decode(data, validate=True), block["mime"])
+    except (binascii.Error, ValueError, ImageUnavailable, OSError):
+        return None
+
+
+def transcript_dir(conversation: str) -> Path:
+    """Where a conversation's transcript image copies live.
+
+    ``<CACHE>/agent_images/<conversation>``: outside ``<CACHE>/renders``, so the render
+    prune never takes them. The directory name is the GUI's session file stem
+    (``chatSessionFileStem``: bytes outside ``[A-Za-z0-9_-]`` become ``_``), which is how
+    the GUI finds and removes it when the conversation is deleted.
+    """
+    from services import paths  # noqa: PLC0415 - alias-aware root, read late
+    from services.agent import request_context  # noqa: PLC0415
+
+    safe = "".join(
+        chr(byte) if byte < 128 and (chr(byte).isalnum() or byte in b"-_") else "_"
+        for byte in conversation.encode("utf-8")
+    )
+    cache = (
+        request_context.actor_state_root() / "cache"
+        if request_context.in_cell()
+        else Path(paths.CACHE)
+    )
+    return cache / "agent_images" / (safe or "c0")
+
+
+def transcript_copy(path: str, conversation: str) -> str | None:
+    """A bounded PNG/JPEG copy of *path* under :func:`transcript_dir`, or None.
+
+    At most :data:`TRANSCRIPT_EDGE_PX` on the longest edge and :data:`TRANSCRIPT_BYTES`
+    encoded. A PNG or JPEG already inside both is copied byte-for-byte; anything else
+    (including WebP, which the GUI cannot decode) is re-encoded. The name is derived
+    from the source path, size and modification time, so the same image is stored
+    once. Never raises: a transcript copy must not fail the event that carries it.
+    """
+    try:
+        raw = read_image_bytes(path)
+        info = os.stat(Path(path).expanduser())
+        folder = transcript_dir(conversation)
+        key = hashlib.sha256(
+            f"{os.path.abspath(path)}|{info.st_size}|{info.st_mtime_ns}".encode()
+        ).hexdigest()[:20]
+        for existing in (folder / f"{key}.png", folder / f"{key}.jpg"):
+            if existing.is_file():
+                return str(existing)
+        data, suffix = _transcript_bytes(raw)
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{key}{suffix}"
+        staging = folder / f"{key}.part"
+        staging.write_bytes(data)
+        os.replace(staging, target)
+        _prune_transcript_dir(folder, target)
+        return str(target)
+    except Exception:  # noqa: BLE001 - see docstring
+        return None
+
+
+def _transcript_bytes(raw: bytes) -> tuple[bytes, str]:
+    from PIL import Image  # noqa: PLC0415
+
+    with Image.open(io.BytesIO(raw)) as img:
+        if img.width * img.height > MAX_SOURCE_PIXELS:
+            raise ImageUnavailable("image exceeds the image source pixel limit")
+        if (
+            img.format in ("PNG", "JPEG")
+            and max(img.size) <= TRANSCRIPT_EDGE_PX
+            and len(raw) <= TRANSCRIPT_BYTES
+        ):
+            return raw, ".png" if img.format == "PNG" else ".jpg"
+        img.load()
+        has_alpha = img.mode in ("RGBA", "LA", "PA") or (
+            img.mode == "P" and "transparency" in img.info
+        )
+        frame = img.convert("RGBA" if has_alpha else "RGB")
+    scale = min(1.0, TRANSCRIPT_EDGE_PX / max(frame.size))
+    while True:
+        size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
+        shot = frame if size == frame.size else frame.resize(size, Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        shot.save(buffer, format="PNG", optimize=True)
+        if buffer.tell() <= TRANSCRIPT_BYTES:
+            return buffer.getvalue(), ".png"
+        # A shaded render or a photo: JPEG on white keeps it legible at a fraction of the PNG.
+        flat = shot
+        if has_alpha:
+            flat = Image.new("RGB", shot.size, (255, 255, 255))
+            flat.paste(shot, mask=shot.getchannel("A"))
+        buffer = io.BytesIO()
+        flat.save(buffer, format="JPEG", quality=82)
+        if buffer.tell() <= TRANSCRIPT_BYTES or max(size) <= 64:
+            return buffer.getvalue(), ".jpg"
+        scale *= 0.8
+
+
+def _prune_transcript_dir(folder: Path, keep: Path) -> None:
+    files = []
+    for entry in folder.iterdir():
+        try:
+            info = entry.stat()
+        except OSError:
+            continue
+        if entry.is_file():
+            files.append((info.st_mtime, info.st_size, entry))
+    total = sum(size for _, size, _ in files)
+    for _, size, entry in sorted(files, key=lambda item: item[0]):
+        if total <= TRANSCRIPT_DIR_BYTES:
+            break
+        if entry == keep:
+            continue
+        try:
+            entry.unlink()
+            total -= size
+        except OSError:
+            pass

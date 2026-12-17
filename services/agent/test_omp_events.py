@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import base64
 import copy
+import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
+from PIL import Image
+
+from services.agent import tool_images
 from services.agent.omp_events import RpcFrameState, map_rpc_frame
 
 CTX = {
@@ -863,6 +871,144 @@ class OmpEventMapperTests(unittest.TestCase):
         )
         self.assertEqual((kind, ended["name"], ended["status"]), ("sub_run", "BoreReview", "done"))
 
+    def test_tool_end_surfaces_every_image_the_model_received(self):
+        def png(color, size=(320, 240)):
+            buffer = io.BytesIO()
+            Image.new("RGB", size, color).save(buffer, format="PNG")
+            return buffer.getvalue()
+
+        def block(data):
+            return {"type": "image", "mimeType": "image/png",
+                    "data": base64.b64encode(data).decode("ascii")}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            written = []
+
+            def materialize(data, mime):
+                target = root / f"materialized-{len(written)}.png"
+                target.write_bytes(data)
+                written.append(str(target))
+                return str(target)
+
+            for patch in (
+                mock.patch.object(tool_images, "materialize", materialize),
+                mock.patch.object(tool_images, "transcript_dir",
+                                  lambda conversation: root / "agent_images" / conversation),
+            ):
+                patch.start()
+                self.addCleanup(patch.stop)
+
+            # A runtime tool that attaches pixels with no path reference (``read`` of an
+            # image file): the row shows them from a file, never from the event.
+            shot = png((10, 120, 200))
+            state = RpcFrameState()
+            _, read = map_rpc_frame({
+                "type": "tool_execution_end", "toolCallId": "read-1", "toolName": "read",
+                "result": {"content": [{"type": "text", "text": "Read image file [image/png]"},
+                                       block(shot)],
+                           "details": {"mediaPath": "C:/x/shot.png"}},
+            }, CTX, state)[0]
+            self.assertEqual(len(read["artifacts"]), 1)
+            shown = read["artifacts"][0]
+            self.assertEqual((shown["kind"], shown["path"]), ("image", written[0]))
+            self.assertEqual(Path(shown["path"]).read_bytes(), shot)
+            self.assertNotIn("delivered", shown)
+            self.assertEqual(Path(shown["thumb_path"]).parent, root / "agent_images" / "session-2")
+            self.assertTrue(Path(shown["thumb_path"]).is_file())
+            self.assertNotIn(block(shot)["data"], json.dumps(read))
+
+            # A render: one reference, one block. Nothing is written twice, and the copy
+            # under the conversation is bounded.
+            render = root / "render.png"
+            render.write_bytes(png((200, 30, 30), (1600, 1200)))
+            details = {"ok": True, "caption": "Iso", "images": [
+                {"kind": "image", "path": str(render), "mime": "image/png"}]}
+            _, top = map_rpc_frame({
+                "type": "tool_execution_end", "toolCallId": "r-1", "toolName": "render_part",
+                "result": {"content": [{"type": "text", "text": "{}"}, block(render.read_bytes())],
+                           "details": details},
+            }, CTX, state)[0]
+            self.assertEqual(len(written), 1)
+            self.assertEqual([item["path"] for item in top["artifacts"]], [str(render)])
+            self.assertNotIn("delivered", top["artifacts"][0])
+            with Image.open(top["artifacts"][0]["thumb_path"]) as copy_image:
+                self.assertEqual(max(copy_image.size), tool_images.TRANSCRIPT_EDGE_PX)
+
+            # The same result with no image block: the model was sent the path only.
+            _, path_only = map_rpc_frame({
+                "type": "tool_execution_end", "toolCallId": "r-2", "toolName": "render_part",
+                "result": {"content": [{"type": "text", "text": "[image not attached]"}],
+                           "details": details},
+            }, CTX, state)[0]
+            self.assertIs(path_only["artifacts"][0]["delivered"], False)
+
+            # A CAD call bridged through Eval has its own row. Eval attaches that call's
+            # image to the cell result; the Eval row does not repeat it.
+            nested = block(render.read_bytes())
+            _, child = map_rpc_frame({
+                "type": "host_tool_end", "toolCallId": "js-render_part-1",
+                "parentToolCallId": "eval-1", "toolName": "render_part",
+                "result": {"content": [{"type": "text", "text": "{}"}, nested], "details": details},
+            }, CTX, state)[0]
+            self.assertEqual([item["path"] for item in child["artifacts"]], [str(render)])
+            _, cell = map_rpc_frame({
+                "type": "tool_execution_end", "toolCallId": "eval-1", "toolName": "eval",
+                "result": {"content": [{"type": "text", "text": "1"}, nested],
+                           "details": {"language": "py", "cells": []}},
+            }, CTX, state)[0]
+            self.assertNotIn("artifacts", cell)
+            self.assertEqual(len(written), 1)
+            # The runtime resizes what it re-attaches, so the bytes differ from the nested
+            # call's: still that call's image, while a picture the cell itself produced
+            # is the Eval row's own.
+            map_rpc_frame({
+                "type": "host_tool_end", "toolCallId": "js-render_part-2",
+                "parentToolCallId": "eval-2", "toolName": "render_part",
+                "result": {"content": [{"type": "text", "text": "{}"}, nested], "details": details},
+            }, CTX, state)
+            plot = png((90, 90, 10))
+            _, resized = map_rpc_frame({
+                "type": "tool_execution_end", "toolCallId": "eval-2", "toolName": "eval",
+                "result": {"content": [{"type": "text", "text": "1"}, block(png((7, 7, 7), (267, 200))),
+                                       block(plot)],
+                           "details": {"language": "js", "cells": []}},
+            }, CTX, state)[0]
+            self.assertEqual([item["path"] for item in resized["artifacts"]], [written[1]])
+            self.assertEqual(Path(written[1]).read_bytes(), plot)
+            written.pop()
+
+            # A bash call whose tool command has a row of its own lists only the images
+            # that row does not show; OMP re-encodes the blocks it attaches.
+            other = root / "section.png"
+            other.write_bytes(png((30, 200, 30)))
+            second = {"ok": True, "images": [{"kind": "image", "path": str(other)}]}
+            map_rpc_frame({
+                "type": "host_tool_end", "toolCallId": "bash-1:cmd:0", "toolName": "render_part",
+                "result": {"content": [{"type": "text", "text": "{}"}, nested], "details": details},
+            }, CTX, state)
+            _, shell = map_rpc_frame({
+                "type": "tool_execution_end", "toolCallId": "bash-1", "toolName": "bash",
+                "result": {"content": [{"type": "text", "text": "{}"}, block(png((1, 2, 3))),
+                                       block(png((4, 5, 6)))],
+                           "details": {"toolCommands": [
+                               {"tool": "render_part", "mode": "execute", "inner": details},
+                               {"tool": "inspect_section", "mode": "execute", "inner": second}]}},
+            }, CTX, state)[0]
+            self.assertEqual([item["path"] for item in shell["artifacts"]], [str(other)])
+            self.assertNotIn("delivered", shell["artifacts"][0])
+            self.assertEqual(len(written), 1)
+
+            # More images than a row carries: the rest are counted, not silently dropped.
+            many = [{"kind": "image", "path": f"/tmp/view-{index}.png"} for index in range(11)]
+            _, sheet = map_rpc_frame({
+                "type": "tool_execution_end", "toolCallId": "r-3", "toolName": "render_views",
+                "result": {"details": {"ok": True, "images": many}},
+            }, {}, state)[0]
+            self.assertEqual(len(sheet["artifacts"]), 8)
+            self.assertEqual(sheet["artifacts_omitted"], 3)
+            self.assertTrue(all(set(item) == {"path", "kind"} for item in sheet["artifacts"]))
+
     def test_tool_end_surfaces_returned_images_as_path_refs(self):
         render_end = {
             "type": "tool_execution_end",
@@ -911,7 +1057,10 @@ class OmpEventMapperTests(unittest.TestCase):
             }
         )
         self.assertFalse(failed["ok"])
-        self.assertIn({"path": "/tmp/c.png", "kind": "image"}, failed["artifacts"])
+        # The result's content holds no image block: the model got the path, not pixels.
+        self.assertIn(
+            {"path": "/tmp/c.png", "kind": "image", "delivered": False}, failed["artifacts"]
+        )
         self.assertEqual(failed["image_caption"], "Section A")
 
         # OMP 19: a bash call records each CAD command's result in toolCommands;
@@ -938,7 +1087,9 @@ class OmpEventMapperTests(unittest.TestCase):
         self.assertEqual(kind, "agent.tool_call")
         self.assertFalse(bash["ok"])
         self.assertEqual(bash["error_preview"], "clash")
-        self.assertIn({"path": "/tmp/c.png", "kind": "image"}, bash["artifacts"])
+        self.assertIn(
+            {"path": "/tmp/c.png", "kind": "image", "delivered": False}, bash["artifacts"]
+        )
         _, plain = one({"type": "tool_execution_end", "toolCallId": "b2", "toolName": "bash",
                         "result": {"content": [], "details": {"toolCommands": []}}})
         self.assertTrue(plain["ok"])
