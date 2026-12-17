@@ -24,6 +24,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,8 +60,18 @@ using nlohmann::json;
 namespace fs = std::filesystem;
 
 namespace {
+// Separate processes can share TEMP. Never reuse or clean up another run's files.
+struct ExportTempDir {
+    fs::path path = fs::temp_directory_path() /
+                    ("cw-asmexp-" + std::to_string(std::random_device{}()));
+
+    ExportTempDir() { REQUIRE(fs::create_directory(path)); }
+    ~ExportTempDir() { std::error_code ec; fs::remove_all(path, ec); }
+};
+
 fs::path tmp(const std::string& name) {
-    return fs::temp_directory_path() / ("chudware_asmexp_" + name);
+    static const ExportTempDir dir;
+    return dir.path / name;
 }
 
 // A just-replaced source can still be under a transient Windows sharing
