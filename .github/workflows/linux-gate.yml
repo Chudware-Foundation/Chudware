@@ -138,6 +138,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Match testbox: give core CTest the CPU count already used by
+          # pytest. CTest still schedules RUN_SERIAL tests alone.
+          CTEST_PARALLEL_LEVEL=$(nproc)
+          export CTEST_PARALLEL_LEVEL
           log="${RUNNER_TEMP}/gate.log"
           status=0
           bash scripts/gate.sh 2>&1 | tee "${log}" || status=${PIPESTATUS[0]}

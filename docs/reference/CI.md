@@ -63,7 +63,12 @@ tool required by the updater HTTPS regression fixture; its libraries alone
 are insufficient. The `gate` profile also installs the RPM and Debian inspection
 tools exercised by the packaging suite.
 
-### Windows test parallelism
+### Test parallelism
+
+The Linux gate sets `CTEST_PARALLEL_LEVEL` to the runner's available CPU
+count for `gate.sh`, matching the existing pytest worker count. The gate
+still runs one suite at a time. CTest can overlap independent tests within
+each suite and respects `RUN_SERIAL`.
 
 Both Windows core CTest runs allow two tests at a time. CTest still runs
 `RUN_SERIAL` tests alone. The suites job also installs the same pytest-xdist
