@@ -21,7 +21,9 @@ def archive(files):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as z:
         for name, content in files.items():
-            z.writestr(name, content)
+            # A fixed timestamp keeps the bytes, and so the parametrize ids, the same in every
+            # pytest-xdist worker; writestr(name, ...) would stamp the current time.
+            z.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), content)
     return stream.getvalue()
 
 
@@ -131,7 +133,7 @@ def setup_model(monkeypatch, tmp_path, files, data=STEP):
     ("model.3mf", archive({"[Content_Types].xml": "<Types/>",
                           "3D/3dmodel.model": "<model><resources/><build/></model>"}), "3mf"),
     ("model.zip", archive({"models/part.step": STEP}), "step"),
-])
+], ids=["step", "stl", "3mf", "zip"])
 def test_acquire_validates_and_classifies_cad(monkeypatch, tmp_path, filename, data, expected):
     setup_model(monkeypatch, tmp_path, [{"id": "7", "name": filename, "fileSize": len(data), "note": "original"}], data)
     out = printables.ADAPTER.acquire({"url": PAGE})
