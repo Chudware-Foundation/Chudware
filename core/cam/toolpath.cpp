@@ -90,6 +90,7 @@ void PathBuilder::feed_to(const Vec2& p, double z) {
     m.kind = MoveKind::Cut;
     m.to = {p.x, p.y, z};
     m.feed = feed_;
+    m.mark = mark_;
     tp_.moves.push_back(m);
     cur_ = m.to;
     at_clear_ = false;
@@ -120,6 +121,7 @@ void PathBuilder::lead(const Path2& pts, double z, double feed) {
         m.kind = MoveKind::Lead;
         m.to = {p.x, p.y, z};
         m.feed = feed > 0 ? feed : feed_;
+        m.mark = mark_;
         tp_.moves.push_back(m);
         cur_ = m.to;
     }

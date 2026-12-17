@@ -27,6 +27,8 @@ public:
     void lead(const Path2& pts, double z, double feed);  // lead-in/out at lead feed
     void dwell(double seconds);
     void set_spindle(int rpm);
+    void set_feed(double feed) { feed_ = feed; }   // cut feed for following feed_to / arc_to
+    void set_mark(bool mark) { mark_ = mark; }     // flag following feed moves as marking
 
     // Cut a closed loop at depth z, optionally with lead-in/out and tabs.
     void cut_loop(const Path2& loop, double z, const Lead& in, const Lead& out,
@@ -51,6 +53,7 @@ private:
     Heights h_;
     double feed_, plunge_, rapid_;
     int rpm_ = 0;
+    bool mark_ = false;
     Vec3 cur_{0, 0, 1e9};  // unknown until first move
     bool at_clear_ = false;
 };

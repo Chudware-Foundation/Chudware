@@ -466,6 +466,7 @@ json Move::to_json() const {
     if (feed > 0) j["feed"] = feed;
     if (spindle_rpm > 0) j["rpm"] = spindle_rpm;
     if (dwell_s > 0) j["dwell_s"] = dwell_s;
+    if (mark) j["mark"] = true;
     return j;
 }
 Move Move::from_json(const json& j) {
@@ -477,6 +478,7 @@ Move Move::from_json(const json& j) {
     m.feed = num(j.value("feed", json(0.0)));
     m.spindle_rpm = j.value("rpm", 0);
     m.dwell_s = num(j.value("dwell_s", json(0.0)));
+    m.mark = j.value("mark", false);
     return m;
 }
 json Toolpath::to_json() const {

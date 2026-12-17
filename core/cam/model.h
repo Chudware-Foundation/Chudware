@@ -359,6 +359,7 @@ struct Move {
     double feed = 0;         // mm/min (0 for Rapid/Dwell/ToolChange)
     int spindle_rpm = 0;     // 0 = unchanged from prior state
     double dwell_s = 0;      // Dwell seconds
+    bool mark = false;       // cut head: marking/etch pass (marking tool / reduced power)
 
     json to_json() const;
     static Move from_json(const json&);
