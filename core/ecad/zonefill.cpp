@@ -84,26 +84,7 @@ std::vector<Shape> layer_shapes(const json& board, const std::string& layer) {
 }
 
 double point_to_shape_dist(double px, double py, const Shape& s) {
-    if (s.kind == "circle")
-        return std::max(std::hypot(px - s.center.first, py - s.center.second) - s.margin, 0.0);
-    if (s.kind == "box") {
-        double dx = std::max(std::abs(px - s.center.first) - s.half.first, 0.0);
-        double dy = std::max(std::abs(py - s.center.second) - s.half.second, 0.0);
-        return std::hypot(dx, dy);
-    }
-    // seg: point to centreline minus half-width
-    double ax = s.p1.first, ay = s.p1.second, bx = s.p2.first, by = s.p2.second;
-    double dx = bx - ax, dy = by - ay;
-    double dd = dx * dx + dy * dy;
-    double d;
-    if (dd <= 1e-9) {
-        d = std::hypot(px - ax, py - ay);
-    } else {
-        double t = ((px - ax) * dx + (py - ay) * dy) / dd;
-        t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
-        d = std::hypot(px - (ax + t * dx), py - (ay + t * dy));
-    }
-    return std::max(d - s.margin, 0.0);
+    return point_shape_distance(s, {px, py});
 }
 
 struct CellRange {
@@ -137,7 +118,7 @@ CellRect clearance_cells(const Shape& s, double req, const std::vector<double>& 
     const CellRect all{{0, static_cast<int>(cy.size())}, {0, static_cast<int>(cx.size())}};
     if (!std::isfinite(req)) return all;
     double x0, y0, x1, y1;
-    if (s.kind == "circle" || s.kind == "box") {
+    if (s.kind == "circle" || s.kind == "poly") {
         if (!std::isfinite(s.center.first) || !std::isfinite(s.center.second)) return all;
         double hx, hy;
         if (s.kind == "circle") {
@@ -636,6 +617,14 @@ json fill_zone(const json& board, const json& zone, double resolution) {
         for (int r = cells.rows.begin; r < cells.rows.end; ++r)
             for (int c = cells.cols.begin; c < cells.cols.end; ++c)
                 if (mask[r][c] && point_to_shape_dist(cx[c], cy[r], s) < req) mask[r][c] = false;
+    }
+
+    // KiCad rule areas that do not allow copper pours on this layer
+    for (const Keepout& area : keepout_areas(board)) {
+        if (!area.pour || !area.layers.count(layer)) continue;
+        json ring = json::array();
+        for (const auto& [x, y] : area.polygon) ring.push_back(json::array({x, y}));
+        carve_pour(mask, cx, cy, res, ring, 0.0);
     }
 
     if (board.contains("zones") && board["zones"].is_array()) {

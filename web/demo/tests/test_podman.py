@@ -95,7 +95,7 @@ def test_run_args_env_labels_and_no_secrets(tmp_path):
 
 def test_run_args_follow_configuration(tmp_path):
     cfg = make_cfg(tmp_path, cpus="1.5", memory="2g", pasta_options=("--ipv4-only",),
-                   extra_security_opts=("apparmor=chudware-selfhost",), image="ghcr.io/hunter-124/chudware-web:sha-1")
+                   extra_security_opts=("apparmor=chudware-selfhost",), image="ghcr.io/chudware-foundation/chudware-web:sha-1")
     args = build_run_args(cfg, spec(tmp_path))
     opts = pairs(args)
     assert opts["--cpus"] == ["1.5"] and opts["--memory"] == ["2g"] and opts["--memory-swap"] == ["2g"]

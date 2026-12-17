@@ -13,7 +13,7 @@ anything they build stays editable.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Hunter-124/Chudware/releases/latest">Download</a> ·
+  <a href="https://github.com/Chudware-Foundation/Chudware/releases/latest">Download</a> ·
   <a href="https://chudware.com">Website</a> ·
   <a href="https://chudware.com/gallery">Gallery</a> ·
   <a href="docs/README.md">Docs</a>
@@ -72,7 +72,7 @@ such as CalculiX, OpenFOAM and KiCad only ever run as separate processes.
 ## Get it
 
 Windows and Linux installers are on the
-[latest release](https://github.com/Hunter-124/Chudware/releases/latest). There's no macOS
+[latest release](https://github.com/Chudware-Foundation/Chudware/releases/latest). There's no macOS
 release yet.
 
 To build from source on Fedora (for other platforms see the
@@ -80,7 +80,7 @@ To build from source on Fedora (for other platforms see the
 [CMake presets](CMakePresets.json)):
 
 ```bash
-git clone https://github.com/Hunter-124/Chudware.git && cd Chudware
+git clone https://github.com/Chudware-Foundation/Chudware.git && cd Chudware
 sudo .github/scripts/install-fedora-deps.sh
 PYTHON=python3.13 scripts/provision_venv.sh pytest
 cmake -S core -B core/build-occt-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON

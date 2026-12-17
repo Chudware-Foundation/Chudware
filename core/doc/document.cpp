@@ -17,6 +17,7 @@
 // error status, never a crash — the compile_document never-raises contract.
 
 #include "doc/document.h"
+#include "materials/materials.h"  // apply_material_appearance: a material's default look
 #include "doc/native_policy.h"
 #include "doc/scad.h"
 
@@ -34,6 +35,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <set>
@@ -616,7 +618,8 @@ std::vector<uint64_t> cc_chain(const json& doc, const json& features, const json
 }
 
 // Full-result key: the chain tail folded with the doc's body + face appearances (they
-// bake into the post-loop AICM colors only).
+// bake into the post-loop AICM colors only), and the physical materials whose default look
+// bakes there too (apply_doc_appearance).
 uint64_t cc_full_key(const json& doc, uint64_t chain_tail) {
     uint64_t key = cc_fnv1a(
         doc.contains("appearances") ? doc["appearances"].dump() : std::string(),
@@ -624,6 +627,9 @@ uint64_t cc_full_key(const json& doc, uint64_t chain_tail) {
                  chain_tail));
     if (doc.contains("rollback_after") && !doc["rollback_after"].is_null())
         key = cc_fnv1a(doc["rollback_after"].dump(), key);
+    for (const char* field : {"material", "body_materials"})
+        if (doc.contains(field) && !doc[field].is_null())
+            key = cc_fnv1a(std::string(field) + doc[field].dump(), key);
     return key;
 }
 
@@ -2445,8 +2451,49 @@ json config_effective_features(const json& features, const json* config) {
     return out;
 }
 
+bool apply_material_appearance(const std::string& key, float color[3], float& metallic,
+                               float& roughness) {
+    if (key.empty()) return false;
+    // One registry lookup per key per process: every compile asks once per body.
+    static std::mutex mu;
+    static std::map<std::string, json> looks;
+    json look;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        auto it = looks.find(key);
+        if (it == looks.end())
+            it = looks.emplace(key, ::chudware::materials::appearance(key)).first;
+        look = it->second;
+    }
+    if (!look.is_object() || !look.contains("color") || !look["color"].is_array() ||
+        look["color"].size() != 3)
+        return false;
+    auto c01 = [](double x) { return (float)(x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x)); };
+    for (int i = 0; i < 3; ++i)
+        if (look["color"][i].is_number()) color[i] = c01(look["color"][i].get<double>());
+    if (look.contains("metallic") && look["metallic"].is_number())
+        metallic = c01(look["metallic"].get<double>());
+    if (look.contains("roughness") && look["roughness"].is_number())
+        roughness = c01(look["roughness"].get<double>());
+    return true;
+}
+
 void apply_doc_appearance(const json& doc, uint32_t body_num,
                           float color[3], float& metallic, float& roughness) {
+    if (doc.value("schema", std::string()) != "aicad.asm/1") {
+        // The body's physical material sets its default look. The template placeholder
+        // (alu_6061 marked default, nobody chose it) keeps the neutral default instead.
+        const std::string id = "b" + std::to_string(body_num);
+        const bool overridden = doc.contains("body_materials") &&
+                                doc["body_materials"].is_object() &&
+                                doc["body_materials"].contains(id);
+        const bool placeholder = !overridden && doc.contains("material") &&
+                                 doc["material"].is_object() &&
+                                 doc["material"].value("default", false);
+        if (!placeholder)
+            apply_material_appearance(doc_body_material_key(doc, body_num), color, metallic,
+                                      roughness);
+    }
     if (!doc.contains("appearances") || !doc["appearances"].is_object()) return;
     const json& ap = doc["appearances"];
     const std::string key = "b" + std::to_string(body_num);
@@ -11576,7 +11623,6 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     bool has_encoded_body = false;
     const float color[3] = {0.71f, 0.76f, 0.82f};  // default dielectric grey
     uint32_t body_num = 1;
-    const bool has_appearances = doc.contains("appearances") && doc["appearances"].is_object();
     // Per-TShape stats cache: volume/area/face-count/edge-count are geometry-only (location-
     // invariant), so instanced bodies that SHARE a TShape (e.g. the 4 wheels) compute the
     // mass props ONCE. Keyed by (TShape*, is_surface) so a surface vs solid use of the same
@@ -11624,7 +11670,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             // doc["appearances"]["b<body_num>"] overrides.
             float bcolor[3] = {color[0], color[1], color[2]};
             float bmetal = 0.0f, brough = 0.5f;
-            if (has_appearances) apply_doc_appearance(doc, body_num, bcolor, bmetal, brough);
+            apply_doc_appearance(doc, body_num, bcolor, bmetal, brough);
 
             auto kit = body_kinds.find(sid);
             const std::string kind = (kit != body_kinds.end()) ? kit->second : std::string("solid");
@@ -13115,7 +13161,6 @@ void tessellate_solved_bodies(const json& doc, CompileResult& r, ::geom::Display
     if (tessellate) ::geom::tess_timing_reset();
     std::vector<aicm::AicmBody> bodies;
     const float color[3] = {0.71f, 0.76f, 0.82f};  // default dielectric grey (as compile)
-    const bool has_appearances = doc.contains("appearances") && doc["appearances"].is_object();
     r.volume = 0.0;
     for (std::size_t i = 0; i < r.shapes.size(); ++i) {
         const TopoDS_Shape& shape = r.shapes[i];
@@ -13125,7 +13170,7 @@ void tessellate_solved_bodies(const json& doc, CompileResult& r, ::geom::Display
         if (tessellate) {
             float bcolor[3] = {color[0], color[1], color[2]};
             float bmetal = 0.0f, brough = 0.5f;
-            if (has_appearances) apply_doc_appearance(doc, body_num, bcolor, bmetal, brough);
+            apply_doc_appearance(doc, body_num, bcolor, bmetal, brough);
             const ::geom::DisplayDeflections defl = ::geom::display_deflections(quality, shape);
             aicm::AicmBody b = ::geom::tessellate_body(shape, body_num, bi.name, bcolor,
                                                        defl.lin, defl.ang, bmetal, brough);

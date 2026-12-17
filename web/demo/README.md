@@ -33,8 +33,8 @@ stranger.
   their container. `/state/actors` is the agent's per-actor state: the conversation
   transcripts a resumed chat continues, and bug reports saved under the actor's home. The same cookie
   resumes the same workspace in a fresh container, across sleeps, restarts and upgrades.
-  Per-workspace cap 1 GiB (over it the workspace is slept, not deleted) and a 20 GiB total
-  cap on brand-new workspaces (returning ones always reopen); see `config.example.env`.
+  Per-workspace cap 1 GiB on the visitor's own files and a 20 GiB total cap on brand-new
+  workspaces (returning ones always reopen); see `config.example.env` and *Storage* below.
   Only the visitor (`POST /demo/workspace/delete`) or the admin can ever delete one, and
   there is no automatic expiry: files are kept until then.
 * **Moving a workspace.** `POST /demo/workspace/link` (the waiting page's *Open in another
@@ -65,7 +65,8 @@ stranger.
 | Admission | When a slot frees, the head is admitted: container started, `/healthz` awaited (90 s) → `active`; on failure the entry ends as `start_failed`, everything is cleaned up and the next visitor is admitted. |
 | Capacity guard | Admission is refused while host `MemAvailable` < 4 GiB or free disk on podman's storage < 3 GiB (sessions still *starting* count 1 GiB each against the floor). The visitor stays queued with `note: "capacity"`; an unreadable probe fails closed. |
 | Activity | Proxied HTTP requests and client-to-server WebSocket frames count; `/healthz`, `GET /workspace/list` (the app's file explorer re-lists open folders on its own every few seconds), `/demo/status` polls and pings do not. Any periodic background traffic from the app therefore keeps a session from idling. There is no other time limit. |
-| Sleep | Checked every second. Idle/ended/quota-exceeded sessions lose their container and become `sleeping` (workspace on disk, resumable). Every 15 s the front door also reconciles with podman: a session whose container died sleeps as `container_exited`, and any untracked `chudware-demo-*` container is removed. Workspace sizes are re-checked every 60 s against the 1 GiB cap. |
+| Sleep | Checked every second. Idle/ended sessions lose their container and become `sleeping` (workspace on disk, resumable). Every 15 s the front door also reconciles with podman: a session whose container died sleeps as `container_exited`, and any untracked `chudware-demo-*` container is removed. Storage is re-measured every 60 s (and 2 s after a proxied write or delete); see *Storage*. |
+| Storage | `storage.py` (run under `podman unshare`) splits a workspace into the visitor's files and Chudware's regenerable state under `actors/<actor>/`: `tmp` and `run` (scratch, solver caches; wiped before every container start, so they never outlive a session), `cache` and `home/.omp` (LRU-pruned), `data/<owner>/sim_jobs` (the sim job spool, compacted by `services/sim/jobs.py` to the newest few jobs plus result summaries) and stale per-turn agent directories. Internal state is pruned to `WORKSPACE_INTERNAL_MIB` (512) and only what pruning cannot remove beyond that is charged. Charged bytes against the 1 GiB quota: from 80% the app shows a storage strip and every model request carries a short storage note for the agent; at the quota `POST /workspace/{upload,mkdir,copy,scad-export}` answer `507 storage_full` while reading, downloading, renaming and deleting keep working; past the quota by `WORKSPACE_OVERDRAFT_MIB` (256) the AI lane answers `507 workspace_storage_full` too. Storage never ends a running agent turn and never locks a visitor out: only a workspace still growing past `WORKSPACE_CEILING_MIB` (2 GiB) sleeps (`quota_exceeded`), once no model call came for 2 minutes, and resuming it always works (it may grow by the overdraft from where it resumed before that applies again). |
 | Graceful stop | `systemctl stop` sleeps every session (so no container outlives its reaper); workspaces stay on disk. |
 | Crash / SIGKILL | On the next start, labelled running containers whose labels are complete, whose host directory exists and that pass a health probe are **adopted** (usage counters restored from the workspace); everything else is removed. Adoption requires a persistent `CHUDWARE_DEMO_COOKIE_KEY` (otherwise nobody could reclaim a session, so containers are removed — their workspaces still survive as sleeping). |
 
@@ -91,7 +92,8 @@ Proxied to an **admitted** visitor's container only: `/app`, `/app/*`, `/engine`
  "eta_seconds":int|null,"idle_expires_at":epoch|null,"hard_expires_at":null,"warn":bool,
  "note":null|"capacity"|"storage"|"idle"|"ended"|"admin_ended"|"taken_over"|"quota_exceeded"|"queue_timeout"|"start_failed"|"container_exited"|"shutdown",
  "active_sessions":int,"max_sessions":int,"free_ai_available":bool,"claude_available":bool,
- "has_workspace":bool,"workspace_bytes":int,"last_seen_at":epoch|null}
+ "has_workspace":bool,"workspace_bytes":int,"last_seen_at":epoch|null,
+ "storage":null|{"state":"ok|warn|full|over","used_bytes":int,"quota_bytes":int,"warn_bytes":int,"internal_bytes":int}}
 ```
 
 The first seven keys are the cross-slice contract (`hard_expires_at` is retained, always
@@ -99,7 +101,9 @@ null: there is no hard deadline). Additions: `note` (why a session slept, or
 `capacity`/`storage` while admission is held), the session counts, `free_ai_available`
 (true when some free model is routable: through NVIDIA, or through OpenRouter while its
 daily allowance is not spent), `claude_available` (true when a Claude key is configured
-and neither the daily nor the monthly USD budget is spent), the workspace fields, and the
+and neither the daily nor the monthly USD budget is spent), the workspace fields
+(`workspace_bytes` and `storage.used_bytes` are the charged bytes; `storage` is present
+while starting, active or sleeping), and the
 states `sleeping` (container stopped, files on disk; `POST /demo/join` resumes) and
 `none`, returned only to a caller without a valid cookie (an in-app caller whose session
 no longer exists gets `expired`). `?wait=N` (clamped to 25)

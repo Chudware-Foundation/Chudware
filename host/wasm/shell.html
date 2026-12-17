@@ -1095,20 +1095,40 @@
         };
       }
 
-      // ---- banner: only in the last minutes before an idle sleep ----
+      // ---- banner: only in the last minutes before an idle sleep, or near the storage cap ----
       // The front door sets warn when the idle deadline is close (no input from the
       // visitor and no running agent turn). The strip asks "still there?" with a
       // Keep-working button and the workspace download; any input dismisses it too.
+      // From 80% of the storage cap it says how full the workspace is; at the cap new
+      // files are refused (reading, downloading and deleting keep working).
       // Otherwise it stays hidden: there is no countdown over normal work.
+      function gib(bytes) {
+        return bytes >= 1073741824 ? (bytes / 1073741824).toFixed(2) + ' GiB'
+                                   : Math.round(bytes / 1048576) + ' MiB';
+      }
+      function storageText() {
+        var st = state && state.state === 'active' ? state.storage : null;
+        if (!st || (st.state !== 'warn' && st.state !== 'full' && st.state !== 'over')) return '';
+        var used = gib(st.used_bytes || 0) + ' of ' + gib(st.quota_bytes || 0);
+        if (st.state === 'warn')
+          return 'Storage: ' + used + ' used. Delete or download files you no longer need.';
+        return 'Storage full (' + used + '). New files can\u2019t be saved'
+          + (st.state === 'over' ? ' and the AI is paused' : '')
+          + ' until you delete some; downloading and deleting still work.';
+      }
       function render() {
         if (finished) return;
         var show = !!(state && state.state === 'active' && state.warn && state.idle_expires_at);
-        if (!show && !downloading && !downloadNote) {
+        var storage = storageText();
+        if (!show && !downloading && !downloadNote && !storage) {
           document.documentElement.style.setProperty('--demo-banner-h', '0px');
           banner.classList.remove('visible', 'warn', 'critical');
           return;
         }
-        if (show) {
+        if (!show && !downloadNote && storage) {
+          msgEl.textContent = storage;
+          banner.classList.toggle('critical', state.storage.state !== 'warn');
+        } else if (show) {
           var left = state.idle_expires_at - (Date.now() / 1000 + clockOffset);
           var minutes = Math.max(1, Math.ceil(left / 60));
           msgEl.textContent = downloadNote || ('Still there? This workspace goes to sleep in '
@@ -1153,8 +1173,9 @@
           'The demo was started in another browser on your network, and only one session per '
           + 'network runs at a time. Files you saved here are kept with this browser.',
           'Use the demo here instead'],
-        quota_exceeded: ['Workspace asleep \u2014 over its 1 GiB storage cap',
-          'Your saved files are kept. Resume it to delete or download files and get back under the cap.',
+        quota_exceeded: ['Workspace asleep \u2014 far over its storage cap',
+          'Your saved files are kept. Resume it: it stays open so you can download or delete '
+          + 'files and get back under the cap.',
           'Resume my workspace'],
         admin_ended: ['Workspace asleep \u2014 your saved files are kept',
           'The operator put this workspace to sleep. Resume it to keep working.', 'Resume my workspace'],

@@ -4040,3 +4040,23 @@ is applied as given. `run_fea_thermal` accepts `mesh_size_mm` and `min_size_mm` 
 `run_fea_static` semantics (study `target_size_mm` / `min_size_mm`; `mesh_size_mm` is
 mutually exclusive with a non-default `mesh_fineness`), and stamps each load faceset with
 its `selector`.
+
+## Unweighed bodies and material appearance (append-only, 2026-12-17)
+
+`eval_mass` accepts `unknown_density: "exclude"`. Without an explicit `density_g_cm3`, a
+body with no material, or a key without a registry density, is then not weighed instead of
+being weighed as 7.85 g/cm^3: its `material` is `{density_g_cm3: null, source: "none",
+key?, unresolved_key?}`, its row has `weighed: false` and null `mass_g`, `inertia`,
+`principal_moments` and `principal_axes`. Totals (`mass_g`, `com`, `inertia`, principal
+values) cover the weighed bodies only, `volume_mm3` still counts every body,
+`weighed_volume_mm3` counts the weighed ones, `mass_complete: false`, and `unweighed` lists
+`{body_id, volume_mm3, key?, component?}`. With no weighed body `mass_g` is null and `com`,
+`inertia` and the principal values are absent. A single-body result keeps its geometric
+`com`. Omitted (or any other value) keeps the 7.85 `default` behaviour. MCP `measure_part`
+always sends `exclude`.
+
+An assembly component whose material keys cannot be paired one-to-one with its solids is
+weighed with its key when all its bodies share one; before, it always fell to the default.
+
+`material_appearance {name}` → `{ok, result: {color, metallic, roughness, family} | null}`
+(doc_ops §40), read scope like the other `material_*` methods.

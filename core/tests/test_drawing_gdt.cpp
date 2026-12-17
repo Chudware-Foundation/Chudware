@@ -2308,7 +2308,15 @@ TEST_CASE("A long title wraps onto two lines; one that still cannot fit is repor
 // A section through a filleted hub. The fillet's boolean leaves the section's curved edges
 // meeting within their vertex tolerance rather than exactly; the polygon builder required
 // 1e-6 and reported the wires as unconnected (a crank arm's sections came back empty).
-TEST_CASE("A section through a filleted hub keeps its section faces") {
+// A production build fillets only in a worker verified against the signed install manifest,
+// which a build tree lacks (see the release DISABLED list in core/CMakeLists.txt).
+#if defined(CHUDWARE_DEVELOPER_BUILD)
+constexpr bool kFilletsInBuildTree = true;
+#else
+constexpr bool kFilletsInBuildTree = false;
+#endif
+TEST_CASE("A section through a filleted hub keeps its section faces" *
+          doctest::skip(!kFilletsInBuildTree)) {
     const std::string src = doc::doc_new("part", "FilletedHub").at("doc_id").get<std::string>();
     const json features = json::parse(R"([
         {"id":"f1","name":"ArmProfile","type":"sketch","refs":{"plane":"plane.top"},
