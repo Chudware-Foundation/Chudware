@@ -2212,6 +2212,34 @@ def _is_recovery_path(path: str) -> bool:
     return any(resolved.is_relative_to(root.resolve()) for root in roots)
 
 
+# Scratch copies (import_part(copy=True), e.g. a variant to try an FEA setup on) never
+# get a harness-chosen file in the user's workspace: live 2026-12-17 (web demo) each one
+# left a stray .step+ in /work. Keyed by trusted owner, like every other per-doc registry.
+_SCRATCH_DOCS: set = set()
+
+
+def _scratch_key(doc_id: str) -> tuple:
+    try:
+        owner = owner_key()
+    except Exception:  # noqa: BLE001 — a missing cell envelope is checked elsewhere
+        owner = None
+    return owner, doc_id
+
+
+def mark_scratch_doc(doc_id: Optional[str]) -> None:
+    if doc_id:
+        _SCRATCH_DOCS.add(_scratch_key(doc_id))
+
+
+def forget_scratch_doc(doc_id: Optional[str]) -> None:
+    if doc_id:
+        _SCRATCH_DOCS.discard(_scratch_key(doc_id))
+
+
+def is_scratch_doc(doc_id: Optional[str]) -> bool:
+    return bool(doc_id) and _scratch_key(doc_id) in _SCRATCH_DOCS
+
+
 def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional[str]:
     """Refresh the doc's real native deliverable, or choose its first project path.
 
@@ -2243,6 +2271,10 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
                         detail={"doc_id": doc_id})
     current = _native_deliverable_path(entry)
     chosen_by_harness = False
+    if not current and is_scratch_doc(doc_id):
+        raise CoreError("Scratch copy: not saved into the workspace. save_part(path=...) keeps "
+                        "it; close_part discards it.", code="scratch_not_persisted",
+                        detail={"doc_id": doc_id})
     if current:
         path = Path(current)
     elif root:
@@ -2301,6 +2333,9 @@ def persist_result(doc_id: str, out: dict, name: Optional[str] = None) -> None:
         out["persisted"] = True
     except Exception as exc:  # noqa: BLE001
         out["persisted"] = False
+        if getattr(exc, "code", None) == "scratch_not_persisted":
+            out["scratch"] = True
+            return
         out["persist_error"] = {
             "code": getattr(exc, "code", None) or "save_failed",
             "message": str(exc),
@@ -2765,6 +2800,9 @@ def save_touched_docs(run_id=None) -> dict:
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == "human_dirty":
                 out["skipped_human_edits"].append(item)
+            elif getattr(exc, "code", None) == "scratch_not_persisted":
+                out["skipped"].append({**item, "reason": "scratch"})
+                retire(did)
             else:
                 code = getattr(exc, "code", None) or "save_failed"
                 if code in ("document_not_found", "doc_not_found", "not_found"):
