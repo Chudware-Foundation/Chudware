@@ -640,6 +640,10 @@ TRUE-ASSEMBLY WORKFLOW
      starting the next.
   2. new_assembly("motor_mount") once a saved base exists; add each component
      and its mates as the part becomes available, not after all parts are done.
+     An open assembly of exactly that name is resumed. Any other name is a new
+     document: "motor_mount_v2" next to an open "motor_mount" creates the new file
+     and reports the original as `earlier_version`; to revise the original instead,
+     keep its name and edit it in place (plm_timeline / plm_rollback).
   3. asm_add_component(path, fixed=True) grounds the base (first defaults fixed);
      add other saved parts as they arrive. `at` gives only a starting pose for
      the solver, never a substitute for mates on moving/fixed interfaces.
@@ -665,7 +669,11 @@ TRUE-ASSEMBLY WORKFLOW
        direction. For planar distance, normal · (point_b − point_a) = sign × value:
        sign is +1 for "aligned", −1 for "anti"; normal is the first planar reference's
        normal, or the second if the first is not planar. Example: a left-face normal −X
-       with b displaced +30 mm requires value=30 and align="anti". Inspect returned
+       with b displaced +30 mm requires value=30 and align="anti". A cylinder's axis
+       sense follows how it was modelled, not which way a boss or bore faces, so leave
+       align out of a concentric (or axis-to-axis coincident) mate: the engine takes the
+       branch nearest the current poses, so a boss seated in a hole is not turned over,
+       and reports it (align, align_chosen); asm_edit_mate align flips it. Inspect returned
        reference directions and signed-distance branch; queries and candidates are in
        source-part coordinates, while solved placements are in the assembly frame.
      SEATING PATTERNS (what a person clicks in SolidWorks):
@@ -680,9 +688,15 @@ TRUE-ASSEMBLY WORKFLOW
        pockets and horn-to-link interfaces use coincident/concentric/lock.
   5. asm_mate solves after each add (solve=True default) — or call solve_mates() explicitly.
      Read the new mate's satisfaction status, residual/tolerance, total and omitted
-     counts; rank/DOF alone does not prove satisfaction. An unresolved changed source
-     reference reports source-frame candidates as suggestions, not automatic remaps;
-     inspect and explicitly choose, never guess. Physical body_count counts solids while
+     counts; rank/DOF alone does not prove satisfaction. After a source part changes,
+     a mate face whose SID still names exactly one face on the same plane (or the same
+     cylinder axis and radius) is accepted when its area changed by at most 10% (a
+     blend or chamfer trimmed it): the mate reports reference_drift and the solve stores
+     the face's current fingerprint. A bigger change leaves the mate unresolved with
+     needs_review and the old/new area; check the face, then re-issue the ref with
+     asm_edit_mate. Any other unresolved changed source reference reports
+     source-frame candidates as suggestions, not automatic remaps; inspect and choose,
+     never guess. Physical body_count counts solids while
      logical_member_count counts compiled members.
   6. VALIDATE: describe_assembly() (world bboxes + solve status), check_interference()
      (clashes + tightest clearances; min_clearance_mm flags too-tight fits), interface_check

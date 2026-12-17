@@ -62,9 +62,7 @@ from .cad_common import (
     durable_job_snapshot,
     _solve_sync_or_handoff,
     _start_job,
-    _strip_version_suffix,
     _unpublish,
-    _version_series_base,
     _write_diff,
     is_geom_query,
     claim_process_doc,
@@ -8383,8 +8381,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             base = base.rsplit(".", 1)[0]
         return base.strip().casefold()
 
-    def _resumed_reply(entry: dict, name: str, *, by_stem: str = "",
-                       version_of: str = "") -> dict:
+    def _resumed_reply(entry: dict, name: str, *, by_stem: str = "") -> dict:
         """The new_part reply for a document RESUMED instead of minted.
 
         `entry` is either the engine's doc_new(resume_if_open=True) reply or a doc_list
@@ -8393,7 +8390,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         silently is what produced twelve "boss added no material (it is buried inside the
         body)" failures, so the count always travels."""
         did = entry["doc_id"]
-        # Path-stem/version resumes may only have read doc_list, and a cached
+        # Path-stem resumes may only have read doc_list, and a cached
         # volume can skip every later engine call. Claim the selected doc now.
         cb.lease_document(did)
         cb.note_doc_identity(did, entry.get("name"), entry)
@@ -8419,24 +8416,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 f'resumed the open part imported from "{src}" (doc_id={did}), '
                 f'whose file stem is "{name}", instead of minting a duplicate '
                 f"document" + carries)
-        elif version_of:
-            # The user's own report: nine `_v3…_v11` tabs for one holster, offered back
-            # as "parts potentially lost" on the next launch. A bumped version suffix is
-            # a REVISION of the design, and this product keeps revisions in history, not
-            # in extra documents — so say what happened and where the old state went.
-            actual = out["name"]
-            out["resumed_by"] = "version_series"
-            out["version_series"] = version_of
-            out["requested_name"] = name
-            out["note"] = (
-                f'"{name}" is the next VERSION of the open part "{actual}" '
-                f'(doc_id={did}), not a separate part — resumed it so the design stays '
-                f"ONE document, ONE file and ONE version history. Edit it IN PLACE; the "
-                f"state before this call is already checkpointed (plm_timeline lists the "
-                f"history, plm_rollback returns to an earlier point). Keep calling this "
-                f'part "{actual}" — do NOT bump the name again. Only call '
-                f"new_part(fresh=True) if you genuinely need a second variant to exist "
-                f"ALONGSIDE this one." + carries)
         else:
             others = [str(o) for o in (entry.get("duplicate_doc_ids") or [])]
             if others:
@@ -8563,17 +8542,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             `doc_id=` to a modeling tool to work in a specific one. The decision is made
             INSIDE doc_new (resume_if_open), under the engine's mint lock — two callers
             racing on the same name get one document, not two.
-          * NO name match, but the name is the NEXT VERSION of an open part — "bracket_v4"
-            when "bracket" or "bracket_v3" is open and built -> resume THAT part; the reply
-            carries `resumed_by="version_series"`. A version bump is a REVISION of one
-            design, and revisions live in this product's version history (plm_timeline /
-            plm_rollback), never in extra documents: keep using the name the reply hands
-            back and edit the part in place. (Live 2026-08-05: one bracket request left
-            NINE tabs — bracket_v3 through _v11 — nine .step+ files in the
-            user's project folder, nine separate PLM items, and nine rows in the next
-            launch's "Recover unsaved parts?" prompt.) An explicit token is required:
-            "_v4"/"-rev2"/" gen3" are versions; a trailing bare number is not, because
-            "PN-1235" is a different part from "PN-1234".
+          * Any OTHER name is a NEW document under exactly that name. "bracket_v4"
+            while "bracket" is open creates "bracket_v4" — asking for a new name is
+            asking for a new file. The reply's `earlier_version` names the open part of
+            the same design ("bracket", "bracket_v3"; an explicit "_v4"/"-rev2"/" gen3"
+            token, not a bare trailing number) so a revision you meant to make in place
+            can go there instead: revise one design IN PLACE (plm_timeline /
+            plm_rollback hold its history) rather than bumping the name each round, or
+            every round leaves another tab, .step+ file and PLM item behind.
           * NO name match, but exactly ONE open part whose FILE STEM is `name`
             (import_part("Projects/Testing/mudbucket.step+") often leaves the doc named
             after the file) -> resume that one; the reply carries `resumed_by="path_stem"`.
@@ -8597,44 +8573,22 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         writes it to a file when you need one.
         """
         try:
-            # A document under the EXACT requested name is already open. That case is the
-            # engine's own resume_if_open path (below), and the engine keys it on the name
-            # VERBATIM — so the mint payload must stay verbatim too. Stripping the version
-            # token here would hand doc_new a name nothing is open under, and the "resume"
-            # would mint a tenth document: precisely the duplication this whole path exists
-            # to stop. A document already CALLED "..._v10" is existing state, not a new name
-            # being coined; renaming it is plm's business, not new_part's.
-            exact_open = False
+            # The name is minted VERBATIM: the engine's resume_if_open keys on it as given,
+            # and a different name than any open document is a request for a new one.
+            earlier = None
             if not fresh:
                 # The PATH-STEM resume still needs the doc list: the engine keys documents
                 # by name, not by the file they were imported from. It never mints, so two
                 # racing callers both land on the same imported document.
                 docs = _resumable_docs()
-                exact_open = bool(_docs_named(docs, name))
-                if not exact_open:
+                if not _docs_named(docs, name):
                     folded = (name or "").strip().casefold()
                     stemmed = [e for e in docs if folded and _doc_path_stem(e) == folded]
                     # Exactly one is an identification; several is a guess, and the wrong
                     # part edited is worse than one extra document.
                     if len(stemmed) == 1:
                         return _dumps(_resumed_reply(stemmed[0], name, by_stem="path_stem"))
-                    # "holster_v4" while "holster_v3" is open and built: the model is on
-                    # its next iteration, not its next part. Resume the most-built member
-                    # of the series so the design stays one document with one history.
-                    # Checked AFTER the stem match — a file the user actually opened is a
-                    # stronger identification than a name pattern.
-                    series = _docs_in_version_series(docs, name)
-                    best = _pick_best_doc(series)
-                    if best is not None:
-                        out = _resumed_reply(
-                            best, name, version_of=_version_series_base(name))
-                        dropped = _discard_unbuilt_orphans(name, best["doc_id"])
-                        if dropped:
-                            out["discarded_orphans"] = dropped
-                            out["note"] += (
-                                f"; closed {len(dropped)} empty leftover document(s) of "
-                                f"the same series ({', '.join(dropped)})")
-                        return _dumps(out)
+                    earlier = _pick_best_doc(_docs_in_version_series(docs, name))
             # The NAME check is NOT made here. It used to be — an unlocked doc_list
             # "is it open?" followed by a separate doc_new mint, with nothing holding
             # across the two. When the user retried a request whose first worker was still
@@ -8643,8 +8597,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # three tabs (live 2026-07-29, run-42508173312214 — lexus_f_keychain, ...2,
             # ...3). resume_if_open makes the engine do check-and-mint under its mint lock,
             # so a concurrent loser resumes the winner's document instead of minting.
-            mint_name = name if exact_open else _strip_version_suffix(name)
-            r = cb.call("doc_new", {"kind": "part", "name": mint_name,
+            r = cb.call("doc_new", {"kind": "part", "name": name,
                                     "resume_if_open": not fresh, **_doc_new_scope()})
             did = r.get("doc_id")
             if r.get("reused"):
@@ -8663,18 +8616,23 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # doc_new UNIQUIFIES a colliding name. Returning the requested name would be a
             # lie the caller then repeats in every later name-based lookup, so report what
             # the document is actually called.
-            actual = r.get("name") or mint_name
+            actual = r.get("name") or name
             out = {"ok": True, "doc_id": did, "name": actual,
                    "revision": r.get("revision", 0)}
-            if mint_name != name:
-                out["requested_name"] = name
+            if earlier is not None:
+                built = earlier.get("feature_count")
+                out["earlier_version"] = {"doc_id": earlier["doc_id"],
+                                          "name": earlier.get("name"),
+                                          "feature_count": built}
                 out["note"] = (
-                    f'dropped the version token from "{name}" because revisions are '
-                    f'tracked in PLM (plm_checkpoint / plm_timeline); this document was '
-                    f'minted as "{actual}", so keep calling it "{actual}" from now on')
-            if fresh and actual != name and actual != mint_name:
+                    f'created "{actual}" as a NEW, EMPTY part alongside the open '
+                    f'"{earlier.get("name")}" (doc_id={earlier["doc_id"]}, {built} '
+                    f"feature(s)). If you meant to revise that design rather than start a "
+                    f'new file, close this one and edit "{earlier.get("name")}" in place '
+                    f"(plm_timeline keeps its history).")
+            if fresh and actual != name:
                 collision_note = (
-                    f'a document named "{mint_name}" was already open, so the engine '
+                    f'a document named "{name}" was already open, so the engine '
                     f'numbered this fresh document "{actual}"; to iterate on the existing '
                     f'design instead of making a numbered sibling, use plm_checkpoint / '
                     f'plm_timeline')
@@ -8956,8 +8914,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # the bare "No current part" that follows) burns a turn for nothing, so honour
             # the intent: mint the document here and apply the remaining ops to it.
             created: Optional[str] = None
-            mint_requested_name: Optional[str] = None
-            mint_actual_name: Optional[str] = None
             while ops and _is_new_part_op(ops[0]):
                 head = ops.pop(0)
                 if head.get("op") is None:
@@ -8980,30 +8936,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 # while the other 7 stayed behind. One requested part, two tabs. The
                 # atomic-mint fix landed on the tool; this is its batch-op twin.
                 head_name = head.get("name") or head.get("part") or "part"
-                # …and its version-series twin: a batch head that bumps the version
-                # ("holster_v4" while "holster_v3" is open and built) is the next
-                # REVISION of one design, not a second part. Same rule as the tool, so a
-                # model cannot dodge it by opening a batch with the create instead.
-                head_docs = _resumable_docs()
-                series = _pick_best_doc(_docs_in_version_series(head_docs, head_name))
-                if series is not None:
-                    created = series["doc_id"]
-                    _CUR["doc_id"] = created
-                    claim_process_doc(created)
-                    interpreted.append(
-                        f'"{head_name}" is the next VERSION of the open part '
-                        f'"{series.get("name")}" (doc_id={created}, '
-                        f'{series.get("feature_count")} feature(s)) — built this batch '
-                        f"into it so the design stays ONE document with ONE version "
-                        f"history; keep using that name")
-                    continue
-                # Verbatim when a part of that exact name is already open — that is the
-                # engine's resume_if_open match, and it keys on the name as given (see the
-                # same guard in the new_part tool).
-                head_mint_name = (head_name if _docs_named(head_docs, head_name)
-                                  else _strip_version_suffix(head_name))
+                # A different name is a new document, as for the tool; point out an
+                # open earlier version of the same design in case a revision was meant.
+                earlier = _pick_best_doc(_docs_in_version_series(_resumable_docs(), head_name))
                 r = cb.call("doc_new", {"kind": "part", "resume_if_open": True,
-                                        "name": head_mint_name, **_doc_new_scope()})
+                                        "name": head_name, **_doc_new_scope()})
                 created = r.get("doc_id")
                 _CUR["doc_id"] = created
                 claim_process_doc(created)
@@ -9013,24 +8950,18 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         f'resumed the open part "{r.get("name") or head_name}" '
                         f'(doc_id={created}, {r.get("feature_count")} feature(s)) for this '
                         f"batch instead of minting a duplicate document")
-                else:
-                    if head_mint_name != head_name:
-                        mint_requested_name = head_name
-                        mint_actual_name = r.get("name") or head_mint_name
+                elif earlier is not None:
+                    interpreted.append(
+                        f'created "{r.get("name") or head_name}" as a NEW part alongside the '
+                        f'open "{earlier.get("name")}" (doc_id={earlier["doc_id"]}, '
+                        f'{earlier.get("feature_count")} feature(s)); to revise that design '
+                        f"instead, build in it (doc_id=) and close this one")
             if created and not doc_id:
                 doc_id = created
             d = _doc(doc_id)
             if created and not ops:
                 out = {"ok": True, "doc_id": d, "created_doc": created,
                        "note": "created the part; send its build ops in the next call"}
-                if mint_requested_name is not None:
-                    out["requested_name"] = mint_requested_name
-                    out["note"] = (
-                        f'dropped the version token from "{mint_requested_name}" because '
-                        f'revisions are tracked in PLM (plm_checkpoint / plm_timeline); '
-                        f'this document was minted as "{mint_actual_name}", so keep '
-                        f'calling it "{mint_actual_name}" from now on; send its build ops '
-                        f"in the next call")
                 return _dumps(out)
             if expect_revision is not None:
                 if type(expect_revision) is not int or expect_revision < 0:
@@ -9213,14 +9144,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     # The batch failed, so the rewrite is now a SUSPECT: say what we read
                     # the ops as before the model re-sends the same spelling.
                     _attach_notes(fail_result, interpreted, assumptions)
-                    if mint_requested_name is not None:
-                        fail_result["requested_name"] = mint_requested_name
-                        fail_result["note"] = (
-                            f'dropped the version token from "{mint_requested_name}" '
-                            f'because revisions are tracked in PLM '
-                            f'(plm_checkpoint / plm_timeline); this document was minted '
-                            f'as "{mint_actual_name}", so keep calling it '
-                            f'"{mint_actual_name}" from now on')
                     # Rebuild failure: attach ONLY the model-free structural findings
                     # (pure analysis of the rejected tree; no provider/helper call).
                     # A proposed repair is opt-in via regen_diagnose, which calls a model.
@@ -9295,13 +9218,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 if history_feedback is not None:
                     out["model_history"] = history_feedback
                 _attach_notes(out, interpreted, assumptions)
-                if mint_requested_name is not None:
-                    out["requested_name"] = mint_requested_name
-                    out["note"] = (
-                        f'dropped the version token from "{mint_requested_name}" because '
-                        f'revisions are tracked in PLM (plm_checkpoint / plm_timeline); '
-                        f'this document was minted as "{mint_actual_name}", so keep '
-                        f'calling it "{mint_actual_name}" from now on')
                 # Only compare a pre-edit snapshot from the immediately preceding revision.
                 # All writers increment the revision; unrelated writes invalidate the baseline.
                 rev_before = before.get("revision") if before else None
@@ -9607,14 +9523,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                        "created_doc": created,
                        "note": f"applying {len(ops)} op(s) in the background — "
                                f"poll get_job('{jid}')."}
-                if mint_requested_name is not None:
-                    out["requested_name"] = mint_requested_name
-                    out["note"] = (
-                        f'dropped the version token from "{mint_requested_name}" because '
-                        f'revisions are tracked in PLM (plm_checkpoint / plm_timeline); '
-                        f'this document was minted as "{mint_actual_name}", so keep '
-                        f'calling it "{mint_actual_name}" from now on; applying '
-                        f"{len(ops)} op(s) in the background — poll get_job('{jid}').")
                 return _dumps(out)
             # Run on a worker thread with auto-handoff: a fast batch returns inline exactly as
             # before; a heavy one that overruns the budget keeps running and returns a job_id so
@@ -9625,18 +9533,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 return _dumps(raw)
             if created and isinstance(raw, dict):
                 raw["created_doc"] = created
-            if (mint_requested_name is not None and isinstance(raw, dict)
-                    and "requested_name" not in raw):
-                raw["requested_name"] = mint_requested_name
-                normalized_note = (
-                    f'dropped the version token from "{mint_requested_name}" because '
-                    f'revisions are tracked in PLM (plm_checkpoint / plm_timeline); '
-                    f'this document was minted as "{mint_actual_name}", so keep '
-                    f'calling it "{mint_actual_name}" from now on')
-                if raw.get("note"):
-                    raw["note"] = normalized_note + "; " + str(raw["note"])
-                else:
-                    raw["note"] = normalized_note
             # _solve_sync_or_handoff CATCHES an engine throw and hands it back as
             # {"ok":false,"error":…}, so the outer `except` never sees a rejected batch. Echo
             # the rewrites here too: a validation rejection is exactly when the model needs to
