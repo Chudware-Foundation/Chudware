@@ -31,7 +31,8 @@ def test_waiting_page_is_static_strict_and_self_contained(tmp_path):
         assert not re.search(r"https?://", html)
         # What the page tells visitors (the owner's required disclosures).
         for phrase in ("Your files persist", "15 minutes", "AI models", "Privacy",
-                       "Delete my saved files", "cookie"):
+                       "Delete my saved files", "cookie", "Open in another browser",
+                       "keeps it awake"):
             assert phrase in html
         js = fd.client.get("/demo/static/waiting.js")
         css = fd.client.get("/demo/static/waiting.css")
