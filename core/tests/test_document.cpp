@@ -11816,6 +11816,90 @@ TEST_CASE("dogfood: clockwise and counterclockwise arc-line loops report their r
     doc_close(d.doc);
 }
 
+TEST_CASE("a reported region index and centroid select the same face on rebuild") {
+    using namespace chudware::doc;
+    double r = 4, offset = 0;
+    bool wall = false, stale = false;
+    SUBCASE("washer bore") {}
+    SUBCASE("thin tube bore") { r = 9; }
+    SUBCASE("thin tube wall") { r = 9; wall = true; }
+    SUBCASE("wall with its centroid inside an offset hole") { offset = 1; wall = true; }
+    SUBCASE("stale wall index falls back to the bore centroid") { offset = 1; stale = true; }
+    DogfoodSketch d = dogfood_sketch(json::array({
+        circle("e1", 20, 0, 10), circle("e2", 20, offset, r)}), json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 2);
+    const int i = regions[0].at("is_material").get<bool>() == wall ? 0 : 1;
+    const json profile = {{"kind", "region"}, {"sketch", d.sketch},
+                          {"index", regions[stale ? 1 - i : i].at("index")},
+                          {"centroid", regions[i].at("centroid")}};
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    const double area = PI * (wall ? 100 - r * r : r * r);
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * area).epsilon(1e-7));
+    doc_close(d.doc);
+}
+
+TEST_CASE("sketch regions and the extruded part agree on curved cutouts") {
+    using namespace chudware::doc;
+    json e = {{"type", "ellipse"}, {"center", {2.0, 1.0}}, {"rx", 3.0}, {"ry", 8.0}, {"rot", 37.0}};
+    double cut = PI * 3 * 8;
+    bool insert = false;
+    SUBCASE("rotated ellipse with its major axis along local Y") {}
+    SUBCASE("pick the inside of the ellipse") { insert = true; }
+    SUBCASE("straight slot") {
+        e = {{"type", "slot"}, {"p1", {-10, 1}}, {"p2", {10, 1}}, {"width", 6}};
+        cut = 20 * 6 + PI * 9;
+    }
+    SUBCASE("arc slot") {
+        e = {{"type", "arc_slot"}, {"center", {0, 0}}, {"radius", 10}, {"width", 4},
+             {"a0", 0}, {"a1", 90}};
+        cut = 24 * PI;
+    }
+    e["id"] = "e5";
+    e["construction"] = false;
+    DogfoodSketch d = dogfood_sketch(json::array({
+        line("e1", -20, -15, 20, -15), line("e2", 20, -15, 20, 15),
+        line("e3", 20, 15, -20, 15), line("e4", -20, 15, -20, -15), e}), json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 2);
+    json profile = {{"kind", "region"}, {"sketch", d.sketch}};
+    for (const auto& r : regions) {
+        const bool material = r.at("is_material");
+        CHECK(r.at("area").get<double>() == doctest::Approx(material ? 1200 - cut : cut));
+        CHECK(r.at("holes").size() == (material ? 1 : 0));
+        CHECK_FALSE(r.at("tris").empty());
+        if (!material) {
+            CHECK(r.at("outer").size() > 8);
+            if (insert) {
+                profile["centroid"] = r.at("centroid");
+                profile["index"] = r.at("index");
+            }
+        }
+    }
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * (insert ? cut : 1200 - cut)).epsilon(1e-7));
+    const json check = doc_eval_check(d.doc, 0);
+    for (const auto& issue : check.at("issues")) {
+        CHECK(issue.at("severity") != "error");
+        CHECK(issue.at("kind") != "free_edges");
+    }
+    doc_close(d.doc);
+}
+
 TEST_CASE("a sketch offset given as an expression is read from the document's equations") {
     // It was read from a destroyed temporary: sketch calls on such a sketch crashed or hung.
     using namespace chudware::doc;

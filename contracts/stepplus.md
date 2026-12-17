@@ -550,3 +550,10 @@ The compiler develops only bends belonging to the active sheet, including
 after restoring a checkpoint. A developed blank starts a fresh bend history.
 Older caches can contain bends from a different solid or omit their owners.
 They miss on `engine_key` and rebuild from the original document through §17.
+
+## 32. Curved profiles and region picks (additive)
+
+The geometry key is `chudware-geomcache/25` plus the OCCT version from §29.
+An older result may omit an elliptical hole, a fitted segment or a nested
+material island. A reader misses on `engine_key` and rebuilds from the stored
+sketch under §17, even if every saved feature had a successful status.

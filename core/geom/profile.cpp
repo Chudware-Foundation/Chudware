@@ -13,14 +13,18 @@
 #include <utility>
 #include <vector>
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <Geom_BezierCurve.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
+#include <TColStd_Array1OfInteger.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
 #include <TopoDS.hxx>
@@ -29,6 +33,7 @@
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Elips.hxx>
 #include <gp_Pnt.hxx>
 
 namespace chudware::geom {
@@ -43,12 +48,12 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kEps = 1e-6;
 
 // One built edge plus the bookkeeping the loop walk needs: its 2D endpoints (for
-// chaining + containment) and whether it is a closed single edge (a circle).
+// chaining + containment) and whether it is a closed single edge.
 struct SketchEdge {
     TopoDS_Edge edge;
     Eigen::Vector2d p_start;  // 2D sketch-space start
     Eigen::Vector2d p_end;    // 2D sketch-space end
-    bool closed = false;      // single-edge closed loop (circle / self-closing spline)
+    bool closed = false;
     // Exact full-circle params (when type=="circle"). Nesting uses these for area /
     // containment so a circle-in-circle washer is classified without depending on the
     // N-gon sample ring (which can put both centroids at the shared centre and leave
@@ -57,14 +62,8 @@ struct SketchEdge {
     Eigen::Vector2d circle_center{0, 0};
     double circle_radius = 0.0;
     // 2D sample points to splice into the loop polygon AFTER p_start when this edge
-    // is traversed start->end. Empty for straight/analytic edges (line/arc) so their
-    // loop polygons stay byte-identical to the pre-spline behavior; populated for
-    // circles (nesting fallback + shoelace orientation) and curved through-point
-    // edges (splines) so the shoelace area / containment tests see the real curve
-    // shape instead of just the two endpoints. For an OPEN spline these are the
-    // strictly-interior points (the end vertex is supplied by the next edge's
-    // start); for a self-closing spline (closed==true) these are every unique ring
-    // point after the start (the start closes the ring via the shoelace wrap).
+    // is traversed start->end. Curved edges need interior samples for winding,
+    // nesting and picking. The next edge or the loop wrap supplies the end.
     std::vector<Eigen::Vector2d> interior;
 };
 
@@ -79,6 +78,71 @@ gp_Pnt lift_pnt(const SketchPlane& plane, const Eigen::Vector2d& uv) {
 }
 
 gp_Dir to_dir(const Eigen::Vector3d& v) { return gp_Dir(v.x(), v.y(), v.z()); }
+
+// Profiles and Convert Entities share the same OCCT edge, including the
+// parameterization used by the sketch solver for trimmed curves.
+TopoDS_Edge fitted_edge(const nlohmann::json& ent, const SketchPlane& plane) {
+    const auto& type = ent.at("type");
+    auto xy = [](const nlohmann::json& p) {
+        return Eigen::Vector2d(p.at(0).get<double>(), p.at(1).get<double>());
+    };
+    if (type == "ellipse" || type == "ellipse_arc") {
+        double rx = ent.at("rx"), ry = ent.at("ry");
+        if (rx <= kEps || ry <= kEps) return {};
+        double rotation = ent.value("rot", 0.0) * kPi / 180.0;
+        double shift = 0.0;
+        // OCCT requires the first axis to be major. Preserve trim parameters
+        // by rotating the frame and subtracting the same angle from each end.
+        if (rx < ry) { std::swap(rx, ry); rotation += kPi / 2; shift = -kPi / 2; }
+        const Eigen::Vector3d x = plane.uAxis * std::cos(rotation) + plane.vAxis * std::sin(rotation);
+        const gp_Ax2 axes(lift_pnt(plane, xy(ent.at("center"))), to_dir(plane.normal), to_dir(x));
+        const gp_Elips ellipse(axes, rx, ry);
+        if (type == "ellipse") return BRepBuilderAPI_MakeEdge(ellipse).Edge();
+        const double a0 = ent.at("a0"), a1 = ent.at("a1");
+        const double start = std::remainder(a0, 360.0) * kPi / 180.0 + shift;
+        double span = std::fmod(a1 - a0, 360.0);
+        if (span <= 0) span += 360.0;
+        return BRepBuilderAPI_MakeEdge(ellipse, start, start + span * kPi / 180.0).Edge();
+    }
+    if (type == "style_spline") {
+        const auto& points = ent.at("points");
+        const int n = static_cast<int>(points.size());
+        if (n < 2) return {};
+        const int degree = std::min(3, n - 1), spans = n - degree;
+        TColgp_Array1OfPnt poles(1, n);
+        for (int i = 1; i <= n; ++i) poles(i) = lift_pnt(plane, xy(points.at(i - 1)));
+        TColStd_Array1OfReal knots(1, spans + 1);
+        TColStd_Array1OfInteger mults(1, spans + 1);
+        for (int i = 1; i <= spans + 1; ++i) {
+            knots(i) = double(i - 1) / spans;
+            mults(i) = i == 1 || i == spans + 1 ? degree + 1 : 1;
+        }
+        return BRepBuilderAPI_MakeEdge(new Geom_BSplineCurve(poles, knots, mults, degree)).Edge();
+    }
+    TColgp_Array1OfPnt poles(1, 3);
+    if (type == "conic") {
+        const double rho = std::clamp(ent.value("rho", 0.5), 1e-6, 1.0 - 1e-6);
+        poles(1) = lift_pnt(plane, xy(ent.at("p0")));
+        poles(2) = lift_pnt(plane, xy(ent.at("apex")));
+        poles(3) = lift_pnt(plane, xy(ent.at("p1")));
+        TColStd_Array1OfReal weights(1, 3);
+        weights(1) = weights(3) = 1.0;
+        weights(2) = rho / (1.0 - rho);
+        return BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(poles, weights)).Edge();
+    }
+    const Eigen::Vector2d vertex = xy(ent.at("vertex"));
+    const Eigen::Vector2d axis = xy(ent.at("focus")) - vertex;
+    const double focal = axis.norm();
+    if (focal <= 1e-12) return {};
+    const Eigen::Vector2d u = axis / focal, v(-u.y(), u.x());
+    const double t0 = ent.at("t0"), t1 = ent.at("t1");
+    const Eigen::Vector2d a = vertex + u * (t0 * t0 / (4 * focal)) + v * t0;
+    const Eigen::Vector2d b = vertex + u * (t1 * t1 / (4 * focal)) + v * t1;
+    poles(1) = lift_pnt(plane, a);
+    poles(2) = lift_pnt(plane, a + (t1 - t0) * 0.5 * (u * (t0 / (2 * focal)) + v));
+    poles(3) = lift_pnt(plane, b);
+    return BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(poles)).Edge();
+}
 
 // Build the OCCT edge for one solved entity, recording its 2D endpoints. Returns
 // false (and leaves out untouched) if the entity is construction, an unsupported
@@ -112,9 +176,8 @@ bool build_edge(const nlohmann::json& ent, const SketchPlane& plane,
             if (!mk.IsDone()) return false;
             out.edge = mk.Edge();
             // Exact circle params for nesting (area = pi r^2, containment by radii).
-            // Sampled ring still fills the loop polygon for shoelace orientation and as
-            // a fallback when mixing circles with non-circle loops — same N=64 as
-            // session.cpp::reg_build_edge. Geometry remains a true gp_Circ edge.
+            // Ring samples provide orientation, mixed-loop containment and picking.
+            // The face itself keeps the exact gp_Circ edge.
             out.is_circle = true;
             out.circle_center = c;
             out.circle_radius = r;
@@ -129,6 +192,25 @@ bool build_edge(const nlohmann::json& ent, const SketchPlane& plane,
             }
             out.p_end = out.p_start;
             out.closed = true;
+            return true;
+        }
+        if (t == "ellipse" || t == "ellipse_arc" || t == "parabola" ||
+            t == "conic" || t == "style_spline") {
+            out.edge = fitted_edge(ent, plane);
+            if (out.edge.IsNull()) return false;
+            const BRepAdaptor_Curve curve(out.edge);
+            const double a = curve.FirstParameter(), b = curve.LastParameter();
+            auto at = [&](double t) {
+                const auto p = curve.Value(t);
+                return plane.project({p.X(), p.Y(), p.Z()});
+            };
+            out.p_start = at(a);
+            out.p_end = at(b);
+            out.closed = near2(out.p_start, out.p_end);
+            constexpr int samples = 64;
+            out.interior.reserve(samples - 1);
+            for (int i = 1; i < samples; ++i)
+                out.interior.push_back(at(a + (b - a) * i / samples));
             return true;
         }
         if (t == "arc") {
@@ -164,7 +246,15 @@ bool build_edge(const nlohmann::json& ent, const SketchPlane& plane,
             };
             out.p_start = on(sa);
             out.p_end = on(ea);
-            out.closed = false;
+            if (!ccw) out.edge.Reverse();
+            out.closed = near2(out.p_start, out.p_end);
+            double sweep = std::fmod(ccw ? ea - sa : sa - ea, 360.0);
+            if (sweep <= 0.0) sweep += 360.0;
+            if (!ccw) sweep = -sweep;
+            constexpr int samples = 16;
+            out.interior.reserve(samples - 1);
+            for (int i = 1; i < samples; ++i)
+                out.interior.push_back(on(sa + sweep * i / samples));
             return true;
         }
         if (t == "spline") {
@@ -213,7 +303,7 @@ bool build_edge(const nlohmann::json& ent, const SketchPlane& plane,
     } catch (...) {
         return false;  // malformed param dict / OCCT throw — skip this entity
     }
-    return false;  // unsupported entity type (point/style_spline/ellipse/...) — skip
+    return false;
 }
 
 // Entity types that never contribute profile edges by design (reference geometry).
@@ -395,8 +485,7 @@ std::vector<Loop> detect_loops(const std::vector<SketchEdge>& edges) {
             lp.edges.push_back(e);
             // Loop polyline: the START point of each edge in head-to-tail order, then any
             // curved-edge interior samples (in walk order) so a spline edge contributes its
-            // real shape — not just a chord — to the area/containment polygon. Straight and
-            // analytic edges have empty interior, so line/arc loops stay byte-identical.
+            // real shape to the area/containment polygon.
             lp.poly.push_back(s.rev ? se.p_end : se.p_start);
             if (!se.interior.empty()) {
                 if (s.rev)
@@ -520,7 +609,7 @@ bool segments_touch(const Eigen::Vector2d& a1, const Eigen::Vector2d& a2,
     return t >= -kEps && t <= 1.0 + kEps && u >= -kEps && u <= 1.0 + kEps;
 }
 
-// Do two top-level loops share material — do their filled footprints overlap, touch,
+// Do two sibling loops share material — do their filled footprints overlap, touch,
 // or nest? Boundary intersection catches overlap/touching; the containment fallback
 // catches one loop wholly inside the other with no boundary contact.
 bool loops_share_material(const Loop& a, const Loop& b) {
@@ -538,10 +627,9 @@ bool loops_share_material(const Loop& a, const Loop& b) {
 }
 
 // even-odd nesting: parent = smallest-area enclosing loop; depth = # of enclosers.
-void nest_loops(const std::vector<Loop>& loops, std::vector<double>& area,
-                std::vector<int>& parent, std::vector<int>& depth) {
+void nest_loops(const std::vector<Loop>& loops, std::vector<int>& parent, std::vector<int>& depth) {
     const size_t n = loops.size();
-    area.assign(n, 0.0);
+    std::vector<double> area(n);
     parent.assign(n, -1);
     depth.assign(n, 0);
     for (size_t i = 0; i < n; ++i) area[i] = loop_area(loops[i]);
@@ -593,149 +681,91 @@ TopoDS_Wire make_wire(const std::vector<TopoDS_Edge>& edges) {
     return TopoDS_Wire();
 }
 
+// Keep the same boundaries, winding and nesting for the whole sketch,
+// connected-material hints and individual region picks.
+struct ProfileLoops {
+    std::vector<Loop> loops;
+    std::vector<int> parent, depth;
+    std::vector<std::vector<size_t>> children;
+
+    ProfileLoops(const nlohmann::json& entities, const SketchPlane& plane, bool require_supported) {
+        if (!entities.is_object()) return;
+        std::vector<SketchEdge> edges;
+        std::set<std::string> ignored;
+        for (const auto& ent : entities)
+            append_entity_edges(ent, plane, edges, require_supported ? &ignored : nullptr);
+        if (edges.empty() && require_supported) throw_if_ignored(ignored);
+        loops = detect_loops(edges);
+        nest_loops(loops, parent, depth);
+        children.resize(loops.size());
+        for (size_t i = 0; i < parent.size(); ++i)
+            if (parent[i] >= 0) children[parent[i]].push_back(i);
+    }
+
+    TopoDS_Wire wire_ccw(size_t i) const {
+        TopoDS_Wire wire = make_wire(loops[i].edges);
+        if (!wire.IsNull() && signed_area(loops[i].poly) < 0.0) wire.Reverse();
+        return wire;
+    }
+
+    TopoDS_Face face(size_t i) const {
+        const TopoDS_Wire outer = wire_ccw(i);
+        if (outer.IsNull()) return {};
+        BRepBuilderAPI_MakeFace mf(outer, /*OnlyPlane=*/true);
+        if (!mf.IsDone()) return {};
+        for (size_t j : children[i]) {
+            TopoDS_Wire hole = wire_ccw(j);
+            if (hole.IsNull()) return {};
+            hole.Reverse();
+            mf.Add(hole);
+        }
+        return mf.IsDone() ? mf.Face() : TopoDS_Face();
+    }
+};
+
 }  // namespace
 
 std::vector<TopoDS_Face> faces_from_solved_sketch(
     const nlohmann::json& solved_entities, const SketchPlane& plane) {
+    ProfileLoops profile(solved_entities, plane, /*require_supported=*/true);
     std::vector<TopoDS_Face> faces;
-    if (!solved_entities.is_object()) return faces;
-
-    // 1) Build one lifted OCCT edge per non-construction line/circle/arc.
-    std::vector<SketchEdge> edges;
-    std::set<std::string> ignored;
-    for (auto it = solved_entities.begin(); it != solved_entities.end(); ++it) {
-        append_entity_edges(it.value(), plane, edges, &ignored);
+    for (size_t i = 0; i < profile.loops.size(); ++i) {
+        if (profile.depth[i] % 2 != 0) continue;
+        const auto face = profile.face(i);
+        if (!face.IsNull()) faces.push_back(face);
     }
-    if (edges.empty()) throw_if_ignored(ignored);
-    if (edges.empty()) return faces;
-
-    // 2) Detect closed loops (circles + chained open edges).
-    std::vector<Loop> loops = detect_loops(edges);
-    if (loops.empty()) return faces;
-
-    // 3) even-odd nesting: for each loop, its parent is the smallest-area loop
-    //    that contains it. Full circles use exact centre/radius so a concentric
-    //    pair nests as outer+hole (annulus); poly loops use centroid + point-in-poly.
-    //    Loops with no parent are outer regions; a loop whose parent is an outer
-    //    region is that region's hole. (One nesting level — outer + direct holes.)
-    const size_t n = loops.size();
-    std::vector<double> area;
-    std::vector<int> parent, depth;
-    nest_loops(loops, area, parent, depth);
-
-    // 4) Build one face per OUTER region (even depth — a top-level material loop)
-    //    with its DIRECT child loops added as reversed (hole) wires. We normalise
-    //    every loop to CCW first (positive signed area), then reverse each hole so
-    //    OCCT subtracts it — mirroring _region_face / _orient_ccw. Without the CCW
-    //    normalisation a clockwise outer loop made the hole reversal a no-op (the
-    //    "square+circle extrudes solid disc instead of a washer" bug).
-    auto wire_ccw = [&](const Loop& lp) -> TopoDS_Wire {
-        TopoDS_Wire w = make_wire(lp.edges);
-        if (w.IsNull()) return w;
-        if (signed_area(lp.poly) < 0.0) w = TopoDS::Wire(w.Reversed());
-        return w;
-    };
-    for (size_t i = 0; i < n; ++i) {
-        if (depth[i] != 0) continue;  // only top-level loops start a region
-
-        TopoDS_Wire outer = wire_ccw(loops[i]);
-        if (outer.IsNull()) continue;
-
-        BRepBuilderAPI_MakeFace mf(outer, /*OnlyPlane=*/true);
-        // Direct children (parent == i, depth 1) become holes.
-        for (size_t j = 0; j < n; ++j) {
-            if (parent[j] != (int)i || depth[j] != 1) continue;
-            TopoDS_Wire hole = wire_ccw(loops[j]);
-            if (hole.IsNull()) continue;
-            mf.Add(TopoDS::Wire(hole.Reversed()));  // reverse CCW -> CW so it cuts
-        }
-        if (!mf.IsDone()) continue;
-        faces.push_back(mf.Face());
-    }
-
     return faces;
 }
 
 std::vector<TopoDS_Face> all_region_faces_from_solved_sketch(
-    const nlohmann::json& solved_entities, const SketchPlane& plane) {
-    // Same pipeline as faces_from_solved_sketch but emit a face per loop (material +
-    // void). Duplicates the nesting walk rather than threading a flag through the
-    // public material-only entry so that entry stays byte-identical for callers.
+    const nlohmann::json& solved_entities, const SketchPlane& plane,
+    std::vector<SketchRegionContours>* contours) {
+    if (contours) contours->clear();
+    ProfileLoops profile(solved_entities, plane, /*require_supported=*/false);
     std::vector<TopoDS_Face> faces;
-    if (!solved_entities.is_object()) return faces;
-
-    std::vector<SketchEdge> edges;
-    std::set<std::string> ignored;
-    for (auto it = solved_entities.begin(); it != solved_entities.end(); ++it) {
-        append_entity_edges(it.value(), plane, edges, &ignored);
-    }
-    if (edges.empty()) return faces;
-
-    std::vector<Loop> loops = detect_loops(edges);
-    if (loops.empty()) return faces;
-
-    const size_t n = loops.size();
-    std::vector<double> area;
-    std::vector<int> parent, depth;
-    nest_loops(loops, area, parent, depth);
-
-    auto wire_ccw = [&](const Loop& lp) -> TopoDS_Wire {
-        TopoDS_Wire w = make_wire(lp.edges);
-        if (w.IsNull()) return w;
-        if (signed_area(lp.poly) < 0.0) w = TopoDS::Wire(w.Reversed());
-        return w;
-    };
-
-    // Every loop is a region face (material or void); direct children are its holes.
-    // This mirrors session.cpp::reg_region_face used by doc_sketch_regions.
-    for (size_t i = 0; i < n; ++i) {
-        TopoDS_Wire outer = wire_ccw(loops[i]);
-        if (outer.IsNull()) continue;
-        BRepBuilderAPI_MakeFace mf(outer, /*OnlyPlane=*/true);
-        for (size_t j = 0; j < n; ++j) {
-            if (parent[j] != (int)i) continue;
-            TopoDS_Wire hole = wire_ccw(loops[j]);
-            if (hole.IsNull()) continue;
-            mf.Add(TopoDS::Wire(hole.Reversed()));
+    for (size_t i = 0; i < profile.loops.size(); ++i) {
+        const auto face = profile.face(i);
+        if (face.IsNull()) continue;
+        faces.push_back(face);
+        if (contours) {
+            auto& boundary = contours->emplace_back();
+            boundary.outer = profile.loops[i].poly;
+            boundary.depth = profile.depth[i];
+            for (size_t j : profile.children[i])
+                boundary.holes.push_back(profile.loops[j].poly);
         }
-        if (!mf.IsDone()) continue;
-        faces.push_back(mf.Face());
     }
     return faces;
 }
 
 std::vector<std::vector<TopoDS_Face>> connected_material_regions(
     const nlohmann::json& solved_entities, const SketchPlane& plane) {
-    // Same pipeline as faces_from_solved_sketch (this file's convention: duplicate the
-    // nesting walk rather than thread a flag through the public entry so that entry
-    // stays byte-identical for callers), then union-find the depth-0 loops by 2D
-    // footprint connectivity.
-    std::vector<std::vector<TopoDS_Face>> groups;
-    if (!solved_entities.is_object()) return groups;
-
-    std::vector<SketchEdge> edges;
-    std::set<std::string> ignored;
-    for (auto it = solved_entities.begin(); it != solved_entities.end(); ++it) {
-        append_entity_edges(it.value(), plane, edges, &ignored);
-    }
-    if (edges.empty()) return groups;
-
-    std::vector<Loop> loops = detect_loops(edges);
-    if (loops.empty()) return groups;
-
-    const size_t n = loops.size();
-    std::vector<double> area;
-    std::vector<int> parent, depth;
-    nest_loops(loops, area, parent, depth);
-
-    // Top-level (material) loops, in loop order — the same loops whose faces
-    // faces_from_solved_sketch emits.
+    ProfileLoops profile(solved_entities, plane, /*require_supported=*/false);
     std::vector<size_t> outers;
-    for (size_t i = 0; i < n; ++i)
-        if (depth[i] == 0) outers.push_back(i);
-    if (outers.empty()) return groups;
+    for (size_t i = 0; i < profile.loops.size(); ++i)
+        if (profile.depth[i] % 2 == 0) outers.push_back(i);
 
-    // Union-find over the top-level loops; representative = lowest member slot, so
+    // Union-find over the material loops; representative = lowest member slot, so
     // group order follows the lowest member loop index.
     std::vector<size_t> uf(outers.size());
     for (size_t k = 0; k < uf.size(); ++k) uf[k] = k;
@@ -746,40 +776,23 @@ std::vector<std::vector<TopoDS_Face>> connected_material_regions(
     for (size_t k = 0; k < outers.size(); ++k)
         for (size_t m = k + 1; m < outers.size(); ++m) {
             if (find(k) == find(m)) continue;
-            if (loops_share_material(loops[outers[k]], loops[outers[m]])) {
+            // An even-depth island is separated from its ancestor by a void.
+            if (profile.parent[outers[k]] != profile.parent[outers[m]]) continue;
+            if (loops_share_material(profile.loops[outers[k]], profile.loops[outers[m]])) {
                 const size_t rk = find(k), rm = find(m);
                 uf[std::max(rk, rm)] = std::min(rk, rm);
             }
         }
 
-    auto wire_ccw = [&](const Loop& lp) -> TopoDS_Wire {
-        TopoDS_Wire w = make_wire(lp.edges);
-        if (w.IsNull()) return w;
-        if (signed_area(lp.poly) < 0.0) w = TopoDS::Wire(w.Reversed());
-        return w;
-    };
-
     // One group per representative, in ascending representative order.
-    std::vector<size_t> reps;
-    for (size_t k = 0; k < outers.size(); ++k)
-        if (find(k) == k) reps.push_back(k);
-    std::sort(reps.begin(), reps.end());
-    for (size_t rep : reps) {
+    std::vector<std::vector<TopoDS_Face>> groups;
+    for (size_t rep = 0; rep < outers.size(); ++rep) {
+        if (find(rep) != rep) continue;
         std::vector<TopoDS_Face> faces;
-        for (size_t k = 0; k < outers.size(); ++k) {
+        for (size_t k = rep; k < outers.size(); ++k) {
             if (find(k) != rep) continue;
-            const size_t i = outers[k];
-            TopoDS_Wire outer = wire_ccw(loops[i]);
-            if (outer.IsNull()) continue;
-            BRepBuilderAPI_MakeFace mf(outer, /*OnlyPlane=*/true);
-            for (size_t j = 0; j < n; ++j) {
-                if (parent[j] != (int)i || depth[j] != 1) continue;
-                TopoDS_Wire hole = wire_ccw(loops[j]);
-                if (hole.IsNull()) continue;
-                mf.Add(TopoDS::Wire(hole.Reversed()));
-            }
-            if (!mf.IsDone()) continue;
-            faces.push_back(mf.Face());
+            const auto face = profile.face(outers[k]);
+            if (!face.IsNull()) faces.push_back(face);
         }
         if (!faces.empty()) groups.push_back(std::move(faces));
     }

@@ -12,8 +12,8 @@
 //   regions; revolve.py/extrude consume faces).
 //
 // ALGORITHM (mirrors sketch.py):
-//   - One OCCT edge per non-construction line/circle/arc, lifted onto the plane.
-//   - _detect_loops: closed single edges (circles) are immediate one-edge loops;
+//   - Lift the non-construction edges onto the plane, expanding slot outlines.
+//   - _detect_loops: closed single edges are immediate one-edge loops;
 //     open edges chain head-to-tail by endpoint proximity (EPS 1e-6) with reversal
 //     tracking; non-closing open chains are discarded.
 //   - even-odd region nesting (compute_regions): a loop contained in exactly one
@@ -37,22 +37,31 @@ namespace chudware::geom {
 // chaining (EPS 1e-6); inner loops nest as holes (even-odd containment).
 // Returns one face per outer region (with its holes). Empty if no closed loop.
 //
-// Defensive: entities that fail to build an edge are skipped; on total failure
-// (no valid region face) an empty vector is returned — never throws across the
-// API boundary.
+// If every candidate entity is unsupported, report the entity types to the caller.
+// An empty sketch or an open chain produces no faces.
 std::vector<TopoDS_Face> faces_from_solved_sketch(
     const nlohmann::json& solved_entities, const SketchPlane& plane);
+
+// Sampled sketch-space outlines for the viewport. The exact face supplies
+// the area, centroid and triangles. The samples are only for drawing/picking.
+struct SketchRegionContours {
+    int depth = 0;
+    std::vector<Eigen::Vector2d> outer;
+    std::vector<std::vector<Eigen::Vector2d>> holes;
+};
 
 // Like faces_from_solved_sketch, but returns ONE face per detected loop — both
 // material (even depth) and void (odd depth) regions — each with its direct child
 // loops as holes. Callers that need the doc_sketch_regions GUI index must re-sort
 // by face (u,v) centroid themselves. Used so a region pick of the "inner disc" of
 // concentric circles extrudes a solid cylinder rather than the washer.
+// When requested, contours are returned in the same order as the faces.
 std::vector<TopoDS_Face> all_region_faces_from_solved_sketch(
-    const nlohmann::json& solved_entities, const SketchPlane& plane);
+    const nlohmann::json& solved_entities, const SketchPlane& plane,
+    std::vector<SketchRegionContours>* contours = nullptr);
 
-// Group the material (depth-0) region faces into CONNECTED MATERIAL REGIONS: the
-// sets of top-level loops whose 2D footprints OVERLAP or TOUCH. Extruding such a
+// Group the material (even-depth) region faces into CONNECTED MATERIAL REGIONS.
+// Sibling loops whose 2D footprints overlap or touch form a set. Extruding such a
 // set fuses their prisms into ONE solid, so it is ONE material region however many
 // closed loops drew it — which is what "material region" means to a parametric
 // modeller (SolidWorks extrudes the unioned contour) and therefore what an agent
