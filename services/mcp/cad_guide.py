@@ -892,6 +892,8 @@ EMBEDDED PYTHON EVAL
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
   results are at details._truncated.full_result.
   tool.X failing with "registered but not available" means call enable_tools(tools=["X"]) first.
+  tool.X(...) is async: without await it returns a coroutine and never runs, and the next
+  line fails with a TypeError such as "argument of type 'coroutine' is not iterable".
   A reply with status:"running" and a job_id has NOT been applied yet, though ok is true:
   end the cell and call wait_job(job_id) as its own tool call.
   The helper loads structured _truncated.full_result and spilled text JSON before checking ok or using fields. Recover the saved reply,
