@@ -12590,6 +12590,13 @@ static std::string session_bound_path(const std::string& doc_id) {
     return pin->path_index;
 }
 
+void trim_idle_caches() {
+    // Components first: a mesh goes once nothing else holds its shape.
+    trim_component_caches();
+    std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
+    trim_asm_tess_cache();
+}
+
 bool doc_close(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
     // A save-as can rebind the doc between the read and the lock: retry on the new file.
     for (;;) {
@@ -12598,10 +12605,7 @@ bool doc_close(const std::string& doc_id, long expected_revision, long expected_
         if (session_bound_path(doc_id) != bound) continue;
         const bool closed = doc_close_with_path_lock(doc_id, expected_revision, expected_metadata_revision);
         if (closed) {
-            // Components first: a mesh goes once nothing else holds its shape.
-            trim_component_caches();
-            std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
-            trim_asm_tess_cache();
+            trim_idle_caches();
         }
         return closed;
     }
