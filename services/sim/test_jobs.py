@@ -235,6 +235,31 @@ def test_cancel_terminates_a_running_job_process(isolated_registry):
     assert not J.pid_alive(row["pid"], row["proc_key"])
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="OOM killer is Linux-only")
+def test_solver_killed_for_memory_is_the_disposable_child_and_says_so(isolated_registry):
+    """A solve outgrowing the memory limit must cost the solver, not the turn: the job
+    runs with the highest OOM score and its SIGKILL is reported as memory, not as an
+    unexplained exit."""
+    job = J.start("test", "selftest_sleep", {"seconds": 60, "steps": 600})
+    row = J._row(job["job_id"])
+    deadline = time.monotonic() + 10.0
+    score = None
+    while time.monotonic() < deadline:  # the worker raises its own score at startup
+        score = Path(f"/proc/{row['pid']}/oom_score_adj").read_text().strip()
+        if score == "1000":
+            break
+        time.sleep(0.05)
+    assert score == "1000"
+    os.kill(row["pid"], signal.SIGKILL)
+    deadline = time.monotonic() + 10.0
+    status = J.status(job["job_id"])
+    while status["state"] == J.RUNNING and time.monotonic() < deadline:
+        time.sleep(0.05)
+        status = J.status(job["job_id"])
+    assert status["state"] == J.FAILED
+    assert "ran out of memory" in status["error"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows refuses to replace an open file")
 def test_progress_publication_waits_out_a_reader_holding_the_file(tmp_path):
     import threading
@@ -591,3 +616,18 @@ sys.exit(code)
     assert state["progress"]["elements"] == completed["elements"]
     assert state["progress"]["state"] == "done"
     assert J.partial(job_id) == records[-1]
+
+
+def test_job_results_keep_summaries_and_omit_bulk_field_arrays():
+    from services.sim import job_worker
+    n = 1000
+    result = {"ok": True, "n_nodes": n, "summary": {"max_von_mises_mpa": 12.5},
+              "displacement": [[0.0, 0.0, 0.0]] * n, "von_mises": [1.0] * n,
+              "hot_spots": [{"von_mises_mpa": 12.5}], "freqs_hz": [1.0, 2.0],
+              "legs": [{"ok": True, "stress_xx": [0.0] * n, "summary": {"min_fos": 3.0}}]}
+    job_worker._omit_field_arrays(result)
+    assert "displacement" not in result and "von_mises" not in result
+    assert result["field_arrays_omitted"] == ["displacement", "von_mises"]
+    assert result["summary"] == {"max_von_mises_mpa": 12.5}
+    assert result["hot_spots"] == [{"von_mises_mpa": 12.5}] and result["freqs_hz"] == [1.0, 2.0]
+    assert "stress_xx" not in result["legs"][0] and result["legs"][0]["summary"]["min_fos"] == 3.0

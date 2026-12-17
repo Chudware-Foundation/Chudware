@@ -4658,17 +4658,64 @@ bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
     double next = feature_hint_size_mm(out.error);
     if (!(next > 0.0) && step_down)
       next = 0.75 * h / 0.98;
-    if (!(next < hint))
-      break;
+    if (!(next > 0.0 && next < hint))
+      break;  // an error without a smaller size (overlaps) keeps the last hint
     hint = next;
+  }
+  // The size polymesh names can itself land the lattice on a defect instead of
+  // a volume error: thin fins straddled at a new pitch come back as overlapping
+  // tetrahedra, which carries no size hint, so the ladder above stopped there.
+  // Measured on a 17-fin heat sink with lobes, posts and holes (#79): 4.0, 4.25,
+  // 3.6 and 3.83 mm all overlap, 3.0 mm overlaps and its 17/16 phase, 3.19 mm,
+  // meshes with 0.85 % volume error. So keep descending a quarter at a time with
+  // the same 17/16 phase retry: at most kFinerSteps sizes, never below half of
+  // polymesh's own size, never below a floor the caller stated (min_size_mm),
+  // and allowed under the automatic band floor, because a refusal is the only
+  // other outcome. The element ceiling still refuses a runaway fill and the
+  // solve is admitted on the actual element count.
+  double finest_tried = hint;
+  if (hint > 0.0 && retryable_lattice_guard(out.error) &&
+      !feature_unresolved(out.error)) {
+    constexpr int kFinerSteps = 2;
+    const double lowest = std::max(0.5 * hint, options.min_size_mm);
+    double h = 0.75 * hint;
+    bool stop = false;
+    for (int step = 0; step < kFinerSteps && !stop && h >= lowest * (1.0 - 1e-9);
+         ++step, h *= 0.75) {
+      for (const double phase : {1.0, 1.0625}) {
+        const double size = h * phase;
+        if (attempt(size, feature_refine)) {
+          char text[320];
+          std::snprintf(text, sizeof(text),
+                        "element size reduced %.4g->%.4g mm: the coarser lattice "
+                        "lost part of the solid (thin walls), and polymesh's own "
+                        "%.4g mm left lattice defects%s",
+                        h_first, size, hint,
+                        size < loaded.band.min_len
+                            ? "; this is below the study's automatic size-band floor"
+                            : "");
+          append_note(out.note, text);
+          return true;
+        }
+        char tail[96];
+        std::snprintf(tail, sizeof(tail),
+                      "; finer thin-wall retry at h=%.4g mm also failed: ", size);
+        chain += tail + out.error;
+        finest_tried = std::min(finest_tried, size);
+        if (!retryable_lattice_guard(out.error)) {
+          stop = true;
+          break;
+        }
+      }
+    }
   }
   if (hint > 0.0) {
     char text[256];
     std::snprintf(text, sizeof(text),
                   ". Raise mesh_fineness (now %.2f), or ask for an element size "
-                  "of %.4g mm or less: the part's walls are thinner than this "
+                  "below %.4g mm: the part's walls are thinner than this "
                   "mesh resolves",
-                  plan.options.fineness, hint);
+                  plan.options.fineness, finest_tried);
     chain += text;
   }
   out.error = std::move(chain);

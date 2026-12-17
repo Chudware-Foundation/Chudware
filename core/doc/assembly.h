@@ -152,10 +152,15 @@ std::shared_ptr<const AssemblyLiveSource> assembly_live_source(const std::string
 using AssemblyLiveSources = std::map<std::string, std::shared_ptr<const AssemblyLiveSource>>;
 std::shared_ptr<const AssemblyLiveSources> assembly_live_sources();
 
-// Bytes each shared component cache may keep for components no open assembly uses.
+// Bytes each shared component cache may keep for components no open assembly uses;
+// 0 under memory pressure (governor::low_memory_now).
 std::size_t idle_component_cache_budget();
 // Apply that limit now (a document close can leave a whole assembly's components idle).
 void trim_component_caches();
+// Apply it to every idle engine cache (component loads, parsed sources and assembly
+// meshes). Memory pressure can arrive while nothing is inserted or closed, so the
+// daemon also calls this on a timer (engine_trim_idle_caches).
+void trim_idle_caches();
 
 // Freeze the source set for one complete assembly compile, including prefetch
 // workers. Its fingerprint and geometry then always describe the same snapshots.

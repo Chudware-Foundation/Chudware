@@ -687,3 +687,26 @@ TEST_CASE("thermal: unreferenced nodes are eliminated, not left singular") {
         CHECK(transient.frames.back().temperature[i] <= T_hot + 1e-9);
     }
 }
+
+// ── Loaded boundary area (#78): the area a flux/film is integrated over. ────────────────
+// The x=L face of a 20 x 10 x 6 box is 60 mm^2 on tet4 and tet10, whatever the mesh
+// density; a node set that also holds an edge row of the +y face must not pick up the
+// side facets, because a facet needs all three corners in the set.
+TEST_CASE("thermal: boundary area of a selected face matches its geometric area") {
+    Box m = box_mesh(20.0, 10.0, 6.0, 4, 3, 2);
+    CHECK(chudware::sim::thermal_boundary_area(m.pts, m.tets, 4, m.xL, {}) ==
+          doctest::Approx(60.0).epsilon(1e-12));
+    Box10 m10 = to_tet10(m);
+    CHECK(chudware::sim::thermal_boundary_area(m10.pts, m10.tets, 10, m10.xL, {}) ==
+          doctest::Approx(60.0).epsilon(1e-12));
+    // A face set that misses one node row covers less of the face.
+    std::vector<int> partial;
+    for (int nid : m.xL)
+        if (m.pts[nid * 3 + 1] < 10.0 - 1e-9) partial.push_back(nid);
+    CHECK(chudware::sim::thermal_boundary_area(m.pts, m.tets, 4, partial, {}) ==
+          doctest::Approx(60.0 * 2.0 / 3.0).epsilon(1e-12));
+    // Invalid selections are NaN, not zero.
+    CHECK(std::isnan(chudware::sim::thermal_boundary_area(m.pts, m.tets, 7, m.xL, {})));
+    CHECK(std::isnan(chudware::sim::thermal_boundary_area(m.pts, m.tets, 4, m.xL,
+                                                          {std::size_t{0}})));
+}

@@ -859,6 +859,7 @@ Server::~Server() {
     stopping_ = true;
     // The watchdog thread polls stopping_ every 500ms; join it before tearing down.
     if (watchdog_.joinable()) watchdog_.join();
+    if (cacheJanitor_.joinable()) cacheJanitor_.join();
     // If detachSocketForFlockRelease already ran, path is empty and close is a no-op
     // on the fd; otherwise fall back to the historical unlink-on-close behavior.
     listener_.close(/*unlink_path=*/true);
@@ -1254,6 +1255,7 @@ void Server::run(int lingerSecs) {
     // independently, so disabling the interactive one must not silently disable the long one.
     if (engineWatchdogMs_ > 0 || engineWatchdogLongMs() > 0)
         watchdog_ = std::thread([this] { watchdogLoop(); });
+    cacheJanitor_ = std::thread([this] { cacheJanitorLoop(); });
     while (!stopping_) {
         acceptClient(listener_.accept(cell_ ? 50 : 500), cell_);
         sweepTurnStreams();
@@ -2552,6 +2554,22 @@ int Server::engineInflightCount() const {
 
 // Background watchdog bounds engine calls that cannot be interrupted in-process.
 // Agent turns end on their caller's optional budget, Stop, or worker death, not this tier.
+void Server::cacheJanitorLoop() {
+    constexpr long long kCacheTrimPeriodMs = 15000;
+    long long last = monoMs();
+    while (!stopping_.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (stopping_.load() || monoMs() - last < kCacheTrimPeriodMs) continue;
+        last = monoMs();
+        // Never load the engine just to trim it; an engine that predates the method
+        // answers unknown-method, which is harmless.
+        if (!core::cpp_core().available()) continue;
+        json result;
+        std::string err;
+        core::cpp_core().call("engine_trim_idle_caches", json::object(), result, err);
+    }
+}
+
 void Server::watchdogLoop() {
     const long long longCeilingMs = engineWatchdogLongMs();
     while (!stopping_.load()) {

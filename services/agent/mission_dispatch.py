@@ -875,6 +875,11 @@ class MissionDispatch:
             # explicit way OUT of needing the tool at all does. Shared with
             # every other ask_user entry point (services.agent.interaction).
             return _ask_user_bad_arguments_error()
+        from services.agent.interaction import bug_report_filing_refusal
+
+        refused = bug_report_filing_refusal(norm)
+        if refused:
+            return refused
         # Live 2026-12-17 (web demo): ask_user(questions="placeholder", blocking=false)
         # left the chat "Waiting for your answers" with nothing to answer. A batch the
         # model marks non-blocking never waits on the person.
