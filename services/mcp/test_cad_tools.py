@@ -388,20 +388,21 @@ def test_measure_part():
 
 
 def test_set_material_preset_and_explicit():
-    # A named material stores both engineering identity and rendered appearance. An explicit
-    # appearance dict deliberately changes visuals only.
+    # A named material stores the engineering identity and its look follows from it (doc_ops
+    # §40). An explicit appearance dict deliberately changes visuals only.
     doc = _new_plate_with_hole()
 
     r, _ = _call("set_material", {"material": "brass", "doc_id": doc})
     assert r["ok"], r
     assert r["bodies"] == ["b1"], r
     assert r["appearance"]["metallic"] > 0.5  # brass is metallic
+    assert r["appearance_source"] == "material", r
     assert r["engineering_material_set"] and r["material_key"], r
 
-    # The op landed on the doc and the tessellated body carries the brass colour/material.
+    # The op landed on the doc, the look is derived (nothing stored), and the tessellated body
+    # carries the brass colour/material.
     tree = cb.call("doc_tree", {"doc_id": doc})
-    ap = (tree.get("tree") or {}).get("appearances", {})
-    assert "b1" in ap, ap
+    assert not (tree.get("tree") or {}).get("appearances"), tree
     assert (tree.get("tree") or {})["material"]["key"] == r["material_key"], tree
     # The baked body colour/material is reported in the apply-ops tess metadata.
     info = cb.call("doc_apply_ops", {"doc_id": doc, "ops": []})
@@ -482,7 +483,7 @@ def test_set_material_selected_faces_preserves_physics_and_reopens(tmp_path):
         assert painted["ok"] and not painted["engineering_material_set"], painted
         state, _ = _call("get_part", {"doc_id": doc})
         assert state["tree"]["material"] == before["tree"]["material"]
-        assert state["tree"]["appearances"] == before["tree"]["appearances"]
+        assert state["tree"].get("appearances") == before["tree"].get("appearances")
         for args in (
             {"material": "brass", "body": "b1", "faces": [selected]},
             {"material": [1, 0, 0], "faces": [selected]},
@@ -504,7 +505,7 @@ def test_set_material_selected_faces_preserves_physics_and_reopens(tmp_path):
         tree = cb.call("doc_tree", {"doc_id": reopened})["tree"]
         assert not tree.get("face_appearances")
         assert tree["material"] == before["tree"]["material"]
-        assert tree["appearances"] == before["tree"]["appearances"]
+        assert tree.get("appearances") == before["tree"].get("appearances")
     finally:
         cb.call("doc_close", {"doc_id": reopened or doc})
 

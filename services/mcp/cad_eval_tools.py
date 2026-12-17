@@ -410,6 +410,12 @@ def _mass_warnings(mass: dict) -> list:
     def _material(material, who: str = "") -> None:
         if not isinstance(material, dict):
             return
+        if material.get("source") == "none":
+            what = (f"material key {material.get('key')!r} has no density in the registry"
+                    if material.get("key") else "no material is applied")
+            out.append(f"{who}{what}, so it is NOT weighed (no density is assumed): mass_g "
+                       f"leaves it out; set_material(<name>) or pass density_g_cm3= / material=")
+            return
         if material.get("unresolved_key"):
             out.append(f"{who}material key {material.get('key')!r} has no density in the material "
                        f"registry, so 7.85 g/cm^3 (steel) was ASSUMED — mass and inertia scale "
@@ -450,7 +456,9 @@ def _mass_warnings(mass: dict) -> list:
     per_body: dict = {}
     for b in bodies:
         found: list = []
-        if (mass.get("material") or {}).get("mixed"):
+        unweighed_component = (b.get("component") and
+                               (b.get("material") or {}).get("source") == "none")
+        if (mass.get("material") or {}).get("mixed") and not unweighed_component:
             before = len(out)
             _material(b.get("material"))
             found.extend(out[before:])
@@ -465,7 +473,31 @@ def _mass_warnings(mass: dict) -> list:
         else:
             shown = ", ".join(str(i) for i in ids[:10]) + (", ..." if len(ids) > 10 else "")
             out.append(f"{len(ids)} bodies ({shown}): {message}")
+    out.extend(_unweighed_components_warnings(mass))
     return list(dict.fromkeys(out))
+
+
+def _unweighed_components_warnings(mass: dict) -> list:
+    """One warning per assembly component the engine left unweighed (no material, or a key
+    without density): names it, its volume and the call that fixes it. Never a guessed mass."""
+    groups: dict = {}
+    for row in mass.get("unweighed") or []:
+        comp = row.get("component") if isinstance(row, dict) else None
+        if not isinstance(comp, dict) or not comp.get("id"):
+            continue
+        g = groups.setdefault(comp["id"], {"name": comp.get("name") or comp["id"],
+                                           "volume": 0.0, "key": row.get("key")})
+        g["volume"] += float(row.get("volume_mm3") or 0.0)
+    out = []
+    for cid, g in groups.items():
+        why = (f"its material key {g['key']!r} has no density" if g["key"]
+               else "it has no material (a plain STEP/mesh or a source part without one)")
+        out.append(
+            f"component {g['name']!r} ({cid}) is NOT weighed: {why}, so its "
+            f"{g['volume'] / 1000.0:.4g} cm^3 are missing from mass_g (no density is "
+            f"assumed). Fix: set_material(<material>, component={cid!r}), or for a bought "
+            f"part set_material({{'name': ..., 'mass_g': <catalog g>}}, component={cid!r})")
+    return out
 
 
 def _mass_basis(mass: dict) -> list:
@@ -480,7 +512,8 @@ def _mass_basis(mass: dict) -> list:
             return True
         if material.get("source") == "explicit":
             return True
-        return not (material.get("source") == "default" or material.get("unresolved_key")
+        return not (material.get("source") in ("default", "none")
+                    or material.get("unresolved_key")
                     or material.get("template_default")
                     or material.get("density_known") is False)
 
@@ -1765,11 +1798,14 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         """Mass properties of the current part: volume (mm^3), mass (g), centre of mass, inertia.
 
         Mass uses the material applied to the model: each body's set_material override, else
-        the part material (assembly components use their source parts' materials). Only a body
-        with no material — or a material key the registry has no density for — falls back to
-        7.85 g/cm^3 steel, and then the top-level `warnings` says so (never silent).
+        the part material (assembly components use their component material, else their source
+        parts' materials). A body with no material — or a material key the registry has no
+        density for — is NOT weighed (no density is ever assumed): its row reads
+        `weighed: false`, `mass.unweighed` lists it (with its component), `mass.mass_complete`
+        is false, mass_g/com/inertia cover only the weighed bodies (null when none), and
+        `warnings` names each unweighed component with the set_material(..., component=) fix.
         `mass.material` names the density and its `source` (body_material | document_material |
-        component_material | default | explicit; `per_body` with `mixed:true` when bodies
+        component_material | none | explicit; `per_body` with `mixed:true` when bodies
         differ). An applied material whose registry entry carries no density (visual-only or
         identity-only) is marked `density_known: false` and named in `warnings`: its density
         is a fallback, not material-backed. A part whose material nobody set is weighed as the
@@ -1906,7 +1942,9 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                 if body_id is not None or density is not None:
                     raise ValueError("wall thickness is whole-part; body_id and density do not apply.")
                 return _dumps(_interpreted(_wall_thickness_result(d), notes))
-            params = {"doc_id": d}
+            # Without an explicit density, a body with no material density is left unweighed
+            # (named in warnings) instead of being weighed as a guessed 7.85 g/cm^3 steel.
+            params = {"doc_id": d, "unknown_density": "exclude"}
             if density is not None:
                 params["density_g_cm3"] = density
             if body_id is not None:

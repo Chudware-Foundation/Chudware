@@ -3781,6 +3781,8 @@ def _ensure_materials() -> None:
 _MATERIAL_GENERIC_WORDS = frozenset({
     "steel", "stainless", "aluminum", "aluminium", "alu", "al", "titanium", "ti",
     "brass", "plastic", "metal", "alloy", "filament",
+    # What a stand-in is, not what it is made of: "fr4 pcb", "lipo battery pack".
+    "pcb", "board", "battery", "pack", "cell", "pouch", "laminate",
 })
 
 # Designations that name EXACTLY the same alloy as a registry row but that the registry's
@@ -4132,6 +4134,101 @@ def _components_without_material(doc_id: str, limit: int = 50) -> list:
     base = top.get("component_source_base")
     walk(top.get("tree"), base if isinstance(base, str) and base else None, 0)
     return out
+
+
+def _material_look(key: Optional[str]) -> Optional[dict]:
+    """The engine's default appearance for a material key (materials::appearance), else None."""
+    if not key:
+        return None
+    try:
+        look = cb.call("material_appearance", {"name": key}).get("result")
+    except Exception as exc:  # noqa: BLE001
+        _reraise_transport(exc)
+        return None
+    return look if isinstance(look, dict) and look.get("color") else None
+
+
+def _tree_body_material_key(tree: dict, body_key: str) -> Optional[str]:
+    """The material key a part body carries: its body_materials override, else the part's."""
+    for entry in ((tree.get("body_materials") or {}).get(body_key), tree.get("material")):
+        if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
+            return entry["key"]
+    return None
+
+
+def _auto_material_look(stored: object, key: Optional[str]) -> bool:
+    """True when a stored body appearance is the look an older set_material wrote for `key`
+    (it painted every material explicitly), not a look somebody chose."""
+    if not key:
+        return False
+    if isinstance(stored, list):
+        stored = {"color": stored}
+    if not isinstance(stored, dict) or not isinstance(stored.get("color"), list):
+        return False
+    looks = [_material_look(key)]
+    try:
+        looks.append(_resolve_appearance(key))
+    except ValueError:
+        pass
+    for look in looks:
+        if not isinstance(look, dict) or len(look.get("color") or []) != 3:
+            continue
+        same = all(abs(float(a) - float(b)) < 2e-3
+                   for a, b in zip(stored["color"], look["color"]))
+        for channel in ("metallic", "roughness"):
+            if stored.get(channel) is not None and look.get(channel) is not None:
+                same = same and abs(float(stored[channel]) - float(look[channel])) < 2e-3
+        if same:
+            return True
+    return False
+
+
+def _assembly_component(tree: dict, ref: object) -> dict:
+    """The live component of an assembly tree named by id ("k3") or name; refuses otherwise,
+    listing the components (and which have no material of their own)."""
+    comps = [c for c in (tree.get("components") or []) if isinstance(c, dict)]
+    want = str(ref).strip().lower() if ref is not None else ""
+    if want:
+        for by in ("id", "name"):
+            hits = [c for c in comps if str(c.get(by) or "").strip().lower() == want]
+            if len(hits) == 1:
+                return hits[0]
+            if len(hits) > 1:
+                raise ValueError(f"set_material: {len(hits)} components are named {ref!r}; "
+                                 f"pass the component id ({', '.join(c['id'] for c in hits)})")
+    rows = ", ".join(
+        f"{c.get('id')} ({c.get('name')}"
+        + (f", material {c['material']['key']}" if isinstance(c.get("material"), dict) else "")
+        + ")" for c in comps[:20])
+    head = (f"set_material: assembly has no component {ref!r}" if want else
+            "set_material on an assembly needs component=<id or name>: an assembly has no "
+            "material of its own")
+    raise ValueError(
+        f"{head}. A component material overrides what its source part carries for mass, "
+        "FEA and look (a plain STEP or mesh carries none); to change a part's own material, "
+        f"set it in the source part. Components: {rows or '(none)'}")
+
+
+def _assembly_appearance_id(tree: dict, component_id: str) -> str:
+    """The appearance key ("b<ordinal>") the assembly compile reads for a component: its
+    1-based position among the non-suppressed components."""
+    ordinal = 0
+    for c in tree.get("components") or []:
+        if not isinstance(c, dict) or c.get("suppressed"):
+            continue
+        ordinal += 1
+        if c.get("id") == component_id:
+            return f"b{ordinal}"
+    raise ValueError(f"set_material: component {component_id!r} is suppressed")
+
+
+def _component_volume_cm3(doc_id: str, component_id: str) -> Optional[float]:
+    """Modelled volume (cm^3) of one assembly component, from a unit-density eval_mass."""
+    mass = cb.call("eval_mass", {"doc_id": doc_id, "density_g_cm3": 1.0}) or {}
+    rows = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)] or [mass]
+    total = sum(float(b.get("mass_g") or 0.0) for b in rows
+                if (b.get("component") or {}).get("id") == component_id)
+    return total or None
 
 
 def _components_without_material_warning(unset: list) -> str:

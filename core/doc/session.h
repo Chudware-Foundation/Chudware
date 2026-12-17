@@ -467,8 +467,11 @@ nlohmann::json doc_weld_cut_list(const std::string& doc_id);
 // returns the {is_surface, area_mm2, ...} report. Throws OpError on no bodies / a bad body_id.
 // density_g_cm3 nullopt = each body's applied material (body override, document material,
 // assembly component material), 7.85 steel only where none resolves; a value overrides all.
+// weigh_unknown=false leaves a body without a density unweighed instead (mass_complete:false,
+// `unweighed` lists it) — what measure_part asks for, so no rollup invents steel.
 nlohmann::json doc_eval_mass(const std::string& doc_id, int body_id,
-                             std::optional<double> density_g_cm3 = std::nullopt);
+                             std::optional<double> density_g_cm3 = std::nullopt,
+                             bool weigh_unknown = true);
 
 // Evaluate — least-squares CYLINDER AXIS of the body's surface near a world point: the
 // mating primitive for merging independently sourced CAD, where the imported body has no
