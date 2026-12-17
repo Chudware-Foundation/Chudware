@@ -964,9 +964,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "set_material(material='A36 steel'|'4140'|'6061-T6', body='b1'|None, "
             "doc_id=...) stores the registry material key AND matching appearance. "
-            "An explicit {'color':[r,g,b],...} is appearance-only. There is no ops=[...] "
-            "form. Mass/FEA still take their own material=/density input so each analysis "
-            "case is explicit; run_cfd_flow takes fluid= and has no material argument."
+            "An explicit {'color':[r,g,b],...} is appearance-only; a designation the "
+            "registry lacks is refused with the nearest names (or pass a custom "
+            "{'name','density_g_cm3'|'mass_g','E_mpa','nu','yield_mpa'}). There is no "
+            "ops=[...] form. measure_part and run_fea_* without material= use the applied "
+            "material; run_cfd_flow takes fluid= and has no material argument."
         ),
     },
     "set_titleblock": {

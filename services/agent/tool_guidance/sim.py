@@ -556,7 +556,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect "
             "six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as "
             "mounted. Compare the first elastic mode to a justified beam/order anchor and across "
-            "mesh_fineness presets; properties come from material=, never set_material."
+            "mesh_fineness presets. Without material= the solve uses the part's set_material "
+            "material (interpreted names it); pass material= only to compare another."
         ),
         "timeout_s": _FEA_TIMEOUT_S,
     },
@@ -569,7 +570,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             'For mixed bodies use material={"per_body":{"1":"steel","2":'
             '{"E_mpa":110000,"nu":0.34,"yield_mpa":125}},"default":"steel"} '
             "(one-based STEP solid ordinals, default optional if every body is assigned). "
-            "set_material is appearance only. Repeat at a finer mesh and compare governing stress/deflection "
+            "Without material= the solve uses the part's set_material material and interpreted "
+            "names it (or says it was only the placeholder 6061). Repeat at a finer mesh and compare governing stress/deflection "
             "(<10% change) before PASS. mesh_size_mm=<mm> is the exact element size "
             "(mutually exclusive with mesh_fineness) — use it with vtu_path to re-solve "
             "one run_fea_convergence leg on its own mesh. min_size_mm=<mm> lowers the "
