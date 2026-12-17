@@ -1,3 +1,4 @@
+import ctypes
 import threading
 import json
 import os
@@ -7,6 +8,7 @@ import time
 
 import pytest
 
+from services.agent import omp_bridge
 from services.agent.omp_bridge import BridgeError, ExtensionBridge, _CONTROL_LIMIT, _MAX_PENDING, _Control
 from services.mcp.core_bridge import CoreError
 
@@ -364,5 +366,176 @@ def test_extension_round_trips_over_its_socket_inside_a_cell(tmp_path, monkeypat
             assert time.monotonic() < deadline
             time.sleep(0.005)
         assert state["error"] is None and state["result"] == {"echo": {"v": 1}}
+    finally:
+        bridge.stop()
+
+
+_CALL = {"name": "cad_tool", "arguments": {}, "context": {
+    "agent_id": "root", "session_id": "session", "tool_call_id": "call"}}
+
+
+def _exchange(info, action, params=None):
+    """One extension request over the platform's real bridge transport."""
+    if info["transport"] == "unix":
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.connect(info["endpoint"])
+    else:
+        from services.ipc.windows_pipe import WindowsPipe
+        client = WindowsPipe.connect(info["endpoint"])
+    try:
+        client.settimeout(20)
+        client.sendall((json.dumps({"token": info["token"], "action": action, "params": params or {}}) + "\n").encode())
+        data = bytearray()
+        while b"\n" not in data:
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            data.extend(chunk)
+        reply = json.loads(data)
+        assert reply["ok"], reply
+        return reply["result"]
+    finally:
+        client.close()
+
+
+def _poll_in_background(info, call_id):
+    """Start a poll on its own thread; the returned list receives its reply."""
+    replies = []
+    thread = threading.Thread(
+        target=lambda: replies.append(_exchange(info, "tool_poll", {"id": call_id})), daemon=True)
+    thread.start()
+    return thread, replies
+
+
+def test_first_poll_returns_the_result_as_soon_as_the_tool_finishes(tmp_path):
+    # The extension polls right after tool_start, before the tool can have finished. That poll
+    # must carry the result itself; answering "not done" costs the caller a paced second poll.
+    entered, release = threading.Event(), threading.Event()
+
+    def dispatch(name, args, ctx):
+        entered.set()
+        assert release.wait(10)
+        return {"content": [{"type": "text", "text": "done"}], "details": {}}
+
+    bridge = ExtensionBridge(tmp_path, dispatch).start()
+    try:
+        bridge.publish_tools([definition()])
+        info = bridge.info()
+        started = _exchange(info, "tool_start", _CALL)
+        assert entered.wait(2)
+        thread, replies = _poll_in_background(info, started["id"])
+        time.sleep(0.2)
+        assert not replies, "the poll answered while the tool was still running"
+        # A held poll occupies its own connection; other bridge requests are still served.
+        assert _exchange(info, "bootstrap")["generation"] == 1
+        finished = time.monotonic()
+        release.set()
+        thread.join(omp_bridge._POLL_WAIT_SECONDS - 1)
+        assert replies, "the held poll did not wake when the tool finished"
+        assert time.monotonic() - finished < omp_bridge._POLL_WAIT_SECONDS - 1
+        state = replies[0]
+        assert state["done"] and state["long_poll"] and state["error"] is None
+        assert state["result"]["content"][0]["text"] == "done"
+    finally:
+        release.set()
+        bridge.stop()
+
+
+def test_progress_and_cancel_wake_a_held_poll(tmp_path):
+    entered, report = threading.Event(), threading.Event()
+
+    def dispatch(name, args, ctx):
+        entered.set()
+        assert report.wait(10)
+        ctx.send_update({"content": [{"type": "text", "text": "progress"}]})
+        assert ctx.cancel_event.wait(10)
+        return {"content": [{"type": "text", "text": "cancelled"}], "details": {}}
+
+    bridge = ExtensionBridge(tmp_path, dispatch).start()
+    try:
+        bridge.publish_tools([definition()])
+        info = bridge.info()
+        started = _exchange(info, "tool_start", _CALL)
+        assert entered.wait(2)
+
+        thread, replies = _poll_in_background(info, started["id"])
+        time.sleep(0.1)
+        assert not replies
+        report.set()
+        thread.join(omp_bridge._POLL_WAIT_SECONDS - 1)
+        assert replies, "progress did not wake the held poll"
+        assert not replies[0]["done"] and replies[0]["long_poll"]
+        assert replies[0]["updates"][0]["content"][0]["text"] == "progress"
+
+        thread, replies = _poll_in_background(info, started["id"])
+        time.sleep(0.1)
+        assert not replies
+        assert _exchange(info, "tool_cancel", {"id": started["id"]}) == {"cancelled": True}
+        thread.join(omp_bridge._POLL_WAIT_SECONDS - 1)
+        assert replies, "cancel did not wake the held poll"
+        # A cancelled call is no longer held, so a caller that polls again must pace itself.
+        assert replies[0]["long_poll"] is False
+    finally:
+        report.set()
+        bridge.stop()
+
+
+def test_held_poll_is_bounded_and_leaves_room_for_other_polls(tmp_path, monkeypatch):
+    monkeypatch.setattr(omp_bridge, "_MAX_POLL_WAITERS", 1)
+    monkeypatch.setattr(omp_bridge, "_POLL_WAIT_SECONDS", 0.3)
+    release = threading.Event()
+    bridge = ExtensionBridge(tmp_path, lambda name, args, ctx: release.wait(10) and {"ok": True})
+    try:
+        bridge.publish_tools([definition()])
+        first = bridge._handle("tool_start", _CALL)["id"]
+        second = bridge._handle("tool_start", _CALL)["id"]
+        held = []
+        thread = threading.Thread(target=lambda: held.append(bridge._handle("tool_poll", {"id": first})), daemon=True)
+        thread.start()
+        time.sleep(0.05)
+        # Every wait slot is taken: this poll answers at once and tells the caller to pace itself.
+        state = bridge._handle("tool_poll", {"id": second})
+        assert not held, "the second poll waited behind the held one"
+        assert state["done"] is False and state["long_poll"] is False
+        # The held poll gives up on its own; the call is still there for the next poll.
+        thread.join(5)
+        assert held and held[0]["done"] is False and held[0]["long_poll"] is True
+        release.set()
+        assert bridge._handle("tool_poll", {"id": first})["result"] == {"ok": True}
+    finally:
+        release.set()
+        bridge.stop()
+
+
+def test_held_poll_outlasts_a_tool_that_pins_the_gil(tmp_path):
+    # A tool holding the GIL stalls the handler holding its poll too. The poll must be
+    # answered once the tool lets go, not timed out by the control server meanwhile.
+    if os.name == "nt":
+        pin = lambda: ctypes.PyDLL("kernel32").Sleep(3000)  # noqa: E731
+    else:
+        pin = lambda: ctypes.PyDLL(None).usleep(3_000_000)  # noqa: E731
+    polled = threading.Event()
+
+    def dispatch(name, args, ctx):
+        assert polled.wait(10)
+        time.sleep(0.1)
+        pin()  # PyDLL keeps the GIL; 3 s is longer than the server's 2 s client timeout
+        return {"pinned": True}
+
+    bridge = ExtensionBridge(tmp_path, dispatch).start()
+    served = bridge._server._handler
+
+    def handler(action, data):
+        if action == "tool_poll":
+            polled.set()
+        return served(action, data)
+
+    bridge._server._handler = handler
+    try:
+        bridge.publish_tools([definition()])
+        info = bridge.info()
+        started = _exchange(info, "tool_start", _CALL)
+        state = _exchange(info, "tool_poll", {"id": started["id"]})
+        assert state["done"] and state["result"] == {"pinned": True}
     finally:
         bridge.stop()

@@ -45,6 +45,7 @@ class ControlServer:
         client_timeout: float = CLIENT_TIMEOUT_SECONDS,
         max_connections: int = MAX_CONNECTIONS,
         accepted_actions: set[str] | None = None,
+        handler_timeout: float | None = None,
     ) -> None:
         self._handler = handler
         self._accepted_actions = frozenset(accepted_actions) if accepted_actions is not None else frozenset(
@@ -57,6 +58,9 @@ class ControlServer:
         self._request_limit = max(256, int(request_limit))
         self._response_limit = max(256, int(response_limit))
         self._client_timeout = max(0.05, float(client_timeout))
+        # A handler that waits on purpose (the extension bridge's long poll) gets its own
+        # budget; reading the request stays bound by the client timeout.
+        self._handler_timeout = None if handler_timeout is None else max(0.05, float(handler_timeout))
         self._max_connections = max(1, int(max_connections))
         self._slots = threading.BoundedSemaphore(self._max_connections)
         self._handler_slots = threading.BoundedSemaphore(self._max_connections)
@@ -346,6 +350,8 @@ class ControlServer:
         deadline = time.monotonic() + self._client_timeout
         try:
             request = self._read_request(conn, deadline)
+            if self._handler_timeout is not None:
+                deadline = time.monotonic() + self._handler_timeout
             try:
                 response = self._dispatch_bounded(request, conn, deadline)
             except (TimeoutError, RequestError):

@@ -11,6 +11,27 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_ElementarySurface.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <Geom_Circle.hxx>
+#include <Geom_ConicalSurface.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_Ellipse.hxx>
+#include <Geom_Line.hxx>
+#include <Geom_OffsetCurve.hxx>
+#include <Geom_OffsetSurface.hxx>
+#include <Geom_Plane.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
+#include <Geom_ToroidalSurface.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <Precision.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
@@ -22,6 +43,7 @@
 #include <TopoDS.hxx>
 #include <gp_Lin.hxx>
 
+#include <algorithm>
 #include <cmath>
 
 #include "geom/op_history.h"
@@ -376,6 +398,194 @@ TopoDS_Shape unify_same_domain(const TopoDS_Shape& s) {
     } catch (...) {
         return s;  // best-effort: keep the un-unified shape on any kernel hiccup
     }
+}
+
+namespace {
+// Grow `box` by the cube of half-side r around p.
+void add_cube(Bnd_Box& box, const gp_Pnt& p, double r) {
+    box.Add(gp_Pnt(p.X() - r, p.Y() - r, p.Z() - r));
+    box.Add(gp_Pnt(p.X() + r, p.Y() + r, p.Z() + r));
+}
+
+// Grow `box` by the cylinder of radius r around the segment a-b along `axis`: each disc
+// reaches r * sin(angle between the axis and a coordinate direction) along that direction.
+void add_tube(Bnd_Box& box, const gp_XYZ& a, const gp_XYZ& b, const gp_Dir& axis, double r) {
+    const gp_XYZ e(r * std::sqrt(std::max(0.0, 1.0 - axis.X() * axis.X())),
+                   r * std::sqrt(std::max(0.0, 1.0 - axis.Y() * axis.Y())),
+                   r * std::sqrt(std::max(0.0, 1.0 - axis.Z() * axis.Z())));
+    for (const gp_XYZ& c : {a, b}) {
+        box.Add(gp_Pnt(c - e));
+        box.Add(gp_Pnt(c + e));
+    }
+}
+
+// The corners of a non-void, finite box.
+bool box_corners(const Bnd_Box& b, gp_Pnt (&corner)[8]) {
+    if (b.IsVoid() || b.IsOpen()) return false;
+    double lo[3], hi[3];
+    b.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    for (int i = 0; i < 8; ++i)
+        corner[i] = gp_Pnt(i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]);
+    return true;
+}
+
+// Grow `box` by `r` on every side (Bnd_Box::Enlarge only sets a gap).
+bool grow(Bnd_Box& box, double r) {
+    gp_Pnt c[8];
+    if (!box_corners(box, c)) return false;
+    for (const gp_Pnt& p : c) add_cube(box, p, r);
+    return true;
+}
+
+// Bound the curve over [first, last], or over its own domain when `ranged` is false.
+bool curve_box(const Handle(Geom_Curve)& c, double first, double last, bool ranged, Bnd_Box& box) {
+    if (c.IsNull()) return false;
+    if (auto t = Handle(Geom_TrimmedCurve)::DownCast(c))
+        return ranged ? curve_box(t->BasisCurve(), first, last, true, box)
+                      : curve_box(t->BasisCurve(), t->FirstParameter(), t->LastParameter(), true, box);
+    if (Handle(Geom_Line)::DownCast(c)) {
+        if (!ranged || Precision::IsInfinite(first) || Precision::IsInfinite(last)) return false;
+        box.Add(c->Value(first));
+        box.Add(c->Value(last));
+        return true;
+    }
+    // A whole circle or ellipse: along each axis, centre +- the semi-axes' projections.
+    auto conic = [&box](const gp_Ax2& pos, double a, double b) {
+        const gp_Dir& x = pos.XDirection();
+        const gp_Dir& y = pos.YDirection();
+        const gp_Pnt& o = pos.Location();
+        const double e[3] = {std::hypot(a * x.X(), b * y.X()), std::hypot(a * x.Y(), b * y.Y()),
+                             std::hypot(a * x.Z(), b * y.Z())};
+        box.Add(gp_Pnt(o.X() - e[0], o.Y() - e[1], o.Z() - e[2]));
+        box.Add(gp_Pnt(o.X() + e[0], o.Y() + e[1], o.Z() + e[2]));
+        return true;
+    };
+    if (auto circle = Handle(Geom_Circle)::DownCast(c))
+        return conic(circle->Position(), circle->Radius(), circle->Radius());
+    if (auto ellipse = Handle(Geom_Ellipse)::DownCast(c))
+        return conic(ellipse->Position(), ellipse->MajorRadius(), ellipse->MinorRadius());
+    // Rational weights are positive, so every point lies in the control polygon's hull.
+    if (auto bs = Handle(Geom_BSplineCurve)::DownCast(c)) {
+        for (int i = 1; i <= bs->NbPoles(); ++i) box.Add(bs->Pole(i));
+        return true;
+    }
+    if (auto bz = Handle(Geom_BezierCurve)::DownCast(c)) {
+        for (int i = 1; i <= bz->NbPoles(); ++i) box.Add(bz->Pole(i));
+        return true;
+    }
+    if (auto off = Handle(Geom_OffsetCurve)::DownCast(c)) {
+        Bnd_Box basis;
+        if (!curve_box(off->BasisCurve(), first, last, ranged, basis) ||
+            !grow(basis, std::abs(off->Offset())))
+            return false;
+        box.Add(basis);
+        return true;
+    }
+    return false;  // parabola, hyperbola or unknown: no certain bound
+}
+
+// Bound the surface into `box`, or set `ruled` when the face's edges bound it instead.
+bool surface_box(const Handle(Geom_Surface)& s, Bnd_Box& box, bool& ruled) {
+    if (s.IsNull()) return false;
+    if (auto t = Handle(Geom_RectangularTrimmedSurface)::DownCast(s))
+        return surface_box(t->BasisSurface(), box, ruled);
+    if (Handle(Geom_Plane)::DownCast(s) || Handle(Geom_CylindricalSurface)::DownCast(s) ||
+        Handle(Geom_ConicalSurface)::DownCast(s) ||
+        Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(s)) {
+        ruled = true;
+        return true;
+    }
+    if (auto sphere = Handle(Geom_SphericalSurface)::DownCast(s)) {
+        add_cube(box, sphere->Location(), sphere->Radius());
+        return true;
+    }
+    if (auto torus = Handle(Geom_ToroidalSurface)::DownCast(s)) {
+        const gp_Ax1 axis = torus->Axis();
+        const gp_XYZ o = axis.Location().XYZ();
+        const double r = torus->MinorRadius();
+        add_tube(box, o - r * axis.Direction().XYZ(), o + r * axis.Direction().XYZ(),
+                 axis.Direction(), torus->MajorRadius() + r);
+        return true;
+    }
+    if (auto bs = Handle(Geom_BSplineSurface)::DownCast(s)) {
+        for (int i = 1; i <= bs->NbUPoles(); ++i)
+            for (int j = 1; j <= bs->NbVPoles(); ++j) box.Add(bs->Pole(i, j));
+        return true;
+    }
+    if (auto bz = Handle(Geom_BezierSurface)::DownCast(s)) {
+        for (int i = 1; i <= bz->NbUPoles(); ++i)
+            for (int j = 1; j <= bz->NbVPoles(); ++j) box.Add(bz->Pole(i, j));
+        return true;
+    }
+    if (auto rev = Handle(Geom_SurfaceOfRevolution)::DownCast(s)) {
+        // Turning keeps each point's height along the axis and its distance from it. Both
+        // are extreme at a corner of the profile's box (one is linear, the other convex).
+        Bnd_Box profile;
+        gp_Pnt corner[8];
+        if (!curve_box(rev->BasisCurve(), 0.0, 0.0, false, profile) ||
+            !box_corners(profile, corner))
+            return false;
+        const gp_Lin axis(rev->Axis());
+        const gp_Pnt& o = axis.Location();
+        const gp_XYZ d = axis.Direction().XYZ();
+        double lo = 0.0, hi = 0.0, r = 0.0;
+        for (int i = 0; i < 8; ++i) {
+            const double h = (corner[i].XYZ() - o.XYZ()).Dot(d);
+            lo = i ? std::min(lo, h) : h;
+            hi = i ? std::max(hi, h) : h;
+            r = std::max(r, axis.Distance(corner[i]));
+        }
+        add_tube(box, o.XYZ() + lo * d, o.XYZ() + hi * d, axis.Direction(), r);
+        return true;
+    }
+    if (auto off = Handle(Geom_OffsetSurface)::DownCast(s)) {
+        // Offsetting a plane, cylinder, cone or extrusion gives another surface of that
+        // kind; any other basis grows by the offset distance.
+        Bnd_Box basis;
+        bool basis_ruled = false;
+        if (!surface_box(off->BasisSurface(), basis, basis_ruled)) return false;
+        if (basis_ruled) {
+            ruled = true;
+            return true;
+        }
+        if (!grow(basis, std::abs(off->Offset()))) return false;
+        box.Add(basis);
+        return true;
+    }
+    return false;  // sweeps and other free-form surfaces: no certain bound
+}
+}  // namespace
+
+bool enclosing_box(const TopoDS_Shape& shape, Bnd_Box& box) {
+    box.SetVoid();
+    if (shape.IsNull()) return false;
+    double tolerance = 0.0;
+    int faces = 0;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next(), ++faces) {
+        const TopoDS_Face& face = TopoDS::Face(ex.Current());
+        bool ruled = false;
+        if (!surface_box(BRep_Tool::Surface(face), box, ruled)) return false;
+        if (ruled && !TopExp_Explorer(face, TopAbs_EDGE).More()) return false;
+        tolerance = std::max(tolerance, BRep_Tool::Tolerance(face));
+    }
+    if (faces == 0) return false;
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        const TopoDS_Edge& edge = TopoDS::Edge(edges(i));
+        tolerance = std::max(tolerance, BRep_Tool::Tolerance(edge));
+        if (BRep_Tool::Degenerated(edge)) continue;
+        double first = 0.0, last = 0.0;
+        if (!curve_box(BRep_Tool::Curve(edge, first, last), first, last, true, box)) return false;
+    }
+    TopTools_IndexedMapOfShape vertices;
+    TopExp::MapShapes(shape, TopAbs_VERTEX, vertices);
+    for (int i = 1; i <= vertices.Extent(); ++i) {
+        const TopoDS_Vertex& vertex = TopoDS::Vertex(vertices(i));
+        box.Add(BRep_Tool::Pnt(vertex));
+        tolerance = std::max(tolerance, BRep_Tool::Tolerance(vertex));
+    }
+    return grow(box, tolerance + Precision::Confusion());
 }
 
 }  // namespace geom

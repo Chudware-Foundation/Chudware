@@ -1,5 +1,5 @@
 // DXF ASCII writer — R12 (AC1009) for 2D/3D wireframe documents, R2000 (AC1015) when the
-// document carries ACIS bodies. See dxf.h.
+// document carries ACIS bodies or is not in millimetres. See dxf.h.
 
 #include "doc/dxf.h"
 
@@ -278,8 +278,8 @@ int entities(Out& o, const DxfDocument& d) {
 }
 
 // ---------------------------------------------------------------------------------------
-// DXF R2000 (AC1015), written only when the document carries ACIS bodies (R12 cannot hold
-// 3DSOLID/BODY). The structure mirrors a minimal AutoCAD/ODA R2000 drawing: every table,
+// DXF R2000 (AC1015), written only when the document carries ACIS bodies or is not in
+// millimetres (R12 cannot hold 3DSOLID/BODY or $INSUNITS). The structure mirrors a minimal AutoCAD/ODA R2000 drawing: every table,
 // record, block, entity and object has a unique hex handle (5; 105 for DIMSTYLE) and an
 // owner (330); tables/records carry their AcDb subclass markers; the root dictionary holds
 // ACAD_GROUP, ACAD_LAYOUT (Model / Layout1 LAYOUT objects tied both ways to the
@@ -1070,7 +1070,10 @@ std::string dxf_text_string(const std::string& utf8) {
 }
 
 std::string build_dxf(const DxfDocument& doc, int* entity_count) {
-    if (!doc.acis.empty()) return r2000::Writer(doc).build(entity_count);
+    // R12 cannot record units, so only millimetres are written that way (a quote reads these
+    // files as millimetres: services/parts/fabrication.py). Codes above 20 are newer than R2000.
+    const bool other_units = doc.insunits > 0 && doc.insunits <= 20 && doc.insunits != 4;
+    if (!doc.acis.empty() || other_units) return r2000::Writer(doc).build(entity_count);
     Out o;
     o.s.reserve(1 << 16);
     header(o, doc);

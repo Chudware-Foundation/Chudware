@@ -482,7 +482,8 @@ def test_busy_preview_gives_up_after_bounded_wait_with_teaching_error(monkeypatc
 
     class FakeClient:
         def call(self, _method, _params):
-            return {"_is_error": True, "code": "busy_preview", "retry_ms": 7000}
+            return {"_is_error": True, "code": "busy_preview", "holder": "gui",
+                    "retry_ms": 500}
 
     monkeypatch.setattr(daemon_bridge, "client", lambda: FakeClient())
     monkeypatch.setattr(cb.time, "monotonic", lambda: now[0])
@@ -490,10 +491,31 @@ def test_busy_preview_gives_up_after_bounded_wait_with_teaching_error(monkeypatc
     with pytest.raises(cb.CoreError) as error:
         cb._call_via_daemon("doc_apply_ops", {"doc_id": "bracket"})
     assert error.value.code == "busy_preview"
-    assert "user is editing bracket in the app right now" in str(error.value)
-    assert "work on something else and retry" in str(error.value)
-    assert slept == [7.0, 7.0, 7.0, 7.0, 2.0]
-    assert now[0] == 30.0
+    assert "user has a feature form open on bracket" in str(error.value)
+    assert "Nothing was changed" in str(error.value)
+    assert "finish or close that form" in str(error.value)
+    assert "work on a different document" in str(error.value)
+    # An open form renews its hold until the user closes it, so the wait stays short.
+    assert slept == [0.5] * 6
+    assert now[0] == 3.0
+
+
+def test_busy_preview_names_a_non_gui_holder(monkeypatch):
+    from services.mcp import daemon_bridge
+
+    now = [0.0]
+
+    class FakeClient:
+        def call(self, _method, _params):
+            return {"_is_error": True, "code": "busy_preview", "holder": "mcp",
+                    "retry_ms": 500}
+
+    monkeypatch.setattr(daemon_bridge, "client", lambda: FakeClient())
+    monkeypatch.setattr(cb.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(cb.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    with pytest.raises(cb.CoreError) as error:
+        cb._call_via_daemon("doc_apply_ops", {"doc_id": "bracket"})
+    assert "Another client (mcp) is holding bracket" in str(error.value)
 
 
 @pytest.mark.parametrize("code", ["read_only", "invalid_params", "engine_failed"])

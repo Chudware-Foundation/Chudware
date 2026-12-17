@@ -71,6 +71,11 @@ Each conversation remains owned by its worker; transfer requires release of the 
 
 Idle-runtime release, explicit close, and eviction keep a closing session
 registered until its process has actually stopped and flushed the journal.
+Proof of that is the runtime reaped with its process group empty, not the SDK's
+`stop()` returning: `stop()` can stay blocked closing a pipe after the runtime is
+gone. `_teardown_client` waits 3 s for `stop()`, then kills the group itself and
+reports a teardown failure only when the runtime is still there 5 s after that kill
+(uninterruptible I/O). Host shutdown stops every runtime even when one of them fails.
 A concurrent or repeated release refuses `session_busy`; a timed-out or failed
 teardown is not proof that another worker may resume the same file. Stop is
 also honored while a turn or maintenance request waits for a worker or a
@@ -413,13 +418,27 @@ server unable to accept anything, including the extension's poll for that very c
 it also starves every other agent's calls. Keep such work off the GIL (array operations
 that release it, no per-vertex Python objects, no `np.unique(axis=...)` on mesh tables);
 `render_part`'s `shot_planner._edge_faces` held it for 7-10 s on a 2.6M-vertex assembly and
-surfaced as `bridge timeout` on the render and on an unrelated render queued behind it. The
-extension gives a poll for a running call a 60 s wait (other bridge requests keep 5 s), never
-times one out and re-sends it (the server still executes an abandoned poll, which drains
-updates and drops a finished call), stops waiting on Stop, and sends `tool_cancel` when a
-poll fails so an abandoned call cannot keep running unowned. A dead worker still fails at
-once (`bridge unavailable`). `test_omp_bridge_gil.py` runs the real extension under Bun
-against a bridge whose tool pins the GIL; `test_shot_planner_edge_faces.py` pins the
-array implementation against the previous per-vertex one.
+surfaced as `bridge timeout` on the render and on an unrelated render queued behind it.
+
+A CAD call is `tool_start`, then `tool_poll` until done, each request on its own connection.
+The bridge holds a poll open until the call finishes, reports progress or is cancelled, for
+at most 5 s (`_POLL_WAIT_SECONDS`), so the result reaches the agent when the tool finishes
+and not at the next 100 ms tick. Such a reply carries `long_poll: true` and the extension
+polls again at once; it still waits 100 ms after a reply with progress (a chatty tool
+cannot spin the loop) or without the flag. At most half of the bridge's 32 connections may
+hold a poll: further polls, and polls for a cancelled call, answer at once without the flag,
+so `tool_start`, `tool_cancel` and controls always find a free connection. The bridge's
+`ControlServer` gives its handlers 65 s (`handler_timeout`) instead of the 2 s client
+timeout, because a tool that pins the GIL stalls the handler holding its poll as well.
+
+The extension gives a poll for a running call a 60 s wait (other bridge requests keep 5 s),
+never times one out and re-sends it (the server still executes an abandoned poll, which
+drains updates and drops a finished call), stops waiting on Stop, and sends `tool_cancel`
+when a poll fails so an abandoned call cannot keep running unowned. A dead worker still
+fails at once (`bridge unavailable`, or `bridge closed` when it dies under a held poll).
+`test_omp_bridge.py` covers the held poll over the real transport, including a tool that
+pins the GIL; `test_omp_bridge_gil.py` runs the real extension under Bun against such a
+bridge; `test_shot_planner_edge_faces.py` pins the array implementation against the
+previous per-vertex one.
 
 The fork-only speech-to-text, repair and duplicate compaction endpoints are removed; no compatibility stubs or substitute RPC commands are promised. The official client and extension APIs are the boundary. See [worker RPC](../../contracts/worker_rpc.md) and [agent events](../../contracts/agent_events.md) for versioned contracts and [engineering notes](engineering-notes.md) for worker and persistence invariants.
