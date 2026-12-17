@@ -22,6 +22,8 @@ from .tool_registry import context_doc_unless, result_contract
 
 from .cad_common import (
     _CUR,
+    forget_scratch_doc,
+    is_scratch_doc,
     MATERIAL_UNSET_HINT,
     _components_without_material,
     _components_without_material_warning,
@@ -10082,12 +10084,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         so a reopened copy's drawings are the only ones left; a drawing with unsaved edits
         stays open, frozen, and is listed under kept_drawings. doc_id may also name one
         drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
-        unsaved edits.
+        unsaved edits. A scratch copy (import_part(copy=True)) is always discarded.
         """
         try:
             if isinstance(doc_id, str) and doc_id.strip().lower().startswith("dwg"):
                 return _close_drawing(doc_id.strip(), discard)
             d = _doc(doc_id)
+            if is_scratch_doc(d):
+                discard = True  # a scratch copy has nothing to keep: release it whole
             if not discard:
                 rows = (cb.call("doc_list", {}) or {}).get("docs", [])
                 entry = next((e for e in rows if isinstance(e, dict)
@@ -10122,6 +10126,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # the unsaved-changes refusal above returns before reaching this point.
             _PROCESS_DOCS.discard(d)
             forget_touched_doc(d)
+            forget_scratch_doc(d)
             if r.get("detached"):
                 _unpublish(d)
                 if _CUR["doc_id"] == d:

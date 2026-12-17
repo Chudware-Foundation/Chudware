@@ -69,7 +69,9 @@ void drawWorkspaceHomeOverlay(AppState& st, ImVec2 vr0, ImVec2 vr1, ImVec2 cr0, 
 
     // Centre between the side columns that are up this frame, not under them.
     if (const float e = overlayColumnEdge(0); e > cr0.x) cr0.x = e;
-    if (const float e = overlayColumnEdge(1); e > cr0.x && e < cr1.x) cr1.x = e;
+    // A right column whose edge reaches past the left one (a narrow window) leaves no strip: the
+    // card then has no room of its own and would show through the translucent column.
+    if (const float e = overlayColumnEdge(1); e >= 0.0f && e < cr1.x) cr1.x = e;
     const float freeW = cr1.x - cr0.x;
     if (freeW < 160.0f * S) return;
     const float cardW = std::min(440.0f * S, freeW - 32.0f * S);

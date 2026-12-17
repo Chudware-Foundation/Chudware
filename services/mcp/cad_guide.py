@@ -97,6 +97,16 @@ run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on t
   Flux/convection loads are supported; a fixed temperature or convection anchors the
   datum, so a heat source cooled by air needs only loads=[flux, convection]. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
   writes the mesh with nodal temperature. No time axis and no external solver.
+  Mesh: mesh_fineness (0..1) OR mesh_size_mm (exact element size, mm), plus optional
+  min_size_mm, as in run_fea_static. Thin fins or a fill-guard refusal: pass a smaller
+  mesh_size_mm (about the fin thickness or less).
+  Loaded area: each flux/convection face's mesh area is checked against its CAD area
+  (mesh_quality.load_area). Past 2 % the load is rescaled so q*A and h*A match the CAD
+  faces and `warnings` names the face and its coverage. A rescale past 1.25x means the
+  mesh is wrong there: that warning leads the list as "UNRELIABLE NEAR ...", the entry
+  has reliable:false and mesh_quality.load_area_unreliable counts them; re-run with a
+  smaller mesh_size_mm before trusting temperatures near that face. Under 25 % or over
+  200 % coverage the run is refused — mesh finer.
 
 run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the REAL part mesh
   (C++ core, backward Euler). transient={"t_end_s":60, "dt_s":0.5,
@@ -889,6 +899,8 @@ EMBEDDED PYTHON EVAL
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
   results are at details._truncated.full_result.
   tool.X failing with "registered but not available" means call enable_tools(tools=["X"]) first.
+  tool.X(...) is async: without await it returns a coroutine and never runs, and the next
+  line fails with a TypeError such as "argument of type 'coroutine' is not iterable".
   A reply with status:"running" and a job_id has NOT been applied yet, though ok is true:
   end the cell and call wait_job(job_id) as its own tool call.
   The helper loads structured _truncated.full_result and spilled text JSON before checking ok or using fields. Recover the saved reply,
@@ -1310,7 +1322,12 @@ WHAT A NEW DRAWING CONTAINS (Make Drawing in the app, make_drawing for agents)
 EDITING
   - Sections: chain cutting plane with thick ends, viewing arrows and letters on the parent,
     hatched cut faces, "SECTION A-A" caption. Details: boundary circle + letter on the parent,
-    "DETAIL B  SCALE 2:1" caption.
+    "DETAIL B  SCALE 2:1" caption. A detail keeps the circles it wholly encloses, and a
+    section's cut-plane lines name the face they cut, so both dimension associatively.
+  - set_view(view_id, x, y, scale): x/y are the centre of the view's drawn geometry for every
+    view type; a rescale without x/y keeps the centre and keeps a fitting view on the sheet.
+  - make_drawing(model_items=false) leaves out automatic dimensions and hole notes
+    (hole_callouts=true keeps the notes).
   - arrange_drawing(doc_id, projection?, scale?, size?) re-lays a sheet (switch first/third
     angle, force a standard scale, change paper) and moves dimensions and cuts with their views.
   - Dimensions, tolerances (symmetric / deviation / limit / basic), GD&T frames, datums, surface
@@ -2149,7 +2166,9 @@ def cad_guide_text(topic: str = "") -> str:
             "Find the requested native file in the selected workspace; list_parts() identifies "
             "open documents. import_part(path) attaches to the live document or binds "
             "the native file, preserving feature IDs and history. Use copy=True for an "
-            "independent document. Use the returned doc_id explicitly.\n"
+            "independent scratch copy (e.g. a variant for a study): it is never saved into "
+            "the workspace automatically, save_part(path=...) keeps it and close_part "
+            "discards it. Use the returned doc_id explicitly.\n"
             "Live turns retain opened, attached or read documents between tool calls. "
             "A doc_not_found may provide an exact import_part(path=..., resume=True) for a "
             "verified saved file; otherwise check recover_parts(all=True) before reopening "

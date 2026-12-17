@@ -616,3 +616,18 @@ sys.exit(code)
     assert state["progress"]["elements"] == completed["elements"]
     assert state["progress"]["state"] == "done"
     assert J.partial(job_id) == records[-1]
+
+
+def test_job_results_keep_summaries_and_omit_bulk_field_arrays():
+    from services.sim import job_worker
+    n = 1000
+    result = {"ok": True, "n_nodes": n, "summary": {"max_von_mises_mpa": 12.5},
+              "displacement": [[0.0, 0.0, 0.0]] * n, "von_mises": [1.0] * n,
+              "hot_spots": [{"von_mises_mpa": 12.5}], "freqs_hz": [1.0, 2.0],
+              "legs": [{"ok": True, "stress_xx": [0.0] * n, "summary": {"min_fos": 3.0}}]}
+    job_worker._omit_field_arrays(result)
+    assert "displacement" not in result and "von_mises" not in result
+    assert result["field_arrays_omitted"] == ["displacement", "von_mises"]
+    assert result["summary"] == {"max_von_mises_mpa": 12.5}
+    assert result["hot_spots"] == [{"von_mises_mpa": 12.5}] and result["freqs_hz"] == [1.0, 2.0]
+    assert "stress_xx" not in result["legs"][0] and result["legs"][0]["summary"]["min_fos"] == 3.0

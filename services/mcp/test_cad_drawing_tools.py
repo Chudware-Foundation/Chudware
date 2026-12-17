@@ -2731,3 +2731,127 @@ def test_drawings_are_listed_and_released_when_their_part_closes(tmp_path):
     dropped = _call("close_part", {"doc_id": restored[0]})
     assert dropped["ok"] and dropped["kind"] == "drawing", dropped
     assert restored[0] not in [w["doc_id"] for w in _call("list_parts", {})["drawings"]]
+
+
+# ------------------------------------------------- prop guard drawing (web demo, 2026-12-17)
+#
+# The in-app agent drew an A4 sheet of a PETG prop guard (a ⌀100.1 x 12 ring, 1.6 mm wall, with
+# a clamp jaw) and hit: model_items=False still adding hole notes; diameter dimensions refused on
+# a detail of the ⌀5 boss as "seen edge-on" (the detail had no circles); set_view on section and
+# detail views reading x/y as the model origin, so a rescale threw the view off the sheet; and
+# face-pair dimensions on the section's outer faces finding no witness lines.
+
+
+def _ring() -> str:
+    """The guard's duct: a ⌀100.1 x 12 ring about Z with a 1.6 mm wall."""
+    n = next(_PLATE_N)
+    doc = _call("new_part", {"name": f"GuardRing{n}"})["doc_id"]
+    r = _call("add_features", {"doc_id": doc, "ops": [
+        cb.feat("cylinder", "Outer", {"radius": cb.dim(50.05), "height": cb.dim(12)}),
+        cb.feat("cylinder", "Bore", {"radius": cb.dim(48.45), "height": cb.dim(40),
+                                     "at": [0, 0, -14], "mode": "cut"}),
+    ]})
+    assert r["ok"], r
+    return doc
+
+
+def _view(dwg: str, view_id: str) -> dict:
+    full = cb.call("drawing_get", {"doc_id": dwg})
+    return next(v for sheet in full["sheets"] for v in sheet["views"]
+                if v["view_id"] == view_id)
+
+
+def _centre(view: dict) -> list:
+    x0, y0, x1, y1 = view["bbox"]
+    return [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+
+
+def test_model_items_false_leaves_no_automatic_hole_notes():
+    doc = _plate_with_hole()
+    for args, expect in (({"model_items": False}, 0),
+                         ({"model_items": False, "hole_callouts": True}, 1)):
+        mk = _call("make_drawing", {"doc_id": doc, "views": ["front", "top"], **args})
+        assert mk["ok"], mk
+        full = cb.call("drawing_get", {"doc_id": mk["drawing_doc_id"]})
+        notes = [a for sheet in full["sheets"] for v in sheet["views"]
+                 for a in v.get("annotations") or [] if a.get("kind") == "hole_callout"]
+        assert len(notes) == expect, (args, notes)
+
+
+def test_detail_view_dimensions_the_circle_it_magnifies():
+    doc = _plate_with_hole()
+    sid = _round_sids(doc)[HOLE_D_MM / 2.0]
+    dwg, top, _front = _plate_drawing(doc)
+    cx, cy = _circle_center(dwg, top, HOLE_D_MM)
+    scale = _view(dwg, top)["scale"]
+    det = _call("add_detail_view", {"doc_id": dwg, "parent_view_id": top, "cx": cx, "cy": cy,
+                                    "radius": HOLE_D_MM * scale})
+    assert det["ok"], det
+    r = _call("add_dimension", {"doc_id": dwg, "view_id": det["view_id"], "dtype": "diameter",
+                                "a": sid})
+    assert r["ok"], r
+    assert abs(r["value"] - HOLE_D_MM) < 1e-6 and not r.get("stale"), r
+
+
+def test_set_view_places_every_view_type_by_its_centre_and_rescales_in_place():
+    doc = _plate_with_hole()
+    dwg, top, front = _plate_drawing(doc)
+    cx, cy = _circle_center(dwg, top, HOLE_D_MM)
+    sec = _call("add_section_view", {"doc_id": dwg, "parent": front})
+    assert sec["ok"], sec
+    det = _call("add_detail_view", {"doc_id": dwg, "parent_view_id": top, "cx": cx, "cy": cy,
+                                    "radius": 8.0})
+    assert det["ok"], det
+    for vid in (front, sec["view_id"], det["view_id"]):
+        moved = _call("set_view", {"doc_id": dwg, "view_id": vid, "x": 200.0, "y": 140.0})
+        assert moved["ok"], moved
+        assert moved["centre"] == [200.0, 140.0], (vid, moved)
+        assert all(abs(a - b) < 1e-3 for a, b in zip(_centre(_view(dwg, vid)), [200.0, 140.0]))
+        scale = _view(dwg, vid)["scale"]
+        grown = _call("set_view", {"doc_id": dwg, "view_id": vid, "scale": scale * 1.5})
+        assert grown["ok"], grown
+        assert abs(_view(dwg, vid)["scale"] - scale * 1.5) < 1e-9
+        assert all(abs(a - b) < 1e-3 for a, b in zip(_centre(_view(dwg, vid)), [200.0, 140.0])), (
+            vid, grown)
+
+
+def test_rescale_without_a_position_keeps_the_view_on_the_sheet():
+    doc = _plate_with_hole()
+    dwg, _top, front = _plate_drawing(doc)
+    view = _view(dwg, front)
+    x0, y0, x1, y1 = view["bbox"]
+    # Park the view in the bottom-left corner, then double it: centred in place it would
+    # hang off the left and bottom edges.
+    corner = [(x1 - x0) / 2.0 + 1.0, (y1 - y0) / 2.0 + 1.0]
+    assert _call("set_view", {"doc_id": dwg, "view_id": front, "x": corner[0],
+                              "y": corner[1]})["ok"]
+    grown = _call("set_view", {"doc_id": dwg, "view_id": front, "scale": view["scale"] * 2.0})
+    assert grown["ok"], grown
+    assert grown.get("on_sheet") is True, grown
+    assert any("stays on the sheet" in note for note in grown.get("interpreted") or []), grown
+
+
+def test_section_of_a_ring_dimensions_its_wall_and_end_faces():
+    doc = _ring()
+    faces = cb.call("doc_query", {"doc_id": doc, "query": {"of": "face"}})["matches"]
+    planes = sorted((m for m in faces if m.get("surf") == "plane"),
+                    key=lambda m: m["centroid"][2])
+    assert len(planes) == 2, planes
+    mk = _call("make_drawing", {"doc_id": doc, "views": ["front"], "model_items": False,
+                                "sheet": "A4"})
+    assert mk["ok"], mk
+    dwg = mk["drawing_doc_id"]
+    front = next(iter(mk["views"]))
+    sec = _call("add_section_view", {"doc_id": dwg, "parent": front})
+    assert sec["ok"], sec
+    height = _call("add_dimension", {"doc_id": dwg, "view_id": sec["view_id"],
+                                     "a": planes[0]["sid"], "b": planes[1]["sid"]})
+    assert height["ok"], height
+    assert abs(height["value"] - 12.0) < 1e-6 and not height.get("stale"), height
+    # The wall between the outer face and the bore, read off their cut lines.
+    outer, bore = (next(m["sid"] for m in faces if m.get("surf") == "cylinder"
+                        and abs(m["radius"] - r) < 1e-6) for r in (50.05, 48.45))
+    wall = _call("add_dimension", {"doc_id": dwg, "view_id": sec["view_id"],
+                                   "a": outer, "b": bore})
+    assert wall["ok"], wall
+    assert abs(wall["value"] - 1.6) < 1e-6 and not wall.get("stale"), wall

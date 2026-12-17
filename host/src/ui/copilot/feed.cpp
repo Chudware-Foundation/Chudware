@@ -2112,7 +2112,7 @@ bool closeOpenAsks(std::vector<ChatMsg>& msgs) {
 bool hasOpenAsk(const std::vector<ChatMsg>& msgs) {
     for (const auto& m : msgs)
         for (const auto& b : m.asks)
-            if (askStatusOpen(b.status)) return true;
+            if (askBatchAnswerable(b)) return true;
     return false;
 }
 
