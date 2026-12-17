@@ -4484,14 +4484,15 @@ bool        drawHarnessSessionKnobs(AppState& st, float sc);
 
 
 static void drawHarnessOrganizationSection(AppState& st, float sc) {
-    // Mode chips in 2 columns (3 on wide panes): active mode accented, others secondary.
+    // Mode lines on one row of 3 on wide panes, else stacked: two columns left the third mode
+    // dangling alone on a second row. Active mode accented, others secondary.
     dimText("Composer mode is a user choice (Agent / Plan / Ask); "
             "switch it from the copilot composer.");
     const int active = normalizeCopilotMode(st.settings.copilotMode);
 
     ImGui::Dummy(ImVec2(0, 2.0f * sc));
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
-    const int modeCols = ImGui::GetContentRegionAvail().x >= 780.0f * sc ? 3 : 2;
+    const int modeCols = ImGui::GetContentRegionAvail().x >= 780.0f * sc ? 3 : 1;
     if (ImGui::BeginTable("##harness_modes", modeCols,
                           ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
         for (int i = 0; i < kHarnessModeCount; ++i) {
@@ -4700,7 +4701,9 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                                   "Simplified: plain sentences only. Normal: sentences with an "
                                   "expandable raw drawer. Diagnostic: raw arguments, engine "
                                   "document ids and timings, drawers open by default.",
-                                  0.0f);
+                                  // Same caption column as the preference combos above, so
+                                  // every combo in the left column starts at one x.
+                                  adv ? harnessLeftColW : 0.0f);
                 ImGui::SetNextItemWidth(-1.0f);
                 static const char* kChatDetail[] = {"Simplified", "Normal", "Diagnostic"};
                 int detail = ui::chatToolDetail();
@@ -4836,15 +4839,14 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
                "emits/parses the CAD operations. Pick it in Settings -> AI -> Providers or the "
                "composer's model chip. Shown here so you can see both routes side by side.");
     {
-        const char* provLabel = settings.ompProvider.empty()
-            ? ui::providerLabelForEndpoint(settings.provider, settings.baseUrl)
-            : settings.ompProvider.c_str();
-        char cm[600];
-        std::snprintf(cm, sizeof(cm), "   %s  \xc2\xb7  %s", provLabel,
-                      settings.model[0] ? settings.model : "(default)");
+        // The same provider / model words as the composer chip and the status bar.
+        const ui::ChatModelSummary chat = ui::chatModelSummary(st);
+        const std::string cm = "   " + (chat.provider.empty() ? chat.model
+                                                              : chat.provider + "  \xc2\xb7  " +
+                                                                    chat.model);
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ui::palette.accent[0], ui::palette.accent[1],
                                                     ui::palette.accent[2], 1));
-        ImGui::TextUnformatted(cm);
+        ImGui::TextUnformatted(cm.c_str());
         ImGui::PopStyleColor();
     }
     // Web demo: the only models are the server's free list; the hardcoded vision presets
@@ -6092,8 +6094,8 @@ static void drawSettingsSkillsTab(AppState& st, float S) {
     }
 
     // Each column fills one viewport of the tab body below the group title that Interwebz
-    // paints above the child (title + underline).
-    const float titleBudget = ImGui::GetTextLineHeight() + 10.0f * S;
+    // paints above the child (gap + title).
+    const float titleBudget = ImGui::GetTextLineHeight() + 16.0f * S;
     const float colH = aiEditorHeight(titleBudget);
     ui::InterwebzTwoColumnBegin(12.0f);
     if (ui::InterwebzGroupBegin("##set_skill_list", "Skills", ImVec2(0, colH))) {
@@ -6500,7 +6502,7 @@ static void drawSettingsContextTab(AppState& st, float S) {
 
     const ImVec4 dimCol(ui::palette.textDim[0], ui::palette.textDim[1],
                         ui::palette.textDim[2], 1);
-    const float titleBudget = ImGui::GetTextLineHeight() + 10.0f * S;
+    const float titleBudget = ImGui::GetTextLineHeight() + 16.0f * S;
     const float colH = aiEditorHeight(titleBudget);
     ui::InterwebzTwoColumnBegin(10.0f);
     if (ui::InterwebzGroupBegin("##set_trig_list", "Rules", ImVec2(0, colH))) {
@@ -6824,6 +6826,7 @@ const SettingsEntry kSettingsEntries[] = {
     { "Feature sequence",         "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Monolithic solid",         "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Experimental",             "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
+    { "Composer modes",           "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
     { "Harness organization",     "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
     { "Maintenance",              "AI \xc2\xb7 Behavior", SettingsAiMaintenance },
     { "Repair runtime",           "AI \xc2\xb7 Behavior", SettingsAiMaintenance },
@@ -9105,7 +9108,7 @@ static void drawAiBehaviorTab(AppState& st, float sc) {
         // Harness organization is a structural/diagnostic surface — the shipped arrangement is
         // correct for normal use.
         aiAnchor("harness_org");
-        settingsGlassSectionBegin("##ai_harness_org", "Harness organization");
+        settingsGlassSectionBegin("##ai_harness_org", "Composer modes");
         drawHarnessOrganizationSection(st, sc);
         settingsGlassSectionEnd();
     } else {
