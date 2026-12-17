@@ -280,10 +280,11 @@ def test_in_process_exit_waits_for_active_call_and_closes_admission(monkeypatch)
 def test_bounded_exit_drain_reports_a_drain_still_running(monkeypatch):
     from services.mcp import core_bridge
 
-    release = threading.Event()
+    entered, release = threading.Event(), threading.Event()
 
     class Drain:
         def __call__(self):
+            entered.set()
             release.wait(5)
             return 0
 
@@ -296,6 +297,10 @@ def test_bounded_exit_drain_reports_a_drain_still_running(monkeypatch):
     monkeypatch.setattr(core_bridge, "_dll", Engine())
     try:
         assert not core_bridge.drain_in_process_tasks_within(0.2)
+        # A starved drain thread may not have closed admission yet. Wait for it, or
+        # it closes the module's real engine after monkeypatch has restored it,
+        # and every later in-process call in this worker reports "shutting down".
+        assert entered.wait(5)
     finally:
         release.set()
     monkeypatch.setattr(core_bridge, "_dll", None)
