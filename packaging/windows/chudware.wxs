@@ -34,13 +34,13 @@
     <Property Id="ARPPRODUCTICON" Value="ChudwareIcon.ico" />
     <Property Id="ARPCOMMENTS" Value="Parametric CAD with simulation, CAM and an AI copilot" />
     <Property Id="ARPCONTACT" Value="support@chudware.com" />
-    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/Hunter-124/Chudware/releases" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/Chudware-Foundation/Chudware/releases" />
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <WixVariable Id="WixUIBannerBmp" Value="$(sys.SOURCEFILEDIR)branding\msi-banner.bmp" />
     <WixVariable Id="WixUIDialogBmp" Value="$(sys.SOURCEFILEDIR)branding\msi-dialog.bmp" />
     <Property Id="ARPURLINFOABOUT" Value="https://chudware.com" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/Hunter-124/Chudware/issues" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Chudware-Foundation/Chudware/issues" />
 
     <!-- msiexec /i Chudware.msi NOUPDATECHECK=1 turns automatic update checks off, and
          the stored value keeps them off across upgrades. Privacy policy:

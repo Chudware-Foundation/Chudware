@@ -1,6 +1,6 @@
 services:
   chudware:
-    image: ${CHUDWARE_IMAGE:-ghcr.io/hunter-124/chudware-web:edge}
+    image: ${CHUDWARE_IMAGE:-ghcr.io/chudware-foundation/chudware-web:edge}
     platform: linux/amd64
     build:
       context: ..

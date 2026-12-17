@@ -983,8 +983,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "set_view": {
         "prompt_note": (
-            "Use review_drawing sheet mm to fix layout; x/y/scale move or resize, while "
-            "show_hidden/orientation change the projection. Re-review and re-audit after."
+            "Use review_drawing sheet mm to fix layout; x/y are the view's geometry centre "
+            "(every view type) and scale resizes about it, while show_hidden/orientation "
+            "change the projection. Re-review and re-audit after."
         ),
     },
     "show_in_app": {

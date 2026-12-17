@@ -791,6 +791,8 @@ mcp = FastMCP(
         "For angular_dim supply a,b,c,d sheet points or two straight edge SIDs in a,b. "
         "Linear/aligned dimensions accept one line edge SID or two parallel planar face SIDs "
         "in a view that exposes their true separation. "
+        "set_view x/y are a view's geometry centre for base, section and detail views alike; "
+        "make_drawing(model_items=false) also omits automatic hole notes. "
         "Check make_drawing auto_dimensions_added, sections_added and warnings; model "
         "dimensions whose anchors cannot resolve are stale. A lost model reference blocks "
         "export of that sheet. Restore the reference or recreate the annotation, then "

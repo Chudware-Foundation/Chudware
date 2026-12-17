@@ -300,6 +300,8 @@ struct BodyTrace {
     int body = 0;  // 1-based source body ordinal (doc_query `body`)
     TopTools_IndexedMapOfShape edges, faces;
     TopTools_DataMapOfShapeShape origin;
+    // A section cut's new edges on the cut plane -> the source face the plane cut through.
+    TopTools_DataMapOfShapeShape cut_face;
 };
 
 void fill_trace(BodyTrace& tr, const TopoDS_Shape& source, int body) {
@@ -338,6 +340,17 @@ json source_ref(bool is_edge, const BodyTrace& tr, int id, const SourceTopology*
     return src;
 }
 
+// The source face a section cut-plane edge lies on, as a "section" provenance record. Null when
+// `e` is not one of the cut's generated edges.
+json cut_face_ref(const TopoDS_Shape& e, const BodyTrace& tr, const SourceTopology* topo) {
+    if (e.IsNull() || !tr.cut_face.IsBound(e)) return json(nullptr);
+    const int id = tr.faces.FindIndex(tr.cut_face.Find(e));
+    if (id == 0) return json(nullptr);
+    json src = source_ref(false, tr, id, topo);
+    src["kind"] = "section";
+    return src;
+}
+
 // Source of one HLR outliner edge. The outliner keeps every source edge it did not split (same
 // TShape) and records the rest in its NewSOldS history: a split piece -> its source edge, a
 // silhouette / internal outline -> the source face it lies on. Null when neither leads to the
@@ -345,10 +358,13 @@ json source_ref(bool is_edge, const BodyTrace& tr, int id, const SourceTopology*
 json trace_edge(const TopoDS_Shape& e, const HLRTopoBRep_Data& tds, const BodyTrace& tr,
                 const SourceTopology* topo) {
     if (const int id = traced_id(e, tr.edges, tr)) return source_ref(true, tr, id, topo);
+    json cut = cut_face_ref(e, tr, topo);
+    if (!cut.is_null()) return cut;
     const TopoDS_Shape old = tds.NewSOldS(e);
     if (old.IsNull() || old.IsSame(e)) return json(nullptr);
     if (old.ShapeType() == TopAbs_EDGE) {
         if (const int id = traced_id(old, tr.edges, tr)) return source_ref(true, tr, id, topo);
+        return cut_face_ref(old, tr, topo);
     } else if (old.ShapeType() == TopAbs_FACE) {
         if (const int id = traced_id(old, tr.faces, tr)) return source_ref(false, tr, id, topo);
     }
@@ -693,11 +709,11 @@ TopoDS_Shape half_space_cut(const TopoDS_Shape& raw, Vec3 normal, Vec3 point) {
 // Section cut for a view: removes the +normal side of the plane (mode "full"), and for a
 // HALF section removes only the half on the +half_axis side (intersection of the two
 // half-spaces) so the other half stays an unsectioned external view. `depth` (>0) limits
-// how deep behind the plane is removed. Returns the cut body; `origin` receives the cut's
-// history (rebuilt edge/face -> the raw edge/face it replaces) so the section's lines keep
-// their model identity.
+// how deep behind the plane is removed. Returns the cut body; `trace` receives the cut's
+// history (rebuilt edge/face -> the raw edge/face it replaces, and each new cut-plane edge ->
+// the raw face it was cut from) so the section's lines keep their model identity.
 TopoDS_Shape section_cut(const TopoDS_Shape& raw, Vec3 normal, Vec3 point, const std::string& mode,
-                         double depth, const Vec3* half_axis, TopTools_DataMapOfShapeShape& origin) {
+                         double depth, const Vec3* half_axis, BodyTrace& trace) {
     TopoDS_Shape tool = half_space_box(normal, point, depth);
     if (mode == "half" && half_axis && std::sqrt(dot(*half_axis, *half_axis)) > 1e-9) {
         TopoDS_Shape side = half_space_box(*half_axis, point, 0.0);
@@ -709,9 +725,13 @@ TopoDS_Shape section_cut(const TopoDS_Shape& raw, Vec3 normal, Vec3 point, const
     for (TopAbs_ShapeEnum kind : {TopAbs_EDGE, TopAbs_FACE}) {
         TopTools_IndexedMapOfShape subs;
         TopExp::MapShapes(raw, kind, subs);
-        for (int i = 1; i <= subs.Extent(); ++i)
+        for (int i = 1; i <= subs.Extent(); ++i) {
             for (TopTools_ListIteratorOfListOfShape it(cut.Modified(subs(i))); it.More(); it.Next())
-                origin.Bind(it.Value(), subs(i));
+                trace.origin.Bind(it.Value(), subs(i));
+            if (kind != TopAbs_FACE) continue;
+            for (TopTools_ListIteratorOfListOfShape it(cut.Generated(subs(i))); it.More(); it.Next())
+                if (it.Value().ShapeType() == TopAbs_EDGE) trace.cut_face.Bind(it.Value(), subs(i));
+        }
     }
     return cut.Shape();
 }
@@ -884,8 +904,8 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
     json base = {{"view_id", view_id}, {"scale", scale}, {"orientation", "section"},
                  {"visible", json::array()}, {"hidden", json::array()},
                  {"visible_src", json::array()}, {"hidden_src", json::array()},
-                 {"section_faces", json::array()}, {"bbox", json(nullptr)},
-                 {"ms", 0.0}, {"error", json(nullptr)}};
+                 {"section_faces", json::array()}, {"arcs", json::array()},
+                 {"bbox", json(nullptr)}, {"ms", 0.0}, {"error", json(nullptr)}};
     if (shapes.empty()) {
         base["error"] = "source has no bodies to project";
         return base;
@@ -941,9 +961,10 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
             TopoDS_Shape cs;
             try {
                 cs = section_cut(raw, normal, point, mode, depth,
-                                 have_half ? &half_axis : nullptr, trace.origin);
+                                 have_half ? &half_axis : nullptr, trace);
             } catch (...) {
                 trace.origin.Clear();
+                trace.cut_face.Clear();
                 cs = raw;
             }
             cut_shapes.push_back(cs);
@@ -991,6 +1012,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         all.insert(all.end(), hidden.begin(), hidden.end());
         all.insert(all.end(), section_faces.begin(), section_faces.end());
         json bbox = bbox_of(all, {});
+        expand_bbox_with_arcs(bbox, layers.arcs);
         if (mode == "half" && have_half && bbox.is_array() && bbox.size() == 4) {
             // Projected division point + half_axis direction in sheet (scaled) coordinates.
             double bdx = dot(half_axis, sx), bdy = dot(half_axis, sy);
@@ -1028,6 +1050,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
         base["hidden"] = polylines_to_json(hidden);
         base["visible_src"] = layers.visible_src;
         base["hidden_src"] = layers.hidden_src;
+        base["arcs"] = layers.arcs;
         base["section_faces"] = polylines_to_json(section_faces);
         base["section_bodies"] = section_bodies;
         base["bbox"] = bbox;
@@ -1116,6 +1139,10 @@ std::vector<std::vector<std::array<double, 2>>> clip_to_circle(
     return out;
 }
 
+bool is_xy_pair(const json& p) {
+    return p.is_array() && p.size() == 2 && p[0].is_number() && p[1].is_number();
+}
+
 }  // namespace
 
 json project_detail(const json& parent_geom, std::array<double, 2> center,
@@ -1124,7 +1151,8 @@ json project_detail(const json& parent_geom, std::array<double, 2> center,
     json base = {{"view_id", view_id}, {"scale", scale}, {"orientation", "detail"},
                  {"visible", json::array()}, {"hidden", json::array()},
                  {"visible_src", json::array()}, {"hidden_src", json::array()},
-                 {"bbox", json(nullptr)}, {"ms", 0.0}, {"error", json(nullptr)}};
+                 {"arcs", json::array()}, {"bbox", json(nullptr)}, {"ms", 0.0},
+                 {"error", json(nullptr)}};
     double cx = center[0], cy = center[1], r = radius;
     if (r <= 0) {
         base["error"] = "detail radius must be positive";
@@ -1163,11 +1191,30 @@ json project_detail(const json& parent_geom, std::array<double, 2> center,
                 }
             }
         }
+        // Analytic arcs the circle wholly contains, magnified like the polylines. The transform
+        // is a uniform scale plus a shift, so each arc keeps its angles and its source edge,
+        // and diameter / radius dimensions and hole callouts resolve here as on the parent. An
+        // arc the circle cuts through stays drawn by its clipped polyline only.
+        json arcs = json::array();
+        if (parent_geom.contains("arcs") && parent_geom["arcs"].is_array())
+            for (const json& arc : parent_geom["arcs"]) {
+                if (!arc.is_object() || !is_xy_pair(arc.value("center", json()))) continue;
+                const double ax = arc["center"][0].get<double>(), ay = arc["center"][1].get<double>();
+                const double ar = arc.value("radius", 0.0);
+                if (!(ar > 0.0) || std::hypot(ax - cx, ay - cy) + ar > r + 1e-9) continue;
+                json kept = arc;
+                kept["center"] = json::array({(ax - cx) * mag + px, (ay - cy) * mag + py});
+                kept["radius"] = ar * mag;
+                arcs.push_back(std::move(kept));
+            }
         base["visible"] = polylines_to_json(vis_out);
         base["hidden"] = polylines_to_json(hid_out);
         base["visible_src"] = std::move(vis_src);
         base["hidden_src"] = std::move(hid_src);
-        base["bbox"] = bbox_of(vis_out, hid_out);
+        json bbox = bbox_of(vis_out, hid_out);
+        expand_bbox_with_arcs(bbox, arcs);
+        base["bbox"] = std::move(bbox);
+        base["arcs"] = std::move(arcs);
         if (vis_out.empty() && hid_out.empty())
             base["error"] = "detail circle encloses no parent geometry";
     } catch (const std::exception& exc) {

@@ -14,7 +14,7 @@ Get the deployment configuration, then download and start the complete public im
 [AppArmor host setup](#ubuntu-2404-apparmor-setup) before the Compose command below.
 
 ```sh
-git clone --depth 1 https://github.com/Hunter-124/Chudware.git
+git clone --depth 1 https://github.com/Chudware-Foundation/Chudware.git
 cd Chudware
 docker compose -f web/compose.yaml up --pull always --no-build -d --wait
 ```
@@ -55,13 +55,13 @@ size; omit `--depth 1` for the repository's complete development history.
 
 ### Image channels and source builds
 
-The default image is `ghcr.io/hunter-124/chudware-web:edge`, the moving development
+The default image is `ghcr.io/chudware-foundation/chudware-web:edge`, the moving development
 channel. CI starts the complete image, exercises native CAD and a sandboxed Python
 worker, and verifies persistence across container recreation before publishing it.
 There is no `latest` or `stable` channel. For a repeatable installation, set
 `CHUDWARE_IMAGE` to a published `sha-<full-commit>` tag or registry digest and retain
 that selection for subsequent Compose commands. The
-[package page](https://github.com/users/Hunter-124/packages/container/package/chudware-web)
+[package page](https://github.com/orgs/Chudware-Foundation/packages/container/package/chudware-web)
 lists published versions. Record your running image with
 `docker compose -f web/compose.yaml images`.
 
