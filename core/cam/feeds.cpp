@@ -345,6 +345,31 @@ Machine mk_machine(MachineKind kind, const char* name, double tx, double ty, dou
     return m;
 }
 
+Machine vmc_4th_a() {
+    Machine m = mk_machine(MachineKind::Mill4, "VMC with 4th axis (A)", 762, 406, 508,
+                           12000, 12000, 8100, 100, 8000, 4.0, 0.0);
+    m.kinematics.type = KinematicsType::TableTable;
+    m.kinematics.primary.letter = "A";
+    m.kinematics.primary.direction = {1, 0, 0};
+    m.kinematics.primary.continuous = true;
+    return m;
+}
+
+Machine trunnion_5ax() {
+    Machine m = mk_machine(MachineKind::Mill5, "5-axis trunnion (A/C)", 600, 500, 450,
+                           20000, 20000, 15000, 100, 10000, 4.0, 0.0);
+    m.kinematics.type = KinematicsType::TableTable;
+    m.kinematics.primary.letter = "A";
+    m.kinematics.primary.direction = {1, 0, 0};
+    m.kinematics.primary.min_deg = -120;
+    m.kinematics.primary.max_deg = 30;
+    m.kinematics.secondary.letter = "C";
+    m.kinematics.secondary.direction = {0, 0, 1};
+    m.kinematics.secondary.continuous = true;
+    m.kinematics.tcp = true;
+    return m;
+}
+
 std::vector<MachineRecord> builtin_machines() {
     // Values must match engine_oracle/research/data/machines.json exactly.
     return {
@@ -369,6 +394,11 @@ std::vector<MachineRecord> builtin_machines() {
                       mk_machine(MachineKind::Lathe, "Basic CNC lathe", 200, 0, 400,
                                  5000, 3000, 4000, 50, 3000, 4.0, 0.0),
                       "linuxcnc", "Small 2-axis CNC lathe."},
+        MachineRecord{"vmc_4th_a", "VMC with 4th axis (A)", vmc_4th_a(), "linuxcnc",
+                      "Generic VMC with an A rotary about X through program zero."},
+        MachineRecord{"trunnion_5ax", "5-axis trunnion (A/C)", trunnion_5ax(), "fanuc",
+                      "Generic table-table A/C trunnion with TCP; set the rotary centres "
+                      "relative to program zero for your machine."},
     };
 }
 
@@ -394,6 +424,8 @@ MachineRecord record_from_json(const json& j) {
     r.machine.max_feed = num(j.value("max_feed_mm_min", j.value("max_feed", json(10000.0))), 10000);
     r.machine.tool_change_s = num(j.value("tool_change_s", json(6.0)), 6.0);
     r.machine.accel = num(j.value("accel_mm_s2", j.value("accel", json(0.0))), 0);
+    if (j.contains("kinematics") && j["kinematics"].is_object())
+        r.machine.kinematics = Kinematics::from_json(j["kinematics"]);
     return r;
 }
 
@@ -420,6 +452,7 @@ json machine_record_json(const MachineRecord& r) {
         {"accel_mm_s2", r.machine.accel},
         {"post_dialect", r.post_dialect},
         {"notes", r.notes},
+        {"kinematics", r.machine.kinematics.to_json()},
     };
 }
 

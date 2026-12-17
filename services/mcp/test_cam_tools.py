@@ -1192,3 +1192,76 @@ def test_cam_add_setup_keeps_an_explicit_box_stock_untouched(monkeypatch):
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_cam_add_setup_carries_rotary_kinematics(monkeypatch):
+    """A 4/5-axis machine profile, or explicit kinematics, reaches the setup machine:
+    without it the post cannot turn tool axes into rotary angles."""
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    profile = json.load(open(os.path.join(_HERE, "..", "research", "data", "machines.json"),
+                             encoding="utf-8"))
+    sent = []
+
+    def fake_call(method, params=None):
+        params = dict(params or {})
+        if method == "material_cam_id":
+            return {"result": "aluminum"}
+        if method == "cam_machines":
+            return profile
+        if method == "cam_apply_ops":
+            setup = dict(params["ops"][0]["setup"])
+            sent.append(setup)
+            setup["id"] = "su1"
+            setup["operations"] = []
+            return {"revision": 1, "id_map": {"_s": "su1"}, "tree": {"tools": [], "setups": [setup]}}
+        raise AssertionError(f"unexpected method {method}")
+
+    monkeypatch.setattr(ct.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CAM, "doc_id", "doc-1")
+    mcp = FastMCP("test-cam-add-setup-kinematics")
+    ct.register_cam_tools(mcp)
+
+    out = _call_tool(mcp, "cam_add_setup", {"name": "5ax", "machine_profile": "trunnion_5ax"})
+    assert out.get("setup_id") == "su1", out
+    kin = sent[-1]["machine"]["kinematics"]
+    assert sent[-1]["machine"]["kind"] == "mill5"
+    assert kin["primary"]["letter"] == "A" and kin["secondary"]["letter"] == "C" and kin["tcp"]
+
+    custom = {"type": "head_head", "primary": {"letter": "C", "direction": [0, 0, 1]},
+              "secondary": {"letter": "B", "direction": [0, 1, 0]}}
+    _call_tool(mcp, "cam_add_setup", {"name": "fork", "machine": "mill5", "kinematics": custom})
+    assert sent[-1]["machine"]["kinematics"] == custom
+
+
+def test_cam_post_passes_the_multiaxis_mode(monkeypatch):
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    seen = {}
+
+    def fake_call(method, params=None):
+        if method == "cam_post":
+            seen.update(params)
+            return {"ok": True, "gcode": "G0 X0 Y0 Z10 A0 C0\nG1 X1 F100\nM30\n", "line_count": 3,
+                    "tool_changes": 0, "est_time_s": 1.0, "warnings": [], "error": ""}
+        raise AssertionError(f"unexpected method {method}")
+
+    monkeypatch.setattr(ct.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CAM, "doc_id", "doc-1")
+    mcp = FastMCP("test-cam-post-multiaxis")
+    ct.register_cam_tools(mcp)
+
+    out = _call_tool(mcp, "cam_post", {"dialect": "linuxcnc", "multiaxis_mode": "machine"})
+    assert out.get("ok") is True, out
+    assert seen["options"]["multiaxis_mode"] == "machine"
+
+
+def test_cam_guide_documents_multiaxis():
+    from services.mcp.cad_guide import cad_guide_text
+
+    text = cad_guide_text("cam")
+    for word in ("rotary_wrap", "rotary4", "swarf", "multiaxis_finish", "geometry.axes",
+                 "trunnion_5ax", "G68.2", "multiaxis_mode"):
+        assert word in text, word

@@ -1215,6 +1215,8 @@ TYPICAL LOOP
         3D mill:   parallel3d, contour3d (waterline), scallop3d, pencil3d, pocket3d, adaptive_clear3d, radial3d, spiral_finish3d
         turning:   turn_face, turn_rough, turn_finish, turn_groove, turn_thread, turn_part, turn_drill
         cutting:   cut2d (laser/plasma/waterjet — kerf, pierce, lead in/out); probe
+        4/5-axis:  rotary_wrap, rotary4, swarf, multiaxis_finish; any op on a tilted wcs (3+2);
+                   drill with geometry.axes (see MULTI-AXIS below)
      heights={clearance,retract,top,bottom} are absolute Z in PART coordinates, like the stock
      and the extracted geometry (top face Z20, 8 mm pocket: top=20, bottom=12). The setup's
      wcs={"origin":[x,y,z]} only says which part point the posted program calls zero.
@@ -1242,7 +1244,34 @@ FEEDS & SPEEDS ADVISOR (table-driven, aicad.calc/1 contract)
   Materials: alu_6061, steel_1018, steel_304_stainless, ti_6al4v, abs, pla,
              nylon_pa12, cast_iron_gray, inconel_718 (+ aliases from cam_materials()).
 
-PLATFORMS: 3-axis mill, router, 4/5-axis (3+2), lathe / mill-turn, laser, plasma, waterjet.
+MULTI-AXIS (mill4 / mill5 setups)
+  Machine: cam_add_setup(machine_profile="trunnion_5ax"|"vmc_4th_a") or pass kinematics=
+    {type: table_table|head_table|head_head, primary:{letter,direction,point,min_deg,max_deg,
+    continuous}, secondary:{...} (omit on a 4th axis), tcp}. Rotary centres matter for joint
+    output: table axis points are program coordinates, head axis points are relative to the
+    spindle gauge point.
+  3+2: give an op params.wcs={"origin":[x,y,z],"z_dir":[i,j,k],"x_dir":[...]} whose z_dir is the
+    tool axis. Its regions/contours and heights are read IN THAT PLANE (top=0 is the plane,
+    bottom=-depth); meshes and drill points stay in part coordinates.
+  5-axis drilling: drill with geometry.points + geometry.axes (one unit axis per hole, pointing
+    out of the material); heights are measured along each hole axis from its point.
+  rotary_wrap: 2D contours on the unrolled cylinder (x along part X, y = arc length at
+    extra.wrap_radius); heights radial from that surface.
+  rotary4: mesh machined about part X; extra.strategy finish|rough (extra.stock_radius),
+    extra.pattern lines|spiral; stepover sets the angular step.
+  swarf: geometry.rails [{bottom:[...], top:[...]}] (matching points = wall rulings);
+    comp_side left|right of travel; explicit stepdown splits tall walls.
+  multiaxis_finish: ball mill over a mesh; extra.axis_mode normal|toward_point|away_from_point|
+    fixed (+ lead_deg, axis_point, axis, max_tilt_deg). Shank/holder contact tilts the axis
+    toward +Z; unreachable points are skipped and reported.
+  Post: fanuc (G43.4 TCP, G68.2/G53.1 for 3+2), haas (G234), linuxcnc/mach3/centroid/siemens
+    (joint positions + G93); cam_post(multiaxis_mode=tcp|machine|plane) overrides. The post lifts
+    Z (safe retract) before every reorientation and zeroes the rotaries before 3-axis ops.
+    cam_audit reads A/B/C, G93, G68.2 and TCP back to tool-tip positions and checks rotary travel.
+    The material-removal sim approximates tilted tools; trust the audit for limits.
+
+PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
+plasma, waterjet.
 POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach —
   fully data-driven (cam_post_dialects() lists them); per-controller canned cycles, arc IJK/R,
   work offsets, tool changes, coolant, laser power gating.

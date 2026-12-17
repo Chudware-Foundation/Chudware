@@ -3,6 +3,7 @@
 #include "cam/session.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 
@@ -58,7 +59,9 @@ const std::vector<std::pair<OpType, const char*>> kOp = {
     {OpType::TurnFace, "turn_face"}, {OpType::TurnRough, "turn_rough"},
     {OpType::TurnFinish, "turn_finish"}, {OpType::TurnGroove, "turn_groove"},
     {OpType::TurnThread, "turn_thread"}, {OpType::TurnPart, "turn_part"},
-    {OpType::TurnDrill, "turn_drill"}, {OpType::Cut2D, "cut2d"}, {OpType::Probe, "probe"}};
+    {OpType::TurnDrill, "turn_drill"}, {OpType::Cut2D, "cut2d"}, {OpType::Probe, "probe"},
+    {OpType::RotaryWrap, "rotary_wrap"}, {OpType::Rotary4, "rotary4"},
+    {OpType::Swarf, "swarf"}, {OpType::MultiAxisFinish, "multiaxis_finish"}};
 
 const std::vector<std::pair<MoveKind, const char*>> kMove = {
     {MoveKind::Rapid, "rapid"}, {MoveKind::Lead, "lead"}, {MoveKind::Cut, "cut"},
@@ -83,6 +86,10 @@ const std::vector<std::pair<CutDirection, const char*>> kDir = {
 
 const std::vector<std::pair<CompSide, const char*>> kComp = {
     {CompSide::On, "on"}, {CompSide::Left, "left"}, {CompSide::Right, "right"}};
+
+const std::vector<std::pair<KinematicsType, const char*>> kKin = {
+    {KinematicsType::None, "none"}, {KinematicsType::TableTable, "table_table"},
+    {KinematicsType::HeadTable, "head_table"}, {KinematicsType::HeadHead, "head_head"}};
 }  // namespace
 
 const char* to_string(StockType v) { return lookup(kStock, v); }
@@ -95,6 +102,7 @@ const char* to_string(RampType v) { return lookup(kRamp, v); }
 const char* to_string(CutPattern v) { return lookup(kPattern, v); }
 const char* to_string(CutDirection v) { return lookup(kDir, v); }
 const char* to_string(CompSide v) { return lookup(kComp, v); }
+const char* to_string(KinematicsType v) { return lookup(kKin, v); }
 
 StockType stock_type_from_string(const std::string& s) { return lookup_rev(kStock, s, StockType::BoxOffset); }
 MachineKind machine_kind_from_string(const std::string& s) { return lookup_rev(kMachine, s, MachineKind::Mill3); }
@@ -106,6 +114,9 @@ RampType ramp_type_from_string(const std::string& s) { return lookup_rev(kRamp, 
 CutPattern cut_pattern_from_string(const std::string& s) { return lookup_rev(kPattern, s, CutPattern::Zigzag); }
 CutDirection cut_direction_from_string(const std::string& s) { return lookup_rev(kDir, s, CutDirection::Climb); }
 CompSide comp_side_from_string(const std::string& s) { return lookup_rev(kComp, s, CompSide::On); }
+KinematicsType kinematics_type_from_string(const std::string& s) {
+    return lookup_rev(kKin, s, KinematicsType::None);
+}
 
 std::string tool_class(ToolType t) {
     switch (t) {
@@ -253,7 +264,8 @@ json Machine::to_json() const {
                 {"min_rpm", min_rpm}, {"max_feed", max_feed}, {"tool_change_s", tool_change_s},
                 {"accel", accel}, {"has_coolant", has_coolant}, {"has_flood", has_flood},
                 {"has_mist", has_mist}, {"has_through", has_through}, {"kerf", kerf},
-                {"rotary_axis", rotary_axis}, {"rotary_center", rotary_center}};
+                {"rotary_axis", rotary_axis}, {"rotary_center", rotary_center},
+                {"kinematics", kinematics.to_json()}};
 }
 Machine Machine::from_json(const json& j) {
     Machine m;
@@ -274,7 +286,39 @@ Machine Machine::from_json(const json& j) {
     m.kerf = num(j.value("kerf", json(0.0)));
     m.rotary_axis = j.value("rotary_axis", std::string("A"));
     m.rotary_center = num(j.value("rotary_center", json(0.0)));
+    if (j.contains("kinematics") && j["kinematics"].is_object())
+        m.kinematics = Kinematics::from_json(j["kinematics"]);
     return m;
+}
+
+json RotaryAxis::to_json() const {
+    return json{{"letter", letter}, {"direction", cam::to_json(direction)},
+                {"point", cam::to_json(point)}, {"min_deg", min_deg}, {"max_deg", max_deg},
+                {"continuous", continuous}};
+}
+RotaryAxis RotaryAxis::from_json(const json& j) {
+    RotaryAxis a;
+    a.letter = j.value("letter", std::string());
+    if (j.contains("direction")) a.direction = vec3_from_json(j["direction"]);
+    if (j.contains("point")) a.point = vec3_from_json(j["point"]);
+    a.min_deg = num(j.value("min_deg", json(a.min_deg)), a.min_deg);
+    a.max_deg = num(j.value("max_deg", json(a.max_deg)), a.max_deg);
+    a.continuous = j.value("continuous", false);
+    return a;
+}
+json Kinematics::to_json() const {
+    return json{{"type", cam::to_string(type)}, {"primary", primary.to_json()},
+                {"secondary", secondary.to_json()}, {"tcp", tcp}};
+}
+Kinematics Kinematics::from_json(const json& j) {
+    Kinematics k;
+    k.type = kinematics_type_from_string(j.value("type", std::string("none")));
+    if (j.contains("primary") && j["primary"].is_object())
+        k.primary = RotaryAxis::from_json(j["primary"]);
+    if (j.contains("secondary") && j["secondary"].is_object())
+        k.secondary = RotaryAxis::from_json(j["secondary"]);
+    k.tcp = j.value("tcp", false);
+    return k;
 }
 
 // ────────────────────────────────────────────────────────────────────── Tool ──
@@ -466,6 +510,8 @@ json Move::to_json() const {
     if (feed > 0) j["feed"] = feed;
     if (spindle_rpm > 0) j["rpm"] = spindle_rpm;
     if (dwell_s > 0) j["dwell_s"] = dwell_s;
+    if (std::fabs(axis.x) > 1e-12 || std::fabs(axis.y) > 1e-12 || std::fabs(axis.z - 1) > 1e-12)
+        j["axis"] = cam::to_json(axis);
     return j;
 }
 Move Move::from_json(const json& j) {
@@ -477,6 +523,7 @@ Move Move::from_json(const json& j) {
     m.feed = num(j.value("feed", json(0.0)));
     m.spindle_rpm = j.value("rpm", 0);
     m.dwell_s = num(j.value("dwell_s", json(0.0)));
+    if (j.contains("axis")) m.axis = vec3_from_json(j["axis"]);
     return m;
 }
 json Toolpath::to_json() const {
