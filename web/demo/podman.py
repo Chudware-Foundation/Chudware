@@ -31,6 +31,8 @@ NAME_PREFIX = "chudware-demo-"
 INNER_PORT = 8300
 # Where the per-session provider socket lives inside the container (contract).
 PROVIDER_MOUNT = "/run/chudware-demo"
+# Workspace subdirectories bind-mounted into the session container, and where.
+PERSISTENT_MOUNTS = {"work": "/work", "data": "/data", "actors": "/state/actors"}
 CONTAINER_UID = "10001:10001"
 _ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "XDG_RUNTIME_DIR", "XDG_DATA_HOME",
              "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS",
@@ -127,7 +129,10 @@ def build_run_args(cfg: DemoConfig, spec: SessionSpec) -> list[str]:
         # Persistent workspace: the visitor's saved files (/work) and cell data
         # (/data) survive the container. ``U`` chowns the bind to the container's
         # mapped uid (same trick as tmpfs above); nosuid/nodev as for tmpfs.
-        for sub, mount in (("work", "/work"), ("data", "/data")):
+        # The agent's per-actor state (/state/actors: conversation transcripts that a
+        # resumed chat continues, its handles, bug reports under its home) persists too;
+        # the rest of /state (engine caches, sockets) stays throwaway tmpfs beneath it.
+        for sub, mount in PERSISTENT_MOUNTS.items():
             args += ["--volume", f"{spec.workspace_dir / sub}:{mount}:rw,nosuid,nodev,U"]
     else:
         args += tmpfs("/data", cfg.tmpfs_data)
@@ -241,13 +246,13 @@ class PodmanRuntime:
         return infos
 
     async def workspace_usage(self, workspace_dir: Path) -> int | None:
-        """Bytes under work+data, measured inside the caller's user namespace.
+        """Bytes under the persistent mounts, measured inside the caller's user namespace.
 
         The container's files are owned by its mapped subuid at mode 0700, so the
         front-door user cannot walk them directly; ``podman unshare`` can. None
         means "could not measure" and the caller falls back to a plain walk.
         """
-        targets = [str(workspace_dir / sub) for sub in ("work", "data")
+        targets = [str(workspace_dir / sub) for sub in PERSISTENT_MOUNTS
                    if (workspace_dir / sub).is_dir()]
         if not targets:
             return 0

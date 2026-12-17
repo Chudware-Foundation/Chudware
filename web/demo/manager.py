@@ -35,7 +35,7 @@ from typing import Any
 from .broker import Usage
 from .config import DemoConfig
 from .cookies import SID_RE
-from .podman import NAME_PREFIX, ContainerInfo, PodmanError, SessionSpec
+from .podman import NAME_PREFIX, PERSISTENT_MOUNTS, ContainerInfo, PodmanError, SessionSpec
 
 log = logging.getLogger("chudware-demo.manager")
 
@@ -152,13 +152,13 @@ class DemoManager:
 
     def ensure_workspace(self, sid: str) -> Path:
         root = self.workspace_dir(sid)
-        for sub in ("work", "data", "host"):
+        for sub in ("work", "data", "actors", "host"):
             (root / sub).mkdir(parents=True, exist_ok=True)
         # The container runtime requires its mounts owned by the container uid
         # with mode 0700 (podman's :U does the chown at start; the mode is ours).
         # After the first start work/data belong to the mapped subuid, so chmod
         # there is best-effort only -- the mode set at creation already persists.
-        for sub in ("work", "data", "host"):
+        for sub in ("work", "data", "actors", "host"):
             with contextlib.suppress(OSError):
                 (root / sub).chmod(0o700)
         with contextlib.suppress(OSError):
@@ -180,9 +180,9 @@ class DemoManager:
         return self.workspace_bytes(sid)
 
     def workspace_bytes(self, sid: str) -> int:
-        """Bytes in the visitor-visible mounts (work+data); symlinks not followed."""
+        """Bytes in the persistent mounts (work, data, actors); symlinks not followed."""
         total = 0
-        for sub in ("work", "data"):
+        for sub in PERSISTENT_MOUNTS:
             for dirpath, _dirs, files in os.walk(self.workspace_dir(sid) / sub):
                 for name in files:
                     with contextlib.suppress(OSError):

@@ -161,7 +161,9 @@ def test_persistent_mounts_replace_work_and_data_tmpfs(tmp_path):
     assert f"{tmp_path}/ws/{sid_for(1)}/data:/data:rw,nosuid,nodev,U" in joined
     tmpfs_args = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--tmpfs"]
     assert not any(v.startswith("/work:") or v.startswith("/data:") for v in tmpfs_args)
-    assert any(v.startswith("/state:") for v in tmpfs_args)   # state stays ephemeral
+    assert any(v.startswith("/state:") for v in tmpfs_args)   # engine state stays ephemeral
+    # ...but the agent's per-actor state (chat transcripts, bug reports) persists.
+    assert f"{tmp_path}/ws/{sid_for(1)}/actors:/state/actors:rw,nosuid,nodev,U" in joined
 
 
 def test_workspace_quota_sleeps_but_never_deletes(tmp_path):
