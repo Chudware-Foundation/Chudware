@@ -595,3 +595,9 @@ references under §17.
 The geometry key is `chudware-geomcache/31` with the OCCT version from §29.
 Snapshots with parallel straight guides can contain an incorrectly scaled
 profile. A miss rebuilds those sweeps from the original inputs under §17.
+
+## 39. Surface edge picks and ruled orientation (additive)
+
+The engine key advances to `chudware-geomcache/32`. Earlier display and rebuild
+caches can contain a crossed ruled sheet or a patch resolved on a different
+body. The feature data is unchanged. Rebuild from the saved references.

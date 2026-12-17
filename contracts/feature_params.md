@@ -1181,3 +1181,18 @@ wire sources. Use a sketch, a curve feature, a wire of a 3D sketch, a picked bod
 query matching exactly one edge. A picked edge follows its named body through replacements.
 An ownerless edge uses the current body. An open edge starts at the endpoint nearer the first
 profile's center. Two different edges of the same body can be the path and guide.
+
+## Surface rails and patch edges (append-only, 2026-12-16)
+
+`surf_ruled.edge_a`, `surf_ruled.edge_b` and each entry of `surf_fill.edges`,
+`surf_boundary.dir1` or `surf_boundary.dir2` accept a solved sketch, region,
+picked edge or geometry query that returns one edge. A region uses the whole
+sketch wire. An edge with an owner follows that body's recorded replacements.
+An ownerless edge uses the current body. A missing owner or ambiguous query
+fails the feature.
+
+For two open single-edge rails the ruled face uses the shorter sum of endpoint
+connections. Reversing a parallel line therefore preserves the sheet. Reusing
+the same edge for both rails, producing a zero-area face or folding a planar
+sheet between two straight rails fails the feature. The rails can share an
+endpoint to form a triangle or cross in projection at different heights.

@@ -59,8 +59,8 @@ TopoDS_Shape surf_sweep_walls(const std::vector<TopoDS_Face>& faces,
 // (BRepOffsetAPI_ThruSections, isSolid=false). `ruled` -> straight transitions.
 TopoDS_Shape surf_loft_shell(const std::vector<TopoDS_Wire>& sections, bool ruled);
 
-// --- surf_ruled: ruled surface between two rails. Two single-edge rails ->
-// BRepFill::Face_s (a Face); a multi-edge rail -> ruled ThruSections (a Shell).
+// --- surf_ruled: pair open single edges by the shorter endpoint connections
+// and build a ruled face. Multi-edge rails use ruled ThruSections (a shell).
 TopoDS_Shape surf_ruled_surface(const TopoDS_Wire& rail_a, const TopoDS_Wire& rail_b);
 
 // --- surf_offset: parallel surface offset of the face set, signed `distance`

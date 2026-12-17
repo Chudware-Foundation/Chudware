@@ -1869,10 +1869,12 @@ std::string stepplus_cache_engine_key() {
     // /30 follows inherited surface picks through trims, face deletions and moves.
     // /31 sweeps with a parallel straight guide on the profile rim translate
     // the section. Older snapshots can contain a distorted, variable-radius pipe.
+    // /32 surface rails follow the picked body and pair open ends before ruling.
+    // Earlier sheets could be twisted or taken from an unrelated solid.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/31";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/32";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else

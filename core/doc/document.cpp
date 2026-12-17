@@ -3343,35 +3343,36 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         const SketchResult& sk = require_sketch(results, owner, slot);
         return chudware::geom::wire_from_solved_sketch(sk.entities, sk.plane);
     };
-    // Resolve a curve ref for the ruled/fill/boundary surface forms to a wire. Two ref
-    // shapes are accepted:
-    //   (1) a SKETCH/region ref (bare sketch id or {kind:region,sketch:fN}) — build a
-    //       wire from the whole solved sketch (the MCP path + profile-well GUI picks);
-    //   (2) a BODY-EDGE selector (the K_EDGE ribbon wells emit these) — resolve the
-    //       picked edge against its body and lift it into a single-edge wire. This is the
-    //       SolidWorks-style "ruled/boundary surface between body edges" UX the forms
-    //       advertise; previously the engine rejected it ("… is a solid body, not a
-    //       sketch"). Edge resolution reuses resolve_edge_sel (geom-query + dangling
-    //       errors + last_body_shape), so cross-body picks resolve against the most-recent
-    //       body — the v1 limit; a single-body ruled/fill/boundary is the common case.
-    // Discriminator: owner resolves to a SketchResult -> sketch path; ANYTHING ELSE
-    // (including a null-owner raw-geometry selector, selector_owner_id() == "") -> edge
-    // path, so a body-edge pick is never misrouted into require_sketch.
+    // A picked edge always belongs to its named body, even if a newer
+    // body was added or an intervening edit replaced the original.
     auto surf_sketch_wire = [&](const json& ref, const char* slot) -> TopoDS_Wire {
-        const std::string sk = selector_owner_id(ref);
-        auto it = sk.empty() ? results.end() : results.find(sk);
-        if (it != results.end() && std::holds_alternative<SketchResult>(*it->second)) {
-            const SketchResult& src = std::get<SketchResult>(*it->second);
+        std::string owner = selector_owner_id(ref);
+        // Direct compile callers can supply an older untagged edge fingerprint.
+        const bool raw_edge = ref.is_object() && ref.contains("centroid") &&
+                              !ref.contains("kind") && !ref.contains("sketch");
+        const bool edge = raw_edge || (ref.is_object() && ref.value("kind", "") == "edge") ||
+                          chudware::doc::is_geom_query(ref);
+        if (!edge) {
+            const SketchResult& src = require_sketch(results, owner, slot);
             TopoDS_Wire w = chudware::geom::wire_from_solved_sketch(src.entities, src.plane);
             if (w.IsNull())
                 throw std::runtime_error(std::string("surf: ") + slot + " sketch produced no wire");
             return w;
         }
-        TopoDS_Edge e = resolve_edge_sel(ref, slot);
-        TopoDS_Wire w = BRepBuilderAPI_MakeWire(e).Wire();
-        if (w.IsNull())
+        if (consumed.count(owner)) {
+            owner = live_owner_of(owner, false).second;
+            if (owner.empty())
+                throw std::runtime_error(std::string(slot) + ": picked body no longer exists");
+        }
+        const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot)
+                                                : require_solid(results, owner, slot);
+        TopoDS_Edge e = resolve_edge_on(body, ref, slot, true);
+        if (BRep_Tool::Degenerated(e))
+            throw std::runtime_error(std::string(slot) + ": degenerate edge");
+        BRepBuilderAPI_MakeWire wire(e);
+        if (!wire.IsDone())
             throw std::runtime_error(std::string("surf: ") + slot + " edge produced no wire");
-        return w;
+        return wire.Wire();
     };
     // Validate that any FEATURE id a selector names (refs.<slot>.feature / owner_feature)
     // refers to a feature that actually exists in this compile (Bug K4). The picks
@@ -10338,7 +10339,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 TopoDS_Wire wb = surf_sketch_wire(feat.at("edge_b"), "edge_b");
                 TopoDS_Shape surf = ::geom::surf_ruled_surface(wa, wb);
                 if (surf.IsNull())
-                    throw std::runtime_error("surf_ruled: build failed");
+                    throw std::runtime_error("surf_ruled: could not form a sheet. "
+                                             "Choose two distinct rails that do not cross.");
                 results[id] = SolidResult{surf};
                 solid_order.push_back(id);
                 body_kinds[id] = "surface";
