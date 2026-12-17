@@ -277,8 +277,9 @@ _LITE_INSTRUCTIONS = (
     "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
     "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
     "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
-    "submit_bug_report; it files a GitHub issue when credentials exist - give the user github.url "
-    "(cad_guide('bug_reports')). "
+    "submit_bug_report; it files a public GitHub issue only with the user's OK - on "
+    "github.reason needs_consent ask the user, then call again with github=always|once|never; "
+    "give the user github.url (cad_guide('bug_reports')). "
     "After an engine restart a doc_id can name a different part; writes to it are refused "
     "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
     "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -389,8 +390,9 @@ _FULL_INSTRUCTIONS = (
         "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
         "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
         "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
-        "submit_bug_report; it files a GitHub issue when credentials exist - give the user github.url "
-        "(cad_guide('bug_reports')). "
+        "submit_bug_report; it files a public GitHub issue only with the user's OK - on "
+        "github.reason needs_consent ask the user, then call again with github=always|once|never; "
+        "give the user github.url (cad_guide('bug_reports')). "
         "After an engine restart a doc_id can name a different part; writes to it are refused "
         "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
         "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -632,7 +634,8 @@ _FULL_INSTRUCTIONS = (
         "(cad_guide('plm')).\n"
         "DELIVERABLES: make_report/make_presentation/make_workbook build real office files "
         "(cad_guide('deliverables')). RESEARCH: research_web_search/research_fetch_page "
-        "for missing specs/datasheets, never recall a load-bearing number from memory.\n"
+        "for missing specs/datasheets/prices (tier='pricing' for a vendor page), never "
+        "recall a load-bearing number or a price from memory.\n"
         "DESIGN LEDGER: ledger_get(run_id, budget_tokens) / ledger_note(run_id, kind, "
         "payload) persist mission state (brief, decisions, dimensions, requirements, questions, "
         "stage_log, artifacts) across role handoffs — the anti-context-loss mechanism for "
@@ -1170,9 +1173,10 @@ def design_recipe(query: str = "", max_results: int = 3) -> dict:
 
 # Bug reports (Settings → AI → Tools "Send bug reports"): submit_bug_report lets the
 # agent file a markdown report (Documents/Chudware/Bug-Reports/) when it hits a tool
-# error that looks like our bug, and — given a gh login or token, outside offline /
-# compliance modes and the web demo — the same report as a GitHub issue (or a comment
-# on the open issue with the same fingerprint), services.agent.bugreport_github.
+# error that looks like our bug, and — given a gh login or token and the user's consent
+# (agent.bug_reports_github: unset asks once, true/false remember the answer), outside
+# offline / compliance modes and the web demo — the same report as a GitHub issue (or a
+# comment on the open issue with the same fingerprint), services.agent.bugreport_github.
 # Self-gates on agent.bug_reports at call time; failure context is auto-captured by
 # agent_turn via services.agent.bugreport_context.
 from services.mcp.bugreport_tools import register_bugreport_tools

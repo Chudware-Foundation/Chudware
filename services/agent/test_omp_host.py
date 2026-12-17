@@ -2307,6 +2307,26 @@ def test_session_overlay_is_nested_yaml_that_pins_the_session_settings(monkeypat
     assert Path(path).parent == (tmp_path / "actor" if cell else tmp_path) / "omp"
 
 
+@pytest.mark.parametrize("demo", [False, True])
+def test_demo_cells_search_with_chudwares_research_tool(monkeypatch, tmp_path, demo):
+    """Live 2026-12-17 (web demo): OMP's web_search twice returned nothing, so a BOM's
+    prices were guesses; the front door drops Anthropic's hosted search tool."""
+    from services.agent import demo_lane
+    from services import paths
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(demo_lane, "enabled", lambda *args, **kwargs: demo)
+    host = OmpSessionHost(client_factory=FakeFactory())
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: True)
+    client = host._make_client({}, no_session=False)
+    try:
+        assert ("web_search" in client.kwargs["tools"]) is not demo
+    finally:
+        client._omp_bridge.stop()
+        client._omp_bridge_dir.cleanup()
+
+
 def test_lsp_is_off_for_a_conversation_until_chudwares_layer_turns_it_on(monkeypatch, tmp_path):
     from services import paths
 

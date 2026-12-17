@@ -15,12 +15,13 @@ only reachable once ``_signature_spec`` reports ``var_kw``.  There is also one
 assertion for the FastMCP path, because a *bare* ``**kwargs`` registers fine and
 then breaks every FastMCP call with "kwargs Field required".
 
-Hermetic: XDG_DATA_HOME is redirected per test, so real checkpoint DBs land in
+Hermetic: XDG_DATA_HOME (APPDATA on Windows) is redirected per test, so real checkpoint DBs land in
 tmp_path rather than the user's data directory.
 """
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -37,6 +38,7 @@ from services.dag import mcp_tools as MT, node_runner
 def _hermetic(tmp_path, monkeypatch):
     """Keep real checkpoints and gates, but never dispatch a live provider."""
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))  # the Windows data root
     monkeypatch.setattr(
         node_runner, "_default_agent_fn",
         lambda request, context_pack: SimpleNamespace(
@@ -234,7 +236,10 @@ CANONICAL_BASELINE = """{
 
 
 def _normalize(raw: str, run_id: str, runs_dir: str) -> str:
-    return raw.replace(runs_dir, "<RUNS>").replace(run_id, "<RID>")
+    # Match the path as it appears inside JSON text: on Windows its backslashes are
+    # escaped and the separator before the run id is one of them.
+    encoded = json.dumps(os.path.join(runs_dir, ""))[1:-1]
+    return raw.replace(encoded, "<RUNS>/").replace(run_id, "<RID>")
 
 
 def test_canonical_dag_plan_output_is_byte_identical(plan, tmp_path):

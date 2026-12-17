@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from services import child_memory
 from services.installer.tool_setup import not_ready, tools_root
 
 from ..print_safety import (UnsafePrintFile, atomic_print_output, validate_output_path,
@@ -210,8 +211,9 @@ def run_cli(install: SlicerInstall, args: list[str], *, work_dir: Path,
             stdout = stdout_log.read_bytes()
             stderr = stderr_log.read_bytes()
         else:
-            process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       cwd=work_dir, env=_env(), start_new_session=True)
+            process = subprocess.Popen(child_memory.disposable_argv(cmd), stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, cwd=work_dir, env=_env(),
+                                       start_new_session=True)
             stdout, stderr = _communicate_bounded(process, timeout_s=float(timeout_s), limit=8 * 1024 * 1024)
         out = stdout.decode('utf-8', errors='replace')
         err = stderr.decode('utf-8', errors='replace')

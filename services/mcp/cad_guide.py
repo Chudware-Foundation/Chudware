@@ -7,6 +7,7 @@ from services.agent import protected_assets
 from .cad_common import cb  # noqa: F401
 from .gear_guide import SPUR_GEAR_GUIDE
 import os
+import re
 from inspect import cleandoc
 
 
@@ -1841,8 +1842,7 @@ def cad_guide_text(topic: str = "") -> str:
                  "sketch_probe"):
         topic = "sketch"
     if not topic:
-        avail = _cheatsheet_names()
-        return (
+        head = (
             "CAD GUIDE TOPICS — choose cad_guide(topic=...) for focused guidance.\n"
             "Modeling: edit_part, feature_history (insertion, reorder, rollback), model_history, "
             "add_features (complete mutation reference), spur_gear (ready-made involute teeth), assembly, asm_edit_component "
@@ -1855,8 +1855,12 @@ def cad_guide_text(topic: str = "") -> str:
             "code_compliance, design_review.\n"
             "Workflow: eval_helper, narration, deliverables, requirements, dag, interaction, sourcing, "
             "cost, spec, doc_diff, plm.\n"
-            "Feature cheatsheets: " + ", ".join(avail) + "."
         )
+        # A cheatsheet whose name is already a topic above is reached by that
+        # same name, so listing it twice only lengthens the index.
+        listed = set(re.findall(r"[a-z0-9_]+", head))
+        extra = [name for name in _cheatsheet_names() if name not in listed]
+        return head + "Feature cheatsheets: " + ", ".join(extra) + "."
     if topic == "scan_reference":
         return (
             "SCAN REFERENCE — embed the measured surface in an existing part without making "
@@ -2557,17 +2561,24 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("bug_reports", "bug_report", "submit_bug_report"):
         return (
-            "BUG REPORTS — submit_bug_report(title, summary, context?, severity?)\n\n"
+            "BUG REPORTS — submit_bug_report(title, summary, context?, severity?, github?)\n\n"
             "Only for OUR bugs: a schema-conformant call still fails, a crash, an unknown\n"
             "method, a result that contradicts the model. Never for ordinary errors you fix by\n"
             "correcting the call. Title: the broken thing ('add_features loft rejects closed\n"
             "profiles'). Summary: what you called, what happened (exact error), what you expected.\n"
             "Recent failed tool calls are attached automatically; do not paste payloads.\n\n"
-            "The report is saved locally (path) and, when this machine has a gh login or a\n"
-            "GitHub token, filed on the Chudware issue tracker: github.url is the issue (a\n"
-            "matching open issue gets a comment, action='commented'). Tell the user the link.\n"
-            "github.ok:false with reason no_credentials, disabled, offline_mode, web_demo or\n"
-            "rate_limited (5 per session) means the report stayed local; that is fine, carry on.\n"
+            "The report is always saved locally (path). With a gh login or GitHub token on this\n"
+            "machine it can also be filed PUBLICLY on the Chudware issue tracker, but only with\n"
+            "the user's consent (agent.bug_reports_github: unset = ask once, true = always,\n"
+            "false = never; Settings > AI > Tools > Bug reports). In the in-app chat the tool\n"
+            "asks the user itself (Always / Not now / Never). Elsewhere it returns\n"
+            "github.reason='needs_consent' (with github.account, the GitHub login): ask the user,\n"
+            "then call again with the SAME title and github='always' (file and remember),\n"
+            "'once' (file just this one) or 'never' (remember: stay local). Never pick for them.\n"
+            "github.url is the issue (a matching open issue gets a comment, action='commented').\n"
+            "Tell the user the link. github.ok:false with reason not_now, declined, disabled,\n"
+            "no_credentials, offline_mode, web_demo or rate_limited (5 per session) means the\n"
+            "report stayed local; that is fine, carry on.\n"
             "Same title twice in a session returns duplicate:true without filing again.\n"
             "After reporting, work around the problem; do not wait for a fix."
         )

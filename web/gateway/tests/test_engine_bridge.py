@@ -405,3 +405,65 @@ def test_repeated_disconnects_release_the_only_bridge_slot(environment, monkeypa
         with environment.client.websocket_connect("/engine") as ws:
             assert request(ws, "ping", ident=ident)["result"]["ok"] is True
     assert engine_bridge.active_bridge_count() == 0
+
+
+def _hold_request(fake, ws, ident):
+    """Leave one request unanswered by the cell, like an agent turn in progress."""
+    baseline = len(fake.calls)
+    fake.mute = True
+    ws.send_json({"id": ident, "method": "ping"})
+    fake.wait_calls(baseline + 1)
+    fake.mute = False
+
+
+def test_a_bridge_with_a_request_in_flight_is_never_evicted(environment, monkeypatch):
+    # An agent turn holds one request open while its browser socket stays silent, so it was
+    # always the least active bridge: a background reconnect evicted it and the browser
+    # reported the turn dead ("daemon connection closed") while it kept running.
+    monkeypatch.setattr(settings, "max_engine_bridges", 2)
+    with environment.client.websocket_connect("/engine") as turn, \
+            environment.client.websocket_connect("/engine") as idle:
+        assert request(turn, "ping", ident=1)["result"]["ok"] is True
+        assert request(idle, "ping", ident=2)["result"]["ok"] is True  # idle is the fresher one
+        _hold_request(only_fake(environment), turn, 3)
+        with environment.client.websocket_connect("/engine") as fresh:
+            assert request(fresh, "ping", ident=4)["result"]["ok"] is True
+            with pytest.raises(WebSocketDisconnect) as replaced:
+                idle.receive_json()
+            assert replaced.value.code == 4000
+            only_fake(environment).inject(b'{"id":3,"result":{"ok":true,"turn":"done"}}\n')
+            assert turn.receive_json() == {"id": 3, "result": {"ok": True, "turn": "done"}}
+    assert engine_bridge.active_bridge_count() == 0
+
+
+def test_a_newcomer_is_refused_when_every_bridge_is_busy(environment, monkeypatch):
+    monkeypatch.setattr(settings, "max_engine_bridges", 1)
+    monkeypatch.setattr(engine_bridge, "_EVICT_WAIT_SECONDS", 0.3)
+    with environment.client.websocket_connect("/engine") as turn:
+        assert request(turn, "ping", ident=1)["result"]["ok"] is True
+        _hold_request(only_fake(environment), turn, 2)
+        with pytest.raises(WebSocketDisconnect) as refused:
+            with environment.client.websocket_connect("/engine"):
+                pass
+        assert refused.value.code == 4429
+        only_fake(environment).inject(b'{"id":2,"result":{"ok":true}}\n')
+        assert turn.receive_json() == {"id": 2, "result": {"ok": True}}
+    assert engine_bridge.active_bridge_count() == 0
+
+
+def test_a_new_connection_at_the_cap_replaces_the_least_active_bridge(environment, monkeypatch):
+    # A reconnect (or a tab that vanished without a clean close) must never lock the
+    # browser out: the newcomer takes the slot of the bridge idle the longest.
+    monkeypatch.setattr(settings, "max_engine_bridges", 2)
+    with environment.client.websocket_connect("/engine") as stale, \
+            environment.client.websocket_connect("/engine") as busy:
+        assert request(stale, "ping", ident=1)["result"]["ok"] is True
+        assert request(busy, "ping", ident=2)["result"]["ok"] is True   # busy is the fresher one
+        with environment.client.websocket_connect("/engine") as fresh:
+            assert request(fresh, "ping", ident=3)["result"]["ok"] is True
+            with pytest.raises(WebSocketDisconnect) as replaced:
+                stale.receive_json()
+            assert replaced.value.code == 4000
+            assert request(busy, "ping", ident=4)["result"]["ok"] is True
+            assert engine_bridge.active_bridge_count() == 2
+    assert engine_bridge.active_bridge_count() == 0

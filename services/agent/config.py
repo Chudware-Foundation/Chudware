@@ -1278,7 +1278,7 @@ def bug_reports_enabled(cfg: dict | None = None) -> bool:
     Settings → AI → Tools "Send bug reports": the agent gets the
     ``submit_bug_report`` tool and may file a markdown report
     (Documents/Chudware/Bug-Reports/) when it hits tool errors that look
-    like our bug. :func:`bug_reports_github_enabled` decides whether the
+    like our bug. :func:`bug_reports_github_mode` decides whether the
     report is also filed on the project's GitHub issue tracker.
     """
     agent = _agent_block(cfg)
@@ -1289,19 +1289,30 @@ def bug_reports_enabled(cfg: dict | None = None) -> bool:
 BUG_REPORTS_GITHUB_KEY = "bug_reports_github"
 
 
-def bug_reports_github_enabled(cfg: dict | None = None) -> bool:
-    """Return whether a filed bug report is also sent to GitHub issues.
+def bug_reports_github_mode(cfg: dict | None = None) -> str:
+    """Return ``"ask"``, ``"always"`` or ``"never"``: may a bug report go to GitHub?
 
-    ``agent.bug_reports_github`` (bool, default True); the environment
-    variable ``CHUDWARE_BUG_REPORTS_GITHUB=0`` turns it off regardless. On
-    only means "try": the upload still needs a gh login or token on this
-    machine and is skipped in offline / compliance modes and the web demo
-    (``services.agent.bugreport_github``).
+    ``agent.bug_reports_github`` is tri-state: unset (or ``"ask"``) asks the
+    user once before the first upload, ``true`` always files, ``false`` keeps
+    reports local. The environment variable ``CHUDWARE_BUG_REPORTS_GITHUB``
+    overrides it (``0`` never, ``1`` always). Filing still needs a gh login or
+    token on this machine and is skipped in offline / compliance modes and the
+    web demo (``services.agent.bugreport_github``).
     """
-    if os.environ.get("CHUDWARE_BUG_REPORTS_GITHUB", "").strip() == "0":
-        return False
-    raw = _agent_block(cfg).get(BUG_REPORTS_GITHUB_KEY, True)
-    return raw if isinstance(raw, bool) else True
+    env = os.environ.get("CHUDWARE_BUG_REPORTS_GITHUB", "").strip().lower()
+    if env in ("0", "false", "never"):
+        return "never"
+    if env in ("1", "true", "always"):
+        return "always"
+    raw = _agent_block(cfg).get(BUG_REPORTS_GITHUB_KEY)
+    if isinstance(raw, bool):
+        return "always" if raw else "never"
+    return "ask"
+
+
+def set_bug_reports_github(always: bool) -> None:
+    """Persist the user's Always (True) / Never (False) GitHub filing choice."""
+    save_config({"agent": {BUG_REPORTS_GITHUB_KEY: bool(always)}})
 
 
 def bugreport_floor(cfg: dict | None = None) -> frozenset:

@@ -330,6 +330,20 @@ class DemoManager:
         self._kick.set()
         return entry
 
+    async def take_over(self, sid: str, ip_tag: str, raw_ip: str = "") -> Entry:
+        """Join, first putting to sleep whatever other entry holds this client's slot.
+
+        The one-per-client rule means a visitor who opens the demo in a second browser
+        is refused with ``ip_limit``; this is their explicit "use it here instead". The
+        other browser's session sleeps (its workspace is kept) with note ``taken_over``.
+        The usual join rate limit still bounds how often a slot can change hands.
+        """
+        holder = self.ip_index.get(ip_tag)
+        if holder is not None and holder != sid and holder in self.entries:
+            log.info("take over sid=%s from sid=%s", sid[:8], holder[:8])
+            await self.end(holder, "taken_over")
+        return self.join(sid, ip_tag, raw_ip)
+
     def touch(self, sid: str) -> None:
         entry = self.entries.get(sid)
         if entry is not None and entry.state == ACTIVE:

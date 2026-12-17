@@ -16,6 +16,8 @@ import os
 from pathlib import Path
 import sys
 
+import pytest
+
 from services.mcp.sim_evidence_tools import register_sim_evidence_tools
 
 
@@ -494,3 +496,70 @@ def test_polymesh_cli_unavailable_moves_nothing(tmp_path, monkeypatch):
     assert rep["reason"] == "polymesh_cli_unavailable"
     assert (case / "WHEEL-RADIAL_mesh.vtu").read_text() == "<VTKFile>kept</VTKFile>"
     assert [p for p in case.iterdir() if p.is_dir()] == []
+
+
+# --------------------------------------------------------------- polymesh memory guard
+# Live 2026-12-17 (web demo, 3.5 GB container): polymesh_cli solve on a 141 x 141 x 4 mm
+# plate at h_m=0.0015 with max_elems=1500000 grew past 2.4 GB; the OOM killer took the
+# agent's worker instead and the user saw only "daemon connection closed".
+_PLATE_ARGS = dict(h_m=0.0015, fix_box=[0, 0, 0, 0.001, 0.141, 0.004],
+                   load_box=[0.14, 0, 0, 0.141, 0.141, 0.004])
+_SOLVE_ARGS = dict(load_dir=[0, 0, -1], force_n=10.0, E_pa=6e10, nu=0.3)
+
+
+def _argv_stub(tmp_path):
+    """A polymesh that records its argv and writes whatever -o names."""
+    cli = tmp_path / "polymesh_argv.py"
+    record = tmp_path / "argv.json"
+    cli.write_text(
+        "#!/usr/bin/env python3\nimport json, sys\n"
+        f"json.dump(sys.argv[1:], open({str(record)!r}, 'w'))\n"
+        "a = sys.argv\nout = a[a.index('-o') + 1] if '-o' in a else None\n"
+        "open(out, 'w').write('<VTKFile/>') if out else None\n", encoding="utf-8")
+    return _executable_stub(cli), record
+
+
+def test_polymesh_cli_refuses_a_mesh_the_memory_budget_cannot_hold(tmp_path, monkeypatch):
+    tools = _tools()
+    stub, record = _argv_stub(tmp_path)
+    monkeypatch.setenv("CHUDWARE_POLYMESH_CLI", str(stub))
+    monkeypatch.setenv("CHUDWARE_MEMORY_LIMIT_BYTES", str(3500 * 1024 * 1024))
+    rep = _call(tools, "polymesh_cli", action="solve", step_path=str(_geometry(tmp_path)),
+                out_dir=str(tmp_path / "PLATE"), max_elems=1_500_000,
+                **_PLATE_ARGS, **_SOLVE_ARGS)
+    assert rep["ok"] is False
+    assert "max_elems <=" in rep["error"] and "coarser h_m" in rep["error"], rep
+    assert not record.exists(), "refused before anything was launched"
+
+    rep = _call(tools, "polymesh_cli", action="solve", step_path=str(_geometry(tmp_path)),
+                out_dir=str(tmp_path / "PLATE"), max_mem_gb=8, **_PLATE_ARGS, **_SOLVE_ARGS)
+    assert rep["ok"] is False and "max_mem_gb <=" in rep["error"], rep
+
+
+def test_polymesh_cli_defaults_its_ceilings_to_the_memory_budget(tmp_path, monkeypatch):
+    tools = _tools()
+    stub, record = _argv_stub(tmp_path)
+    monkeypatch.setenv("CHUDWARE_POLYMESH_CLI", str(stub))
+    monkeypatch.setenv("CHUDWARE_MEMORY_LIMIT_BYTES", str(3500 * 1024 * 1024))
+    rep = _call(tools, "polymesh_cli", action="solve", step_path=str(_geometry(tmp_path)),
+                out_dir=str(tmp_path / "PLATE"), **_PLATE_ARGS, **_SOLVE_ARGS)
+    assert rep["ok"] is True, rep
+    argv = json.loads(record.read_text())
+    elems = int(argv[argv.index("--max-elems") + 1])
+    mem_gb = float(argv[argv.index("--max-mem") + 1])
+    assert 50_000 < elems < 100_000   # 60 % of 3.5 GB at 30 KB per solved element
+    assert 2.0 < mem_gb < 2.1
+    assert rep["argv"][0] == str(stub), "the reported argv is the tool's, not the shell's"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGKILL exit statuses are POSIX")
+def test_polymesh_cli_names_an_out_of_memory_kill(tmp_path, monkeypatch):
+    tools = _tools()
+    cli = tmp_path / "polymesh_oom.py"
+    cli.write_text("#!/usr/bin/env python3\nimport os, signal\n"
+                   "os.kill(os.getpid(), signal.SIGKILL)\n", encoding="utf-8")
+    monkeypatch.setenv("CHUDWARE_POLYMESH_CLI", str(_executable_stub(cli)))
+    rep = _call(tools, "polymesh_cli", action="solve", step_path=str(_geometry(tmp_path)),
+                out_dir=str(tmp_path / "PLATE"), **_PLATE_ARGS, **_SOLVE_ARGS)
+    assert rep["ok"] is False and rep["reason"] == "out_of_memory", rep
+    assert "coarsen h_m" in rep["error"]

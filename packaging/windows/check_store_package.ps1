@@ -36,7 +36,37 @@ Add-AppxPackage -Path $signed
 $installed = Get-AppxPackage $identity.Name
 if (-not $installed) { throw 'The package did not install' }
 $root = $installed.InstallLocation
-Start-Process "shell:AppsFolder\$($installed.PackageFamilyName)!Chudware"
+
+# Measurements for the release tracker: how long until the window appears on the first and on a
+# later start, how long first-start setup takes, what it downloads and how much disk it uses.
+# A shell-started package gets its environment from the user's, so the startup trace is turned
+# on there (with a settings broadcast) and written to a file, as the package has no stderr.
+$measure = [ordered]@{}
+Add-Type -Namespace Native -Name Env -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);'
+function Set-StartupTrace([string] $path) {
+  [Environment]::SetEnvironmentVariable('CHUDWARE_STARTUP_TRACE', $path, 'User')
+  $result = [UIntPtr]::Zero
+  [Native.Env]::SendMessageTimeoutW([IntPtr] 0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref] $result) | Out-Null
+}
+function Get-ReceivedBytes {
+  [long] (Get-NetAdapterStatistics -ErrorAction SilentlyContinue | Measure-Object -Property ReceivedBytes -Sum).Sum
+}
+function Start-Package([string] $trace) {
+  Set-StartupTrace $trace
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  Start-Process "shell:AppsFolder\$($installed.PackageFamilyName)!Chudware"
+  while ($clock.Elapsed.TotalSeconds -lt 180) {
+    $window = Get-Process -Name 'chudware' -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -and $_.Path.StartsWith($root) -and $_.MainWindowHandle -ne 0 }
+    if ($window) { return [math]::Round($clock.Elapsed.TotalSeconds, 2) }
+    Start-Sleep -Milliseconds 250
+  }
+  return $null
+}
+$receivedBefore = Get-ReceivedBytes
+$setupClock = [Diagnostics.Stopwatch]::StartNew()
+$measure.first_start_window_s = Start-Package (Join-Path $Out 'startup-trace-first.txt')
+if ($null -eq $measure.first_start_window_s) { $failures += 'The first start showed no window within three minutes' }
 $wanted = 'chudware', 'chudware-hostd', 'chudware-worker'
 $seen = @{}
 for ($i = 0; $i -lt 90 -and $seen.Count -lt $wanted.Count; $i++) {
@@ -86,10 +116,13 @@ foreach ($name in $wanted) {
 $setup = Join-Path $data 'Roaming\Chudware\tools\setup-status.json'
 $deadline = (Get-Date).AddMinutes(75)
 do {
-  Start-Sleep -Seconds 15
+  Start-Sleep -Seconds 5
   $state = $null
   try { $state = Get-Content -LiteralPath $setup -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
 } until (($state -and $state.state -in 'ready', 'incomplete', 'idle') -or (Get-Date) -gt $deadline)
+$measure.first_start_setup_s = [math]::Round($setupClock.Elapsed.TotalSeconds)
+$measure.first_start_setup_state = if ($state) { $state.state } else { 'missing' }
+$measure.first_start_download_mb = [math]::Round(((Get-ReceivedBytes) - $receivedBefore) / 1MB)
 if (Test-Path $setup) { Copy-Item -LiteralPath $setup -Destination $Out -Force }
 if (-not $state -or $state.state -notin 'ready', 'idle') {
   $failures += "The first start did not finish setup: $($state | ConvertTo-Json -Compress -Depth 5)"
@@ -98,6 +131,27 @@ if (-not @(Get-ChildItem -Path $env:LOCALAPPDATA, $env:USERPROFILE\.omp -Recurse
   $failures += 'The first start did not install the copilot runtime'
 }
 Save-Screen 'after-setup'
+$measure.data_disk_mb = [math]::Round((Get-ChildItem -LiteralPath $data -Recurse -File -Force -ErrorAction SilentlyContinue |
+  Measure-Object -Property Length -Sum).Sum / 1MB)
+$measure.copilot_runtime_disk_mb = [math]::Round((Get-ChildItem -LiteralPath "$env:USERPROFILE\.omp" -Recurse -File -Force -ErrorAction SilentlyContinue |
+  Measure-Object -Property Length -Sum).Sum / 1MB)
+
+# A later start: everything from the package stopped, then started again with setup done.
+Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($root) } | Stop-Process -Force
+Start-Sleep -Seconds 5
+$measure.later_start_window_s = Start-Package (Join-Path $Out 'startup-trace-later.txt')
+if ($null -eq $measure.later_start_window_s) { $failures += 'A later start showed no window within three minutes' }
+Start-Sleep -Seconds 20
+Save-Screen 'later-start'
+[Environment]::SetEnvironmentVariable('CHUDWARE_STARTUP_TRACE', $null, 'User')
+$measure | ConvertTo-Json | Tee-Object (Join-Path $Out 'measurements.json')
+if ($env:GITHUB_STEP_SUMMARY) {
+  @('### Store package measurements', '', '| Measurement | Value |', '| --- | --- |') +
+    @($measure.GetEnumerator() | ForEach-Object { "| $($_.Key) | $($_.Value) |" }) +
+    @('', 'Startup traces (ms since main):', '```') +
+    @(Get-Content -Path (Join-Path $Out 'startup-trace-*.txt') -ErrorAction SilentlyContinue) + @('```') |
+    Add-Content -Path $env:GITHUB_STEP_SUMMARY
+}
 Get-ChildItem -LiteralPath $data -Recurse -File -ErrorAction SilentlyContinue |
   Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 400 | Set-Content (Join-Path $Out 'data-files.txt')
 Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*crash*.txt' -ErrorAction SilentlyContinue |

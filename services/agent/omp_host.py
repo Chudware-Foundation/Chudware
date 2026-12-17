@@ -3331,6 +3331,13 @@ class OmpSessionHost:
                 # tool is listed only while Chudware's layer turns LSP on (for new processes).
                 if omp_settings.layer_value("lsp.enabled") is True:
                     tools.append("lsp")
+            if demo_lane.enabled():
+                # OMP's web_search finds nothing in a demo cell: the front door drops
+                # server-side tools (Anthropic's hosted search) and a container holds no
+                # search provider key. The agent searches with research_web_search (keyless
+                # DuckDuckGo through the cell's egress broker) instead of reporting that the
+                # web had no answer.
+                tools.remove("web_search")
             kwargs["tools"] = tools
             kwargs["extra_args"] = extra
         from services.agent.omp_bridge import ExtensionBridge
