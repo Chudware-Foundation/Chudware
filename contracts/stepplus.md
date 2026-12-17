@@ -576,3 +576,9 @@ every bore filled. A cache miss rebuilds the saved sections under §17.
 The geometry key is `chudware-geomcache/28` with the OCCT version from §29.
 Earlier keys can cache invalid polygonal gussets. A miss rebuilds the
 plate from its original member faces and dimensions under §17.
+
+## 36. Surface regions and sewn shells (additive)
+
+The geometry key is `chudware-geomcache/29` with the OCCT version from §29.
+Earlier keys can store incomplete planar or sewn sheets and lofts through
+the wrong region. A miss rebuilds the original selections under §17.

@@ -21,6 +21,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+
 #include "doc/document.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
@@ -214,4 +217,97 @@ TEST_CASE("surf_boundary from body edges builds a patch") {
     }
     CHECK(found);
     CHECK(r.body_count == 2);  // box + the boundary patch
+}
+
+namespace {
+
+json two_discs(const char* id, double z) {
+    return json{{"id", id}, {"type", "sketch"}, {"plane", "top"}, {"offset", z},
+                {"entities", json::array({
+                    json{{"id", "e1"}, {"type", "circle"}, {"center", {-10, 0}}, {"radius", 5}},
+                    json{{"id", "e2"}, {"type", "circle"}, {"center", {10, 0}}, {"radius", 3}}})}};
+}
+
+void check_sheet_result(const json& features, const char* kind, int n_faces, double measure_pi) {
+    auto r = compile_document(json{{"features", features}}, json::object());
+    for (const auto& s : r.statuses) REQUIRE_MESSAGE(s.ok, s.id << ": " << s.error);
+    REQUIRE(r.bodies_info.size() == 1);
+    CHECK(r.bodies_info.front().kind == kind);
+    if (n_faces > 0) CHECK(r.bodies_info.front().n_faces == n_faces);
+    REQUIRE(r.shapes.size() == 1);
+    GProp_GProps props;
+    if (r.bodies_info.front().kind == "solid") BRepGProp::VolumeProperties(r.shapes[0], props);
+    else BRepGProp::SurfaceProperties(r.shapes[0], props);
+    CHECK(props.Mass() == doctest::Approx(measure_pi * std::acos(-1.0)).epsilon(1e-6));
+}
+
+}  // namespace
+
+TEST_CASE("surface loft uses one selected region per section") {
+    const json a{{"kind", "region"}, {"sketch", "s1"}, {"index", 1}};
+    const json b{{"kind", "region"}, {"sketch", "s2"}, {"centroid", {10, 0}}};
+    json features = json::array({
+        two_discs("s1", 0), two_discs("s2", 40),
+        json{{"id", "wall"}, {"type", "surf_loft"}, {"sections", {a, b}}},
+    });
+    check_sheet_result(features, "surface", 1, 2 * 3 * 40);
+
+    for (const json& bad : {json("s1"), json{{"kind", "region"}, {"sketch", "s1"}, {"index", 7}}}) {
+        features.back()["sections"][0] = bad;
+        auto r = compile_document(json{{"features", features}}, json::object());
+        REQUIRE(r.statuses.size() == 3);
+        CHECK_FALSE(r.statuses.back().ok);
+        CHECK(r.body_count == 0);
+    }
+}
+
+TEST_CASE("planar and extruded sheets retain both regions through thicken") {
+    json features = json::array({
+        two_discs("s1", 0),
+        json{{"id", "panel"}, {"type", "surf_planar"}, {"profile", "s1"}},
+    });
+    double area_pi = 25 + 9;
+    SUBCASE("two explicitly picked discs") {
+        features.back()["profile"] = json::array({
+            json{{"kind", "region"}, {"sketch", "s1"}, {"index", 1}},
+            json{{"kind", "region"}, {"sketch", "s1"}, {"index", 0}},
+        });
+    }
+    SUBCASE("two open cylindrical walls") {
+        features.back()["type"] = "surf_extrude";
+        features.back()["end"] = "blind";
+        features.back()["depth"] = 20;
+        area_pi = 2 * (5 + 3) * 20;
+        auto one_side = features;
+        one_side.push_back(json{{"id", "t"}, {"type", "surf_thicken"}, {"surface", "panel"},
+                                {"thickness", 1}, {"side", "one"}, {"flip", true}});
+        check_sheet_result(one_side, "solid", 0, ((36 - 25) + (16 - 9)) * 20);
+    }
+    check_sheet_result(features, "surface", 2, area_pi);
+    features.push_back(json{{"id", "t"}, {"type", "surf_thicken"}, {"surface", "panel"},
+                            {"thickness", 1}, {"side", "mid"}});
+    check_sheet_result(features, "solid", 0, area_pi);
+}
+
+TEST_CASE("knit promotes all closed shells together and preserves every loose panel") {
+    json features = json::array({
+        two_discs("s1", 0), two_discs("s2", 20),
+        json{{"id", "walls"}, {"type", "surf_extrude"}, {"profile", "s1"},
+             {"end", "blind"}, {"depth", 20}},
+        json{{"id", "base"}, {"type", "surf_planar"}, {"profile", "s1"}},
+        json{{"id", "lid"}, {"type", "surf_planar"}, {"profile", "s2"}},
+        json{{"id", "knit"}, {"type", "surf_knit"}, {"surfaces", {"walls", "base", "lid"}}},
+    });
+    SUBCASE("two capped cylinders") {
+        check_sheet_result(features, "solid", 6, (25 + 9) * 20);
+    }
+    SUBCASE("one closed shell and one open shell") {
+        features[4]["profile"] = json{{"kind", "region"}, {"sketch", "s2"}, {"index", 0}};
+        check_sheet_result(features, "surface", 5, 320 + 34 + 25);
+    }
+    SUBCASE("one closed shell and a loose disc") {
+        features[2]["profile"] = json{{"kind", "region"}, {"sketch", "s1"}, {"index", 0}};
+        features[4]["profile"] = json{{"kind", "region"}, {"sketch", "s2"}, {"index", 0}};
+        check_sheet_result(features, "surface", 4, 200 + 34 + 25);
+    }
 }
