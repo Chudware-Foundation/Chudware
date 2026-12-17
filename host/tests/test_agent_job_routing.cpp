@@ -509,6 +509,15 @@ void testCellHandlesAndPaths() {
         check(!applyCellAgentHandles(route, invalid, err) && route.params == before,
               "malformed mint reply never mutates the route");
     }
+    {
+        const auto before = route.params;
+        check(!applyCellAgentHandles(route, {{"code", "worker_lane_busy"},
+                                             {"message", "worker lane busy (agent turn in progress)"}},
+                                     err) &&
+                  err == "Cell did not issue agent handles: worker_lane_busy" &&
+                  route.params == before,
+              "a refused mint names the cell's own reason");
+    }
     for (const char* path : {"/srv/gateway", "../outside", "parts/../outside"}) {
         const auto bad = buildAgentJobRpcRoute("go", "doc", "chat", false,
             {{"options", {{"workspace_dir", path}}}}, false, true);

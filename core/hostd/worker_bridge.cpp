@@ -312,6 +312,11 @@ bool WorkerBridge::isAgentMethod(const std::string& method) {
     };
     for (const char* name : generalSubagentMethods)
         if (method == name) return false;
+    // A cell's opaque run/session handles live in the actor's on-disk registry
+    // (services/agent/request_context.py, handles.sqlite), with no agent-lane state. Minting
+    // them on the agent lane refused every new turn with worker_lane_busy for as long as any
+    // turn, including an abandoned one still being stopped, held the actor's agent worker.
+    if (method == "agent_handles_new") return false;
     for (const char* prefix : agentPrefixes)
         if (method.compare(0, std::strlen(prefix), prefix) == 0)
             return true;
