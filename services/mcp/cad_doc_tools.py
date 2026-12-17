@@ -9966,8 +9966,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def list_parts(limit: int = 100, cursor: int = 0) -> str:
+    def list_parts(limit: int = 100, cursor: int = 0, detail: bool = False) -> str:
         """List open documents in pages; cursor is a zero-based offset and limit is 1..500.
+
+        Each row has doc_id, name, kind, feature_count, dirty, path and revision,
+        plus flags that are set (empty, presented, other_writer, …); detail=True
+        returns the engine's full rows (save revisions, file stamps, writers).
 
         `drawings` lists every open drawing (dwg-cpp… ids, including those a .step+ restored
         when it opened) with its source_doc_id and source_state: "closed" means its part
@@ -9981,7 +9985,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             cb.lease_documents(page)
             # The caller now sees what each id names: refresh the doc-identity guard.
             cb.note_doc_identities(page)
-            out = {**result, "docs": page, "total": len(docs), "cursor": cursor,
+            if not detail:
+                from services.mcp.workspace_tools import compact_doc_row
+                shown = [compact_doc_row(row) for row in page]
+            else:
+                shown = page
+            out = {**result, "docs": shown, "total": len(docs), "cursor": cursor,
                    "limit": limit, "next_cursor": (
                        cursor + len(page) if cursor + len(page) < len(docs) else None)}
             drawings = open_drawings()

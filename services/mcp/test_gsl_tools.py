@@ -98,7 +98,7 @@ def test_describe_part_placement_narrative():
     """describe_part returns the outline with ONE placement line per feature: the reference
     side, the bbox offsets on the perpendicular axes, and what the feature touches."""
     doc = _new_plate_with_hole()
-    r, _ = _call("describe_part", {"doc_id": doc})
+    r, _ = _call("describe_part", {"doc_id": doc, "detail": True})
     assert r["ok"], r
     outline = r["outline"]
     assert "Features (placement narrative, one line each):" in outline, outline
@@ -109,7 +109,13 @@ def test_describe_part_placement_narrative():
     assert "centered" in outline and "mm from -" in outline, outline
     # The hole cut touches the box it cut into (adjacency-bridged "of f1").
     assert "of f1" in outline, outline
-    # Digest carries the structured placement for each feature group.
+    # The default digest leaves the lists to the outline and says so.
+    brief, _ = _call("describe_part", {"doc_id": doc})
+    assert brief["outline"] == outline
+    assert "feature_groups" not in brief["digest"], brief["digest"]
+    assert brief["digest"]["detail_omitted"] == ["feature_groups", "bores", "planar_caps"]
+    assert brief["digest"]["faces"] == r["digest"]["faces"]
+    # detail=True carries the structured placement for each feature group.
     fgs = r["digest"]["feature_groups"]
     assert len(fgs) == 2, fgs
     for fg in fgs:
@@ -121,7 +127,7 @@ def test_describe_part_lists_bores_and_caps():
     """The outline names the bore (with radius) and the flat faces by side, each with a
     stable sid handle."""
     doc = _new_plate_with_hole()
-    r, _ = _call("describe_part", {"doc_id": doc})
+    r, _ = _call("describe_part", {"doc_id": doc, "detail": True})
     assert r["ok"], r
     bores = r["digest"]["bores"]
     assert len(bores) == 1 and bores[0]["radius"] == 4.0, bores
@@ -137,7 +143,7 @@ def test_describe_part_lists_bores_and_caps():
 def test_hover_expands_bore_by_sid():
     """hover(sid) returns the full semantic card for ONE face — progressive disclosure."""
     doc = _new_plate_with_hole()
-    r, _ = _call("describe_part", {"doc_id": doc})
+    r, _ = _call("describe_part", {"doc_id": doc, "detail": True})
     sid = r["digest"]["bores"][0]["sid"]
     h, _ = _call("hover", {"sid": sid, "doc_id": doc})
     assert h["ok"], h
@@ -270,7 +276,7 @@ def test_describe_scene_visibility_and_occlusion_disclaimer():
     the text must say so.
     """
     doc = _new_plate_with_hole()
-    dp, _ = _call("describe_part", {"doc_id": doc})
+    dp, _ = _call("describe_part", {"doc_id": doc, "detail": True})
     bore_sid = dp["digest"]["bores"][0]["sid"]
     top_sid = next(c["sid"] for c in dp["digest"]["planar_caps"] if c["side"] == "top")
 

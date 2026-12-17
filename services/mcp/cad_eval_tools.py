@@ -153,6 +153,28 @@ def _wall_thickness_intent(value) -> bool:
     return normal in _WALL_THICKNESS_INTENTS
 
 
+def _brief_advisory(items: Any) -> Any:
+    """Advisory records cut to what an agent acts on: severity, check, finding, first fix.
+
+    A fully defined sketch with seven redundant relations carried 5 KB of identical
+    basis/source boilerplate (check_sketch(detail=True) keeps it)."""
+    if not isinstance(items, list):
+        return items
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        brief = {k: item[k] for k in ("severity", "check", "finding") if k in item}
+        fixes = [f for f in item.get("candidate_fixes") or [] if isinstance(f, dict)]
+        if fixes:
+            brief["fix"] = {k: fixes[0][k] for k in ("action", "params") if k in fixes[0]}
+            if len(fixes) > 1:
+                brief["more_fixes"] = len(fixes) - 1
+        out.append(brief)
+    return out
+
+
 def _reject_unknown(tool: str, kwargs: dict, accepted: str) -> None:
     """Leftover kwargs are a real mistake — name them and the parameters that DO exist."""
     if not kwargs:
@@ -1407,6 +1429,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def check_sketch(sketch: Optional[str] = None, doc_id: Optional[str] = None,
+                     detail: bool = False,
                      **kwargs: Annotated[Any, Field(default=None)]) -> str:
         """Check whether a sketch is well-constrained (fully defined) and report what's missing.
 
@@ -1435,6 +1458,9 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                        dimension_heavy (with relation_dimension_ratio) say when to confirm/replace
                        auto values with the critical dimensions or trade dimensions for relations
           hints        unordered suggestions from sketch_health (NOT an ordered plan)
+          advisory     one line per finding: severity, check, finding and its first fix
+                       (action + params); detail=True returns the full advisory records
+                       (every candidate fix with basis, confidence and source)
           closure_usage / open_endpoints  open endpoints are a defect only when closure_usage is
                        closed_profile or mixed; for open_path / unknown they are informational
 
@@ -1453,7 +1479,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                                 ("sketch_id", "sketch_name", "sketch_fid", "feature",
                                  "feature_id", "id", "name", "target"), sketch, notes)
             _reject_unknown("check_sketch", extra,
-                            'it takes sketch= (the sketch feature id, e.g. "s1") and doc_id=.')
+                            'it takes sketch= (the sketch feature id, e.g. "s1"), doc_id= and detail=.')
             d = _doc(doc_id)
             if not sketch:
                 raise ValueError(
@@ -1541,7 +1567,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                    "open_endpoints": closure.get("open_endpoints"),
                    "closure_usage": closure.get("usage"),
                    "dof_narration": narration, "hints": r.get("hints"),
-                   "advisory": r.get("advisory")}
+                   "advisory": r.get("advisory") if detail else _brief_advisory(r.get("advisory"))}
             out.update(intent)
             out["skipped_constraints"] = skipped
             if type(revision_before) is int and type(revision_after) is int and revision_before == revision_after:
