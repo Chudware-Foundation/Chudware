@@ -554,6 +554,27 @@ def test_reference_browse_and_local_print(monkeypatch, tmp_path):
     assert not gui_rpc._compute_routing({"query": "MIL-STD-810"})["route_sites"]
 
 
+def test_local_prints_index_without_path_is_junction(monkeypatch, tmp_path):
+    """Path.is_junction is Python 3.12+; a junction to another folder is still skipped."""
+    import os
+    import pathlib
+    from services import paths
+    from services.parts.adapters.references_adapter import ReferencesAdapter
+    monkeypatch.delattr(pathlib.Path, "is_junction", raising=False)
+    monkeypatch.setattr(paths, "PARTS_LIBRARY", tmp_path / "library")
+    prints = tmp_path / "library" / "References" / "Drawings"
+    prints.mkdir(parents=True)
+    (prints / "bracket.pdf").write_bytes(b"%PDF")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.pdf").write_bytes(b"%PDF")
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(prints / "linked"))
+    titles = [r["title"] for r in ReferencesAdapter().iter_records() if r["license"] == "user-supplied"]
+    assert titles == ["bracket"]
+
+
 def test_catalog_tier_floor_stock_currency_and_ambiguity():
     from services.parts.pricing import catalog_price
     offer = {"price": 1.2, "currency": "EUR", "stock": 20,
