@@ -54,6 +54,7 @@ extern char** environ;
 #include <BOPDS_MapOfPair.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -81,6 +82,8 @@ extern char** environ;
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -94,6 +97,7 @@ extern char** environ;
 #include <TColStd_Array2OfReal.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TColgp_Array2OfPnt.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Compound.hxx>
@@ -3141,4 +3145,78 @@ TEST_CASE("enclosing_box holds revolved, offset and rational surfaces that BRepB
         Bnd_Box nurbs_box;
         check_enclosed(nurbs, nurbs_box);
     }
+}
+
+// Seven closed airfoil sections of a 3.5" propeller blade, the way an agent sketches them: 5 to
+// 7 interpolated points each, chord 10.5 mm at the root to 1.8 mm at the tip, 0.35 mm thick at
+// the tip, twisted 25 degrees from root to tip and stacked along +X from x = 5 to x = 44.45.
+namespace {
+
+std::vector<TopoDS_Wire> propeller_blade_sections() {
+    static const std::vector<std::vector<std::array<double, 2>>> foils = {
+        {{-0.5, 0.0}, {-0.3, 0.9}, {0.1, 0.8}, {0.5, 0.0}, {0.1, -0.15}, {-0.3, -0.35}},
+        {{-0.5, 0.0}, {-0.25, 0.85}, {0.2, 0.7}, {0.5, 0.0}, {0.0, -0.25}},
+        {{-0.5, 0.0}, {-0.35, 0.8}, {-0.05, 0.95}, {0.3, 0.55}, {0.5, 0.0}, {0.15, -0.15},
+         {-0.3, -0.3}},
+    };
+    const double radii[] = {5.0, 11.0, 17.5, 24.0, 31.0, 38.0, 44.45};
+    std::vector<TopoDS_Wire> sections;
+    for (int s = 0; s < 7; ++s) {
+        const double f = (radii[s] - radii[0]) / (radii[6] - radii[0]);
+        const double chord = 10.5 + (1.8 - 10.5) * f;
+        const double thick = std::max(0.35, 0.12 * chord);
+        const double pitch = (30.0 - 25.0 * f) * PI / 180.0;
+        const auto& foil = foils[static_cast<std::size_t>(s % 3)];
+        Handle(TColgp_HArray1OfPnt) points =
+            new TColgp_HArray1OfPnt(1, static_cast<int>(foil.size()));
+        for (int k = 0; k < points->Length(); ++k) {
+            const double y = foil[k][0] * chord, z = foil[k][1] * thick;
+            points->SetValue(k + 1, gp_Pnt(radii[s], y * std::cos(pitch) - z * std::sin(pitch),
+                                           3.0 + y * std::sin(pitch) + z * std::cos(pitch)));
+        }
+        GeomAPI_Interpolate interpolate(points, Standard_True, 1e-6);
+        interpolate.Perform();
+        REQUIRE(interpolate.IsDone());
+        sections.push_back(BRepBuilderAPI_MakeWire(
+            BRepBuilderAPI_MakeEdge(interpolate.Curve()).Edge()).Wire());
+    }
+    return sections;
+}
+
+}  // namespace
+
+// Unsmoothed, those seven sections loft into one degree-6 span that crosses its own upper and
+// lower skin near the tip: the blade was self-intersecting and took seconds to check.
+TEST_CASE("a loft through seven airfoil sections passes through them without folding") {
+    using Clock = std::chrono::steady_clock;
+    const std::vector<TopoDS_Wire> sections = propeller_blade_sections();
+    const auto built = Clock::now();
+    const TopoDS_Shape blade = geom::loft_sections(sections, false);
+    const double loft_seconds = std::chrono::duration<double>(Clock::now() - built).count();
+    REQUIRE_FALSE(blade.IsNull());
+    CHECK(BRepCheck_Analyzer(blade).IsValid());
+    double deviation = 0.0;
+    for (TopExp_Explorer face(blade, TopAbs_FACE); face.More(); face.Next()) {
+        const TopoDS_Face side = TopoDS::Face(face.Current());
+        if (BRepAdaptor_Surface(side).GetType() == GeomAbs_Plane) continue;
+        const Handle(Geom_Surface) surface = BRep_Tool::Surface(side);
+        for (const TopoDS_Wire& section : sections) {
+            BRepAdaptor_CompCurve curve(section);
+            for (int k = 0; k < 48; ++k) {
+                const double t = curve.FirstParameter() +
+                                 (curve.LastParameter() - curve.FirstParameter()) * k / 48.0;
+                GeomAPI_ProjectPointOnSurf projection(curve.Value(t), surface);
+                REQUIRE(projection.NbPoints() > 0);
+                deviation = std::max(deviation, projection.LowerDistance());
+            }
+        }
+    }
+    CHECK(deviation < 1e-5);
+    const auto checked = Clock::now();
+    const geom::SelfCheckResult check =
+        geom::check_self_intersection(blade, Clock::now() + std::chrono::seconds(60));
+    const double check_seconds = std::chrono::duration<double>(Clock::now() - checked).count();
+    INFO("loft " << loft_seconds << " s, check " << check_seconds << " s");
+    CHECK(check.status == geom::SelfCheckStatus::clear);
+    CHECK(check_seconds < std::max(1.0, 2.0 * loft_seconds));
 }
