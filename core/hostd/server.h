@@ -44,6 +44,7 @@ struct ClientConn {
     // OS-authenticated PID of a desktop `gui` hello (IpcConn::peerPid), else -1. A soft
     // stale-binary drain admits further `gui` connections from that live process.
     std::atomic<long> guiPeerPid{-1};
+    std::atomic<bool> oversizedEventLogged{false};
     bool gateway = false;
     bool helloDone = false;
     std::atomic<bool> controlOnly{false};
