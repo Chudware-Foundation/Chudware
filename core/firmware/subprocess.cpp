@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <string_view>
@@ -13,6 +14,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "util/capture_pipe_win.h"
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -249,11 +252,9 @@ RunResult run_capture(const std::vector<std::string>& argv, const std::string& c
         environment += L'\0';
     }
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    WinHandle out_read, out_write, err_read, err_write, input, job;
-    if (!CreatePipe(&out_read.value, &out_write.value, &sa, 0) ||
-        !CreatePipe(&err_read.value, &err_write.value, &sa, 0) ||
-        !SetHandleInformation(out_read.value, HANDLE_FLAG_INHERIT, 0) ||
-        !SetHandleInformation(err_read.value, HANDLE_FLAG_INHERIT, 0)) return rr;
+    util::CapturePipe out_pipe, err_pipe;
+    WinHandle input, job;
+    if (!out_pipe.create() || !err_pipe.create()) return rr;
     input.value = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              &sa, OPEN_EXISTING, 0, nullptr);
     if (input.value == INVALID_HANDLE_VALUE) return rr;
@@ -266,15 +267,15 @@ RunResult run_capture(const std::vector<std::string>& argv, const std::string& c
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdOutput = out_write.value;
-    si.StartupInfo.hStdError = err_write.value;
+    si.StartupInfo.hStdOutput = out_pipe.writer();
+    si.StartupInfo.hStdError = err_pipe.writer();
     si.StartupInfo.hStdInput = input.value;
     SIZE_T attribute_size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_size);
     std::vector<unsigned char> attributes(attribute_size);
     si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
     if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attribute_size)) return rr;
-    HANDLE inherited[] = {out_write.value, err_write.value, input.value};
+    HANDLE inherited[] = {out_pipe.writer(), err_pipe.writer(), input.value};
     const bool handles_ready = UpdateProcThreadAttribute(si.lpAttributeList, 0,
         PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr) != FALSE;
     PROCESS_INFORMATION pi{};
@@ -290,39 +291,43 @@ RunResult run_capture(const std::vector<std::string>& argv, const std::string& c
         TerminateProcess(process.value, 1);  // Still suspended: never execute outside the job.
         return rr;
     }
-    out_write.close();
-    err_write.close();
+    out_pipe.close_writer();
+    err_pipe.close_writer();
     input.close();
     bool out_open = true, err_open = true, exited = false, stopped = false;
-    char buffer[4096];
-    auto drain = [&](HANDLE handle, bool& open, std::string& text) {
-        if (!open || stopped) return;
-        DWORD available = 0;
-        if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &available, nullptr)) { open = false; return; }
-        if (!available) return;
-        DWORD received = 0;
-        const DWORD count = std::min(available, static_cast<DWORD>(sizeof(buffer)));
-        if (!ReadFile(handle, buffer, count, &received, nullptr) || !received) { open = false; return; }
-        if (!budget.append(text, buffer, received)) {
-            TerminateJobObject(job.value, 1);
-            stopped = true;
-            out_open = err_open = false;
-        }
+    auto stop = [&] {
+        TerminateJobObject(job.value, 1);
+        stopped = true;
+        out_open = err_open = false;
     };
-    while (!exited || out_open || err_open) {
-        const DWORD state = WaitForSingleObject(process.value, 0);
-        exited = state == WAIT_OBJECT_0;
-        if (state == WAIT_FAILED) { TerminateJobObject(job.value, 1); break; }
-        if (!stopped && expired()) {
-            TerminateJobObject(job.value, 1);
-            rr.timed_out = true;
-            stopped = true;
-            out_open = err_open = false;
+    auto drain = [&](util::CapturePipe& pipe, std::string& text) {
+        const DWORD received = pipe.take();
+        if (!stopped && !budget.append(text, pipe.data(), received)) stop();
+    };
+    for (;;) {
+        out_open = out_open && out_pipe.begin();
+        err_open = err_open && err_pipe.begin();
+        HANDLE ready[3];
+        DWORD count = 0;
+        if (!exited) ready[count++] = process.value;
+        if (out_open) ready[count++] = out_pipe.readable();
+        if (err_open) ready[count++] = err_pipe.readable();
+        if (!count) break;
+        DWORD wait_ms = INFINITE;
+        if (!stopped && timeout_s > 0) {
+            const double left = timeout_s * 1000 -
+                std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            wait_ms = static_cast<DWORD>(std::clamp(std::ceil(left), 0.0, INFINITE - 1.0));
         }
-        drain(out_read.value, out_open, rr.stdout_text);
-        drain(err_read.value, err_open, rr.stderr_text);
-        if (!exited) WaitForSingleObject(process.value, 10);
-        else if (out_open || err_open) Sleep(1);
+        if (WaitForMultipleObjects(count, ready, FALSE, wait_ms) == WAIT_FAILED) { stop(); break; }
+        exited = exited || WaitForSingleObject(process.value, 0) == WAIT_OBJECT_0;
+        if (!stopped && expired()) {
+            rr.timed_out = true;
+            stop();
+        }
+        // Both, whichever woke us: a busy stream must not starve the other.
+        drain(out_pipe, rr.stdout_text);
+        drain(err_pipe, rr.stderr_text);
     }
     if (!rr.timed_out && !rr.output_limit_exceeded && exited) {
         DWORD code = 0;

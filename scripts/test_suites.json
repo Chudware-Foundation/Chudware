@@ -198,6 +198,7 @@
       "prof_phases",
       "prof_tree",
       "sha256",
+      "subprocess",
       "thread_pool"
     ],
     "infra": []
