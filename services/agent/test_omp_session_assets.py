@@ -421,7 +421,7 @@ def test_official_runtime_cold_resume_hydrates_exact_image(tmp_path):
                 "OMP_ASSET_MISSING_HASH": _digest(missing),
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
     completed = subprocess.run([sys.executable, "-c", _RUNTIME_RUNNER], cwd=tmp_path,
-                               env=env, capture_output=True, text=True, check=False, timeout=150)
+                               env=env, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     report = json.loads(completed.stdout)
     images = [block for message in report["messages"] for block in message.get("content", [])
@@ -534,7 +534,7 @@ def test_official_import_rejects_same_length_destination_race(tmp_path, historic
                 "ANTHROPIC_API_KEY": "placeholder",
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
     completed = subprocess.run([sys.executable, "-c", _RACE_RUNNER], cwd=tmp_path,
-                               env=env, capture_output=True, text=True, check=False, timeout=150)
+                               env=env, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     assert "session_asset_error" in json.loads(completed.stdout)["error"]
     installed = (agent / "blobs" / _digest(image)).read_bytes()
@@ -710,7 +710,7 @@ def test_official_projection_uses_branch_compaction_reset_native_and_frame_budge
                 "ANTHROPIC_API_KEY": "placeholder",
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
     completed = subprocess.run([sys.executable, "-c", _PROJECTION_RUNNER], cwd=tmp_path,
-                               env=env, capture_output=True, text=True, check=False, timeout=150)
+                               env=env, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     report = json.loads(completed.stdout)
     rows = report["cases"]

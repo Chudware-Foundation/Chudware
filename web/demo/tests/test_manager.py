@@ -562,3 +562,46 @@ def test_nothing_is_adopted_when_the_cookie_key_is_ephemeral(tmp_path):
         assert not mgr.entries and not runtime.containers and broker.opened == {}
         assert not any(mgr.cfg.session_root.iterdir())
     run(main())
+
+
+def test_a_running_agent_turn_keeps_the_session_awake_up_to_the_keepalive_cap(tmp_path):
+    # An agent turn calls its model every few seconds through the AI lane while the
+    # visitor watches without input: the idle sleep must not cut it off. It is still
+    # bounded: agent_keepalive_seconds after the visitor's own last activity it sleeps.
+    async def main():
+        mgr, _, _, clock, _ = build(tmp_path, agent_keepalive_seconds=3600)
+        sid = sid_for(1)
+        mgr.join(sid, ip_for(1))
+        await settle(mgr)
+        for _ in range(30):                     # 50 min of agent work, no visitor input
+            clock.advance(100)
+            mgr.agent_touch(sid)
+            await mgr.tick()
+            assert mgr.entries[sid].state == ACTIVE
+            assert mgr.status(sid)["warn"] is False
+        clock.advance(500)                      # 3500 s since the visitor: warn, then sleep
+        mgr.agent_touch(sid)
+        assert mgr.status(sid)["warn"] is True
+        assert mgr.status(sid)["idle_expires_at"] == clock() - 3500 + 3600
+        clock.advance(100)
+        mgr.agent_touch(sid)
+        await mgr.tick()
+        assert sid not in mgr.entries and mgr.status(sid)["note"] == "idle"
+    run(main())
+
+
+def test_agent_activity_stops_counting_once_the_turn_ends(tmp_path):
+    async def main():
+        mgr, _, _, clock, _ = build(tmp_path)
+        sid = sid_for(1)
+        mgr.join(sid, ip_for(1))
+        await settle(mgr)
+        clock.advance(800)
+        mgr.agent_touch(sid)                    # last model call of the turn
+        clock.advance(899)
+        await mgr.tick()
+        assert mgr.entries[sid].state == ACTIVE
+        clock.advance(1)
+        await mgr.tick()
+        assert sid not in mgr.entries
+    run(main())

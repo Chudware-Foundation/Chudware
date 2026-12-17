@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import stat
 
 from services import paths
 
@@ -29,6 +30,15 @@ _PUBLISHERS = (
     ("ISO 128-1:2020", "Technical drawings and product documentation",
      "https://www.iso.org/standard/65296.html"),
 )
+
+
+def _linked(path: Path) -> bool:
+    """A symlink or a Windows junction. Path.is_junction needs Python 3.12."""
+    try:
+        tag = getattr(os.lstat(path), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return path.is_symlink() or tag == stat.IO_REPARSE_TAG_MOUNT_POINT
 
 
 def _record(category, identifier, title, source, *, local=False):
@@ -76,13 +86,12 @@ class ReferencesAdapter:
             # A shared worker must never enumerate desktop documents.
             return
         root = Path(paths.PARTS_LIBRARY) / "References"
-        if not root.is_dir() or root.is_symlink() or root.is_junction():
+        if not root.is_dir() or _linked(root):
             return
         # Index only explicitly filed documents. Never extract or upload their contents.
         for folder, dirs, files in os.walk(root):
             current = Path(folder)
-            dirs[:] = [d for d in dirs if not (current / d).is_symlink()
-                       and not (current / d).is_junction()]
+            dirs[:] = [d for d in dirs if not _linked(current / d)]
             for name in files:
                 path = current / name
                 relative = path.relative_to(root)

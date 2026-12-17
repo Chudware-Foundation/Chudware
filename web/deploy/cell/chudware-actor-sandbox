@@ -9,6 +9,18 @@ from cell_runtime import (BASE_ENV, actor_environment, bridge_environment, close
                           run_sandbox, set_environment)
 
 
+def memory_limit():
+    inherited = os.environ.get("CHUDWARE_MEMORY_LIMIT_BYTES", "")
+    if os.environ.get("CHUDWARE_ACTOR_SANDBOX") == "1":
+        return inherited if inherited.isdigit() else None
+    try:
+        with open("/sys/fs/cgroup/memory.max", encoding="ascii") as handle:
+            value = handle.read().strip()
+    except OSError:
+        return None
+    return value if value.isdigit() else None
+
+
 def actor_argv(actor, access, command):
     hex_id(actor)
     if access not in ("rw", "ro") or not command or not command[0].startswith("/"):
@@ -55,6 +67,12 @@ def actor_argv(actor, access, command):
            "CHUDWARE_HOSTD_SOCKET": "/actor/run/hostd.sock"}
     if demo:
         env["CHUDWARE_WEB_DEMO"] = "1"
+    # The sandbox has no /sys: hand the container's memory limit to the tools that size
+    # their meshes and solves by it (services/child_memory.py). Nested launchers pass on
+    # the value they were given.
+    limit = memory_limit()
+    if limit:
+        env["CHUDWARE_MEMORY_LIMIT_BYTES"] = limit
     if os.environ.get("CHUDWARE_ACTOR_SANDBOX") == "1":
         # A nested OMP child reaches its parent worker's extension bridge beneath /actor.
         env.update(bridge_environment())

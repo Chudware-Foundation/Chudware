@@ -21560,7 +21560,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         if (add_fids.count(st.id) || has_bodies) { base_fid = st.id; break; }
     }
 
-    struct Sample { gp_Pnt p; bool supported; };
+    struct Sample { gp_Pnt p; bool supported; gp_Dir n; };
     // Sample face `f` on an n x n UV grid; `supported` = p + probe * outward normal lies
     // INSIDE one of the rest-of-part solids. A point whose inner side (p - probe * normal) is
     // not in the feature's KEPT material is skipped: a later cut or shell removed the
@@ -21651,6 +21651,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         const int count = n * n;
         std::vector<signed char> state(count, -1);
         std::vector<gp_Pnt> where(count);
+        std::vector<gp_Dir> normal(count);
         std::atomic<int> first_failure{count};
         const bool reversed = f.Orientation() == TopAbs_REVERSED;
         chudware::pool::shared().parallel_for(n, [&](int i) {
@@ -21671,6 +21672,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     state[index] = 0;
                     if (!ts.kept.inside_any(p.Translated(-step))) continue;
                     where[index] = p;
+                    normal[index] = nrm;
                     state[index] = ts.rest.inside_any(p.Translated(step)) ? 2 : 1;
                 }
             } catch (const Standard_Failure&) {
@@ -21686,7 +21688,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         for (int k = 0; k < stop; ++k) {
             if (state[k] < 0) continue;
             ++*in_face;
-            if (state[k] > 0) pts.push_back({where[k], state[k] == 2});
+            if (state[k] > 0) pts.push_back({where[k], state[k] == 2, normal[k]});
         }
         return pts;
     };
@@ -21933,6 +21935,11 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             // A feature sunk INTO the part (a post set through a plate and flush with its far
             // side) has no seated foot: its best-backed face is a side wall, of which only
             // the buried band is backed. It is held all round, not hanging.
+            // A feature that continues the part in its own plane (a motor pad on an arm plate,
+            // a clevis cheek on a web, each as thick as what it joins) has no foot either: it
+            // is joined along a side wall over its whole length along that wall, and the part
+            // ends flush with both of its caps there. A rib resting on a plate is joined over
+            // its whole width too, but the plate runs on past its ends.
             const auto embedded = [&] {
                 struct Side { int kind; gp_Dir dir; const FaceSupport* fs; };  // 0 plane, 1 cylinder
                 std::vector<Side> sides;
@@ -21979,6 +21986,32 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     if (!(hi > lo)) continue;
                     // A slice of the prism every wall of which is backed by the part.
                     constexpr int kSlices = 36;
+                    // Joined in plane: every slice holds joined wall, and the part behind
+                    // the joint ends flush with the feature's caps at both ends.
+                    std::vector<char> joined(kSlices, 0);
+                    std::size_t joint = 0, flush = 0;
+                    try {
+                        Classify& rest_cls = samplers.mine().rest;
+                        const gp_Vec along(axis);
+                        const double margin = (hi - lo) / kSlices + 2.0 * probe;
+                        for (const FaceSupport* wall : walls)
+                            for (const Sample& sm : fine.at(wall)) {
+                                if (!sm.supported) continue;
+                                const double h = gp_Vec(sm.p.XYZ()).Dot(along);
+                                joined[std::min(kSlices - 1,
+                                                int((h - lo) / (hi - lo) * kSlices))] = 1;
+                                ++joint;
+                                const gp_Pnt behind = sm.p.Translated(gp_Vec(sm.n) * probe);
+                                if (!rest_cls.inside_any(behind.Translated(along * (hi - h + margin))) &&
+                                    !rest_cls.inside_any(behind.Translated(along * (lo - h - margin))))
+                                    ++flush;
+                            }
+                    } catch (const Standard_Failure&) {
+                        joint = 0;
+                    }
+                    if (joint > 0 && 2 * flush >= joint &&
+                        std::all_of(joined.begin(), joined.end(), [](char f) { return f != 0; }))
+                        return true;
                     for (int k = 0; k < kSlices; ++k) {
                         const bool held = std::all_of(stations.begin(), stations.end(),
                             [&](const auto& wall) {
@@ -24837,13 +24870,21 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json saved_doc = snapshot.doc;
     const std::string old_base = snapshot.is_assembly() ? component_source_base(snapshot) : std::string();
     json recovery_source_revisions = json::array();
+    // A rooted (hosted cell) snapshot written outside the workspace, in the daemon's private
+    // autosave directory, cannot hold workspace references relative to itself: it keeps the
+    // authored references, and recovery reopens it bound to the original path, whose folder
+    // they are relative to. Its build caches are keyed to the snapshot's folder, so they are
+    // not written; recovery solves again.
+    const auto target_dir = std::filesystem::absolute(std::filesystem::u8path(target)).parent_path();
+    const bool keep_authored_refs = snapshot.is_assembly() && native_policy::rooted() &&
+                                    !native_policy::inside_root(native_policy::path_utf8(target_dir));
     if (snapshot.is_assembly()) {
         // Recovery files move between tiers; references must not depend on the
         // transient snapshot directory.
-        if (native_policy::rooted())
-            rebase_component_paths(saved_doc, std::filesystem::u8path(old_base),
-                                   std::filesystem::absolute(std::filesystem::u8path(target)).parent_path());
-        else
+        if (native_policy::rooted()) {
+            if (!keep_authored_refs)
+                rebase_component_paths(saved_doc, std::filesystem::u8path(old_base), target_dir);
+        } else
             absolutize_component_paths(saved_doc, std::filesystem::u8path(old_base));
         const auto captured = AssemblySourceScope::current();
         if (captured) {
@@ -24860,6 +24901,10 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     if (empty_geometry && !current_build) {
         cache_diag["skipped_reason"] = "empty_geometry";
+    } else if (keep_authored_refs) {
+        for (const char* name : kBuildStateCaches) snapshot.extra_entries.erase(name);
+        snapshot.extra_entries.erase("geometry.step");
+        cache_diag["skipped_reason"] = "outside_workspace";
     } else if (!snapshot.is_assembly() ||
         (snapshot.asm_result && snapshot.cache_trust != "unverified" &&
          asm_live_fingerprints_match(snapshot.doc, old_base, snapshot.asm_sources))) {

@@ -1,17 +1,5 @@
 /* Front-door page for the public demo. Palette, type and controls match chudware.com. */
-@font-face {
-  font-family: "Chudware Sans";
-  src: url("/demo/static/Rubik-VF.woff2") format("woff2");
-  font-weight: 300 900;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Chudware Mono";
-  src: url("/demo/static/JetBrainsMono-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-display: swap;
-}
-
+/* The two web fonts ("Chudware Sans", "Chudware Mono") are added by fonts.js after load. */
 :root {
   color-scheme: dark;
   --bg: #111310; --bg-deep: #0c0e0c; --surface: #191c18; --surface-hi: #21251f;
@@ -68,6 +56,11 @@ h2 { font-size: 1.3rem; font-weight: 640; }
 .small { font-size: .88rem; color: var(--faint); }
 .notice { color: var(--warning); }
 .error { color: var(--danger); }
+.panel > .conflict { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
+.panel > .error { margin-top: .9rem; }
+.link-box { display: grid; gap: .5rem; width: 100%; color: var(--muted); font-size: .9rem; }
+.link-box .buttons { flex-wrap: nowrap; }
+.link-box input { flex: 1 1 auto; min-width: 0; padding: .6rem .75rem; border: 1px solid var(--line-hi); border-radius: var(--radius-sm); background: var(--bg-deep); color: var(--text); font: .85rem/1.4 var(--mono); }
 .load { margin-top: .9rem; color: var(--faint); font: .8rem/1.5 var(--mono); }
 .load:empty { display: none; }
 .buttons { display: flex; flex-wrap: wrap; gap: .6rem; }
@@ -110,7 +103,7 @@ button.secondary { color: var(--muted); }
 
 @media (max-width: 640px) {
   .facts ul { grid-template-columns: 1fr; }
-  button.primary { width: 100%; }
+  button.primary, .buttons button, .conflict button { width: 100%; }
   .panel > div { justify-items: stretch; }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -576,6 +576,9 @@ class ProviderBroker:
         self.catalog = ModelCatalog(cfg, self.client, clock)
         self.claude = ClaudeLedger(cfg, claude_path, clock)
         self.lanes: dict[str, Lane] = {}
+        # Called with the session id for every model request: the front door counts a
+        # running agent turn as activity (manager.agent_touch).
+        self.activity_hook: Callable[[str], None] | None = None
 
     # -- public --------------------------------------------------------------
     def free_ai_available(self) -> bool:
@@ -658,13 +661,20 @@ class ProviderBroker:
             if path == "/v1/chat/completions":
                 if request.method != "POST":
                     return error_response(405, "method_not_allowed", {"Allow": "POST"})
+                self._active(lane)
                 return await self._chat(lane, request)
             if path in ("/v1/messages", "/v1/messages/count_tokens"):
                 if request.method != "POST":
                     return claude_error(405, "method_not_allowed", headers={"Allow": "POST"})
+                self._active(lane)
                 return await self._messages(lane, request, count_only=path.endswith("count_tokens"))
             return error_response(404, "not_found")
         return endpoint
+
+    def _active(self, lane: Lane) -> None:
+        if self.activity_hook is not None:
+            with contextlib.suppress(Exception):
+                self.activity_hook(lane.sid)
 
     async def _models(self, request: Request) -> Response:
         if not (self.cfg.ai_enabled or self.cfg.claude_enabled):
