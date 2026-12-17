@@ -616,3 +616,60 @@ sys.exit(code)
     assert state["progress"]["elements"] == completed["elements"]
     assert state["progress"]["state"] == "done"
     assert J.partial(job_id) == records[-1]
+
+
+def test_job_results_keep_summaries_and_omit_bulk_field_arrays():
+    from services.sim import job_worker
+    n = 1000
+    result = {"ok": True, "n_nodes": n, "summary": {"max_von_mises_mpa": 12.5},
+              "displacement": [[0.0, 0.0, 0.0]] * n, "von_mises": [1.0] * n,
+              "hot_spots": [{"von_mises_mpa": 12.5}], "freqs_hz": [1.0, 2.0],
+              "legs": [{"ok": True, "stress_xx": [0.0] * n, "summary": {"min_fos": 3.0}}]}
+    job_worker._omit_field_arrays(result)
+    assert "displacement" not in result and "von_mises" not in result
+    assert result["field_arrays_omitted"] == ["displacement", "von_mises"]
+    assert result["summary"] == {"max_von_mises_mpa": 12.5}
+    assert result["hot_spots"] == [{"von_mises_mpa": 12.5}] and result["freqs_hz"] == [1.0, 2.0]
+    assert "stress_xx" not in result["legs"][0] and result["legs"][0]["summary"]["min_fos"] == 3.0
+
+
+def _finished(job_id: str, *, done_at: float, state: str = J.DONE, collected: bool = True):
+    _insert_job(job_id, state=state)
+    J._set(job_id, done_at=done_at, error=None if state == J.DONE else "solver diverged")
+    d = J.job_dir(job_id)
+    (d / "payload.json").write_text("x" * 200_000, encoding="utf-8")
+    (d / "worker.log").write_text("y" * 100_000, encoding="utf-8")
+    (d / "result.json").write_text(
+        json.dumps({"result": {"ok": state == J.DONE, "field": "z" * 300_000}}), encoding="utf-8")
+    if collected:
+        J.save_collected(job_id, {"ok": True, "job_id": job_id, "summary": "max 12 MPa"})
+    return d
+
+
+def test_spool_keeps_the_newest_jobs_whole_and_older_ones_as_summaries(isolated_registry, monkeypatch):
+    monkeypatch.setattr(J, "_KEEP_FULL", 2)
+    now = time.time()
+    newest = [_finished(f"new{i}", done_at=now - i) for i in range(2)]
+    beyond = _finished("beyond", done_at=now - 10)
+    old_failed = _finished("failed", done_at=now - J._FULL_TTL_S - 5, state=J.FAILED,
+                           collected=False)
+    uncollected = _finished("pending", done_at=now - J._FULL_TTL_S - 5, collected=False)
+    expired = _finished("expired", done_at=now - J._TTL_S - 5)
+    with J._db() as conn:
+        J._prune(conn)
+    for d in newest:
+        assert (d / "result.json").exists() and (d / "payload.json").exists()
+    for d in (beyond, old_failed):
+        names = {p.name for p in d.iterdir()}
+        assert J.SUMMARY in names and not {"payload.json", "worker.log", "result.json"} & names
+    summary = json.loads((old_failed / J.SUMMARY).read_text(encoding="utf-8"))
+    assert summary["state"] == J.FAILED and summary["error"] == "solver diverged"
+    # A collected job keeps answering every later poll with its collected reply, still DONE.
+    assert J.collected("beyond")["summary"] == "max 12 MPa"
+    assert J.status("beyond")["state"] == J.DONE
+    assert J.status("failed")["state"] == J.FAILED
+    # A finished job nobody collected keeps its result: it is the only copy of the answer.
+    assert (uncollected / "result.json").exists() and J.raw_result("pending") is not None
+    assert J._row("expired") is None and not expired.exists()
+    # Compaction is idempotent and also runs when jobs are listed.
+    assert {j["job_id"] for j in J.list_jobs()} == {"new0", "new1", "beyond", "failed", "pending"}

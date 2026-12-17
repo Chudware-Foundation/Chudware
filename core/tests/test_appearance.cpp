@@ -43,8 +43,10 @@
 #include "doc/stepplus.h"
 #include "doc/document.h"
 #include "doc/assembly.h"
+#include "materials/materials.h"
 #include "aicm_loader.h"  // host loader (host/src/render on the include path)
 #include "geom/aicm.h"
+#include "geom/dress.h"
 #include "environment_test_support.h"
 
 using json = nlohmann::json;
@@ -938,6 +940,31 @@ TEST_CASE("fillet correction is one undoable literal edit with matching saved ge
     CHECK(exact_doc_volume(reopened.at("doc_id").get<std::string>()) ==
           Approx(rounded_box_volume(24, effective)).epsilon(1e-4));
     REQUIRE(doc_close(reopened.at("doc_id")));
+}
+
+// A fillet search that the wall-clock safety stop interrupts must fail the feature. Before,
+// a busy machine returned a smaller radius that was written into the authored dimension and
+// the saved build, as if the request did not fit.
+TEST_CASE("a fillet correction stopped by its safety limit fails instead of rewriting the radius") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    const json before = doc_tree(id);
+    geom::set_fillet_safety_limit(std::chrono::milliseconds(1));
+    const json stopped = add_vertical_fillet(id, {{"value", 100.0}, {"expr", nullptr}});
+    geom::set_fillet_safety_limit(std::chrono::milliseconds(0));
+    INFO(stopped.dump());
+    REQUIRE(stopped.contains("rejected_tree"));
+    const auto& status = stopped.at("rebuild").at("feature_status").back();
+    CHECK_FALSE(status.at("ok").get<bool>());
+    CHECK(status.at("error").get<std::string>().find("fillet search stopped") != std::string::npos);
+    CHECK(doc_tree(id) == before);
+    CHECK(exact_doc_volume(id) == Approx(40.0 * 24.0 * 12.0));
+
+    // The same request on the default limit is the ordinary correction.
+    const json corrected = add_vertical_fillet(id, {{"value", 100.0}, {"expr", nullptr}});
+    REQUIRE_FALSE(corrected.contains("rejected_tree"));
+    const std::string fid = corrected.at("id_map").at("$0");
+    CHECK(fillet_status(corrected, fid).at("adjustment") == "upper");
 }
 
 TEST_CASE("fillet expression keeps its input while effective state follows geometry and equations") {
@@ -2673,4 +2700,214 @@ TEST_CASE("drawing activity clears only for its successfully saved exact revisio
     dirty = 0; REQUIRE(dirty_drawing_count(dirty)); CHECK(dirty == before);
     REQUIRE(drawing_close(drawing));
     REQUIRE(doc_close(source));
+}
+
+// ---- material-derived default appearance (doc_ops §40) ---------------------------------------
+
+namespace {
+void check_look(const float color[3], float metallic, float roughness, const json& look) {
+    REQUIRE(look.is_object());
+    for (int k = 0; k < 3; ++k) CHECK(color[k] == Approx(look["color"][k].get<double>()));
+    CHECK(metallic == Approx(look["metallic"].get<double>()));
+    CHECK(roughness == Approx(look["roughness"].get<double>()));
+}
+void check_body_look(const aicm::AicmBody& body, const json& look) {
+    check_look(body.color, body.metallic, body.roughness, look);
+}
+double luminance(const json& look) {
+    return 0.2126 * look["color"][0].get<double>() + 0.7152 * look["color"][1].get<double>() +
+           0.0722 * look["color"][2].get<double>();
+}
+}  // namespace
+
+TEST_CASE("material appearance: every registry material resolves a sensible default look") {
+    namespace mat = chudware::materials;
+    REQUIRE(mat::available());
+    // Every row has a look; none falls back to the neutral default.
+    const json all = mat::all_materials();
+    REQUIRE(all.size() > 50);
+    for (auto it = all.begin(); it != all.end(); ++it) {
+        INFO("material " << it.key());
+        const json look = mat::appearance(it.key());
+        REQUIRE(look.is_object());
+        REQUIRE(look["color"].size() == 3);
+        CHECK(look["metallic"].get<double>() >= 0.0);
+        CHECK(look["roughness"].get<double>() <= 1.0);
+    }
+    auto family = [&](const char* name) {
+        INFO("name " << name);
+        const json look = mat::appearance(name);
+        REQUIRE(look.is_object());
+        return look;
+    };
+    auto metal = [](const json& l) { return l["metallic"].get<double>(); };
+    auto rgb = [](const json& l, int k) { return l["color"][k].get<double>(); };
+    // Metals: aluminium bright, steel darker, stainless between, brass/copper warm, all metallic.
+    const json al = family("6061-T6"), st = family("A36"), ss = family("304"),
+               brass = family("C360"), cu = family("C110"), ti = family("Ti-6Al-4V");
+    for (const json& l : {al, st, ss, brass, cu, ti}) CHECK(metal(l) >= 0.8);
+    CHECK(luminance(al) > luminance(ss));
+    CHECK(luminance(ss) > luminance(st));
+    CHECK(rgb(brass, 0) > rgb(brass, 2) + 0.3);  // gold
+    CHECK(rgb(cu, 0) > rgb(cu, 1));              // copper red-orange
+    CHECK(ti["family"] == "titanium");
+    // FR-4 green, carbon fibre near-black satin, LiPo pouch dark, rubber black matte.
+    const json fr4 = family("FR-4"), cf = family("carbon fiber plate"), lipo = family("LiPo"),
+               rubber = family("natural rubber");
+    CHECK(rgb(fr4, 1) > rgb(fr4, 0) + 0.2);
+    CHECK(luminance(cf) < 0.1);
+    CHECK(cf["roughness"].get<double>() < 0.5);
+    CHECK(luminance(family("carbon_fiber_ud")) < 0.1);
+    CHECK(luminance(lipo) < 0.2);
+    CHECK(luminance(rubber) < 0.2);
+    CHECK(rubber["roughness"].get<double>() >= 0.8);
+    // Plastics are dielectric and plausible: nylon off-white, PLA light, ABS dark, TPU black.
+    for (const char* p : {"PLA", "PETG", "ABS", "ASA", "TPU", "nylon", "PEEK", "HDPE"})
+        CHECK(metal(family(p)) == Approx(0.0));
+    CHECK(luminance(family("nylon")) > 0.8);
+    CHECK(luminance(family("PLA")) > 0.8);
+    CHECK(luminance(family("ABS")) < 0.3);
+    CHECK(luminance(family("TPU")) < 0.2);
+    CHECK(family("PETG")["family"] == "petg");
+    // Glass and clear polymers glossy and pale; wood tan.
+    CHECK(family("glass_soda_lime")["family"] == "glass");
+    CHECK(family("glass_soda_lime")["roughness"].get<double>() < 0.1);
+    CHECK(family("polycarbonate")["family"] == "clear_polymer");
+    CHECK(rgb(family("finnish_birch_plywood_9mm_7ply"), 0) > 0.6);
+    // A custom material's label names its family; an unknown label keeps the default look.
+    CHECK(mat::appearance("custom:carbon fibre plate;rho=1.6")["family"] == "carbon_fiber");
+    CHECK(mat::appearance("custom:Mystery widget;rho=1.2").is_null());
+    CHECK(mat::appearance("no such material").is_null());
+    // Subject before ingredient: carbon STEEL is steel, stainless steel is stainless.
+    CHECK(family("steel_1045")["family"] == "steel");
+    CHECK(mat::appearance("custom:carbon steel bracket;rho=7.85")["family"] == "steel");
+    CHECK(mat::appearance("custom:stainless steel shim;rho=7.9")["family"] == "stainless");
+}
+
+TEST_CASE("material appearance: set_material bakes its look; explicit appearance wins; placeholder stays neutral") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    // A new part carries only the template placeholder: neutral default look.
+    {
+        const auto bodies = doc_tessellate_bodies(id);
+        REQUIRE(bodies.size() == 1);
+        CHECK(bodies[0].color[0] == Approx(0.62f));
+    }
+    // The live demo case: a carbon fibre plate rendered steel-blue. Its material now paints it.
+    json resp = doc_apply_ops(id, -1, json::array({{{"op", "set_material"},
+                                                     {"key", "carbon fiber plate"}}}), false);
+    const json cf = chudware::materials::appearance("carbon fiber plate");
+    {
+        const json& b = resp.at("tess").at("bodies").at(0);  // host body list / viewport
+        float c[3] = {b["color"][0].get<float>(), b["color"][1].get<float>(),
+                      b["color"][2].get<float>()};
+        check_look(c, b["metallic"].get<float>(), b["roughness"].get<float>(), cf);
+        const auto bodies = doc_tessellate_bodies(id);  // render_part path
+        REQUIRE(bodies.size() == 1);
+        check_body_look(bodies[0], cf);
+        CHECK_FALSE(resp.at("tree").contains("appearances"));  // derived, not stored
+    }
+    // A custom material whose label names a family looks like it too.
+    doc_apply_ops(id, -1, json::array({{{"op", "set_material"},
+                                        {"key", "custom:FR4 pcb stand-in;rho=1.85"}}}), false);
+    check_body_look(doc_tessellate_bodies(id).at(0), chudware::materials::appearance("FR-4"));
+    // An explicit appearance beats the material and survives a later material change.
+    set_appearance(id, json{{"color", json::array({0.9, 0.1, 0.1})}});
+    doc_apply_ops(id, -1, json::array({{{"op", "set_material"}, {"key", "brass_c360"}}}), false);
+    {
+        const auto bodies = doc_tessellate_bodies(id);
+        CHECK(bodies[0].color[0] == Approx(0.9f));
+        CHECK(bodies[0].color[1] == Approx(0.1f));
+    }
+    // Clearing it returns the body to its material's look.
+    set_appearance(id, json{{"color", nullptr}});
+    check_body_look(doc_tessellate_bodies(id).at(0), chudware::materials::appearance("C360"));
+    // A per-body override paints only that body.
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Second"}, {"params", {
+            {"length", 10}, {"width", 10}, {"height", 10}, {"at", {60, 0, 0}}, {"mode", "new"}}}}}},
+        {{"op", "set_material"}, {"key", "FR-4"}, {"id", "b2"}},
+    }), false);
+    const auto two = doc_tessellate_bodies(id);
+    REQUIRE(two.size() == 2);
+    check_body_look(two[0], chudware::materials::appearance("C360"));
+    check_body_look(two[1], chudware::materials::appearance("FR-4"));
+    // The saved file reopens with the same looks.
+    AppearanceFiles files(id);
+    const auto path = files.dir / "materials.step+";
+    doc_save(id, path.string());
+    const std::string reopened = doc_open(path.string()).at("doc_id");
+    const auto again = doc_tessellate_bodies(reopened);
+    REQUIRE(again.size() == 2);
+    check_body_look(again[1], chudware::materials::appearance("FR-4"));
+}
+
+TEST_CASE("assembly material: a component material weighs and paints a plain STEP stand-in") {
+    using namespace chudware::doc;
+    // Live demo: a LiPo modelled as a STEP stand-in carried no material, so the drone rollup
+    // weighed it as 7.85 g/cm^3 steel, and set_material on the assembly answered ok but changed
+    // nothing. Now: the stand-in is unweighed until it has a material, the assembly refuses a
+    // material of its own, and a component material resolves the registry density and look.
+    const std::string part = make_box_doc();  // 40 x 24 x 12 mm = 11.52 cm^3
+    AppearanceFiles files(part);
+    const auto step = files.dir / "lipo.step";
+    doc_export_step(part, step.string());
+    doc_apply_ops(part, -1, json::array({{{"op", "set_material"}, {"key", "FR-4"}}}), false);
+    const auto pcb = files.dir / "pcb.step+";
+    doc_save(part, pcb.string());
+    const std::string asmid = doc_new("assembly", "Drone").at("doc_id");
+    doc_apply_ops(asmid, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", pcb.string()}}}, {"fixed", true}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", step.string()}}}, {"fixed", true},
+         {"transform", {1, 0, 0, 50, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}},
+    }), false);
+    const double v_cm3 = 40.0 * 24.0 * 12.0 * 1e-3;
+
+    // Legacy default (the GUI): the stand-in still reads as steel, flagged `default`.
+    json legacy = doc_eval_mass(asmid, 0);
+    CHECK(legacy.at("mass_g").get<double>() == Approx(v_cm3 * (1.89 + 7.85)).epsilon(1e-6));
+    // measure_part's mode: no invented density — the stand-in is unweighed and named.
+    json m = doc_eval_mass(asmid, 0, std::nullopt, false);
+    CHECK(m.at("mass_g").get<double>() == Approx(v_cm3 * 1.89).epsilon(1e-6));
+    CHECK(m.at("volume_mm3").get<double>() == Approx(2 * v_cm3 * 1000.0).epsilon(1e-6));
+    CHECK(m.at("mass_complete") == false);
+    REQUIRE(m.at("unweighed").size() == 1);
+    CHECK(m["unweighed"][0]["component"]["name"] == "lipo");
+    CHECK(m["bodies"][1]["weighed"] == false);
+    CHECK(m["bodies"][1]["mass_g"].is_null());
+    CHECK(m["bodies"][1]["material"]["source"] == "none");
+    CHECK(m["bodies"][0]["material"]["key"] == "FR-4");
+
+    // An assembly has no material of its own: refused, naming the components.
+    CHECK_THROWS_WITH_AS(doc_apply_ops(asmid, -1, json::array({{{"op", "set_material"},
+                                                                {"key", "LiPo"}}}), false),
+                         doctest::Contains("needs id:<component id>"), OpError);
+    CHECK_THROWS_WITH_AS(doc_apply_ops(asmid, -1, json::array({{{"op", "set_material"},
+                                                                {"key", "LiPo"}, {"id", "k9"}}}),
+                                       false),
+                         doctest::Contains("no component 'k9'"), OpError);
+    // A component material resolves the alias to the registry density and paints the stand-in.
+    json r = doc_apply_ops(asmid, -1, json::array({{{"op", "set_material"},
+                                                     {"key", "lipo battery"}, {"id", "k2"}}}), false);
+    CHECK(r.at("tree").at("components").at(1).at("material").at("key") == "lipo battery");
+    m = doc_eval_mass(asmid, 0, std::nullopt, false);
+    CHECK_FALSE(m.contains("unweighed"));
+    CHECK(m.at("mass_g").get<double>() == Approx(v_cm3 * (1.89 + 1.95)).epsilon(1e-6));
+    CHECK(m["bodies"][1]["material"]["key"] == "lipo battery");
+    CHECK(m["bodies"][1]["material"]["source"] == "component_material");
+    const auto bodies = doc_tessellate_bodies(asmid);
+    REQUIRE(bodies.size() == 2);
+    const json fr4 = chudware::materials::appearance("FR-4");
+    const json lipo = chudware::materials::appearance("LiPo");
+    REQUIRE_FALSE(bodies[0].appearance_regions.empty());
+    REQUIRE_FALSE(bodies[1].appearance_regions.empty());
+    for (const auto& region : bodies[0].appearance_regions)
+        check_look(region.color, region.metallic, region.roughness, fr4);
+    for (const auto& region : bodies[1].appearance_regions)
+        check_look(region.color, region.metallic, region.roughness, lipo);
+    // Clearing the component material returns it to unweighed.
+    doc_apply_ops(asmid, -1, json::array({{{"op", "set_material"}, {"key", nullptr},
+                                           {"id", "k2"}}}), false);
+    m = doc_eval_mass(asmid, 0, std::nullopt, false);
+    CHECK(m.at("mass_complete") == false);
 }

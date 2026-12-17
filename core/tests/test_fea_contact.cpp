@@ -1691,6 +1691,30 @@ TEST_CASE("ICCG: iteration exhaustion and cancellation never return a direct ans
     CHECK(cancelled.displacement.empty());
 }
 
+// A thin blade in bending: CG's residual climbs well above the load before it falls,
+// and the true residual bottoms out at the rounding floor of K*u. ICCG must ride out
+// the climb and accept that floor instead of reporting stagnation.
+TEST_CASE("ICCG: a thin bending blade converges through its residual climb") {
+    Mesh m;
+    add_box(m, 10, 1, 60, 0, 0, 0, 20, 0.5, 60);
+    const auto fixed = nodes_at_z(m, 0), tip = nodes_at_z(m, 60);
+    std::vector<double> loads(m.points.size(), 0.0);
+    for (int n : tip) loads[n * 3 + 1] = 1.0 / static_cast<double>(tip.size());
+    SolverEnvironment backend("CHUDWARE_FEA_SOLVER", "ldlt");
+    const auto direct = chudware::sim::fea_static_solve(
+        m.points, m.tets, kE, 0.3, 500, fixed, loads, 4);
+    REQUIRE_MESSAGE(direct.ok, direct.error);
+    chudware::test::setEnvironment("CHUDWARE_FEA_SOLVER", "iccg");
+    const auto iterative = chudware::sim::fea_static_solve(
+        m.points, m.tets, kE, 0.3, 500, fixed, loads, 4);
+    REQUIRE_MESSAGE(iterative.ok, iterative.error);
+    REQUIRE(iterative.iterative.solves.size() == 1);
+    MESSAGE("iterations " << iterative.iterative.solves[0].iterations << " residual "
+            << iterative.iterative.solves[0].relative_residual << " floor "
+            << iterative.iterative.solves[0].attained_floor);
+    CHECK(iterative.max_disp_mm == doctest::Approx(direct.max_disp_mm).epsilon(1e-6));
+}
+
 // fea_run falls back to ICCG through this scope when the direct factorization would
 // not fit; it must select ICCG for this thread only, and only while it lives.
 TEST_CASE("ICCG: the iterative solver scope selects ICCG without the environment") {

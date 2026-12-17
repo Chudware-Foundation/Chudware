@@ -1,10 +1,9 @@
-// core/tests/test_materials.cpp — unified material registry (OCCT-free). Mirrors
-// engine_oracle/materials/test_materials_registry.py (alias resolution, the FEA
-// legacy-shape seam, the CAM fold-in seam) plus a GOLDEN parity replay of
-// tests/data/materials.json (generated from the live oracle by
-// core/tests/data/gen_r4e6_fixtures.py). The registry read is pointed at the
-// source-tree engine_oracle/materials/registry.json (CHUDWARE_TEST_REGISTRY) — the
-// SAME file the Python oracle reads — so parity is over the identical seed.
+// core/tests/test_materials.cpp — unified material registry (OCCT-free): alias
+// resolution, the FEA legacy-shape seam, the CAM fold-in seam, plus a GOLDEN replay of
+// tests/data/materials.json. The golden was generated from the retired Python oracle;
+// its generator went with it, so a deliberate registry change updates the affected
+// expected results in that file by hand. The registry read is pointed at the
+// source-tree core/data/materials/registry.json (CHUDWARE_TEST_REGISTRY).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 

@@ -671,6 +671,9 @@ void check_acid_trap(const json& board, const json& rules, json& out) {
                 json neta = ta.contains("net") ? ta["net"] : json(nullptr);
                 json netb = tb.contains("net") ? tb["net"] : json(nullptr);
                 if (!same_net(neta, netb)) continue;
+                // Tracks on two layers meeting at a via leave no wedge of bare board between them.
+                if (ta.value("layer", std::string("F.Cu")) != tb.value("layer", std::string("F.Cu")))
+                    continue;
 
                 auto dir_from = [&](const json& t) -> Point {
                     Point kp1 = key(t["p1"]);
@@ -694,6 +697,9 @@ void check_acid_trap(const json& board, const json& rules, json& out) {
                     continue;
                 double dot = std::max(-1.0, std::min(1.0, da.first * db.first + da.second * db.second));
                 double angle_deg = std::acos(dot) * 180.0 / kPi;
+                // Within the guard of 0 deg one track lies along the other (a piece left
+                // over an edit, or a stub doubled back): the copper overlaps, no wedge opens.
+                if (angle_deg < guard) continue;
                 if (angle_deg < fire_below - kEps) {
                     std::string layer = ta.value("layer", std::string("F.Cu"));
                     out.push_back(make_v(
