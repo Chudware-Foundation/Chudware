@@ -9,6 +9,9 @@ namespace copilot {
 void initImageLoader();
 // Background decode + bounded GL-thread LRU. Pending images return 0 and schedule another frame.
 ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, int* outH);
+// Release textures of images not drawn for a while (at most one sweep per second). GL thread;
+// drawImageLightbox runs it every frame.
+void trimImageCache();
 }
 // Draw a square thumbnail of `path` at `sizePx`, falling back to a generic
 // glyph/box when the image cannot be loaded. Returns true when CLICKED.
@@ -20,7 +23,7 @@ bool attachmentImagePreview(const std::string& path, float maxWidth, float maxHe
 void openImageLightbox(const std::string& path);
 // The image the viewer is showing; empty when it is closed.
 std::string imageLightboxPath();
-// Draw the viewer if one is open. Call ONCE per frame, late, from the copilot
-// panel. Handles Esc / click-outside / a close button internally.
+// Draw the viewer if one is open, and trim idle image textures. Call ONCE per frame, late, from
+// the copilot panel. Handles Esc / click-outside / a close button internally.
 void drawImageLightbox(AppState& st);
 }
