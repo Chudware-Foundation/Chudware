@@ -125,11 +125,16 @@ independently and filters them by their owning conversation's project.
 Cold resume repairs missing image blobs from the desktop legacy store only when
 the original bytes match their SHA-256 references. Import through OMP's session
 manager and its directory resolver, never the journal directory; do not re-encode
-images, replace existing blobs, or rewrite history. Missing or corrupt images
-required by the restored context produce a recoverable `session_asset_error`.
-Missing compacted or off-branch images are reported without blocking an
-otherwise valid continuation. BYOK and cell runtimes must not consult the desktop
-legacy store. Adding blobs does not reload images already missing in a live
+images, replace existing blobs, or rewrite history. A corrupt or unsafe file in
+the store for an image the restored context needs produces a recoverable
+`session_asset_error`. An image the context needs that is simply gone does not
+end the chat: the resume reports it (`context_unavailable`, a notice in the
+chat), OMP keeps its reference unresolved, and the CAD extension's `context`
+hook sends the model "[An image was here; it is no longer available.]" in its
+place. Missing compacted or off-branch images are reported the same way. BYOK
+and cell runtimes must not consult the desktop legacy store. Their agent dir is
+temporary, so its `blobs` directory links to the credential scope's own
+`<Sessions>/<scope>/.blobs`, which keeps a chat's images across a worker restart. Adding blobs does not reload images already missing in a live
 runtime; never restart that runtime automatically.
 
 Use OMP's public raw loader, in-memory migration and standalone context builder
