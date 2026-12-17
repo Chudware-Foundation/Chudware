@@ -1,14 +1,18 @@
 #!/bin/sh
-# Pre-commit gate: runs the deterministic source-level standards checks (scripts/check.py:
-# gui_lint, feature_surface_audit, parity_audit, ...). About a second; does NOT run the
-# pytest suites.
+# Pre-commit gate: checks the commit identity, then runs the deterministic source-level
+# standards checks (scripts/check.py: gui_lint, feature_surface_audit, parity_audit, ...).
+# About a second; does NOT run the pytest suites.
 #
-# Install:  git config core.hooksPath scripts/hooks   (or copy this file to .git/hooks/)
+# Install:  python scripts/git_identity.py setup   (sets core.hooksPath to scripts/hooks)
 #
 # Prefer the development venv (scripts/provision_venv.sh), else python3 on PATH.
 PY=".venv-mcp/bin/python"
 [ -x "$PY" ] || PY=".venv-mcp/Scripts/python.exe"
 [ -x "$PY" ] || PY="$(command -v python3 || command -v python)"
+
+# Commit as the gh-signed-in GitHub account, signed (scripts/git_identity.py). Not skippable
+# in practice: GitHub refuses unsigned pushes and CI rejects mismatched authors.
+"$PY" scripts/git_identity.py check || exit 1
 
 "$PY" scripts/check.py || {
     echo ""

@@ -1,0 +1,29 @@
+# Every commit is authored, committed and signed by the GitHub account of the person who
+# made it. Fails any new commit that GitHub cannot verify, whose author email does not
+# belong to a GitHub account, whose author is not its committer (forged --author or a
+# misconfigured user.email), or that credits an AI agent. See scripts/git_identity.py;
+# the "protect master" ruleset separately refuses unsigned pushes to master.
+name: commit-identity
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  identity:
+    name: commit identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Check every new commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/git_identity.py ci
