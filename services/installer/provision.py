@@ -6,7 +6,7 @@ can run independent of the source tree. Idempotent and version-stamped: a ready
 runtime is detected and reused without re-installing.
 
 This provisioner installs only a reviewed, complete offline wheelhouse matching
-vendor/python/RUNTIME_WHEELS.lock (prepared by scripts/prepare_runtime_wheels.py) and
+extern/python/RUNTIME_WHEELS.lock (prepared by scripts/prepare_runtime_wheels.py) and
 never consults a package index. Source checkouts without that lock use a plain venv
 instead (scripts/provision_venv.sh, or ``pip install -r requirements.txt``). Release
 installers ship compiled sidecars and do not run this provisioner.
@@ -76,7 +76,7 @@ def _find_repo() -> Path:
 
 REPO = _find_repo()
 REQUIREMENTS = REPO / "requirements.txt"
-WHEEL_LOCK = REPO / "vendor" / "python" / "RUNTIME_WHEELS.lock"
+WHEEL_LOCK = REPO / "extern" / "python" / "RUNTIME_WHEELS.lock"
 # Top-level packages under the staged app/ directory.
 APP_PACKAGES = ("engine",)
 # Canonical ``services.X`` packages used by the worker and packaged tools.
@@ -130,12 +130,14 @@ def converters_status() -> dict:
     ``{ok:false, reason:"converter_missing", hint:...}`` and CI passes without them. This helper
     reports availability for the installer/host; it raises nothing.
     """
+    from services.installer.tool_setup import not_ready
+
     lo = shutil.which("soffice") or shutil.which("libreoffice")
     pandoc = shutil.which("pandoc")
     return {
         "libreoffice": {
             "installed": bool(lo), "path": lo,
-            "hint": None if lo else "install libreoffice (office->PDF previews in render_document)",
+            "hint": None if lo else not_ready("LibreOffice", "install libreoffice (office->PDF previews in render_document)"),
         },
         "pandoc": {
             "installed": bool(pandoc), "path": pandoc,

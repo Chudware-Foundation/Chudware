@@ -521,14 +521,14 @@ static const std::vector<PMFormDef>& forms() {
             Well ("x_dir",  "X Axis (edge/axis)", "Coordinate System", K_EDGEAXIS, false),
             Well ("y_dir",  "Y Axis (edge/axis)", "Coordinate System", K_EDGEAXIS, false),
         }},
-        // --- boolean (Multi-body) --- engine features/boolean.py. op is preset from the ribbon
+        // --- boolean (Multi-body) --- op is preset from the ribbon
         //   command (Combine/Subtract/Intersect), like extrude boss/cut. Body wells (K_BODY): a
         //   pick resolves the clicked element's OWNING body (selection observer -> resolvePick body).
         { "boolean", "Combine", "combine", {
             ComboL ("op",         "Operation",          "Operation",
-                    "combine|subtract|intersect", "Add|Subtract|Common"),
-            Well   ("targets",    "Main / Target Bodies","Bodies", K_BODY, true),
-            Well   ("tools",      "Tool Bodies",        "Bodies", K_BODY, true),
+                    "combine|subtract|intersect", "Combine|Subtract|Intersect"),
+            Well   ("targets",    "Target bodies",      "Bodies", K_BODY, true),
+            Well   ("tools",      "Tool bodies",        "Bodies", K_BODY, true),
             Check  ("keep_tools", "Keep tool bodies",   "Options", false),
         }},
         // --- sm_base_flange (Sheet Metal) --- engine features/sheet_metal sm_base_flange. Profile is
@@ -727,18 +727,20 @@ static const std::vector<PMFormDef>& forms() {
         { "surf_knit", "Knit Surface", "combine", {
             Well ("surfaces", "Surfaces to Knit", "Selections", K_FACE, true),
         }},
-        // --- surf_thicken --- refs.surface (one surface body); params thickness.
+        // Symmetric thickening grows half the total thickness on each side.
         { "surf_thicken", "Thicken", "extrude_boss", {
-            Well ("surface",   "Surface",   "Thicken Parameters", K_FACE, false),
-            Dim  ("thickness", "Thickness", "Thicken Parameters", 2.0),
+            Well    ("surface",   "Surface",           "Thicken Parameters", K_FACE, false),
+            Dim     ("thickness", "Thickness",         "Thicken Parameters", 2.0),
+            ComboL  ("side",      "Direction",         "Thicken Parameters",
+                      "one|both", "One side|Symmetric"),
+            CheckIf ("flip",      "Reverse direction", "Thicken Parameters", false, "side", "one"),
         }},
-        // --- surf_trim --- refs.surface/tool; params keep. Trim a surface with a
-        //   tool surface, keeping the inside or outside piece.
+        // Trim sides follow the tool normal. The original default kept the negative side.
         { "surf_trim", "Trim Surface", "trim", {
             Well   ("surface", "Surface to Trim", "Trim", K_FACE, false),
             Well   ("tool",    "Trim Tool",       "Trim", K_FACE, false),
-            Seg    (ComboL("keep",    "Keep Selection",  "Trim",
-                    "inside|outside", "Keep Inside|Keep Outside")),
+            ComboL ("keep",    "Keep",            "Trim",
+                    "negative|positive|both", "Negative side|Positive side|Both sides"),
         }},
         // --- surf_untrim --- refs.faces[]; no params. Restore a face's natural
         //   (untrimmed) underlying surface.

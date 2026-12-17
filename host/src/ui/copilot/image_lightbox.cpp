@@ -435,6 +435,8 @@ void openImageLightbox(const std::string& path) {
     g_lbOpen = true;
 }
 
+std::string imageLightboxPath() { return g_lbOpen ? g_lbPath : std::string(); }
+
 void drawImageLightbox(AppState& st) {
     // Nothing open -> not a single window, item or draw call.
     if (!g_lbOpen) return;

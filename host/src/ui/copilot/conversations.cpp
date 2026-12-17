@@ -17,6 +17,7 @@
 #include "ui/omp_session_actions.h"  // per-conversation Omp session link (GL-free TU)
 #include "core/jobs.h"
 #include "core/fs_backend.h"
+#include "core/startup_trace.h"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -198,6 +199,9 @@ static std::string chatSessionFilePath(const std::string& id) {
 static std::string chatSubagentsDirPath(const std::string& id) {
     return chatSessionsDir() + "/" + chatSessionFileStem(id) + ".subagents";
 }
+// The bounded copies of the images an agent turn showed, one folder per session stem, written by
+// the services worker (services/agent/tool_images.py: transcript_dir) under the shared data dir.
+static std::string chatAgentImagesDir() { return appdataAppDir() + "/cache/agent_images"; }
 static std::string chatRawLogPath(const std::string& id) {
     return chatSessionsDir() + "/" + chatSessionFileStem(id) + ".raw.jsonl";
 }
@@ -1493,6 +1497,7 @@ static void snapshotChatHistory(AppState& st, bool full) {
     chat_persistence::Snapshot snapshot;
     snapshot.history = true;
     snapshot.directory = chatSessionsDir();
+    snapshot.imagesDirectory = chatAgentImagesDir();
     snapshot.indexPath = chatSessionsIndexPath();
     snapshot.owned = s_pruneableSessionStems;
 #else
@@ -1723,6 +1728,8 @@ static void snapshotChatHistory(AppState& st, bool full) {
                 fs::remove_all(chatSubagentsDirPath(stem), rawEc);
                 rawEc.clear();
                 fs::remove(chatRawLogPath(stem), rawEc);
+                rawEc.clear();
+                fs::remove_all(chatAgentImagesDir() + "/" + stem, rawEc);
                 s_chatRawMessageSnapshots.erase(stem);
                 s_pruneableSessionStems.erase(stem);
             }
@@ -2217,6 +2224,10 @@ void loadChatHistory(AppState& st) {
     // files are left untouched on disk (never prunable — see above).
     {
         namespace fs = std::filesystem;
+        // The index pass already read (or rejected) each listed session's own <stem>.json;
+        // parsing that file again only to find its id in `seen` doubled the startup cost.
+        std::set<std::string> indexedStems;
+        for (const std::string& id : seen) indexedStems.insert(chatSessionFileStem(id) + ".json");
         std::error_code ec;
         for (const auto& de : fs::directory_iterator(chatSessionsDir(), ec)) {
             if (!de.is_regular_file(ec)) continue;
@@ -2224,6 +2235,7 @@ void loadChatHistory(AppState& st) {
             if (name == "index.json" || name.size() < 6 ||
                 name.compare(name.size() - 5, 5, ".json") != 0)
                 continue;
+            if (indexedStems.count(name)) continue;
             nlohmann::json js;
             {
                 std::ifstream sf(de.path());
@@ -2620,6 +2632,7 @@ void syncChatToDoc(AppState& st) {
     if (!s_historyLoaded) {
         s_historyLoaded = true;
         loadChatHistory(st);
+        startup_trace::mark("chat history loaded");
     }
     relinkSavedDocSessions(st);
     st.chatDocKey = convDocKey(st);

@@ -7,6 +7,7 @@
 // Pure JSON; no OCCT.
 
 #include "ecad/kicad.h"
+#include "ecad/kicad_frame.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1524,7 +1525,28 @@ nlohmann::json parse_kicad_sym_library(const std::string& text) {
 // formats.py::import_kicad_pcb
 // ---------------------------------------------------------------------------
 
-json import_kicad_pcb(const std::string& source) {
+std::vector<std::string> zone_layers(const json& zone, const std::vector<std::string>& copper) {
+    std::vector<std::string> out;
+    const auto add = [&](const std::string& name) {
+        if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+    };
+    const json* node = find(zone, "layers");
+    if (!node) node = find(zone, "layer");
+    for (std::size_t i = 1; node && i < node->size(); ++i) {
+        const std::string name = jstr((*node)[i]);
+        if (name == "*.Cu") {
+            for (const auto& layer : copper) add(layer);
+        } else if (name == "F&B.Cu") {
+            add("F.Cu");
+            add("B.Cu");
+        } else {
+            add(name);
+        }
+    }
+    return out;
+}
+
+json import_kicad_pcb(const std::string& source, BoardUpgrade* upgrade) {
     std::string text, src_name;
     if (raw_sexpr(source)) {
         text = source;
@@ -1534,9 +1556,13 @@ json import_kicad_pcb(const std::string& source) {
         src_name = path_stem(source);
     }
 
-    const json tree = sexpr_parse(text);
-    if (tag(tree) != "kicad_pcb")
-        throw std::runtime_error("Expected kicad_pcb root, got '" + tag(tree) + "'");
+    json parsed = sexpr_parse(text);
+    if (tag(parsed) != "kicad_pcb")
+        throw std::runtime_error("Expected kicad_pcb root, got '" + tag(parsed) + "'");
+    BoardUpgrade upgraded;
+    upgraded.changed = upgrade_board_file(parsed, upgraded.warnings);
+    if (upgrade) *upgrade = std::move(upgraded);
+    const json& tree = parsed;
 
     json doc = schema::new_board(src_name);
     doc["kicad"] = root_metadata(tree);
@@ -1662,7 +1688,16 @@ json import_kicad_pcb(const std::string& source) {
 
         if (ct == "footprint") {
             ++fp_counter;
-            const json fp_def = parse_footprint(child);
+            // Pads and graphics enter the document in the footprint's own frame. The nodes kept
+            // for saving stay as the file has them.
+            const FootprintFrame frame = footprint_frame(child);
+            json reframed;
+            if (frame != FootprintFrame{}) {
+                reframed = child;
+                for (json& part : reframed) reframe(part, frame, {}, false);
+            }
+            const json& local = reframed.is_null() ? child : reframed;
+            const json fp_def = parse_footprint(local);
 
             double fx = 0.0, fy = 0.0, fangle = 0.0;
             at_xy(child, fx, fy, fangle);
@@ -1696,7 +1731,7 @@ json import_kicad_pcb(const std::string& source) {
                 const json& fp_child = child[j];
                 if (!fp_child.is_array() || tag(fp_child) != "pad") continue;
                 ++pad_idx;
-                json pad = parse_pad(fp_child, pad_idx);
+                json pad = parse_pad(local[j], pad_idx);
 
                 json pad_net = json(nullptr);
                 if (const json* net_node = find(fp_child, "net"); net_node && net_node->size() >= 2)
@@ -1851,7 +1886,7 @@ json import_kicad_pcb(const std::string& source) {
                 for (std::size_t k = 1; k < child.size(); ++k) {
                     if (!child[k].is_string()) continue;
                     const std::string kind = lower(child[k].get<std::string>());
-                    if (kind == "micro") via_type = "micro";
+                    if (kind == "micro" || kind == "buried") via_type = kind;
                     else if (kind == "blind") {
                         bool touches_outer = false;
                         for (const auto& layer : via_layers)
@@ -1869,11 +1904,13 @@ json import_kicad_pcb(const std::string& source) {
                                            {"layers", via_layers},
                                            {"type", via_type}});
             }
-        } else if (ct == "zone") {
-            std::string layer = "F.Cu";
-            if (const json* ln = find(child, "layer"); ln && ln->size() > 1)
-                layer = map_layer(jstr((*ln)[1]));
-            if (!valid_cu.count(layer)) layer = "F.Cu";
+        } else if (ct == "zone" && !find(child, "keepout")) {
+            // One zone per copper layer, sharing the uuid; the writer joins them again. Rule
+            // areas and zones without copper are not pours and stay in `kicad.extra`.
+            const auto named = zone_layers(child, cu_ids);
+            std::vector<std::string> layers;
+            for (const auto& layer : cu_ids)
+                if (std::find(named.begin(), named.end(), layer) != named.end()) layers.push_back(layer);
 
             json net_num = json(0);
             if (const json* nn = find(child, "net"); nn && nn->size() > 1) net_num = (*nn)[1];
@@ -1906,29 +1943,40 @@ json import_kicad_pcb(const std::string& source) {
                 if (const json* mode = find(*fill_node, "mode"); mode && mode->size() > 1 &&
                     jstr((*mode)[1]) == "hatch") fill_style = "hatch";
             }
-            json filled = json::array();
-            for (const json* area : findall(child, "filled_polygon")) {
-                const json* area_layer = find(*area, "layer");
-                if (area_layer && area_layer->size() > 1 && jstr((*area_layer)[1]) != layer) continue;
-                json ring = node_points(*area);
-                if (ring.size() >= 3) filled.push_back(std::move(ring));
-            }
+            for (const auto& layer : layers) {
+                json filled = json::array();
+                json own = json::array();  // the node without the copper of the other zones
+                for (const json& part : child) {
+                    if (tag(part) == "filled_polygon") {
+                        const json* area = find(part, "layer");
+                        const std::string on = area && area->size() > 1 ? jstr((*area)[1]) : layers[0];
+                        if (on == layer) {
+                            json ring = node_points(part);
+                            if (ring.size() >= 3) filled.push_back(std::move(ring));
+                        } else if (std::find(layers.begin(), layers.end(), on) != layers.end()) {
+                            continue;
+                        }
+                    }
+                    own.push_back(part);
+                }
 
-            ++zone_counter;
-            doc["zones"].push_back(
-                json{{"id", "z" + std::to_string(zone_counter)},
-                     {"net", net_name_of(net_num)},
-                     {"layer", layer},
-                     {"polygon", polygon},
-                     {"clearance", clearance},
-                     {"min_width", min_width},
-                     {"fill", fill_style},
-                     {"thermal", {{"gap", thermal_gap}, {"spoke_width", thermal_width}}},
-                     {"filled_polys", filled}});
-            if (const json* priority = find(child, "priority"); priority && priority->size() > 1) {
-                const double value = f64((*priority)[1]);
-                if (value >= 0 && value <= 2147483647 && std::floor(value) == value)
-                    doc["zones"].back()["priority"] = static_cast<int>(value);
+                ++zone_counter;
+                json zone{{"id", "z" + std::to_string(zone_counter)},
+                          {"net", net_name_of(net_num)},
+                          {"layer", layer},
+                          {"polygon", polygon},
+                          {"clearance", clearance},
+                          {"min_width", min_width},
+                          {"fill", fill_style},
+                          {"thermal", {{"gap", thermal_gap}, {"spoke_width", thermal_width}}},
+                          {"filled_polys", filled}};
+                if (const json* priority = find(child, "priority"); priority && priority->size() > 1) {
+                    const double value = f64((*priority)[1]);
+                    if (value >= 0 && value <= 2147483647 && std::floor(value) == value)
+                        zone["priority"] = static_cast<int>(value);
+                }
+                retain_uuid(zone, own);
+                doc["zones"].push_back(std::move(zone));
             }
         } else if (ct == "gr_line") {
             std::string layer = "Dwgs.User";
@@ -1988,7 +2036,7 @@ json import_kicad_pcb(const std::string& source) {
         for (std::size_t k = 0; k < object_lists.size(); ++k) {
             json& list = doc[object_lists[k]];
             if (list.size() > before[k]) {
-                retain_uuid(list.back(), child);
+                if (ct != "zone") retain_uuid(list.back(), child);
                 represented = true;
             }
         }

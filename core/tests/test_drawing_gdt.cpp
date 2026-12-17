@@ -2304,3 +2304,60 @@ TEST_CASE("A long title wraps onto two lines; one that still cannot fit is repor
     REQUIRE(frame["clipped_fields"].size() == 1);
     CHECK(frame["clipped_fields"][0]["label"] == "MATERIAL");
 }
+
+// A section through a filleted hub. The fillet's boolean leaves the section's curved edges
+// meeting within their vertex tolerance rather than exactly; the polygon builder required
+// 1e-6 and reported the wires as unconnected (a crank arm's sections came back empty).
+TEST_CASE("A section through a filleted hub keeps its section faces") {
+    const std::string src = doc::doc_new("part", "FilletedHub").at("doc_id").get<std::string>();
+    const json features = json::parse(R"([
+        {"id":"f1","name":"ArmProfile","type":"sketch","refs":{"plane":"plane.top"},
+         "params":{"auto_define":false,
+          "constraints":[{"id":"c1","refs":["e1.end","e2.p1"],"type":"coincident"},
+                         {"id":"c2","refs":["e2.p2","e3.start"],"type":"coincident"},
+                         {"id":"c3","refs":["e3.end","e4.p1"],"type":"coincident"},
+                         {"id":"c4","refs":["e4.p2","e1.start"],"type":"coincident"}],
+          "entities":[{"id":"e1","type":"arc","center":[0,0],"radius":34.925,"start":85.4237,
+                       "end":274.5763,"ccw":true,"construction":false},
+                      {"id":"e2","type":"line","p1":[2.7866,-34.8137],"p2":[121.4066,-25.319],
+                       "construction":false},
+                      {"id":"e3","type":"arc","center":[119.38,0],"radius":25.4,"start":-85.4237,
+                       "end":85.4237,"ccw":true,"construction":false},
+                      {"id":"e4","type":"line","p1":[121.4066,25.319],"p2":[2.7866,34.8137],
+                       "construction":false}]}},
+        {"id":"f2","name":"Web","type":"extrude","refs":{"profile":["f1"]},
+         "params":{"depth":25.4,"end":"blind","mode":"new"}},
+        {"id":"f3","name":"Hub","type":"cylinder","refs":{},
+         "params":{"at":[0,0,0],"centered":false,"height":50.8,"mode":"boss","radius":34.925}},
+        {"id":"f4","name":"HubBlend","type":"fillet",
+         "params":{"radius":{"expr":null,"value":6.35},"type":"constant"},
+         "refs":{"edges":{"count":1,"near":[34.925,0,25.4],"of":"edge","surf":"round"}}}
+    ])");
+    json ops = json::array();
+    for (const json& feature : features) ops.push_back(json{{"op", "add_feature"}, {"feature", feature}});
+    const json built = doc::doc_apply_ops(src, -1, ops, false);
+    for (const json& status : built.at("rebuild").at("feature_status"))
+        REQUIRE_MESSAGE(status.value("ok", false), status.dump());
+
+    const std::string did = doc::drawing_new(json::object(), json::object(), "Hub sections", src)
+                                .at("doc_id");
+    const std::string front =
+        doc::drawing_add_view(did, "base", "front", "s1", 1.0, json::array({120.0, 82.0}), false)
+            .at("view_id");
+    std::vector<std::string> sections;
+    for (const json& normal : {json::array({1.0, 0.0, 0.0}), json::array({0.0, 1.0, 0.0})})
+        sections.push_back(doc::drawing_add_section(
+                               did, front, json{{"normal", normal}, {"point", {0, 0, 0}}},
+                               nullptr, nullptr, 1.0, json::array({335.0, 82.0}), "s1", false,
+                               json::object())
+                               .at("view_id"));
+    const json full = doc::drawing_get(did);
+    for (const std::string& id : sections) {
+        CAPTURE(id);
+        const json* view = view_by_id(full, id);
+        REQUIRE(view != nullptr);
+        CHECK(view->at("error").is_null());
+        REQUIRE(view->at("section_faces").size() >= 1);
+        for (const json& polygon : view->at("section_faces")) CHECK(polygon.front() == polygon.back());
+    }
+}

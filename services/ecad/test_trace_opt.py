@@ -12,7 +12,7 @@ import tempfile
 import time
 
 
-from services.ecad import schema
+from services.ecad import drc, schema, trace_opt
 from services.ecad.drc import run_drc
 from services.ecad.impedance import track_impedance
 from services.ecad.trace_opt import optimize_traces
@@ -221,6 +221,14 @@ def test_teardrops_at_pad_junctions():
     assert not errs, f"teardrops must not introduce clearance violations: {errs}"
     assert rep["drc_ok"] is True
     print("  [gate b teardrops] PASS")
+
+
+def test_an_edge_contact_is_only_on_the_side_it_names():
+    pad = _smd_pad("p1", (0, 0), "SIG", layers=["B.Cu", "B.Mask"]) | {"type": "connector"}
+    assert drc._pad_layers(pad, 2) == {"B.Cu"}
+    assert drc._pad_layers(pad | {"layers": ["B.Mask"]}, 2) == {"F.Cu", "B.Cu"}
+    board = {"stackup": {"copper_layers": 2}, "footprints": [{"id": "f1", "pos": [0, 0], "pads": [pad]}]}
+    assert trace_opt._pad_terminals(board)[0]["layers"] == {"B.Cu"}
 
 
 def test_impedance_width_tune():

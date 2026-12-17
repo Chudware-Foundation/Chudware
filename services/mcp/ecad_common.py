@@ -116,8 +116,8 @@ def _pin_world(symbol: dict, pin: dict) -> tuple[float, float]:
 
 
 def _pad_world(footprint: dict, pad: dict) -> tuple[float, float]:
-    """World position of a footprint pad. Bottom-side footprints are mirrored across x."""
-    mirror = "x" if footprint.get("side") == "bottom" else "none"
+    """World position of a footprint pad. Bottom-side footprints are turned over the x axis."""
+    mirror = "y" if footprint.get("side") == "bottom" else "none"
     return _local_to_world(pad["pos"], footprint["pos"], footprint.get("angle", 0.0), mirror)
 
 
@@ -1074,7 +1074,7 @@ def _trim_ecad_jobs_locked() -> None:
         _cad_jobs._JOBS.pop(jid, None)
 
 
-def _run_with_budget(fn, budget_s: Optional[float] = None):
+def _run_with_budget(fn, budget_s: Optional[float] = None, *, autosave: bool = False):
     """Run ``fn()`` on a bounded daemon worker and hand overruns to ``get_job``.
 
     Returns ``(status, value)``:
@@ -1124,6 +1124,11 @@ def _run_with_budget(fn, budget_s: Optional[float] = None):
 
     def _worker() -> None:
         try:
+            # Recovery writes for every open board can take longer than the
+            # solver itself. Keep them ahead of the operation, inside its
+            # time budget, and out of provider-only jobs.
+            if autosave:
+                _autosave_all_open_ecad()
             box["v"] = fn()
             update = {"status": "done", "result": box["v"], "done_at": _time_ecad.time()}
         except Exception as exc:  # noqa: BLE001
@@ -2141,7 +2146,8 @@ def _parts_extents(doc: dict) -> tuple[float, float, float, float] | None:
             # pad offset relative to the footprint origin (field name varies: pos/at/offset)
             off = pad.get("pos") or pad.get("at") or pad.get("offset")
             if isinstance(off, (list, tuple)) and len(off) >= 2:
-                xs.append(fx + float(off[0])); ys.append(fy + float(off[1]))
+                x, y = _pad_world(fp, {"pos": [float(off[0]), float(off[1])]})
+                xs.append(x); ys.append(y)
                 added_pad = True
         if not added_pad:
             xs.append(fx); ys.append(fy)

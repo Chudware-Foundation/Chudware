@@ -363,6 +363,123 @@ TEST_CASE("solid feature modes preserve independent bodies and merge only contac
     CHECK(volume(invalid.shapes.front()) == doctest::Approx(1000));
 }
 
+TEST_CASE("sheet bends stay with their base flange across rebuilds and saved checkpoints") {
+    using namespace chudware::doc;
+    const auto outline = rect_entities(-30, -20, 60, 40);
+    const json rim = {{"of", "edge"}, {"surf", "line"}, {"near", {0, 20, 1}}, {"count", 1}};
+    json doc = {{"features", json::array({
+        sketch_feature("outline", "top", outline),
+        {{"id", "first"}, {"type", "sm_base_flange"}, {"profile", "outline"}, {"thickness", 2.0}},
+        {{"id", "lip"}, {"type", "sm_edge_flange"}, {"edge", rim}, {"length", 20.0}}
+    })}};
+    auto& features = doc["features"];
+    const json env = json::object();
+    const json flat = {{"id", "blank"}, {"type", "sm_flat_pattern"}};
+    SUBCASE("a separate solid of the same thickness is not a sheet") {
+        features.push_back({{"id", "block"}, {"type", "box"}, {"mode", "new"},
+                            {"length", 60.0}, {"width", 40.0}, {"height", 2.0}, {"at", {0, 0, 50}}});
+        features.push_back({{"id", "bad"}, {"type", "sm_hem"},
+                            {"edge", {{"of", "edge"}, {"surf", "line"},
+                                      {"near", {0, 20, 51}}, {"count", 1}}}});
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.statuses.size() == 5);
+        REQUIRE(r.statuses[3].ok);
+        CHECK_FALSE(r.statuses.back().ok);
+        CHECK(r.statuses.back().error.find("sheet metal") != std::string::npos);
+        CHECK(r.sheet_metal_bends.size() == 1);
+    }
+    SUBCASE("bending a developed blank starts a new flat pattern") {
+        features.push_back(flat);
+        json opposite = rim;
+        opposite["near"] = {0, -20, 1};
+        features.push_back({{"id", "return"}, {"type", "sm_edge_flange"},
+                            {"edge", opposite}, {"length", 20.0}});
+        features.push_back({{"id", "again"}, {"type", "sm_flat_pattern"}});
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.ok);
+        REQUIRE(r.shapes.size() == 1);
+        const double length = 40 + 2 * (20 - 4) + std::acos(-1.0) * 2.9;
+        CHECK(exact_shape_volume(r.shapes.front()) == doctest::Approx(60 * 2 * length));
+    }
+
+    json second = sketch_feature("outline2", "top", outline);
+    second["offset"] = 50.0;
+    features.push_back(second);
+    features.push_back({{"id", "second"}, {"type", "sm_base_flange"}, {"profile", "outline2"},
+                        {"thickness", 2.0}, {"k_factor", 0.45}});
+    SUBCASE("an unbent sheet cannot borrow the first sheet's bends") {
+        features.push_back(flat);
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.statuses.size() == 6);
+        REQUIRE(r.statuses[4].ok);
+        CHECK_FALSE(r.statuses.back().ok);
+        CHECK(r.statuses.back().error.find("no bends") != std::string::npos);
+    }
+    SUBCASE("a hole on an earlier sheet preserves its bend and thickness") {
+        features[4]["thickness"] = 3.0;
+        features.push_back({{"id", "hole"}, {"type", "cylinder"}, {"mode", "cut"},
+                            {"body", "lip"}, {"radius", 3.0}, {"height", 6.0}, {"at", {0, 0, -1}}});
+        features.push_back(flat);
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.ok);
+        REQUIRE(r.shapes.size() == 2);
+        CHECK(exact_shape_volume(r.shapes[0]) == doctest::Approx(60 * 40 * 3));
+        const double pi = std::acos(-1.0);
+        const double area = 60 * (36 + 20 + pi * 2.9 / 2) - pi * 9;
+        CHECK(exact_shape_volume(r.shapes[1]) == doctest::Approx(area * 2));
+    }
+
+    SUBCASE("a jog's second bend follows the first bend on that sheet") {
+        json edge = rim;
+        edge["near"] = {0, 20, 51};
+        features.push_back({{"id", "step"}, {"type", "sm_jog"}, {"edge", edge}, {"offset", 12.0},
+                            {"angle", 90.0}, {"length", 20.0}, {"radius", 2.0}});
+        auto cache = make_compile_cache();
+        const auto folded = compile_document(doc, env, cache.get());
+        REQUIRE(folded.statuses.size() == features.size());
+        INFO(folded.statuses.back().error);
+        REQUIRE(folded.ok);
+        REQUIRE(folded.shapes.size() == 2);
+        auto check_bends = [](const CompileResult& r) {
+            REQUIRE(r.sheet_metal_bends.size() == 3);
+            CHECK(r.sheet_metal_bends[0].feature_id == "lip");
+            CHECK(r.sheet_metal_bends[1].feature_id == "step");
+            CHECK(r.sheet_metal_bends[2].feature_id == "step");
+            CHECK(r.sheet_metal_bends[2].parent_index == 1);
+        };
+        check_bends(folded);
+        json report;
+        const auto quality = ::geom::DisplayQuality::Fine;
+        const std::string blob = compile_cache_encode(*cache, doc, env, quality,
+                                                       "test-engine", "test-doc", 100000000, report);
+        REQUIRE_FALSE(blob.empty());
+        const std::string mesh(folded.aicm.begin(), folded.aicm.end());
+        auto restored = compile_cache_decode(blob, doc, env, quality, "test-engine", &mesh, report);
+        REQUIRE(restored);
+        const auto full = compile_cache_full_result(*restored);
+        REQUIRE(full);
+        check_bends(*full);
+
+        features.push_back(flat);
+        for (auto* saved : {static_cast<CompileCache*>(nullptr), cache.get(), restored.get()}) {
+            const auto developed = compile_document(doc, env, saved);
+            REQUIRE(developed.statuses.size() == features.size());
+            INFO(developed.statuses.back().error);
+            REQUIRE(developed.ok);
+            if (saved) CHECK(developed.features_executed == 1);
+            check_bends(developed);
+            REQUIRE(developed.shapes.size() == 2);
+            CHECK(exact_shape_volume(developed.shapes[0]) ==
+                  doctest::Approx(exact_shape_volume(folded.shapes[0])));
+            // 36 mm base, a 6 mm connector and 20 mm return, plus two quarter turns.
+            const double length = 36 + 6 + 20 + std::acos(-1.0) * (2 + 0.45 * 2);
+            CHECK(exact_shape_volume(developed.shapes[1]) == doctest::Approx(60 * 2 * length));
+            // Both tangent lines of each of the two bends.
+            CHECK(developed.sheet_metal_flat.at("blank").at("bend_lines").size() == 4);
+        }
+    }
+}
+
 TEST_CASE("rollback compiles the active prefix without wiping suffix checkpoints") {
     using namespace chudware::doc;
     json doc;
@@ -5451,6 +5568,74 @@ TEST_CASE("N2: a deep tree never silently commits a negative-volume solid") {
 //     SUCCEEDS — it records the body at its current pose (explicitly placing an at-origin
 //     component for assembly). It must NOT error "transform: no motion ..." (the old
 //     rejection was a deadlock trigger via the rollback). The body survives unchanged.
+TEST_CASE("weldment plates honor omitted styles and keep polygonal gussets valid") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "Plate").at("doc_id");
+    auto member = [&](int x, int y) {
+        const auto made = doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {
+                {"type", "sketch"}, {"name", "Path"}, {"refs", {{"plane", "plane.top"}}},
+                {"params", {{"entities", {line("e1", 0, 0, x, y)}}, {"constraints", json::array()}}}
+            }}},
+            {{"op", "add_feature"}, {"feature", {
+                {"type", "weld_member"}, {"name", "Tube"}, {"refs", {{"sketch", "$0"}}},
+                {"params", {{"profile", "square_tube"}, {"size", 30}, {"thickness", 3}}}
+            }}}
+        }), false);
+        REQUIRE_MESSAGE(made.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                        made.at("rebuild").dump());
+    };
+    member(100, 0);
+    json params = json::object(), refs;
+    std::string type;
+    double expected = 0;
+    int count = 0;
+    SUBCASE("default cap covers the complete end of a hollow tube") {
+        type = "weld_end_cap";
+        const auto faces = doc_query(doc, {{"of", "face"}, {"surf", "plane"}}).at("matches");
+        for (const auto& f : faces)
+            if (f.at("centroid").at(0).get<double>() > 99) refs["face"] = f;
+        REQUIRE(refs.contains("face"));
+        count = 2;
+        expected = 32400 + 30 * 30 * 5;
+    }
+    SUBCASE("gusset between two perpendicular members") {
+        member(0, 100);
+        type = "weld_gusset";
+        params = {{"d1", 30}, {"d2", 40}};
+        const auto faces = doc_query(doc, {{"of", "face"}, {"surf", "plane"}}).at("matches");
+        for (const auto& f : faces)
+            if (f.at("centroid").at(2).get<double>() > 14) refs["faces"].push_back(f);
+        REQUIRE(refs.at("faces").size() == 2);
+        count = 3;
+        SUBCASE("default triangle") { expected = 64800 + 30 * 40 * 5 / 2; }
+        SUBCASE("polygon with cut corner") {
+            params["type"] = "polygonal";
+            expected = 64800 + (30 * 40 - 21 * 28 / 2) * 5;
+        }
+        SUBCASE("reversed face order with the legacy subtype field") {
+            params["hem_type"] = "polygonal";
+            std::swap(refs["faces"][0], refs["faces"][1]);
+            expected = 64800 + (40 * 30 - 28 * 21 / 2) * 5;
+        }
+    }
+    const auto built = doc_apply_ops(doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", type}, {"name", "Plate"},
+                                             {"params", params}, {"refs", refs}}}}
+    }), false);
+    const auto& status = built.at("rebuild").at("feature_status").back();
+    REQUIRE_MESSAGE(status.at("ok").get<bool>(), status.dump());
+    const auto mass = doc_eval_mass(doc, 0);
+    CHECK(mass.at("body_count") == count);
+    CHECK(mass.at("volume_mm3").get<double>() == doctest::Approx(expected));
+    const auto check = doc_eval_check(doc, count);
+    for (const auto& issue : check.at("issues")) {
+        CHECK(issue.at("severity") != "error");
+        CHECK(issue.at("kind") != "free_edges");
+    }
+    doc_close(doc);
+}
+
 TEST_CASE("A2: a zero-motion transform succeeds as an at-origin no-op") {
     using chudware::doc::doc_new;
     using chudware::doc::doc_apply_ops;
@@ -5559,11 +5744,15 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     };
     auto body = [](const char* id) { return json{{"kind", "body"}, {"owner_feature", id}}; };
     // A 40 cube, with 10 cubes centred on two opposite faces: each is half inside.
-    auto build = [&](const char* op, const json& targets, const json& tools, bool keep) {
-        return compile_document({{"features", {cube("main", 0, 40), cube("left", -20, 10),
-            cube("right", 20, 10),
+    auto cache = chudware::doc::make_compile_cache();
+    auto build = [&](const char* op, const json& targets, const json& tools, bool keep,
+                     double offset = 20.0) {
+        json refs{{"targets", targets}};
+        if (!tools.empty()) refs["tools"] = tools;
+        return compile_document({{"features", {cube("main", 0, 40), cube("left", -offset, 10),
+            cube("right", offset, 10),
             {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", op}, {"keep_tools", keep}}},
-             {"refs", {{"targets", targets}, {"tools", tools}}}}}}}, json::object());
+             {"refs", refs}}}}}, json::object(), cache.get());
     };
     const json main = json::array({body("main")});
     const json both = json::array({body("left"), body("right")});
@@ -5577,10 +5766,40 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     const CompileResult joined = build("combine", main, both, false);
     REQUIRE(joined.ok);
     CHECK(joined.volume == doctest::Approx(65000.0));
-    const CompileResult listed = build("combine", json::array({body("main"), body("left")}),
-                                       json::array({body("right")}), false);
+    const json targets = json::array({body("main"), body("left")});
+    const json right = json::array({body("right")});
+    const CompileResult listed = build("combine", targets, right, false);
     REQUIRE(listed.ok);
     CHECK(listed.volume == doctest::Approx(65000.0));
+
+    // Keeping the right-hand tool must not also retain the second target.
+    auto check_kept = [](const CompileResult& r, double result_volume) {
+        REQUIRE(r.ok);
+        REQUIRE(r.bodies_info.size() == 2);
+        CHECK(r.bodies_info[0].name == "right");
+        CHECK(r.bodies_info[1].name == "out");
+        CHECK(r.volume == doctest::Approx(result_volume + 1000.0));
+    };
+    const CompileResult combined = build("combine", targets, right, true);
+    check_kept(combined, 65000.0);
+    CHECK(combined.features_reused == 3);
+    CHECK(combined.features_executed == 1);
+    const auto all = json::array({body("main"), body("left"), body("right")});
+    const auto no_tools = json::array();
+    const auto combined_targets = build("combine", all, no_tools, true);
+    REQUIRE(combined_targets.ok);
+    CHECK(combined_targets.body_count == 1);
+    CHECK(combined_targets.volume == doctest::Approx(65000.0));
+    CHECK_FALSE(build("combine", json::array({body("main"), body("main")}), no_tools, false).ok);
+    CHECK_FALSE(build("subtract", all, no_tools, false).ok);
+    CHECK_FALSE(build("intersect", all, no_tools, false).ok);
+    // Move the small cubes together so they share an 8 x 10 x 10 block.
+    check_kept(build("intersect", targets, right, true, 1.0), 800.0);
+    for (const char* op : {"combine", "intersect", "subtract"}) {
+        const CompileResult conflict = build(op, targets, both, true);
+        REQUIRE_FALSE(conflict.ok);
+        CHECK(conflict.statuses.back().error.find("'left' is listed as both") != std::string::npos);
+    }
 
     // Subtracting one body from two makes two results: each small cube loses its inner half.
     const CompileResult two = build("subtract", both, main, false);
@@ -5588,6 +5807,106 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     CHECK(two.body_count == 2);
     CHECK(two.volume == doctest::Approx(1000.0));
     CHECK_FALSE(build("subtract", both, both, false).ok);
+}
+
+TEST_CASE("multi-body subtract skips distant tools but cuts every overlapping pair") {
+    auto block = [](const char* id, double x, double length) {
+        return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},
+                    {"length", length}, {"width", length}, {"height", length}};
+    };
+    // Two 20 mm cubes each lose half a 4 mm tool. Another target misses
+    // both cutters and must remain intact, in its original position in the list.
+    auto build = [&](const json& tools) {
+        return compile_document({{"features", {
+            block("a", 0, 20), block("b", 50, 20), block("c", 100, 20),
+            block("tool1", 10, 4), block("tool2", 60, 4),
+            {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", "subtract"}}},
+             {"refs", {{"targets", {"a", "c", "b"}}, {"tools", tools}}}}
+        }}}, json::object());
+    };
+    const auto result = build({"tool2", "tool1"});
+    REQUIRE(result.ok);
+    REQUIRE(result.bodies_info.size() == 3);
+    CHECK(result.bodies_info[0].volume == doctest::Approx(7968.0));
+    CHECK(result.bodies_info[1].volume == doctest::Approx(8000.0));
+    CHECK(result.bodies_info[2].volume == doctest::Approx(7968.0));
+    CHECK_FALSE(build({"tool1", "unknown"}).ok);
+}
+
+TEST_CASE("multi-body subtract keeps a shallow cut into a revolved spline") {
+    // OCCT's box of this tilted dome ends at x = 317.808, inside its real surface.
+    // The tool starts just past that and still removes a sliver of about 1300 mm^3.
+    auto line = [](const char* id, json p1, json p2) {
+        return json{{"id", id}, {"type", "line"}, {"construction", false}, {"p1", p1}, {"p2", p2}};
+    };
+    auto block = [](const char* id, double x, double size) {
+        return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},
+                    {"length", size}, {"width", size}, {"height", size}};
+    };
+    const json profile = json::array({
+        line("e1", {0, 0}, {150, 0}),
+        {{"id", "e2"}, {"type", "spline"}, {"construction", false},
+         {"points", {{150, 0}, {270, 100}, {300, 200}, {240, 300}, {120, 400}}}},
+        line("e3", {120, 400}, {0, 400}), line("e4", {0, 400}, {0, 0})});
+    auto dome = [&](const json& targets, const json& tools) {
+        const auto r = compile_document({{"features", {
+            {{"id", "sk"}, {"type", "sketch"}, {"plane", "front"}, {"entities", profile},
+             {"constraints", json::array()}},
+            {{"id", "rev"}, {"type", "revolve"}, {"profile", "sk"}, {"angle", 360.0},
+             {"axis", {{"kind", "datum"}, {"feature", "axis.z"}}}},
+            {{"id", "dome"}, {"type", "transform"}, {"body", "rev"},
+             {"rotate", {{"axis", {1, 1, 1}}, {"angle", 10.0}}}},
+            block("far", 5000, 10), block("tool", 317.82 + 500, 1000), block("tool2", 5005, 4),
+            {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", "subtract"}}},
+             {"refs", {{"targets", targets}, {"tools", tools}}}}
+        }}}, json::object());
+        REQUIRE(r.ok);
+        for (const auto& body : r.bodies_info)
+            if (body.name.rfind("out", 0) == 0) return body;  // the first target's result
+        FAIL("the subtract made no body");
+        return chudware::doc::BodyInfo{};
+    };
+    const auto one = dome({"dome"}, {"tool"});
+    REQUIRE(one.n_faces == 4);  // the dome's three faces and the new flat
+    for (const auto& body : {dome({"dome", "far"}, {"tool"}), dome({"dome"}, {"tool", "tool2"})}) {
+        CHECK(body.n_faces == one.n_faces);
+        CHECK(body.volume == doctest::Approx(one.volume).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("a boss that reaches a revolved spline past OCCT's sampled box merges into it") {
+    // The dome of "multi-body subtract keeps a shallow cut into a revolved spline": OCCT's
+    // sampled box of it ends at x = 317.808, inside the real surface. A boss starting
+    // at 317.82 still overlaps a sliver of the dome, so it must join it, not stand apart.
+    auto line = [](const char* id, json p1, json p2) {
+        return json{{"id", id}, {"type", "line"}, {"construction", false}, {"p1", p1}, {"p2", p2}};
+    };
+    const json profile = json::array({
+        line("e1", {0, 0}, {150, 0}),
+        {{"id", "e2"}, {"type", "spline"}, {"construction", false},
+         {"points", {{150, 0}, {270, 100}, {300, 200}, {240, 300}, {120, 400}}}},
+        line("e3", {120, 400}, {0, 400}), line("e4", {0, 400}, {0, 0})});
+    auto build = [&](bool boss) {
+        json features = {
+            {{"id", "sk"}, {"type", "sketch"}, {"plane", "front"}, {"entities", profile},
+             {"constraints", json::array()}},
+            {{"id", "rev"}, {"type", "revolve"}, {"profile", "sk"}, {"angle", 360.0},
+             {"axis", {{"kind", "datum"}, {"feature", "axis.z"}}}},
+            {{"id", "dome"}, {"type", "transform"}, {"body", "rev"},
+             {"rotate", {{"axis", {1, 1, 1}}, {"angle", 10.0}}}},
+            {{"id", "boss"}, {"type", "box"}, {"at", {317.82 + 500, 0, 0}},
+             {"length", 1000}, {"width", 1000}, {"height", 1000}}};
+        if (!boss) features[3]["merge"] = false;
+        return compile_document({{"features", features}}, json::object());
+    };
+    const auto merged = build(true);
+    REQUIRE_MESSAGE(merged.ok, (merged.statuses.empty() ? std::string() : merged.statuses.back().error));
+    const auto apart = build(false);
+    REQUIRE(apart.ok);
+    REQUIRE(apart.body_count == 2);
+    CHECK(merged.body_count == 1);
+    // The union counts the shared sliver once.
+    CHECK(merged.volume < apart.volume - 1.0);
 }
 
 TEST_CASE("mirror reflects the picked body, not the latest one") {
@@ -6801,6 +7120,49 @@ TEST_CASE("eval_measure: face ref carries anchor and polyline") {
     }
 }
 
+TEST_CASE("whole-body picks distinguish split pieces and follow the surviving Boolean result") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "BodyPicks").at("doc_id");
+    const json split = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Stock"},
+            {"params", {{"length", 40.0}, {"width", 20.0}, {"height", 10.0}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "split"}, {"name", "Halves"},
+            {"params", {{"keep", "both"}}}, {"refs", {{"tool", "plane.right"}}}}}}
+    }), false);
+    REQUIRE(split.at("tess").at("bodies").size() == 2);
+    const long revision = split.at("revision");
+    const std::string halves = split.at("id_map").at("$1");
+    const json a = doc_resolve_pick(id, 1, "body", 1, revision).at("selector");
+    const json b = doc_resolve_pick(id, 2, "body", 1, revision).at("selector");
+    CHECK(a.at("kind") == "body");
+    CHECK(a.at("owner_feature") == halves + "#0");
+    CHECK(b.at("owner_feature") == halves + "#1");
+    CHECK(a.at("hint_index") == 0);
+    CHECK(b.at("hint_index") == 1);
+    CHECK(doc_resolve_pick(id, 1, "body", 0).at("selector") == a);
+    CHECK(doc_resolve_pick(id, 1, "body", 6).at("selector") == a);
+    for (int bad_id : {-1, 0, 3})
+        CHECK_THROWS_AS(doc_resolve_pick(id, bad_id, "body", 1), OpError);
+
+    const json joined = doc_apply_ops(id, revision, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "boolean"}, {"name", "Rejoin"},
+            {"params", {{"op", "combine"}}}, {"refs", {{"targets", {a}}, {"tools", {b}}}}}}}
+    }), false);
+    REQUIRE(joined.at("tess").at("bodies").size() == 1);
+    CHECK(joined.at("volume").get<double>() == doctest::Approx(8000.0));
+    CHECK(doc_resolve_pick(id, 1, "body", 1).at("selector").at("owner_feature") ==
+          joined.at("id_map").at("$0"));
+    // Body 1 still exists but now denotes a different solid.
+    try {
+        doc_resolve_pick(id, 1, "body", 1, revision);
+        FAIL("stale body pick must throw");
+    } catch (const OpError& error) {
+        CHECK(error.code == "stale_revision");
+        CHECK(error.detail.at("current_revision") == joined.at("revision"));
+    }
+    CHECK(doc_close(id));
+}
+
 TEST_CASE("eval_measure binds picked nonlast bodies and refuses invalid owners") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "MeasureOwners").at("doc_id");
@@ -7381,6 +7743,104 @@ TEST_CASE("op-path: two concentric circles extrude to an annular washer (untarge
         CHECK(vol == doctest::Approx(expected).epsilon(0.02));
         CHECK(vol < full_disc * 0.99);
     }
+}
+
+TEST_CASE("loft preserves the selected cross section, including inner contours") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "LoftSections").at("doc_id");
+    auto add = [&](const std::string& type, const json& params, const json& refs) {
+        return doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", type}, {"name", type},
+                {"params", params}, {"refs", refs}}}}
+        }), false);
+    };
+    auto sketch = [&](double z, const json& entities) {
+        const auto made = add("sketch", {{"offset", z}, {"entities", entities},
+                              {"constraints", json::array()}}, {{"plane", "plane.top"}});
+        REQUIRE_MESSAGE(made.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                        made.at("rebuild").dump());
+        return json{{"kind", "region"}, {"sketch", made.at("id_map").at("$0")}};
+    };
+    const json ring = json::array({circle("e1", 0, 0, 10), circle("e2", 0, 0, 4)});
+    const json pair = json::array({circle("e1", -8, 0, 2), circle("e2", 8, 0, 3)});
+    json sections;
+    double expected = 0;
+    bool ruled = false;
+    std::string mode = "boss", error;
+
+    SUBCASE("three ruled washer sections") {
+        ruled = true;
+        sections = {sketch(0, ring), sketch(15, ring), sketch(40, ring)};
+        expected = 40 * 84 * PI;
+    }
+    SUBCASE("cut leaves the center plug") {
+        add("cylinder", {{"radius", 16}, {"height", 40}, {"at", {0, 0, 20}}}, json::object());
+        mode = "cut";
+        sections = {sketch(5, ring), sketch(45, ring)};
+        expected = (40 * 256 - 35 * 84) * PI;
+    }
+    SUBCASE("holes drawn in reverse order") {
+        const json a = circle("e1", 0, 0, 10);
+        sections = {sketch(0, {a, circle("e2", -4, 0, 2), circle("e3", 4, 0, 2)}),
+                    sketch(40, {a, circle("e2", 4, 0, 2), circle("e3", -4, 0, 2)})};
+        expected = 40 * 92 * PI;
+    }
+    SUBCASE("second region of each sketch") {
+        sections = {sketch(0, pair), sketch(40, pair)};
+        for (auto& s : sections) s["index"] = 1;
+        expected = 40 * 9 * PI;
+    }
+    SUBCASE("whole sketch with multiple regions") {
+        sections = {sketch(0, pair), sketch(40, pair)};
+        error = "one closed region";
+    }
+    SUBCASE("missing inner profile") {
+        sections = {sketch(0, ring), sketch(40, json::array({ring[0]}))};
+        error = "same number of holes";
+    }
+    SUBCASE("ambiguous hole alignment") {
+        const json a = circle("e1", 0, 0, 10);
+        sections = {sketch(0, {a, circle("e2", -4, 0, 2), circle("e3", 4, 0, 2)}),
+                    sketch(40, {a, circle("e2", 0, 4, 2), circle("e3", 0, -4, 2)})};
+        error = "ambiguous hole alignment";
+    }
+    SUBCASE("a planar face of the first body") {
+        add("cylinder", {{"radius", 10}, {"height", 2}, {"at", {0, 0, 1}}}, json::object());
+        const json face = doc_query(doc, {{"of", "face"}, {"side", "top"}}).at("matches").at(0);
+        add("cylinder", {{"radius", 2}, {"height", 2}, {"merge", false},
+                         {"at", {40, 0, 1}}}, json::object());
+        sections = {face, sketch(42, json::array({ring[0]}))};
+        expected = (42 * 100 + 2 * 4) * PI;
+    }
+    SUBCASE("a drilled face retains its original owner and its new hole") {
+        add("cylinder", {{"radius", 10}, {"height", 2}, {"at", {0, 0, 1}}}, json::object());
+        add("cylinder", {{"radius", 4}, {"height", 4}, {"mode", "cut"},
+                         {"at", {0, 0, 1}}}, json::object());
+        const json face = doc_query(doc, {{"of", "face"}, {"side", "top"}}).at("matches").at(0);
+        sections = {face, sketch(42, ring)};
+        expected = 42 * 84 * PI;
+    }
+    SUBCASE("an ambiguous face query") {
+        add("cylinder", {{"radius", 10}, {"height", 2}}, json::object());
+        sections = {json{{"of", "face"}}, sketch(42, ring)};
+        error = "one planar face";
+    }
+    const auto result = add("loft", {{"mode", mode}, {"ruled", ruled}}, {{"sections", sections}});
+    const auto& status = result.at("rebuild").at("feature_status").back();
+    if (error.empty()) {
+        REQUIRE_MESSAGE(status.at("ok").get<bool>(), status.dump());
+        CHECK(doc_eval_mass(doc, 0).at("volume_mm3").get<double>() ==
+              doctest::Approx(expected).epsilon(1e-6));
+        const json check = doc_eval_check(doc, 0);
+        for (const auto& issue : check.at("issues")) {
+            CHECK(issue.at("severity") != "error");
+            CHECK(issue.at("kind") != "free_edges");
+        }
+    } else {
+        CHECK_FALSE(status.at("ok").get<bool>());
+        CHECK_MESSAGE(status.at("error").dump().find(error) != std::string::npos, status.dump());
+    }
+    doc_close(doc);
 }
 
 // A THIN-walled tube: its bore disc has a LARGER area than its wall, so "larger area" picked
@@ -9665,12 +10125,22 @@ TopoDS_Face placed_mate_face(const chudware::doc::AsmBodyOut& body,
 TEST_CASE("native assembly: unchanged mate face survives source history edits and reload") {
     using namespace chudware::doc;
     namespace fs = std::filesystem;
-    const auto dir = fs::temp_directory_path() / "chudware_mate_source_rebuild";
+    // Unique per run: concurrent runs of this suite must not delete each other's parts.
+    const auto dir = fs::temp_directory_path() /
+        ("chudware_mate_source_rebuild-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
     struct Cleanup {
         fs::path path;
         ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
     } cleanup{dir};
+    // Finish the component build-state write-backs these compiles start before the parts
+    // are removed, also when a check fails. One still running at exit can deadlock it on
+    // Windows: exit holds the CRT's exit lock while a static destructor waits for the
+    // write-back, and the write-back's OCCT code waits on that lock to register a static.
+    struct DrainWritebacks {
+        ~DrainWritebacks() { chudware::doc::drain_background_tasks(); }
+    } drain_writebacks;
 
     json part = {
         {"schema", "aicad.part/1"}, {"id", "mate-source"}, {"name", "MateSource"},
@@ -9716,10 +10186,19 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
             })}}
         })}
     };
+    // Every mate and component outcome, so a failure on a gate says why.
+    auto outcome = [](const auto& result) {
+        std::string text;
+        for (const auto& mate : result.mate_status)
+            text += "mate " + mate.id + ": " + mate.status + " (" + mate.reason + ")\n";
+        for (const auto& component : result.component_status)
+            if (component.error) text += "component " + component.id + ": " + *component.error + "\n";
+        return text;
+    };
     const auto initial = compile_assembly(assembly);
-    REQUIRE(initial.converged);
+    REQUIRE_MESSAGE(initial.converged, outcome(initial));
     REQUIRE(initial.mate_status.size() == 1);
-    CHECK(initial.mate_status[0].status == "ok");
+    CHECK_MESSAGE(initial.mate_status[0].status == "ok", outcome(initial));
 
     // A real cut on the opposite side of the block changes feature provenance,
     // but not the mated x=0 face. Reload it from the replaced source container.
@@ -9746,27 +10225,31 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
     stepplus_save(part, moving_path.string(), {});
     fs::last_write_time(moving_path, stamp + std::chrono::seconds(2));
     const auto rebuilt = compile_assembly(assembly);
-    REQUIRE(rebuilt.converged);
+    REQUIRE_MESSAGE(rebuilt.converged, outcome(rebuilt));
     REQUIRE(rebuilt.mate_status.size() == 1);
-    CHECK(rebuilt.mate_status[0].status == "ok");
+    CHECK_MESSAGE(rebuilt.mate_status[0].status == "ok", outcome(rebuilt));
     CHECK(rebuilt.mate_geometry.at("m1").size() == 2);
 
     // Owner hints may change, but a same-SID face with changed geometry must
     // never be accepted on the strength of the short SID alone.
     assembly["mates"][0]["refs"][1]["selector"]["owner_feature"] = "old-owner";
-    REQUIRE(compile_assembly(assembly).converged);
+    const auto renamed_owner = compile_assembly(assembly);
+    REQUIRE_MESSAGE(renamed_owner.converged, outcome(renamed_owner));
     assembly["mates"][0]["refs"][1]["selector"]["sid"] = "Fnot-a-current-sid";
     const auto changed_sid = compile_assembly(assembly);
     REQUIRE(changed_sid.mate_status.size() == 1);
-    CHECK(changed_sid.mate_status[0].status == "unresolved");
-    CHECK(changed_sid.mate_status[0].reason.find("stored SID") != std::string::npos);
+    CHECK_MESSAGE(changed_sid.mate_status[0].status == "unresolved", outcome(changed_sid));
+    CHECK_MESSAGE(changed_sid.mate_status[0].reason.find("stored SID") != std::string::npos,
+                  outcome(changed_sid));
     assembly["mates"][0]["refs"][1]["selector"]["sid"] = selector["sid"];
     assembly["mates"][0]["refs"][1]["selector"]["area_or_len"] =
         selector["area_or_len"].get<double>() + 0.01;
     const auto changed_fingerprint = compile_assembly(assembly);
     REQUIRE(changed_fingerprint.mate_status.size() == 1);
-    CHECK(changed_fingerprint.mate_status[0].status == "unresolved");
-    CHECK(changed_fingerprint.mate_status[0].reason.find("area_or_len") != std::string::npos);
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].status == "unresolved",
+                  outcome(changed_fingerprint));
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("area_or_len") != std::string::npos,
+                  outcome(changed_fingerprint));
 
     // Two distinct coincident solids have the same SID and full fingerprint;
     // neither may be chosen as an automatic remap.
@@ -11274,6 +11757,37 @@ const json& dogfood_entity(const json& overview, const std::string& id) {
 }
 }  // namespace
 
+TEST_CASE("equation curves give the same region and extruded volume") {
+    using namespace chudware::doc;
+    json curve{{"id", "e1"}, {"type", "eq_curve"}, {"construction", false}};
+    json entities = json::array();
+    double area = 36 * PI;
+    SUBCASE("parametric ellipse preserves the sampling parameter") {
+        curve.update({{"xt", "12*cos(t)"}, {"yt", "3*sin(t)"}, {"t1", 0.0}, {"t2", 2 * PI}});
+    }
+    SUBCASE("explicit parabola and chord") {
+        curve.update({{"yx", "x^2/8"}, {"x1", -8.0}, {"x2", 8.0}});
+        entities.push_back(line("e2", 8, 8, -8, 8));
+        area = 256.0 / 3;
+    }
+    entities.push_back(curve);
+    DogfoodSketch d = dogfood_sketch(entities, json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 1);
+    CHECK(regions[0].at("area").get<double>() == doctest::Approx(area).epsilon(1e-6));
+    const json profile = {{"kind", "region"}, {"sketch", d.sketch}};
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * area).epsilon(1e-6));
+    doc_close(d.doc);
+}
+
 TEST_CASE("sketch probe uses a feature id without disturbing another active sketch") {
     using namespace chudware::doc;
     DogfoodSketch d = dogfood_sketch(json::array({line("e1", 0, 0, 10, 0)}), json::array());
@@ -11496,6 +12010,90 @@ TEST_CASE("dogfood: clockwise and counterclockwise arc-line loops report their r
     const json regions = doc_sketch_regions(d.doc, d.sketch);
     REQUIRE_MESSAGE(regions.at("regions").size() == 1, regions.dump());
     CHECK(regions.at("regions")[0].at("area").get<double>() == doctest::Approx(2.0 * PI).epsilon(1e-6));
+    doc_close(d.doc);
+}
+
+TEST_CASE("a reported region index and centroid select the same face on rebuild") {
+    using namespace chudware::doc;
+    double r = 4, offset = 0;
+    bool wall = false, stale = false;
+    SUBCASE("washer bore") {}
+    SUBCASE("thin tube bore") { r = 9; }
+    SUBCASE("thin tube wall") { r = 9; wall = true; }
+    SUBCASE("wall with its centroid inside an offset hole") { offset = 1; wall = true; }
+    SUBCASE("stale wall index falls back to the bore centroid") { offset = 1; stale = true; }
+    DogfoodSketch d = dogfood_sketch(json::array({
+        circle("e1", 20, 0, 10), circle("e2", 20, offset, r)}), json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 2);
+    const int i = regions[0].at("is_material").get<bool>() == wall ? 0 : 1;
+    const json profile = {{"kind", "region"}, {"sketch", d.sketch},
+                          {"index", regions[stale ? 1 - i : i].at("index")},
+                          {"centroid", regions[i].at("centroid")}};
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    const double area = PI * (wall ? 100 - r * r : r * r);
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * area).epsilon(1e-7));
+    doc_close(d.doc);
+}
+
+TEST_CASE("sketch regions and the extruded part agree on curved cutouts") {
+    using namespace chudware::doc;
+    json e = {{"type", "ellipse"}, {"center", {2.0, 1.0}}, {"rx", 3.0}, {"ry", 8.0}, {"rot", 37.0}};
+    double cut = PI * 3 * 8;
+    bool insert = false;
+    SUBCASE("rotated ellipse with its major axis along local Y") {}
+    SUBCASE("pick the inside of the ellipse") { insert = true; }
+    SUBCASE("straight slot") {
+        e = {{"type", "slot"}, {"p1", {-10, 1}}, {"p2", {10, 1}}, {"width", 6}};
+        cut = 20 * 6 + PI * 9;
+    }
+    SUBCASE("arc slot") {
+        e = {{"type", "arc_slot"}, {"center", {0, 0}}, {"radius", 10}, {"width", 4},
+             {"a0", 0}, {"a1", 90}};
+        cut = 24 * PI;
+    }
+    e["id"] = "e5";
+    e["construction"] = false;
+    DogfoodSketch d = dogfood_sketch(json::array({
+        line("e1", -20, -15, 20, -15), line("e2", 20, -15, 20, 15),
+        line("e3", 20, 15, -20, 15), line("e4", -20, 15, -20, -15), e}), json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 2);
+    json profile = {{"kind", "region"}, {"sketch", d.sketch}};
+    for (const auto& r : regions) {
+        const bool material = r.at("is_material");
+        CHECK(r.at("area").get<double>() == doctest::Approx(material ? 1200 - cut : cut));
+        CHECK(r.at("holes").size() == (material ? 1 : 0));
+        CHECK_FALSE(r.at("tris").empty());
+        if (!material) {
+            CHECK(r.at("outer").size() > 8);
+            if (insert) {
+                profile["centroid"] = r.at("centroid");
+                profile["index"] = r.at("index");
+            }
+        }
+    }
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * (insert ? cut : 1200 - cut)).epsilon(1e-7));
+    const json check = doc_eval_check(d.doc, 0);
+    for (const auto& issue : check.at("issues")) {
+        CHECK(issue.at("severity") != "error");
+        CHECK(issue.at("kind") != "free_edges");
+    }
     doc_close(d.doc);
 }
 

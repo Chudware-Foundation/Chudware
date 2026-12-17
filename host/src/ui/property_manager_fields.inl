@@ -10,10 +10,32 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <optional>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace ui {
+// All widths are measured from the start of the padded row, in screen pixels.
+// Zero puts the control on the next line.
+static float pmValueOffset(float available, float column, float label, float gap, float control) {
+    const float offset = std::max(column, label + gap);
+    return available >= offset + control ? offset : 0.0f;
+}
+
+struct PMSegmentLayout {
+    float widths[2];
+    bool stacked;
+};
+
+static PMSegmentLayout pmSegmentLayout(float available, float gap, float left, float right) {
+    const float space = available - gap;
+    if (space < left + right) return {{available, available}, true};
+    // Split equally wherever possible. A long option can borrow from its shorter neighbour.
+    const float first = std::clamp(std::floor(space * 0.5f), left, space - right);
+    return {{first, space - first}, false};
+}
+
 // Return the param-value string currently selected by a Combo field with the given key.
 static std::string_view comboValueView(const std::vector<PMField>& fields, const char* key) {
     for (const auto& f : fields) {
@@ -645,9 +667,53 @@ static void initField(PMField& f, const PMFieldDef& d, bool ips) {
     }
 }
 
+// Body references can be a bare id or a selector. The display ordinal may
+// change between rebuilds, and saved selectors need not have one.
+static std::string_view pmBodyId(const nlohmann::json& selector) {
+    if (selector.is_string()) return selector.get_ref<const std::string&>();
+    const auto owner = selector.find("owner_feature");
+    if (owner != selector.end() && owner->is_string()) return owner->get_ref<const std::string&>();
+    return {};
+}
+
+static std::string pmBodyLabel(const nlohmann::json& selector, const nlohmann::json& tree) {
+    const auto id = pmBodyId(selector);
+    if (id.empty()) return "Body";
+    const auto owner = id.substr(0, id.find('#'));
+    auto features = tree.find("features");
+    if (features != tree.end() && features->is_array()) {
+        for (const auto& feature : *features) {
+            auto fid = feature.find("id");
+            if (fid == feature.end() || !fid->is_string() ||
+                fid->get_ref<const std::string&>() != owner) continue;
+            const auto name = feature.value("name", std::string());
+            if (!name.empty()) return name + " (" + std::string(id) + ")";
+            break;
+        }
+    }
+    return "Body " + std::string(id);
+}
+
 void PropertyManager::loadFromTree(const nlohmann::json& feature) {
     nlohmann::json params = feature.value("params", nlohmann::json::object());
     nlohmann::json refs   = feature.value("refs",   nlohmann::json::object());
+    if (form_ && std::strcmp(form_->type, "boolean") == 0) {
+        // The kernel accepts both operation vocabularies and the a/b shorthand.
+        // Explicit lists take precedence, just as they do in normalize_feature.
+        if (auto op = params.find("op"); op != params.end()) {
+            if (*op == "fuse") *op = "combine";
+            else if (*op == "cut") *op = "subtract";
+            else if (*op == "common") *op = "intersect";
+        }
+        auto loadBody = [&](const char* key, const char* slot) {
+            const auto id = params.find(key);
+            auto list = refs.find(slot);
+            if ((list == refs.end() || list->empty()) && id != params.end() && id->is_string() && *id != "")
+                refs[slot] = nlohmann::json::array({{{"kind", "body"}, {"owner_feature", *id}}});
+        };
+        loadBody("a", "targets");
+        loadBody("b", "tools");
+    }
     legacyFillet_ = form_ && std::strcmp(form_->type, "fillet") == 0 &&
         (!params.contains("type") || params["type"].is_null() ||
          (params["type"].is_string() && params["type"].get<std::string>().empty()));
@@ -660,7 +726,15 @@ void PropertyManager::loadFromTree(const nlohmann::json& feature) {
         const char* key = f.def->key;
         if (f.def->kind == PMFieldKind::Combo && params.contains(key) && params[key].is_string() &&
             !(legacyFillet_ && std::strcmp(key, "type") == 0)) {
-            const std::string value = params[key].get<std::string>();
+            // Both old trim labels kept the kernel's negative side. Preserve its
+            // geometry on edit. "mid" is the alias for symmetric thickness.
+            std::string value = params[key].get<std::string>();
+            if (form_ && std::strcmp(form_->type, "surf_trim") == 0 &&
+                std::strcmp(key, "keep") == 0 && (value == "inside" || value == "outside"))
+                value = "negative";
+            if (form_ && std::strcmp(form_->type, "surf_thicken") == 0 &&
+                std::strcmp(key, "side") == 0 && value == "mid")
+                value = "both";
             f.comboIndex = pmComboIndexOf(*f.def, value);
             f.comboUnsupported = f.comboIndex < 0 ? value : std::string();
         } else if (f.def->kind == PMFieldKind::Check && params.contains(key) &&
@@ -777,7 +851,8 @@ void PropertyManager::loadFromTree(const nlohmann::json& feature) {
                         PMSelEntry e; e.selector = selObj;
                         std::string k = selObj.is_string()
                             ? selObj.get<std::string>() : selObj.value("kind", std::string("ref"));
-                        e.label = k.empty() ? "ref" : (char)std::toupper((unsigned char)k[0]) + k.substr(1);
+                        if (!f.def->selKinds.body)
+                            e.label = k.empty() ? "ref" : (char)std::toupper((unsigned char)k[0]) + k.substr(1);
                         f.picks.push_back(e);
                     };
                     if (rv.is_array()) for (const auto& s : rv) add(s);
@@ -1193,6 +1268,12 @@ void PropertyManager::buildOpFeature(nlohmann::json& feature, const nlohmann::js
     // Initialize once per key, then let every visible, populated row override the deletion.
     // This also preserves a DatumRef when its same-key override well is empty.
     if (!targetId_.empty()) {
+        // The editor emits body lists. Remove the old shorthand so subsequent
+        // edits cannot fall back to stale target or tool ids.
+        if (std::strcmp(form_->type, "boolean") == 0) {
+            params["a"] = nullptr;
+            params["b"] = nullptr;
+        }
         for (const auto& f : fields_) {
             if (f.def->comingSoon) continue;
             switch (f.def->kind) {
@@ -1308,9 +1389,43 @@ void PropertyManager::buildOpFeature(nlohmann::json& feature, const nlohmann::js
     if (!refs.empty()) feature["refs"] = refs;
 }
 
+static const char* pmBooleanSelectionHint(const std::vector<PMField>& fields) {
+    const PMField* targets = nullptr;
+    const PMField* tools = nullptr;
+    for (const auto& f : fields) {
+        if (std::strcmp(f.def->key, "targets") == 0) targets = &f;
+        if (std::strcmp(f.def->key, "tools") == 0) tools = &f;
+    }
+    if (!targets || targets->picks.empty()) return "Select a target body.";
+    const auto first = pmBodyId(targets->picks.front().selector);
+    if (first.empty()) return "Reselect the target body.";
+    // Avoid a hash table for the usual one-target selection.
+    std::optional<std::unordered_set<std::string_view>> ids;
+    if (targets->picks.size() > 1) {
+        ids.emplace();
+        for (const auto& target : targets->picks) {
+            const auto id = pmBodyId(target.selector);
+            if (id.empty()) return "Reselect the target body.";
+            ids->insert(id);
+        }
+    }
+    if (!tools || tools->picks.empty()) {
+        if (comboValueView(fields, "op") != "combine") return "Select a tool body.";
+        return ids && ids->size() > 1 ? nullptr : "Select another target or a tool body.";
+    }
+    for (const auto& tool : tools->picks) {
+        const auto id = pmBodyId(tool.selector);
+        if (id.empty()) return "Reselect the tool body.";
+        if (ids ? ids->count(id) != 0 : id == first) return "Use different target and tool bodies.";
+    }
+    return nullptr;
+}
+
 // Validate every active editor before checking references. Geometry constraints belong to the
 // compiler, not a generic positive-dimension heuristic (datum offsets may be signed or zero).
-static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& fields) {
+static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& fields,
+                            const char** selectionHint = nullptr) {
+    if (selectionHint) *selectionHint = nullptr;
     if (!form) return false;
     for (const auto& f : fields) {
         if (!fieldVisible(*f.def, fields) || !fieldEnabled(*f.def, fields)) continue;
@@ -1325,6 +1440,11 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
                 std::strcmp(f.def->key, key) == 0) return f.picks.size();
         return 0;
     };
+    if (t == "boolean") {
+        const char* hint = pmBooleanSelectionHint(fields);
+        if (selectionHint) *selectionHint = hint;
+        return !hint;
+    }
     if (t == "plane") {
         const auto method = comboValueView(fields, "method");
         if (method == "three_point") return picksFor("points") >= 3;
@@ -1333,6 +1453,7 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
         return picksFor("base") > 0;
     }
     if (t == "csys") return true; // origin and axes have legitimate engine defaults
+    if (t == "surf_trim") return picksFor("surface") && picksFor("tool");
 
     // Mirror is ready as soon as it opens — the plane is a DatumRef (always set) and an empty
     // feature list is a valid whole-body mirror.
@@ -1387,7 +1508,6 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
     else if (t == "weld_member") needWell = "sketch";  // FeatureWell: path sketch must be picked
     else if (t == "weld_gusset") needWell = "faces";   // two member faces forming the corner
     else if (t == "weld_end_cap") needWell = "face";   // one member end face to close
-    else if (t == "boolean") needWell = "targets";   // need at least one target body
     else if (t == "sm_base_flange") needWell = "profile";  // sheet-metal base needs a sketch region
     else if (t == "sm_edge_flange") needWell = "edge";     // sheet-metal edge flange needs a bend edge
     else if (t == "sm_hem")         needWell = "edge";     // hem needs a bend edge
@@ -1405,7 +1525,6 @@ static bool readyForPreview(const PMFormDef* form, const std::vector<PMField>& f
     else if (t == "surf_fill")          needWell = "edges";     // bounding edge loop
     else if (t == "surf_knit")          needWell = "surfaces";  // surface bodies to knit
     else if (t == "surf_thicken")       needWell = "surface";   // the surface to thicken
-    else if (t == "surf_trim")          needWell = "surface";   // the surface being trimmed
     else if (t == "surf_untrim" || t == "surf_delete_face" ||
              t == "surf_replace_face")  needWell = "faces";     // target faces
     if (needWell) {

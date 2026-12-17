@@ -40,7 +40,9 @@ struct PropertyManagerTestAccess {
         assert(false && "field not found");
         std::abort();
     }
-    static bool ready(PropertyManager& pm) { return readyForPreview(pm.form_, pm.fields_); }
+    static bool ready(PropertyManager& pm, const char** hint = nullptr) {
+        return readyForPreview(pm.form_, pm.fields_, hint);
+    }
     static bool flush(PropertyManager& pm) { return pm.flushDimText(); }
     static bool visible(PropertyManager& pm, PMField& field) {
         return fieldVisible(*field.def, pm.fields_);
@@ -93,6 +95,25 @@ void choose(PMField& f, const char* option) {
 void pick(PMField& f, const json& selector = {{"kind", "face"}}) {
     PMSelEntry entry; entry.selector = selector;
     f.picks.push_back(std::move(entry));
+}
+
+void labels_and_segmented_choices_fit_the_padded_row() {
+    for (float scale : {1.0f, 1.25f, 2.0f}) {
+        // A dimension label includes its unit. Reserve the full editor, including "=".
+        const float offset = pmValueOffset(254 * scale, 116 * scale, 112 * scale,
+                                           7 * scale, 116 * scale);
+        assert(offset == 119 * scale);
+        assert(pmValueOffset(230 * scale, 116 * scale, 112 * scale, 7 * scale, 116 * scale) == 0);
+        // End Cap needs both long options. Boss/Cut stays inline.
+        assert(pmValueOffset(254 * scale, 116 * scale, 32 * scale, 7 * scale, 232 * scale) == 0);
+        assert(pmValueOffset(254 * scale, 116 * scale, 32 * scale, 7 * scale, 116 * scale)
+               == 116 * scale);
+        const auto pair = pmSegmentLayout(254 * scale, 4 * scale, 135 * scale, 88 * scale);
+        assert(!pair.stacked && pair.widths[0] >= 135 * scale && pair.widths[1] >= 88 * scale);
+        assert(pair.widths[0] + pair.widths[1] == 250 * scale);
+        const auto narrow = pmSegmentLayout(210 * scale, 4 * scale, 135 * scale, 88 * scale);
+        assert(narrow.stacked && narrow.widths[0] == 210 * scale && narrow.widths[1] == 210 * scale);
+    }
 }
 
 void parse_units_and_boundaries() {
@@ -225,6 +246,43 @@ void readiness_tracks_all_visible_fields_and_references() {
     PropertyManager thread; Access::open(thread, "thread"); assert(!Access::ready(thread));
     pick(Access::field(thread, "target_face", PMFieldKind::SelectorWell));
     assert(Access::ready(thread));
+}
+
+void surface_controls_round_trip_the_kernel_sides() {
+    const json surface = {{"kind", "body"}, {"owner_feature", "f2"}};
+    const json tool = {{"kind", "region"}, {"sketch", "f3"}};
+    PropertyManager trim; Access::open(trim, "surf_trim");
+    pick(Access::field(trim, "surface", PMFieldKind::SelectorWell), surface);
+    assert(!Access::ready(trim));
+    pick(Access::field(trim, "tool", PMFieldKind::SelectorWell), tool);
+    assert(Access::ready(trim));
+    assert(Access::feature(trim)["params"]["keep"] == "negative");
+    for (const char* keep : {"inside", "outside", "negative", "positive", "both"}) {
+        PropertyManager edit; Access::open(edit, "surf_trim", true);
+        const json refs = {{"surface", surface}, {"tool", tool}};
+        Access::load(edit, {{"params", {{"keep", keep}}}, {"refs", refs}});
+        assert(Access::ready(edit));
+        const auto result = Access::feature(edit, true);
+        const std::string side = keep;
+        assert(result.at("params").at("keep") ==
+               (side == "inside" || side == "outside" ? "negative" : side));
+        assert(result.at("refs") == refs);
+    }
+
+    PropertyManager thicken; Access::open(thicken, "surf_thicken", true);
+    Access::load(thicken, {{"params", {{"thickness", 3.0}, {"side", "mid"}, {"flip", true}}},
+                           {"refs", {{"surface", surface}}}});
+    auto& flip = Access::field(thicken, "flip", PMFieldKind::Check);
+    assert(!Access::visible(thicken, flip) && Access::ready(thicken));
+    const auto symmetric = Access::feature(thicken, true);
+    assert(symmetric.at("params").at("side") == "both");
+    assert(symmetric.at("params").at("flip").is_null());
+    choose(Access::field(thicken, "side", PMFieldKind::Combo), "one");
+    assert(Access::visible(thicken, flip));
+    const auto reversed = Access::feature(thicken, true);
+    assert(reversed.at("params").at("side") == "one");
+    assert(reversed.at("params").at("flip") == true);
+    assert(reversed.at("refs").at("surface") == surface);
 }
 
 void visibility_is_transitive_and_cycle_safe() {
@@ -669,6 +727,71 @@ void unit_changes_preserve_invalid_and_uncommitted_text() {
     assert(pending.dimInputIps && pmParseDim(pending.dimBuf.data(), value, error, false, 25.4));
     assert(std::abs(value - 2.0) < 1e-4);
 }
+
+void boolean_forms_check_operands_and_reopen_kernel_features() {
+    const json first{{"kind", "body"}, {"owner_feature", "f2#0"}};
+    const json second{{"kind", "body"}, {"owner_feature", "f2#1"}};
+    const json tree{{"features", {{{"id", "f2"}, {"name", "Halves"}}}}};
+    assert(pmBodyLabel(first, tree) == "Halves (f2#0)");
+    assert(pmBodyLabel(second, tree) == "Halves (f2#1)");
+    assert(pmBodyLabel("f3", tree) == "Body f3");
+    PropertyManager fresh;
+    Access::open(fresh, "boolean");
+    auto& targets = Access::field(fresh, "targets", PMFieldKind::SelectorWell);
+    auto& tools = Access::field(fresh, "tools", PMFieldKind::SelectorWell);
+    auto& opField = Access::field(fresh, "op", PMFieldKind::Combo);
+    const char* hint = nullptr;
+    assert(!Access::ready(fresh, &hint) && hint && std::string(hint) == "Select a target body.");
+    pick(targets, first);
+    assert(!Access::ready(fresh, &hint) && hint && std::string(hint) == "Select another target or a tool body.");
+    pick(targets, second);
+    assert(Access::ready(fresh, &hint) && !hint);
+    assert(!Access::feature(fresh)["refs"].contains("tools"));
+    opField.comboIndex = 1;  // Subtract
+    assert(!Access::ready(fresh, &hint) && hint && std::string(hint) == "Select a tool body.");
+    opField.comboIndex = 2;  // Intersect
+    assert(!Access::ready(fresh));
+    targets.picks.pop_back();
+    pick(tools, {{"kind", "body"}, {"owner_feature", "f2#0"}, {"hint_index", 3}});
+    assert(!Access::ready(fresh, &hint) && hint && std::string(hint) == "Use different target and tool bodies.");
+    tools.picks.clear();
+    pick(tools, second);
+    assert(Access::ready(fresh));
+    targets.picks.clear();
+    assert(!Access::ready(fresh));
+
+    for (const auto& [op, shown] : {std::pair{"fuse", "combine"}, {"cut", "subtract"},
+                                    {"common", "intersect"}}) {
+        PropertyManager edit;
+        Access::open(edit, "boolean", true);
+        Access::load(edit, {{"params", {{"op", op}, {"a", "f2#0"}, {"b", "f2#1"},
+                                        {"keep_tools", true}}}});
+        assert(Access::ready(edit));
+        const json patch = Access::feature(edit, true);
+        assert(patch["params"]["op"] == shown);
+        assert(patch["params"]["keep_tools"] == true);
+        assert(patch["params"].at("a").is_null() && patch["params"].at("b").is_null());
+        assert(patch["refs"]["targets"] == json::array({first}));
+        assert(patch["refs"]["tools"] == json::array({second}));
+    }
+    // Explicit body lists take precedence over stale shorthand, as in the compiler.
+    PropertyManager listed;
+    Access::open(listed, "boolean", true);
+    const json refs{{"targets", {first, second}}, {"tools", {{{"kind", "body"}, {"owner_feature", "f4"}}}}};
+    Access::load(listed, {{"params", {{"op", "cut"}, {"a", "old"}, {"b", "other"}}}, {"refs", refs}});
+    assert(Access::ready(listed));
+    assert(Access::feature(listed, true)["refs"] == refs);
+
+    PropertyManager bare;
+    Access::open(bare, "boolean", true);
+    Access::load(bare, {{"params", {{"op", "subtract"}, {"a", "f1"}}},
+                        {"refs", {{"targets", json::array()}, {"tools", {"f2"}}}}});
+    assert(Access::ready(bare));
+    const auto patch = Access::feature(bare, true);
+    assert(pmBodyId(patch["refs"]["targets"].front()) == "f1");
+    assert(pmBodyId(patch["refs"]["tools"].front()) == "f2");
+}
+
 void new_features_are_numbered_past_existing_names() {
     using Access = ui::PropertyManagerTestAccess;
     const nlohmann::json tree = {{"features", nlohmann::json::array({
@@ -688,15 +811,18 @@ void new_features_are_numbered_past_existing_names() {
 }
 
 int main() {
+    labels_and_segmented_choices_fit_the_padded_row();
     parse_units_and_boundaries();
     pending_text_flushes_into_the_feature();
     readiness_tracks_all_visible_fields_and_references();
+    surface_controls_round_trip_the_kernel_sides();
     visibility_is_transitive_and_cycle_safe();
     edit_patch_removes_only_form_owned_inactive_values();
     fillet_expression_evidence_preserves_authored_values();
     stored_blend_edges_are_listed_drawn_and_removable();
     blend_size_handle_sits_on_the_first_selected_edge();
     unit_changes_preserve_invalid_and_uncommitted_text();
+    boolean_forms_check_operands_and_reopen_kernel_features();
     new_features_are_numbered_past_existing_names();
     return 0;
 }

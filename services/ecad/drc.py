@@ -252,12 +252,14 @@ def _rotated_aabb_half(w: float, h: float, angle_deg: float) -> Point:
 
 
 def _pad_layers(pad: dict, n_cu: int) -> set[str]:
-    """Copper layers a pad sits on. tht/np_tht/connector span all copper; smd uses its layer list."""
+    """Copper layers a pad sits on. tht/np_tht span all copper; smd uses its layer list, and so
+    does a connector (an edge contact has no hole) unless it names no copper."""
     cu = set(schema.copper_layer_ids(n_cu))
     ptype = pad.get("type", "smd")
-    if ptype in ("tht", "np_tht", "connector"):
-        return set(cu)
-    return {lyr for lyr in pad.get("layers", []) if lyr in cu} or set()
+    if ptype in ("tht", "np_tht"):
+        return cu
+    layers = {lyr for lyr in pad.get("layers", []) if lyr in cu}
+    return cu if ptype == "connector" and not layers else layers
 
 
 def _pad_shape(fp: dict, pad: dict, n_cu: int) -> _Shape | None:
@@ -279,8 +281,7 @@ def _pad_shape(fp: dict, pad: dict, n_cu: int) -> _Shape | None:
         radius = max(w, h) / 2.0
         return _Shape("circle", net, layers, pid, center=(wx, wy), margin=radius, loc=(wx, wy))
     # rect / roundrect / trapezoid / custom -> bounding box, folding pad+footprint rotation in.
-    pad_angle = float(pad.get("angle", 0.0)) + float(fp.get("angle", 0.0))
-    hx, hy = _rotated_aabb_half(w, h, pad_angle)
+    hx, hy = _rotated_aabb_half(w, h, schema.pad_world_angle(fp, pad))
     return _Shape("box", net, layers, pid, center=(wx, wy), half=(hx, hy), loc=(wx, wy))
 
 

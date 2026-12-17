@@ -5,7 +5,7 @@ unbuilt components.
 
 Path/naming ruling applied (project-wide, plus `GatewayDesignRecovery` corrections): production GUI additions live
 only under `host/src/ui/manufacture/**` — no `ui/mfg`, no new canvas; cross-domain services live under
-`services/manufacturing/**`; fixtures under `fixtures/mfg/**`; RPCs/events stay `mfg_*` / `mfg.*`;
+`services/manufacturing/**`; fixtures under `testdata/fixtures/mfg/**`; RPCs/events stay `mfg_*` / `mfg.*`;
 `host/src/ui/cam/**` remains the offline-CAM owner and is not touched by this lane.
 
 Gateway cross-references in this document are **stable rule ids**, never gateway section numbers (§0).
@@ -522,7 +522,7 @@ entries to `_SAFETY_TOOLS` (which stays deliberately empty). There is no monitor
 home, zero, unlock, override, interlock bypass or E-stop — those surfaces do not exist here at all, which is a
 stronger property than a guard that denies them.
 
-### 4.5 Fixtures — `fixtures/mfg/monitor/**` (§9)
+### 4.5 Fixtures — `testdata/fixtures/mfg/monitor/**` (§9)
 
 ### 4.6 New gate script — `scripts/mfg_monitor_readonly_gate.sh`
 
@@ -755,7 +755,7 @@ Falsification propagates along `derived_from`; supersession does not, since this
 
 ## 9. Replay fixtures and determinism
 
-`fixtures/mfg/monitor/` with `manifest.json`
+`testdata/fixtures/mfg/monitor/` with `manifest.json`
 (`{fixture_id: {path, sha256, expected_output_sha256, description, license, source, origin}}`) and a `NOTICE`.
 
 ### 9.1 MTConnect
@@ -790,7 +790,7 @@ Falsification propagates along `derived_from`; supersession does not, since this
 
 A recorded twin trace is a **`MonitorSourceCapability` this lane owns**, not a twin-emitted observation: Twin keeps
 tick-domain `SensorSample`/`VirtualFrame` internally and emits no `ObservationRecord`. `replay.py` reads
-`fixtures/mfg/monitor/twin/<trace>.jsonl` and stamps `src="simulated"`, `origin="twin_trace"`,
+`testdata/fixtures/mfg/monitor/twin/<trace>.jsonl` and stamps `src="simulated"`, `origin="twin_trace"`,
 `SourceSchema.protocol="replay"`, `evidence_eligible=false`. This gives the panel and the predictive-model lane a
 dense, deterministic monitor source with zero risk of a simulated value being mistaken for probed evidence.
 

@@ -509,7 +509,7 @@ The default backend is `systemd`, operator `operator`, home
 The routes are `/app/…`, `WS /engine`, `/workspace/…`, `GET /files/aicm` and
 `GET /healthz`. Workspace file operations are relative to the workspace root and
 walk no-follow directory descriptors; published mesh files require document grants.
-Tests/check guidance is in [CONTRIBUTING.md](../CONTRIBUTING.md#checks).
+Tests/check guidance is in [CONTRIBUTING.md](../.github/CONTRIBUTING.md#checks).
 
 ## Advanced systemd deployment with project quotas
 

@@ -15,6 +15,31 @@ def test_sketch_tool_names_route_to_the_sketch_topic():
         assert cad_guide_text(alias) == text
 
 
+def test_composite_guide_and_rpc(monkeypatch):
+    import json
+    from services.mcp import mechanical_tools
+
+    guide = cad_guide_text("composites")
+    assert cad_guide_text("composite_layup") == guide
+    assert "dry_g_m2" in guide and "membrane_n_per_mm" in guide
+    tools = {}
+
+    class Registry:
+        def tool(self):
+            return lambda fn: tools.setdefault(fn.__name__, fn)
+
+    mechanical_tools.register_mechanical_tools(Registry())
+    args = {"plies": [{"material": "ud_carbon_epoxy_55", "angle_deg": 30, "thickness_mm": 0.2}],
+            "moment_n": [5, 0, -1], "delta_t_c": -50}
+
+    def dispatch(method, params):
+        assert method == "composite_layup" and params == args
+        return {"ok": True, "max_utilization": 0.25}
+
+    monkeypatch.setattr(mechanical_tools.cb, "call", dispatch)
+    assert json.loads(tools["composite_layup"](**args))["max_utilization"] == 0.25
+
+
 def test_stress_guide_alias():
     assert cad_guide_text("stress-concentration") == cad_guide_text("stress_risers")
 

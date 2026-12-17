@@ -11,6 +11,7 @@ Covers:
   3. board_to_part_doc emits a structurally correct import envelope; the generated
      STEP re-imports to a non-empty shape. Native host compilation is not exercised here.
   4. An empty/open outline raises a clear BoardGeometryError; a no-pad footprint is skipped.
+  5. Outline arcs follow their signed sweep, in either drawing direction.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import tempfile
 from services.ecad import schema
 from services.ecad.threed import (
     BoardGeometryError,
+    _outline_face,
     board_to_part_doc,
     board_to_step,
 )
@@ -245,6 +247,46 @@ def test_copper_smoke() -> None:
         print(f"[threed] copper smoke ok (warnings={len(out['summary']['warnings'])})")
 
 
+# --------------------------------------------------------------------------- 5. outline arcs
+
+
+def _rounded_outline(w: float, h: float, r: float, clockwise: bool) -> dict:
+    """A w x h rectangle with corner radius r, drawn counter-clockwise or clockwise."""
+    shapes: list[dict] = []
+    end = None
+    for cx, cy, a0 in ((w - r, r, -90.0), (w - r, h - r, 0.0), (r, h - r, 90.0), (r, r, 180.0)):
+        p1, p2 = ([cx + r * math.cos(math.radians(a)), cy + r * math.sin(math.radians(a))]
+                  for a in (a0, a0 + 90.0))
+        if end is not None:
+            shapes.append({"type": "line", "p1": end, "p2": p1})
+        shapes.append({"type": "arc", "center": [cx, cy], "radius": r, "a0": a0, "a1": a0 + 90.0})
+        end = p2
+    shapes.append({"type": "line", "p1": end, "p2": [w - r, 0.0]})
+    if clockwise:
+        shapes.reverse()
+        for sh in shapes:
+            first, last = ("a0", "a1") if sh["type"] == "arc" else ("p1", "p2")
+            sh[first], sh[last] = sh[last], sh[first]
+    return {"shapes": shapes, "closed": True}
+
+
+def test_rounded_outline_area_in_both_directions() -> None:
+    w, h, r = 20.0, 10.0, 2.0
+    exact = w * h - (4.0 - math.pi) * r * r
+    for clockwise in (False, True):
+        face, area = _outline_face(_rounded_outline(w, h, r, clockwise))
+        assert abs(area - exact) < 0.02, (clockwise, area, exact)
+        assert abs(face.area - exact) < 0.02, (clockwise, face.area, exact)
+
+
+def test_full_circle_arc_outline() -> None:
+    exact = math.pi * 25.0
+    for a0, a1 in ((0.0, 360.0), (360.0, 0.0), (-180.0, 180.0), (0.0, 0.0)):
+        _, area = _outline_face({"shapes": [
+            {"type": "arc", "center": [3.0, 4.0], "radius": 5.0, "a0": a0, "a1": a1}]})
+        assert abs(area - exact) < 0.2, (a0, a1, area, exact)
+
+
 # --------------------------------------------------------------------------- main
 
 
@@ -255,6 +297,8 @@ def main() -> None:
     test_open_outline_raises()
     test_nopad_footprint_skipped()
     test_copper_smoke()
+    test_rounded_outline_area_in_both_directions()
+    test_full_circle_arc_outline()
     print("\nTHREED TESTS PASSED")
 
 

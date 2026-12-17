@@ -126,6 +126,27 @@
         </Component>
       </Directory>
     </StandardDirectory>
+    <!-- First-use setup, as in chudware.iss: installs the copilot runtime and every helper
+         program before the installer finishes, as the installing user and with nothing to
+         click (AGENTS.md, "Releases"). The tools belong to a user, so an unattended
+         deployment by the SYSTEM account skips this and the app does it at its first start,
+         which also finishes anything left over; a failure never fails the install. -->
+    <CustomAction Id="SetSetUpEverything" Property="WixQuietExecCmdLine"
+                  Value="&quot;[INSTALLFOLDER]chudware-worker.exe&quot; --module prewarm"
+                  Execute="immediate" />
+    <CustomAction Id="SetUpEverything" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="immediate" Return="ignore" />
+    <UI>
+      <ProgressText Action="SetUpEverything"
+                    Message="Downloading and setting up everything Chudware needs. This can take a while on a slow connection." />
+    </UI>
+    <InstallExecuteSequence>
+      <Custom Action="SetSetUpEverything" After="InstallFinalize"
+              Condition="NOT REMOVE AND UserSID &lt;&gt; &quot;S-1-5-18&quot;" />
+      <Custom Action="SetUpEverything" After="SetSetUpEverything"
+              Condition="NOT REMOVE AND UserSID &lt;&gt; &quot;S-1-5-18&quot;" />
+    </InstallExecuteSequence>
+
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="DesktopFolder" />
 

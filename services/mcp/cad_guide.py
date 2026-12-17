@@ -167,10 +167,10 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — HIGH-FIDELITY OpenFOAM RANS (
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
   subprocesses (GPL isolation — never linked). The TRUSTWORTHY absolute Cd/Cl path (validated:
   sphere/cube land in the documented ±10-15%-class experiment bands, see tools/foam_validation.py)
-  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — detected automatically on Linux
-  (sourced env / system / user-space conda env), native Windows blueCFD, or WSL; if absent the
-  tool returns an honest {ok:false} with the provisioning command
-  (`python -m tools.provision_openfoam --install` — user-space on Linux, no sudo). Runs for
+  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — Chudware's setup installs it on
+  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
+  If absent the tool returns an honest {ok:false} with what to do (on Linux
+  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate to certify the chosen design.
@@ -887,6 +887,8 @@ PRESENTATION & SAVE DISCIPLINE
   human edits require conflict resolution. Use save_part for an explicit destination;
   close_part(discard=True), also close_part(save=False), discards scratch docs.
   Sharing edits or presenting a document never requires exclusive ownership.
+  An edit refused because the user has a feature form open on that document changed
+  nothing: ask them to finish or close the form, or work on another document meanwhile.
   Relative import_part/save_part/export_part paths (e.g. "parts/redesign/base.step+") use
   the selected workspace: request-scoped CHUDWARE_PROJECT_DIR, then CHUDWARE_FS_ROOT, independent of
   worker cwd or continuation. A selected nested workspace is not widened to a parent
@@ -1755,6 +1757,7 @@ _OPS_SKETCH_DIVIDER = "---------------------------------------------------------
 
 _MATERIAL_GUIDE = """\
 MATERIAL — engineering identity + appearance for a part or one body.
+For directional plies and layup analysis see cad_guide('composites').
 
 set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `material`)
   material  a registry name/designation ("6061-T6", "A36", "PETG", ...) or an explicit
@@ -1981,6 +1984,68 @@ def cad_guide_text(topic: str = "") -> str:
         return _engine_vocabulary_block().lstrip("\n")
     if topic in ("ops_full", "ops_all"):
         return _OVERVIEW_HEADER + _read_prompt("shared/ops_cheatsheet.md") + _engine_vocabulary_block()
+    if topic in ("composite_fea", "run_fea_composite", "delamination", "progressive_damage"):
+        return (
+            "3D COMPOSITE FEA — small-strain solid tetrahedra, local ply axes and cohesive interfaces.\n"
+            "Example for a radius 10, height 20 mm cylinder centered at the origin along Z. Pick the barrel SID from "
+            "query_geometry. Example interface numbers are synthetic and only for checking setup.\n"
+            "run_fea_composite(doc_id=doc, skin_faces=[barrel_sid], reference=[0,0,1], "
+            "plies=[{'material':'ud_carbon_epoxy_55','angle_deg':0,'thickness_mm':0.5},"
+            "{'material':'ud_eglass_epoxy_55','angle_deg':90,'thickness_mm':0.5}], "
+            "interfaces=[{'plies':[1,2],'source':'synthetic test','K_n_mm3':10000,"
+            "'normal_mpa':20,'shear_mpa':30,'GI_n_mm':0.2,'GII_n_mm':0.5,'eta':1.5}], "
+            "constraints=[{'box_mm':[[-12,-12,-10.01],[12,12,-9.99]],'displacement_mm':[0,0,0]}], "
+            "loads=[{'box_mm':[[-12,-12,9.99],[12,12,10.01]],'force_n':[0,0,100]}], "
+            "load_factors=[0.25,0.5,0.75,1])\n"
+            "The stack grows along CAD normals (inward=True reverses). Project reference into "
+            "the local tangent plane, then rotate by angle_deg. refinements subdivides triangles. "
+            "layers_per_ply (1..16) refines through thickness. vtu_path saves final fields. "
+            "Alternatively pass mesh_size_mm for one whole CAD solid or mesh={points_mm,tets,ply_ids} "
+            "with zero-based node indices and one-based ply IDs. Supply a normal per ply instead of "
+            "thickness_mm for volume meshes. A boundary box selects nodes for displacement_mm "
+            "(null leaves an axis free) or whole exterior triangles for total force_n or inward "
+            "pressure_mpa. Optional ply limits a selection. Load factors scale all inputs.\n"
+            "Provide one tested interface law per touching pair. Plies stay elastic unless given "
+            "damage_source and fracture_n_mm=[Xt,Xc,Yt,Yc,Zt,Zc,S12,S23,S13] energies in N/mm. "
+            "For custom_cards see cad_guide('composites') and add E3_mpa, G13_mpa, G23_mpa, nu13, "
+            "nu23, Zt_mpa, Zc_mpa, S13_mpa, S23_mpa and (thermal) alpha3_ppm_k. "
+            "Inspect history, reactions, ply_peaks and interface_peaks. detail=True returns fields. "
+            "The solve runs in its own process: a long run returns a job_id for get_job, and "
+            "sim_cancel(job_id) stops it. "
+            "Repeat at finer mesh and smaller increments. Check actual ply and interface tests."
+        )
+    if topic in ("composites", "composite", "composite_layup", "laminate", "layup"):
+        return (
+            "COMPOSITES — flat laminate section analysis and vacuum bag planning\n"
+            "Use run_fea_composite for 3D parts and damage (cad_guide('composite_fea')).\n"
+            "Example for a 100 mm wide strip under 500 N axial tension (5 N/mm)\n"
+            "composite_layup(plies=[{'material':'ud_carbon_epoxy_55','angle_deg':0,"
+            "'thickness_mm':0.25}, {'material':'ud_carbon_epoxy_55','angle_deg':90,"
+            "'thickness_mm':0.25}], membrane_n_per_mm=[5,0,0], "
+            "panel={'process':'prepreg','length_mm':300,'width_mm':100,'trim_mm':10,"
+            "'flange_mm':50,'waste_fraction':0.15})\n"
+            "List every ply tool to bag. Angles are CCW from +x (length) toward +y. "
+            "Use cured thickness. Apply [x,y,xy] resultants per width in N/mm and moment_n "
+            "in N mm/mm about the midplane. Positive curvature stretches the bag side. "
+            "delta_t_c is the change from the stress-free temperature. Omitted loads are zero.\n"
+            "research_material_lookup on ud_carbon_epoxy_55, ud_eglass_epoxy_55 or "
+            "ud_aramid_epoxy_55 gives illustrative 55% fiber volume properties. For a specific "
+            "system use custom_cards keyed by a new material ID with source, condition (fiber, "
+            "architecture, resin, volume fraction, cure and environment), reinforcement "
+            "(supplier query) and mechanical {density_g_cm3,E1_mpa,E2_mpa,G12_mpa,nu12,"
+            "Xt_mpa,Xc_mpa,Yt_mpa,Yc_mpa,S12_mpa,alpha1_ppm_k,alpha2_ppm_k}. Use positive "
+            "strength magnitudes. Expansion coefficients are required for temperature changes.\n"
+            "Read both faces of each ply in local 1,2,12 axes. Utilization >=1 reaches a "
+            "maximum-stress limit. This section screen excludes delamination, buckling, "
+            "stress concentrations and progressive failure. Never use isotropic CFRP as proof.\n"
+            "Optional panel uses per-edge trim and flange beyond trim. For wet_layup or "
+            "infusion also give dry_g_m2 per ply and panel.resin (compatible mixed system "
+            "search term). Pair peak_c with tool_limit_c and tool_cte_ppm_k with tool_delta_c "
+            "to check tooling. Pass each part_search object in manufacturing.stock and supplies "
+            "to part_search. cut_polygon_mm gives [along roll,across roll] corners per ply. "
+            "Verify product datasheet, areal weight, width, cure and process "
+            "compatibility against the card before ordering. Search hits are candidates only."
+        )
     if topic in ("material", "set_material", "materials", "material_get"):
         sheet = _read_prompt("shared/cheatsheets/materials.md")
         return _MATERIAL_GUIDE + ("\n" + sheet if sheet else "")
@@ -2150,6 +2215,9 @@ def cad_guide_text(topic: str = "") -> str:
             "ordering. A board without a sibling schematic gives a position list. "
             "Chudware retains circuit and bus simulation, "
             "autorouting, placement, AI design and engineering analyses. "
+            "Recovery snapshots count toward the time budget for routing and simulation. "
+            "If status is 'running', poll get_job(job_id) until completion before "
+            "editing the board or starting the operation again. "
             "ecad_simulate defaults to netlist_source='native'; select "
             "netlist_source='kicad' for KiCad-exported SPICE models and includes "
             "with ngspice, without MNA fallback. Inspect the reported source and backend.\n"
@@ -2583,7 +2651,7 @@ def cad_guide_text(topic: str = "") -> str:
             "                                Returns cost_usd_low/mid/high, cycle_time_min.\n"
             "                                Call AFTER cam_generate so toolpaths exist.\n"
             "  request_quote(doc_path, vendor, quantity)\n"
-            "    Choose xometry or fictiv for STEP, sendcutsend or oshcut for STEP/DXF,\n"
+            "    Choose xometry or fictiv for STEP, sendcutsend or oshcut for STEP or DXF in mm,\n"
             "    oshpark, pcbway or jlcpcb for Gerber ZIP. xometry or protolabs for CNC or metal printing. Native .step+ exports to STEP. Use open_browser=True\n"
             "    only when requested. upload_handoff_required is pending, with no price.\n"
             "    The user signs in and uploads. Compare only supplied quotes for identical\n"

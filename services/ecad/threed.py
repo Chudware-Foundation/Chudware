@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from services.ecad import metadata as eng_metadata
-from services.ecad.schema import pad_world
+from services.ecad.schema import pad_local_half, pad_world
 
 # build123d / OCP are imported lazily inside functions so importing this module stays cheap and
 # OCP-free for callers that only want ``board_to_part_doc`` (no geometry kernel needed).
@@ -110,14 +110,16 @@ class BoardGeometryError(ValueError):
 
 
 def _arc_points(center, radius, a0_deg, a1_deg, segs=_ARC_SEGS):
-    """Polyline points along an arc from ``a0`` to ``a1`` (deg, CCW), inclusive of both ends."""
+    """Polyline points along an arc from ``a0`` to ``a1`` (deg), inclusive of both ends.
+
+    The sweep is signed, as the KiCad import and DRC have it: ``a1 < a0`` runs clockwise.
+    """
     cx, cy = float(center[0]), float(center[1])
     a0 = math.radians(float(a0_deg))
     a1 = math.radians(float(a1_deg))
-    # Sweep CCW; if a1 <= a0 treat as the short forward sweep.
-    if a1 <= a0:
+    if a1 == a0:  # no sweep given: a full circle
         a1 += 2 * math.pi
-    n = max(2, int(segs * (a1 - a0) / (2 * math.pi)) + 1)
+    n = max(2, int(segs * abs(a1 - a0) / (2 * math.pi)) + 1)
     return [(cx + radius * math.cos(a0 + (a1 - a0) * i / n),
              cy + radius * math.sin(a0 + (a1 - a0) * i / n)) for i in range(n + 1)]
 
@@ -433,9 +435,8 @@ def _footprint_extent(fp: dict) -> tuple[float, float]:
         # Pad extent fallback.
         for pad in fp.get("pads", []):
             px, py = float(pad["pos"][0]), float(pad["pos"][1])
-            size = pad.get("size") or [0.5, 0.5]
-            w, h = float(size[0]), float(size[1])
-            _accumulate_rect(px, py, w, h)
+            hx, hy = pad_local_half(pad)
+            _accumulate_rect(px, py, 2.0 * hx, 2.0 * hy)
         if xs:
             # margin so the proxy fully encloses the pads.
             xs = [min(xs) - _PROXY_PAD_MARGIN, max(xs) + _PROXY_PAD_MARGIN]
@@ -466,8 +467,9 @@ def _place_component(shape, fp: dict, thickness: float, zb: float):
     """Place a (kernel-local, z≥0, sitting-on-board) component shape at the footprint's world pose.
 
     Mirror/rotate/translate per ``(pos, angle, side)``. Top parts sit on the top face
-    (z = zb + thickness); bottom parts are flipped (mirrored across z) to sit under the bottom face
-    (z = zb), so their body grows in -z. Returns the world-placed shape.
+    (z = zb + thickness); bottom parts are turned over the x axis, like their pads
+    (``schema.pad_world``), to sit under the bottom face (z = zb), so their body grows in -z.
+    Returns the world-placed shape.
     """
     from build123d import Pos, Rot
 
@@ -478,7 +480,7 @@ def _place_component(shape, fp: dict, thickness: float, zb: float):
     if side == "bottom":
         # Flip the part upside-down (mirror Z about z=0) then drop it under the bottom face.
         flipped = Rot(180, 0, 0) * shape           # body now grows downward (-z)
-        placed = Pos(px, py, zb) * Rot(0, 0, -angle) * flipped
+        placed = Pos(px, py, zb) * Rot(0, 0, angle) * flipped
     else:
         placed = Pos(px, py, zb + thickness) * Rot(0, 0, angle) * shape
     return placed

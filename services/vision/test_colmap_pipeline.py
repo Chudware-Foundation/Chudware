@@ -7,7 +7,7 @@ Behaviour
 - If pycolmap IS installed: run on the bracket_fixture renders and assert all
   but one of them registered.
 
-The bracket_fixture is at corpora/reveng/bracket_fixture/ (render_*.png plus
+The bracket_fixture is at testdata/corpora/reveng/bracket_fixture/ (render_*.png plus
 camera_poses.json and ground_truth.json).  The render count is read from
 ground_truth.json so it cannot drift away from what is committed.  The test
 locates the corpus relative to the repo root via the CHUDWARE_ROOT env var
@@ -33,7 +33,7 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
-FIXTURE_DIR = _repo_root() / "corpora" / "reveng" / "bracket_fixture"
+FIXTURE_DIR = _repo_root() / "testdata" / "corpora" / "reveng" / "bracket_fixture"
 
 
 def _fixture_render_count() -> int:

@@ -1,7 +1,7 @@
 # Developer documentation
 
 Engineering conventions and subsystem notes for contributors. Start with
-[`AGENTS.md`](../../AGENTS.md) and [`ARCHITECTURE.md`](../../ARCHITECTURE.md) for the
+[`AGENTS.md`](../../AGENTS.md) and [`ARCHITECTURE.md`](../ARCHITECTURE.md) for the
 repository layout; reference material lives in [`docs/reference/`](../reference/).
 
 | Document | Covers |

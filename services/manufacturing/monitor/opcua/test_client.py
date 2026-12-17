@@ -36,7 +36,7 @@ EXPECTED_LIFECYCLE = [
     "CloseSecureChannelRequest",
 ]
 
-FIXTURES = Path(__file__).resolve().parents[4] / "fixtures" / "mfg" / "monitor" / "opcua"
+FIXTURES = Path(__file__).resolve().parents[4] / "testdata" / "fixtures" / "mfg" / "monitor" / "opcua"
 
 
 def test_handshake_session_browse_continuation_scalar_array_and_close() -> None:

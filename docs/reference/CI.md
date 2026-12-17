@@ -19,7 +19,8 @@ the complete application image through its own Fedora-based Dockerfile.
 | `macos-build.yml` | Push to `master` touching native code, manual | Builds the `macos-arm64` core preset and the host GUI (no CEF) and runs both CTest trees. Uploads nothing. |
 | `site-build.yml` | Changes under `website/` | Builds the static site. On pushes to `master` it also deploys `website/dist` to the `chudware-site` Cloudflare Pages project; pull requests only build. |
 | `release.yml` | Push of a `v*` tag, manual for an existing tag | Builds, signs and publishes a GitHub Release. See [RELEASING.md](RELEASING.md). |
-| `store-check.yml` | Called by `release.yml` for `v*-store.N` tags, manual for an existing run | Installs a signed copy of the `microsoft-store-msix` artifact on a clean `windows-2025` machine, starts and uninstalls it, and runs the Windows App Certification Kit. |
+| `store-check.yml` | Called by `release.yml` for `v*-store.N` tags, manual for an existing run | Installs a signed copy of the `microsoft-store-msix` artifact on a clean `windows-2025` machine, starts it, checks that the first start downloads and sets up the copilot runtime and every helper program by itself (about 3 GB, 11.4 GB on disk; a user can pause it from the status bar), uninstalls it, and runs the Windows App Certification Kit. |
+| `installer-check.yml` | Manual, for a release run with a `release-windows` artifact | Clicks through `Setup.exe` (also as a standard user whose name has a space) and installs the MSI on clean `windows-2025` machines. Checks that the copilot runtime and every helper program are set up before the installer finishes, that the app and its engine start, that the installed programs build a part and run a solver, and that uninstalling removes the app. A silent `Setup.exe`, which the in-app updater uses, must leave the helper programs to the app, which must start on them. |
 | `self-host.yml` | Pull request or push to `master` that changes anything outside `website/`, push of a `v*` tag excluding `v*-store.*`, manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
 The Windows native and Python jobs build the core independently. The native
@@ -32,6 +33,18 @@ On `master` the gates do not cancel a run in progress. GitHub keeps one waiting
 run per workflow and replaces it when a newer push arrives, so a burst of pushes
 costs two runs, the one in progress and the newest. Pull-request runs are
 cancelled by a newer push to the same pull request.
+
+A maintainer can put the `ci-light` label on a pull request whose change cannot
+affect a build or a test, such as a typo in a document, a screenshot, a comment or a
+workflow that only runs by hand, or on a pull request whose exact code another pull
+request is already testing (a stacked pull request below the top of its stack, or one
+batched with others). Its next run skips the Linux gate, the three Windows gate jobs and
+the browser image build; `fast-gate` still runs. The label is read when a run starts, so
+put it on before pushing, or cancel the runs already going. Every push to `master` still
+runs the full gates, so a mistake is caught there. To give a labelled pull request a
+full run, remove the label and push, or start the gates by hand on its branch
+(`gh workflow run linux-gate.yml --ref <branch>`, and the same for `windows-gate.yml`
+and `self-host.yml`).
 
 Strict mode makes `gate.sh` fail instead of skipping when a toolchain is missing.
 The Linux workflow sets `CHUDWARE_RUN_MODELING=full` to run the modeling
@@ -63,17 +76,33 @@ tool required by the updater HTTPS regression fixture; its libraries alone
 are insufficient. The `gate` profile also installs the RPM and Debian inspection
 tools exercised by the packaging suite.
 
+### Test parallelism
+
+The Linux gate sets `CTEST_PARALLEL_LEVEL` to the runner's available CPU
+count for `gate.sh`, matching the existing pytest worker count. The gate
+still runs one suite at a time. CTest can overlap independent tests within
+each suite and respects `RUN_SERIAL`.
+
+Both Windows core CTest runs allow two tests at a time. CTest still runs
+`RUN_SERIAL` tests alone. The suites job also installs the same pytest-xdist
+and execnet versions as Linux. `test_lite.py` uses the two-worker limit for
+multi-file units and keeps each file on one worker. Single files still run
+in-process. Each MCP worker starts a private daemon.
+
 ### Compiler cache
 
 The core and host CMake projects compile through ccache whenever it is
 installed (`core/cmake/Ccache.cmake`); MSVC targets use `/Z7`, not `/Zi`, so
 their objects are cacheable. `linux-gate.yml` restores the newest
 `linux-gate-ccache-*` entry (ccache plus Emscripten's `EM_CACHE`) before the
-gate and saves a new one after it, even when it failed; `windows-gate.yml`
-does the same with `windows-gate-ccache-*` through
-`.github/actions/windows-core-build`, where only the `windows` job saves.
-Caches saved on `master` seed pull requests. A push then recompiles only what
-it changed.
+gate and saves a new one after it, even when it failed.
+
+Both Windows build jobs restore `windows-gate-ccache-*` through
+`.github/actions/windows-core-build`. Only the native `windows` job on
+`master` saves a new archive, including after a build failure. This keeps
+multi-gigabyte PR copies from evicting the shared caches. A subsequent
+push to a PR rebuilds its own changes against the latest available master
+cache.
 
 ### ONNX Runtime archive
 
@@ -153,7 +182,7 @@ Run the full Linux gate in a private testbox snapshot:
 scripts/testbox.py --gate
 ```
 
-See [Running tests](../../CONTRIBUTING.md#running-tests) for host selection and
+See [Running tests](../../.github/CONTRIBUTING.md#running-tests) for host selection and
 suite runs. The testbox image and available SDKs can differ from CI: CI also
 installs emsdk 6.0.3 and the CEF SDK and enables strict mode. Missing toolchains
 can therefore cause local gate stages to skip rather than reproduce CI exactly.

@@ -439,6 +439,11 @@
     "right": "manage",
     "scope": "workspace"
   },
+  "composite_layup": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "config_activate": {
     "cell": "allow",
     "right": "write",
@@ -2945,6 +2950,11 @@
     "scope": "actor"
   },
   "sim_run_buckling": {
+    "cell": "allow",
+    "right": "run",
+    "scope": "actor"
+  },
+  "sim_run_composite": {
     "cell": "allow",
     "right": "run",
     "scope": "actor"

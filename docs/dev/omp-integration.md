@@ -2,7 +2,7 @@
 
 Online turns use the official [Oh My Pi](https://github.com/can1357/oh-my-pi) (OMP) runtime and its `omp_rpc` Python client, not a fork or a second provider loop. Chudware does not ship, pin or sign the omp binary: it runs the user's official install and keeps it current with omp's own updater. `requirements.txt` pins the `omp_rpc` SDK source archive, which is forward-compatible (frames it does not model arrive as `UnknownNotification`).
 
-Runtime discovery (`services/agent/omp_runtime.py`) checks an explicit binary or `CHUDWARE_OMP_BIN` (a pin: never installed or updated), then omp's official install location (`PI_INSTALL_DIR`, else `%LOCALAPPDATA%\omp\omp.exe` / `~/.local/bin/omp`), then `omp` on PATH. When none exists and the user asks for it (the onboarding page's install button, or connecting a provider), Chudware installs the latest stable omp exactly as omp's installer does: from omp's build service, checked against its published sha256, at the official location. An install older than `MIN_VERSION` (the oldest release whose extension API, template syntax and RPC protocol Chudware supports) is updated with `omp update` before use; otherwise Chudware runs `omp update` in the background at most every six hours (omp's own interval), because omp's `update.auto` only runs from its interactive TUI, never in `--mode rpc`. Cells never install or update. Start-up and catalog calls never install it. The GUI's onboarding page offers setup through the `omp_runtime_status` worker method and shows the download; `omp_login`, `omp_set_key` and `omp_test_connection` wait for a usable omp first and refuse with `omp_unavailable` plus the manual install route otherwise (`contracts/worker_rpc.md`). `python -m services.agent.omp_runtime {path,install,ensure}` exposes the same steps to CI and images. The trusted extension and prompt template ship in the payload beside the executable, with the installed source module as the development fallback. Because omp updates itself, `.github/workflows/omp-compat.yml` runs the real-binary extension tests against the latest omp daily; raise `MIN_VERSION` when a port needs a newer omp.
+Runtime discovery (`services/agent/omp_runtime.py`) checks an explicit binary or `CHUDWARE_OMP_BIN` (a pin: never installed or updated), then omp's official install location (`PI_INSTALL_DIR`, else `%LOCALAPPDATA%\omp\omp.exe` / `~/.local/bin/omp`), then `omp` on PATH. When none exists and the user asks for it (the onboarding page's install button, or connecting a provider), or first-use setup runs (`omp_runtime.prepare()`: the Windows installers, and the packaged worker's background setup, which is how the Microsoft Store version installs it, automatically at first launch), Chudware installs the latest stable omp exactly as omp's installer does: from omp's build service, checked against its published sha256, at the official location. An install older than `MIN_VERSION` (the oldest release whose extension API, template syntax and RPC protocol Chudware supports) is updated with `omp update` before use; otherwise Chudware runs `omp update` in the background at most every six hours (omp's own interval), because omp's `update.auto` only runs from its interactive TUI, never in `--mode rpc`. Cells never install or update. Other start-up and catalog calls never install it. The GUI's onboarding page offers setup through the `omp_runtime_status` worker method and shows the download; `omp_login`, `omp_set_key` and `omp_test_connection` wait for a usable omp first and refuse with `omp_unavailable` plus the manual install route otherwise (`contracts/worker_rpc.md`). `python -m services.agent.omp_runtime {path,install,ensure}` exposes the same steps to CI and images. The trusted extension and prompt template ship in the payload beside the executable, with the installed source module as the development fallback. Because omp updates itself, `.github/workflows/omp-compat.yml` runs the real-binary extension tests against the latest omp daily; raise `MIN_VERSION` when a port needs a newer omp.
 
 OMP owns provider authentication, model metadata, session journals, nested agents, memory and compaction. Chudware owns the workspace, CAD registry, document operations, policy, roles, missions, approvals and event presentation. Online tool-internal helpers use `services/agent/providers/omp_provider.py` and `OmpSessionHost.complete_text` with scoped settings and cancellation. The experimental browser deployment has no provider credential route to tenant cells; do not mistake provider setup discovery for a usable online model there. The one exception is a public-demo container (`CHUDWARE_WEB_DEMO=1`, see [web/README.md](../../web/README.md#public-demo-mode)): its actor sandboxes reach only a fixed loopback lane to the front door's model allowlist (free OpenRouter models under the `openrouter` provider over `openai-completions`, capped Claude 5.5 models under the `anthropic` provider over `anthropic-messages`; `services/agent/demo_lane.py`), with a placeholder key and a private `models.yml`; key management and the model probe are refused in every cell.
 
@@ -71,6 +71,11 @@ Each conversation remains owned by its worker; transfer requires release of the 
 
 Idle-runtime release, explicit close, and eviction keep a closing session
 registered until its process has actually stopped and flushed the journal.
+Proof of that is the runtime reaped with its process group empty, not the SDK's
+`stop()` returning: `stop()` can stay blocked closing a pipe after the runtime is
+gone. `_teardown_client` waits 3 s for `stop()`, then kills the group itself and
+reports a teardown failure only when the runtime is still there 5 s after that kill
+(uninterruptible I/O). Host shutdown stops every runtime even when one of them fails.
 A concurrent or repeated release refuses `session_busy`; a timed-out or failed
 teardown is not proof that another worker may resume the same file. Stop is
 also honored while a turn or maintenance request waits for a worker or a
@@ -80,7 +85,7 @@ It prevents that request from starting without cancelling unrelated work.
 Cell gateways broadcast an actor's agent events to its gateway connections, never to
 its sandboxed workers' connections: those are request/response clients that read only
 while awaiting a reply, so a streamed turn would fill one until hostd's write timeout
-dropped it ("event delivery failed ... disconnecting for re-sync") and the worker's next
+or event backlog limit dropped it ("event delivery failed ... disconnecting for re-sync") and the worker's next
 call, typically the end-of-turn `doc_list`, met a broken pipe. Each GUI
 turn socket accepts only its own already-issued run handle; the GUI does not
 also render the duplicate delivered to its primary event socket. Worker-mapped
@@ -216,7 +221,7 @@ with `todo` in `--tools`), and Encourage adds `todo.eager: preferred`, Require
 after compaction). Like the memory backend, a change applies when the chat's process
 next starts.
 
-Registration and activation are separate. The full authorized CAD catalog remains registered, but only the core/meta bootstrap and explicitly enabled categories are initially active. Inactive tools must appear in neither provider tool schemas nor the system prompt's `# Tool Commands` catalog. Merely marking a tool discoverable is insufficient: OMP lists mounted tools in that catalog. `enable_tools` republishes the active subset and waits for the calling root or child factory to apply the new generation before returning; tool availability must not depend on a later frame or another agent's refresh.
+Registration and activation are separate. The full authorized CAD catalog remains registered, but only the core/meta bootstrap and explicitly enabled categories are initially active. The online main chat's bootstrap also holds the everyday modelling loop (`tool_categories.MAIN_CHAT_MODELING_TOOLS`: create, import, `add_features`, save, `render_part`/`render_sketch`, measure, query and health checks, job waits) as direct provider tools, because a tool loaded later needs an `enable_tools` round trip and then runs as a `bash` command whose schema the model reads only through `--help`; other domains still load on request. Inactive tools must appear in neither provider tool schemas nor the system prompt's `# Tool Commands` catalog. Merely marking a tool discoverable is insufficient: OMP lists mounted tools in that catalog. `enable_tools` republishes the active subset and waits for the calling root or child factory to apply the new generation before returning; tool availability must not depend on a later frame or another agent's refresh.
 
 The bridge retains each CAD tool's original runtime presentation across root
 and child factories. Tools initially inactive, or registered after startup,
@@ -354,7 +359,11 @@ cache lifetime, but accumulated idle time and provider policy still matter; an e
 reconstruct thought history to claim a guaranteed cache hit.
 
 Eval's `await tool.<name>(args)` returns `{text, details}`; `details` is already decoded: JSON objects/arrays remain structured,
-while `cad_guide` and `cad_skill` remain plain strings. The shared `edit-part` helper
+while `cad_guide` and `cad_skill` remain plain strings. From OMP 19.7 the result also has `images`, and the
+runtime attaches every bridged call's image blocks to the cell result, so a render reaches the
+model the same whether the tool was called directly, as a `bash` tool command or through Eval
+(`test_official_omp_gives_the_model_a_tools_image_on_every_call_path` reads this out of the next
+provider request). The shared `edit-part` helper
 loads structured `_truncated.full_result` JSON before checking `ok` or consuming fields;
 a spill is not a failed operation. Missing recovery files require a narrower read, never
 replaying an already-applied mutation. Plain-text spills retain their explicit recovery
@@ -382,6 +391,23 @@ are counted on the owner and in the turn receipt, whose jump opens the owners ab
 Eval's start (`status` phase `tool`) creates its running row, which its final `agent.tool_call`
 updates in place, so bridged calls nest under it while it runs.
 Copy/export still lists every row. `CHUDWARE_SHOT=toolnest` renders the nesting headlessly.
+
+The transcript shows every image a tool result put in front of the model, at the row of the
+call that produced it. `omp_events._tool_end` lists a CAD payload's image references and also
+writes out the image blocks a runtime tool attached with no path (`read` of an image file, a
+screenshot), so `agent.tool_call.artifacts` covers both; events carry paths, never bytes. Each
+image also gets a bounded copy under `<data>/cache/agent_images/<conversation>/`
+(`tool_images.transcript_copy`, `thumb_path`), which the 7-day render-cache prune leaves alone
+and the GUI deletes with the conversation, so a reopened chat still shows what the model saw.
+A reference with no image block in the result (`delivered: false`) draws a "not shown to the
+model" chip, and `artifacts_omitted` a "+N more" line. An image is listed once: a `bash` row
+skips what its `:cmd:<n>` rows list, and an `eval` row skips the blocks OMP re-attaches for its
+bridged calls. `feed.cpp` keeps the extra fields in a `\x1eIMG\x1e` trailer between the caption
+and `\x1eART\x1e` (`copilot_internal.h`). A thumbnail opens the viewer on click, and a closed
+Eval row or sub-agent card shows the latest four images of the calls nested under it, so
+nothing the model looked at needs a row opened. Settings → "Show renders inline" turns all of
+it off. `CHUDWARE_SHOT=toolnest` checks and captures each case. Contract:
+[agent events](../../contracts/agent_events.md#tool-row-images-the-model-was-shown-append-only-2026-12-16).
 
 A task sub-agent's `sub_run` card also carries its own run totals, which Main's context meter
 never shows. `omp_events._subagent_frame` maps OMP's `AgentProgress` (`subagent_progress`) onto
@@ -413,13 +439,27 @@ server unable to accept anything, including the extension's poll for that very c
 it also starves every other agent's calls. Keep such work off the GIL (array operations
 that release it, no per-vertex Python objects, no `np.unique(axis=...)` on mesh tables);
 `render_part`'s `shot_planner._edge_faces` held it for 7-10 s on a 2.6M-vertex assembly and
-surfaced as `bridge timeout` on the render and on an unrelated render queued behind it. The
-extension gives a poll for a running call a 60 s wait (other bridge requests keep 5 s), never
-times one out and re-sends it (the server still executes an abandoned poll, which drains
-updates and drops a finished call), stops waiting on Stop, and sends `tool_cancel` when a
-poll fails so an abandoned call cannot keep running unowned. A dead worker still fails at
-once (`bridge unavailable`). `test_omp_bridge_gil.py` runs the real extension under Bun
-against a bridge whose tool pins the GIL; `test_shot_planner_edge_faces.py` pins the
-array implementation against the previous per-vertex one.
+surfaced as `bridge timeout` on the render and on an unrelated render queued behind it.
+
+A CAD call is `tool_start`, then `tool_poll` until done, each request on its own connection.
+The bridge holds a poll open until the call finishes, reports progress or is cancelled, for
+at most 5 s (`_POLL_WAIT_SECONDS`), so the result reaches the agent when the tool finishes
+and not at the next 100 ms tick. Such a reply carries `long_poll: true` and the extension
+polls again at once; it still waits 100 ms after a reply with progress (a chatty tool
+cannot spin the loop) or without the flag. At most half of the bridge's 32 connections may
+hold a poll: further polls, and polls for a cancelled call, answer at once without the flag,
+so `tool_start`, `tool_cancel` and controls always find a free connection. The bridge's
+`ControlServer` gives its handlers 65 s (`handler_timeout`) instead of the 2 s client
+timeout, because a tool that pins the GIL stalls the handler holding its poll as well.
+
+The extension gives a poll for a running call a 60 s wait (other bridge requests keep 5 s),
+never times one out and re-sends it (the server still executes an abandoned poll, which
+drains updates and drops a finished call), stops waiting on Stop, and sends `tool_cancel`
+when a poll fails so an abandoned call cannot keep running unowned. A dead worker still
+fails at once (`bridge unavailable`, or `bridge closed` when it dies under a held poll).
+`test_omp_bridge.py` covers the held poll over the real transport, including a tool that
+pins the GIL; `test_omp_bridge_gil.py` runs the real extension under Bun against such a
+bridge; `test_shot_planner_edge_faces.py` pins the array implementation against the
+previous per-vertex one.
 
 The fork-only speech-to-text, repair and duplicate compaction endpoints are removed; no compatibility stubs or substitute RPC commands are promised. The official client and extension APIs are the boundary. See [worker RPC](../../contracts/worker_rpc.md) and [agent events](../../contracts/agent_events.md) for versioned contracts and [engineering notes](engineering-notes.md) for worker and persistence invariants.

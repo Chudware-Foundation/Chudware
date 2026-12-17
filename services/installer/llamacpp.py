@@ -105,7 +105,7 @@ def _candidate_bundle_dirs() -> list[Path]:
         REPO / "llamacpp",
         REPO.parent / "llamacpp",
         REPO / "third_party" / "llamacpp",
-        REPO / "vendor" / "llamacpp",
+        REPO / "extern" / "llamacpp",
         Path(sys.executable).resolve().parent / "llamacpp",
         Path(sys.executable).resolve().parent.parent / "llamacpp",
         Path.cwd() / "llamacpp",
@@ -137,6 +137,10 @@ def find_server(root: Path | None = None, *, prefer_cuda: bool | None = None) ->
             p = d / name
             if p.exists():
                 return p
+    if root is None or root == APP_LLAMA:
+        from services.installer.tool_setup import managed
+
+        return managed("llama-cpp", "llama-server.exe")
     return None
 
 

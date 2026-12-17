@@ -11,9 +11,13 @@ Pass/fail state is whatever the latest CI run reports — this page records no p
 ## 0. Checkout portability
 
 All Python packages and fixture corpora are referenced by their canonical
-`services/...` and `corpora/...` paths. The repository has no committed symlinks,
+`services/...` and `testdata/corpora/...` paths. The repository has no committed symlinks,
 so a default unelevated Windows checkout needs no Developer Mode, junction setup,
 or `core.symlinks` override.
+
+The managed Git dependency checkout enables long paths for that command only. This
+lets Git extract deeply nested test files under `build/windows-occt/_deps` without
+changing your Git settings.
 
 ## 1. Toolchain
 

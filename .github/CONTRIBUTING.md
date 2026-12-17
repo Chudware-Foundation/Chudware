@@ -37,28 +37,28 @@ The exception never permits attribution.
 
 All changes, including those written by AI agents, go through a reviewed pull request rather than
 a direct push to `master`. Agents also follow
-[Submitting changes](AGENTS.md#submitting-changes), which covers branches, worktrees and where
+[Submitting changes](../AGENTS.md#submitting-changes), which covers branches, worktrees and where
 screenshots go.
 
 ## Development setup
 
-Follow [Building from source](README.md#building-from-source) to create the Python service
+Follow [Building from source](../README.md#building-from-source) to create the Python service
 environment (`.venv-mcp`) and build the native targets. Requirements in short: CMake 3.24+,
 Ninja, a C++20 toolchain (GCC/Clang on Linux, AppleClang on macOS, Visual Studio 2022 on
 Windows), OCCT 7.9, and Python 3.13 (3.12 also works). C++17 is the baseline; the mesh,
 manufacturing, twin, and print layers require C++20. CUDA is an optional LBM backend
 (`CHUDWARE_WITH_CUDA`, default OFF). Windows specifics are in
-[docs/reference/BUILD_WINDOWS.md](docs/reference/BUILD_WINDOWS.md).
+[docs/reference/BUILD_WINDOWS.md](../docs/reference/BUILD_WINDOWS.md).
 
-For browser work, start with [web/README.md](web/README.md). The Compose path builds
+For browser work, start with [web/README.md](../web/README.md). The Compose path builds
 the browser bundle, native engine and non-AI Python workers without the optional
 online-agent SDK/runtime. Native provisioning uses the SHA-256-pinned SDK source
 archive in `requirements.txt`. The [Oh My Pi](https://github.com/can1357/oh-my-pi) runtime
 itself is not vendored: Chudware uses the user's official `omp` install, installs it from
 omp's build service when missing (`python -m services.agent.omp_runtime install`) and keeps
 it current with `omp update`; `CHUDWARE_OMP_BIN` pins an exact binary. See
-[runtime setup](README.md#optional-online-agent-setup) and the
-[integration boundary](docs/dev/omp-integration.md).
+[runtime setup](../README.md#optional-online-agent-setup) and the
+[integration boundary](../docs/dev/omp-integration.md).
 
 Enable the repository's pre-commit hook once per clone:
 
@@ -126,12 +126,12 @@ requires POSIX facilities and does not run directly under native Windows Python.
 Windows has its own release row: the `windows-gate` workflow builds the
 `windows-occt` engine and the host GUI, runs `scripts/test_lite.py --suite` natively
 against that engine and runs both CTest trees (see the
-[Windows guide](docs/reference/BUILD_WINDOWS.md)).
+[Windows guide](../docs/reference/BUILD_WINDOWS.md)).
 
 `scripts/testbox.py --gate` runs the authoritative full Linux gate, including source
 audits, core tests by suite, GUI and runtime builds, Python suites and screenshot
 smokes. Missing toolchains cause SKIPs; CI enables strict mode to make them fatal.
-See the [CI workflow map](docs/reference/CI.md) for CI-specific coverage.
+See the [CI workflow map](../docs/reference/CI.md) for CI-specific coverage.
 
 For source-only audits without a native build, run `.venv-mcp/bin/python
 scripts/check.py` using the provisioned service environment; `CHECK_PYTHON` selects
@@ -163,10 +163,10 @@ Other checks:
     For proxy changes, check
     unauthenticated HTTP and WebSocket denial, authenticated access to every route,
     same-origin enforcement, allowed hosts, and COOP/COEP headers. See the web guide's
-    [health and troubleshooting](web/README.md#health-logs-and-troubleshooting).
+    [health and troubleshooting](../web/README.md#health-logs-and-troubleshooting).
 
 Continuous integration runs the same checks on every pull request; see
-[docs/reference/CI.md](docs/reference/CI.md).
+[docs/reference/CI.md](../docs/reference/CI.md).
 
 ## Code guidelines
 
@@ -176,7 +176,7 @@ Continuous integration runs the same checks on every pull request; see
   `services/` is for the MCP server, the agent host and policy, and helpers with no C++
   counterpart.
 - **Contracts first.** Interfaces between components are frozen in
-  [contracts/](contracts/README.md). A new module ships its contract in the same change; a
+  [contracts/](../contracts/README.md). A new module ships its contract in the same change; a
   change to a frozen section bumps its version as described in `contracts/README.md`.
 - **Keep the MCP surface consistent.** A change to an agent-facing tool, prompt, or
   workflow updates the server instructions in `services/mcp/server.py` and the matching
@@ -189,14 +189,14 @@ Continuous integration runs the same checks on every pull request; see
 - **GUI code** lives in `host/`, the single GUI source tree for the native and WASM builds.
   Platform-specific behavior belongs behind build conditionals in the existing seams, not
   in a second GUI. Sizing and theming go through the shared metrics and theme tokens.
-- Subsystem conventions and invariants are collected in [docs/dev/](docs/dev/README.md);
+- Subsystem conventions and invariants are collected in [docs/dev/](../docs/dev/README.md);
   some directories also carry a local `AGENTS.md` with notes for that subsystem.
 
 ## Dependencies and licensing
 
-The authoritative dependency ledger is [contracts/licenses.md](contracts/licenses.md); open
-compliance items are tracked in [contracts/license_debt.md](contracts/license_debt.md), and
-the notices that ship with the app are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The authoritative dependency ledger is [contracts/licenses.md](../contracts/licenses.md); open
+compliance items are tracked in [contracts/license_debt.md](../contracts/license_debt.md), and
+the notices that ship with the app are in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 - **Ledger row before use.** Every new dependency (vendored code, Python package, CMake
   fetch, external binary, or model weights) gets a ledger row with its SPDX license, role,
@@ -205,11 +205,12 @@ the notices that ship with the app are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_N
 - **In-process only when license-compatible.** Linked or imported dependencies must be
   permissively licensed, or LGPL linked dynamically (as for OCCT).
 - **Copyleft tools stay out of process.** GPL and AGPL tools run as separate programs and
-  are never linked, imported in-process, or copied into the source tree. Releases ship them
-  as separate, unmodified programs with their license text and corresponding source.
-- **Releases are one-click and complete.** Every installer carries what its features need,
-  so users never have to find a dependency. See
-  [Releases](AGENTS.md#releases-one-click-install-everything-included).
+  are never linked, imported in-process, or copied into the source tree. Setup downloads
+  them, unmodified, from their own projects.
+- **Releases are one-click and complete.** Setup finishes during the install, and users never
+  have to find a dependency. A new outside program goes into
+  `services/installer/tools.lock.json` in the same change; CI checks it. See
+  [Releases](../AGENTS.md#releases-one-click-install-everything-included).
 - **Excluded stays excluded.** A dependency the ledger marks excluded is not used.
 
 If a dependency's license is unclear, raise it in the pull request before relying on it.
@@ -221,5 +222,5 @@ code derived from such material.
 
 ## License of contributions
 
-Chudware is licensed under the [MIT License](LICENSE). By submitting a contribution, you
+Chudware is licensed under the [MIT License](../LICENSE). By submitting a contribution, you
 agree that it is licensed under the same terms and that you have the right to submit it.

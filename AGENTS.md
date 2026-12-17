@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI coding agents working in this repository. Human contributors should start
-with [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md); everything here applies
+with [README.md](README.md) and [CONTRIBUTING.md](.github/CONTRIBUTING.md); everything here applies
 to them too.
 
 ## Project overview
@@ -21,7 +21,7 @@ drawings, sheet metal, CAM, ECAD/firmware, FEA/CFD, and sourcing.
   agent turns run in the official OMP runtime (`omp --mode rpc`), hosted by
   `services/agent/omp_host.py`; `core/agent/` holds only provider/auth/http/config helpers.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) for components and data flow,
+Read [ARCHITECTURE.md](docs/ARCHITECTURE.md) for components and data flow,
 [contracts/](contracts/README.md) for the frozen interface seams, and
 [docs/dev/](docs/dev/README.md) for subsystem conventions and invariants.
 
@@ -33,13 +33,13 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for components and data flow,
 | `host/` | GUI (native + WASM): ribbon, feature tree, property panels, sketcher, copilot chat (`host/src/ui/`), OpenGL renderer (`host/src/render/`) |
 | `services/` | C++ routing/IPC seam (`worker/`, `ipc/`, compiled into `host/`); Python: `worker_main.py`, `agent/` (OMP session host, host tools, roles/missions), `mcp/` (MCP server), `installer/`, domain helpers (`ecad/`, `sim/`, `structural/`, `piping/`, `formats/`, `plm/`, …). Imports use `services.*` names |
 | `contracts/` | Frozen, append-only interface contracts |
-| `corpora/`, `fixtures/`, `samples/` | Test fixtures (canonical `corpora/...` paths) and sample parts |
+| `testdata/` | Test inputs: `corpora/` (canonical `testdata/corpora/...` paths), `fixtures/` (manufacturing fixtures), `samples/` (sample parts) |
 | `docs/` | Design docs, references, developer notes, generated manual (`docs/README.md` indexes it) |
 | `scripts/`, `tools/` | Gates and audits (`check.py`, `gate.sh`), build and packaging helpers, dev tools |
 | `packaging/` | Installers and release packaging |
 | `web/` | Experimental self-hosted browser app (gateway, deployment) |
 | `website/` | chudware.com promotional site (Astro) |
-| `assets/`, `vendor/`, `extern/` | Icons and fonts, pinned vendored artifacts, vendored third-party code |
+| `assets/`, `extern/` | Icons and fonts; vendored third-party code and pinned artifacts (`extern/sldprt`) |
 | `benchmarks/` | Performance and validity benchmarks |
 
 Subsystem `AGENTS.md` files exist under `services/agent/`, `services/mcp/`,
@@ -63,7 +63,7 @@ scripts/testbox.py --gate                                        # full Linux ga
   macOS building block a change. The macOS code paths stay in the tree untouched.
 - Verify a change with the suite(s) for the touched area (or `scripts/testbox.py`
   change-selected mode); run the full gate only before a release or when tracking down
-  breakage. See [Running tests](CONTRIBUTING.md#running-tests) for isolation and the
+  breakage. See [Running tests](.github/CONTRIBUTING.md#running-tests) for isolation and the
   suite list (`geom`, `sketch`, `drawing`, `assembly`, `mesh_fea`, `sim`, `topopt`,
   `cam_mfg`, `ecad`, `formats`, `agent`, `parts`, `platform`, `render`, `gui`, `infra`).
 - `build.sh` modes: `default|app|core|daemon|wasm|all|stage|clean` (see its header).
@@ -83,22 +83,30 @@ scripts/testbox.py --gate                                        # full Linux ga
 
 ## Releases: one-click install, everything included
 
-**Every installer and shipped release must work after one click, with nothing else to
-find, download or configure.** This covers the Microsoft Store package, `Setup.exe`, the
-MSI, the zip and every Linux package. Assume the user does not know what a dependency is.
+**Installing Chudware is one click, and when the installer finishes, setup is finished.**
+Nobody who installs it ever has to find, download or configure anything else. This covers
+`Setup.exe`, the MSI, the Microsoft Store package and every Linux package. Assume the user
+does not know what a dependency is.
 
-- A release carries every runtime, library, tool and data set its features use. "Install
-  X yourself" is never an acceptable answer in a shipped build.
-- A feature that needs a new external program is finished only when the release carries
-  that program and the packaged build has been tested on a clean machine without it.
-- Copyleft tools ship as separate, unmodified programs with their license text and
-  corresponding source ([contracts/licenses.md](contracts/licenses.md)). They are still
-  never linked or imported into a Chudware process.
-- If a license forbids redistribution, replace the tool with one that can ship, or have
-  the app fetch it itself from one button. Do not cut the feature.
-- Accounts, sign-ins and hardware drivers belong to the user; the app guides them there.
-
-Anything that does not meet this yet is a release gap to close, not an accepted exception.
+- The installer sets up every runtime, tool and data set the features use, unattended.
+  "Install X yourself" is never an acceptable answer in a shipped build.
+- Helper programs are pinned in `services/installer/tools.lock.json` (official URL and
+  SHA-256). `services/installer/tool_setup.py` downloads them from their own projects and
+  unpacks them into `<appdata>/Chudware/tools`. They are not part of Chudware's package and
+  are never linked or imported into a Chudware process.
+- Setup runs **during the install**. A silent install, which the in-app updater uses, leaves
+  the helper programs to the app, which sets them up in the background.
+- The Microsoft Store runs no package code while it installs, so its version does the same
+  setup by itself at the first launch, in the background and with no clicks: the copilot
+  runtime and every helper program, about 3 GB to download and 11.4 GB on disk. The status bar
+  shows it and can pause it (checked by `packaging/windows/check_store_package.ps1`).
+- A change that makes the app use a new outside program adds it to the lock file in the same
+  change. `scripts/release_tools_audit.py` (part of `scripts/check.py`) fails otherwise.
+  Its `gaps` list in `scripts/release_tools.json` is work still to do, never a permanent
+  exception.
+- If a program cannot be set up this way, use another one or build the feature in. Do not
+  hand the problem to the user, and do not cut the feature.
+- Only accounts, sign-ins and hardware drivers belong to the user; the app guides them there.
 
 ## Conventions
 
@@ -178,10 +186,10 @@ credit. Keep the existing Git author identity. Never change `git config user.*`.
 
 ## Security
 
-- Never commit secrets; configuration templates live in `config.example.json`. Do not read
+- Never commit secrets; configuration templates live in `docs/reference/config.example.json`. Do not read
   or transmit credential-bearing files such as `.env`.
 - Dependencies must be license-compatible per `contracts/licenses.md`; copyleft tools stay
   out of process.
 - CEF ships `chrome-sandbox` and related files under `host/build-linux/bin/`; packaging
   handles their permissions, so do not modify them by hand.
-- Security issues are reported privately ([SECURITY.md](SECURITY.md)).
+- Security issues are reported privately ([SECURITY.md](.github/SECURITY.md)).

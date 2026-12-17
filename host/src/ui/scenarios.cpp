@@ -44,6 +44,7 @@
 #include "../renderer.h"  // iconpipe: transparent thumbnail render + FBO readback
 #include "../render/splat_renderer.h"  // RE-28: 3DGS splat renderer
 #include "../render/mesh_reference.h"
+#include "../win_chrome.h"
 #include "cam/cam_panel.h"  // camLoadJob (CAM workspace scenario)
 #include "asm_panels.h"
 #include "camera_anim.h"
@@ -65,8 +66,10 @@
 #include "widgets/ribbon.h"
 #include "viewport_panel.h"
 #include "layout.h"  // overlayBand: demoreview Simulation-column clip check
+#include "metrics.h"
 #include "settings_modal.h"  // SettingsRoute: settings scenarios open pages/tabs by route
 #include "copilot/copilot_internal.h"  // projectchat: session store, root reconciliation, Sessions probe
+#include "copilot/image_lightbox.h"     // toolnest: the viewer a click on a tool-row image opens
 #include "ui/copilot/inline_image_refs.h"  // copilot_showcase: Sessions titles never show "[Image #N]"
 #include "ui/copilot/subrun_usage.h"  // toolnest: the sub-agent usage trailer the card renders
 #include "util/time_local.h"  // copilot_showcase: local-midnight session timestamps
@@ -2295,10 +2298,13 @@ bool dwgOpenEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, b
 // parts too), with a 30-minute open allowance for large assemblies.
 struct ExplodeShot {
     bool init = false, want = false, done = false, failed = false, viewOnly = false;
+    SceneShotInput input;
+    bool savedCollapse = false;
     int step = 0, settle = 0, captureWait = 0, shotNo = 0;
     double started = 0.0, stepStart = 0.0;
     std::string dir, capture, pendingShot;
     Vec3 center0;
+    SceneShotInput titleInput;
     nlohmann::json report;
 };
 ExplodeShot g_explode;
@@ -2373,18 +2379,85 @@ void explodeTick(AppState& st) {
     }
     case 1: {  // the assembly is active and meshed
         if (!st.docMirror.hasDoc() || !st.hasDocMesh || !idle()) return;
+        // Native buttons must stay in order, with at least File, More
+        // and a workspace selector before the caption's own hit span.
+        if (E.viewOnly && st.hitLayout && st.hitLayout->controlsLeft > 0) {
+            const auto& hit = *st.hitLayout;
+            int end = 0;
+            // File + More or four actions + project, followed by a picker or tabs.
+            const int actions = hit.spanCount - 1;
+            bool clear = actions == 3 || actions >= 6;
+            for (int i = 0; i < hit.spanCount - 1; ++i) {
+                const auto& span = hit.spans[i];
+                clear = clear && end <= span.x0 && span.x0 < span.x1 && span.x1 <= hit.controlsLeft;
+                end = span.x1;
+            }
+            if (!check("title_actions_before_caption", clear,
+                       {{"actions", hit.spanCount - 1}, {"end", end}, {"caption", hit.controlsLeft}})) return;
+        }
         st.yaw = 35.0f; st.pitch = 24.0f;
         E.center0 = r.modelCenter();
         E.report["center_collapsed"] = centerJson();
         shoot("collapsed");
-        next(E.viewOnly ? 90 : 2);
+        // The compact menu has exactly three native actions and a caption.
+        const bool picker = st.hitLayout && st.hitLayout->controlsLeft > 0 && st.hitLayout->spanCount == 4;
+        next(!E.viewOnly ? 2 : (picker ? 94 : 90));
         return;
     }
-    case 90:  // docview: the collapsed capture is the whole run
+    case 94: case 96: {
+        const auto& hit = *st.hitLayout;
+        const ImVec2 origin = ImGui::GetMainViewport()->Pos;
+        const auto& chip = hit.spans[E.step == 94 ? 2 : 1];
+        if (!E.titleInput.click({origin.x + (chip.x0 + chip.x1) * 0.5f,
+                                 origin.y + hit.titleBarHeight * 0.5f})) return;
+        if (!check(E.step == 94 ? "open_workspace_menu" : "open_more_menu", ImGui::IsPopupOpen(nullptr,
+                   ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel), {})) return;
+        next(E.step + 1);
+        return;
+    }
+    case 95: case 97: {
+        if (!E.titleInput.key(ImGuiKey_Escape)) return;
+        if (!check(E.step == 95 ? "close_workspace_menu" : "close_more_menu", !ImGui::IsPopupOpen(nullptr,
+                   ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel), {})) return;
+        next(E.step == 95 ? 96 : 90);
+        return;
+    }
+    case 90: {  // docview: check the unobstructed viewport after capture
+        const float left = ui::overlayColumnEdge(0), right = ui::overlayColumnEdge(1);
+        if (st.activeWorkspace == AppState::Workspace::Model && left >= 0.0f &&
+            right - left > 2.0f * ui::metrics::viewportGutter()) {
+            ImVec2 lo, hi;
+            const bool framed = ui::viewportClearRect(lo, hi) && lo.x >= left && hi.x <= right;
+            if (!check("model_between_columns", framed,
+                       {{"left", left}, {"right", right}, {"view", {lo.x, hi.x}}})) return;
+        }
+        const auto* chat = ImGui::FindWindowByName("Copilot###AI");
+        if (chat && chat->Active && chat->Size.x < ui::metrics::dockRightMin() &&
+            chat->Size.x == chat->Size.y) {
+            E.savedCollapse = st.settings.copilotCollapsed;
+            next(91);
+        } else next(93);
+        return;
+    }
+    case 91: case 92: {
+        const auto* chat = ImGui::FindWindowByName("Copilot###AI");
+        if (!chat) { explodeFail("missing_chat", {}); return; }
+        const ImVec2 p(chat->Pos.x + chat->Size.x - ui::metrics::px(18.0f),
+                       chat->Pos.y + ui::metrics::px(16.0f));
+        if (!E.input.click(p)) return;
+        const bool open = chat->Size.x >= ui::metrics::dockRightMin();
+        if (!check(E.step == 91 ? "expand_chat" : "restore_canvas",
+                   open == (E.step == 91) && E.savedCollapse == st.settings.copilotCollapsed,
+                   {{"width", chat->Size.x}, {"height", chat->Size.y}})) return;
+        next(E.step + 1);
+        return;
+    }
+    case 93: {
         E.report["feature_status"] = st.docMirror.featureStatus();
         E.report["ok"] = true;
         E.done = true;
         return;
+    }
     case 2:
         ap.handleCommand(st, "asm_explode");
         next(3);
@@ -3799,15 +3872,24 @@ bool steerStatusEndFrame(AppState& st, int dw, int dh, const char* screenshotPat
 //                    between provider retries: "waiting on provider retry" beside its totals.
 // Every sub-agent card's second line is its own requests / context / spend / model, from the
 // progress frames (services/agent/omp_events.py::_subagent_usage).
+// The images the agent was shown are part of the same captures: a render under the Main call that
+// returned it, a call whose image the model was sent only the path of ("not shown to the model"),
+// one whose file is gone and shows the copy kept with the conversation, "+3 more" for what the
+// event left out, and, closed, the Harness card and Main's Eval showing the latest images of the
+// calls nested under them (00 is the head of the turn, 01 its tail). 01b is the viewer a click on
+// the first render opens.
 // Captures + toolnest_report.json land in scratch/toolnest_shots; a failed check exits non-zero.
 struct ToolNestShot {
     bool init = false, want = false, done = false, failed = false;
-    int step = 0, settle = 0;
+    int step = 0, settle = 0, waited = 0;
     double started = 0.0;
-    std::string dir, capture, queued;
+    std::string dir, capture, queued, render;
+    SceneShotInput input;
     nlohmann::json report;
 };
 ToolNestShot g_toolNest;
+bool cscWriteRenderPng(const std::string& path, int w, int h, int variant);
+bool cscChatWheel(bool top);
 
 bool toolNestCheck(const std::string& name, bool ok, const nlohmann::json& evidence) {
     auto& P = g_toolNest;
@@ -3841,11 +3923,28 @@ void toolNestSeed(AppState& st) {
     st.chat.push_back(std::move(turn));
     ChatMsg& A = st.chat.back();
     int seq = 0;
+    // The images the calls returned, as files: the producer sends paths, never pixels.
+    const std::string imageDir = g_toolNest.dir + "/images";
+    std::error_code imageEc;
+    std::filesystem::create_directories(imageDir, imageEc);
+    const auto png = [&](const std::string& name, int variant) {
+        const std::string path = imageDir + "/" + name + ".png";
+        cscWriteRenderPng(path, 320, 240, variant);
+        return path;
+    };
+    const auto image = [](const std::string& path) {
+        return nlohmann::json{{"path", path}, {"kind", "image"}};
+    };
+    const auto shot = [&](const std::string& name, int variant) {
+        return nlohmann::json{{"artifacts", nlohmann::json::array({image(png(name, variant))})}};
+    };
     const auto call = [&](const std::string& id, const char* tool, const std::string& target, bool ok,
-                          const char* parent, const char* agent, const char* args = "{}") {
+                          const char* parent, const char* agent, const char* args = "{}",
+                          const nlohmann::json& extra = nlohmann::json()) {
         nlohmann::json ev = {{"id", id}, {"tool_name", tool}, {"target", target},
                              {"args_preview", args}, {"latency_ms", 120 + 37 * (seq++ % 11)},
                              {"ok", ok}};
+        if (extra.is_object()) ev.update(extra);
         if (!ok) {
             const std::string name = tool;
             ev["error_preview"] =
@@ -3860,6 +3959,20 @@ void toolNestSeed(AppState& st) {
     };
     const std::string purpose = "Harness: replace the hand-modelled harness with a real wiring study";
     call("m-read", "read", "PLAN.md", true, "", "");
+    // A render Main asked for itself: the picture under the row, its caption beside it.
+    g_toolNest.render = png("belly_iso", 0);
+    call("m-render", "render_part", "belly bracket", true, "", "", "{\"view\": \"iso\"}",
+         {{"artifacts", nlohmann::json::array({image(g_toolNest.render)})},
+          {"image_caption", "Isometric view of the belly bracket: four mounting holes, one pocket."}});
+    // Two of five views listed: the first reached the model as a path only, the second's file is
+    // gone and the row shows the copy kept with the conversation. Three more were not listed.
+    nlohmann::json pathOnly = image(png("belly_front", 1));
+    pathOnly["delivered"] = false;
+    nlohmann::json pruned = image(imageDir + "/belly_section_pruned.png");
+    pruned["thumb_path"] = png("belly_section_copy", 1);
+    call("m-views", "render_views", "belly bracket", true, "", "", "{\"views\": 5}",
+         {{"artifacts", nlohmann::json::array({pathOnly, pruned})}, {"artifacts_omitted", 3},
+          {"image_caption", "Front and section views of the belly bracket."}});
     // The card's run totals, as the producer maps AgentProgress onto sub_run: lifecycle frames carry
     // none, each progress frame the latest of every value (retry_state only while the sub-agent
     // sleeps between provider retries).
@@ -3879,13 +3992,16 @@ void toolNestSeed(AppState& st) {
                                    "harness_route", "harness_check"};
     for (int i = 0; i < 30; ++i)
         call("h-" + std::to_string(i), kDirect[i % 5], "belly harness " + std::to_string(i),
-             i % 11 != 7, "task-1", "Harness");
+             i % 11 != 7, "task-1", "Harness", "{}",
+             i == 3 ? shot("harness_direct", 0) : nlohmann::json());
     progress(96, 3100000, 212000, 3.94, 130000,
              {{"attempt", 2}, {"max_attempts", 5}, {"delay_ms", 8000}, {"error", "429 rate limited"}});
     const char* const kBridged[] = {"harness_add_connector", "harness_add_wire", "harness_route"};
     for (int i = 0; i < 60; ++i)
         call("hb-" + std::to_string(i), kBridged[i % 3], "wire w" + std::to_string(i / 3),
-             i % 9 != 8, "h-eval", "Harness");
+             i % 9 != 8, "h-eval", "Harness", "{}",
+             i % 12 == 5 ? shot("harness_route_" + std::to_string(i), (i / 12) % 2)
+                         : nlohmann::json());
     call("h-eval", "eval", "route every wire", true, "task-1", "Harness",
          "for w in wires:\n    tool.harness_add_connector(**w.a)\n    tool.harness_add_wire(**w)\n"
          "    tool.harness_route(wire=w.id)");
@@ -3899,7 +4015,8 @@ void toolNestSeed(AppState& st) {
                                      {"tool_name", "eval"}, {"tool_call_id", "m-eval"}});
     for (int i = 0; i < 6; ++i)
         call("mb-" + std::to_string(i), i % 2 ? "measure_clearance" : "describe_part",
-             "belly part " + std::to_string(i), true, "m-eval", "");
+             "belly part " + std::to_string(i), true, "m-eval", "", "{}",
+             i % 2 ? shot("clearance_" + std::to_string(i), i / 2 % 2) : nlohmann::json());
     call("m-eval", "eval", "survey the belly parts", true, "", "",
          "for p in parts:\n    tool.describe_part(part=p)");
     call("task-1", "task", "Harness", true, "", "");
@@ -3971,7 +4088,7 @@ void toolNestTick(AppState& st) {
         const int top = count([](const ActivityItem& a) {
             return a.rowKind == 3 && a.parentId.empty() && a.subagentId.empty(); });
         if (!toolNestCheck("feed_stamps_subagent_and_parent",
-                           harness == 94 && bridged == 60 && top == 4,
+                           harness == 94 && bridged == 60 && top == 6,
                            {{"subagent_rows", harness}, {"bridged_rows", bridged}, {"top_level", top}}))
             return;
         const ActivityItem* harnessCard = card(A, "subrun:Harness");
@@ -3997,6 +4114,94 @@ void toolNestTick(AppState& st) {
             orphan.activity.empty() ? std::string() : orphan.activity.front().status;
         if (!toolNestCheck("unfinished_eval_settles_stopped", orphanStatus == "stopped",
                            {{"status", orphanStatus}}))
+            return;
+        // What the feed keeps about a row's images survives the packed detail, and a row saved
+        // before the image trailer existed still reads as plain images.
+        const auto rowOf = [&](const char* stage) -> const ActivityItem* {
+            for (const ActivityItem& a : A.activity)
+                if (a.rowKind == 3 && a.stage == stage) return &a;
+            return nullptr;
+        };
+        const ActivityItem* views = rowOf("tool:m-views");
+        const ui::ToolRowDetail viewParts = views ? ui::splitToolRowDetail(views->detail)
+                                                  : ui::ToolRowDetail{};
+        const ui::ToolRowEvidence viewEvidence = ui::toolRowEvidence(viewParts);
+        const ui::ToolRowEvidence legacy = ui::toolRowEvidence(ui::splitToolRowDetail(
+            "{}\n\x1e" "CAP\x1e\nIso\n\x1e" "ART\x1e\nimage\tC:/renders/a.png\nfile\tC:/out/a.step"
+            "\n\x1e" "META\x1e\n1700000000\t0"));
+        if (!toolNestCheck("image_trailer_round_trips",
+                           viewEvidence.images.size() == 2 && viewEvidence.omitted == 3 &&
+                               viewEvidence.images[0].withheld && viewEvidence.images[0].thumb.empty() &&
+                               !viewEvidence.images[1].withheld && !viewEvidence.images[1].thumb.empty() &&
+                               viewParts.cap == "Front and section views of the belly bracket." &&
+                               viewParts.args.find('\x1e') == std::string::npos &&
+                               legacy.images.size() == 1 && legacy.omitted == 0 &&
+                               !legacy.images[0].withheld && legacy.images[0].thumb.empty(),
+                           {{"images", viewEvidence.images.size()}, {"omitted", viewEvidence.omitted},
+                            {"legacy_images", legacy.images.size()}}))
+            return;
+        P.settle = 12;
+        P.waited = 0;
+        P.step = 10;
+        return;
+    }
+    case 10: {
+        // The head of the turn, nothing opened: the rows that returned images show them. Decoding
+        // is asynchronous: wait for the pictures rather than a fixed number of frames.
+        const bool top = cscChatWheel(true);
+        const ui::TimelineEvidenceStats drawn = ui::timelineEvidenceStats();
+        const bool ready = top && drawn.rowImages == 3 && drawn.withheldChips == 1 &&
+                           drawn.moreLines >= 1;
+        if (!ready && ++P.waited < 900) return;
+        if (!toolNestCheck("row_images_show_without_opening_anything", ready,
+                           {{"at_top", top}, {"row_images", drawn.rowImages},
+                            {"withheld_chips", drawn.withheldChips}, {"more_lines", drawn.moreLines}}))
+            return;
+        P.queued = P.dir + "/toolnest_00_images.png";
+        P.settle = 4;
+        P.step = 11;
+        return;
+    }
+    case 11: {
+        // A click on the first render opens the viewer on that file.
+        const ui::TimelineEvidenceStats drawn = ui::timelineEvidenceStats();
+        if (!P.input.click(drawn.firstRowImage)) return;
+        P.settle = 6;
+        P.step = 12;
+        return;
+    }
+    case 12: {
+        const std::string open = ui::imageLightboxPath();
+        if (!toolNestCheck("click_opens_the_viewer", !open.empty() && open == P.render,
+                           {{"viewer", open}, {"render", P.render}}))
+            return;
+        P.queued = P.dir + "/toolnest_01b_viewer.png";
+        P.settle = 6;
+        P.step = 13;
+        return;
+    }
+    case 13: {
+        if (!P.input.key(ImGuiKey_Escape)) return;
+        P.settle = 6;
+        P.step = 14;
+        return;
+    }
+    case 14: {
+        if (!toolNestCheck("viewer_closes", ui::imageLightboxPath().empty(), {})) return;
+        P.waited = 0;
+        P.step = 15;
+        return;
+    }
+    case 15: {
+        // The tail, still closed: the Harness card and Main's Eval show the latest images of the
+        // calls nested under them, and count the earlier ones.
+        const bool tail = cscChatWheel(false);
+        const ui::TimelineEvidenceStats drawn = ui::timelineEvidenceStats();
+        const bool ready = tail && drawn.ownerImages == 7 && drawn.moreLines >= 1;
+        if (!ready && ++P.waited < 900) return;
+        if (!toolNestCheck("closed_owners_show_nested_images", ready,
+                           {{"at_tail", tail}, {"owner_images", drawn.ownerImages},
+                            {"more_lines", drawn.moreLines}}))
             return;
         P.queued = P.dir + "/toolnest_01_collapsed.png";
         P.settle = 12;
@@ -7925,7 +8130,9 @@ bool uxWriteFailedHistory(const std::string& source, const std::string& dest) {
 
 // Real base flange and resolved rim edge; the optional separate sphere makes
 // Flatten's actual current-body candidate fail without disabling the command.
-bool uxSheetFixture(AppState& st, bool sphere) {
+enum class SheetFixture { SuppressedBend, LinkedBend, SeparateSphere };
+
+bool uxSheetFixture(AppState& st, SheetFixture fixture) {
     auto& s = g_ux;
     st.shotWorkspacePin = -1;
     st.activeWorkspace = AppState::Workspace::Model;
@@ -7966,13 +8173,16 @@ bool uxSheetFixture(AppState& st, bool sphere) {
                  !edges["matches"].empty() && !s.box.empty(),
                  {{"base", base.tree}, {"status", base.feature_status}, {"query", edges},
                   {"error", error}})) return false;
+    // Enabling an invalid bend rejects the edit. Suppressing the base of a
+    // valid bend commits the edit and rolls history back before the bend.
+    const bool suppressed = fixture == SheetFixture::SuppressedBend;
     auto final = st.docMirror.applyOps(st.worker, nlohmann::json::array({
         {{"op", "add_feature"}, {"feature", {{"type", "sm_edge_flange"}, {"name", "Bend"},
-            {"params", {{"length", 15.0}, {"angle", 90.0}}},
+            {"suppressed", suppressed}, {"params", {{"length", suppressed ? 0.0 : 15.0}, {"angle", 90.0}}},
             {"refs", {{"edge", edges["matches"][0]}}}}}}
     }));
     s.feature = final.id_map.is_object() ? final.id_map.value("$0", std::string()) : "";
-    if (sphere && final.ok) {
+    if (fixture == SheetFixture::SeparateSphere && final.ok) {
         final = st.docMirror.applyOps(st.worker, nlohmann::json::array({
             {{"op", "add_feature"}, {"feature", {{"type", "sphere"}, {"name", "Separate sphere"},
                 {"params", {{"radius", 5.0}, {"mode", "new"}, {"at", {100, 0, 0}}}}}}}
@@ -8197,15 +8407,19 @@ void uxQualityTick(AppState& st) {
                 {"legacy_variable", 3400}, {"legacy_equal_expression", 3410},
                 {"fillet_reopen", 3500},
                 {"thread_autosize", 3600}, {"surface_through_all", 3700},
+                {"surface_sides", 3750},
                 {"presented_motion", 3800}, {"sketch2d_cancel", 3900},
-                {"equation_rejection", 4000}, {"study_identity", 4100},
+                {"sketch_framing", 3950},
+                {"equation_rejection", 4000}, {"equation_curve", 4050}, {"study_identity", 4100},
                 {"sketch3d_cancel", 4200}, {"sketch3d_foreign", 4250},
+                {"sketch_regions", 4270},
                 {"study_lifecycle", 4300}, {"sketch_fitted", 4370}, {"feature_rejection", 4400},
-                {"flatten_rejection", 4500}, {"assembly_failed_component", 4600},
+                {"feature_rollback", 4450}, {"flatten_rejection", 4500}, {"assembly_failed_component", 4600},
                 {"copy_failed_history", 4700}, {"copy_resync_race", 4800},
                 {"obsolete_rejection", 4900}, {"ecad_queued_origin", 5000},
                 {"parked_mutation", 5100}, {"parked_mechanical", 5200},
-                {"piping_footer", 5300}, {"hole_thread", 1159}, {"commands", 199}
+                {"piping_footer", 5300}, {"boolean_editor", 5400},
+                {"hole_thread", 1159}, {"commands", 199}
             };
             for (const auto& entry : cases)
                 if (s.regressionCase == entry.first) s.step = entry.second;
@@ -9306,6 +9520,8 @@ void uxQualityTick(AppState& st) {
         uxNext(209, 8); return;
     }
     case 209:
+        if (!uxCheck("first_sketch_viewport_ready", !ui::tabModelLoading(st),
+                     {{"revision", st.docMirror.revision()}, {"has_mesh", st.hasDocMesh}})) return;
         if (!uxContext(st, "sketch2d", {{"sketch_new", false}, {"sk_line", true},
                 {"sk_fix", false}, {"sk_construction", false}, {"sk_convert_ent", true},
                 {"sk3d_line", false}})) return;
@@ -10454,8 +10670,99 @@ void uxQualityTick(AppState& st) {
                      status.is_object() && status.value("ok", false) && st.hasDocMesh,
                      {{"feature", f}, {"status", status}, {"preview_error", pm()->previewError()}}))
             return;
-        uxRegressionDone("surface_through_all", 3800); return;
+        uxRegressionDone("surface_through_all", 3750); return;
     }
+    case 3750: {
+        // Offset the trim tool so picking the wrong side changes the downstream solid's mass.
+        using json = nlohmann::json;
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.settings.units = Units::MMGS;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("surface_sides_part", st.docMirror.newPart(st.worker, error),
+                     {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        auto rectangle = [](const char* plane, double z, double w, double h) {
+            const json pts = {{-w, -h}, {w, -h}, {w, h}, {-w, h}};
+            json edges = json::array();
+            for (int i = 0; i < 4; ++i)
+                edges.push_back({{"id", "e" + std::to_string(i + 1)}, {"type", "line"},
+                                 {"p1", pts[i]}, {"p2", pts[(i + 1) % 4]}});
+            return json{{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Profile"},
+                {"params", {{"entities", edges}, {"constraints", json::array()}, {"offset", z}}},
+                {"refs", {{"plane", plane}}}}}};
+        };
+        const auto plate = st.docMirror.applyOps(st.worker, json::array({
+            rectangle("plane.top", 0, 20, 15),
+            {{"op", "add_feature"}, {"feature", {{"type", "surf_planar"}, {"name", "Sheet"},
+                {"params", json::object()}, {"refs", {{"profile", json::array({
+                    {{"kind", "region"}, {"sketch", "$0"}, {"centroid", {0, 0}}}})}}}}}},
+            rectangle("plane.front", 5, 40, 40),
+            {{"op", "add_feature"}, {"feature", {{"type", "surf_trim"}, {"name", "Trim"},
+                {"params", {{"keep", "outside"}}},
+                {"refs", {{"surface", {{"kind", "body"}, {"owner_feature", "$1"}}},
+                          {"tool", {{"kind", "region"}, {"sketch", "$2"}}}}}}}},
+            {{"op", "add_feature"}, {"feature", {{"type", "surf_thicken"}, {"name", "Thicken"},
+                {"params", {{"thickness", 2.0}}},
+                {"refs", {{"surface", {{"kind", "body"}, {"owner_feature", "$3"}}}}}}}}
+        }));
+        s.feature = plate.id_map.is_object() ? plate.id_map.value("$3", "") : "";
+        s.secondary = plate.id_map.is_object() ? plate.id_map.value("$4", "") : "";
+        const auto mass = uxMass(st);
+        if (!uxCheck("surface_legacy_trim", plate.ok && st.loadDocMesh(plate.aicm_path, error) &&
+                     uxSolid(mass) && std::abs(mass.value("volume_mm3", 0.0) - 1600) < 1e-4 &&
+                     pm()->openForEdit(st, s.feature),
+                     {{"status", plate.feature_status}, {"mass", mass}, {"error", error}})) return;
+        uxNext(3751, 6); return;
+    }
+    case 3751:
+        if (uxFieldClick("surf_trim", "keep", "##combo")) uxNext(3752);
+        return;
+    case 3752:
+        shoot("surface_trim_choices"); uxNext(3753); return;
+    case 3753:
+        if (uxClick("Positive side", "##Combo")) uxNext(3754, 0);
+        return;
+    case 3754:
+    case 3757:
+    case 3760:
+        if (clickOk()) uxNext(s.step + 1, 4);
+        return;
+    case 3755:
+    case 3758:
+    case 3761: {
+        if (st.rpc.documentLaneBusy() || st.rebuildsInFlight ||
+            pm()->previewPending() || pm()->acceptPending()) return;
+        const auto mass = uxMass(st);
+        const auto feature = current();
+        const bool trim = s.step == 3755, reverse = s.step == 3758;
+        const auto params = feature.value("params", nlohmann::json::object());
+        const bool saved = trim ? params.value("keep", "") == "positive" :
+            reverse ? params.value("flip", false) : params.value("side", "") == "both";
+        const double z = trim ? 1.0 : reverse ? -1.0 : 0.0;
+        if (!uxCheck(trim ? "trim_positive" : reverse ? "thicken_reversed" : "thicken_symmetric",
+                     saved && !pm()->active() && uxSolid(mass) &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 800) < 1e-4 &&
+                     mass.contains("com") && mass["com"].size() == 3 &&
+                     std::abs(uxNumber(mass["com"][2]) - z) < 1e-5,
+                     {{"mass", mass}, {"feature", feature}, {"error", pm()->previewError()}})) return;
+        if (s.step == 3761) { uxRegressionDone("surface_sides", 3800); return; }
+        s.feature = s.secondary;
+        if (!uxCheck(reverse ? "reopen_thicken" : "edit_thicken",
+                     pm()->openForEdit(st, s.feature), {{"feature", s.feature}})) return;
+        uxNext(s.step + 1, 6); return;
+    }
+    case 3756:
+        if (uxFieldClick("surf_thicken", "flip", "##chk")) uxNext(3757, 0);
+        return;
+    case 3759:
+        shoot("surface_reverse"); uxNext(37591); return;
+    case 37591:
+        if (uxFieldClick("surf_thicken", "side", "##combo")) uxNext(37592);
+        return;
+    case 37592:
+        if (uxClick("Symmetric", "##Combo")) uxNext(3760, 0);
+        return;
     case 3800: {
         st.shotWorkspacePin = -1;
         st.activeWorkspace = AppState::Workspace::Model;
@@ -10616,8 +10923,10 @@ void uxQualityTick(AppState& st) {
                     constructionPoint = entity.value("construction", false);
         if (!uxCheck("sketch2d_accepted_edit", handled && constructionPoint,
                      {{"tree", st.docMirror.tree()}, {"revision", st.docMirror.revision()}})) return;
+        // A whole circle may become construction while its extrusion is rolled back.
+        // A sub-element cannot be toggled on its own and must fail validation.
         const auto refused = st.docMirror.applyOps(st.worker, nlohmann::json::array({
-            {{"op", "sketch_toggle_construction"}, {"sketch", s.secondary}, {"id", "e1"}}
+            {{"op", "sketch_toggle_construction"}, {"sketch", s.secondary}, {"id", "e1.center"}}
         }));
         if (!uxCheck("sketch2d_native_atomic_refusal", !refused.ok && refused.rejected &&
                      refused.unchanged && st.docMirror.revision() == s.baseline["accepted_revision"] &&
@@ -10627,7 +10936,7 @@ void uxQualityTick(AppState& st) {
         uxNext(3902, 0); return;
     }
     case 3902: {
-        st.sketchMode->selectEntities({"e1"});
+        st.sketchMode->selectEntities({"e1.center"});
         const bool handled = st.sketchMode->onRibbonCommand(st, "sk_construction");
         nlohmann::json toasts = nlohmann::json::array();
         {
@@ -10645,6 +10954,9 @@ void uxQualityTick(AppState& st) {
         shoot("sketch2d_refusal"); uxNext(3903); return;
     }
     case 3903:
+        // Reopening the active sketch from the tree must preserve the original Cancel target.
+        if (!uxCheck("sketch2d_cancel_refresh", st.sketchMode->enterForFeature(st, s.secondary), {}))
+            return;
         if (!uxCheck("sketch2d_cancel_command", st.sketchMode->onRibbonCommand(st, "sketch_cancel"), {}))
             return;
         uxNext(3904, 4); return;
@@ -10659,7 +10971,97 @@ void uxQualityTick(AppState& st) {
                               s.baseline["mass"].value("volume_mm3", 0.0)) < 1e-6,
                      {{"before", s.baseline["tree"]}, {"after", tree},
                       {"before_mass", s.baseline["mass"]}, {"after_mass", mass}})) return;
-        uxRegressionDone("sketch2d_cancel", 4000); return;
+        uxNext(3905, 4); return;
+    }
+    case 3905: {
+        if (ui::cameraAnimating()) return;
+        if (!uxCheck("sketch2d_external_enter", st.sketchMode->enterForFeature(st, s.secondary), {}))
+            return;
+        // This edit bypasses the sketch session. A refresh must not give Cancel
+        // permission to undo another editor's change.
+        const auto external = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "sketch_toggle_construction"}, {"sketch", s.secondary}, {"id", "e2"}}
+        }));
+        if (!uxCheck("sketch2d_external_refresh", external.ok &&
+                     st.sketchMode->enterForFeature(st, s.secondary),
+                     {{"error", external.error_message}})) return;
+        const bool canceled = st.sketchMode->onRibbonCommand(st, "sketch_cancel");
+        const auto& after = st.docMirror.tree();
+        if (!uxCheck("sketch2d_cancel_preserves_external_edit",
+                     canceled && !st.sketchMode->active() && after.contains("features") &&
+                     after["features"] == s.baseline["accepted_tree"]["features"],
+                     {{"after", after}})) return;
+        uxRegressionDone("sketch2d_cancel", 3950); return;
+    }
+    case 3950: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("sketch_framing_part", st.docMirror.newPart(st.worker, error),
+                     {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        // Both construction curves lie inside the profile. Their unswept circle
+        // or a square enclosing the ellipse would shift the pivot off the part.
+        const auto built = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Offset circle"},
+                {"refs", {{"plane", "plane.top"}}},
+                {"params", {{"entities", {{{"id", "e1"}, {"type", "circle"},
+                    {"center", {80.0, 50.0}}, {"radius", 12.0}},
+                    {{"id", "e2"}, {"type", "arc"}, {"construction", true},
+                     {"center", {40.0, 50.0}}, {"radius", 40.0}, {"start", 350.0}, {"end", 10.0}, {"ccw", true}},
+                    {{"id", "e3"}, {"type", "ellipse"}, {"construction", true},
+                     {"center", {87.0, 50.0}}, {"rx", 8.0}, {"ry", 2.0}, {"rot", 90.0}}}},
+                    {"constraints", nlohmann::json::array()}}}}}}
+        }));
+        s.feature = built.id_map.is_object() ? built.id_map.value("$0", std::string()) : "";
+        ui::cancelCameraAnimation();
+        st.yaw = 35; st.pitch = 28; st.zoom = 1.0f;
+        st.pan[0] = st.pan[1] = st.pan[2] = 0;
+        if (!uxCheck("sketch_framing_enter", built.ok && !s.feature.empty() &&
+                     (built.aicm_path.empty() || st.loadDocMesh(built.aicm_path, error)) &&
+                     st.sketchMode->enterForFeature(st, s.feature),
+                     {{"status", built.feature_status}, {"error", built.error_message},
+                      {"mesh_error", error}})) return;
+        uxNext(3951, 6); return;
+    }
+    case 3951: {
+        Vec3 pivot;
+        const bool centered = st.sketchMode->sketchOrbitCenter(pivot);
+        if (!uxCheck("sketch_framing_top", centered && std::abs(pivot.x - 80) < 0.01f &&
+                     std::abs(pivot.y - 50) < 0.01f && std::abs(st.yaw) < 0.01f && st.pitch > 88,
+                     {{"center", {pivot.x, pivot.y}}, {"yaw", st.yaw}, {"pitch", st.pitch}})) return;
+        shoot("sketch_framing_circle");
+        uxNext(3952); return;
+    }
+    case 3952: {
+        // Refresh the same sketch, finish and extrude before another viewport frame.
+        st.pan[0] = 0.12f;
+        const bool refreshed = st.sketchMode->enterForFeature(st, s.feature);
+        if (!uxCheck("sketch_framing_refresh", refreshed && std::abs(st.pan[0] - 0.12f) < 1e-5f,
+                     {{"pan", st.pan[0]}})) return;
+        st.sketchMode->exitSketch(st, true);
+        const auto profile = nlohmann::json::array({{{"kind", "region"}, {"sketch", s.feature}}});
+        const auto solid = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+                {"params", {{"depth", 10.0}, {"mode", "boss"}, {"end", "blind"}}},
+                {"refs", {{"profile", profile}}}}}}
+        }));
+        if (!uxCheck("sketch_framing_extrude", solid.ok && !solid.aicm_path.empty() &&
+                     st.loadDocMesh(solid.aicm_path, error),
+                     {{"status", solid.feature_status}, {"error", solid.error_message},
+                      {"mesh_error", error}})) return;
+        uxNext(3953, 6); return;
+    }
+    case 3953: {
+        if (ui::cameraAnimating() || st.rpc.documentLaneBusy() || st.rebuildsInFlight) return;
+        const Vec3 center = st.renderer->modelCenter();
+        if (!uxCheck("sketch_framing_return", st.hasDocMesh && st.renderer->bodyCount() == 1 &&
+                     std::abs(center.x - 80) < 0.05f && std::abs(center.y - 50) < 0.05f &&
+                     std::abs(center.z - 5) < 0.05f && std::abs(st.yaw - 35) < 0.01f &&
+                     std::abs(st.pitch - 28) < 0.01f && std::abs(st.pan[0]) < 1e-5f && uxSolid(uxMass(st)),
+                     {{"center", {center.x, center.y, center.z}},
+                      {"yaw", st.yaw}, {"pitch", st.pitch}, {"pan", st.pan[0]}})) return;
+        uxRegressionDone("sketch_framing", 4000); return;
     }
     case 4000: {
         st.shotWorkspacePin = -1;
@@ -10746,7 +11148,66 @@ void uxQualityTick(AppState& st) {
     }
     case 4008:
         st.showEquations = false;
-        uxRegressionDone("equation_rejection", 4100); return;
+        uxRegressionDone("equation_rejection", 4050); return;
+    case 4050: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("curve_new_part", st.docMirror.newPart(st.worker, error), {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        st.yaw = 35; st.pitch = 24;
+        s.feature = st.sketchMode->createSketchOnPlane(st, "plane.top");
+        if (!uxCheck("curve_sketch", !s.feature.empty() && st.sketchMode->active(), {})) return;
+        uxNext(4051, 4); return;
+    }
+    case 4051:
+        if (!uxCheck("curve_tool", st.sketchMode->onRibbonCommand(st, "sk_spline_equation"), {})) return;
+        uxNext(4052, 4); return;
+    case 4052:
+        shoot("equation_curve_dialog");
+        uxNext(4058); return;
+    case 4058:
+        if (uxClick("Circle", "##SketchEqCurve")) uxNext(4053, 3);
+        return;
+    case 4053:
+        if (uxClick("OK", "##SketchEqCurve")) uxNext(4054, 6);
+        return;
+    case 4054: {
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        nlohmann::json result;
+        const bool queried = st.worker.call("doc_sketch_regions",
+            {{"doc_id", st.docMirror.docId()}, {"sketch", s.feature}}, result, error);
+        if (!uxCheck("curve_closed", queried && result.contains("regions") &&
+                     result["regions"].size() == 1 &&
+                     std::abs(result["regions"][0].value("area", 0.0) - 25.0 * std::acos(-1.0)) < 0.001,
+                     {{"error", error}, {"status", st.sketchMode->statusLine()},
+                      {"tree", st.docMirror.tree()}})) return;
+        shoot("equation_curve_sketch");
+        uxNext(4055); return;
+    }
+    case 4055:
+        st.sketchMode->exitSketch(st, true);
+        uxNext(4056, 4); return;
+    case 4056: {
+        if (ui::cameraAnimating() || st.rpc.busy() || st.rebuildsInFlight) return;
+        const auto profile = nlohmann::json::array({{{"kind", "region"}, {"sketch", s.feature}}});
+        const auto solid = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+                {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+                {"refs", {{"profile", profile}}}}}}
+        }));
+        if (!uxCheck("curve_extrude", solid.ok && !solid.aicm_path.empty() &&
+                     st.loadDocMesh(solid.aicm_path, error),
+                     {{"error", solid.error_message}, {"mesh_error", error}})) return;
+        uxNext(4057, 8); return;
+    }
+    case 4057: {
+        const auto mass = uxMass(st);
+        if (!uxCheck("curve_volume", uxSolid(mass) && mass.value("body_count", 0) == 1 &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 125.0 * std::acos(-1.0)) < 0.005,
+                     {{"mass", mass}})) return;
+        uxRegressionDone("equation_curve", 4100); return;
+    }
     case 4100:
         st.shotWorkspacePin = -1;
         st.activeWorkspace = AppState::Workspace::Model;
@@ -11140,6 +11601,52 @@ void uxQualityTick(AppState& st) {
                       {"after_rollback", s.baseline["after_rollback"]}})) return;
         uxRegressionDone("sketch3d_foreign", 4300); return;
     }
+    case 4270: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("regions_new_part", st.docMirror.newPart(st.worker, error), {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        nlohmann::json circles = nlohmann::json::array();
+        auto circle = [&](double x, double y, double radius) {
+            circles.push_back({{"type", "circle"}, {"id", "e" + std::to_string(circles.size() + 1)},
+                               {"center", {x, y}}, {"radius", radius}, {"construction", false}});
+        };
+        // A perforated ring and an island inside the central hole. The canvas
+        // should show through every hole, with no diagonal seams on the ring.
+        circle(0, 0, 26);
+        circle(0, 0, 9);
+        circle(0, 0, 4);
+        for (int i = 0; i < 12; ++i) {
+            const double angle = i * std::acos(-1.0) / 6;
+            circle(18 * std::cos(angle), 18 * std::sin(angle), 3);
+        }
+        const auto made = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Bolt circle"},
+                {"params", {{"entities", circles}, {"constraints", nlohmann::json::array()}}},
+                {"refs", {{"plane", "plane.top"}}}}}}
+        }));
+        s.feature = made.id_map.is_object() ? made.id_map.value("$0", std::string()) : "";
+        if (!made.aicm_path.empty()) st.loadDocMesh(made.aicm_path, error);
+        if (!uxCheck("regions_open_sketch", made.ok && !s.feature.empty() &&
+                     st.sketchMode->enterForFeature(st, s.feature), {{"error", made.error_message}})) return;
+        uxNext(4271, 10); return;
+    }
+    case 4271: {
+        if (ui::cameraAnimating() || st.rpc.busy() || st.rebuildsInFlight) return;
+        nlohmann::json result;
+        const bool queried = st.worker.call("doc_sketch_regions",
+            {{"doc_id", st.docMirror.docId()}, {"sketch", s.feature}}, result, error);
+        int material = 0;
+        if (queried && result.contains("regions"))
+            for (const auto& region : result["regions"]) material += region.value("is_material", false);
+        const auto& io = ImGui::GetIO();
+        if (!uxCheck("regions_perforated_ring", st.sketchMode->active() && queried &&
+                     result["regions"].size() == 15 && material == 2,
+                     {{"error", error}, {"material", material}, {"frame_vertices", io.MetricsRenderVertices},
+                      {"frame_indices", io.MetricsRenderIndices}})) return;
+        uxRegressionDone("sketch_regions", 0); return;
+    }
     case 4300:
         st.shotWorkspacePin = -1;
         st.activeWorkspace = AppState::Workspace::Model;
@@ -11391,9 +11898,9 @@ void uxQualityTick(AppState& st) {
     case 4376:
         uxRegressionDone("sketch_fitted", 0); return;
     case 4400: {
-        if (!uxSheetFixture(st, false)) return;
+        if (!uxSheetFixture(st, SheetFixture::SuppressedBend)) return;
         const auto refused = st.docMirror.applyOps(st.worker, nlohmann::json::array({
-            {{"op", "set_suppressed"}, {"id", s.box}, {"value", true}}
+            {{"op", "set_suppressed"}, {"id", s.feature}, {"value", false}}
         }));
         if (!uxCheck("feature_native_atomic_refusal", !refused.ok && refused.rejected &&
                      refused.unchanged && !refused.error_message.empty() &&
@@ -11402,16 +11909,16 @@ void uxQualityTick(AppState& st) {
                      {{"error", refused.error_message}, {"candidate_status", refused.feature_status},
                       {"tree", st.docMirror.tree()}})) return;
         s.baseline["rejection"] = refused.error_message;
-        st.selectedFeatureId = s.box;
+        st.selectedFeatureId = s.feature;
         st.treeScrollToSelection = true;
         st.leftPaneTab = AppState::LP_FeatureManager;
         uxNext(4401, 8); return;
     }
     case 4401:
-        if (uxRightClickFeatureRow("Base")) uxNext(4402, 0);
+        if (uxRightClickFeatureRow("Bend [S]")) uxNext(4402, 0);
         return;
     case 4402:
-        if (uxClick("Suppress")) uxNext(4403, 3);
+        if (uxClick("Unsuppress")) uxNext(4403, 3);
         return;
     case 4403: {
         if (st.rpc.busy() || st.rebuildsInFlight) return;
@@ -11421,7 +11928,7 @@ void uxQualityTick(AppState& st) {
         {
             std::lock_guard<std::mutex> lock(st.toastsMtx);
             for (const auto& toast : st.toasts)
-                if (toast.msg.find("suppress failed:") != std::string::npos) {
+                if (toast.level == ui::ToastLevel::Error && toast.msg.find("unsuppress failed:") == 0) {
                     feedback.push_back(toast.msg);
                     found = found || (!reason.empty() && toast.msg.find(reason) != std::string::npos);
                 }
@@ -11438,10 +11945,69 @@ void uxQualityTick(AppState& st) {
         shoot("feature_rejection_feedback"); uxNext(4404); return;
     }
     case 4404:
-        uxRegressionDone("feature_rejection", 4500); return;
+        uxRegressionDone("feature_rejection", 4450); return;
+
+    case 4450:
+        if (!uxSheetFixture(st, SheetFixture::LinkedBend)) return;
+        st.selectedFeatureId = s.box;
+        st.treeScrollToSelection = true;
+        st.leftPaneTab = AppState::LP_FeatureManager;
+        uxNext(4451, 8); return;
+    case 4451:
+        if (uxRightClickFeatureRow("Base")) uxNext(4452, 0);
+        return;
+    case 4452:
+        if (uxClick("Suppress")) uxNext(4453, 3);
+        return;
+    case 4453: {
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        if (st.hasDocMesh && pipingNow() - s.stepStart < 2.0) return;
+        const auto& tree = st.docMirror.tree();
+        const auto bend = uxStatus(st.docMirror.featureStatus(), s.feature);
+        std::string warning;
+        {
+            std::lock_guard<std::mutex> lock(st.toastsMtx);
+            for (const auto& toast : st.toasts)
+                if (toast.level == ui::ToastLevel::Warn && toast.msg.find("Bend") != std::string::npos)
+                    warning = toast.msg;
+        }
+        if (!uxCheck("feature_rollback_visible", warning.find("Roll to End") != std::string::npos &&
+                     warning.find("set_rollback") == std::string::npos &&
+                     tree.value("rollback_after", std::string()) == s.box &&
+                     st.docMirror.revision() == s.baseline["revision"].get<int>() + 1 &&
+                     bend.is_object() && bend.value("rolled_back", false) &&
+                     !st.hasDocMesh && st.bodyBBoxCache.empty(),
+                     {{"warning", warning}, {"tree", tree}, {"bend", bend},
+                      {"mesh", st.hasDocMesh}, {"bounds", st.bodyBBoxCache.size()}})) return;
+        shoot("feature_rollback_feedback"); uxNext(4454); return;
+    }
+    case 4454:
+        if (uxRightClickFeatureRow("Base [S]")) uxNext(4455, 0);
+        return;
+    case 4455:
+        if (uxClick("Unsuppress")) uxNext(4456, 3);
+        return;
+    case 4456:
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        if (uxRightClickFeatureRow("Base")) uxNext(4457, 0);
+        return;
+    case 4457:
+        if (uxClick("Roll to End")) uxNext(4458, 3);
+        return;
+    case 4458: {
+        if (st.rpc.busy() || st.rebuildsInFlight || !st.hasDocMesh) return;
+        const auto bend = uxStatus(st.docMirror.featureStatus(), s.feature);
+        const auto mass = uxMass(st);
+        const double original = s.baseline["mass"].value("volume_mm3", 0.0);
+        if (!uxCheck("feature_rollback_repaired", st.docMirror.tree() == s.baseline["tree"] &&
+                     bend.is_object() && bend.value("ok", false) && !bend.value("rolled_back", true) &&
+                     uxSolid(mass) && std::abs(mass.value("volume_mm3", 0.0) - original) < 1e-6,
+                     {{"tree", st.docMirror.tree()}, {"bend", bend}, {"mass", mass}})) return;
+        uxRegressionDone("feature_rollback", 4500); return;
+    }
 
     case 4500: {
-        if (!uxSheetFixture(st, true)) return;
+        if (!uxSheetFixture(st, SheetFixture::SeparateSphere)) return;
         const auto refused = st.docMirror.applyOps(st.worker, nlohmann::json::array({
             {{"op", "add_feature"}, {"feature", {{"type", "sm_flat_pattern"},
                 {"name", "Flat-Pattern"}, {"params", nlohmann::json::object()}}}}
@@ -11703,9 +12269,9 @@ void uxQualityTick(AppState& st) {
         s.background = {{"doc_id", st.docMirror.docId()}, {"tree", st.docMirror.tree()},
                         {"revision", st.docMirror.revision()}, {"status", st.docMirror.featureStatus()},
                         {"switched", false}};
-        if (!uxSheetFixture(st, false)) return;
+        if (!uxSheetFixture(st, SheetFixture::SuppressedBend)) return;
         const auto refused = st.docMirror.applyOps(st.worker, nlohmann::json::array({
-            {{"op", "set_suppressed"}, {"id", s.box}, {"value", true}}
+            {{"op", "set_suppressed"}, {"id", s.feature}, {"value", false}}
         }));
         if (!uxCheck("obsolete_rejection_native_fixture", !refused.ok && refused.rejected &&
                      refused.unchanged && !refused.error_message.empty(),
@@ -11716,20 +12282,20 @@ void uxQualityTick(AppState& st) {
         {
             std::lock_guard<std::mutex> lock(st.logMtx);
             for (const auto& line : st.log)
-                if (line.find("[err] suppress:") != std::string::npos &&
+                if (line.find("[err] unsuppress:") != std::string::npos &&
                     line.find(refused.error_message) != std::string::npos) ++logs;
         }
         s.background["existing_error_logs"] = logs;
-        st.selectedFeatureId = s.box;
+        st.selectedFeatureId = s.feature;
         st.treeScrollToSelection = true;
         st.leftPaneTab = AppState::LP_FeatureManager;
         uxNext(4901, 8); return;
     }
     case 4901:
-        if (uxRightClickFeatureRow("Base")) uxNext(4902, 0);
+        if (uxRightClickFeatureRow("Bend [S]")) uxNext(4902, 0);
         return;
     case 4902:
-        if (uxClick("Suppress")) uxNext(4903, 0);
+        if (uxClick("Unsuppress")) uxNext(4903, 0);
         return;
     case 4903: {
         if (!s.background.value("switched", false) || st.rpc.busy() || st.rebuildsInFlight) return;
@@ -11738,7 +12304,7 @@ void uxQualityTick(AppState& st) {
         {
             std::lock_guard<std::mutex> lock(st.logMtx);
             for (const auto& line : st.log)
-                if (line.find("[err] suppress:") != std::string::npos &&
+                if (line.find("[err] unsuppress:") != std::string::npos &&
                     line.find(reason) != std::string::npos) ++logs;
         }
         bool expectedGeometry = false;
@@ -12542,7 +13108,59 @@ void uxQualityTick(AppState& st) {
                      found["params"].value("piping", nlohmann::json()) == s.baseline["network"] &&
                      st.activeTab == s.partTab && st.docMirror.docId() == s.part,
                      {{"opened", opened}, {"studies", list}, {"error", error}})) return;
-        uxRegressionDone("piping_footer", 0); return;
+        uxRegressionDone("piping_footer", 5400); return;
+    }
+    case 5400: {
+        // Reopen a cut written through the kernel's two-body shorthand. Changing
+        // the operation in the rendered form must keep both operands intact.
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.settings.units = Units::MMGS;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("boolean_editor_part", st.docMirror.newPart(st.worker, error),
+                     {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        const auto cut = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"},
+                {"params", {{"length", 40.0}, {"width", 20.0}, {"height", 10.0}}}}}},
+            {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Cutter"},
+                {"params", {{"length", 12.0}, {"width", 8.0}, {"height", 20.0}, {"merge", false}}}}}},
+            {{"op", "add_feature"}, {"feature", {{"type", "boolean"}, {"name", "Opening"},
+                {"params", {{"op", "cut"}, {"a", "f1"}, {"b", "f2"}}}}}}
+        }));
+        s.feature = cut.id_map.is_object() ? cut.id_map.value("$2", std::string()) : "";
+        const auto mass = uxMass(st);
+        if (!uxCheck("boolean_editor_open_cut", cut.ok && !s.feature.empty() &&
+                     st.loadDocMesh(cut.aicm_path, error) && uxSolid(mass) &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 7040.0) < 0.01 &&
+                     pm()->openForEdit(st, s.feature),
+                     {{"mass", mass}, {"status", cut.feature_status}, {"error", cut.error_message},
+                      {"mesh_error", error}})) return;
+        uxNext(5401, 6); return;
+    }
+    case 5401:
+        shoot("boolean_editor_cut"); uxNext(5402); return;
+    case 5402:
+        if (uxFieldClick("boolean", "op", "##combo")) uxNext(5403);
+        return;
+    case 5403:
+        if (uxClick("Intersect", "##Combo")) uxNext(5404, 0);
+        return;
+    case 5404:
+        if (clickOk()) uxNext(5405, 4);
+        return;
+    case 5405: {
+        // A background catalog refresh can outlive the entire edit.
+        if (st.rpc.documentLaneBusy() || st.rebuildsInFlight ||
+            pm()->previewPending() || pm()->acceptPending()) return;
+        const auto feature = current();
+        const auto mass = uxMass(st);
+        if (!uxCheck("boolean_editor_intersection", !pm()->active() && uxSolid(mass) &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 960.0) < 0.01 &&
+                     feature.contains("params") && feature["params"].value("op", "") == "intersect" &&
+                     !feature["params"].contains("a") && !feature["params"].contains("b"),
+                     {{"mass", mass}, {"feature", feature}, {"error", pm()->previewError()}})) return;
+        uxRegressionDone("boolean_editor", 0); return;
     }
     default:
         uxCheck("unexpected_step", false, {{"step", s.step}});
@@ -21681,6 +22299,8 @@ void ScenarioRunner::tick(AppState& st) {
                         std::printf("sketch: new_part FAILED: %s\n", err.c_str()); std::fflush(stdout);
                         st.sketchShotDone = true; break;
                     }
+                    st.clearViewportForNewDoc();
+                    st.addDocTab(false);
                     auto r = applyOne({{"op","add_feature"},{"feature",{
                         {"type","sketch"},{"name","Sketch1"},
                         {"refs",{{"plane","plane.top"}}},
@@ -21766,12 +22386,6 @@ void ScenarioRunner::tick(AppState& st) {
                     bool exok = false;
                     if (r.feature_status.is_array() && !r.feature_status.empty())
                         exok = r.feature_status.back().value("ok",false);
-                    st.yaw = 35; st.pitch = 28; st.zoom = 1.0f;
-                    // Reset residual pan before the headless capture. Entering the sketch
-                    // animates a Normal-To that leaves st.pan offset, so zoom=1 alone frames the
-                    // scene radius but off-CENTRE -> the solid falls outside the shot. ZoomFit fixes
-                    // this via kZeroPan; do the same directly here. Capture-only, platform-agnostic.
-                    st.pan[0] = st.pan[1] = st.pan[2] = 0.0f;
                     std::printf("sketch: exit + extrude region depth 10 ok=%d\n", (int)exok);
                     std::fflush(stdout);
                     sketchCapture = skSavePath + "/sketch_03_solid.png"; skSettle = kSettle;
@@ -21854,7 +22468,8 @@ void ScenarioRunner::tick(AppState& st) {
                 }
                 case 6: {  // the popup's batches: collinear to the edge, pierce, vertex coincident
                     st.selection.clear();
-                    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);   // dismiss the popup
+                    // Refreshing the sketch below closes the popup. A queued Escape
+                    // would be delivered to the refreshed sketch on the next frame.
                     auto batch = [&](const nlohmann::json& ref, const nlohmann::json& con) {
                         auto r = st.docMirror.applyOps(st.worker, nlohmann::json::array({
                             {{"op","sketch_convert"},{"sketch",skRelFid},{"refs",nlohmann::json::array({ref})},
@@ -21892,7 +22507,6 @@ void ScenarioRunner::tick(AppState& st) {
                     break;
                 }
                 case 7: {  // Fully Define + Display/Delete Relations panel
-                    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
                     if (sk) {
                         sk->clearEntitySelection();
                         sk->onRibbonCommand(st, "sk_fully_define");
@@ -24159,7 +24773,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     // C18 sketch scenario: identical per-step capture mechanism.
     if (st.wantSketch) {
         ++st.frame;
-        if (!sketchCapture.empty()) {
+        // Capture the rendered result after settling, including the animated
+        // return from the sketch normal to the pre-sketch 3D camera.
+        if (!sketchCapture.empty() && skSettle == 0 && !ui::cameraAnimating()) {
             const char* mirror = sketchCapture.find("sketch_03_solid") != std::string::npos
                                ? screenshotPath : nullptr;
             writeBackbufferPng(sketchCapture.c_str(), dw, dh, mirror);

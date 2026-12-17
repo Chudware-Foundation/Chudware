@@ -65,6 +65,7 @@ inline float ribbonSmSplitInset(){ return px(2.0f); }        // small-button + t
 inline float copilotBtnH()        { return px(32.0f); }   // primary send / build button height
 inline int   copilotInputMaxLines(){ return 6; }          // prompt box grows to N lines, then scrolls
 inline float copilotThumbW()      { return px(220.0f); }  // iteration contact-sheet thumbnail width
+inline float copilotNestThumbW()  { return px(132.0f); }  // image a closed Eval / sub-agent card shows for a nested call
 inline float copilotProseMaxH()   { return px(150.0f); }  // thoughts / prose scroll cap
 inline float copilotProseStreamCapH() { return px(420.0f); }  // generous grow cap for a LIVE
 // streaming thinking/thought box: while text is arriving it grows to
@@ -188,5 +189,9 @@ inline float camCaptionGap()  { return px(3.0f); }     // row -> its sub-caption
 // it to a fraction of the overlay band so the viewport stays usable on narrow windows; user
 // resizes persist per workspace and "Reset layout" restores this value.
 inline float simManagerPaneW() { return px(380.0f); }
+
+// Frame the model between the inner edges of the two pinned columns.
+inline float viewportGutter()  { return U(3.0f); }
+inline float viewportMinSpan() { return U(40.0f); }
 }  // namespace metrics
 }  // namespace ui

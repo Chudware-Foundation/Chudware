@@ -38,6 +38,7 @@ concurrency:
 jobs:
   gate:
     name: Full Linux gate (strict)
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: ubuntu-24.04
     container:
       image: fedora:44
@@ -138,6 +139,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Match testbox: give core CTest the CPU count already used by
+          # pytest. CTest still schedules RUN_SERIAL tests alone.
+          CTEST_PARALLEL_LEVEL=$(nproc)
+          export CTEST_PARALLEL_LEVEL
           log="${RUNNER_TEMP}/gate.log"
           status=0
           bash scripts/gate.sh 2>&1 | tee "${log}" || status=${PIPESTATUS[0]}

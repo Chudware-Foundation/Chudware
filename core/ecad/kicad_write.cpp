@@ -1,6 +1,7 @@
 // KiCad 10 serialization.  KiCad remains an external process; this module
 // reads and writes its documented S-expression interchange format only.
 #include "ecad/kicad.h"
+#include "ecad/kicad_frame.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/schema.h"
 
@@ -145,16 +146,18 @@ std::string quote(const std::string& s) {
     return out + '"';
 }
 bool bare_argument(const std::string& tag, const std::string& parent, std::size_t index, const std::string& s) {
-    static const std::set<std::string> literal_tags{"property", "symbol", "footprint", "lib_id", "lib_name", "paper", "title", "date", "rev", "company", "comment", "name", "number", "uuid", "tstamp", "path", "project", "page", "sheetname", "sheetfile", "descr", "description", "tags", "model", "layer", "layers", "net", "net_name", "text", "text_box", "gr_text", "gr_text_box", "label", "global_label", "hierarchical_label", "bus_alias", "members", "reference", "value", "generator", "generator_version", "material", "color", "copper_finish", "outputdirectory", "font_name", "face", "url", "filename", "file", "data", "embedded_file", "exclude_from_sim"};
+    static const std::set<std::string> literal_tags{"property", "symbol", "footprint", "lib_id", "lib_name", "paper", "title", "date", "rev", "company", "comment", "name", "number", "uuid", "tstamp", "path", "project", "page", "sheetname", "sheetfile", "descr", "description", "tags", "model", "layer", "layers", "net", "net_name", "text", "text_box", "gr_text", "gr_text_box", "label", "global_label", "hierarchical_label", "bus_alias", "members", "reference", "value", "generator", "generator_version", "material", "color", "copper_finish", "outputdirectory", "font_name", "face", "url", "filename", "file", "data", "embedded_file", "exclude_from_sim", "initial_side"};
     if (tag == "pin") {
         static const std::set<std::string> pin_types{
             "input", "output", "bidirectional", "tri_state", "passive", "unspecified",
             "power_in", "power_out", "open_collector", "open_emitter", "no_connect", "free"};
         if (parent == "sheet") return index == 2;
-        return index == 2 || (index == 1 && pin_types.count(s));
+        return index == 2 || (index == 1 && pin_types.count(s)) || (index > 2 && s == "hide");
     }
     if (tag == "pad") return index == 2 || index == 3;
-    if (tag == "fp_text") return index == 1;
+    if (tag == "fp_text") return index == 1 || (index > 2 && s == "hide");
+    if (tag == "paper") return index > 1 && s == "portrait";
+    if (tag == "target") return true;
     if (tag == "type") return parent != "layer";
     if (tag == "layer" && index > 1 && (s == "knockout" || s == "addsublayer")) return true;
     if (tag == "data" && s.size() >= 2 && s.front() == '|' && s.back() == '|') return true;
@@ -504,10 +507,25 @@ int net_code(const json& object, const NetCodes& nets) {
     const auto it = nets.find(name);
     return it == nets.end() ? 0 : it->second;
 }
-json pad_node(const json& object, json base, const NetCodes& nets, bool named_nets) {
+bool contains(const json& list, const char* value) {
+    return std::find(list.begin(), list.end(), value) != list.end();
+}
+// A document point of a footprint child, in the frame the board file uses.
+json framed_xy(const char* key, const json& p, const FootprintFrame& frame) {
+    return xy(key, p, !frame.back);
+}
+// `from` is the frame the pad's retained or library node is in, `to` where the footprint is now.
+json pad_node(const json& object, json base, const NetCodes& nets, bool named_nets,
+              const FootprintFrame& from, const FootprintFrame& to) {
     json n = raw_node(object);
     const bool fresh = n.is_null();
     if (fresh) n = base.is_array() ? std::move(base) : json::array({"pad", "", "smd", "rect"});
+    if (fresh || object.contains("kicad_original")) reframe(n, from, to, true);
+    else {
+        // Copied from another part: its model is written below, the rest only changes side.
+        const json* layers = child(n, "layers");
+        reframe(n, {to.angle, layers && contains(*layers, "B.Cu") && !contains(*layers, "F.Cu")}, to, true);
+    }
     while (n.size() < 4) n.push_back("");
     if (fresh || changed(object, "number")) n[1] = string_at(object, "number");
     if (fresh || changed(object, "type")) {
@@ -516,7 +534,11 @@ json pad_node(const json& object, json base, const NetCodes& nets, bool named_ne
                type == "connector" ? "connect" : type;
     }
     if (fresh || changed(object, "shape")) n[3] = string_at(object, "shape", "rect");
-    if (fresh || changed(object, "pos") || changed(object, "angle")) replace_child(n, at(object));
+    if (fresh || changed(object, "pos") || changed(object, "angle")) {
+        json place = framed_xy("at", object.value("pos", json::array({0, 0})), to);
+        place.push_back(pad_file_angle(number_at(object, "angle", 0), to));
+        replace_child(n, std::move(place));
+    }
     if (fresh || changed(object, "size")) replace_child(n, xy("size", object.value("size", json::array({1, 1})), false));
     if (fresh || changed(object, "layers")) {
         json layers = json::array({"layers"});
@@ -540,7 +562,7 @@ json pad_node(const json& object, json base, const NetCodes& nets, bool named_ne
                 if (string_at(d, "shape") == "oval") drill.push_back("oval");
                 drill.push_back(number_at(d, "diameter", 0.6));
                 if (d.contains("width") && d["width"].is_number()) drill.push_back(d["width"]);
-                if (d.contains("offset")) drill.push_back(xy("offset", d["offset"]));
+                if (d.contains("offset")) drill.push_back(framed_xy("offset", d["offset"], to));
                 n.push_back(std::move(drill));
             }
         }
@@ -605,9 +627,19 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
         remove_children(n, "generator_version");
     }
     if (fresh || changed(object, "fpid")) n[1] = string_at(object, "fpid", "Unknown");
-    if (fresh || changed(object, "pos") || changed(object, "angle")) replace_child(n, at(object));
-    if (fresh || changed(object, "side"))
-        replace_child(n, json::array({"layer", string_at(object, "side", "top") == "bottom" ? "B.Cu" : "F.Cu"}));
+    FootprintFrame from;
+    if (!fresh) from = footprint_frame(n);
+    const FootprintFrame to{number_at(object, "angle", 0), string_at(object, "side", "top") == "bottom"};
+    if (fresh) {
+        // Where KiCad puts them: the layer, then the placement, ahead of everything else.
+        remove_children(n, "layer");
+        remove_children(n, "at");
+        n.insert(n.begin() + 2, {json::array({"layer", to.back ? "B.Cu" : "F.Cu"}), at(object)});
+    } else {
+        if (changed(object, "pos") || changed(object, "angle")) replace_child(n, at(object));
+        if (changed(object, "side"))
+            replace_child(n, json::array({"layer", to.back ? "B.Cu" : "F.Cu"}));
+    }
     const json pos = object.value("pos", json::array({0, 0}));
     if (fresh || changed(object, "ref")) set_property(n, "Reference", string_at(object, "ref", "U?"), pos, true);
     if (fresh || changed(object, "value")) set_property(n, "Value", string_at(object, "value"), pos, true);
@@ -635,7 +667,7 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
     for (auto& part : n) {
         if (node_tag(part) == "pad") {
             if (pads.is_array() && pad_index < pads.size())
-                rebuilt.push_back(pad_node(pads[pad_index++], part, nets, named_nets));
+                rebuilt.push_back(pad_node(pads[pad_index++], part, nets, named_nets, from, to));
         } else {
             if (footprint_graphic(node_tag(part)) && graphics.is_array() && graphic_index < graphics.size()) {
                 // The native importer recognizes this same set, but may reject
@@ -647,13 +679,17 @@ json footprint_node(const json& object, const NetCodes& nets, bool named_nets) {
                     ++graphic_index;
                 }
             }
+            reframe(part, from, to, true);
             rebuilt.push_back(std::move(part));
         }
     }
     if (pads.is_array()) while (pad_index < pads.size())
-        rebuilt.push_back(pad_node(pads[pad_index++], json(), nets, named_nets));
-    if (fresh && graphics.is_array()) while (graphic_index < graphics.size())
-        rebuilt.push_back(synthesize_footprint_graphic(graphics[graphic_index++]));
+        rebuilt.push_back(pad_node(pads[pad_index++], json(), nets, named_nets, {}, to));
+    if (fresh && graphics.is_array()) while (graphic_index < graphics.size()) {
+        json graphic = synthesize_footprint_graphic(graphics[graphic_index++]);
+        reframe(graphic, {}, to, false);  // its layer is already the document's
+        rebuilt.push_back(std::move(graphic));
+    }
     n = std::move(rebuilt);
     if ((fresh || changed(object, "model_3d")) && object.contains("model_3d")) {
         if (!object["model_3d"].is_string() || object["model_3d"].get<std::string>().empty())
@@ -721,9 +757,10 @@ json board_object(const json& object, const std::string& category, const NetCode
             const std::string type = string_at(object, "type", "through");
             remove_children(n, "type");
             for (std::size_t i = n.size(); i > 1; --i)
-                if (n[i - 1].is_string() && (n[i - 1] == "blind" || n[i - 1] == "micro"))
+                if (n[i - 1].is_string() && (n[i - 1] == "blind" || n[i - 1] == "buried" ||
+                                            n[i - 1] == "micro"))
                     n.erase(i - 1);
-            if (type != "through") n.insert(n.begin() + 1, type == "micro" ? "micro" : "blind");
+            if (type != "through") n.insert(n.begin() + 1, type);
         }
     } else if (category == "zones") {
         if (fresh) n = json::array({"zone"});
@@ -733,7 +770,7 @@ json board_object(const json& object, const std::string& category, const NetCode
             if (!named_nets || child(n, "net_name"))
                 replace_child(n, json::array({"net_name", string_at(object, "net")}));
         }
-        if (fresh || changed(object, "layer")) replace_child(n, json::array({"layer", string_at(object, "layer", "F.Cu")}));
+        if (fresh) replace_child(n, json::array({"layer", string_at(object, "layer", "F.Cu")}));
         if (fresh) n.push_back(json::array({"hatch", "edge", 0.5}));
         if ((fresh || changed(object, "priority")) && object.contains("priority"))
             replace_child(n, json::array({"priority", object.at("priority")}));
@@ -762,8 +799,14 @@ json board_object(const json& object, const std::string& category, const NetCode
             remove_children(n, "filled_segments");
         }
         if (fresh || changed(object, "filled_polys")) {
-            remove_children(n, "filled_polygon");
-            remove_children(n, "filled_segments");
+            // Copper on a layer we did not read stays.
+            const std::string was = fresh ? "" : string_at(object["kicad_original"], "layer");
+            for (std::size_t i = n.size(); i > 1; --i) {
+                const json* on = node_tag(n[i - 1]) == "filled_polygon" ? child(n[i - 1], "layer") : nullptr;
+                if (node_tag(n[i - 1]) == "filled_segments" ||
+                    (node_tag(n[i - 1]) == "filled_polygon" && (!on || on->size() < 2 || (*on)[1] == was)))
+                    n.erase(i - 1);
+            }
             if (object.contains("filled_polys") && object["filled_polys"].is_array())
                 for (const auto& ring : object["filled_polys"])
                     if (ring.is_array() && ring.size() >= 3)
@@ -936,6 +979,72 @@ void write_title(json& extra, const json& doc) {
         if (block.size() > 1) extra.push_back(std::move(block));
     }
 }
+// A KiCad zone on several layers is one zone per layer here. Zones that still agree on all but
+// their layer and copper can go back into one.
+json zone_settings(const json& zone) {
+    json out = json::array();
+    for (const char* key : {"uuid", "net", "polygon", "clearance", "min_width", "fill", "thermal"})
+        out.push_back(zone.value(key, json()));
+    out.push_back(number_at(zone, "priority", 0));
+    return out;
+}
+
+// Zones that agree share an id; one edited away from the others, or a second one on the same
+// layer, becomes a zone of its own.
+void split_zones(json& zones) {
+    std::map<json, std::pair<std::string, std::set<std::string>>> groups;
+    std::set<std::string> taken;
+    for (auto& zone : zones) {
+        if (!zone.is_object()) continue;
+        const std::string layer = string_at(zone, "layer");
+        auto& [id, layers] = groups[zone_settings(zone)];
+        if (id.empty() || !layers.insert(layer).second) {
+            id = string_at(zone, "uuid");
+            if (!taken.insert(id).second) id = uuid4();
+            layers = {layer};
+        }
+        zone["uuid"] = id;
+    }
+}
+
+json zone_node(const std::vector<const json*>& zones, const std::vector<std::string>& copper,
+               const NetCodes& nets, bool named_nets) {
+    json n = board_object(*zones[0], "zones", nets, named_nets);
+    for (std::size_t i = 1; i < zones.size(); ++i) {
+        const json other = board_object(*zones[i], "zones", nets, named_nets);
+        for (const auto& part : other) {
+            const json* on = node_tag(part) == "filled_polygon" ? child(part, "layer") : nullptr;
+            if (on && on->size() > 1 && (*on)[1] == string_at(*zones[i], "layer")) n.push_back(part);
+        }
+    }
+    std::vector<std::string> layers;
+    for (const json* zone : zones) layers.push_back(string_at(*zone, "layer", "F.Cu"));
+    // Layers we do not model stay with the zone that kept the id.
+    const json raw = raw_node(*zones[0]);
+    const json* id = child(raw, "uuid");
+    const bool split = id && id->size() > 1 && (*id)[1] != string_at(*zones[0], "uuid");
+    const auto named = zone_layers(n, copper);
+    const auto modeled = [&](const std::string& name) {
+        return std::find(copper.begin(), copper.end(), name) != copper.end();
+    };
+    for (const auto& name : named)
+        if (!split && !modeled(name)) layers.push_back(name);
+    if (split)
+        for (std::size_t i = n.size(); i > 1; --i)
+            if (const json* on = node_tag(n[i - 1]) == "filled_polygon" ? child(n[i - 1], "layer") : nullptr;
+                on && on->size() > 1 && (*on)[1].is_string() && !modeled((*on)[1].get<std::string>()))
+                n.erase(i - 1);
+    if (std::set<std::string>(layers.begin(), layers.end()) !=
+        std::set<std::string>(named.begin(), named.end())) {
+        json value = json::array({layers.size() == 1 ? "layer" : "layers"});
+        for (const auto& layer : layers) value.push_back(layer);
+        json* old = child(n, "layers");
+        if (!old) old = child(n, "layer");
+        if (old) *old = std::move(value);
+        else n.push_back(std::move(value));
+    }
+    return n;
+}
 }  // namespace
 
 void assign_uuids(json& doc) {
@@ -1025,6 +1134,7 @@ void assign_uuids(json& doc) {
         }
     } else {
         for (const char* key : {"footprints", "tracks", "vias", "zones", "graphics"}) assign_list(doc, key);
+        if (doc.contains("zones") && doc["zones"].is_array()) split_zones(doc["zones"]);
         if (doc.contains("outline") && doc["outline"].is_object()) assign_list(doc["outline"], "shapes");
         if (doc.contains("footprints") && doc["footprints"].is_array()) for (auto& fp : doc["footprints"]) {
             assign_list(fp, "pads");
@@ -1115,7 +1225,8 @@ std::string write_kicad_sch(const json& doc) {
 std::string write_kicad_pcb(const json& doc) {
     if (!schema::is_board(doc)) throw std::runtime_error("Expected aicad.pcb/1 document");
     json root = json::array({"kicad_pcb", json::array({"version", 20260206}),
-        json::array({"generator", "chudware"}), json::array({"generator_version", "10.0"})});
+        json::array({"generator", "chudware"}),
+        json::array({"generator_version", kBoardGeneratorVersion})});
     json extra = root_extra(doc);
     const bool imported = doc.contains("kicad") && doc["kicad"].is_object() &&
                           doc["kicad"].contains("version") &&
@@ -1182,8 +1293,23 @@ std::string write_kicad_pcb(const json& doc) {
         if (!named_nets || !item_nets.count(name))
             root.push_back(json::array({"net", nets[name], name}));
     }
+    const auto copper = schema::copper_layer_ids(static_cast<int>(number_at(stack, "copper_layers", 2)));
     for (const std::string category : {"footprints", "tracks", "vias", "zones", "graphics"})
-        if (doc.contains(category) && doc[category].is_array())
+        if (category == "zones" && doc.contains(category) && doc[category].is_array()) {
+            std::vector<std::vector<const json*>> groups;
+            for (const auto& zone : doc[category]) {
+                if (!zone.is_object()) continue;
+                auto group = std::find_if(groups.begin(), groups.end(), [&](const auto& zones) {
+                    return zone_settings(*zones[0]) == zone_settings(zone) &&
+                           std::none_of(zones.begin(), zones.end(), [&](const json* other) {
+                               return string_at(*other, "layer") == string_at(zone, "layer");
+                           });
+                });
+                if (group == groups.end()) groups.push_back({&zone});
+                else group->push_back(&zone);
+            }
+            for (const auto& zones : groups) root.push_back(zone_node(zones, copper, nets, named_nets));
+        } else if (doc.contains(category) && doc[category].is_array())
             for (const auto& object : doc[category])
                 if (object.is_object()) root.push_back(board_object(object, category, nets, named_nets));
     if (doc.contains("outline") && doc["outline"].contains("shapes") && doc["outline"]["shapes"].is_array())

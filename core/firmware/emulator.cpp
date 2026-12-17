@@ -18,6 +18,7 @@
 #include "firmware/hardware.h"
 #include "firmware/private_storage.h"
 #include "firmware/renode_encoding.h"
+#include "util/managed_tools.h"
 #include <map>
 
 namespace chudware::firmware {
@@ -1206,9 +1207,9 @@ SimResult run_simulation(const std::string& elf_path, const std::string& mcu_fam
             SimResult r;
             r.passed = false;
             r.uart_log =
-                "scenario_unsupported: stimulus scenarios need the Renode path (QEMU exposes "
-                "no peripheral stimulus surface). Install Renode (https://renode.io) to run "
-                "this scenario.";
+                "scenario_unsupported: stimulus scenarios need the Renode path (QEMU exposes no "
+                "peripheral stimulus surface). " +
+                chudware::platform::toolNotReady("Renode", "Install Renode (https://renode.io) to run this scenario.");
             for (const auto& a : assertions)
                 r.assertion_results.push_back(assertion_result(
                     a, false, "not evaluated: scenario requires Renode"));
@@ -1220,8 +1221,9 @@ SimResult run_simulation(const std::string& elf_path, const std::string& mcu_fam
         return run_qemu(elf_path, timeout_s, assertions);
     }
     return refused_result(
-        "emulator_not_found: neither 'renode' nor 'qemu-system-arm' found on PATH. Install "
-        "Renode (https://renode.io) or QEMU for live emulation.",
+        "emulator_not_found: " + chudware::platform::toolNotReady("The firmware emulator",
+            "neither 'renode' nor 'qemu-system-arm' found on PATH. Install "
+            "Renode (https://renode.io) or QEMU for live emulation."),
         assertions, t0);
     } catch (const std::exception& error) {
         return refused_result("invalid_setup: " + std::string(error.what()), assertions, t0);

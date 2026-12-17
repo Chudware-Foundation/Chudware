@@ -330,7 +330,7 @@ private:
     void applyEnterResult(const nlohmann::json& res);
     void resolve(AppState& st);                 // sketch_solve -> refresh entities/statuses
     void commitDrag(AppState& st);              // sketch_drag_commit -> rebuild mesh
-    void addEntity(AppState& st, const nlohmann::json& entity, const nlohmann::json& constraints);
+    bool addEntity(AppState& st, const nlohmann::json& entity, const nlohmann::json& constraints);
     // Translate a stored snap handle (toolSnaps_ encoding) into the geometric constraint it
     // implies and append it to `cs`. `pt` is a "$self.<sub>" point handle on the new entity
     // (e.g. "$self.center"/"$self.start"). Plain handle -> coincident; "mid:" -> midpoint;
@@ -547,6 +547,7 @@ private:
     std::unordered_map<std::string, size_t> entIndex_;
     size_t entitiesRevision_ = 0;
     nlohmann::json entitiesSnapshot_;
+    ImVec2 orbitCenterUV_{0, 0};
     mutable std::vector<ImVec2> boundaryScratch_, projectedScratch_;
     bool regionsDirty_ = true;
     std::vector<SketchConstraint> cons_;   // C37-D: every constraint (drives dim annotations)
@@ -792,9 +793,11 @@ private:
         bool isCircle = false;          // true for single-entity full circle (radius containment)
         float circleCenter[2] = {0, 0};
         float circleRadius = 0.0f;
-        std::vector<ImVec2> triangles;   // UV triangulation, rebuilt only when geometry changes
+        std::vector<ImVec2> fillVertices;  // UV rings in earcut order, outer then holes
+        std::vector<uint32_t> fillIndices;
     };
     std::vector<SketchRegion> regions_;
+    std::vector<int> materialRegions_;  // shallowest first, rebuilt with regions_
     void rebuildRegions();                            // refill regions_ from ents_
     int  hitTestRegion(const ImVec2& s) const;        // smallest region under screen pt, or -1
     int  regionContaining(const std::string& entId) const;   // multi-entity loop holding entId, or -1
@@ -995,11 +998,10 @@ private:
     // parameter range. OK emits {"type":"eq_curve","xt":...,"yt":...,"t1":...,"t2":...,
     // "construction":false}. A closed curve (e.g. cos/sin over 0..2pi) extrudes as a region.
     bool  eqPopupOpen_ = false;
-    ImVec2 eqPopupPos_{0, 0};
     char   eqXt_[128] = "5*cos(t)";
     char   eqYt_[128] = "5*sin(t)";
-    float  eqT1_ = 0.0f;
-    float  eqT2_ = 6.2831853f;
+    double eqT1_ = 0.0;
+    double eqT2_ = 6.283185307179586;
     bool   eqFocus_ = false;           // request keyboard focus on the x(t) field next frame
     void   drawEqCurvePopup(AppState& st, bool& escHandled);
 

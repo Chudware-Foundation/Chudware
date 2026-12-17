@@ -26,7 +26,7 @@ fallback; other SDK adapters retain explicitly bound standalone/bench uses.
   persistence/save invariants.
 
 ## Entry points
-- `scripts/testbox.py --suite agent` — isolated agent suite (includes the Copilot UI tests); see [Running tests](../../CONTRIBUTING.md#running-tests). Verify with the suite(s) for the touched area; the full gate is only for releases or breakage hunts.
+- `scripts/testbox.py --suite agent` — isolated agent suite (includes the Copilot UI tests); see [Running tests](../../.github/CONTRIBUTING.md#running-tests). Verify with the suite(s) for the touched area; the full gate is only for releases or breakage hunts.
 - `scripts/run_mission.py` — a headless real turn through the same path.
 
 ## Contracts

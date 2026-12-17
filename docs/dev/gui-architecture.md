@@ -265,7 +265,7 @@ mkdir -p "$STATE/home" "$STATE/work"
 ```
 
 For automated tests, use the isolated suites described in
-[Running tests](../../CONTRIBUTING.md#running-tests).
+[Running tests](../../.github/CONTRIBUTING.md#running-tests).
 
 As with the gate, set `CHUDWARE_PYTHON` and `CHUDWARE_LIBCHUDWARE` when the runtime or
 libchudware build cannot be discovered automatically.
@@ -387,6 +387,15 @@ sketch / form. A tab the user closed by hand stays dismissed. See
    and `contracts/doc_ops.md` (both append-only).
 5. Tree nodes render from the document's feature list automatically once the op lands.
 
+**Multi-body editing.** In Features → Multi-body, pick the solids to change under **Target
+bodies**. Subtract and Intersect also require a different body under **Tool bodies**.
+Combine can join two targets directly. **Keep tool bodies** retains only the tools.
+The editor identifies picks by body ID, including the piece suffix after a split.
+Reopening a feature with `fuse`, `cut` or `common` shows Combine, Subtract or Intersect
+respectively. Editing converts the two-body `a`/`b` shorthand to the same target and
+tool lists used for new features. The `uxquality` case `boolean_editor` exercises this
+conversion on a cut and checks the volume after switching to Intersect.
+
 **Assembly component tree** (`feature_tree.cpp` `drawAssemblyTree`). Each component expands
 into a nested, read-only feature tree (a Reference folder plus history features with sketches
 nested under their consuming feature), drawn from the cached referenced documents in
@@ -502,6 +511,12 @@ feature ops consume it. Background tabs keep their parsed mesh on `DocSession::c
 - The sketcher sends ops to `chudware-hostd`, where libchudware owns the constraint solver;
   solved geometry returns through the event drain. Touching endpoints are auto-coincident on
   every edit, so UI flows do not add redundant coincident constraints.
+- The 2D orbit pivot is cached in sketch coordinates when solved entities change.
+  Refreshing the active sketch keeps the entry camera and Cancel checkpoint. Cancel
+  may roll back only edits made in this session. A newer external revision wins.
+  Finish and Cancel unfreeze model framing before the next mesh upload. Exercise
+  these paths with `CHUDWARE_SHOT=uxquality` and `CHU_UXQUALITY_CASE` set to
+  `sketch_framing` or `sketch2d_cancel`.
 - Each tool is a state-machine branch keyed by its ribbon command id; the tool set mirrors the
   Sketch sections of `contracts/icons.md`. New gestures need an appended entry in
   `contracts/interaction.md`.

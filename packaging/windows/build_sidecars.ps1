@@ -341,7 +341,7 @@ Copy-Item -LiteralPath (Join-Path $Root "services\agent\omp_extension.ts") -Dest
 $SldprtOut = Join-Path $OutputDir "sldprt"
 New-Item -ItemType Directory -Force -Path $SldprtOut | Out-Null
 foreach ($name in @("src", "chudware_driver.js", "chudware_provenance.js", "LICENSE", "NOTICE", "SLDPRT_ARTIFACT.lock")) {
-    Copy-Item -LiteralPath (Join-Path $Root "vendor\sldprt\$name") -Destination $SldprtOut -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $Root "extern\sldprt\$name") -Destination $SldprtOut -Recurse -Force
 }
 Copy-Item -LiteralPath (Join-Path $Root "services\agent\prompts\omp_cad_system.md") -Destination (Join-Path $OutputDir "omp_cad_system.md") -Force
 Assert-SourceFreePayload $OutputDir

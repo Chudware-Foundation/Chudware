@@ -16,8 +16,10 @@
 #include <vector>
 
 #include "ecad/kicad.h"
+#include "ecad/kicad_frame.h"
 #include "ecad/schema.h"
 #include "ecad/symlib.h"
+#include "ecad/zonefill.h"
 
 namespace chudware::ecad {
 
@@ -1945,6 +1947,31 @@ json resolve_fp_def(const json&, const std::string& fpid, const json& caller_def
     return json{{"fpid", fpid}, {"pads", json::array()}};
 }
 
+// The side a footprint's copper is on: that of its first one-sided pad, if it has one.
+bool copper_on_back(const json& fp, bool otherwise) {
+    if (fp["pads"].is_array())
+        for (const json& pad : fp["pads"]) {
+            if (!pad.contains("layers") || !pad["layers"].is_array()) continue;
+            const json& layers = pad["layers"];
+            const bool f = std::find(layers.begin(), layers.end(), "F.Cu") != layers.end();
+            const bool b = std::find(layers.begin(), layers.end(), "B.Cu") != layers.end();
+            if (f != b) return b;
+        }
+    return otherwise;
+}
+
+// Exchange the front and back layers of a footprint's pads or graphics, as KiCad's flip does.
+void swap_sides(json& items, const char* key) {
+    const auto swap = [](json& layer) {
+        if (layer.is_string()) layer = kicad::opposite_layer(layer.get<std::string>());
+    };
+    if (!items.is_array()) return;
+    for (json& item : items) {
+        if (!item.contains(key)) continue;
+        if (item[key].is_array()) for (json& layer : item[key]) swap(layer);
+        else swap(item[key]);
+    }
+}
 
 void op_pcb_add_footprint(json& doc, const json& op, int index, json& id_map) {
     require_pcb(doc, index);
@@ -1969,6 +1996,13 @@ void op_pcb_add_footprint(json& doc, const json& op, int index, json& id_map) {
     if (fpdef.value("_chudware_custom", false)) fp["_chudware_custom"] = true;
     clear_copy_uuids(fp["pads"]);
     clear_copy_uuids(fp["graphics"]);
+    // Copied pads no longer sit in the part their snapshot describes.
+    if (fp["pads"].is_array())
+        for (json& pad : fp["pads"]) if (pad.is_object()) pad.erase("kicad_original");
+    if (copper_on_back(fp, false) != (fp["side"] == "bottom")) {
+        swap_sides(fp["pads"], "layers");
+        swap_sides(fp["graphics"], "layer");
+    }
     if (op.contains("linked_symbol") && !op["linked_symbol"].is_null())
         fp["linked_symbol"] = resolve_placeholder(op["linked_symbol"], id_map, index);
     doc["footprints"].push_back(fp);
@@ -1989,7 +2023,13 @@ void op_pcb_edit_footprint(json& doc, const json& op, int index, json& id_map) {
     json p = json::object();
     for (const char* k : {"pos", "angle", "side", "ref", "value"})
         if (op.contains(k)) p[k] = op[k];
+    const bool was_back = fp->value("side", std::string()) == "bottom";
     patch(*fp, p);
+    if (op.contains("side")) {
+        const bool back = fp->value("side", std::string()) == "bottom";
+        if (copper_on_back(*fp, was_back) != back) swap_sides((*fp)["pads"], "layers");
+        if (was_back != back) swap_sides((*fp)["graphics"], "layer");
+    }
 }
 
 void op_pcb_delete_footprint(json& doc, const json& op, int index, json& id_map) {
@@ -2143,7 +2183,19 @@ void check_zone_priority(const json& op, int index) {
         throw invalid(index, "zone priority must be a nonnegative 32-bit integer");
 }
 
-void op_pcb_add_zone(json& doc, const json& op, int index, json& id_map) {
+// Keep pours from tying, and say which priorities that changed beyond what was asked.
+void settle_priority(json& doc, const std::string& zone_id, bool given, int index, json& warnings) {
+    for (const auto& id : settle_zone_priority(doc, zone_id)) {
+        if (id == zone_id && !given) continue;
+        const json& zone = *find(doc["zones"], id);
+        warnings.push_back("op[" + std::to_string(index) + "]: raised the priority of zone " + id +
+                           " (" + zone["net"].get<std::string>() + ", " +
+                           zone.value("layer", std::string()) + ") to " + zone["priority"].dump() +
+                           ", above an overlapping zone; refill the zones and check their copper");
+    }
+}
+
+void op_pcb_add_zone(json& doc, const json& op, int index, json& id_map, json& warnings) {
     require_pcb(doc, index);
     if (!op.contains("net") || !op["net"].is_string() || op["net"].get<std::string>().empty())
         throw invalid(index, "pcb_add_zone requires a 'net' name");
@@ -2166,10 +2218,11 @@ void op_pcb_add_zone(json& doc, const json& op, int index, json& id_map) {
     check_zone_priority(op, index);
     if (op.contains("priority")) zone["priority"] = op["priority"];
     doc["zones"].push_back(zone);
+    settle_priority(doc, zid, op.contains("priority"), index, warnings);
     id_map["$" + std::to_string(index)] = zid;
 }
 
-void op_pcb_edit_zone(json& doc, const json& op, int index, json& id_map) {
+void op_pcb_edit_zone(json& doc, const json& op, int index, json& id_map, json& warnings) {
     require_pcb(doc, index);
     json zid = resolve_placeholder(op.contains("id") ? op["id"] : json(), id_map, index);
     json* zone = find(doc["zones"], zid.is_string() ? zid.get<std::string>() : std::string());
@@ -2190,6 +2243,8 @@ void op_pcb_edit_zone(json& doc, const json& op, int index, json& id_map) {
     check_zone_priority(p, index);
     zone->erase("filled_polys");
     patch(*zone, p);
+    if (p.contains("net") || p.contains("layer") || p.contains("polygon") || p.contains("priority"))
+        settle_priority(doc, zid.get<std::string>(), p.contains("priority"), index, warnings);
 }
 
 void op_pcb_delete_zone(json& doc, const json& op, int index, json& id_map) {
@@ -2351,7 +2406,7 @@ void apply_one(json& doc, const json& op, int index, json& id_map, json& warning
     else if (k == "pcb_add_track")        op_pcb_add_track(doc, op, index, id_map);
     else if (k == "pcb_add_tracks")       op_pcb_add_tracks(doc, op, index, id_map);
     else if (k == "pcb_add_via")          op_pcb_add_via(doc, op, index, id_map);
-    else if (k == "pcb_add_zone")         op_pcb_add_zone(doc, op, index, id_map);
+    else if (k == "pcb_add_zone")         op_pcb_add_zone(doc, op, index, id_map, warnings);
     else if (k == "pcb_assign_net")       op_pcb_assign_net(doc, op, index, id_map);
     else if (k == "pcb_autoplace")        op_pcb_autoplace(doc, op, index, warnings);
     else if (k == "pcb_delete_footprint") op_pcb_delete_footprint(doc, op, index, id_map);
@@ -2359,7 +2414,7 @@ void apply_one(json& doc, const json& op, int index, json& id_map, json& warning
     else if (k == "pcb_delete_via")       op_pcb_delete_via(doc, op, index, id_map);
     else if (k == "pcb_delete_zone")      op_pcb_delete_zone(doc, op, index, id_map);
     else if (k == "pcb_edit_footprint")   op_pcb_edit_footprint(doc, op, index, id_map);
-    else if (k == "pcb_edit_zone")        op_pcb_edit_zone(doc, op, index, id_map);
+    else if (k == "pcb_edit_zone")        op_pcb_edit_zone(doc, op, index, id_map, warnings);
     else if (k == "pcb_set_outline")      op_pcb_set_outline(doc, op, index);
     else if (k == "pcb_set_rules")        op_pcb_set_rules(doc, op, index);
     else if (k == "pcb_set_stackup")      op_pcb_set_stackup(doc, op, index);

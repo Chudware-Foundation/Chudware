@@ -1130,8 +1130,7 @@ void EcadCanvas::drawPcb(const EcadMirror& doc) {
                 matched ? col(p.selectionHighlight, 1.8f)
                         : copperColor(copperIndex, alpha);
             const bool throughHole =
-                pad.hasDrill || pad.type == "tht" || pad.type == "np_tht" ||
-                pad.type == "connector";
+                pad.hasDrill || pad.type == "tht" || pad.type == "np_tht";
             const ImU32 edge =
                 col(p.text, highlightedNet_.empty() ? 0.58f : (matched ? 0.86f : 0.12f));
             const EcadPt center = pad.pos;

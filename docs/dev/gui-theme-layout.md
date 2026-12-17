@@ -35,6 +35,11 @@ logical sizes multiplied by `ui::uiScale`:
   them in `px()`.
 - `metrics.h` is append-only. Workspace token blocks (for example the `re*()` block the
   Reverse Engineering workspace sizes itself from) are called, never bypassed with literals.
+- PropertyManager rows measure the label including units from inside the card padding.
+  Use `metrics::pmLabelCol()` for the preferred value column. When a control needs more
+  room, put it below the label. Two-way choices share a row when both captions fit and
+  stack when the panel is too narrow. Check End Cap and Rib with `CHUDWARE_SHOT=pmform`
+  and `CHUDWARE_PMCMD=weld_end_cap` or `rib`.
 - **Density, not metric families.** `kit::pushDensity/popDensity` with
   `Density{Compact, Cozy, Roomy}`: Compact for streaming chat, Cozy (default) for docked panes
   and menus, Roomy for wizard/workspace bodies. Push once around a pane; the kit's
@@ -124,6 +129,12 @@ released by `shutdownBackdropText()` before the GL context is destroyed.
 - One central ImGui dockspace node with no splits; panels are not conventional docked windows.
 - **Pinned overlay columns:** the FeatureManager (left) and Copilot (right) draw over the
   viewport as glass columns. Collapse rolls a column up to a header row plus chevron.
+  In Model, the right column leaves room for the model and both gutters down to its
+  minimum width. If both panels would crowd out the model, the chat button opens the
+  panel on demand. The chevron returns to the model. Resizing preserves the requested width
+  and collapse preference. Zoom to Fit
+  uses the exposed gap and accounts for wrapped view buttons. Check with
+  `CHUDWARE_SHOT=docview` at normal and doubled scale.
 - **Copilot header:** navigation and utility actions use the kit's compact density, chip
   rounding and shared `controlFace()` chrome. Selected tabs have an accent wash and rounded
   outline; hover never paints a native `Selectable` rectangle underneath. Submit hit zones
@@ -148,6 +159,10 @@ released by `shutdownBackdropText()` before the GL context is destroyed.
 - "Reset layout" calls `resetOverlayColumns()` to restore default widths.
 - Frame-loop draw order lives in `run_gui()` in `host/src/app.cpp`: title bar, left pane tabs,
   viewport, console, status bar, ribbon dispatch, modals.
+- The title bar reserves the native window controls first. When even the icon tabs would
+  overflow, the current workspace opens a menu of all available workspaces. On smaller
+  windows, More holds command search, settings, Web and the project folder. Register each
+  button in the native hit layout so a click reaches it instead of dragging the window.
 - The status bar keeps opening progress as a single elapsed-time message. Rebuild activity is
   shown separately only when it is not already represented by that opening message; previous
   feature statuses are not a live rebuild progress counter. Long status messages expose their

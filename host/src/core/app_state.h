@@ -953,6 +953,9 @@ struct AppState {
     int         ecadRevision = -1;  // last known ECAD revision (optimistic-concurrency base)
     nlohmann::json ecadKicadStatus; // cached async installation probe
     bool        ecadKicadStatusKnown = false;
+    // Counts the helper programs that background setup has dealt with (status_bar.cpp), so that
+    // whoever found one missing looks again only then.
+    unsigned    toolSetupSteps = 0;
     bool        wantEcad = false;   // CHUDWARE_SHOT=ecad scripted scenario
     bool        ecadShotDone = false;
     int         wantFocusViewport = 0;      // frames to keep forcing the 3D Viewport tab forward
@@ -1082,6 +1085,7 @@ struct AppState {
         std::string drawingDocId;       // drawing registry id (from drawing_new) — NOT a doc_* id
         std::string sourceDocId;        // the part/asm doc this drawing projects from (for Rebuild)
         nlohmann::json drawingDoc;      // cached drawing_get result {sheets:[{...views...}]}
+        bool drawFetching = false;      // a background drawing_get is projecting this tab's views
         // 2D sheet pan/zoom (persisted per tab). pxPerMm scales sheet-mm -> screen px; panPx is the
         // screen-space offset of the sheet origin. needFit=true requests a one-shot fit-to-window.
         float drawZoom = 0.0f;          // 0 = uninitialized -> triggers a fit on first show
@@ -1351,9 +1355,12 @@ struct AppState {
     // Re-fetch a Drawing tab's drawing_get (the engine reprojects from the live source part, so this
     // is how edits to the source reflect). Called on tab activation and by the manual Rebuild button.
     void refreshDrawingTab(int idx);
+    // Same fetch on the async RPC lane, used when a Drawing tab is shown so a slow reprojection
+    // never freezes the window. The result lands in the tab matching the id.
+    void fetchDrawingTabAsync(const std::string& drawingDocId);
     // W12+ — adopt an ALREADY-registered drawing (restored by doc_open from a .step+) into a new
     // Drawing tab. Unlike makeDrawing (which creates a blank drawing + standard views), this just
-    // fetches drawing_get for an existing drawing id and opens its tab. Does NOT steal the active
+    // opens its tab and fetches drawing_get in the background. Does NOT steal the active
     // tab focus (the reopened part stays active). No-op + log on a failed fetch.
     void adoptDrawingTab(const std::string& drawingDocId, const std::string& name,
                          const std::string& sourceDocId);

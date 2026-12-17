@@ -463,6 +463,43 @@ def test_doc_changed_event_reaches_subscriber(scratch_daemon):
     assert not _events(a, "doc.changed")
 
 
+def test_edit_reply_does_not_wait_for_a_subscriber_that_is_not_reading(scratch_daemon):
+    """Each doc.changed used to be written to its subscribers on the editor's own
+    dispatch thread, before the editor's reply. A subscriber that was not reading (the
+    app between frames, minimized or busy) therefore stalled every edit once the
+    transport buffer filled: for hostd's 10 s write timeout on POSIX, and for as long as
+    the subscriber stayed away on Windows."""
+    editor, viewer = DaemonClient(), DaemonClient()
+    editor.connect()
+    scratch_daemon.append(_pid(editor))
+    viewer.connect()
+    viewer.call("subscribe", {"doc_ids": "*"})
+    doc = editor.call("doc_new", {"name": "slow-subscriber"})["doc_id"]
+
+    # The viewer reads nothing from here on. Send it far more event bytes than a 64 KB
+    # pipe or a socket buffer holds: every event repeats the growing feature tree.
+    edits, slowest = 150, 0.0
+    for index in range(edits):
+        start = time.monotonic()
+        reply = editor.call("doc_apply_ops", {
+            "doc_id": doc,
+            "ops": [{"op": "add_feature", "feature": {
+                "type": "box", "name": f"box-{index:03d}-" + "n" * 200,
+                "params": {"length": 5, "width": 5, "height": 5,
+                           "at": [20 * index, 0, 0]},
+                "refs": {}}}]})
+        slowest = max(slowest, time.monotonic() - start)
+        assert reply.get("revision") == index + 1, reply
+    assert slowest < 5.0, f"an edit waited {slowest:.1f} s on the idle subscriber"
+
+    # The viewer was kept, not dropped: it then reads every change, in order.
+    changed = _events(viewer, "doc.changed")
+    revisions = [event["data"]["revision"] for event in changed
+                 if event["data"].get("doc_id") == doc]
+    assert revisions == list(range(1, edits + 1))
+    assert sum(len(json.dumps(event)) for event in changed) > 1_000_000
+
+
 def test_human_dirty_tracks_revision_and_guarded_saves(scratch_daemon, tmp_path):
     gui = _gui_client(scratch_daemon)
     agent = DaemonClient()
