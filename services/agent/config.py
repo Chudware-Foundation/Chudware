@@ -1163,6 +1163,11 @@ def autolearn_min_tool_calls(cfg: dict | None = None) -> int:
 #   agent.compaction.supersede_reads bool (default true)
 #   agent.compaction.drop_useless bool (default true)
 #   agent.compaction.keep_recent_tokens int (default 20000)
+#   agent.compaction.threshold_tokens int|null (default null = per-model defaults:
+#       Anthropic 400k, other models 500k with a >= 1M window else 250k, <= 90% of the window)
+#   agent.compaction.model_thresholds {"provider/model-id" | "provider/prefix*": int}
+#       (per-model overrides; the most specific selector wins). Both are token counts from
+#       10000 to 10000000; see services/agent/compaction_threshold.py.
 
 COMPACTION_STRATEGY_KEY = "compaction_strategy"
 COMPACTION_KEY = "compaction"
@@ -1243,15 +1248,63 @@ def get_compaction_config(cfg: dict | None = None) -> dict:
     }
 
 
-def online_compaction_settings(cfg: dict | None = None) -> tuple[str, dict]:
+def get_compaction_thresholds(cfg: dict | None = None) -> tuple[int | None, dict[str, int]]:
+    """Return ``(agent.compaction.threshold_tokens, agent.compaction.model_thresholds)``.
+
+    ``None`` = Chudware's per-model defaults. Raises :class:`ValueError` for an invalid
+    value: a threshold the user did not choose is never substituted.
+    """
+    from services.agent import compaction_threshold
+
+    agent = _agent_block(cfg)
+    raw = agent.get(COMPACTION_KEY)
+    raw = raw if isinstance(raw, dict) else {}
+    return (compaction_threshold.parse_threshold_tokens(raw.get("threshold_tokens")),
+            compaction_threshold.parse_model_thresholds(raw.get("model_thresholds")))
+
+
+def compaction_threshold_settings(cfg: dict | None = None,
+                                  windows: dict[str, int] | None = None) -> dict:
+    """Omp ``compaction.*`` threshold keys for the configured thresholds.
+
+    ``windows`` (``provider/model-id`` -> context window) defaults to the catalog windows
+    the worker recorded; a cell reads them from its demo lane's allowlist instead, so a
+    model the lane caps (Claude at 200k there) compacts at 90% of that cap, as its meter shows.
+    """
+    from services.agent import compaction_threshold
+
+    threshold, overrides = get_compaction_thresholds(cfg)
+    if windows is None:
+        windows = _cell_windows() if in_cell() else compaction_threshold.load_windows()
+    return compaction_threshold.omp_settings(threshold, overrides, windows)
+
+
+def _cell_windows() -> dict[str, int]:
+    """The demo lane's ``provider/model-id`` -> context window ({} without a lane)."""
+    from services.agent import demo_lane
+
+    if not demo_lane.enabled():
+        return {}
+    try:
+        rows = demo_lane.models()
+    except demo_lane.LaneError:
+        return {}
+    return {f"{row['provider']}/{row['id']}": row["contextWindow"]
+            for row in rows if isinstance(row.get("contextWindow"), int)}
+
+
+def online_compaction_settings(cfg: dict | None = None,
+                               windows: dict[str, int] | None = None) -> tuple[str, dict]:
     """Return ``(strategy, omp_settings)`` for an online conversation process.
 
     ``omp_settings`` holds Omp ``compaction.*`` sub-keys (``compaction.<key>``
-    in its config): the exposed read-pruning switches always, plus for an explicit
+    in its config): the exposed read-pruning switches and the auto-compaction
+    thresholds (:func:`compaction_threshold_settings`) always, plus for an explicit
     strategy ``enabled`` and (unless ``off``) a one-method ``methodOrder``. ``auto``
     leaves enablement and method order to the agent service's own configuration,
     minus the experimental ``snapcompact`` (the CAD extension's ``settings_set``).
-    Raises :class:`ValueError` for an unrecognized ``agent.compaction_strategy``.
+    Raises :class:`ValueError` for an unrecognized ``agent.compaction_strategy`` or an
+    invalid threshold.
     """
     strategy = get_compaction_strategy(cfg)
     nested = get_compaction_config(cfg)
@@ -1259,6 +1312,7 @@ def online_compaction_settings(cfg: dict | None = None) -> tuple[str, dict]:
         "supersedeReads": nested["supersede_reads"],
         "dropUseless": nested["drop_useless"],
         "keepRecentTokens": nested["keep_recent_tokens"],
+        **compaction_threshold_settings(cfg, windows),
     }
     if strategy == "off":
         settings["enabled"] = False

@@ -9,9 +9,10 @@ duplicate existed, the next call fell through to doc_new, whose uniquifier minte
 another document. Duplicates therefore bred.
 
 These pin the resolution rule against a fake doc_list: any number of name matches RESUMES
-the best one, a lone file-stem match RESUMES too, a bumped VERSION name resumes the series
-it belongs to, ambiguous stems are never guessed, and fresh=True is the only way to force a
-second document. new_assembly answers to the same contract.
+the best one, a lone file-stem match RESUMES too, a bumped VERSION name is a new document
+that names the open earlier version, ambiguous stems are never guessed, and fresh=True is
+the only way to force a second document of a taken name. new_assembly answers to the same
+contract.
 
 Run:  python3 -m pytest services/mcp/test_new_part_dedup.py -q -p no:randomly
 """
@@ -217,16 +218,14 @@ def test_fresh_true_still_mints_over_a_collision(engine):
 
 
 # ---------------------------------------------------------------------------
-# Version series — "the next version" is a REVISION, not another document.
+# Version series — a different name is a different document.
 # ---------------------------------------------------------------------------
-# Live 2026-08-05: one "make me an IWB holster for a Ruger LCP" request left NINE
-# documents open in the daemon at once — ruger_lcp_iwb_holster_v3 … _v11, 2-6 features
-# each, every one a successive iteration of the SAME design. The name-keyed resume
-# contract above never fired because the model asked for a NEW name each time. The cost
-# per extra document: a tab, a .step+ in the user's project folder, its own AI-VC delta
-# chain (services/plm/ai_vc.py keys chains by doc_id), its own auto-registered PLM item
-# (services/plm/vault.py registers every *.step+ under the project), and its own row in
-# the next launch's "Recover unsaved parts?" prompt.
+# Live 2026-12-17: the user asked for a new "quadcopter_3p5in_v2" assembly and
+# new_assembly silently resumed the open imported "quadcopter_3p5in" (30 components)
+# because the name was "the next version" of it. A name the caller chose is minted as
+# given; the reply's `earlier_version` points at the open earlier version so a caller
+# that meant to revise it in place can (live 2026-08-05: a model bumping the name every
+# iteration left nine holster tabs).
 
 
 _HOLSTER = [
@@ -239,73 +238,56 @@ _HOLSTER = [
 ]
 
 
-def test_bumped_version_resumes_the_series_instead_of_minting(engine):
-    """The reported bug, pinned: v11 lands in the most-built open member of the series."""
+def test_bumped_version_mints_and_names_the_earlier_version(engine):
     fake = engine(_HOLSTER)
     r = _new_part(name="ruger_lcp_iwb_holster_v11")
 
-    assert fake.new_calls == [], "a version bump must never MINT a tenth document"
-    assert r["resumed"] is True and r["reused"] is True
-    assert r["resumed_by"] == "version_series"
-    assert r["version_series"] == "ruger_lcp_iwb_holster"
-    assert r["requested_name"] == "ruger_lcp_iwb_holster_v11"
-    # Ties on feature_count break toward the higher revision, so v4 (rev 1) beats
-    # v10 (rev 0) — both carry 6 features.
-    assert r["doc_id"] == "doc-cpp00000009"
-    assert r["name"] == "ruger_lcp_iwb_holster_v4", "the REAL doc name, not the ask"
-    assert C._CUR["doc_id"] == "doc-cpp00000009"
-    # The reply has to teach the rule, or the model bumps again next turn.
-    assert "plm_timeline" in r["note"] and "plm_rollback" in r["note"]
-    assert "fresh=True" in r["note"]
+    assert fake.new_calls == ["ruger_lcp_iwb_holster_v11"], "the name is used verbatim"
+    assert r["name"] == "ruger_lcp_iwb_holster_v11"
+    assert r.get("resumed") is not True and "resumed_by" not in r
+    # The most-built earlier version; a feature_count tie breaks to the higher revision.
+    assert r["earlier_version"] == {"doc_id": "doc-cpp00000009",
+                                    "name": "ruger_lcp_iwb_holster_v4", "feature_count": 6}
+    assert "NEW, EMPTY part" in r["note"] and "doc-cpp00000009" in r["note"]
+    assert "in place" in r["note"]
+    assert C._CUR["doc_id"] == "doc-cppMINTED"
 
 
-def test_first_version_of_a_new_design_mints_the_bare_series_name(engine):
-    """Nothing in the series is open: the first document mints under the series base,
-    while the reply preserves the requested spelling so the normalization is visible."""
-    fake = engine([
-        {"doc_id": "doc-cpp00000001", "name": "unrelated_bracket", "feature_count": 8},
-    ])
-    r = _new_part(name="holster_v1")
-
-    assert fake.new_calls == ["holster"]
-    assert r["name"] == "holster"
-    assert r["requested_name"] == "holster_v1"
-    assert r.get("resumed") is not True
-
-
-def test_unversioned_base_doc_absorbs_the_first_bump(engine):
-    """The common shape: the model builds "holster", then asks for "holster_v2". The base
-    document IS the series, so v2 is a revision of it."""
+def test_unversioned_base_doc_is_named_as_the_earlier_version(engine):
     fake = engine([
         {"doc_id": "doc-cpp00000004", "name": "holster", "revision": 2,
          "feature_count": 5},
     ])
     r = _new_part(name="holster_v2")
 
-    assert fake.new_calls == []
-    assert r["doc_id"] == "doc-cpp00000004"
-    assert r["resumed_by"] == "version_series"
-    assert "ALREADY CARRIES 5 feature(s)" in r["note"]
+    assert fake.new_calls == ["holster_v2"]
+    assert r["earlier_version"]["doc_id"] == "doc-cpp00000004"
+
+
+def test_a_versioned_first_mint_keeps_its_name(engine):
+    fake = engine([
+        {"doc_id": "doc-cpp00000001", "name": "unrelated_bracket", "feature_count": 8},
+    ])
+    r = _new_part(name="holster_v1")
+
+    assert fake.new_calls == ["holster_v1"]
+    assert r["name"] == "holster_v1"
+    assert "earlier_version" not in r and "requested_name" not in r
 
 
 def test_a_trailing_part_number_is_not_a_version(engine):
-    """PN-1235 is a DIFFERENT part from PN-1234, and 8 in "engine_v8" is a configuration
-    only because the token says so. A bare trailing number carries no version claim, so
-    it must mint — the whole reason the version token is required and separated."""
+    """PN-1235 is a DIFFERENT part from PN-1234: no earlier version is claimed."""
     fake = engine([
         {"doc_id": "doc-cpp00000007", "name": "PN-1234", "revision": 4,
          "feature_count": 11},
     ])
     r = _new_part(name="PN-1235")
 
-    assert fake.new_calls == ["PN-1235"], "a part number must not be read as a version"
-    assert r.get("resumed") is not True
+    assert fake.new_calls == ["PN-1235"]
+    assert "earlier_version" not in r
 
 
-def test_an_empty_series_sibling_is_never_the_resume_target(engine):
-    """A zero-geometry leftover is not the design. Resuming one would hand the model an
-    empty document while its real work sat in another tab; the built member wins and the
-    empty one is swept."""
+def test_an_empty_series_sibling_is_not_an_earlier_version(engine):
     fake = engine([
         {"doc_id": "doc-cpp00000011", "name": "holster_v2", "revision": 0,
          "feature_count": 0, "empty": True, "kind": "part"},
@@ -314,49 +296,39 @@ def test_an_empty_series_sibling_is_never_the_resume_target(engine):
     ])
     r = _new_part(name="holster_v4")
 
-    assert fake.new_calls == []
-    assert r["doc_id"] == "doc-cpp00000012"
-    assert r.get("discarded_orphans") == ["doc-cpp00000011"]
+    assert fake.new_calls == ["holster_v4"]
+    assert r["earlier_version"]["doc_id"] == "doc-cpp00000012"
 
 
 def test_an_assembly_is_never_a_version_of_a_part(engine):
-    """kind is part of the identity: new_part must not steer a part build into an
-    assembly document that happens to sit in the same name series."""
     fake = engine([
         {"doc_id": "doc-cpp00000021", "name": "gearbox_v1", "revision": 3,
          "feature_count": 0, "component_count": 6, "kind": "assembly"},
     ])
     r = _new_part(name="gearbox_v2")
 
-    assert fake.new_calls == ["gearbox"]
-    assert r["requested_name"] == "gearbox_v2"
-    assert r.get("resumed") is not True
+    assert fake.new_calls == ["gearbox_v2"]
+    assert "earlier_version" not in r
 
 
-def test_fresh_true_overrides_resume_but_still_mints_the_bare_series_name(engine):
-    """A deliberate second document is still possible, but PLM revision identity never
-    leaks into that new document's name."""
+def test_fresh_true_skips_the_series_lookup(engine):
     fake = engine(_HOLSTER)
     r = _new_part(name="ruger_lcp_iwb_holster_v11", fresh=True)
 
-    assert fake.new_calls == ["ruger_lcp_iwb_holster"]
-    assert r["name"] == "ruger_lcp_iwb_holster"
-    assert r["requested_name"] == "ruger_lcp_iwb_holster_v11"
-    assert r.get("reused") is not True
+    assert fake.new_calls == ["ruger_lcp_iwb_holster_v11"]
+    assert r["name"] == "ruger_lcp_iwb_holster_v11"
+    assert "earlier_version" not in r
 
 
-def test_fresh_version_mint_explains_engine_uniquifier_and_plm_alternative(engine):
-    """The replay's version strip can expose the engine's older collision numbering."""
+def test_fresh_collision_explains_engine_uniquifier_and_plm_alternative(engine):
     base = "ruger_lcp380_iwb_holster"
     fake = engine([
         {"doc_id": "doc-cpp00000041", "name": base, "revision": 6,
          "feature_count": 18},
     ])
-    requested = f"{base}_v2"
-    r = _new_part(name=requested, fresh=True)
+    r = _new_part(name=base, fresh=True)
 
     assert fake.new_calls == [base]
-    assert r["requested_name"] == requested
     assert r["name"] == f"{base}2"
     assert f'document named "{base}" was already open' in r["note"]
     assert f'numbered this fresh document "{base}2"' in r["note"]
@@ -364,15 +336,56 @@ def test_fresh_version_mint_explains_engine_uniquifier_and_plm_alternative(engin
 
 
 def test_exact_name_match_still_goes_through_the_engine_mint_lock(engine):
-    """The version path must not shadow the engine's own resume. Asking for a name that
-    IS open takes doc_new(resume_if_open) — the unlocked check-then-mint pair it replaced
-    is what produced three tabs for one part (run-42508173312214)."""
+    """Asking for a name that IS open takes doc_new(resume_if_open) — the unlocked
+    check-then-mint pair it replaced produced three tabs for one part
+    (run-42508173312214)."""
     fake = engine(_HOLSTER)
     r = _new_part(name="ruger_lcp_iwb_holster_v10")
 
     assert fake.new_calls == []
     assert r["doc_id"] == "doc-cpp00000003", "the engine's exact-name resume, not a sibling"
-    assert "resumed_by" not in r
+    assert "resumed_by" not in r and "earlier_version" not in r
+
+
+@pytest.mark.parametrize(
+    ("requested", "base"),
+    [
+        ("sixaxis_arm_revD_final5", "sixaxis_arm"),
+        ("base_revD", "base"),
+        ("arm-rev C", "arm"),
+        ("part_revisionB", "part"),
+        ("part_final2", "part"),
+    ],
+)
+def test_revision_letter_and_final_requests_name_the_existing_design(engine, requested, base):
+    fake = engine([
+        {"doc_id": "doc-existing", "name": base, "revision": 6,
+         "feature_count": 12, "kind": "part"},
+    ])
+
+    r = _new_part(name=requested)
+
+    assert fake.new_calls == [requested]
+    assert r["name"] == requested
+    assert r["earlier_version"]["doc_id"] == "doc-existing"
+
+
+@pytest.mark.parametrize(
+    "requested",
+    ["PN-1235", "part_revisionBracket", "part_finalBracket", "armrevD",
+     "base_revD_mount"],
+)
+def test_unmarked_designators_remain_distinct(engine, requested):
+    fake = engine([
+        {"doc_id": "doc-base", "name": "base", "feature_count": 3},
+        {"doc_id": "doc-part", "name": "part", "feature_count": 3},
+    ])
+
+    r = _new_part(name=requested)
+
+    assert fake.new_calls == [requested]
+    assert r["name"] == requested
+    assert "earlier_version" not in r
 
 
 # ---------------------------------------------------------------------------
@@ -413,128 +426,34 @@ def test_new_assembly_fresh_mints_alongside_an_open_assembly(engine):
     assert r["fresh"] is True
 
 
-def test_new_assembly_bumped_version_resumes_the_series(engine):
-    """An assembly iteration costs the user the same duplicate tab, file, PLM item and
-    recovery row as a part iteration."""
+def test_new_assembly_v2_of_an_open_import_is_a_new_document(engine):
+    """The reported case: a new "_v2" file was asked for while the imported original
+    (30 components) was open, and the original was silently resumed."""
     fake = engine([
-        {"doc_id": "doc-cpp00000032", "name": "motor_mount", "kind": "assembly",
-         "revision": 4, "component_count": 5},
+        {"doc_id": "doc-cpp00000032", "name": "quadcopter_3p5in", "kind": "assembly",
+         "revision": 4, "component_count": 30,
+         "path": "/home/user/Projects/quad/quadcopter_3p5in.step+"},
     ])
-    r = _new_assembly(name="motor_mount_v2")
+    r = _new_assembly(name="quadcopter_3p5in_v2")
 
-    assert fake.new_calls == []
-    assert r["doc_id"] == "doc-cpp00000032"
-    assert r["resumed_by"] == "version_series"
-    assert r["name"] == "motor_mount", "the REAL doc name, not the ask"
-    assert C._CUR["doc_id"] == "doc-cpp00000032"
+    assert fake.new_calls == ["quadcopter_3p5in_v2"]
+    assert r["doc_id"] == "doc-cppMINTED" and r["name"] == "quadcopter_3p5in_v2"
+    assert r.get("resumed") is not True
+    assert r["earlier_version"] == {"doc_id": "doc-cpp00000032",
+                                    "name": "quadcopter_3p5in", "component_count": 30}
+    assert "NEW, EMPTY assembly" in r["note"] and "30 components" in r["note"]
+    assert C._CUR["doc_id"] == "doc-cppMINTED"
 
 
 def test_new_assembly_is_never_steered_into_a_part(engine):
-    """A part in the same name series must not absorb an assembly build."""
     fake = engine([
         {"doc_id": "doc-cpp00000033", "name": "motor_mount", "kind": "part",
          "revision": 4, "feature_count": 9},
     ])
     r = _new_assembly(name="motor_mount_v2")
 
-    assert fake.new_calls == ["motor_mount"]
-    assert r["requested_name"] == "motor_mount_v2"
-    assert r.get("resumed") is not True
-
-
-# ---------------------------------------------------------------------------
-# Version tokens are normalized before the first document is minted.
-# ---------------------------------------------------------------------------
-
-
-def test_new_part_first_mint_drops_the_version_suffix(engine):
-    fake = engine([])
-    r = _new_part(name="widget_v1")
-
-    assert fake.new_calls == ["widget"]
-    assert r["name"] == "widget"
-    assert r["requested_name"] == "widget_v1"
-    assert "plm_checkpoint" in r["note"] and "plm_timeline" in r["note"]
-
-
-def test_new_part_fresh_mint_also_drops_the_version_suffix(engine):
-    fake = engine([])
-    r = _new_part(name="widget_v1", fresh=True)
-
-    assert fake.new_calls == ["widget"]
-    assert r["name"] == "widget"
-    assert r["requested_name"] == "widget_v1"
-
-
-def test_new_part_unversioned_name_is_unchanged(engine):
-    fake = engine([])
-    r = _new_part(name="widget")
-
-    assert fake.new_calls == ["widget"]
-    assert r["name"] == "widget"
-    assert "requested_name" not in r
-
-
-def test_new_assembly_first_mint_drops_the_version_suffix(engine):
-    fake = engine([])
-    r = _new_assembly(name="rig-rev2")
-
-    assert fake.new_calls == ["rig"]
-    assert r["name"] == "rig"
-    assert r["requested_name"] == "rig-rev2"
-    assert "plm_checkpoint" in r["note"] and "plm_timeline" in r["note"]
-
-
-def test_add_features_new_part_head_drops_the_version_suffix(engine):
-    fake = engine([])
-    r = _add_features([
-        {"op": "new_part", "name": "bracket_gen3"},
-        {"op": "add_feature", "feature": {
-            "type": "box", "name": "Base",
-            "params": {"length": 40, "width": 30, "height": 20}}},
-    ])
-
-    assert fake.new_calls == ["bracket"]
-    assert r["doc_id"] == "doc-cppMINTED"
-    assert r["requested_name"] == "bracket_gen3"
-    assert "plm_checkpoint" in r["note"] and "plm_timeline" in r["note"]
-
-
-def test_bumped_version_still_resumes_an_open_bare_document(engine):
-    fake = engine([
-        {"doc_id": "doc-cpp00000044", "name": "widget", "revision": 3,
-         "feature_count": 5},
-    ])
-    r = _new_part(name="widget_v4")
-
-    assert fake.new_calls == []
-    assert r["doc_id"] == "doc-cpp00000044"
-    assert r["resumed_by"] == "version_series"
-    assert r["name"] == "widget"
-
-
-# ---------------------------------------------------------------------------
-# …but a document that is ALREADY open under the version-suffixed name is that
-# document, and the engine's resume matches it on the name VERBATIM. Stripping
-# the token on that call hands doc_new a name nothing is open under, and the
-# "resume" mints instead — the very duplication the strip exists to prevent.
-# ---------------------------------------------------------------------------
-
-
-def test_add_features_head_keeps_a_name_that_is_already_open_verbatim(engine):
-    fake = engine([
-        {"doc_id": "doc-cpp00000051", "name": "bracket_v2", "revision": 2,
-         "feature_count": 4},
-    ])
-    r = _add_features([
-        {"op": "new_part", "name": "bracket_v2"},
-        {"op": "add_feature", "feature": {
-            "type": "box", "name": "Base",
-            "params": {"length": 40, "width": 30, "height": 20}}},
-    ])
-
-    assert fake.new_calls == [], "the open bracket_v2 is the document, not a new bracket"
-    assert r["doc_id"] == "doc-cpp00000051"
+    assert fake.new_calls == ["motor_mount_v2"]
+    assert "earlier_version" not in r
 
 
 def test_new_assembly_keeps_a_name_that_is_already_open_verbatim(engine):
@@ -550,125 +469,32 @@ def test_new_assembly_keeps_a_name_that_is_already_open_verbatim(engine):
     assert "requested_name" not in r
 
 
-@pytest.mark.parametrize(
-    ("requested", "base"),
-    [
-        ("sixaxis_arm_revD_final5", "sixaxis_arm"),
-        ("base_revD", "base"),
-        ("arm-rev C", "arm"),
-        ("part_revisionB", "part"),
-        ("part_final2", "part"),
-    ],
-)
-def test_revision_letter_and_final_requests_resume_existing_design(engine, requested, base):
+# ---------------------------------------------------------------------------
+# The add_features new_part batch head follows the tool.
+# ---------------------------------------------------------------------------
+
+
+_BOX = {"op": "add_feature", "feature": {
+    "type": "box", "name": "Base", "params": {"length": 40, "width": 30, "height": 20}}}
+
+
+def test_add_features_head_mints_a_versioned_name_verbatim(engine):
     fake = engine([
-        {"doc_id": "doc-existing", "name": base, "revision": 6,
-         "feature_count": 12, "kind": "part"},
+        {"doc_id": "doc-part", "name": "bracket", "kind": "part", "feature_count": 7},
     ])
+    r = _add_features([{"op": "new_part", "name": "bracket_gen3"}, _BOX])
 
-    r = _new_part(name=requested)
-
-    assert fake.new_calls == []
-    assert r["doc_id"] == "doc-existing"
-    assert r["resumed_by"] == "version_series"
-    assert r["version_series"] == base
-    assert r["requested_name"] == requested
-    assert fake.docs[0]["name"] == base
+    assert fake.new_calls == ["bracket_gen3"]
+    assert r["doc_id"] == "doc-cppMINTED"
+    assert "doc-part" in json.dumps(r)
 
 
-@pytest.mark.parametrize(
-    ("requested", "base"),
-    [
-        ("sixaxis_arm_revD_final5", "sixaxis_arm"),
-        ("base_revD", "base"),
-        ("arm-rev C", "arm"),
-        ("part_revisionB", "part"),
-        ("part_final2", "part"),
-    ],
-)
-def test_revision_letter_and_final_first_mint_uses_clean_name(engine, requested, base):
-    fake = engine([])
-
-    r = _new_part(name=requested)
-
-    assert fake.new_calls == [base]
-    assert r["name"] == base
-    assert r["requested_name"] == requested
-
-
-def test_revision_letter_and_final_resume_older_versioned_sibling(engine):
+def test_add_features_head_keeps_a_name_that_is_already_open_verbatim(engine):
     fake = engine([
-        {"doc_id": "doc-old", "name": "sixaxis_arm_revC_final4", "revision": 4,
-         "feature_count": 15, "kind": "part"},
+        {"doc_id": "doc-cpp00000051", "name": "bracket_v2", "revision": 2,
+         "feature_count": 4},
     ])
+    r = _add_features([{"op": "new_part", "name": "bracket_v2"}, _BOX])
 
-    r = _new_part(name="sixaxis_arm_revD_final5")
-
-    assert fake.new_calls == []
-    assert r["doc_id"] == "doc-old"
-    assert r["version_series"] == "sixaxis_arm"
-    assert r["name"] == "sixaxis_arm_revC_final4"
-
-
-def test_exact_open_revision_letter_name_uses_engine_mint_lock(engine):
-    fake = engine([
-        {"doc_id": "doc-base", "name": "sixaxis_arm", "feature_count": 20},
-        {"doc_id": "doc-exact", "name": "sixaxis_arm_revD_final5",
-         "feature_count": 3},
-    ])
-
-    r = _new_part(name="sixaxis_arm_revD_final5")
-
-    assert fake.new_calls == []
-    assert r["doc_id"] == "doc-exact"
-    assert "resumed_by" not in r
-    assert len(fake.docs) == 2
-
-
-def test_fresh_revision_letter_mints_even_with_existing_series(engine):
-    fake = engine([
-        {"doc_id": "doc-base", "name": "sixaxis_arm", "feature_count": 20},
-    ])
-
-    r = _new_part(name="sixaxis_arm_revD_final5", fresh=True)
-
-    assert fake.new_calls == ["sixaxis_arm"]
-    assert r["name"] == "sixaxis_arm2"
-    assert r["requested_name"] == "sixaxis_arm_revD_final5"
-
-
-@pytest.mark.parametrize(
-    "requested",
-    ["PN-1235", "part_revisionBracket", "part_finalBracket", "armrevD",
-     "base_revD_mount"],
-)
-def test_unmarked_designators_remain_distinct(engine, requested):
-    fake = engine([])
-
-    r = _new_part(name=requested)
-
-    assert fake.new_calls == [requested]
-    assert r["name"] == requested
-    assert "requested_name" not in r
-
-
-def test_assembly_and_batch_head_share_revision_letter_series(engine):
-    fake = engine([
-        {"doc_id": "doc-assembly", "name": "sixaxis_arm", "kind": "assembly",
-         "component_count": 5},
-        {"doc_id": "doc-part", "name": "part", "kind": "part",
-         "feature_count": 7},
-    ])
-
-    assembly = _new_assembly(name="sixaxis_arm_revD_final5")
-    batch = _add_features([
-        {"op": "new_part", "name": "part_revisionB"},
-        {"op": "add_feature", "feature": {
-            "type": "box", "name": "Base",
-            "params": {"length": 40, "width": 30, "height": 20}}},
-    ])
-
-    assert fake.new_calls == []
-    assert assembly["doc_id"] == "doc-assembly"
-    assert assembly["resumed_by"] == "version_series"
-    assert batch["doc_id"] == "doc-part"
+    assert fake.new_calls == [], "the open bracket_v2 is the document, not a new bracket"
+    assert r["doc_id"] == "doc-cpp00000051"

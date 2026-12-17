@@ -55,6 +55,12 @@ def _cheatsheet_names() -> list:
 _SIM_GUIDE = """\
 SIMULATION GUIDE — FEA + CFD on the live part.
 
+"Is it strong enough / will it hold / how far does it bend?" is answered by running FEA on
+the part with real fixtures, loads and material, not by a hand calculation alone: the hand
+calculation is the independent cross-check. If the user gives no load, state an assumed
+load case (what, where, how big) and run it; refine the mesh or use run_fea_adaptive
+before calling the result.
+
 Faces for fixtures and loads are named with the SAME plain-English geometry queries you
 build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","side":"bottom",
 "pick":"largest"}). Use query_geometry(...) first if unsure what faces a part has.
@@ -640,6 +646,10 @@ TRUE-ASSEMBLY WORKFLOW
      starting the next.
   2. new_assembly("motor_mount") once a saved base exists; add each component
      and its mates as the part becomes available, not after all parts are done.
+     An open assembly of exactly that name is resumed. Any other name is a new
+     document: "motor_mount_v2" next to an open "motor_mount" creates the new file
+     and reports the original as `earlier_version`; to revise the original instead,
+     keep its name and edit it in place (plm_timeline / plm_rollback).
   3. asm_add_component(path, fixed=True) grounds the base (first defaults fixed);
      add other saved parts as they arrive. `at` gives only a starting pose for
      the solver, never a substitute for mates on moving/fixed interfaces.
@@ -665,7 +675,11 @@ TRUE-ASSEMBLY WORKFLOW
        direction. For planar distance, normal · (point_b − point_a) = sign × value:
        sign is +1 for "aligned", −1 for "anti"; normal is the first planar reference's
        normal, or the second if the first is not planar. Example: a left-face normal −X
-       with b displaced +30 mm requires value=30 and align="anti". Inspect returned
+       with b displaced +30 mm requires value=30 and align="anti". A cylinder's axis
+       sense follows how it was modelled, not which way a boss or bore faces, so leave
+       align out of a concentric (or axis-to-axis coincident) mate: the engine takes the
+       branch nearest the current poses, so a boss seated in a hole is not turned over,
+       and reports it (align, align_chosen); asm_edit_mate align flips it. Inspect returned
        reference directions and signed-distance branch; queries and candidates are in
        source-part coordinates, while solved placements are in the assembly frame.
      SEATING PATTERNS (what a person clicks in SolidWorks):
@@ -680,9 +694,15 @@ TRUE-ASSEMBLY WORKFLOW
        pockets and horn-to-link interfaces use coincident/concentric/lock.
   5. asm_mate solves after each add (solve=True default) — or call solve_mates() explicitly.
      Read the new mate's satisfaction status, residual/tolerance, total and omitted
-     counts; rank/DOF alone does not prove satisfaction. An unresolved changed source
-     reference reports source-frame candidates as suggestions, not automatic remaps;
-     inspect and explicitly choose, never guess. Physical body_count counts solids while
+     counts; rank/DOF alone does not prove satisfaction. After a source part changes,
+     a mate face whose SID still names exactly one face on the same plane (or the same
+     cylinder axis and radius) is accepted when its area changed by at most 10% (a
+     blend or chamfer trimmed it): the mate reports reference_drift and the solve stores
+     the face's current fingerprint. A bigger change leaves the mate unresolved with
+     needs_review and the old/new area; check the face, then re-issue the ref with
+     asm_edit_mate. Any other unresolved changed source reference reports
+     source-frame candidates as suggestions, not automatic remaps; inspect and choose,
+     never guess. Physical body_count counts solids while
      logical_member_count counts compiled members.
   6. VALIDATE: describe_assembly() (world bboxes + solve status), check_interference()
      (clashes + tightest clearances; min_clearance_mm flags too-tight fits), interface_check
@@ -1768,18 +1788,28 @@ set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `mat
   faces     face SIDs/selectors for a visual-only colour on those faces (needs body).
 Read the reply: material_key and engineering_material_set say whether an engineering
 identity was stored; material_registry_resolved=false with a warning means the designation
-is stored but the registry has no property row (analysis needs explicit properties), and a
-name with only a visual preset changes appearance but NOT the document material. Tell the
-user before substituting another grade.
+is stored but the registry has no property row (analysis needs explicit properties). A
+designation the registry lacks is refused with the nearest registry names: pick one only if
+it is genuinely that grade, else pass its datasheet as a custom material (below). Only look
+words (black, wood, plastic, ...) change appearance without a document material. Tell the
+user before substituting another grade. Sheet-metal rows: 5052-H32, 5083-H111, 3003-H14,
+6061-T6, 304 and 316 stainless sheet, CRS (A1008/1008), galvanized (A653 SS33), C110, C260.
 Inside add_features the op reads `key`, not `material`:
   {"op":"set_material","key":"<material_key>"} or with "id":"b2" for one body.
 Give every part you build a material for its function as soon as it has a solid: a new
 part only carries a placeholder 6061, reported as material_unset by add_features, save_part
 and measure_part (on an assembly: components_without_material). The material also sets the
 matching look (aluminium grey, carbon fiber and TPU black, PETG/PLA light), so assemblies
-render true colours. A bought-part stand-in (motor, battery, PCB) gets its dominant material
-or an appearance {"color":[r,g,b]} (PCB green, battery wrap), and its catalog mass in weight
-roll-ups. measure_part weighs each body with its applied material; run_fea_* without
+render true colours. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
+FR-4 (PCB), carbon fiber plate (quasi-isotropic sheet), TPU and LiPo (effective pack density).
+A bought-part stand-in (motor, battery, board) takes a CUSTOM material with its catalog mass:
+  set_material({"name":"LiPo 4S 850mAh", "mass_g":107, "color":[0.1,0.1,0.11]})
+The density is derived from the modelled volume, the key is self-describing (it survives
+save, reopen and assemblies), and measure_part warns if the geometry later stops weighing
+that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
+density-only material is refused by FEA. measure_part's mass.mass_known is false whenever a
+density is a fallback (no material, placeholder, or a key with no density): do not report
+that mass as the part's. measure_part weighs each body with its applied material; run_fea_* without
 material= solve with it (the result's interpreted notes name it), so pass material= only to
 compare an alternative. The table below is typical values for early sizing, not a datasheet.
 """
@@ -2215,6 +2245,11 @@ def cad_guide_text(topic: str = "") -> str:
             "apply_ascii_edits, ecad_thermal_handoff, ecad_airflow_handoff and "
             "ecad_vibe_check accept a KiCad file path as doc_id as well as a "
             "bound session id; accepted ASCII edits persist to the file.\n"
+            "render_part(doc_id=<board id or .kicad_pcb path>) draws the board as an "
+            "image: A top (copper under mask, exposed pads, drills, silkscreen, refs), "
+            "B bottom seen from below, C 3D iso with courtyard-box components, D all "
+            "copper layers overlaid; view='top'|'bottom'|'iso'|'copper' gives one large "
+            "view. Unfilled pours show hatched. It needs no KiCad.\n"
             "board_from_schematic and ecad_make_board create the sibling KiCad "
             "board by default; if it exists, open it with ecad_open and use "
             "ecad_update_from_sch. pcb_name or pcb_path selects a separate "
@@ -2589,6 +2624,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  Pass questions as a native array of objects. JSON-encoded arrays/objects\n"
             "  are also decoded; an ordinary string becomes one free-text question. Never\n"
             "  call it with an empty list or placeholder text: that is an error, not a form.\n"
+            "  Never call it without at least one concrete question; if there is nothing\n"
+            "  to ask, proceed.\n"
             "  blocking=false records the questions, returns their suggested defaults at\n"
             "  once and shows no form; mention the open questions in your final message.\n\n"
             "  DO NOT ask by default. Prefer a typed suggested default + required:false, or\n"
@@ -2667,6 +2704,10 @@ def cad_guide_text(topic: str = "") -> str:
             "       prepares a user upload. No price is received until the supplier quotes.\n"
             "       part_search(quantity=25, vendors='pololu', query='2993') selects a catalog tier.\n"
             "       Check currency, price_breaks, stock and ext_price before comparing.\n"
+            "       price is per piece: a pack offer adds price_basis='pack', pack_qty,\n"
+            "       pack_price and packs (ext_price buys whole packs). price_basis='unknown'\n"
+            "       keeps listed_price only: never quote it as a unit price. price_stale=true\n"
+            "       (price_age_s over an hour) means confirm on the product page.\n"
             "       cam_cost_estimate for made-part cost seeds.\n\n"
             "VENDOR LOGIN ETIQUETTE:\n"
             "  vendors_health(sites?) runs a canary search per adapter and reports\n"

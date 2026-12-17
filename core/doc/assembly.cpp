@@ -1436,6 +1436,140 @@ std::optional<int> same_sid_mate_ref(const json& selector,
     return std::nullopt;
 }
 
+// The largest relative area change a same-SID planar or cylindrical face may show
+// and still be accepted as the referenced face. A blend or chamfer on an adjacent
+// edge trims the face boundary by a few percent; anything larger needs review.
+constexpr double kMateDriftFraction = 0.10;
+
+// A same-SID face whose fingerprint drifted. The SID hashes only the 0.1 mm centroid
+// bin, surface type, radius and bore/boss sense, so on its own it does not prove
+// correspondence. Accept the drift only when that SID names exactly one distinct
+// current face, the geometry the mate reads from it is unchanged (the plane, or the
+// cylinder axis line and radius), and its area moved by at most kMateDriftFraction.
+// A same-SID face that fails these tests sets `review`; it is never remapped.
+// Anything else (a missing or shared SID, edges, other surfaces) returns nullopt
+// with `review` empty and keeps the exact rules above.
+std::optional<int> drifted_sid_mate_ref(const json& selector,
+                                        const std::vector<TopoInfo>& infos,
+                                        const std::vector<TopoDS_Shape>& shapes,
+                                        std::string& review, json& drift) {
+    const auto sid = selector.find("sid");
+    if (selector.value("kind", std::string()) != "face" || sid == selector.end() ||
+        !sid->is_string() || sid->get_ref<const std::string&>().empty())
+        return std::nullopt;
+    std::optional<int> match;
+    for (std::size_t i = 0; i < infos.size(); ++i) {
+        if (selector_sid(infos[i]) != sid->get_ref<const std::string&>()) continue;
+        if (match) {
+            if (i < shapes.size() && static_cast<std::size_t>(*match) < shapes.size() &&
+                shapes[i].IsSame(shapes[*match])) continue;
+            return std::nullopt;
+        }
+        match = static_cast<int>(i);
+    }
+    if (!match) return std::nullopt;
+    const TopoInfo& info = infos[*match];
+    const std::string surf = info.surf.value_or(std::string());
+    if ((surf != "plane" && surf != "cylinder") ||
+        selector.value("surf", std::string()) != surf || !info.measure)
+        return std::nullopt;
+    auto stored_vec = [&](const char* key) -> std::optional<Eigen::Vector3d> {
+        const auto it = selector.find(key);
+        if (it == selector.end() || !it->is_array() || it->size() != 3 ||
+            !(*it)[0].is_number() || !(*it)[1].is_number() || !(*it)[2].is_number())
+            return std::nullopt;
+        return Eigen::Vector3d((*it)[0].get<double>(), (*it)[1].get<double>(),
+                               (*it)[2].get<double>());
+    };
+    const auto centroid = stored_vec("centroid");
+    const auto saved = selector.find("area_or_len");
+    if (!centroid || saved == selector.end() || !saved->is_number()) return std::nullopt;
+    const std::string label = "SID '" + sid->get<std::string>() + "' still names one " + surf +
+                              " face, but its ";
+    // Stored vectors are rounded to 1e-6 per coordinate.
+    constexpr double kPosTol = 2e-6;
+    auto same_dir = [](const Eigen::Vector3d& a, const Eigen::Vector3d& b, bool signed_dir) {
+        if (a.norm() < 1e-12 || b.norm() < 1e-12) return false;
+        const double dot = a.normalized().dot(b.normalized());
+        return (signed_dir ? dot : std::abs(dot)) > 1.0 - 1e-8;
+    };
+    if (surf == "plane") {
+        const auto normal = stored_vec("normal");
+        if (!normal || !info.rep_dir) return std::nullopt;
+        if (!same_dir(*normal, *info.rep_dir, true)) {
+            review = label + "normal turned";
+            return std::nullopt;
+        }
+        const double offset = normal->normalized().dot(info.centroid - *centroid);
+        if (std::abs(offset) > kPosTol) {
+            review = label + "plane moved " + std::to_string(offset) + " mm along its normal";
+            return std::nullopt;
+        }
+    } else {
+        const auto axis = stored_vec("axis");
+        const auto point = stored_vec("axis_point");
+        const auto radius = selector.find("radius");
+        if (!axis || !point || radius == selector.end() || !radius->is_number() ||
+            !info.axis || !info.axis_point || !info.radius) return std::nullopt;
+        if (std::abs(radius->get<double>() - *info.radius) > kPosTol) {
+            review = label + "radius changed " + std::to_string(radius->get<double>()) +
+                     " -> " + std::to_string(*info.radius) + " mm";
+            return std::nullopt;
+        }
+        const Eigen::Vector3d d = axis->normalized();
+        const Eigen::Vector3d off = *info.axis_point - *point;
+        if (!same_dir(*axis, *info.axis, false) || (off - d * off.dot(d)).norm() > kPosTol) {
+            review = label + "axis line moved";
+            return std::nullopt;
+        }
+    }
+    const double before = saved->get<double>();
+    const double now = *info.measure;
+    const double relative = std::abs(now - before) / std::max(std::abs(before), 1e-9);
+    if (relative > kMateDriftFraction) {
+        char text[160];
+        std::snprintf(text, sizeof(text), "area changed %.6g -> %.6g mm2 (%+.1f%%), more than "
+                      "the %.0f%% a nearby blend or chamfer explains", before, now,
+                      100.0 * (now - before) / std::max(std::abs(before), 1e-9),
+                      100.0 * kMateDriftFraction);
+        review = label + text;
+        return std::nullopt;
+    }
+    drift = {{"sid", *sid}, {"surf", surf},
+             {"area_or_len", {{"stored", before}, {"current", now}}},
+             {"relative_change", relative},
+             {"centroid_shift_mm", (info.centroid - *centroid).norm()}};
+    return match;
+}
+
+// `selector` with its geometric fingerprint replaced by the current face's, so the
+// next resolve matches it exactly. The source-history signature is renewed with it.
+json refreshed_mate_selector(const json& selector, const TopoInfo& info,
+                             const LoadedComponent& lc) {
+    json out = selector;
+    json current = make_selector(info);
+    for (auto it = current.begin(); it != current.end(); ++it) {
+        if (it.key() == "owner_feature" && it->is_null()) continue;
+        out[it.key()] = it.value();
+    }
+    for (const char* key : {"major_radius", "minor_radius", "torus_axis", "torus_center"})
+        if (!current.contains(key)) out.erase(key);
+    if (out.contains("_mate_source_state")) {
+        const json* source = lc.source_document.get();
+        if (source && source->value("schema", std::string()) == "aicad.part/1" &&
+            source->contains("features") && (*source)["features"].is_array()) {
+            json features = json::array();
+            for (const auto& feature : (*source)["features"])
+                features.push_back(mate_signature(feature));
+            out["_mate_source_state"] = {{"context", mate_context_signature(*source)},
+                                         {"features", std::move(features)}};
+        } else {
+            out.erase("_mate_source_state");
+        }
+    }
+    return out;
+}
+
 // An incremental rebuild may retain the very same OCCT subshape even when an
 // unrelated earlier feature changed. Compare against the verified prior source
 // snapshot rather than inferring identity from a nearest geometric score.
@@ -1506,8 +1640,11 @@ std::string mate_ref_candidates(const json& selector, const LoadedComponent& lc)
 
 // Resolve a selector against a component's LOCAL geometry into a MateGeom (port of
 // assembly.py::_selector_to_mategeom). Returns false (out-param unset) on a dangle.
+// A ref accepted on drift sets `drift` (see drifted_sid_mate_ref) and `refreshed`.
+// A same-SID face changed past a drift fails with a reason starting "needs review: ".
 bool selector_to_mategeom(const json& selector, const LoadedComponent& lc,
-                          chudware::mate::MateGeom& out, std::string& failure) {
+                          chudware::mate::MateGeom& out, std::string& failure,
+                          json* drift = nullptr, json* refreshed = nullptr) {
     auto fail = [&](const std::string& why) {
         failure = why;
         return false;
@@ -1523,8 +1660,19 @@ bool selector_to_mategeom(const json& selector, const LoadedComponent& lc,
     if (!matched || !mate_source_provenance(selector, lc)) {
         std::string sid_failure;
         const auto exact = same_sid_mate_ref(selector, *infos, *shapes, sid_failure);
+        std::string review;
+        json drifted;
+        std::optional<int> drift_match;
+        if (!exact && !matched)
+            drift_match = drifted_sid_mate_ref(selector, *infos, *shapes, review, drifted);
         if (exact) {
             matched = exact;
+        } else if (drift_match) {
+            matched = drift_match;
+            if (drift) *drift = std::move(drifted);
+            if (refreshed) *refreshed = refreshed_mate_selector(selector, (*infos)[*drift_match], lc);
+        } else if (!review.empty()) {
+            return fail("needs review: " + review);
         } else if (!matched || !mate_preserved_subshape(selector, lc, (*shapes)[*matched])) {
             if (!matched) {
                 std::string fingerprint_failure;
@@ -2007,6 +2155,8 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
     std::map<std::string, std::vector<std::string>> dangling;  // mate_id -> refs[i] strings
     // mate_id -> (ref index, named reason) for each dangling ref
     std::map<std::string, std::vector<std::pair<int, std::string>>> dangling_why;
+    std::map<std::string, json> mate_drift;  // mate_id -> reference_drift rows
+    std::set<std::string> needs_review;
     for (const json& mate : mates) {
         if (mate.value("suppressed", false)) continue;
         const std::string mid = mate.value("id", std::string());
@@ -2026,12 +2176,28 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
             }
             chudware::mate::MateGeom geom;
             std::string failure;
-            if (!selector_to_mategeom(sel_obj, *lit->second, geom, failure)) {
+            json drift, refreshed;
+            if (!selector_to_mategeom(sel_obj, *lit->second, geom, failure, &drift, &refreshed)) {
                 dangling[mid].push_back("refs[" + std::to_string(i) + "]");
+                static const std::string kReview = "needs review: ";
+                if (failure.compare(0, kReview.size(), kReview) == 0) {
+                    needs_review.insert(mid);
+                    dangling_why[mid].emplace_back(
+                        i, "refs[" + std::to_string(i) + "] on component '" + cid +
+                               "' " + failure + ". Check it is still the intended face, "
+                               "then re-issue the ref with asm_edit_mate.");
+                    continue;
+                }
                 dangling_why[mid].emplace_back(i, dangling_ref_reason(ref, i, true) +
                                                    " Failed check: " + failure + "." +
                                                    mate_ref_candidates(sel_obj, *lit->second));
                 continue;
+            }
+            if (drift.is_object()) {
+                drift["ref"] = i;
+                drift["component"] = cid;
+                mate_drift[mid].push_back(std::move(drift));
+                res.refreshed_selectors[mid][i] = std::move(refreshed);
             }
             resolved_geometry[{mid, i}] = geom;
             res.mate_geometry[mid].push_back(AsmMateRefGeom{i, cid, geom});
@@ -2109,6 +2275,9 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
         st.reason = m.reason;
         auto rit = mate_residual.find(m.mate_id);
         if (rit != mate_residual.end()) st.residual = rit->second;
+        if (auto drift = mate_drift.find(m.mate_id); drift != mate_drift.end())
+            st.reference_drift = drift->second;
+        st.needs_review = needs_review.count(m.mate_id) > 0;
         auto dit = dangling.find(m.mate_id);
         if (dit != dangling.end()) {
             // Prefer source-frame candidate diagnostics over the solver's generic reason.

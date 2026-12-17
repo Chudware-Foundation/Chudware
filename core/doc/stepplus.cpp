@@ -991,8 +991,12 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
         io_error(std::string("doc_open: bad document.json: ") + e.what());
     }
     if (owns_geometry_step && native_policy::rooted()) {
-        const std::string base =
+        // A file outside the workspace is the daemon's own recovery snapshot, whose
+        // references stay relative to the original file's folder: they must still be
+        // workspace-relative and stay inside the workspace.
+        const std::string folder =
             native_policy::path_utf8(std::filesystem::absolute(native_path).parent_path());
+        const std::string base = native_policy::inside_root(folder) ? folder : std::string();
         try {
             if (result.doc.contains("components") && result.doc["components"].is_array())
                 for (const auto& component : result.doc["components"])

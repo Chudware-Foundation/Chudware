@@ -305,4 +305,6 @@ Calloy. The local STEP file remains available for manual supplier review.
 This preset requires a single solid and passing serialized-facet and
 incidence/orientation checks. For CNC the same mesh checks determine
 whether a second estimate can accompany the STEP estimate. A skipped
-B-rep round trip alone gives no evidence about mesh validity.
+B-rep round trip alone gives no evidence about mesh validity. The mesh is
+sent only with the engine's volume of the same solid, and a Calloy price
+counts only when the volume Calloy reports is within 3% of it.

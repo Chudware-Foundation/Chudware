@@ -46,3 +46,34 @@ def verify(key: bytes, value: str | None) -> str | None:
     if not hmac.compare_digest(mac.encode("ascii"), _mac(key, sid).encode("ascii")):
         return None
     return sid
+
+
+# Workspace transfer links: "open this workspace in another browser". A bearer token for
+# one workspace with an expiry, under its own MAC domain so it can never pass as a cookie.
+_TRANSFER_DOMAIN = b"chudware-demo-transfer-v1\0"
+_TRANSFER_RE = re.compile(r"([0-9a-f]{24})\.([0-9]{1,12})\.([A-Za-z0-9_-]{43})\Z")
+
+
+def _transfer_mac(key: bytes, sid: str, expires: int) -> str:
+    digest = hmac.digest(key, _TRANSFER_DOMAIN + f"{sid}.{expires}".encode("ascii"), hashlib.sha256)
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def sign_transfer(key: bytes, sid: str, expires: int) -> str:
+    if not SID_RE.fullmatch(sid):
+        raise ValueError("malformed session id")
+    return f"{sid}.{int(expires)}.{_transfer_mac(key, sid, int(expires))}"
+
+
+def verify_transfer(key: bytes, token: object, now: float) -> str | None:
+    """The workspace id in a genuine, unexpired transfer token, else None."""
+    if not isinstance(token, str) or len(token) > 128:
+        return None
+    match = _TRANSFER_RE.fullmatch(token)
+    if match is None:
+        return None
+    sid, expires, mac = match.group(1), int(match.group(2)), match.group(3)
+    if expires < now or not hmac.compare_digest(
+            mac.encode("ascii"), _transfer_mac(key, sid, expires).encode("ascii")):
+        return None
+    return sid

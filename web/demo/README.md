@@ -21,22 +21,35 @@ stranger.
 * **Queue.** At most 3 sessions run at once; everyone else waits in a FIFO queue with a
   waiting page (position, estimated wait, automatic hand-over to the app).
 * **Sessions.** No total time limit: a session in use runs indefinitely. After 15 minutes
-  idle its container stops ("sleeps") and frees the slot. There is no countdown banner in the
-  app: after the sleep it shows a "workspace asleep" panel (saying why, from `note`) with a
-  link to resume. Sleeping never deletes files.
-* **Workspaces.** Each visitor's `/work` and `/data` are a persistent directory on disk
-  (`<state dir>/workspaces/<sid>/`), bind-mounted into their container. The same cookie
+  idle its container stops ("sleeps") and frees the slot. Activity is the visitor's proxied
+  requests, input the app reports with `POST /demo/touch` (orbiting, typing a prompt), and
+  the in-app agent's model calls through the AI lane: a running agent turn keeps the
+  session awake for up to `AGENT_KEEPALIVE_SECONDS` (4 h) after the visitor was last active.
+  In the last `WARN_SECONDS` before a sleep the app shows a "Still there?" strip with
+  Keep working and Download your work; after the sleep it shows a "workspace asleep" panel
+  (saying why, from `note`) with a link to resume. Sleeping never deletes files.
+* **Workspaces.** Each visitor's `/work`, `/data` and `/state/actors` are a persistent
+  directory on disk (`<state dir>/workspaces/<sid>/{work,data,actors}`), bind-mounted into
+  their container. `/state/actors` is the agent's per-actor state: the conversation
+  transcripts a resumed chat continues, and bug reports saved under the actor's home. The same cookie
   resumes the same workspace in a fresh container, across sleeps, restarts and upgrades.
   Per-workspace cap 1 GiB (over it the workspace is slept, not deleted) and a 20 GiB total
   cap on brand-new workspaces (returning ones always reopen); see `config.example.env`.
-  Only the visitor (`POST /demo/workspace/delete`) or the admin can ever delete one.
+  Only the visitor (`POST /demo/workspace/delete`) or the admin can ever delete one, and
+  there is no automatic expiry: files are kept until then.
+* **Moving a workspace.** `POST /demo/workspace/link` (the waiting page's *Open in another
+  browser*) returns a signed transfer token valid 24 h; opening `/#claim=<token>` in another
+  browser posts it to `/demo/workspace/claim`, which sets that browser's cookie to the same
+  workspace. The token travels in the URL fragment, so it never reaches a server log. The
+  admin page can mint the same link for any workspace (`POST /admin/api/workspace/link`).
 * **Isolation.** Every session is its own rootless podman container running as a dedicated
   host user whose network egress is firewalled away from the LAN/tailnet (below).
 * **AI.** Free OpenRouter models plus Claude Opus/Sonnet/Haiku 5.5 on the owner's Claude API
   key, through a per-session unix socket. Both keys are read by the front door alone and
   never enter a container.
 * **No accounts.** An anonymous signed cookie (1-year `Max-Age`) names the workspace.
-  Clearing cookies loses it irrecoverably — there is no account to reclaim it with.
+  Clearing cookies loses it unless it was first moved with a transfer link (below) or the
+  admin mints one — there is no account to reclaim it with.
 * **Admin.** `/admin` (only when `CHUDWARE_DEMO_ADMIN_KEY` is set) shows honest traffic
   metrics (document pageviews split from assets/polls/404 scans), host health, live
   sessions and sleeping workspaces, and can sleep a session or delete a workspace.
@@ -90,8 +103,10 @@ and neither the daily nor the monthly USD budget is spent), the workspace fields
 states `sleeping` (container stopped, files on disk; `POST /demo/join` resumes) and
 `none`, returned only to a caller without a valid cookie (an in-app caller whose session
 no longer exists gets `expired`). `?wait=N` (clamped to 25)
-holds the request until the state or position changes. `warn` is true when the idle
-deadline is ≤ 5 minutes away. `eta_seconds` is a rough estimate: current
+holds the request until the state or position changes. `idle_expires_at` includes the
+agent keepalive; `warn` is true when it is ≤ `WARN_SECONDS` (5 minutes) away.
+`POST /demo/touch` (same-origin, admitted session) records activity and returns the same
+document. `eta_seconds` is a rough estimate: current
 occupants free their slot at idle sleep; visitors ahead are assumed to hold one
 for the median of recent sessions (the idle timeout until there is history).
 
@@ -165,7 +180,7 @@ sets failed.
 | `--security-opt systempaths=unconfined` | The nested bubblewrap actor sandbox mounts a fresh `/proc`; podman masks parent `/proc` paths and refuses (`bwrap: Can't mount proc on /proc`). |
 | `--security-opt label=disable` | Needed on this SELinux host for the same nested mount. **Tradeoff:** SELinux confinement of the container is off. Remaining boundaries: default seccomp profile (deliberately *not* relaxed, `seccomp=unconfined` did not help), the user namespace (container root and uid 10001 are unprivileged subuids), no capabilities, read-only root, no-new-privileges, the nested bwrap sandbox that runs all untrusted worker code, and the dedicated host user with its egress firewall. |
 | `--cpus 2 --memory 3500m --memory-swap 3500m --pids-limit 512` | Per-session ceiling; no swap. `--shm-size 256m`, `nofile 8192`, `core 0` as in compose. |
-| `--volume <workspace>/<sid>/{work,data}:/{work,data}:rw,nosuid,nodev,U`; `--tmpfs` on `/state` 1g, `/run` 64m, `/tmp` 512m, each `rw,nosuid,nodev,U,mode=0700` (`/tmp` 1777) | The visitor's saved files persist on disk across containers; caches/state stay throwaway. Sleeping is `podman rm -f` (the binds are the host's, untouched). `U` chowns the bind to the container's mapped uid (the image refuses a `/data` `/work` `/state` not owned by uid 10001 with mode 0700). tmpfs is charged to the memory limit, so a session filling it to the brim OOMs only itself. Containers adopted from before persistent workspaces keep the old all-tmpfs layout for that one run. |
+| `--volume <workspace>/<sid>/{work,data,actors}:/{work,data,state/actors}:rw,nosuid,nodev,U`; `--tmpfs` on `/state` 1g, `/run` 64m, `/tmp` 512m, each `rw,nosuid,nodev,U,mode=0700` (`/tmp` 1777) | The visitor's saved files and the agent's per-actor state (chat transcripts, bug reports) persist on disk across containers and count toward the workspace cap; engine caches and the rest of `/state` stay throwaway. Sleeping is `podman rm -f` (the binds are the host's, untouched). `U` chowns the bind to the container's mapped uid (the image refuses a `/data` `/work` `/state` not owned by uid 10001 with mode 0700). tmpfs is charged to the memory limit, so a session filling it to the brim OOMs only itself. Containers adopted from before persistent workspaces keep the old all-tmpfs layout for that one run. |
 | `--volume <session dir>/run:/run/chudware-demo:rw,nosuid,nodev,noexec` | The only host path in the container: the provider socket directory. |
 | `--network pasta` | The rootless default. Measured: host loopback services are **not** reachable, the public internet is, the LAN **is** (hence the firewall). |
 | `--publish 127.0.0.1:<port>:8300/tcp` | The inner gateway, on a free port in `PORT_BASE..` (loopback only). |

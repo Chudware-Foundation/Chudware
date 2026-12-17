@@ -206,6 +206,8 @@ def test_cell_model_exec_uses_sandbox_child(monkeypatch, tmp_path):
     assert "timeout" not in calls[0][1]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="tenant cells exist only on POSIX: hostd refuses --cell on Windows, so the "
+           "/work and /actor namespace is never mapped there")
 @pytest.mark.parametrize(("method", "key"), [
     ("vendor_part_register_local_cad", "cad_path"),
     ("vendor_part_scan_library", "folder"),

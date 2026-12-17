@@ -50,6 +50,7 @@
 #include <TopLoc_Location.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_MapOfShape.hxx>
+#include <XCAFApp_Application.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
@@ -1040,6 +1041,71 @@ TEST_CASE("mesh exports refuse only wholly empty triangle sets") {
             fs::remove(bin.replace_extension(".bin"));
         }
     }
+}
+
+TEST_CASE("STL reads weld coincident nodes and drop degenerate facets") {
+    // Binary: a box exports as 12 facets over 8 corners.
+    const fs::path binary = tmp("weld_box.stl");
+    chudware::doc::export_bodies({BRepPrimAPI_MakeBox(10, 20, 30).Shape()}, binary.string(), "stl");
+    const auto box = chudware::doc::read_mesh(binary.string(), "stl");
+    CHECK(box.triangle_count() == 12);
+    CHECK(box.vertex_count() == 8);
+    fs::remove(binary);
+
+    // ASCII: -0 welds with 0, and a facet with a repeated corner is dropped.
+    const fs::path ascii = tmp("weld_ascii.stl");
+    {
+        std::ofstream os(ascii);
+        os << "solid t\n"
+              "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n"
+              "facet normal 0 0 1\nouter loop\nvertex 1 0 -0\nvertex 1 1 0\nvertex 0 1 0\nendloop\nendfacet\n"
+              "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 0 0 0\nvertex 1 1 0\nendloop\nendfacet\n"
+              "endsolid t\n";
+    }
+    const auto sheet = chudware::doc::read_mesh(ascii.string(), "stl");
+    CHECK(sheet.triangle_count() == 2);
+    CHECK(sheet.vertex_count() == 4);
+    for (std::uint32_t index : sheet.tris) CHECK(index < sheet.vertex_count());
+    fs::remove(ascii);
+
+    // Binary whose header starts with "solid", as several exporters write it.
+    const fs::path solid_header = tmp("weld_solid_header.stl");
+    {
+        std::string bytes(80, ' ');
+        bytes.replace(0, 11, "solid fixed");
+        const std::uint32_t count = 1;
+        bytes.append(reinterpret_cast<const char*>(&count), 4);
+        const float facet[12] = {0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0};
+        bytes.append(reinterpret_cast<const char*>(facet), sizeof facet);
+        bytes.append(2, '\0');
+        std::ofstream(solid_header, std::ios::binary) << bytes;
+    }
+    const auto one = chudware::doc::read_mesh(solid_header.string(), "stl");
+    REQUIRE(one.triangle_count() == 1);
+    CHECK(one.vertex_count() == 3);
+    CHECK(*std::max_element(one.verts.begin(), one.verts.end()) == doctest::Approx(3.0));
+    fs::remove(solid_header);
+}
+
+TEST_CASE("glTF export and import release their XCAF documents") {
+    // An XCAF document left registered with the application is kept until exit,
+    // shapes and triangulations included.
+    const Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+    const int before = app->NbDocuments();
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape();
+    for (const std::string& fmt : {"gltf", "glb"}) {
+        const fs::path path = tmp("released_doc." + fmt);
+        for (int round = 0; round < 3; ++round) {
+            chudware::doc::export_bodies({box}, path.string(), fmt);
+            CHECK(chudware::doc::read_mesh(path.string(), fmt).triangle_count() > 0);
+        }
+        fs::remove(path);
+        if (fmt == "gltf") {
+            fs::path bin = path;
+            fs::remove(bin.replace_extension(".bin"));
+        }
+    }
+    CHECK(app->NbDocuments() == before);
 }
 
 TEST_CASE("glTF reader converts metres to mm and writer converts mm to metres") {
