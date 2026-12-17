@@ -2822,15 +2822,39 @@ void write_ply(const MeshData& mesh, const std::string& path) {
 #include "doc/ply_read.inc"
 
 // ---- glTF / GLB via OCCT's XCAF-backed reader/writer ------------------------
-Handle(TDocStd_Document) new_xcaf_doc() {
-    Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
-    Handle(TDocStd_Document) doc;
-    app->NewDocument("BinXCAF", doc);
-    return doc;
-}
+// A transient XCAF document. NewDocument registers it in the application's session
+// directory, which keeps it until Close: without Close every glTF export and import held
+// its whole document (shapes and triangulations) for the life of the process. That
+// directory is process-wide and unsynchronized, so registration and Close are serialized.
+class ScopedXcafDoc {
+public:
+    ScopedXcafDoc() {
+        std::lock_guard<std::mutex> lock(mutex());
+        XCAFApp_Application::GetApplication()->NewDocument("BinXCAF", doc_);
+    }
+    ~ScopedXcafDoc() {
+        std::lock_guard<std::mutex> lock(mutex());
+        try {
+            XCAFApp_Application::GetApplication()->Close(doc_);
+        } catch (const Standard_Failure&) {
+            // Nothing to recover: the handle still releases the document.
+        }
+    }
+    ScopedXcafDoc(const ScopedXcafDoc&) = delete;
+    ScopedXcafDoc& operator=(const ScopedXcafDoc&) = delete;
+    const Handle(TDocStd_Document)& get() const { return doc_; }
+
+private:
+    static std::mutex& mutex() {
+        static std::mutex m;
+        return m;
+    }
+    Handle(TDocStd_Document) doc_;
+};
 
 void write_gltf(const std::vector<TopoDS_Shape>& bodies, const std::string& path, bool binary) {
-    Handle(TDocStd_Document) doc = new_xcaf_doc();
+    const ScopedXcafDoc scoped;
+    const Handle(TDocStd_Document)& doc = scoped.get();
     Handle(XCAFDoc_ShapeTool) tool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
     for (const TopoDS_Shape& s : bodies)
         tool->AddShape(s, /*makeAssembly=*/Standard_False);  // meshed copies from export_bodies
@@ -2846,8 +2870,8 @@ void write_gltf(const std::vector<TopoDS_Shape>& bodies, const std::string& path
 
 MeshData read_gltf(const std::string& path) {
     RWGltf_CafReader reader;
-    Handle(TDocStd_Document) doc = new_xcaf_doc();
-    reader.SetDocument(doc);
+    const ScopedXcafDoc doc;
+    reader.SetDocument(doc.get());
     reader.SetSystemLengthUnit(0.001);  // glTF metres -> document millimetres
     reader.SetParallel(Standard_False);
     if (!reader.Perform(path.c_str(), Message_ProgressRange()))
@@ -2862,13 +2886,106 @@ MeshData read_gltf(const std::string& path) {
 
 // --------------------------------------------------------------------------- read_mesh
 
-MeshData read_mesh(const std::string& path, const std::string& fmt) {
-    if (fmt == "stl") {
-        Handle(Poly_Triangulation) tri = RWStl::ReadFile(path.c_str());
-        if (tri.IsNull())
-            throw OpError("import_failed", "STL reader returned failure", {{"path", path}});
-        return triangulation_to_mesh(tri);
+namespace {
+
+// OCCT's STL readers (RWStl::ReadFile and RWStl_Reader alike) weld nodes through
+// Poly_MergeNodesTool, whose node map never frees its bucket array (OCCT 7.9:
+// MergedNodesMap derives from NCollection_BaseMap without a destructor), so every STL
+// read leaked about 8 bytes per node. Parse STL here and weld exactly coincident nodes,
+// as OCCT does at its default zero tolerance; degenerate facets are dropped likewise.
+class StlWelder {
+public:
+    MeshData mesh;
+
+    void facet(const double (&corner)[9]) {
+        const uint32_t a = node(corner), b = node(corner + 3), c = node(corner + 6);
+        if (a != b && b != c && a != c) mesh.tris.insert(mesh.tris.end(), {a, b, c});
     }
+
+private:
+    uint32_t node(const double* p) {
+        // + 0.0 folds -0.0 into 0.0 so both weld to one node.
+        const std::array<double, 3> key{p[0] + 0.0, p[1] + 0.0, p[2] + 0.0};
+        const auto [it, inserted] =
+            index_.try_emplace(key, static_cast<uint32_t>(index_.size()));
+        if (inserted) mesh.verts.insert(mesh.verts.end(), key.begin(), key.end());
+        return it->second;
+    }
+
+    struct KeyHash {
+        std::size_t operator()(const std::array<double, 3>& k) const noexcept {
+            std::size_t h = 0;
+            for (double v : k) {
+                std::uint64_t bits;
+                std::memcpy(&bits, &v, sizeof bits);
+                h ^= std::hash<std::uint64_t>{}(bits) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            }
+            return h;
+        }
+    };
+    std::unordered_map<std::array<double, 3>, uint32_t, KeyHash> index_;
+};
+
+MeshData read_stl(const std::string& path) {
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+    if (!in) throw OpError("import_failed", "STL file cannot be opened", {{"path", path}});
+    in.seekg(0, std::ios::end);
+    const auto size = static_cast<std::uint64_t>(in.tellg());
+    in.seekg(0);
+    StlWelder weld;
+    double corner[9];
+    // Binary when the size matches the facet count exactly, whatever the 80-byte header
+    // says: many exporters start a binary header with "solid".
+    unsigned char header[84] = {};
+    std::uint32_t count = 0;
+    if (size >= 84 && in.read(reinterpret_cast<char*>(header), 84))
+        count = std::uint32_t(header[80]) | std::uint32_t(header[81]) << 8 |
+                std::uint32_t(header[82]) << 16 | std::uint32_t(header[83]) << 24;
+    if (size >= 84 && size == 84 + 50ull * count) {
+        weld.mesh.verts.reserve(std::size_t(count) * 3 / 2);
+        weld.mesh.tris.reserve(std::size_t(count) * 3);
+        unsigned char record[50];
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (!in.read(reinterpret_cast<char*>(record), sizeof record))
+                throw OpError("import_failed", "STL file is truncated", {{"path", path}});
+            for (int k = 0; k < 9; ++k) {  // skip the facet normal (3 floats)
+                const unsigned char* b = record + 12 + 4 * k;
+                const std::uint32_t bits = std::uint32_t(b[0]) | std::uint32_t(b[1]) << 8 |
+                                           std::uint32_t(b[2]) << 16 | std::uint32_t(b[3]) << 24;
+                float value;
+                std::memcpy(&value, &bits, sizeof value);
+                corner[k] = value;
+            }
+            weld.facet(corner);
+        }
+    } else {
+        in.clear();
+        in.seekg(0);
+        std::string token;
+        int corners = 0;
+        while (in >> token) {
+            std::transform(token.begin(), token.end(), token.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (token == "facet") {
+                corners = 0;
+            } else if (token == "vertex") {
+                if (corners == 3 || !(in >> corner[3 * corners] >> corner[3 * corners + 1] >>
+                                      corner[3 * corners + 2]))
+                    throw OpError("import_failed", "STL file has a malformed facet",
+                                  {{"path", path}});
+                if (++corners == 3) weld.facet(corner);
+            }
+        }
+    }
+    if (weld.mesh.tris.empty())
+        throw OpError("import_failed", "STL reader returned failure", {{"path", path}});
+    return std::move(weld.mesh);
+}
+
+}  // namespace
+
+MeshData read_mesh(const std::string& path, const std::string& fmt) {
+    if (fmt == "stl") return read_stl(path);
     if (fmt == "obj") {
         Handle(Poly_Triangulation) tri = RWObj::ReadFile(path.c_str());
         if (tri.IsNull())
@@ -4642,13 +4759,13 @@ std::string b64_encode(const std::string& in) {
 }
 
 std::string b64_decode(const std::string& in) {
-    static int rev[256];
-    static bool init = false;
-    if (!init) {
-        for (int k = 0; k < 256; ++k) rev[k] = -1;
-        for (int k = 0; k < 64; ++k) rev[static_cast<unsigned char>(kB64[k])] = k;
-        init = true;
-    }
+    // A magic static: concurrent first calls (parallel imports) must not race the table.
+    static const std::array<int, 256> rev = [] {
+        std::array<int, 256> table;
+        table.fill(-1);
+        for (int k = 0; k < 64; ++k) table[static_cast<unsigned char>(kB64[k])] = k;
+        return table;
+    }();
     std::string out;
     out.reserve(in.size() / 4 * 3);
     uint32_t val = 0;

@@ -43,6 +43,34 @@ TEST_CASE("registry loads and resolves aliases (case/whitespace-insensitive)") {
     CHECK(density("unobtanium-9000").is_null());
 }
 
+TEST_CASE("custom keys are self-describing user materials") {
+    const std::string key = resolve_key(" Custom:LiPo 4S 850 ; rho=1.95 ; mass_g=107 ");
+    CHECK(key == "custom:lipo 4s 850;rho=1.95;mass_g=107");
+    CHECK(resolve_key(key) == key);
+    const json rec = get(key);
+    REQUIRE(rec.is_object());
+    CHECK(rec["key"] == key);
+    CHECK(rec["mechanical"]["density_g_cm3"] == 1.95);
+    CHECK(rec["constitutive_model"] == "custom_density_only");
+    CHECK(rec["provenance"]["source_type"] == "user");
+    CHECK(rec["target_mass_g"] == 107);
+    CHECK(density(key) == 1.95);
+
+    const json solid = get("custom:g10 plate;rho=1.89;E=18000;nu=0.13;yield=250;uts=300");
+    REQUIRE(solid.is_object());
+    CHECK_FALSE(solid.contains("constitutive_model"));
+    CHECK(solid["mechanical"]["E_mpa"] == 18000);
+    CHECK(solid["mechanical"]["ultimate_mpa"] == 300);
+
+    for (const char* bad : {"custom:", "custom:x", "custom:x;rho=0", "custom:x;rho=30",
+                            "custom:x;rho=abc", "custom:x;rho=1;E=1000",
+                            "custom:x;rho=1;E=1000;nu=0.6;yield=5", "custom:x;rho=1;foo=2",
+                            "custom:x;rho=1;rho=2", "custom:x;rho=1;uts=5"}) {
+        CHECK_MESSAGE(resolve_key(bad).empty(), bad);
+        CHECK_MESSAGE(get(bad).is_null(), bad);
+    }
+}
+
 TEST_CASE("FEA seam: legacy _MATERIALS / _MATERIAL_ALIASES shapes") {
     const json table = fea_table();
     REQUIRE(table.is_object());

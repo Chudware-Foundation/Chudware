@@ -1204,8 +1204,9 @@ std::shared_ptr<Session> pin_session(const std::string& doc_id) {
 class DocLock;
 thread_local DocLock* t_current_doc_lock = nullptr;
 // True while THIS thread owns one or more session mutexes (force_release probe).
-std::atomic<bool> g_mtx_held{false};
-std::thread::id g_mtx_owner;
+// Per thread: session mutexes are per document, so many threads hold them at once, and
+// a process-wide owner was written concurrently and lost whichever holder came first.
+thread_local bool t_mtx_held = false;
 
 class DocLock {
 public:
@@ -1419,17 +1420,12 @@ private:
         held_.clear();
         clear_owner_if_idle();
     }
-    void mark_owner() {
-        g_mtx_owner = std::this_thread::get_id();
-        g_mtx_held.store(true, std::memory_order_release);
-    }
+    void mark_owner() { t_mtx_held = true; }
     void clear_owner_if_idle() {
-        // Only clear the process flag if no nested DocLock on this thread holds locks.
+        // Only clear the flag if no nested DocLock on this thread holds locks.
         if (prev_ && prev_->holds_any()) return;
         if (!held_.empty()) return;
-        if (g_mtx_owner == std::this_thread::get_id()) {
-            g_mtx_held.store(false, std::memory_order_release);
-        }
+        t_mtx_held = false;
     }
 
     std::vector<Held> held_;
@@ -4807,6 +4803,69 @@ void bind_assembly_reference_frames(json& doc) {
         bind_mate_reference_frames(mate, doc["components"]);
 }
 
+std::string component_source_base(const Session& s);
+
+// A coaxial mate (concentric, or coincident between two axes) created without an
+// `align` takes the branch nearer the components' current poses. A cylinder's axis
+// sense comes from how its face was modelled, not from which way a boss or bore
+// faces, so a fixed "aligned" default turned a boss seated in a hole upside down
+// whenever the two axes happened to point opposite ways. The choice is stored as an
+// ordinary `align`, which asm_edit_mate flips. Refs that do not resolve to two axes
+// keep "aligned".
+void choose_coaxial_align(json& mate, const json& doc) {
+    const std::string type = mate.value("type", std::string());
+    if ((type != "concentric" && type != "coincident") || !apply_session ||
+        !mate.contains("refs") || !mate["refs"].is_array() || mate["refs"].size() < 2 ||
+        !doc.contains("components") || !doc["components"].is_array())
+        return;
+    std::map<std::string, Eigen::Matrix3d> rotation;
+    json components = json::array();
+    for (const json& component : doc["components"]) {
+        if (!component.is_object() || !component.contains("id") || !component["id"].is_string())
+            continue;
+        const std::string cid = component["id"].get<std::string>();
+        for (int i = 0; i < 2; ++i) {
+            const json& ref = mate["refs"][i];
+            if (!ref.is_object() || ref.value("component", std::string()) != cid) continue;
+            Eigen::Matrix3d r = Eigen::Matrix3d::Identity();
+            const auto transform = component.find("transform");
+            if (transform != component.end() && transform->is_array() && transform->size() == 16 &&
+                std::all_of(transform->begin(), transform->end(),
+                            [](const json& v) { return v.is_number(); }))
+                for (int row = 0; row < 3; ++row)
+                    for (int col = 0; col < 3; ++col)
+                        r(row, col) = (*transform)[row * 4 + col].get<double>();
+            rotation[cid] = r;
+            json probe_component = component;
+            probe_component["suppressed"] = false;
+            components.push_back(std::move(probe_component));
+            break;
+        }
+    }
+    json probe_mate = mate;
+    probe_mate["suppressed"] = false;
+    json probe = {{"schema", "aicad.asm/1"},
+                  {"components", std::move(components)},
+                  {"equations", doc.value("equations", json{{"globals", json::array()}})},
+                  {"mates", json::array({probe_mate})}};
+    AssemblyResult resolved;
+    try {
+        resolved = compile_assembly(probe, component_source_base(*apply_session));
+    } catch (const std::exception&) {
+        return;  // the normal rebuild reports why the refs do not resolve
+    }
+    const auto geometry = resolved.mate_geometry.find(mate.value("id", std::string()));
+    if (geometry == resolved.mate_geometry.end()) return;
+    std::optional<Eigen::Vector3d> world[2];
+    for (const AsmMateRefGeom& ref : geometry->second) {
+        if (ref.ref_index < 0 || ref.ref_index > 1 || ref.geom.kind != "axis") continue;
+        const auto r = rotation.find(ref.component);
+        if (r == rotation.end()) continue;
+        world[ref.ref_index] = Eigen::Vector3d(r->second * ref.geom.direction);
+    }
+    if (world[0] && world[1] && world[0]->dot(*world[1]) < 0.0) mate["align"] = "anti";
+}
+
 void op_asm_add_mate(json& doc, const json& op, std::size_t idx, IdGen& gen, json& id_map) {
     if (!op.contains("mate") || !op["mate"].is_object())
         throw OpError("invalid_op", "asm_add_mate requires a 'mate' object", {{"index", idx}});
@@ -4831,11 +4890,13 @@ void op_asm_add_mate(json& doc, const json& op, std::size_t idx, IdGen& gen, jso
     json m = op["mate"];  // deep copy
     m["id"] = gen.next("m");
     if (!m.contains("suppressed")) m["suppressed"] = false;
-    if (!m.contains("align")) m["align"] = "aligned";
+    const bool choose_align = !m.contains("align") || m["align"] == "auto";
+    if (choose_align) m["align"] = "aligned";
     // This field is engine-owned, never accepted from a mate-creation payload.
     m.erase("reference_frames");
     if (doc.contains("components") && doc["components"].is_array())
         bind_mate_reference_frames(m, doc["components"]);
+    if (choose_align) choose_coaxial_align(m, doc);
     if (!doc.contains("mates") || !doc["mates"].is_array()) doc["mates"] = json::array();
     doc["mates"].push_back(m);
     id_map["$" + std::to_string(idx)] = m["id"];
@@ -9113,10 +9174,14 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
                                       {"error", status.ok ? json(nullptr) : json(status.error)},
                                       {"warning", status.warning.empty() ? json(nullptr) : json(status.warning)},
                                       {"dangling_refs", json::array()}});
-        for (const AsmMateStatus& ms : ares->mate_status)
-            mates.push_back({{"id", ms.id}, {"type", ms.type}, {"status", ms.status},
-                             {"dangling_refs", ms.dangling_refs},
-                             {"residual", ms.residual}, {"reason", ms.reason}});
+        for (const AsmMateStatus& ms : ares->mate_status) {
+            json row = {{"id", ms.id}, {"type", ms.type}, {"status", ms.status},
+                        {"dangling_refs", ms.dangling_refs},
+                        {"residual", ms.residual}, {"reason", ms.reason}};
+            if (!ms.reference_drift.empty()) row["reference_drift"] = ms.reference_drift;
+            if (ms.needs_review) row["needs_review"] = true;
+            mates.push_back(std::move(row));
+        }
         dof = ares->dof;
         over_defined = ares->over_defined;
         converged = ares->converged;
@@ -10470,11 +10535,10 @@ std::shared_ptr<const AssemblyLiveSources> assembly_live_sources() {
 // destructor under /EHsc. Called from the libchudware C dispatch boundary's __except
 // filter after such a fault, so the worker thread doesn't EDEADLK on its next call.
 //
-// SAFETY: unlocks only mutexes tracked by this thread's DocLock chain (g_mtx_held &&
-// g_mtx_owner == this-thread). Idempotent: a second call no-ops once the flag is clear.
+// SAFETY: unlocks only mutexes tracked by this thread's DocLock chain (t_mtx_held).
+// Idempotent: a second call no-ops once the flag is clear.
 bool force_release_doc_lock() {
-    if (!g_mtx_held.load(std::memory_order_acquire)) return false;
-    if (g_mtx_owner != std::this_thread::get_id()) return false;
+    if (!t_mtx_held) return false;
     bool released = false;
     // Walk the nested DocLock chain and force-release each.
     DocLock* lk = t_current_doc_lock;
@@ -10485,7 +10549,7 @@ bool force_release_doc_lock() {
         lk = prev;
     }
     t_current_doc_lock = nullptr;  // abandon the orphaned RAII objects
-    g_mtx_held.store(false, std::memory_order_release);
+    t_mtx_held = false;
     return released;
 }
 
@@ -11542,6 +11606,18 @@ json doc_solve_mates(const std::string& doc_id, const json& drag, long expect_re
         for (json& comp : s.doc["components"]) {
             auto it = ares.transforms.find(comp.value("id", std::string()));
             if (it != ares.transforms.end()) comp["transform"] = it->second;
+        }
+    // Refs accepted on a small fingerprint drift store the current fingerprint, so the
+    // drift is measured from the face as it is now, not as it was when the mate was made.
+    if (!ares.refreshed_selectors.empty() && s.doc.contains("mates") && s.doc["mates"].is_array())
+        for (json& mate : s.doc["mates"]) {
+            const auto it = ares.refreshed_selectors.find(mate.value("id", std::string()));
+            if (it == ares.refreshed_selectors.end() || !mate.contains("refs") ||
+                !mate["refs"].is_array()) continue;
+            for (const auto& [index, selector] : it->second)
+                if (index >= 0 && static_cast<std::size_t>(index) < mate["refs"].size() &&
+                    mate["refs"][index].is_object())
+                    mate["refs"][index]["selector"] = selector;
         }
     const bool changed =
         moved || s.doc != before || assembly_geometry_changed(s.asm_result.get(), ares);
@@ -21565,7 +21641,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         if (add_fids.count(st.id) || has_bodies) { base_fid = st.id; break; }
     }
 
-    struct Sample { gp_Pnt p; bool supported; };
+    struct Sample { gp_Pnt p; bool supported; gp_Dir n; };
     // Sample face `f` on an n x n UV grid; `supported` = p + probe * outward normal lies
     // INSIDE one of the rest-of-part solids. A point whose inner side (p - probe * normal) is
     // not in the feature's KEPT material is skipped: a later cut or shell removed the
@@ -21656,6 +21732,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         const int count = n * n;
         std::vector<signed char> state(count, -1);
         std::vector<gp_Pnt> where(count);
+        std::vector<gp_Dir> normal(count);
         std::atomic<int> first_failure{count};
         const bool reversed = f.Orientation() == TopAbs_REVERSED;
         chudware::pool::shared().parallel_for(n, [&](int i) {
@@ -21676,6 +21753,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     state[index] = 0;
                     if (!ts.kept.inside_any(p.Translated(-step))) continue;
                     where[index] = p;
+                    normal[index] = nrm;
                     state[index] = ts.rest.inside_any(p.Translated(step)) ? 2 : 1;
                 }
             } catch (const Standard_Failure&) {
@@ -21691,7 +21769,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         for (int k = 0; k < stop; ++k) {
             if (state[k] < 0) continue;
             ++*in_face;
-            if (state[k] > 0) pts.push_back({where[k], state[k] == 2});
+            if (state[k] > 0) pts.push_back({where[k], state[k] == 2, normal[k]});
         }
         return pts;
     };
@@ -21938,6 +22016,11 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             // A feature sunk INTO the part (a post set through a plate and flush with its far
             // side) has no seated foot: its best-backed face is a side wall, of which only
             // the buried band is backed. It is held all round, not hanging.
+            // A feature that continues the part in its own plane (a motor pad on an arm plate,
+            // a clevis cheek on a web, each as thick as what it joins) has no foot either: it
+            // is joined along a side wall over its whole length along that wall, and the part
+            // ends flush with both of its caps there. A rib resting on a plate is joined over
+            // its whole width too, but the plate runs on past its ends.
             const auto embedded = [&] {
                 struct Side { int kind; gp_Dir dir; const FaceSupport* fs; };  // 0 plane, 1 cylinder
                 std::vector<Side> sides;
@@ -21984,6 +22067,32 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     if (!(hi > lo)) continue;
                     // A slice of the prism every wall of which is backed by the part.
                     constexpr int kSlices = 36;
+                    // Joined in plane: every slice holds joined wall, and the part behind
+                    // the joint ends flush with the feature's caps at both ends.
+                    std::vector<char> joined(kSlices, 0);
+                    std::size_t joint = 0, flush = 0;
+                    try {
+                        Classify& rest_cls = samplers.mine().rest;
+                        const gp_Vec along(axis);
+                        const double margin = (hi - lo) / kSlices + 2.0 * probe;
+                        for (const FaceSupport* wall : walls)
+                            for (const Sample& sm : fine.at(wall)) {
+                                if (!sm.supported) continue;
+                                const double h = gp_Vec(sm.p.XYZ()).Dot(along);
+                                joined[std::min(kSlices - 1,
+                                                int((h - lo) / (hi - lo) * kSlices))] = 1;
+                                ++joint;
+                                const gp_Pnt behind = sm.p.Translated(gp_Vec(sm.n) * probe);
+                                if (!rest_cls.inside_any(behind.Translated(along * (hi - h + margin))) &&
+                                    !rest_cls.inside_any(behind.Translated(along * (lo - h - margin))))
+                                    ++flush;
+                            }
+                    } catch (const Standard_Failure&) {
+                        joint = 0;
+                    }
+                    if (joint > 0 && 2 * flush >= joint &&
+                        std::all_of(joined.begin(), joined.end(), [](char f) { return f != 0; }))
+                        return true;
                     for (int k = 0; k < kSlices; ++k) {
                         const bool held = std::all_of(stations.begin(), stations.end(),
                             [&](const auto& wall) {
@@ -24842,13 +24951,21 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json saved_doc = snapshot.doc;
     const std::string old_base = snapshot.is_assembly() ? component_source_base(snapshot) : std::string();
     json recovery_source_revisions = json::array();
+    // A rooted (hosted cell) snapshot written outside the workspace, in the daemon's private
+    // autosave directory, cannot hold workspace references relative to itself: it keeps the
+    // authored references, and recovery reopens it bound to the original path, whose folder
+    // they are relative to. Its build caches are keyed to the snapshot's folder, so they are
+    // not written; recovery solves again.
+    const auto target_dir = std::filesystem::absolute(std::filesystem::u8path(target)).parent_path();
+    const bool keep_authored_refs = snapshot.is_assembly() && native_policy::rooted() &&
+                                    !native_policy::inside_root(native_policy::path_utf8(target_dir));
     if (snapshot.is_assembly()) {
         // Recovery files move between tiers; references must not depend on the
         // transient snapshot directory.
-        if (native_policy::rooted())
-            rebase_component_paths(saved_doc, std::filesystem::u8path(old_base),
-                                   std::filesystem::absolute(std::filesystem::u8path(target)).parent_path());
-        else
+        if (native_policy::rooted()) {
+            if (!keep_authored_refs)
+                rebase_component_paths(saved_doc, std::filesystem::u8path(old_base), target_dir);
+        } else
             absolutize_component_paths(saved_doc, std::filesystem::u8path(old_base));
         const auto captured = AssemblySourceScope::current();
         if (captured) {
@@ -24865,6 +24982,10 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     if (empty_geometry && !current_build) {
         cache_diag["skipped_reason"] = "empty_geometry";
+    } else if (keep_authored_refs) {
+        for (const char* name : kBuildStateCaches) snapshot.extra_entries.erase(name);
+        snapshot.extra_entries.erase("geometry.step");
+        cache_diag["skipped_reason"] = "outside_workspace";
     } else if (!snapshot.is_assembly() ||
         (snapshot.asm_result && snapshot.cache_trust != "unverified" &&
          asm_live_fingerprints_match(snapshot.doc, old_base, snapshot.asm_sources))) {

@@ -16,6 +16,7 @@
 #include "ui/copilot/image_lightbox.h"   // attachment thumbnail tile + full-size viewer
 #include "ui/copilot/context_estimate.h"  // transcript-size estimate behind the context meter
 #include "ui/copilot/context_chips.h"      // context-picker chips: add / reconcile / draw / focus
+#include "ui/compaction_threshold.h"  // where the meter marks automatic compaction
 #include "ui/omp_descriptors.h"      // ui::ompCompactReplacement — compact-result guard
 #include "ui/omp_session_actions.h"  // per-conversation Omp session link (resume key)
 #include "ui/copilot/activity_settlement.h"
@@ -1108,6 +1109,10 @@ void launchAgentTurn(AppState& st, const std::string& request, nlohmann::json ex
         st.statusKind = 0;
         st.livePhase = "Compacting context\xe2\x80\xa6";
     }
+    // The cell may have lost this chat's session (a restarted container): the transcript
+    // seeds the replacement session jobs.cpp then mints (issueCellAgentHandles).
+    if (kBrowserCellClient && !compaction && !cellAgentSessionHandle(st.activeConvId()).empty())
+        payload["resume_seed"] = cellResumeSeed(st.chat);
     // Single agent entry: jobs.cpp flattens this payload into `agent_admin_turn`.
     st.addLog("[..] agent turn (" + modeName + "): " + request);
     st.agentV2Running = true;
@@ -2833,6 +2838,47 @@ static CtxMeterText contextMeterText(const AppState& st) {
     return {num + "/" + fmtTokens(win.tokens), true};
 }
 
+// Where automatic compaction starts for the meter's model, in tokens (0 = not drawable): the
+// Settings -> AI -> Compaction threshold resolved as the worker resolves it for OMP. The config is
+// re-read at most once a second; the composer draws every frame.
+static int64_t contextMeterCompactionPoint(const AppState& st, int window) {
+    static ui::compaction::Config cfg;
+    static bool off = false;
+    static double nextRead = -1.0;
+    const double now = ImGui::GetTime();
+    if (now >= nextRead) {
+        nextRead = now + 1.0;
+        cfg = {};
+        off = false;
+        try {
+            const nlohmann::json j = readConfigJson();
+            const auto agent = j.value("agent", nlohmann::json::object());
+            if (agent.is_object() && agent.contains("compaction"))
+                cfg = ui::compaction::parseConfig(agent["compaction"]);
+            off = agent.is_object() && agent.contains("compaction_strategy") &&
+                  agent["compaction_strategy"] == "off";
+        } catch (...) {}
+    }
+    if (off || window <= 0) return 0;
+    // The meter's model: an explicit pick, else the fixed chat assignment the chip shows, else
+    // the model the last run reported (its id alone; the Anthropic default keys on "claude").
+    const Settings& s = st.settings;
+    const auto& assigned = s_composerAssignment;
+    std::string provider, model;
+    if (!s.composerFollowRoles && !s.ompProvider.empty() && s.model[0]) {
+        provider = s.ompProvider; model = s.model;
+    } else if (s.composerFollowRoles && assigned.valid && assigned.mode == "fixed" &&
+               !assigned.model.empty()) {
+        provider = assigned.provider; model = assigned.model;
+    } else {
+        for (auto it = st.chat.rbegin(); it != st.chat.rend() && model.empty(); ++it)
+            model = it->model;
+    }
+    if (model.empty()) return 0;
+    const auto t = ui::compaction::resolve(provider, model, window, cfg);
+    return ui::compaction::effectiveTrigger(t.tokens, window);
+}
+
 // Context-window gauge for the composer prelude row: a fraction ring + "N/M" readout (compact
 // "ctx N/M" with no ring when the pane is too narrow, or when the window itself is unknown).
 // Drawn at the current cursor; advances it.
@@ -2845,6 +2891,7 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
     // A guessed window never drives a fraction (ring, tooltip bar or percentage): only a real
     // capacity may tell the user they are near or over the limit.
     const int   win  = winInfo.known ? winInfo.tokens : 0;
+    const int64_t compactAt = contextMeterCompactionPoint(st, win);
     const CtxMeterUsage usage = contextMeterUsage(st);
     const int   used = usage.tokens;   // measured OR estimated; the ring follows what is SHOWN
     const float frac = (win > 0 && used > 0) ? std::min(1.0f, (float)used / (float)win) : 0.0f;
@@ -2884,10 +2931,20 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
             {baseFrac, ImGui::ColorConvertFloat4ToU32(baseC)},
             {std::max(0.0f, frac - baseFrac), convCol},
         };
-        ui::drawStackedFractionRing(ImGui::GetWindowDrawList(),
-                                    ImVec2(p.x + ringAdv * 0.5f, p.y + fh * 0.5f),
+        const ImVec2 ringC(p.x + ringAdv * 0.5f, p.y + fh * 0.5f);
+        ui::drawStackedFractionRing(ImGui::GetWindowDrawList(), ringC,
                                     gaugeRingRadius(), gaugeRingThickness(),
                                     spans, 2, gaugeTrackColor(surf));
+        // The compaction point: a radial tick where automatic compaction starts.
+        if (compactAt > 0 && compactAt < win) {
+            const float a = -IM_PI * 0.5f + IM_PI * 2.0f * (float)compactAt / (float)win;
+            const float r = gaugeRingRadius(), half = gaugeRingThickness() * 0.9f;
+            const ImVec2 d(std::cos(a), std::sin(a));
+            ImGui::GetWindowDrawList()->AddLine(
+                ImVec2(ringC.x + d.x * (r - half), ringC.y + d.y * (r - half)),
+                ImVec2(ringC.x + d.x * (r + half), ringC.y + d.y * (r + half)),
+                ImGui::GetColorU32(surf.textSecondary), ui::metrics::px(1.5f));
+        }
         ImGui::Dummy(ImVec2(ringAdv, fh));
         ImGui::SameLine(0, gap);
     }
@@ -2925,8 +2982,22 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
             if (cw > 0.5f)
                 dl->AddRectFilled(ImVec2(o.x + bw, o.y), ImVec2(o.x + bw + cw, o.y + barH),
                                   convCol, r);
+            if (compactAt > 0 && compactAt < win) {
+                const float x = o.x + barW * (float)compactAt / (float)win;
+                dl->AddLine(ImVec2(x, o.y - ui::metrics::px(2)),
+                            ImVec2(x, o.y + barH + ui::metrics::px(2)),
+                            ImGui::GetColorU32(surf.textSecondary), ui::metrics::px(1.5f));
+            }
             ImGui::Dummy(ImVec2(barW, barH));
             ImGui::Spacing();
+            if (compactAt > 0) {
+                ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
+                ImGui::Text("Compacts at %s of %s (Settings > AI > Compaction)",
+                            fmtTokens((int)std::min<int64_t>(compactAt, INT_MAX)).c_str(),
+                            fmtTokens(win).c_str());
+                ImGui::PopStyleColor();
+                ImGui::Spacing();
+            }
 
             // Legend: the two layers the ring shows, named and quantified.
             auto swatch = [&](ImU32 col) {

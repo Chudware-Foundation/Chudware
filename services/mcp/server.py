@@ -90,7 +90,7 @@ if __name__ == "__main__":
 
 from mcp.server.fastmcp import FastMCP
 
-from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS
+from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS, MATERIALS
 
 # Profile selects how much scaffolding the server exposes + how prescriptive its instructions
 # are. `full` (default) is the supervised experience tuned for small local models: the long
@@ -269,6 +269,8 @@ _LITE_INSTRUCTIONS = (
     "at a time: a second call is refused as busy; poll get_job instead of launching "
     "parallel variants. time_budget_s bounds a run; failed_detail gives the reason per "
     "failed net.\n"
+    "SEE a board with render_part(doc_id=<board>): top/bottom/3D-iso/copper views, "
+    "no KiCad needed.\n"
     "A long ECAD call can return status='running' during recovery writes. "
     "Poll get_job(job_id) before submitting another edit.\n"
     "ecad_simulate(netlist_source='kicad') uses KiCad-exported SPICE models "
@@ -288,7 +290,10 @@ _LITE_INSTRUCTIONS = (
     "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
     "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
     "FEA mesh refusals name mesh_size_mm (mm); in long solves read progress.summary (a fill's "
-    "sub_phase complete is not the job) and cancel only when progress.stalled.\n"
+    "sub_phase complete is not the job) and cancel only when progress.stalled. "
+    "Asked whether a part is strong enough or will hold: run FEA with real fixtures, loads and "
+    "material (assume and state a load case if none is given); a hand calculation is the "
+    "cross-check, not the answer (cad_guide('simulation')).\n"
     "SCAN REFERENCES: cad_guide('scan_reference') covers embedded non-solid scans, "
     "placement, visibility and sampled deviation against the editable part.\n"
     + CONVENTIONS
@@ -320,7 +325,7 @@ _LITE_INSTRUCTIONS = (
     "User-opened documents receive live edits and refresh after external file rewrites "
     "unless pending human edits require conflict resolution.\n"
     "SOURCING: part_search with vendors and quantity for catalog prices, category_id=references "
-    "for standards and prints. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
+    "for standards and prints. Offer price is per piece; pack offers carry pack_qty, an unknown basis only listed_price, and price_stale flags old prices. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
     "confirms supplier terms. Never infer a quote or an order from a handoff.\n"
     "REFERENCE ACQUISITION ORDER: (1) part_search / make_standard_part for catalog and "
     "standard parts (servos, steppers, bearings, fasteners, extrusions); part_get confirms "
@@ -410,7 +415,8 @@ _FULL_INSTRUCTIONS = (
         "apply=False, refine=False) previews conservative cleanup, and explicit apply=True "
         "commits it. Refine is opt-in, editable and never flattens history "
         "(cad_guide('model_history')).\n"
-        "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
+        + MATERIALS
+        + "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
         "Explicit delegation settings govern the depth cap; absent a setting, an explicit "
         "request to use subagents can enable delegation for the turn. "
         "Pass the doc_id returned by new_part/new_assembly/import explicitly for "
@@ -484,7 +490,9 @@ _FULL_INSTRUCTIONS = (
         "or end. Signed and offset axes use explicit refs {axis:[x,y,z],point:[x,y,z]}. "
         "Booleans combine two operands; chain additional operands. Inspect add_features "
         "assumptions and use cad_guide('ops') for the engine's live per-feature parameter keys.\n"
-        "ASSEMBLIES: new_assembly(name) creates an assembly doc; asm_add_component(path) places "
+        "ASSEMBLIES: new_assembly(name) creates an assembly doc (an open assembly of exactly "
+        "that name is resumed; any other name, a '_v2' included, is a new document and the "
+        "reply's earlier_version names the open original); asm_add_component(path) places "
         "saved .step+ parts; asm_mate(type, a, b) constrains them with plain-word face/edge "
         "queries per component (concentric+coincident = the bolt-in-hole seat) — then "
         "describe_assembly()/check_interference()/interface_check validate the fit. "
@@ -517,7 +525,7 @@ _FULL_INSTRUCTIONS = (
         "Print artifacts reject symlink/hardlink aliases; temporary exports use .part, never "
         "firmware filenames. Root firmware checks include FAT trailing-dot/space aliases.\n"
         "SOURCING: part_search with vendors and quantity for catalog prices, category_id=references "
-        "for standards and prints. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
+        "for standards and prints. Offer price is per piece; pack offers carry pack_qty, an unknown basis only listed_price, and price_stale flags old prices. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
         "confirms supplier terms. Never infer a quote or an order from a handoff.\n"
         "REFERENCE ACQUISITION ORDER: (1) part_search / make_standard_part for catalog "
         "and standard parts (servos, steppers, bearings, fasteners, extrusions); "
@@ -556,7 +564,8 @@ _FULL_INSTRUCTIONS = (
         "UNKNOWNS: batch all user questions into ONE ask_user([{id, prompt, type, default}, ...]) "
         "call with defaults for every field (cad_guide('interaction')). Prefer a native questions "
         "array; JSON-encoded arrays/objects are decoded, while ordinary text is one text question. "
-        "Never call it with an empty list or placeholder text; blocking=false records the "
+        "Never call it without at least one concrete question (no empty list or placeholder "
+        "text); if there is nothing to ask, proceed. blocking=false records the "
         "questions and continues on their defaults without showing a form.\n"
         "BOM + COST: after placing parts, bom_rollup() → bom_price() for a costed BOM; "
         "cam_cost_estimate() for made-part cost seeds (cad_guide('sourcing'), cad_guide('cost')).\n"
@@ -673,6 +682,8 @@ _FULL_INSTRUCTIONS = (
         "ecad_run_hostcheck / ecad_fpga_check / ecad_run_pdn; `unchecked` entries are gaps, not "
         "passes, and ecad_export refuses fabrication files while DRC or DFM has errors; "
         "cross-sim handoffs via cad_guide('simulation').\n"
+        "SEE a board with render_part(doc_id=<board>): a 2x2 grid of top, bottom, 3D iso "
+        "and all-copper views (view='top'|'bottom'|'iso'|'copper' for one); no KiCad needed.\n"
         "SENSOR-NODE DEMO: scripts/demo_sensor_node.py is the end-to-end worked "
         "example (sensor-node board → verify ladder → firmware → thermal → heatsink → budget → "
         "make_report); see docs/reference/SENSOR_NODE_DEMO.md and "
@@ -742,7 +753,12 @@ mcp = FastMCP(
         "Planar coincident aligned uses opposite outward normals; parallel aligned uses "
         "the same direction. Planar distance satisfies normal · (point_b − point_a) = "
         "sign × value (aligned +1, anti −1); normal is the first planar reference's, "
-        "else the second's. Source-frame candidates are suggestions, never remaps. "
+        "else the second's. A concentric mate created without align takes the branch "
+        "nearest the current poses (reply align/align_chosen; asm_edit_mate align flips it). "
+        "A mate face whose SID still names one face on the same plane or axis is accepted "
+        "when a nearby blend changed its area by up to 10% (reported as reference_drift and "
+        "refreshed by the solve); a larger change is unresolved with needs_review. "
+        "Source-frame candidates are suggestions, never remaps. "
         "A standard SHCS has an editable nominal-key-width socket to minimum full-hex "
         "depth, not modeled threads/broach point/corner radii or certified properties; "
         "inspect part_place.detail.geometry_quality and omissions. Catalog-backed assembly "
