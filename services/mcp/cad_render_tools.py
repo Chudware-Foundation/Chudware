@@ -1109,6 +1109,72 @@ def _render_save_note(png: str, target: Optional[str]) -> str:
             f"sha256 {hashlib.sha256(data).hexdigest()[:12]})")
 
 
+def _board_render_session(doc_id):
+    """The ECAD board ``render_part`` should draw, or None when it addresses a part.
+
+    An explicit board doc id (an engine ``ecadcpp…`` id, an id or alias this server opened, or
+    a ``.kicad_pcb`` path) is a board. With no doc_id, the current board is drawn only when no
+    part document can be resolved. A schematic is refused with the tools that draw one."""
+    from .ecad_common import _ECAD, _resolve_ecad_session, ecad_session  # noqa: PLC0415
+    from .cad_common import _CUR  # noqa: PLC0415
+
+    def _sch_refusal(ref):
+        return ValueError(
+            f"render_part: {ref!r} is a schematic, which render_part does not draw. Use "
+            "ecad_plot(fmt='svg'|'pdf') for a vector plot or render_schematic_ascii() to "
+            "read it; render_part(doc_id=<board>) draws a board.")
+
+    if doc_id:
+        raw = str(doc_id).strip()
+        lower = raw.lower()
+        if lower.endswith(".kicad_sch"):
+            raise _sch_refusal(raw)
+        known = getattr(ecad_session, "_by_id", {})
+        resolved = ecad_session._resolve(raw) if hasattr(ecad_session, "_resolve") else raw
+        is_ecad = (lower.endswith(".kicad_pcb") or raw.startswith("ecadcpp")
+                   or resolved in known
+                   or raw in (_ECAD.get("current_pcb"), _ECAD.get("current_sch")))
+        if not is_ecad:
+            return None
+        session = _resolve_ecad_session(raw)
+        if session.kind != "pcb":
+            raise _sch_refusal(raw)
+        return session
+    if _CUR.get("doc_id") or not _ECAD.get("current_pcb"):
+        return None
+    try:
+        _doc(None)
+        return None  # a part is open (e.g. in the GUI): render_part keeps meaning the part
+    except Exception:  # noqa: BLE001
+        return _resolve_ecad_session(_ECAD["current_pcb"], "pcb")
+
+
+def _render_board(session, view, save_to, unsupported: dict) -> list:
+    """render_part on a board: the 2x2 board grid, or one named board view."""
+    from services.ecad import board_render  # noqa: PLC0415
+    bad = [k for k, v in unsupported.items() if v is not None]
+    if bad:
+        raise ValueError(
+            f"render_part: {', '.join(bad)} apply to 3D parts, not to a board. A board takes "
+            f"view= one of {', '.join(board_render.VIEWS)} (or none for all four); call "
+            "ecad_to_3d() and render_part on the part it creates for a 3D model view.")
+    name = None
+    if view is not None:
+        name = str(coerce_json_or_repr(view)).strip().lower()
+        if name in ("", "auto", "grid"):
+            name = None
+        elif name not in board_render.VIEWS:
+            raise ValueError(
+                f"render_part: unknown board view {view!r}. Board views: "
+                f"{', '.join(board_render.VIEWS)} (omit view for the 2x2 grid of all four).")
+    img, caption = board_render.render_board(session.doc, name)
+    stem = "".join(ch if ch.isalnum() or ch in "-_" else "_"
+                   for ch in str(session.doc.get("name") or "board"))
+    png = render_output_path(f"{stem}-board-{name or 'grid'}", ".png")
+    img.save(png)
+    return _with_save_note([Image(path=png), caption], _render_save_note(png, save_to))
+
+
 def _with_save_note(result, note: str):
     """Append the save clause to a [image, caption] pair (or pair a bare Image with it)."""
     if not note:
@@ -1316,6 +1382,10 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     section: Optional[Union[str, dict]] = None) -> list:
         """Render one annotated four-view image with a caption, or pass view for one shot.
 
+        A PCB board doc_id (or the active board when no part is open) renders top, bottom,
+        3D iso and all-copper views; view="top"|"bottom"|"iso"|"copper" gives one. Unfilled
+        pours are hatched (ecad_fill_zones computes them). No KiCad needed.
+
         The planner picks complementary views A–D with face IDs and world axes. Read the
         caption for sections, X-rays, target visibility, the face legend and unseen faces.
         Verify critical dimensions with measure_between. Confirm ambiguous IDs with query_geometry.
@@ -1343,6 +1413,12 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         # Validate the destination BEFORE any engine work: a refused path must not cost a
         # render (and must be reported as the argument error it is, not as a render failure).
         save_to = _render_save_target(save_path)
+        board = _board_render_session(doc_id)
+        if board is not None:
+            return _render_board(board, view, save_to,
+                                 {"target": target, "emphasize": emphasize,
+                                  "highlight": highlight, "section": section,
+                                  "display_quality": display_quality})
         target, emphasize, highlight = map(_normalize_target, (target, emphasize, highlight))
         if target is not None and emphasize is not None:
             raise ValueError(

@@ -21,6 +21,20 @@ GEOMETRY_PITFALLS = (
     "set_material's density_known before trusting mass. "
 )
 
+# Shared by CONVENTIONS (lite MCP instructions, in-app main chat) and the full MCP
+# instructions, which spell out their own conventions.
+MATERIALS = (
+    'MATERIALS: give every part you build a real material for its function as soon as it '
+    'has a solid: set_material("6061-T6"|"PETG-CF"|"TPU"|"carbon fiber plate"|"FR-4"|...) '
+    'stores the engineering identity and its matching look, so assemblies render true '
+    'colours and measure_part/FEA use real properties. A new part only carries a '
+    'placeholder 6061 (add_features/save_part/measure_part report material_unset until you '
+    'choose). A bought-part stand-in (motor, battery, board) gets set_material({"name":..., '
+    '"mass_g":<catalog g>, "color":[r,g,b]}) so its real mass rides into assembly roll-ups; '
+    'trust measure_part mass only when mass.mass_known is true. Run FEA without material= '
+    "so the solve uses the part's own material; pass one only to compare an alternative.\n"
+)
+
 CONVENTIONS = (
     'CONVENTIONS THAT MATTER: prefer STRUCTURED geometry queries such as '
     '{"of":"face","side":"top"} or {"of":"edge","parallel":"z"}; use '
@@ -50,4 +64,5 @@ CONVENTIONS = (
     'apply=False, refine=False) previews conservative cleanup, and explicit apply=True '
     'commits it. Refine is opt-in, editable and never flattens history '
     "(cad_guide('model_history')).\n"
+    + MATERIALS
 )

@@ -4,6 +4,7 @@
 #include "doc/drawing_session.h"
 
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <atomic>
 #include <cctype>
@@ -162,15 +163,21 @@ struct DrawingSession {
     bool source_missing = false;
     bool owns_source = false;
     json cached_views;
-    // Compiled source bodies keyed by the source revision, and orthographic/pictorial HLR
-    // results (at the view origin) keyed by orientation/scale/hidden. A drawing_get, an
-    // arrange or a title-block edit re-uses them, so only a source edit or a new scale pays
-    // for the expensive hidden-line removal again.
+    // Compiled source bodies keyed by the source revision. A drawing_get, an arrange or a
+    // title-block edit re-uses them, so only a source edit pays for them again.
     mutable std::string shapes_key;
     mutable std::vector<TopoDS_Shape> shapes_cache;
-    mutable std::map<std::string, json> projection_cache;
     mutable json source_owners;  // owner map for the cached compiled source topology
 };
+
+// Orthographic/pictorial HLR results (at the view origin), keyed by the source state
+// (DrawingSession::shapes_key) and orientation/scale/hidden. Shared by every drawing of that
+// source: a part's drawings mostly repeat the same views, and hidden-line removal of each
+// one takes seconds on a filleted part, so a part with six drawings projected each view
+// two or three times on open.
+std::mutex g_projection_mtx;
+std::map<std::string, json> g_projection_cache;
+constexpr std::size_t kProjectionCacheMax = 48;
 
 std::mutex g_mtx;
 // Owner-tracking for crash recovery (see force_release_drawing_lock / drawing_session.h).
@@ -405,6 +412,8 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
                 }
             }
         } catch (...) { /* unresolved source projects as an empty view */ }
+    } else if (ref != "inline" && doc_live_part_shapes(ref, rev, out, s.source_owners)) {
+        // The open part's own build (restored from its .step+ cache or already compiled).
     } else {
         CompileResult res = compile_document(tree, env.is_null() ? json::object() : env);
         if (!res.ok) {
@@ -417,10 +426,7 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
         out = std::move(res.shapes);
         s.source_owners = res.owner_map;
     }
-    if (key != s.shapes_key) {
-        s.shapes_key = key;
-        s.projection_cache.clear();
-    }
+    s.shapes_key = key;
     s.shapes_cache = out;
     return out;
 }
@@ -790,18 +796,27 @@ json project_one(DrawingSession& s, const json& view,
     } else {
         std::string orient = view.value("orientation", std::string("front"));
         // Project at origin then translate (mirrors the cache+_shift_to_position path).
-        char key[160];
-        std::snprintf(key, sizeof(key), "%s|%.12g|%d|%d", orient.c_str(), scale,
+        char view_key[160];
+        std::snprintf(view_key, sizeof(view_key), "|%s|%.12g|%d|%d", orient.c_str(), scale,
                       show_hidden ? 1 : 0, topology ? 1 : 0);
-        auto hit = s.projection_cache.find(key);
-        if (hit != s.projection_cache.end()) {
-            proj = hit->second;
-        } else {
+        const std::string key = s.shapes_key + view_key;
+        bool cached = false;
+        {
+            std::lock_guard<std::mutex> lock(g_projection_mtx);
+            auto hit = g_projection_cache.find(key);
+            if (hit != g_projection_cache.end()) {
+                proj = hit->second;
+                cached = true;
+            }
+        }
+        if (!cached) {
             proj = project_view(src_shapes, orient, scale, {0.0, 0.0}, show_hidden, vid, topology);
-            if (s.projection_cache.size() > 48) s.projection_cache.clear();
             const json err = proj.value("error", json());
-            if (err.is_null() || (err.is_string() && err.get<std::string>().empty()))
-                s.projection_cache[key] = proj;
+            if (err.is_null() || (err.is_string() && err.get<std::string>().empty())) {
+                std::lock_guard<std::mutex> lock(g_projection_mtx);
+                if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
+                g_projection_cache[key] = proj;
+            }
         }
         proj = shift_to_position(proj, pos);
     }
@@ -1071,9 +1086,25 @@ std::string drawing_edge_owner(const DrawingSession& s, int body, int edge) {
 }
 
 
+// A section view's cut-plane line is anchored to the source face the plane cut through: the
+// face selector re-resolves after a model edit, and the line is found again by its "section"
+// provenance (see drawing_section_line).
+json drawing_section_anchor(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
+                            const json& src) {
+    const int body = src.value("body", 0), face = src.value("face_id", 0);
+    if (body < 1 || body > static_cast<int>(shapes.size()) || face < 1) return nullptr;
+    const std::string owner = drawing_topology_owner(s, "faces", body, face);
+    if (owner.empty()) return nullptr;
+    json selector = make_pick_selector(shapes[body - 1], "face", face, owner);
+    if (!selector.is_object()) return nullptr;
+    return json{{"body", body}, {"section_face", selector}, {"provenance", src}};
+}
+
 json drawing_edge_anchor(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
                          const json& src) {
-    if (!src.is_object() || src.value("kind", std::string()) != "edge") return nullptr;
+    if (!src.is_object()) return nullptr;
+    if (src.value("kind", std::string()) == "section") return drawing_section_anchor(s, shapes, src);
+    if (src.value("kind", std::string()) != "edge") return nullptr;
     const int body = src.value("body", 0), edge = src.value("edge_id", 0);
     if (body < 1 || body > static_cast<int>(shapes.size()) || edge < 1) return nullptr;
     const std::string owner = drawing_edge_owner(s, body, edge);
@@ -1096,6 +1127,29 @@ json drawing_face_anchor(const DrawingSession& s, const std::vector<TopoDS_Shape
         }
     }
     return found;
+}
+
+// The source face a section anchor names, re-resolved among its owner feature's faces.
+bool resolve_drawing_section_face(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
+                                  const json& anchor, int& body, int& face) {
+    if (!anchor.is_object() || !anchor.contains("section_face") ||
+        !anchor["section_face"].is_object()) return false;
+    body = anchor.value("body", 0);
+    const json& selector = anchor["section_face"];
+    const std::string owner = selector.value("owner_feature", std::string());
+    if (owner.empty() || body < 1 || body > static_cast<int>(shapes.size())) return false;
+    std::vector<TopoInfo> candidates;
+    for (TopoInfo info : describe_faces(shapes[body - 1])) {
+        if (drawing_topology_owner(s, "faces", body, info.index + 1) != owner) continue;
+        if (selector.contains("surf") && selector["surf"].is_string() &&
+            (!info.surf || *info.surf != selector["surf"].get<std::string>())) continue;
+        info.owner = owner;
+        candidates.push_back(std::move(info));
+    }
+    const ResolveResult match = resolve(selector, candidates, bbox_diag(shapes[body - 1]));
+    if (!match.index) return false;
+    face = *match.index + 1;
+    return true;
 }
 
 bool resolve_drawing_face(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
@@ -1123,15 +1177,17 @@ bool resolve_drawing_face(const DrawingSession& s, const std::vector<TopoDS_Shap
 
 // Use only straight, visible model edges for sheet-point picks. Free-floating points and
 // ambiguous projected geometry remain explicit unassociated dimensions.
+// A section's cut-plane line can lie on top of a model edge's projection; the model edge wins
+// that tie. `reach` is how far (sheet mm) the point may lie off the line.
 json drawing_point_anchor(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
                           const json& geom, const json& point,
-                          const std::string& source_sid = {}) {
+                          const std::string& source_sid = {}, double reach = 0.05) {
     if (!is_xy(point) || !geom.contains("visible") || !geom.contains("visible_src")) return nullptr;
     const json& lines = geom["visible"];
     const json& sources = geom["visible_src"];
     if (!lines.is_array() || !sources.is_array()) return nullptr;
     const double px = point[0].get<double>(), py = point[1].get<double>();
-    double best = 0.05;
+    double best = reach;
     json anchor;
     for (std::size_t i = 0; i < lines.size() && i < sources.size(); ++i) {
         if (!source_sid.empty() &&
@@ -1149,7 +1205,14 @@ json drawing_point_anchor(const DrawingSession& s, const std::vector<TopoDS_Shap
         json candidate = drawing_edge_anchor(s, shapes, sources[i]);
         if (candidate.is_null()) continue;
         if (!anchor.is_null() && std::fabs(distance - best) < 1e-7 &&
-            candidate["provenance"] != anchor["provenance"]) return nullptr;
+            candidate["provenance"] != anchor["provenance"]) {
+            const bool cut = candidate.contains("section_face");
+            if (cut != anchor.contains("section_face")) {
+                if (cut) continue;  // keep the model edge already found
+            } else {
+                return nullptr;
+            }
+        }
         best = distance;
         candidate["fraction"] = t;
         candidate["line_vector"] = json::array({dx, dy});
@@ -1183,21 +1246,31 @@ bool resolve_drawing_edge(const DrawingSession& s, const std::vector<TopoDS_Shap
         return true;
     }
     // A changed radius changes circumference but not a circular edge's centre.
-    // Accept that case only when exactly one edge of the original owner retains the
-    // recorded centre; never fall back to an arbitrary same-kind edge.
+    // Accept that case only when one edge of the original owner retains the recorded centre;
+    // never fall back to an arbitrary same-kind edge. Concentric rims of one owner (a
+    // mirrored boss and the pilot hole through it) share that centre: then the rim whose
+    // radius is clearly nearest the recorded one is taken, or none.
     if (!selector.contains("centroid") || !selector["centroid"].is_array() ||
         selector["centroid"].size() != 3) return false;
     const auto& center = selector["centroid"];
     const Eigen::Vector3d old_center(center[0].get<double>(), center[1].get<double>(),
                                      center[2].get<double>());
-    int match = -1;
+    std::vector<const TopoInfo*> concentric;
     for (const auto& candidate : candidates)
-        if ((candidate.centroid - old_center).norm() < 1e-4) {
-            if (match != -1) return false;
-            match = candidate.index;
-        }
-    if (match < 0) return false;
-    edge_id = match + 1;
+        if ((candidate.centroid - old_center).norm() < 1e-4) concentric.push_back(&candidate);
+    if (concentric.empty()) return false;
+    if (concentric.size() > 1) {
+        const double old_radius = selector.value("radius", 0.0);
+        if (!(old_radius > 0.0)) return false;
+        const auto gap = [&](const TopoInfo* info) {
+            return info->radius ? std::fabs(*info->radius - old_radius)
+                                : std::numeric_limits<double>::infinity();
+        };
+        std::sort(concentric.begin(), concentric.end(),
+                  [&](const TopoInfo* a, const TopoInfo* b) { return gap(a) < gap(b); });
+        if (!(gap(concentric[1]) > 2.0 * gap(concentric[0]) + 1e-6)) return false;
+    }
+    edge_id = concentric.front()->index + 1;
     return true;
 }
 
@@ -1218,11 +1291,54 @@ const json* drawing_anchor_line(const json& geom, int body, int edge) {
     return found;
 }
 
+double point_segment_distance(const json& p, const json& line) {
+    const double x = line[0][0].get<double>(), y = line[0][1].get<double>();
+    const double dx = line[1][0].get<double>() - x, dy = line[1][1].get<double>() - y;
+    const double px = p[0].get<double>() - x, py = p[1].get<double>() - y;
+    const double length2 = dx * dx + dy * dy;
+    const double t = length2 < 1e-12 ? 0.0 : std::clamp((px * dx + py * dy) / length2, 0.0, 1.0);
+    return std::hypot(px - t * dx, py - t * dy);
+}
+
+// The straight visible cut-plane line a section anchor's face produces in this view. A plane
+// can cut one face more than once (both walls of a tube); then the line nearest the anchor's
+// previous sheet point is taken, but only when it is clearly nearer than every other one.
+const json* drawing_section_line(const json& geom, int body, int face, const json& previous) {
+    if (!geom.contains("visible") || !geom.contains("visible_src")) return nullptr;
+    const json& lines = geom["visible"];
+    const json& sources = geom["visible_src"];
+    if (!lines.is_array() || !sources.is_array()) return nullptr;
+    std::vector<const json*> found;
+    for (std::size_t i = 0; i < lines.size() && i < sources.size(); ++i) {
+        const json& src = sources[i];
+        if (!src.is_object() || src.value("kind", std::string()) != "section" ||
+            src.value("body", 0) != body || src.value("face_id", 0) != face) continue;
+        if (!lines[i].is_array() || lines[i].size() != 2 ||
+            !is_xy(lines[i][0]) || !is_xy(lines[i][1])) continue;
+        found.push_back(&lines[i]);
+    }
+    if (found.size() == 1) return found.front();
+    if (found.empty() || !is_xy(previous)) return nullptr;
+    std::sort(found.begin(), found.end(), [&](const json* a, const json* b) {
+        return point_segment_distance(previous, *a) < point_segment_distance(previous, *b);
+    });
+    const double nearest = point_segment_distance(previous, *found[0]);
+    const double next = point_segment_distance(previous, *found[1]);
+    return next > 2.0 * nearest + 1e-6 ? found.front() : nullptr;
+}
+
 bool resolve_drawing_point(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
-                           const json& geom, const json& anchor, json& point) {
+                           const json& geom, const json& anchor, json& point,
+                           const json& previous = json()) {
     int body = 0, edge = 0;
-    if (!resolve_drawing_edge(s, shapes, anchor, body, edge)) return false;
-    const json* line = drawing_anchor_line(geom, body, edge);
+    const json* line = nullptr;
+    if (anchor.is_object() && anchor.contains("section_face")) {
+        if (!resolve_drawing_section_face(s, shapes, anchor, body, edge)) return false;
+        line = drawing_section_line(geom, body, edge, previous);
+    } else {
+        if (!resolve_drawing_edge(s, shapes, anchor, body, edge)) return false;
+        line = drawing_anchor_line(geom, body, edge);
+    }
     if (!line) return false;
     if (!is_xy(anchor.value("line_vector", json()))) return false;
     const double dx = (*line)[1][0].get<double>() - (*line)[0][0].get<double>();
@@ -1266,6 +1382,32 @@ const json* drawing_measured_circle(const DrawingSession& s, const std::vector<T
     if (!geom.contains("arcs") || !geom["arcs"].is_array()) return nullptr;
     int body = 0, edge = 0;
     const json* hit = nullptr;
+    if (anchor.is_object() && anchor.contains("section_face")) {
+        // A circle the section plane cut out of a source face (a bore cut across its axis).
+        int face = 0;
+        if (!resolve_drawing_section_face(s, shapes, anchor, body, face)) return nullptr;
+        const json previous = ann.value("center", json());
+        double best = 0.0, runner_up = -1.0;
+        for (const json& arc : geom["arcs"]) {
+            const json src = arc.value("src", json());
+            if (!src.is_object() || src.value("kind", std::string()) != "section" ||
+                src.value("body", 0) != body || src.value("face_id", 0) != face ||
+                !is_xy(arc.value("center", json()))) continue;
+            const double d = is_xy(previous)
+                ? std::hypot(arc["center"][0].get<double>() - previous[0].get<double>(),
+                             arc["center"][1].get<double>() - previous[1].get<double>())
+                : 0.0;
+            if (!hit || d < best) {
+                runner_up = hit ? best : runner_up;
+                best = d;
+                hit = &arc;
+            } else if (runner_up < 0.0 || d < runner_up) {
+                runner_up = d;
+            }
+        }
+        if (hit && runner_up >= 0.0 && !(runner_up > 2.0 * best + 1e-6)) return nullptr;
+        return hit;
+    }
     if (resolve_drawing_edge(s, shapes, anchor, body, edge)) {
         for (const json& arc : geom["arcs"]) {
             const json src = arc.value("src", json());
@@ -1297,9 +1439,67 @@ void refresh_hole_callout_fields(const DrawingSession& s, json& ann);
 json drawing_chamfer_values(const DrawingSession& s, const std::string& feature);
 std::string compose_chamfer(const json& ann, const std::string& units);
 
+// Annotations whose only model contact is a leader arrow at `a`: notes and GD&T symbols.
+bool leader_annotation(const std::string& kind) {
+    return kind == "note" || kind == "gdt_frame" || kind == "datum_feature" ||
+           kind == "datum_target" || kind == "surface_finish";
+}
+
+// What a leader arrow at `point` touches: a straight visible model line (or section cut line),
+// else the ring of a projected circle. Null when it touches no model geometry.
+json drawing_leader_anchor(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
+                           const json& geom, const json& point) {
+    if (!is_xy(point)) return nullptr;
+    // A leader is drawn by hand-eye placement, so it may sit a little off the line it points at.
+    constexpr double kLeaderReach = 0.5;
+    json line = drawing_point_anchor(s, shapes, geom, point, {}, kLeaderReach);
+    if (!line.is_null()) return json{{"line", line}};
+    const json* arc = nearest_arc(geom, point, -1);
+    if (!arc || !arc->contains("src") || !is_xy(arc->value("center", json()))) return nullptr;
+    const double cx = (*arc)["center"][0].get<double>(), cy = (*arc)["center"][1].get<double>();
+    const double px = point[0].get<double>(), py = point[1].get<double>();
+    const double r = arc->value("radius", 0.0);
+    if (!(r > 1e-9) || std::fabs(std::hypot(px - cx, py - cy) - r) > kLeaderReach) return nullptr;
+    json edge = drawing_edge_anchor(s, shapes, (*arc)["src"]);
+    if (edge.is_null()) return nullptr;
+    return json{{"arc", edge}, {"center", (*arc)["center"]},
+                {"angle", std::atan2(py - cy, px - cx)}};
+}
+
+// Moves a leader annotation's arrow (and its text with it) to where its anchor's model geometry
+// is now. A leader whose geometry cannot be found again stays where it was: unlike a
+// dimension, it states no value that could be wrong.
+void refresh_leader_annotation(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
+                               const json& geom, json& ann) {
+    const json anchors = ann.value("model_anchors", json());
+    if (!anchors.is_object() || !anchors.contains("leader") || !is_xy(ann.value("a", json())))
+        return;
+    const json& leader = anchors["leader"];
+    json point;
+    if (leader.contains("line")) {
+        if (!resolve_drawing_point(s, shapes, geom, leader["line"], point, ann["a"])) return;
+    } else if (leader.contains("arc")) {
+        const json circle_ann = {{"model_anchors", {{"arc", leader["arc"]}}},
+                                 {"center", leader.value("center", json())}};
+        const json* arc = drawing_measured_circle(s, shapes, geom, circle_ann);
+        if (!arc) return;
+        const double r = arc->value("radius", 0.0), angle = leader.value("angle", 0.0);
+        point = json::array({(*arc)["center"][0].get<double>() + r * std::cos(angle),
+                             (*arc)["center"][1].get<double>() + r * std::sin(angle)});
+    } else {
+        return;
+    }
+    move_annotation_label(ann, ann["a"], point);
+    ann["a"] = point;
+}
+
 void refresh_drawing_annotation(const DrawingSession& s, const std::vector<TopoDS_Shape>& shapes,
                                 const json& geom, json& ann, const std::string& units) {
     const std::string kind = ann.value("kind", ann.value("type", std::string()));
+    if (leader_annotation(kind)) {
+        refresh_leader_annotation(s, shapes, geom, ann);
+        return;
+    }
     const bool linear = kind == "linear_dim" || kind == "aligned_dim";
     const bool angular = kind == "angular_dim";
     const bool hole = kind == "hole_callout";
@@ -1308,7 +1508,8 @@ void refresh_drawing_annotation(const DrawingSession& s, const std::vector<TopoD
         const json values = drawing_chamfer_values(s, ann.value("feature_ref", std::string()));
         json point;
         if (!ann.contains("model_anchors") || !ann["model_anchors"].contains("a") ||
-            !resolve_drawing_point(s, shapes, geom, ann["model_anchors"]["a"], point)) {
+            !resolve_drawing_point(s, shapes, geom, ann["model_anchors"]["a"], point,
+                                   ann.value("a", json()))) {
             ann["stale"] = true;
             ann["stale_reason"] = "chamfer model edge cannot be re-resolved";
             return;
@@ -1367,13 +1568,17 @@ void refresh_drawing_annotation(const DrawingSession& s, const std::vector<TopoD
         }
     } else {
         json a, b, c, d;
+        const json line2 = ann.value("line2", json());
+        const auto previous_on_line2 = [&](std::size_t i) {
+            return line2.is_array() && line2.size() == 2 ? line2[i] : json();
+        };
         bool ok = anchors.contains("a") && anchors.contains("b") &&
-                  resolve_drawing_point(s, shapes, geom, anchors["a"], a) &&
-                  resolve_drawing_point(s, shapes, geom, anchors["b"], b);
+                  resolve_drawing_point(s, shapes, geom, anchors["a"], a, ann.value("a", json())) &&
+                  resolve_drawing_point(s, shapes, geom, anchors["b"], b, ann.value("b", json()));
         if (angular)
             ok = ok && anchors.contains("c") && anchors.contains("d") &&
-                 resolve_drawing_point(s, shapes, geom, anchors["c"], c) &&
-                 resolve_drawing_point(s, shapes, geom, anchors["d"], d);
+                 resolve_drawing_point(s, shapes, geom, anchors["c"], c, previous_on_line2(0)) &&
+                 resolve_drawing_point(s, shapes, geom, anchors["d"], d, previous_on_line2(1));
         if (!ok) { ann["stale"] = true; ann["stale_reason"] = "model point cannot be re-resolved"; return; }
         if (is_xy(ann.value("a", json())) && is_xy(ann.value("b", json()))) {
             const json old_mid = json::array({
@@ -1458,10 +1663,17 @@ void attach_drawing_anchors(DrawingSession& s, const json& view, json& ann,
     const bool linear = kind == "linear_dim" || kind == "aligned_dim";
     const bool angular = kind == "angular_dim";
     const bool radial = kind == "radial_dim" || kind == "diameter_dim";
-    if (!linear && !angular && !radial) return;
+    const bool leader = leader_annotation(kind);
+    if (!linear && !angular && !radial && !leader) return;
+    if (leader && !is_xy(ann.value("a", json()))) return;
     const auto shapes = source_shapes(s);
     const auto topology = index_source_topology(shapes);
     const json geom = project_one(s, view, shapes, &topology);
+    if (leader) {
+        json anchor = drawing_leader_anchor(s, shapes, geom, ann["a"]);
+        if (!anchor.is_null()) ann["model_anchors"] = json{{"leader", std::move(anchor)}};
+        return;
+    }
     json anchors = json::object();
     if (radial) {
         const json* arc = nullptr;
@@ -3723,6 +3935,7 @@ json drawing_add_gdt(const std::string& doc_id, const std::string& view_id, cons
     else
         ann["pos"] = json::array({20.0, 20.0});
     ann["text"] = compose_gdt_text(ann);
+    attach_drawing_anchors(s, *view, ann);
     (*view)["annotations"].push_back(ann);
     s.revision += 1;
     return json{{"annotation", ann}, {"drawing", drawing_get_locked_unsafe(doc_id)}};
@@ -3747,6 +3960,7 @@ json drawing_add_datum(const std::string& doc_id, const std::string& view_id, co
         ann["pos"] = json::array({ann["a"][0].get<double>(), ann["a"][1].get<double>() - 12.0});
     else
         ann["pos"] = json::array({20.0, 20.0});
+    attach_drawing_anchors(s, *view, ann);
     (*view)["annotations"].push_back(ann);
     s.revision += 1;
     return json{{"annotation", ann}, {"drawing", drawing_get_locked_unsafe(doc_id)}};
@@ -3773,6 +3987,7 @@ json drawing_add_datum_target(const std::string& doc_id, const std::string& view
         ann["pos"] = json::array({ann["a"][0].get<double>() + 12.0, ann["a"][1].get<double>() + 12.0});
     else
         ann["pos"] = json::array({20.0, 20.0});
+    attach_drawing_anchors(s, *view, ann);
     (*view)["annotations"].push_back(ann);
     s.revision += 1;
     return json{{"annotation", ann}, {"drawing", drawing_get_locked_unsafe(doc_id)}};
@@ -3806,6 +4021,7 @@ json drawing_add_surface_finish(const std::string& doc_id, const std::string& vi
         ann["pos"] = json::array({ann["a"][0].get<double>() + 8.0, ann["a"][1].get<double>() + 8.0});
     else
         ann["pos"] = json::array({20.0, 20.0});
+    attach_drawing_anchors(s, *view, ann);
     (*view)["annotations"].push_back(ann);
     s.revision += 1;
     return json{{"annotation", ann}, {"drawing", drawing_get_locked_unsafe(doc_id)}};

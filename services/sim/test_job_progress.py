@@ -165,6 +165,15 @@ def test_remedy_keeps_numbers_and_names_the_retry():
     assert "increase mesh_size_mm" in mesh_remedy.to_mcp(CEILING)
 
 
+def test_suggested_retry_sits_below_the_sizes_the_mesher_already_tried():
+    # #79: polymesh asked for <= 4.25 mm, the engine then tried 4.0, 3.0 and 3.19 mm.
+    native = (VOLUME_GUARD.replace("Reduce -h to <= 5 m", "Reduce -h to <= 4.25 m")
+              + ". Raise mesh_fineness (now 0.50), or ask for an element size below "
+                "3 mm: the part's walls are thinner than this mesh resolves")
+    text = mesh_remedy.to_mcp(native)
+    assert text.endswith("Suggested retry: mesh_size_mm=2.7.")
+
+
 def test_unrelated_text_is_untouched():
     for text in ("solver diverged", "h=4 mm is fine", ""):
         assert mesh_remedy.to_mcp(text) == text

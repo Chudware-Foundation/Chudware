@@ -290,7 +290,7 @@ int parity_dump(const char* out_path) {
     }
 }
 
-// Independent mass properties from the dimensions in corpora/platform_parity.
+// Independent mass properties from the dimensions in testdata/corpora/platform_parity.
 // Use signed volumes for cutouts. These fixtures have mirror symmetry in at
 // least two coordinate planes except for the quarter-circle cut (nonzero xy).
 using Triple = std::array<double, 3>;

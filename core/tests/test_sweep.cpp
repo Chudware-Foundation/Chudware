@@ -160,6 +160,21 @@ TEST_CASE("guide curve scales the circular profile into an exact frustum") {
     CHECK(solid_volume(guided) > 2.0 * cyl);  // the guide clearly added material
 }
 
+TEST_CASE("parallel straight guides preserve a translated profile and its bore") {
+    for (double dz : {-24.0, 24.0}) {
+        const gp_Pnt a(-15, -2, -dz / 2);
+        const gp_Pnt b(-15, 2, -dz / 2);
+        const gp_Vec travel(0, 0, dz);
+        const auto spine = line_spine(a, a.Translated(travel));
+        const auto guide = line_spine(b, b.Translated(travel));
+        const auto profile = washer_face(a, gp_Dir(0, 0, 1), 4, 2);
+        TopoDS_Shape guided = geom::sweep_profile(profile, spine, 0, {guide});
+        REQUIRE_FALSE(guided.IsNull());
+        CHECK(BRepCheck_Analyzer(guided).IsValid());
+        CHECK(solid_volume(guided) == doctest::Approx(kPi * (16 - 4) * 24));
+    }
+}
+
 // --- 3c. A guided sweep whose shell fails must NOT silently fall back to the plain
 //         (guide-ignoring) MakePipe — a null profile with a guide stays null.
 TEST_CASE("guided sweep does not fall back to an un-guided pipe on failure") {

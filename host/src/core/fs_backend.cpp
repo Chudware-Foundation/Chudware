@@ -419,9 +419,14 @@ std::string urlEncode(const std::string& s) {
 class WebFsBackend final : public FsBackend {
 public:
 
+    // Poll cadence: 2 s after a change, doubling while the listing stays the same up to 30 s,
+    // and paused while the browser tab is hidden. A mutation made here (or a workspace
+    // switch) invalidates the cache and refreshes at once, so idle backoff never hides an edit.
+    static constexpr double kPollMinS = 2.0, kPollMaxS = 30.0;
     struct BrowseEntry {
         FsDirectorySnapshot snapshot;
         double checkedAt = -1e9;
+        double interval = kPollMinS;
     };
     std::map<std::string, BrowseEntry> directories_;
     uint64_t browseEpoch_ = 0;
@@ -440,6 +445,7 @@ public:
         } else {
             for (auto& item : directories_) {
                 item.second.checkedAt = -1e9;
+                item.second.interval = kPollMinS;
                 item.second.snapshot.pending = false;
             }
         }
@@ -489,6 +495,14 @@ public:
                         };
                         take(json.at("dirs"), true);
                         take(json.at("files"), false);
+                        const bool same = entries.size() == snapshot.entries.size() &&
+                            std::equal(entries.begin(), entries.end(), snapshot.entries.begin(),
+                                       [](const FsEntry& a, const FsEntry& b) {
+                                           return a.name == b.name && a.isDir == b.isDir &&
+                                                  a.size == b.size && a.mtime == b.mtime;
+                                       });
+                        cache.interval = same && snapshot.state == FsReadState::Ready
+                            ? std::min(cache.interval * 2.0, kPollMaxS) : kPollMinS;
                         snapshot.entries = std::move(entries);
                         snapshot.state = FsReadState::Ready;
                     } catch (const std::exception& e) {
@@ -505,7 +519,10 @@ public:
     const FsDirectorySnapshot& pollRelative(const std::string& relative) {
         auto& cache = directories_[relative];
         auto& snapshot = cache.snapshot;
-        if (!snapshot.pending && browseNow() - cache.checkedAt >= 2.0) {
+        // A hidden browser tab does not poll; the first frame back refreshes on the normal
+        // cadence (a never-listed directory is always fetched).
+        const bool hidden = cache.checkedAt > -1e8 && EM_ASM_INT({ return document.hidden ? 1 : 0; });
+        if (!snapshot.pending && !hidden && browseNow() - cache.checkedAt >= cache.interval) {
             snapshot.pending = true;
             auto* request = new BrowseRequest{this, relative, browseEpoch_};
             emscripten_fetch_attr_t attr;

@@ -11,7 +11,7 @@ from services.manufacturing.slicer.compliance import (
 )
 
 
-FAKE_SLICER = Path(__file__).resolve().parents[3] / "fixtures/mfg/print/fake_slicer.py"
+FAKE_SLICER = Path(__file__).resolve().parents[3] / "testdata/fixtures/mfg/print/fake_slicer.py"
 COMMIT = "4f81e8d11a2d7427953481df3b0545a193c4c78f"
 
 

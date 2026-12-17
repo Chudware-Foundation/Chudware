@@ -13,8 +13,13 @@ FEATURE TYPES (required params ; required refs):
   surf_loft       refs.sections (>=2) ; params ruled(bool) -> blended wall.
   surf_ruled      refs.edge_a, edge_b                 -> the exact ruled face between two edges.
   surf_offset     params distance ; refs.faces        -> offset a solid's face(s) into a surface.
-  surf_fill       refs.edges (>=2) ; params continuity(g0/g1) -> a filled patch inside a boundary.
-  surf_boundary   refs.dir1, [dir2]                   -> a boundary-curve patch (same filler).
+  surf_fill       refs.edges (>=1) ; params continuity(g0/g1) -> a patch inside one closed loop.
+  surf_boundary   refs.dir1, [dir2]                   -> the two lists together form one loop.
+                  A circle alone works. Select all sides of a polygon, in any order. Gaps,
+                  crossings, repeated edges and separate loops fail. Use surf_ruled between
+                  two open rails. Choose g0 for sketch edges or an exact flat patch on a plane.
+                  G1 tangency requires free edges, each with exactly one supporting face.
+                  For a shared edge on a solid, use g0.
   surf_knit       refs.surfaces (>=2)                 -> sew panels; PROMOTES to a SOLID if the
                   sewn result is watertight.
   surf_thicken    params thickness, side(one|both), flip ; refs.surface -> SURFACE -> SOLID. The
@@ -25,7 +30,9 @@ FEATURE TYPES (required params ; required refs):
   surf_replace_face  refs.faces, surface              -> swap a solid's face for a surface (BOP
                   heal); the replacement must FULLY SPAN the target face or you get an open shell.
 
-Native surface sweep/loft do not implement guide or centerline references; omit them.
+For surf_sweep, refs.path accepts a 2D sketch, a 3D sketch chain, a helix or spiral, a picked
+edge (retain owner_feature) or a query matching one edge. See cad_guide("sweep") for placement.
+Omit guides and centerlines for surface sweeps and lofts.
 
 INVOCATION:
   - One batch: "$N" = an earlier op's 0-based index; a separate batch uses the assigned "fN".
@@ -37,9 +44,10 @@ INVOCATION:
   - surf_ruled (edge_a/edge_b), surf_fill (edges), surf_boundary (dir1/dir2) each take EITHER a
     sketch/region ref (a whole solved sketch becomes the rail/boundary curve) OR a BODY-EDGE
     selector — the {"kind":"edge","owner_feature":"$N",...} object a viewport edge pick produces
-    (the GUI ribbon wells emit these). A single picked edge becomes a one-edge rail; this is the
-    SolidWorks-style "ruled/boundary surface between body edges" path. Edges resolve against the
-    most-recent body, so keep the picked edges on the current body.
+    (the GUI ribbon wells emit these). A query must resolve to one edge per slot. Keep the
+    owner_feature from each pick, including when bridging two different bodies. An ownerless
+    edge uses the current body. Ruled surfaces pair the closer ends of two open single edges.
+    Pick distinct rails and use one entry per boundary edge.
   - face refs (offset / delete_face / replace_face) need the RESOLVED face selector object from a
     query — NOT the {"of":"face",...} shorthand. Unlike shell/fillet (which resolve a query
     internally), these surf_* slots resolve refs.faces directly and reject a bare query as

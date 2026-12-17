@@ -42,14 +42,12 @@ bool InterwebzGroupBegin(const char* id, const char* title, ImVec2 size) {
     const float S = ui::uiScale;
 
     if (title && title[0]) {
+        // Same face as the Settings section headers (accent caption, no rule, a gap above it),
+        // so these editor columns read as sections of the same page.
+        ImGui::Dummy(ImVec2(0, 6.0f * S));
         ImGui::PushStyleColor(ImGuiCol_Text, colV4(palette.accent));
         ImGui::TextUnformatted(title);
         ImGui::PopStyleColor();
-        const ImVec2 p0 = ImGui::GetItemRectMin();
-        const ImVec2 p1 = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddLine(
-            ImVec2(p0.x, p1.y + 1.0f * S), ImVec2(p1.x, p1.y + 1.0f * S),
-            colU32A(palette.accent, 0.60f), 1.0f * S);
         ImGui::Dummy(ImVec2(0, 4.0f * S));
     }
 

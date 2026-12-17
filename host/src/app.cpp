@@ -48,8 +48,10 @@ inline void wasmBootReady() {
 }
 #define WASM_BOOT_LOG(...)                                                     \
   do {                                                                         \
-    std::fprintf(stderr, __VA_ARGS__);                                         \
-    std::fflush(stderr);                                                       \
+    /* boot progress is informational: stdout is console.log, stderr      */ \
+    /* would be console.error                                             */ \
+    std::fprintf(stdout, __VA_ARGS__);                                         \
+    std::fflush(stdout);                                                       \
     char _wb[256];                                                             \
     std::snprintf(_wb, sizeof(_wb), __VA_ARGS__);                              \
     /* strip trailing newline for DOM */                                       \
@@ -3205,41 +3207,107 @@ static void wasmDrainHudCommands(AppState &st) {
   }
 }
 
+// Keyboard text for the focused ImGui field reaches the app through the shell's
+// hidden textarea (typing, IME, paste, autofill, software keyboards); keys the
+// field needs as keys (navigation, editing, shortcuts) arrive as DOM codes.
 // Browser events can arrive during ASYNCIFY yields. Queue them until the next
 // NewFrame rather than mutating ImGui while a widget is running.
 struct WasmTextEvent {
   std::string text;
   ImGuiKey key = ImGuiKey_None;
+  int mods = 0; // 1 shift, 2 ctrl, 4 alt, 8 meta: the DOM event's modifier state
 };
 static std::deque<WasmTextEvent> g_wasmTextEvents;
 static ImGuiKey g_wasmTextKeyDown = ImGuiKey_None;
+static int g_wasmAppFocus = -1; // last focus state reported to ImGui
+
+static ImGuiKey wasmKeyFromDomCode(const char *code) {
+  if (!code || !*code)
+    return ImGuiKey_None;
+  const std::string c = code;
+  if (c.size() == 4 && c.compare(0, 3, "Key") == 0 && c[3] >= 'A' && c[3] <= 'Z')
+    return (ImGuiKey)(ImGuiKey_A + (c[3] - 'A'));
+  if (c.size() == 6 && c.compare(0, 5, "Digit") == 0 && c[5] >= '0' && c[5] <= '9')
+    return (ImGuiKey)(ImGuiKey_0 + (c[5] - '0'));
+  if (c.size() >= 2 && c.size() <= 3 && c[0] == 'F') {
+    const int n = std::atoi(c.c_str() + 1);
+    if (n >= 1 && n <= 12)
+      return (ImGuiKey)(ImGuiKey_F1 + (n - 1));
+  }
+  static const std::pair<const char *, ImGuiKey> named[] = {
+      {"Backspace", ImGuiKey_Backspace}, {"Delete", ImGuiKey_Delete},
+      {"Enter", ImGuiKey_Enter},         {"NumpadEnter", ImGuiKey_KeypadEnter},
+      {"Escape", ImGuiKey_Escape},       {"Tab", ImGuiKey_Tab},
+      {"ArrowLeft", ImGuiKey_LeftArrow}, {"ArrowRight", ImGuiKey_RightArrow},
+      {"ArrowUp", ImGuiKey_UpArrow},     {"ArrowDown", ImGuiKey_DownArrow},
+      {"Home", ImGuiKey_Home},           {"End", ImGuiKey_End},
+      {"PageUp", ImGuiKey_PageUp},       {"PageDown", ImGuiKey_PageDown},
+      {"Insert", ImGuiKey_Insert},       {"Space", ImGuiKey_Space},
+  };
+  for (const auto &[name, key] : named)
+    if (c == name)
+      return key;
+  return ImGuiKey_None;
+}
+
+static void wasmSetKeyMods(ImGuiIO &io, int mods) {
+  io.AddKeyEvent(ImGuiMod_Shift, (mods & 1) != 0);
+  io.AddKeyEvent(ImGuiMod_Ctrl, (mods & 2) != 0);
+  io.AddKeyEvent(ImGuiMod_Alt, (mods & 4) != 0);
+  io.AddKeyEvent(ImGuiMod_Super, (mods & 8) != 0);
+}
 
 static void wasmDrainTextInput() {
   ImGuiIO &io = ImGui::GetIO();
-  // Moving focus to the browser IME is still focus inside this application.
-  // GLFW reports canvas blur; without the matching focus event NewFrame drops
-  // the first text batch while clearing input for the apparent focus loss.
-  if (EM_ASM_INT({
-        return document.hasFocus() &&
-               document.activeElement === document.getElementById('mobile-input');
-      }))
-    io.AddFocusEvent(true);
+  // The page is the application window: focus moving between the canvas and the
+  // shell's text input is not an app focus change. GLFW's canvas focus callback
+  // is not forwarded (see wasmSetupInput); a reported loss would clear ImGui's
+  // keys and mouse buttons and drop a click in progress.
+  const int focused = EM_ASM_INT({ return document.hasFocus() ? 1 : 0; });
+  if (focused != g_wasmAppFocus) {
+    g_wasmAppFocus = focused;
+    io.AddFocusEvent(focused != 0);
+  }
   if (g_wasmTextKeyDown != ImGuiKey_None) {
     io.AddKeyEvent(g_wasmTextKeyDown, false);
+    wasmSetKeyMods(io, 0);
     g_wasmTextKeyDown = ImGuiKey_None;
     return; // Release gets its own frame, including repeated Backspace.
   }
   if (g_wasmTextEvents.empty()) return;
   const auto &event = g_wasmTextEvents.front();
   if (event.key != ImGuiKey_None) {
+    wasmSetKeyMods(io, event.mods);
     io.AddKeyEvent(event.key, true);
     g_wasmTextKeyDown = event.key;
-  } else {
-    io.AddInputCharactersUTF8(event.text.c_str());
+    g_wasmTextEvents.pop_front();
+    return;
   }
-  // Text must be consumed before a following Enter can submit the widget.
-  g_wasmTextEvents.pop_front();
+  // Consecutive text commits share one frame; text must still be consumed before
+  // a following key (Enter submits the widget).
+  while (!g_wasmTextEvents.empty() && g_wasmTextEvents.front().key == ImGuiKey_None) {
+    io.AddInputCharactersUTF8(g_wasmTextEvents.front().text.c_str());
+    g_wasmTextEvents.pop_front();
+  }
 }
+
+static bool wasmTextInputPending() {
+  return !g_wasmTextEvents.empty() || g_wasmTextKeyDown != ImGuiKey_None;
+}
+
+static void wasmSetupInput(GLFWwindow *win) {
+  // Replaces imgui_impl_glfw's focus callback; wasmDrainTextInput reports focus.
+  glfwSetWindowFocusCallback(win, nullptr);
+}
+
+// Waits for the next frame: the next animation frame when busy, otherwise until
+// the shell reports input, network activity or a worker wake, or `ms` passes.
+EM_ASYNC_JS(void, wasmFrameWait, (double ms), {
+  if (typeof window !== 'undefined' && window.chudwareFrameWait)
+    await window.chudwareFrameWait(ms);
+  else
+    await new Promise(function(resolve) { setTimeout(resolve, Math.max(0, ms)); });
+});
 
 static void wasmPublishTextInput() {
   const auto &ime = ImGui::GetCurrentContext()->PlatformImeData;
@@ -3288,14 +3356,35 @@ EMSCRIPTEN_KEEPALIVE void chudware_mobile_toggle_panel(int panel) {
   if (panel == 0 || panel == 1)
     g_wasmHudCmd = (int)(panel == 0 ? WasmHudCmd::ToggleFiles : WasmHudCmd::ToggleChat);
 }
-EMSCRIPTEN_KEEPALIVE void chudware_mobile_text(const char *utf8) {
+EMSCRIPTEN_KEEPALIVE void chudware_text_insert(const char *utf8) {
   if (utf8 && *utf8)
-    g_wasmTextEvents.push_back({utf8, ImGuiKey_None});
+    g_wasmTextEvents.push_back({utf8, ImGuiKey_None, 0});
 }
-EMSCRIPTEN_KEEPALIVE void chudware_mobile_key(int key) {
-  constexpr ImGuiKey keys[] = {ImGuiKey_Backspace, ImGuiKey_Enter, ImGuiKey_Escape};
-  if (key >= 0 && key < 3)
-    g_wasmTextEvents.push_back({{}, keys[key]});
+EMSCRIPTEN_KEEPALIVE void chudware_text_key(const char *code, int mods) {
+  const ImGuiKey key = wasmKeyFromDomCode(code);
+  if (key != ImGuiKey_None)
+    g_wasmTextEvents.push_back({{}, key, mods});
+}
+// The active text field's selection for a browser copy/cut event (the whole
+// text of a single-line field without one, as ImGui's own Ctrl+C). Empty when
+// no field is active, nothing is selected in a multiline field, or the field
+// is a password.
+EMSCRIPTEN_KEEPALIVE const char *chudware_text_selection(void) {
+  static std::string out;
+  out.clear();
+  const ImGuiInputTextState *state = ImGui::GetInputTextState(ImGui::GetActiveID());
+  if (!state || (state->Flags & ImGuiInputTextFlags_Password))
+    return out.c_str();
+  const bool multiline = (state->Flags & ImGuiInputTextFlags_Multiline) != 0;
+  int a = 0, b = state->TextLen;
+  if (state->HasSelection()) {
+    a = std::clamp(std::min(state->GetSelectionStart(), state->GetSelectionEnd()), 0, state->TextLen);
+    b = std::clamp(std::max(state->GetSelectionStart(), state->GetSelectionEnd()), 0, state->TextLen);
+  } else if (multiline) {
+    return out.c_str();
+  }
+  out.assign(state->TextA.Data + a, state->TextA.Data + b);
+  return out.c_str();
 }
 
 } // extern "C"
@@ -3587,6 +3676,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   WASM_BOOT_LOG("[wasm-boot] loadFonts done\n");
   ImGui_ImplGlfw_InitForOpenGL(win, true);
 #ifdef __EMSCRIPTEN__
+  wasmSetupInput(win);
   ImGui_ImplOpenGL3_Init("#version 300 es");
   std::fprintf(stderr, "[wasm-boot] ImGui_ImplOpenGL3_Init done\n");
 #else
@@ -4544,7 +4634,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // connect to hostd and loses; sockPath_ is set for the rest of the
     // session the instant that connect resolves, so this exact string can
     // never recur later. A genuine ongoing outage produces a DIFFERENT,
-    // longer message ("...(reconnect failed: <reason>)") that this
+    // longer message ("Reconnecting to the engine... (<url> ...)") that this
     // intentionally does NOT match, so real connectivity problems still
     // toast.
     (void)method;
@@ -4556,7 +4646,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // Stop/steer when hostd is already down is a quiet local finalize — log
     // only, no red Error toast. The model list is a background poll that retries
     // in seconds; on a first start its worker is still unpacking and times out.
-    if (method == "omp_models_list" || method == "agent_cancel" || method == "agent_steer" ||
+    // A turn's own transport loss is the job's to report: it re-attaches and shows
+    // "Reconnecting to the engine…", and only a turn it cannot recover becomes a failure card.
+    // That card is the one report of the failure: a "Worker error" toast would repeat it.
+    if (method == "agent_admin_turn" || method == "agent_turn_attach" ||
+        method == "omp_models_list" || method == "agent_cancel" || method == "agent_steer" ||
         method == "agent_withdraw_steer" || method == "agent_answer") {
       st.addLog("[worker] " + method + ": " + err);
       return;
@@ -4640,7 +4734,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     update.state = chudware::update::State::Available;
     update.version = "1.2.0";
     update.message = "Update available \xe2\x80\x94 1.2.0";
-    update.downloadUrl = "https://github.com/Hunter-124/Chudware/releases/tag/v1.2.0";
+    update.downloadUrl = "https://github.com/Chudware-Foundation/Chudware/releases/tag/v1.2.0";
     chudware::update::globalUpdater().setTestSnapshot(std::move(update));
     std::printf("[update-shot] mode=%s chip=Update-available-1.2.0 auto_modal=0\n",
                 shotMode);
@@ -5650,14 +5744,23 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const bool wantFrames = ui::anim::consumeFrameRequest();
       if (st.simClient && st.simClient->busy())
         ui::anim::requestFramesAt(15.0f);
+#ifdef __EMSCRIPTEN__
+      // The browser build renders on demand: every frame is main-thread work that
+      // input, WebSocket callbacks and the engine pump wait behind. The shell wakes
+      // the wait on input, network activity and worker wakes (anim::wakeLoop).
+      const bool wasmActive = st.anyRunActive() || (st.simClient && st.simClient->busy());
+      const double ambientWait = ui::anim::consumeAmbientWait(
+          wasmActive ? 0.05 : ImGui::GetIO().WantTextInput ? 0.2 : 0.5);
+#else
       const double ambientWait = ui::anim::consumeAmbientWait();
+#endif
       const bool busy = wantFrames || postInputFrames > 0 || st.animActive ||
                         st.rebuildsInFlight > 0 || st.rpc.interactionBusy();
       core::framestats::Scope timing("event_wait");
 #ifdef __EMSCRIPTEN__
-      (void)ambientWait;
-      (void)busy;
-      core::framestats::setIdle(false); // browser waits stall PROXY_TO_PTHREAD + contrib.glfw3
+      const bool poll = busy || wasmTextInputPending();
+      core::framestats::setIdle(!poll);
+      wasmFrameWait(poll ? 0.0 : ambientWait * 1000.0);
       glfwPollEvents();
 #else
       const bool hidden = !shot && (chrome::iconified(win) ||
@@ -6523,6 +6626,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         // The actionable one-liner (error_human) and the WHOLE raw failure text.
         // Both ride onto the assistant ChatMsg: headline + expandable "Error details" body.
         std::string assistantErrHuman, assistantErrFull;
+        // Fallback line for an app-side failure with no humanized headline.
+        static const char *const kAgentAppError =
+            "The agent stopped because of an error in the app, not in your design. "
+            "Open Error details for the full message.";
         int assistantErr = ERR_NONE;
         if (!job.error.empty() && job.errorIsCad) {
           // The CAD script didn't build. That's normal territory for an AI
@@ -6560,7 +6667,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           assistantErrFull = job.stopReason + " — " + job.error;
           assistant = job.error;
         } else if (!job.error.empty()) {
-          setStatus("System error", 2);
+          setStatus("Agent turn failed", 2);
           // Prefer the structured provider detail when present (longer, more
           // actionable).
           std::string full =
@@ -6582,8 +6689,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           assistantErrFull = full;
           assistantErrHuman = job.errorHuman;
           st.addLog("[err] " + e);
-          st.toast(ui::ToastLevel::Error,
-                   "System error: " + errSummary(full)); // W1-B
+          // The turn's error card in the chat is THE report of this failure (one clear line,
+          // the raw text behind "Error details"). A toast only when that card is out of sight.
+          if (st.settings.copilotCollapsed)
+            st.toast(ui::ToastLevel::Error,
+                     "The agent turn failed: " +
+                         (job.errorHuman.empty() ? errSummary(full) : job.errorHuman));
           assistantErr = ERR_SYSTEM;
           // A missing Python module means the venv is incomplete — auto-repair
           // once.
@@ -6605,9 +6716,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                         "chat cannot continue. Your design and the chat's history are "
                         "safe: start a new chat to keep working.";
           } else {
-            assistant = "Something went wrong on the app side (your design is "
-                        "fine):\n" +
-                        e;
+            // One plain sentence; the raw failure text lives behind the card's "Error details"
+            // (assistantErrFull) instead of being pasted into the message. A humanized headline
+            // (errorHuman) already says what happened, so the generic line is only a fallback.
+            if (job.errorHuman.empty())
+              assistant = kAgentAppError;
             // Point at Settings only for credential-shaped failures; other
             // errors (connection refused, model missing) carry their own
             // guidance.
@@ -6626,7 +6739,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             for (const char *mark : kAuthMarks) {
               if (demoSession) break;
               if (low.find(mark) != std::string::npos) {
-                assistant += "\n(This looks like an authentication problem - "
+                assistant += std::string(assistant.empty() ? "" : "\n") + "(This looks like an authentication problem - "
                              "set your provider/API key in Settings.)";
                 break;
               }
@@ -6635,7 +6748,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                                                "too many requests"};
             for (const char *mark : kRateMarks) {
               if (low.find(mark) != std::string::npos) {
-                assistant += "\n(The provider is rate-limiting you - wait a "
+                assistant += std::string(assistant.empty() ? "" : "\n") + "(The provider is rate-limiting you - wait a "
                              "moment and resend, or switch to a different model "
                              "in Settings.)";
                 break;
@@ -6646,7 +6759,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                 "prompt is too long", "too many tokens"};
             for (const char *mark : kContextMarks) {
               if (low.find(mark) != std::string::npos) {
-                assistant += "\n(This turn outgrew the model's context window - "
+                assistant += std::string(assistant.empty() ? "" : "\n") + "(This turn outgrew the model's context window - "
                              "start a new session or trim the attached files / "
                              "history, then try again.)";
                 break;
@@ -6888,6 +7001,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
               active->planApprovePending = false;
               active->planApproveReason.clear();
             }
+            // The streamed run_finished event may have brought the humanized headline: then
+            // the generic fallback line would only restate it, vaguer.
+            if (assistantErr == ERR_SYSTEM && assistant == kAgentAppError &&
+                !active->errorHuman.empty())
+              assistant.clear();
             // Replace (never append) so a streamed waterfall isn't duplicated.
             // Prefer authoritative final text when present; keep streamed text
             // if the job produced no summary (non-v2 / empty assistant). On
@@ -9563,11 +9681,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       s_nativeStartup.interactiveMarked = true;
       startup_trace::mark("first interactive frame after starter");
     }
-#endif
-#ifdef __EMSCRIPTEN__
-    // ASYNCIFY: yield to the browser event loop so WebSocket/timer callbacks
-    // run.
-    emscripten_sleep(0);
 #endif
   }
   core::framestats::flushReport();

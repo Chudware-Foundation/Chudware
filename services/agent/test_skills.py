@@ -773,3 +773,23 @@ def test_new_domain_skills_activate_on_specific_intent():
     for session, prompt, name in cases:
         sk.reset_session(session)
         assert name in _activated_names(sk.activate_for_prompt(prompt, session_id=session))
+
+
+def test_strength_questions_steer_to_fea_and_asks_need_a_question():
+    """Demo turns answered "is it strong enough" with hand calcs, and opened turns with
+    empty ask_user calls: the prompts must steer to a real FEA run and to asking only
+    with a concrete question, and ask_user must not lead the main agent's toolbox."""
+    import yaml
+
+    root = Path(__file__).resolve().parent
+    system = (root / "prompts" / "omp_cad_system.md").read_text(encoding="utf-8")
+    assert "Never call ask_user without at least one concrete question" in system
+    assert "run FEA on the part" in system and "hand calculation is the cross-check" in system
+    simulate = (root / "skills" / "builtin" / "simulate" / "SKILL.md").read_text(encoding="utf-8")
+    assert '"run_fea_static", "run_fea_adaptive"' in simulate
+    assert "hand calculation is the cross-check" in simulate
+    assert "hand calculation" in cad_guide_text("simulation")
+    assert "if there is nothing\n  to ask, proceed" in cad_guide_text("interaction")
+    role = yaml.safe_load((root / "roles" / "general_agent.yaml").read_text(encoding="utf-8"))
+    tools = [row["tool"] for row in role["tool_allowlist"]]
+    assert "ask_user" in tools and tools[0] != "ask_user"

@@ -182,6 +182,12 @@ bool doc_close(const std::string& doc_id, long expected_revision = -1,
 // "revision":<long>}; returns a null json when `doc_id` is not an open session, so the
 // caller can fall back to its last good snapshot instead of crashing.
 nlohmann::json doc_live_source(const std::string& doc_id);
+// The open PART session's solved bodies and owner map at `revision`, from the build the
+// session already holds (compiled through its own cache when stale), so a drawing does not
+// rebuild a history the part has just built. False for an assembly, a closed session, another
+// revision, or a failed build: the caller then compiles the tree itself.
+bool doc_live_part_shapes(const std::string& doc_id, long revision,
+                          std::vector<TopoDS_Shape>& shapes, nlohmann::json& owners);
 // Standalone .draw+ source restoration: find an already-open source by durable
 // path, or register an embedded part/assembly document as a live source session.
 std::string doc_find_open_by_path(const std::string& path);

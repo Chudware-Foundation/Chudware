@@ -15,7 +15,7 @@ from .urdf import (
     import_urdf,
 )
 
-FIXTURES = Path(__file__).parents[3] / "fixtures" / "mfg" / "robot"
+FIXTURES = Path(__file__).parents[3] / "testdata" / "fixtures" / "mfg" / "robot"
 
 
 def test_urdf_and_srdf_parse_multi_joint_chain() -> None:

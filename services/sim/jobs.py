@@ -76,6 +76,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from services import child_memory as _child_memory
 from services.agent import request_context as _rc
 from services.reentry import module_argv as _module_command
 from services.sim import mesh_remedy as _mesh_remedy
@@ -98,6 +99,17 @@ _STALL_S = 120.0
 # How long a finished job's row + spool directory are kept so a LATER turn can still
 # collect it. Generous by default: the whole point is surviving turn boundaries.
 _TTL_S = float(os.environ.get("CHUDWARE_SIM_JOB_TTL_S", "86400") or 86400)
+# The spool is bounded well before that: a finished job's bulky artifacts (payload with
+# inline meshes, raw solver result, worker log) are dropped once it is collected and is
+# either older than _FULL_TTL_S or not among the newest _KEEP_FULL finished jobs. What
+# stays is its SUMMARY: the collected reply every later poll returns, small diagnostics,
+# and summary.json. A finished job nobody collected keeps its result until _TTL_S.
+_FULL_TTL_S = float(os.environ.get("CHUDWARE_SIM_JOB_FULL_TTL_S", "21600") or 21600)
+_KEEP_FULL = int(os.environ.get("CHUDWARE_SIM_JOB_KEEP_FULL", "4") or 4)
+SUMMARY = "summary.json"
+#: Spool files a compacted job keeps whatever their size; others only up to _SMALL_BYTES.
+_SUMMARY_KEEP = frozenset({SUMMARY, "collected.json", "collect_evidence.json", "collect.claim"})
+_SMALL_BYTES = 64 * 1024
 
 
 def jobs_dir(*, create: bool = True) -> Path:
@@ -952,16 +964,54 @@ def _validate_start(kind: str, stage: str, payload: dict, meta: Optional[dict]) 
 
 # ---------------------------------------------------------------- start
 
+def _compact(row: sqlite3.Row, d: Path) -> None:
+    """Reduce a finished job's spool directory to its summary (idempotent)."""
+    if (d / SUMMARY).exists() or not d.is_dir():
+        return
+    summary = {"job_id": row["job_id"], "kind": row["kind"], "stage": row["stage"],
+               "state": row["state"], "error": row["error"], "created_at": row["created_at"],
+               "done_at": row["done_at"], "compacted_at": time.time()}
+    try:
+        tmp = d / (SUMMARY + ".tmp")
+        tmp.write_text(json.dumps(summary, allow_nan=False), encoding="utf-8")
+        os.replace(tmp, d / SUMMARY)
+    except (OSError, TypeError, ValueError):
+        return  # without a summary nothing is dropped
+    for entry in list(d.iterdir()):
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            elif entry.name not in _SUMMARY_KEEP and entry.lstat().st_size > _SMALL_BYTES:
+                entry.unlink()
+        except OSError:
+            pass
+
+
 def _prune(conn: sqlite3.Connection) -> None:
-    """Drop rows + spool dirs of TERMINAL jobs older than the TTL. Running jobs never."""
-    cutoff = time.time() - _TTL_S
+    """Bound the spool. Running jobs are never touched.
+
+    TERMINAL jobs older than the TTL lose their row and directory. Collected (or
+    failed/cancelled) jobs that are older than _FULL_TTL_S or beyond the newest
+    _KEEP_FULL finished jobs are compacted to their summary first.
+    """
+    now = time.time()
     rows = conn.execute(
-        "SELECT * FROM jobs WHERE state IN (?,?,?) AND done_at IS NOT NULL "
-        "AND done_at < ? AND owner IS ?",
-        (DONE, FAILED, CANCELLED, cutoff, _owner_text())).fetchall()
-    for r in rows:
-        shutil.rmtree(_directory(r), ignore_errors=True)
-        conn.execute("DELETE FROM jobs WHERE job_id=?", (r["job_id"],))
+        "SELECT * FROM jobs WHERE state IN (?,?,?) AND done_at IS NOT NULL AND owner IS ? "
+        "ORDER BY done_at DESC",
+        (DONE, FAILED, CANCELLED, _owner_text())).fetchall()
+    for rank, r in enumerate(rows):
+        try:
+            d = _directory(r)
+        except KeyError:
+            continue
+        if r["done_at"] < now - _TTL_S:
+            shutil.rmtree(d, ignore_errors=True)
+            conn.execute("DELETE FROM jobs WHERE job_id=?", (r["job_id"],))
+        elif rank >= _KEEP_FULL or r["done_at"] < now - _FULL_TTL_S:
+            # A successful job nobody collected yet keeps its result: it is the answer.
+            if r["state"] != DONE or (d / "collected.json").exists():
+                _compact(r, d)
+
 
 
 def start(kind: str, stage: str, payload: dict, meta: Optional[dict] = None) -> dict:
@@ -1017,7 +1067,7 @@ def start(kind: str, stage: str, payload: dict, meta: Optional[dict] = None) -> 
     try:
         log = open(d / "worker.log", "wb")
         try:
-            proc = subprocess.Popen(
+            proc = _rc.popen_detached(
                 _rc.sandbox_argv([*_module_command("services.sim.job_worker"), job_id,
                                   *(["--job-dir", str(d)] if _rc.in_cell() else [])]),
                 cwd="/work" if _rc.in_cell() else str(repo_root),
@@ -1121,7 +1171,9 @@ def _reconcile(row: sqlite3.Row) -> dict:
     # partial and result before exiting; a missing result read made BEFORE an
     # exit check can otherwise turn a successful completion into a permanent failure.
     alive = state != DONE and pid_alive(row["pid"], row["proc_key"])
+    oom_killed = False
     if not alive:
+        oom_killed = _killed_for_memory(job_id)  # before reaping drops the handle
         _reap(job_id)
     finished = _read_json(d / "result.json")
     if state == DONE:
@@ -1130,6 +1182,8 @@ def _reconcile(row: sqlite3.Row) -> dict:
             _set(job_id, state=CANCELLED, error=error)
             out.update(state=CANCELLED, error=error)
             return out
+        if (d / SUMMARY).exists():
+            return out  # compacted after it was collected: DONE stays DONE
         result = finished.get("result") if finished is not None else None
         if (finished is not None and finished.get("error") is None
                 and isinstance(result, dict) and result.get("ok") is True):
@@ -1166,8 +1220,15 @@ def _reconcile(row: sqlite3.Row) -> dict:
         else:
             state = FAILED
             tail = _log_tail(job_id)
-            error = ("the solver process exited without writing a result"
-                     + (f"; last output: {tail}" if tail else ""))
+            if oom_killed:
+                limit = _child_memory.memory_limit_bytes()
+                error = ("the solver ran out of memory and was killed"
+                         + (f" (memory limit {_child_memory.gib(limit)})" if limit else "")
+                         + ": use a coarser mesh (a larger mesh size), first-order "
+                           "elements, or a smaller model")
+            else:
+                error = ("the solver process exited without writing a result"
+                         + (f"; last output: {tail}" if tail else ""))
         done_at = time.time()
         _set(job_id, state=state, error=error, done_at=done_at)
         out.update(state=state, error=error, done_at=done_at)
@@ -1385,6 +1446,7 @@ def save_collect_evidence(job_id: str, value: dict) -> bool:
 
 def list_jobs(limit: int = 20) -> list:
     with _db() as conn:
+        _prune(conn)
         rows = conn.execute(
             "SELECT * FROM jobs WHERE owner IS ? ORDER BY started_at DESC LIMIT ?",
             (_owner_text(), int(limit))).fetchall()
@@ -1495,6 +1557,19 @@ def cancel(job_id: str, timeout_s: float = 5.0) -> dict:
             result.update(reason="manager_stop", control_delegate=delegate)
         return result
     return out
+
+
+def _killed_for_memory(job_id: str) -> bool:
+    """True when this process started the job and its solver ended by SIGKILL."""
+    proc = _LOCAL_PROCS.get(_rc.scoped_key(job_id))
+    if proc is None:
+        return False
+    try:
+        # Not poll(): it answers None while another thread holds the wait lock.
+        code = proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        return False
+    return _child_memory.killed_for_memory(code)
 
 
 def _reap_nb(job_id: str) -> None:

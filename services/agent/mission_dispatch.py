@@ -832,13 +832,23 @@ class MissionDispatch:
     # ------------------------------------------------------------------ ask_user
     def ask_user(
         self,
-        questions: Any = None,
-        question: Any = None,
+        questions: Optional[list[dict[str, Any]]] = None,
+        question: Optional[str] = None,
         scope: str = "run",
+        blocking: bool = True,
         ask_human: Any = None,
         **extra: Any,
     ) -> dict:
-        """Ask the human a typed question batch (contract §4).
+        """Ask the user up to 4 real questions in one form and wait for the answers.
+
+        questions: a list of question objects, e.g.
+        [{"id": "material", "prompt": "Which material?", "kind": "choice",
+          "options": ["PLA", "PETG"], "suggested": "PLA"}]
+        (kind: text | choice | dimension | approval | file_request | geometry_select;
+        give a suggested default). question: one plain-text question instead.
+        Only ask what you cannot decide yourself; never call it with an empty list or
+        placeholder text. blocking=false does not show a form: the questions are
+        recorded, their suggested defaults returned at once, and you continue.
 
         In the desktop chat (``ask_human`` injected by an interactive turn) the batch
         is shown to the user as a form and this call waits for their answers, a typed
@@ -865,7 +875,17 @@ class MissionDispatch:
             # explicit way OUT of needing the tool at all does. Shared with
             # every other ask_user entry point (services.agent.interaction).
             return _ask_user_bad_arguments_error()
-        if callable(ask_human):
+        from services.agent.interaction import bug_report_filing_refusal
+
+        refused = bug_report_filing_refusal(norm)
+        if refused:
+            return refused
+        # Live 2026-12-17 (web demo): ask_user(questions="placeholder", blocking=false)
+        # left the chat "Waiting for your answers" with nothing to answer. A batch the
+        # model marks non-blocking never waits on the person.
+        if isinstance(blocking, str):
+            blocking = blocking.strip().lower() not in ("false", "0", "no", "off")
+        if callable(ask_human) and blocking is not False:
             return self._ask_human(norm, ask_human)
         try:
             from services.agent import interaction
@@ -897,6 +917,10 @@ class MissionDispatch:
             "ok": True,
             "answers": answers,
             "note": (
+                "non-blocking: the questions were recorded, not shown as a form; "
+                "suggested defaults applied (source per answer). Continue, and list "
+                "the open questions in your final message."
+                if callable(ask_human) else
                 "autonomous run: questions recorded for the human; "
                 "suggested defaults applied (source per answer)"
             ),

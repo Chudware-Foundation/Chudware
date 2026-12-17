@@ -30,7 +30,8 @@ from email.utils import parsedate_to_datetime
 import time
 from pathlib import Path
 from typing import Any, Callable
-from contextvars import copy_context
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 
 from services.research.common import fail, now_ts
 
@@ -914,6 +915,28 @@ def _browser_login_locked(site: str, *, timeout: float, sync_playwright: Callabl
             "channel": launch_channel or "chromium"}
 
 
+_fetch_times: ContextVar[list[str] | None] = ContextVar("browser_fetch_times", default=None)
+
+
+@contextmanager
+def fetch_times():
+    """Collect the ``fetched_ts`` of every page :func:`browser_fetch` serves in this
+    context, cached or live, so a price read from those pages can carry its real age."""
+    times: list[str] = []
+    token = _fetch_times.set(times)
+    try:
+        yield times
+    finally:
+        _fetch_times.reset(token)
+
+
+def _dated(payload: dict) -> dict:
+    times = _fetch_times.get()
+    if times is not None and payload.get("ok") and payload.get("fetched_ts"):
+        times.append(payload["fetched_ts"])
+    return payload
+
+
 def browser_fetch(url: str, site: str, *,
                   render_settle: float = DEFAULT_RENDER_SETTLE_S,
                   min_interval: float = ratelimit.DEFAULT_MIN_INTERVAL_S,
@@ -948,7 +971,7 @@ def browser_fetch(url: str, site: str, *,
         if hit is not None:
             if timing is not None:
                 _log_timing(site, url, timing, started, "cache-hit")
-            return hit
+            return _dated(hit)
     profiles.ensure_profile(site)
     lock = profiles.profile_lock(site)
     t0 = time.perf_counter() if _TIMING else 0.0
@@ -960,9 +983,9 @@ def browser_fetch(url: str, site: str, *,
             _log_timing(site, url, timing, started, "busy")
         return _browser_fail(site, "fetch", "policy_refused", _busy(site)["hint"], url=url)
     try:
-        return _browser_fetch_locked(url, site, render_settle=render_settle,
-                                     min_interval=min_interval, cef=_cef,
-                                     no_cache=no_cache, timing=timing)
+        return _dated(_browser_fetch_locked(url, site, render_settle=render_settle,
+                                            min_interval=min_interval, cef=_cef,
+                                            no_cache=no_cache, timing=timing))
     finally:
         lock.release()
         if timing is not None:

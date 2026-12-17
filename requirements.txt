@@ -7,7 +7,7 @@
 # Keep its commit aligned with OMP_SOURCE in services/installer/wheelhouse.py.
 #
 # Reviewed offline installs: services/installer/provision.py installs only the
-# hash-locked wheel set in vendor/python/RUNTIME_WHEELS.lock (prepared with
+# hash-locked wheel set in extern/python/RUNTIME_WHEELS.lock (prepared with
 # scripts/prepare_runtime_wheels.py) and never consults a package index.
 #
 # build123d, cadquery-ocp-novtk, vtk and opencv-python-headless are pinned to the earliest

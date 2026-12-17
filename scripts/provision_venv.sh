@@ -9,7 +9,7 @@
 # for a release compiler venv or `pytest` for running the test suites.
 #
 # Reviewed offline mode: when CHUDWARE_WHEELHOUSE names a reviewed wheelhouse, install
-# only the hash-locked wheel set in vendor/python/RUNTIME_WHEELS.lock through
+# only the hash-locked wheel set in extern/python/RUNTIME_WHEELS.lock through
 # services/installer/provision.py, which never consults an index. That mode needs an
 # absolute base interpreter in CHUDWARE_BASE_PYTHON (or PYTHON) and forwards the extra
 # arguments to provision.py instead.

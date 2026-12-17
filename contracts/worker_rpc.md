@@ -613,6 +613,7 @@ against the native and Python implementations on 2026-08-15.
 | `sim_lbm` | `{mask:{nx,ny,nz,solid:[…]}, params:{u_lat?,tau0?,voxel_mm?,dx_m?,dt_s?,rho_air?,backend?}, n_steps, backend?}` → `{ok, nx, ny, nz, ux:[…], uy:[…], uz:[…], rho:[…], cd, drag_n, lift_n, frontal_area_mm2, steps_run, diverged, backend, backend_fallback}`. |
 | `sim_run_flow` | STL form `{stl_path, direction?:[3], speed_mps?, preset?: "coarse"\|"medium"\|"fine"\|"xfine", solver?:"lbm", aoa_deg?, sideslip_deg?, roughness_um?, ref_area_mm2?, fluid?, cells?, n_steps?, progress_path?, job_id?}` → `{ok, drag_n, lift_n, side_n, cd, cl, ld, reynolds, frontal_area_mm2, ref_area_mm2, reynolds_note, diverged, trace:[], cp_min, cp_max, vmax_mps, solver_notes, scalar_fields:[], overlay_pending:true, steps_run, converged, residual, mass_imbalance, voxel_mm, min_feature_mm, min_feature_voxels, grid, warning?}`. Document form `{doc_id, velocity?, aoa?, fluid?, cells?, n_steps?, progress_path?, job_id?}` returns the corresponding force/convergence subset. |
 | `sim_cancel` | `{job_id}` → `{cancelled: bool}` (idempotent; unknown id is `false`). |
+| `engine_trim_idle_caches` | `{}` → `{ok, low_memory}`. Applies the idle component-cache budget (zero under memory pressure) to the component, parsed-source and assembly-mesh caches and returns freed pages to the system. hostd calls it every 15 s; cells refuse it from clients. |
 | `sim_study_list` | `{doc_id}` → `{studies:[…], revision}`. |
 | `sim_study_add` | `{doc_id, study}` → `{studies:[…], revision, study_id}`; the core assigns an id when absent. |
 | `sim_study_edit` | `{doc_id, study_id, study}` → `{studies:[…], revision}`; the addressed id is preserved. |
@@ -3943,3 +3944,99 @@ The wire format, event payloads and per-connection order are unchanged.
   disconnects that client, which reconnects, re-subscribes and re-lists.
 - On a daemon exit or an actor revocation hostd waits up to 2 s for a client to take its
   queued events (`daemon.exiting`, `run_stopped`) before closing the connection.
+
+## Hosted cells: actor scratch paths and named path refusals (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.11. The wire protocol major remains 2. Additive changes.
+
+- An actor sandbox's `TMPDIR` is `/actor/tmp` (created by the launcher), not its private `/tmp`,
+  which hostd cannot see: the STEP a study exports and render tiles are files both sides share.
+- A path field nested in a request (a study's `step_path`) may name the actor's own directory as
+  `/actor/...`, from an actor connection only. hostd confines and rewrites it like a top-level
+  argument, so it never resolves outside that actor's directory. Gateway (browser) clients and
+  document content (`doc_apply_ops`) still get every nested absolute path refused.
+- A `cell_refused` path error names the field: `error.field` is its dotted location (for example
+  `study.step_path`, `ops[0].source.path`) and the message gives the value and the reason.
+
+## Heavy child tools and out-of-memory turns (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.12. The wire protocol major remains 2. Additive changes.
+
+- Heavy child tools (the polymesh CLI, slicers, OpenFOAM) start with `oom_score_adj` 1000 on
+  Linux (`services/child_memory.py`), so the kernel kills the tool rather than hostd, the
+  worker or the agent runtime. `polymesh_cli` sizes `--max-elems`/`--max-mem` from a memory
+  budget (60 % of the cgroup limit, else of physical memory), refuses a request beyond it
+  before launch, and reports a SIGKILL as `reason: "out_of_memory"`.
+- A cell's actor launcher passes the container's `memory.max` as `CHUDWARE_MEMORY_LIMIT_BYTES`
+  (the sandbox has no `/sys`).
+- `agent_admin_turn`: when the worker dies mid-turn and the cgroup's `oom_kill` count rose
+  meanwhile, the error code is `worker_out_of_memory` (otherwise `worker_lost_mid_turn`), with a
+  message that says so. The turn is still never replayed.
+
+## Turns outlive their connection: agent_turn_attach (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.13. The wire protocol major remains 2. Additive changes.
+Supersedes "A desktop turn streams only to the connection that started it" in
+`docs/dev/omp-integration.md`.
+
+- An `agent_admin_turn` belongs to hostd once dispatched, not to the connection that sent it.
+  hostd numbers its streamed events (`turn_seq`, from 1, on every `agent.event` of the turn)
+  and keeps the recent ones (at most 4096 events / 8 MiB per turn) and, for 10 minutes after
+  it ends, its reply.
+- `agent_turn_attach {run_id, after_seq?}` (hostd-native; cell policy `run`/`actor`): the calling
+  connection receives the buffered events with `turn_seq > after_seq`, then the turn's live
+  events, and the reply is the turn's own `agent_admin_turn` reply (result or error envelope)
+  when it ends, at once if it already has. An unknown or expired run answers the error
+  `unknown_run`; in a cell another actor's run answers `not_found`. Clients drop events whose
+  `turn_seq` they already showed.
+- A turn with no live attached connection (its requester and every attacher are gone) for
+  `CHUDWARE_HOSTD_TURN_ORPHAN_GRACE_S` (default 120 s) is cancelled over its worker's control
+  lane, once. A desktop conversation's next `agent_admin_turn` still stops its detached turns
+  at once.
+- The GUI re-attaches on a transport loss of a turn (connection closed or timed out) for up to
+  90 s, showing a `status` event "Reconnecting to the engine…" instead of a failure; only a turn
+  it cannot recover is reported failed, and it then cancels that run.
+
+## Gateway frame cap and progress coalescing (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.14. The wire protocol major remains 2. Additive changes.
+
+- In a cell, no line hostd sends a web gateway connection exceeds
+  `CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES` (default 4 MiB, the gateway's own frame cap). A longer
+  event is sent as `{event, data}` where `data` keeps the original's numbers, booleans and
+  strings of at most 256 characters and adds `truncated: true` and `original_bytes`. A longer
+  reply becomes the error `reply_too_large`. The connection stays open in both cases.
+- A connection whose event backlog is full loses its unwritten `sim.progress` events (a later
+  one supersedes each) before it is disconnected for re-sync; any other event that does not
+  fit still disconnects it.
+
+## Thermal loaded-area check and explicit element size (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.15. The wire protocol major remains 2. Additive changes.
+
+`doc_face_points` replies carry `cad_area_mm2`, the exact BRep area of the face, beside
+`points`/`tol_mm` (omitted when it is not finite and positive).
+
+`sim_run_thermal` (steady and transient) compares, for every `flux` and `convection` load
+whose faceset carries `cad_area_mm2` (on a terminal faceset, or on every child of a
+compound one), the mesh boundary area the load is integrated over with the CAD area:
+
+- `mesh_quality.load_area`: one entry per checked load, `{load, type, cad_area_mm2,
+  mesh_area_mm2, coverage, load_scale, reliable}`, `coverage = mesh_area_mm2 /
+  cad_area_mm2`.
+- When `|coverage - 1| > 0.02` the flux (W/m²) or film coefficient is multiplied by
+  `load_scale = 1 / coverage`, so q·A and h·A equal the CAD values, and a top-level
+  `warnings` entry names the load (with its selector) and the percentage. Otherwise
+  `load_scale` is 1.
+- When `load_scale > 1.25` or `< 0.8` the entry has `reliable: false`, its warning starts
+  with `UNRELIABLE NEAR` and is placed first in `warnings` (temperatures near that face
+  are unreliable; re-run with a smaller mesh_size_mm), and
+  `mesh_quality.load_area_unreliable` counts such loads (absent when there are none).
+- `coverage < 0.25` or `> 2` is refused (`ok:false`) naming the load and mesh_size_mm.
+- `flux_summary` keeps the REQUESTED `q_w_m2` / `h_w_m2k` and adds `area_scale`.
+
+A faceset without `cad_area_mm2` (inline meshes, hand-built facesets) is not checked and
+is applied as given. `run_fea_thermal` accepts `mesh_size_mm` and `min_size_mm` with the
+`run_fea_static` semantics (study `target_size_mm` / `min_size_mm`; `mesh_size_mm` is
+mutually exclusive with a non-default `mesh_fineness`), and stamps each load faceset with
+its `selector`.

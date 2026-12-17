@@ -784,16 +784,18 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Components come from FILES: build parts, save_part each, then "
             "new_assembly → asm_add_component → asm_mate → solve_mates. An open "
-            "assembly of that name is RESUMED with its components (reused, "
-            "component_count); fresh=True makes a separate empty one."
+            "assembly of exactly that name is RESUMED with its components (reused, "
+            "component_count); another name (a _v2 too) is a new document whose reply "
+            "names the open original as earlier_version."
         ),
     },
     "new_part": {
         "prompt_note": (
             "Returns the new doc_id and makes it current — follow with add_features. "
-            "ONE DESIGN IS ONE DOCUMENT: iterate on an existing part IN PLACE, never "
-            "bump the name (holster_v2, bracket-rev4) — versions live in history "
-            "(plm_timeline/plm_rollback), and a bumped name is resumed, not minted."
+            "Iterate on an existing part IN PLACE rather than bumping the name "
+            "(holster_v2, bracket-rev4): versions live in history (plm_timeline/"
+            "plm_rollback). A bumped name is a NEW document; its reply names the open "
+            "original as earlier_version. Use a new name only when the user wants a new file."
         ),
     },
     "preflight_ops": {
@@ -958,9 +960,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "set_material(material='A36 steel'|'4140'|'6061-T6', body='b1'|None, "
             "doc_id=...) stores the registry material key AND matching appearance. "
-            "An explicit {'color':[r,g,b],...} is appearance-only. There is no ops=[...] "
-            "form. Mass/FEA still take their own material=/density input so each analysis "
-            "case is explicit; run_cfd_flow takes fluid= and has no material argument."
+            "An explicit {'color':[r,g,b],...} is appearance-only; a designation the "
+            "registry lacks is refused with the nearest names (or pass a custom "
+            "{'name','density_g_cm3'|'mass_g','E_mpa','nu','yield_mpa'}). There is no "
+            "ops=[...] form. measure_part and run_fea_* without material= use the applied "
+            "material; run_cfd_flow takes fluid= and has no material argument."
         ),
     },
     "set_titleblock": {
@@ -972,8 +976,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "set_view": {
         "prompt_note": (
-            "Use review_drawing sheet mm to fix layout; x/y/scale move or resize, while "
-            "show_hidden/orientation change the projection. Re-review and re-audit after."
+            "Use review_drawing sheet mm to fix layout; x/y are the view's geometry centre "
+            "(every view type) and scale resizes about it, while show_hidden/orientation "
+            "change the projection. Re-review and re-audit after."
         ),
     },
     "show_in_app": {

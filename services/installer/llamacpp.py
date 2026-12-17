@@ -105,7 +105,7 @@ def _candidate_bundle_dirs() -> list[Path]:
         REPO / "llamacpp",
         REPO.parent / "llamacpp",
         REPO / "third_party" / "llamacpp",
-        REPO / "vendor" / "llamacpp",
+        REPO / "extern" / "llamacpp",
         Path(sys.executable).resolve().parent / "llamacpp",
         Path(sys.executable).resolve().parent.parent / "llamacpp",
         Path.cwd() / "llamacpp",

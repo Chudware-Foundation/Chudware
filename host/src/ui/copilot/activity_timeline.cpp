@@ -6,6 +6,7 @@
 
 #include "copilot_internal.h"
 #include "agent_text.h"
+#include "agent_overview.h"         // the docked Tasks list the plan card defers its checklist to
 #include "stream_rows.h"              // ui::streamTextVisible — a blank prose box draws nothing
 #include "tool_outcome.h"
 #include "activity_settlement.h"
@@ -406,8 +407,9 @@ static void countBadge(int n) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + lh),
                       ui::kit::toneU32(ui::kit::Tone::Neutral, 0.16f), lh * 0.5f);
-    dl->AddText(ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (lh - ts.y) * 0.5f),
-                ImGui::ColorConvertFloat4ToU32(surf.textSecondary), buf);
+    ui::kit::inkCenteredText(dl, ImGui::GetFont(), ImGui::GetFontSize(),
+                             ImVec2(p.x + w * 0.5f, p.y + lh * 0.5f),
+                             ImGui::ColorConvertFloat4ToU32(surf.textSecondary), buf);
 }
 
 // Faux italic: the app ships no italic face, so the glyph quads a text item just submitted are
@@ -1199,12 +1201,14 @@ void chatArtifactOpenSmart(AppState& st, const std::string& path) {
     chatArtifactOpen(st, path);
 }
 
-// Two small actions — "(open)" / "(folder)" — for one artifact path. Real SmallButtons (not
+// Two small actions — "Open" / "Show in folder" — for one artifact path. Real SmallButtons (not
 // bare text + IsItemClicked): a TextWrapped label on the same row swallows the hover/click for
-// the trailing bare-text items, so the old text "buttons" never fired. Caller wraps in PushID.
+// the trailing bare-text items, so the old text "buttons" never fired. The labels are plain
+// words: a button already reads as a button, and "(open)" in a pill looked like stray markup.
+// Caller wraps in PushID.
 void chatArtifactActions(AppState& st, const std::string& path) {
-    ImGui::PushStyleColor(ImGuiCol_Text, chatSurf().textTertiary);
-    if (ImGui::SmallButton("(open)")) chatArtifactOpenSmart(st, path);
+    ImGui::PushStyleColor(ImGuiCol_Text, chatSurf().textSecondary);
+    if (ImGui::SmallButton("Open")) chatArtifactOpenSmart(st, path);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s\n%s",
                           chatAppOpenableExt(chatLowerExt(path))
@@ -1212,7 +1216,7 @@ void chatArtifactActions(AppState& st, const std::string& path) {
                               : "Open with the default app",
                           path.c_str());
     ImGui::SameLine(0, 4.0f * ui::uiScale);
-    if (ImGui::SmallButton("(folder)")) chatArtifactReveal(st, path);
+    if (ImGui::SmallButton("Show in folder")) chatArtifactReveal(st, path);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show in file manager\n%s", path.c_str());
     ImGui::PopStyleColor();
 }
@@ -1305,7 +1309,7 @@ ToolRowDetail splitToolRowDetail(const std::string& detail) {
 // whose "path" was a multi-LINE tool payload (a cad_guide dump): the embedded newlines shatter the
 // one-artifact-per-line contract, and 450 of the 634 artifact lines in the local store are guide
 // prose wearing a "file\t" prefix. Unfiltered, that renders 32 fake "file: WORKFLOW" rows — each
-// with a live (open)/(folder) button — on a single tool row, and would have the run receipt claim
+// with live Open / Show in folder buttons — on a single tool row, and would have the run receipt claim
 // the turn wrote 93 files.
 //
 // A real artifact path therefore has to look like one: no leading/trailing space, a directory
@@ -3595,7 +3599,9 @@ void drawAgentTimeline(AppState& st, ChatMsg& m, const ui::Fonts& fonts, bool sh
         } else if (a.rowKind == 18) {
             // Plan position marker — the plan/objectives section renders HERE, where the plan
             // first arrived in the event stream, instead of pinned to the top of the turn.
-            if (m.planState.present) drawPlanSection(m, fonts);
+            if (m.planState.present)
+                drawPlanSection(m, fonts, gChatLogHasTaskDock &&
+                                              agentOverviewShowsTodos(st, m.planState));
         } else if (isThinkingItem(a)) {
             drawThinkingBlock(a, fonts, showThinking, liveFrontier);
         } else {

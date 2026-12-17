@@ -188,6 +188,7 @@
       "governor",
       "hostd_cell_ownership",
       "hostd_conn_outbox",
+      "hostd_turn_streams",
       "hostd_worker_bridge_windows",
       "ipc_transport_windows",
       "managed_tools",
@@ -395,6 +396,7 @@
       "services/mcp/test_simhandoff.py",
       "services/piping",
       "services/sim",
+      "services/test_child_memory.py",
       "services/test_compiled_sim_jobs.py"
     ],
     "topopt": [

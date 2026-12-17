@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import types
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import hashlib
 
 import pytest
@@ -423,6 +423,11 @@ def _wait_submitted(host, client, run_id):
     raise AssertionError(f"{run_id} was never submitted")
 
 
+def _private_mode(path, mode):
+    """*path* has permission bits *mode*; Windows has none (the profile's ACL applies)."""
+    return os.name == "nt" or (Path(path).stat().st_mode & 0o777) == mode
+
+
 def call_names(client):
     return [name for name, _payload in client.calls]
 
@@ -446,7 +451,7 @@ def test_byok_process_isolated_and_live_session_rejects_credential_switch(
     assert child_env["OPENAI_API_KEY"] == "sk-alice-only"
     assert child_env["ANTHROPIC_API_KEY"] == ""
     assert client.kwargs["session_dir"].startswith(str(tmp_path / "byok-"))
-    assert Path(client.kwargs["session_dir"]).stat().st_mode & 0o777 == 0o700
+    assert _private_mode(client.kwargs["session_dir"], 0o700)
     home = Path(child_env["HOME"])
     assert home.is_dir()
     assert child_env["PI_CODING_AGENT_DIR"].startswith(str(home))
@@ -476,6 +481,27 @@ def test_byok_process_isolated_and_live_session_rejects_credential_switch(
     assert len(factory.clients) == 2
     assert factory.clients[1].kwargs["session_dir"] != client.kwargs["session_dir"]
     host.shutdown()
+
+
+def test_byok_child_env_keeps_the_os_essentials_and_no_inherited_config(tmp_path, monkeypatch):
+    """A BYOK child sees no inherited config, but keeps what the OS needs to start it:
+    omp (Bun) exits at startup on Windows without SYSTEMROOT and a profile folder."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "operator-secret")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "/operator/agent")
+    tempdir, _, env = omp_host_module._credential_client_scope(
+        {"byok_provider": "openai", "byok_tenant": "t", "byok_key": "sk-t"}, str(tmp_path), None)
+    try:
+        home = Path(tempdir.name)
+        assert env["OPENAI_API_KEY"] == "sk-t" and env["ANTHROPIC_API_KEY"] == ""
+        assert env["PI_CODING_AGENT_DIR"].startswith(str(home))
+        assert env.get("PATH") == os.environ.get("PATH")
+        if os.name == "nt":
+            for name in ("SYSTEMROOT", "WINDIR", "COMSPEC"):
+                assert env[name] == os.environ[name]
+            for name in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+                assert Path(env[name]).is_dir() and Path(env[name]).is_relative_to(home)
+    finally:
+        tempdir.cleanup()
 
 
 def test_reuses_one_live_client_per_session_and_isolates_other_sessions():
@@ -2244,7 +2270,7 @@ def test_nonconversation_client_does_not_use_cad_template(monkeypatch):
     host = OmpSessionHost(client_factory=factory)
     monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
     monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: True)
-    monkeypatch.setattr(omp_host_module, "_cad_session_overlay", lambda *args: None)
+    monkeypatch.setattr(omp_host_module, "_cad_session_overlay", lambda *args, **kwargs: None)
     client = host._make_client({}, no_session=True)
     try:
         assert "--system-prompt-template" not in client.kwargs["extra_args"]
@@ -2305,6 +2331,26 @@ def test_session_overlay_is_nested_yaml_that_pins_the_session_settings(monkeypat
     if cell:
         assert tree["browser"] == {"enabled": False} and tree["computer"] == {"enabled": False}
     assert Path(path).parent == (tmp_path / "actor" if cell else tmp_path) / "omp"
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_demo_cells_search_with_chudwares_research_tool(monkeypatch, tmp_path, demo):
+    """Live 2026-12-17 (web demo): OMP's web_search twice returned nothing, so a BOM's
+    prices were guesses; the front door drops Anthropic's hosted search tool."""
+    from services.agent import demo_lane
+    from services import paths
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(demo_lane, "enabled", lambda *args, **kwargs: demo)
+    host = OmpSessionHost(client_factory=FakeFactory())
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
+    monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: True)
+    client = host._make_client({}, no_session=False)
+    try:
+        assert ("web_search" in client.kwargs["tools"]) is not demo
+    finally:
+        client._omp_bridge.stop()
+        client._omp_bridge_dir.cleanup()
 
 
 def test_lsp_is_off_for_a_conversation_until_chudwares_layer_turns_it_on(monkeypatch, tmp_path):
@@ -2395,7 +2441,7 @@ def test_video_attachment_reaches_prompt_with_metadata_and_keeps_images(tmp_path
     call = next(payload for name, payload in factory.clients[0].calls if name == "prompt")
     assert result["ok"] is True
     assert len(call["images"]) == 1 and call["images"][0]["mimeType"] == "image/png"
-    for part in ('"kind": "video"', str(video), '"duration_s": 3.25',
+    for part in ('"kind": "video"', json.dumps(str(video)), '"duration_s": 3.25',
                  '"width": 1920', '"height": 1080', '"orientation_degrees_clockwise": 90',
                  "reveng_add_video", "reveng_start_splat", "reveng_reconstruct",
                  "spec: /project/spec.txt"):
@@ -2418,7 +2464,7 @@ def test_video_attachment_probe_uses_tenant_resolved_path(monkeypatch):
 
     seen = []
     monkeypatch.setattr(omp_host_module.tenancy, "cell_path",
-                        lambda path: Path("/work") / path)
+                        lambda path: PurePosixPath("/work") / path)
     monkeypatch.setattr(frames, "probe_video",
                         lambda path, timeout: seen.append(path) or {})
     prompt, _ = omp_host_module._prompt_payload(
@@ -3885,10 +3931,17 @@ def test_scoped_online_tool_helper_inherits_exact_model_credentials_and_policy(t
             return None
 
     records = []
+    seen_model = []
+
+    def handler():
+        from services.agent.online_turn import current_helper_runtime
+        seen_model.append(current_helper_runtime().model_id)  # bug reports record it
+        return {"ok": True, "repair": helper_provider("fixer").complete("", [
+            {"role": "user", "content": "repair the selector"}])}
+
     binding = HostToolBinding(
         "repair", "repair", {"type": "object", "properties": {}},
-        handler=lambda: {"ok": True, "repair": helper_provider("fixer").complete("", [
-            {"role": "user", "content": "repair the selector"}])},
+        handler=handler,
         context={"policy_registry": Policy(), "tool_calls": records})
     factory = FakeFactory()
     factory.reply = "repaired"
@@ -3916,6 +3969,7 @@ def test_scoped_online_tool_helper_inherits_exact_model_credentials_and_policy(t
             settings={"compaction_settings": {"methodOrder": ["soft"]},
                       "thinking": "low", "auto_retry": False})
         assert result["ok"]
+        assert seen_model == ["openai/selected-model"]
         helper = factory.clients[1]
         helper_key = helper.kwargs["provider_session_id"]
         assert helper_key.startswith("byok-helper-helper-") and helper_key != "byok-helper"
@@ -4915,8 +4969,12 @@ def resolve(tokens):
     return found, unknown
 
 tool_categories.resolve_tool_requests = resolve
-# cad_guide is an always-on meta tool; this fixture needs one real, lazily loaded tool.
+# cad_guide is an always-on meta tool and both fixture tools start active in the main
+# chat (MAIN_CHAT_MODELING_TOOLS); this fixture needs real, lazily loaded tools.
 tool_categories.META_TOOLS = tool_categories.META_TOOLS - {"cad_guide"}
+tool_categories.MAIN_CHAT_MODELING_TOOLS = tuple(
+    name for name in tool_categories.MAIN_CHAT_MODELING_TOOLS
+    if name not in {"cad_guide", "add_features"})
 mcp = FastMCP("cad-loads-persistence-test")
 register_cad_doc_tools(mcp)
 entries = {name: mcp._tool_manager._tools[name] for name in ("cad_guide", "add_features")}
@@ -5136,7 +5194,7 @@ def test_official_omp_restores_enabled_tools_in_fresh_worker(tmp_path, case):
         completed = subprocess.run(
             [sys.executable, "-c", _CAD_LOADS_RUNTIME_RUNNER], cwd=tmp_path,
             env={**environment, "OMP_CAD_LOADS_TEST_PHASE": name, **extra},
-            capture_output=True, text=True, check=False, timeout=150,
+            capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150,
         )
         assert completed.returncode == 0, completed.stderr + completed.stdout
         return json.loads(completed.stdout)
@@ -5392,9 +5450,9 @@ def test_demo_client_state_is_actor_private_and_points_openrouter_at_the_lane(de
             agent = Path(env["PI_CODING_AGENT_DIR"])
             assert state in agent.parents  # beneath /actor: visible to the nested OMP sandbox
             assert Path(session_dir) == state / "Sessions" / "demo-abc123"
-            assert (Path(session_dir).stat().st_mode & 0o777) == 0o700
+            assert _private_mode(session_dir, 0o700)
             config = agent / "models.yml"
-            assert (config.stat().st_mode & 0o777) == 0o600
+            assert _private_mode(config, 0o600)
             provider = json.loads(config.read_text())["providers"]["openrouter"]
             assert provider["baseUrl"] == "http://127.0.0.1:18081/v1"
             assert [m["id"] for m in provider["models"]] == [r["id"] for r in ROWS]
@@ -5445,7 +5503,10 @@ def test_demo_client_scope_refuses_a_journal_from_another_scope_and_symlinked_ro
         stray.write_text("{}")
         with pytest.raises(RuntimeError, match="another credential scope"):
             omp_host_module._demo_client_scope("abc123", str(stray))
-        (state / "Sessions").symlink_to(demo_cell)
+        try:
+            (state / "Sessions").symlink_to(demo_cell, target_is_directory=True)
+        except OSError:
+            pytest.skip("creating a symlink needs Developer Mode or elevation on Windows")
         with pytest.raises(RuntimeError, match="symlink"):
             omp_host_module._demo_client_scope("abc123", None)
 
@@ -5458,7 +5519,7 @@ def test_cell_extension_bridge_lives_beneath_the_actor_runtime_root(monkeypatch,
     assert omp_host_module._bridge_parent() is None  # desktop: the system temporary directory
     monkeypatch.setattr(tenancy, "in_cell", lambda: True)
     assert omp_host_module._bridge_parent() == str(runtime_root)
-    assert runtime_root.is_dir() and (runtime_root.stat().st_mode & 0o777) == 0o700
+    assert runtime_root.is_dir() and _private_mode(runtime_root, 0o700)
 
 
 def test_demo_cell_launches_omp_with_the_lane_config_and_a_bridge_the_sandbox_shares(
@@ -5651,7 +5712,7 @@ def test_official_omp_helper_completion_starts_with_no_tools(tmp_path):
         "CHUDWARE_OMP_BIN": str(binary), "ANTHROPIC_API_KEY": "placeholder",
     })
     completed = subprocess.run([sys.executable, "-c", _HELPER_RUNNER], cwd=tmp_path, env=environment,
-                               capture_output=True, text=True, check=False, timeout=150)
+                               capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     seen = json.loads(completed.stdout.strip().splitlines()[-1])
     assert "--no-tools" not in seen["argv"], seen["argv"]

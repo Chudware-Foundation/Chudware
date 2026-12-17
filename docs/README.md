@@ -125,7 +125,7 @@ clean-room policy for using KiCad as an ECAD reference.
 - [`AGENTS.md`](../AGENTS.md) — guidance for AI coding agents
 - [`SECURITY.md`](../.github/SECURITY.md) — vulnerability reporting
 - [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) — third-party licenses
-- [`corpora/`](../corpora/README.md) — consolidated test fixtures
+- [`testdata/corpora/`](../testdata/corpora/README.md) — consolidated test fixtures
 
 ## Maintenance
 

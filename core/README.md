@@ -101,7 +101,7 @@ The solver and sketch subsystem is implemented in C++ and covered by the
   with the radius as a solver variable on either ref), radius, diameter (incl.
   slot/arc_slot width mapping w=2r / w=d); SVD-nullspace status coloring. Polar
   (r, θ) placement is expressed by `angle` + `distance`-to-origin (proven by
-  `corpora/sketch/ported_polar_point.json` landing a point at (r·cosθ, r·sinθ)).
+  `testdata/corpora/sketch/ported_polar_point.json` landing a point at (r·cosθ, r·sinθ)).
 
 Additional sketch coverage continues to land directly in the C++ solver and its
 unit and corpus fixtures.
@@ -111,5 +111,5 @@ unit and corpus fixtures.
 Every analytic Jacobian is covered by the C++ tests and corpus fixtures. When
 adding a new constraint:
 1. implement the residual and analytic Jacobian in `core/sketch/`,
-2. add a fixture to `corpora/sketch/`,
+2. add a fixture to `testdata/corpora/sketch/`,
 3. add or update the corresponding C++ solver test.

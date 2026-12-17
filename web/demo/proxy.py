@@ -42,6 +42,44 @@ EXACT_PATHS = frozenset({"/app", "/healthz", "/engine"})
 PREFIXES = ("/app/", "/workspace/", "/files/", "/reveng/")
 _BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\]")
 _NO_BODY_METHODS = frozenset({"GET", "HEAD"})
+PASSIVE_TARGETS = ("/healthz", "/workspace/list")
+# Workspace routes that add bytes. At the storage cap they are refused (507) while
+# reading, downloading, renaming and deleting keep working, so a full workspace is
+# never locked: the visitor can always free space.
+GROWING_WRITES = frozenset({"/workspace/upload", "/workspace/mkdir", "/workspace/copy",
+                            "/workspace/scad-export"})
+STORAGE_FULL_MESSAGE = ("Your workspace is at its {quota} storage cap, so new files can't be "
+                        "saved. Download or delete files you no longer need; everything else "
+                        "keeps working.")
+
+
+def _mib(value: int) -> str:
+    return f"{value / (1024 ** 3):g} GiB" if value >= 1024 ** 3 else f"{value // (1024 ** 2)} MiB"
+# Cloudflare Web Analytics: the edge injects <script src=".../beacon.min.js/v<hash>"> into
+# every HTML response and the beacon reports to cloudflareinsights.com. The trailing slash
+# makes the script source a path prefix, so exactly that script (any version) is allowed.
+CF_BEACON_SCRIPT = "https://static.cloudflareinsights.com/beacon.min.js/"
+CF_BEACON_CONNECT = "https://cloudflareinsights.com"
+
+
+def allow_cf_beacon(csp: str) -> str:
+    """*csp* with the Cloudflare beacon added to its script-src(-elem) and connect-src.
+
+    Only directives that already exist and are not ``'none'`` are widened, so a policy
+    that forbids scripts or connections outright stays that way.
+    """
+    out = []
+    for directive in csp.split(";"):
+        tokens = directive.split()
+        if not tokens:
+            continue
+        name = tokens[0].lower()
+        extra = (CF_BEACON_SCRIPT if name in ("script-src", "script-src-elem")
+                 else CF_BEACON_CONNECT if name == "connect-src" else None)
+        if extra is not None and "'none'" not in tokens[1:] and extra not in tokens[1:]:
+            tokens.append(extra)
+        out.append(" ".join(tokens))
+    return "; ".join(out)
 
 
 class _TooLarge(Exception):
@@ -117,8 +155,23 @@ class Proxy:
         declared = request.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > self.cfg.max_request_bytes:
             return Response("request body too large", status_code=413)
-        if not target.startswith("/healthz"):
+        # Health probes and the app's file-explorer refresh (it re-lists every expanded
+        # folder every few seconds on its own) are not a visitor doing anything: counting
+        # them would keep a tab that was merely left open from ever going idle.
+        if not target.startswith(PASSIVE_TARGETS):
             self.manager.touch(sid)
+        path = unquote(target.split("?", 1)[0])   # as the inner router will see it
+        writes = request.method not in _NO_BODY_METHODS and path.startswith("/workspace/")
+        if writes and path in GROWING_WRITES:
+            storage = self.manager.session_storage(sid) or {}
+            if storage.get("state") in ("full", "over"):
+                quota = int(storage.get("quota_bytes") or self.cfg.workspace_quota_bytes)
+                return JSONResponse(
+                    {"error": {"code": "storage_full",
+                               "message": STORAGE_FULL_MESSAGE.format(quota=_mib(quota))},
+                     "detail": STORAGE_FULL_MESSAGE.format(quota=_mib(quota)),
+                     "storage": storage},
+                    status_code=507, headers={"Cache-Control": "no-store"})
 
         has_body = (request.method not in _NO_BODY_METHODS
                     and (declared not in ("", "0") or "transfer-encoding" in request.headers))
@@ -133,6 +186,9 @@ class Proxy:
         except httpx.HTTPError as exc:
             log.warning("upstream error sid=%s: %s", sid[:8], type(exc).__name__)
             return JSONResponse({"error": {"code": "session_unreachable"}}, status_code=502)
+        if writes:
+            # A write or delete changed the workspace: re-measure now, not at the next minute.
+            self.manager.storage_changed(sid)
 
         prefix = f"http://127.0.0.1:{port}"
         headers: list[tuple[bytes, bytes]] = []
@@ -142,6 +198,8 @@ class Proxy:
                 continue
             if lowered == "location" and value.startswith(prefix):
                 value = value[len(prefix):] or "/"
+            elif lowered == "content-security-policy":
+                value = allow_cf_beacon(value)
             headers.append((lowered.encode("latin-1"), value.encode("latin-1")))
 
         async def chunks() -> AsyncIterator[bytes]:

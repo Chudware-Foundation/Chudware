@@ -482,6 +482,9 @@ struct JobState {
     // Active agent run_id (from run_started event or result). Used by
     // requestStopRun → agent_cancel so Stop aborts the in-flight provider call.
     std::string runId;
+    // Highest turn_seq hostd stamped on this run's events. A re-attach (agent_turn_attach)
+    // asks for the events after it and duplicates at or below it are dropped.
+    std::uint64_t lastTurnSeq = 0;
     std::string provider;            // launched provider; browser controls never use the current picker
     bool errorIsCad = false;          // error came from CAD code that didn't build (expected,
                                       // the loop self-corrects) — NOT an app/runtime failure
@@ -889,8 +892,10 @@ void drawProseBox(const char* id, const std::string& text, float maxH, bool grow
 // the per-pair overlap volumes (red) and clearance gaps (dim) below it.
 void drawFitReadout(const FitReport& fit, bool detailed);
 
-// Multi-shape Plan / Objectives section (tiles + todos tree + subagents).
-void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts);
+// Multi-shape Plan / Objectives section (tiles + todos tree + subagents). `checklistDocked`:
+// the panel's docked Tasks list (ui::drawAgentOverview) is showing this plan's checklist, so the
+// card keeps its header and progress line and leaves the step list to the dock.
+void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts, bool checklistDocked = false);
 
 // Manufacture operator surface owns only presentation/request state. Authoritative
 // device/run/approval state lives in ui::MfgMirror and the hostd manufacturing lane.
@@ -1085,6 +1090,7 @@ struct AppState {
         std::string drawingDocId;       // drawing registry id (from drawing_new) — NOT a doc_* id
         std::string sourceDocId;        // the part/asm doc this drawing projects from (for Rebuild)
         nlohmann::json drawingDoc;      // cached drawing_get result {sheets:[{...views...}]}
+        bool drawFetching = false;      // a background drawing_get is projecting this tab's views
         // 2D sheet pan/zoom (persisted per tab). pxPerMm scales sheet-mm -> screen px; panPx is the
         // screen-space offset of the sheet origin. needFit=true requests a one-shot fit-to-window.
         float drawZoom = 0.0f;          // 0 = uninitialized -> triggers a fit on first show
@@ -1204,9 +1210,14 @@ struct AppState {
     // completion lambdas (live preview, AI assist, sketch overview/regions, evaluate). Destroying the
     // session while such a call is queued would make the later GL-thread drain deref a freed object,
     // so closeDocTab parks the closing session here instead of letting it die; sweepRetiredSessions()
-    // releases them once the async queue is fully drained (rpc not busy). Bounded: the common
-    // no-pending-call case clears it the very next frame.
-    std::vector<std::shared_ptr<DocSession>> retiredSessions;
+    // releases each once every call queued before its close has been drained
+    // (rpc.settledThrough), so background polls that keep the queue busy cannot pin a closed
+    // document's state. The common no-pending-call case clears it the very next frame.
+    struct RetiredSession {
+        uint64_t rpcSeq = 0;  // rpc.issuedSeq() when the tab closed
+        std::shared_ptr<DocSession> session;
+    };
+    std::vector<RetiredSession> retiredSessions;
     void sweepRetiredSessions();
     // Human mutations are keyed by stable document identity, including parked drawings.
     std::unordered_map<std::string, unsigned> pendingHumanMutations;
@@ -1354,9 +1365,12 @@ struct AppState {
     // Re-fetch a Drawing tab's drawing_get (the engine reprojects from the live source part, so this
     // is how edits to the source reflect). Called on tab activation and by the manual Rebuild button.
     void refreshDrawingTab(int idx);
+    // Same fetch on the async RPC lane, used when a Drawing tab is shown so a slow reprojection
+    // never freezes the window. The result lands in the tab matching the id.
+    void fetchDrawingTabAsync(const std::string& drawingDocId);
     // W12+ — adopt an ALREADY-registered drawing (restored by doc_open from a .step+) into a new
     // Drawing tab. Unlike makeDrawing (which creates a blank drawing + standard views), this just
-    // fetches drawing_get for an existing drawing id and opens its tab. Does NOT steal the active
+    // opens its tab and fetches drawing_get in the background. Does NOT steal the active
     // tab focus (the reopened part stays active). No-op + log on a failed fetch.
     void adoptDrawingTab(const std::string& drawingDocId, const std::string& name,
                          const std::string& sourceDocId);

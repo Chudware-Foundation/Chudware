@@ -16,6 +16,8 @@ import re
 
 from .cad_common import (
     COMPONENT_KEY_RE,
+    _components_without_material,
+    _components_without_material_warning,
     component_key_refusal,
     CoreError,
     _BBOX_INTENT_RE,
@@ -464,6 +466,44 @@ def _mass_warnings(mass: dict) -> list:
             shown = ", ".join(str(i) for i in ids[:10]) + (", ..." if len(ids) > 10 else "")
             out.append(f"{len(ids)} bodies ({shown}): {message}")
     return list(dict.fromkeys(out))
+
+
+def _mass_basis(mass: dict) -> list:
+    """Set mass.mass_known and return custom-material drift warnings.
+
+    mass_known is false when any density in the readout is a fallback (no material, a key
+    without registry density, the untouched placeholder): the number is then a guess, not
+    the part's mass. A custom material set from a catalog mass (key ...;mass_g=<g>) is
+    checked against the geometry it now weighs, per component instance."""
+    def backed(material) -> bool:
+        if not isinstance(material, dict):
+            return True
+        if material.get("source") == "explicit":
+            return True
+        return not (material.get("source") == "default" or material.get("unresolved_key")
+                    or material.get("template_default")
+                    or material.get("density_known") is False)
+
+    bodies = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)]
+    rows = bodies or [mass]
+    mass["mass_known"] = all(backed(r.get("material")) for r in rows)
+    totals: dict = {}
+    for r in rows:
+        material = r.get("material") if isinstance(r.get("material"), dict) else {}
+        key = str(material.get("key") or "")
+        match = re.search(r";mass_g=([0-9.eE+-]+)", key) if key.startswith("custom:") else None
+        if match and isinstance(r.get("mass_g"), (int, float)):
+            group = ((r.get("component") or {}).get("id"), key)
+            totals.setdefault(group, [float(match.group(1)), 0.0])[1] += r["mass_g"]
+    out = []
+    for (component, key), (target, actual) in totals.items():
+        if target > 0 and abs(actual - target) / target > 0.02:
+            label = key.split(";", 1)[0][len("custom:"):]
+            where = f" (component {component})" if component else ""
+            out.append(f"custom material {label!r}{where} was set for a catalog mass of "
+                       f"{target:g} g but the geometry now weighs {actual:.4g} g (its volume "
+                       f"changed since set_material); call set_material again with mass_g")
+    return out
 
 
 _MASS_BODY_ROWS = 20
@@ -1735,7 +1775,11 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         Density comes from the body, part or assembly component material. Check mass.material
         and warnings for missing density or a steel fallback (7.85 g/cm³). A part whose
         material nobody set is weighed as its starting 6061 and marked template_default: true
-        and density_known: false. Override this readout with density_g_cm3 (values above
+        and density_known: false; on an assembly mass.components_without_material names such
+        parts. mass.mass_known is false whenever any density is a fallback: mass_g is then
+        a guess. A custom material set from a catalog mass (set_material({name, mass_g}))
+        warns when the geometry no longer weighs that mass.
+        Override this readout with density_g_cm3 (values above
         25 are refused) or material="aluminum".
         Use check_geometry_health for all bodies. For wall thickness use wall_thickness."""
         d = None
@@ -1840,6 +1884,27 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                 params["body"] = body_id
             mass = cb.call("eval_mass", params)
             warnings = _mass_warnings(mass)
+            bodies = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)]
+            top_material = mass.get("material") if isinstance(mass.get("material"), dict) else {}
+            if density is None and (top_material.get("source") == "component_material"
+                                    or any(b.get("component") for b in bodies)):
+                # Component bodies carry only their source's material KEY, which reads the
+                # same for a chosen 6061 and the untouched template: check the sources.
+                unset = _components_without_material(d)
+                if unset:
+                    names = {u["component"] for u in unset}
+                    for b in bodies:
+                        material = b.get("material")
+                        if ((b.get("component") or {}).get("name") in names
+                                and isinstance(material, dict)):
+                            material["template_default"] = True
+                            material["density_known"] = False
+                    if not bodies and top_material:
+                        top_material["template_default"] = True
+                        top_material["density_known"] = False
+                    mass["components_without_material"] = unset
+                    warnings.append(_components_without_material_warning(unset))
+            warnings.extend(_mass_basis(mass))
             mass = _compact_mass_bodies(mass, body_limit, body_offset)
             out = {"ok": True, "doc_id": d, "mass": mass}
             if "volume_mm3" in mass:

@@ -363,6 +363,123 @@ TEST_CASE("solid feature modes preserve independent bodies and merge only contac
     CHECK(volume(invalid.shapes.front()) == doctest::Approx(1000));
 }
 
+TEST_CASE("sheet bends stay with their base flange across rebuilds and saved checkpoints") {
+    using namespace chudware::doc;
+    const auto outline = rect_entities(-30, -20, 60, 40);
+    const json rim = {{"of", "edge"}, {"surf", "line"}, {"near", {0, 20, 1}}, {"count", 1}};
+    json doc = {{"features", json::array({
+        sketch_feature("outline", "top", outline),
+        {{"id", "first"}, {"type", "sm_base_flange"}, {"profile", "outline"}, {"thickness", 2.0}},
+        {{"id", "lip"}, {"type", "sm_edge_flange"}, {"edge", rim}, {"length", 20.0}}
+    })}};
+    auto& features = doc["features"];
+    const json env = json::object();
+    const json flat = {{"id", "blank"}, {"type", "sm_flat_pattern"}};
+    SUBCASE("a separate solid of the same thickness is not a sheet") {
+        features.push_back({{"id", "block"}, {"type", "box"}, {"mode", "new"},
+                            {"length", 60.0}, {"width", 40.0}, {"height", 2.0}, {"at", {0, 0, 50}}});
+        features.push_back({{"id", "bad"}, {"type", "sm_hem"},
+                            {"edge", {{"of", "edge"}, {"surf", "line"},
+                                      {"near", {0, 20, 51}}, {"count", 1}}}});
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.statuses.size() == 5);
+        REQUIRE(r.statuses[3].ok);
+        CHECK_FALSE(r.statuses.back().ok);
+        CHECK(r.statuses.back().error.find("sheet metal") != std::string::npos);
+        CHECK(r.sheet_metal_bends.size() == 1);
+    }
+    SUBCASE("bending a developed blank starts a new flat pattern") {
+        features.push_back(flat);
+        json opposite = rim;
+        opposite["near"] = {0, -20, 1};
+        features.push_back({{"id", "return"}, {"type", "sm_edge_flange"},
+                            {"edge", opposite}, {"length", 20.0}});
+        features.push_back({{"id", "again"}, {"type", "sm_flat_pattern"}});
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.ok);
+        REQUIRE(r.shapes.size() == 1);
+        const double length = 40 + 2 * (20 - 4) + std::acos(-1.0) * 2.9;
+        CHECK(exact_shape_volume(r.shapes.front()) == doctest::Approx(60 * 2 * length));
+    }
+
+    json second = sketch_feature("outline2", "top", outline);
+    second["offset"] = 50.0;
+    features.push_back(second);
+    features.push_back({{"id", "second"}, {"type", "sm_base_flange"}, {"profile", "outline2"},
+                        {"thickness", 2.0}, {"k_factor", 0.45}});
+    SUBCASE("an unbent sheet cannot borrow the first sheet's bends") {
+        features.push_back(flat);
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.statuses.size() == 6);
+        REQUIRE(r.statuses[4].ok);
+        CHECK_FALSE(r.statuses.back().ok);
+        CHECK(r.statuses.back().error.find("no bends") != std::string::npos);
+    }
+    SUBCASE("a hole on an earlier sheet preserves its bend and thickness") {
+        features[4]["thickness"] = 3.0;
+        features.push_back({{"id", "hole"}, {"type", "cylinder"}, {"mode", "cut"},
+                            {"body", "lip"}, {"radius", 3.0}, {"height", 6.0}, {"at", {0, 0, -1}}});
+        features.push_back(flat);
+        const auto r = compile_document(doc, env);
+        REQUIRE(r.ok);
+        REQUIRE(r.shapes.size() == 2);
+        CHECK(exact_shape_volume(r.shapes[0]) == doctest::Approx(60 * 40 * 3));
+        const double pi = std::acos(-1.0);
+        const double area = 60 * (36 + 20 + pi * 2.9 / 2) - pi * 9;
+        CHECK(exact_shape_volume(r.shapes[1]) == doctest::Approx(area * 2));
+    }
+
+    SUBCASE("a jog's second bend follows the first bend on that sheet") {
+        json edge = rim;
+        edge["near"] = {0, 20, 51};
+        features.push_back({{"id", "step"}, {"type", "sm_jog"}, {"edge", edge}, {"offset", 12.0},
+                            {"angle", 90.0}, {"length", 20.0}, {"radius", 2.0}});
+        auto cache = make_compile_cache();
+        const auto folded = compile_document(doc, env, cache.get());
+        REQUIRE(folded.statuses.size() == features.size());
+        INFO(folded.statuses.back().error);
+        REQUIRE(folded.ok);
+        REQUIRE(folded.shapes.size() == 2);
+        auto check_bends = [](const CompileResult& r) {
+            REQUIRE(r.sheet_metal_bends.size() == 3);
+            CHECK(r.sheet_metal_bends[0].feature_id == "lip");
+            CHECK(r.sheet_metal_bends[1].feature_id == "step");
+            CHECK(r.sheet_metal_bends[2].feature_id == "step");
+            CHECK(r.sheet_metal_bends[2].parent_index == 1);
+        };
+        check_bends(folded);
+        json report;
+        const auto quality = ::geom::DisplayQuality::Fine;
+        const std::string blob = compile_cache_encode(*cache, doc, env, quality,
+                                                       "test-engine", "test-doc", 100000000, report);
+        REQUIRE_FALSE(blob.empty());
+        const std::string mesh(folded.aicm.begin(), folded.aicm.end());
+        auto restored = compile_cache_decode(blob, doc, env, quality, "test-engine", &mesh, report);
+        REQUIRE(restored);
+        const auto full = compile_cache_full_result(*restored);
+        REQUIRE(full);
+        check_bends(*full);
+
+        features.push_back(flat);
+        for (auto* saved : {static_cast<CompileCache*>(nullptr), cache.get(), restored.get()}) {
+            const auto developed = compile_document(doc, env, saved);
+            REQUIRE(developed.statuses.size() == features.size());
+            INFO(developed.statuses.back().error);
+            REQUIRE(developed.ok);
+            if (saved) CHECK(developed.features_executed == 1);
+            check_bends(developed);
+            REQUIRE(developed.shapes.size() == 2);
+            CHECK(exact_shape_volume(developed.shapes[0]) ==
+                  doctest::Approx(exact_shape_volume(folded.shapes[0])));
+            // 36 mm base, a 6 mm connector and 20 mm return, plus two quarter turns.
+            const double length = 36 + 6 + 20 + std::acos(-1.0) * (2 + 0.45 * 2);
+            CHECK(exact_shape_volume(developed.shapes[1]) == doctest::Approx(60 * 2 * length));
+            // Both tangent lines of each of the two bends.
+            CHECK(developed.sheet_metal_flat.at("blank").at("bend_lines").size() == 4);
+        }
+    }
+}
+
 TEST_CASE("rollback compiles the active prefix without wiping suffix checkpoints") {
     using namespace chudware::doc;
     json doc;
@@ -5178,11 +5295,13 @@ TEST_CASE("assembly without explode steps explodes automatically out of its pare
             CHECK(b.at("bbox").at("min")[2].get<double>() > 20.0);
     // The factor scales the same plan linearly; collapsed returns every body home.
     doc_set_explode_state(id, true, 0.5);
-    for (const json& b : doc_asm_world_bodies(id, true, false).at("bodies"))
+    const json half = doc_asm_world_bodies(id, true, false);  // a loop over a temporary's member dangles
+    for (const json& b : half.at("bodies"))
         if (b.at("component") == "pin_a")
             CHECK(b.at("bbox").at("min")[2].get<double>() == doctest::Approx(15.0 + 0.5 * vec["pin_a"][2]));
     doc_set_explode_state(id, false, 1.0);
-    for (const json& b : doc_asm_world_bodies(id, true, false).at("bodies"))
+    const json collapsed = doc_asm_world_bodies(id, true, false);
+    for (const json& b : collapsed.at("bodies"))
         if (b.at("component") != "base")
             CHECK(b.at("bbox").at("min")[2].get<double>() == doctest::Approx(15.0));
     doc_close(id);
@@ -5451,6 +5570,74 @@ TEST_CASE("N2: a deep tree never silently commits a negative-volume solid") {
 //     SUCCEEDS — it records the body at its current pose (explicitly placing an at-origin
 //     component for assembly). It must NOT error "transform: no motion ..." (the old
 //     rejection was a deadlock trigger via the rollback). The body survives unchanged.
+TEST_CASE("weldment plates honor omitted styles and keep polygonal gussets valid") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "Plate").at("doc_id");
+    auto member = [&](int x, int y) {
+        const auto made = doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {
+                {"type", "sketch"}, {"name", "Path"}, {"refs", {{"plane", "plane.top"}}},
+                {"params", {{"entities", {line("e1", 0, 0, x, y)}}, {"constraints", json::array()}}}
+            }}},
+            {{"op", "add_feature"}, {"feature", {
+                {"type", "weld_member"}, {"name", "Tube"}, {"refs", {{"sketch", "$0"}}},
+                {"params", {{"profile", "square_tube"}, {"size", 30}, {"thickness", 3}}}
+            }}}
+        }), false);
+        REQUIRE_MESSAGE(made.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                        made.at("rebuild").dump());
+    };
+    member(100, 0);
+    json params = json::object(), refs;
+    std::string type;
+    double expected = 0;
+    int count = 0;
+    SUBCASE("default cap covers the complete end of a hollow tube") {
+        type = "weld_end_cap";
+        const auto faces = doc_query(doc, {{"of", "face"}, {"surf", "plane"}}).at("matches");
+        for (const auto& f : faces)
+            if (f.at("centroid").at(0).get<double>() > 99) refs["face"] = f;
+        REQUIRE(refs.contains("face"));
+        count = 2;
+        expected = 32400 + 30 * 30 * 5;
+    }
+    SUBCASE("gusset between two perpendicular members") {
+        member(0, 100);
+        type = "weld_gusset";
+        params = {{"d1", 30}, {"d2", 40}};
+        const auto faces = doc_query(doc, {{"of", "face"}, {"surf", "plane"}}).at("matches");
+        for (const auto& f : faces)
+            if (f.at("centroid").at(2).get<double>() > 14) refs["faces"].push_back(f);
+        REQUIRE(refs.at("faces").size() == 2);
+        count = 3;
+        SUBCASE("default triangle") { expected = 64800 + 30 * 40 * 5 / 2; }
+        SUBCASE("polygon with cut corner") {
+            params["type"] = "polygonal";
+            expected = 64800 + (30 * 40 - 21 * 28 / 2) * 5;
+        }
+        SUBCASE("reversed face order with the legacy subtype field") {
+            params["hem_type"] = "polygonal";
+            std::swap(refs["faces"][0], refs["faces"][1]);
+            expected = 64800 + (40 * 30 - 28 * 21 / 2) * 5;
+        }
+    }
+    const auto built = doc_apply_ops(doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", type}, {"name", "Plate"},
+                                             {"params", params}, {"refs", refs}}}}
+    }), false);
+    const auto& status = built.at("rebuild").at("feature_status").back();
+    REQUIRE_MESSAGE(status.at("ok").get<bool>(), status.dump());
+    const auto mass = doc_eval_mass(doc, 0);
+    CHECK(mass.at("body_count") == count);
+    CHECK(mass.at("volume_mm3").get<double>() == doctest::Approx(expected));
+    const auto check = doc_eval_check(doc, count);
+    for (const auto& issue : check.at("issues")) {
+        CHECK(issue.at("severity") != "error");
+        CHECK(issue.at("kind") != "free_edges");
+    }
+    doc_close(doc);
+}
+
 TEST_CASE("A2: a zero-motion transform succeeds as an at-origin no-op") {
     using chudware::doc::doc_new;
     using chudware::doc::doc_apply_ops;
@@ -7558,6 +7745,104 @@ TEST_CASE("op-path: two concentric circles extrude to an annular washer (untarge
         CHECK(vol == doctest::Approx(expected).epsilon(0.02));
         CHECK(vol < full_disc * 0.99);
     }
+}
+
+TEST_CASE("loft preserves the selected cross section, including inner contours") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "LoftSections").at("doc_id");
+    auto add = [&](const std::string& type, const json& params, const json& refs) {
+        return doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", type}, {"name", type},
+                {"params", params}, {"refs", refs}}}}
+        }), false);
+    };
+    auto sketch = [&](double z, const json& entities) {
+        const auto made = add("sketch", {{"offset", z}, {"entities", entities},
+                              {"constraints", json::array()}}, {{"plane", "plane.top"}});
+        REQUIRE_MESSAGE(made.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                        made.at("rebuild").dump());
+        return json{{"kind", "region"}, {"sketch", made.at("id_map").at("$0")}};
+    };
+    const json ring = json::array({circle("e1", 0, 0, 10), circle("e2", 0, 0, 4)});
+    const json pair = json::array({circle("e1", -8, 0, 2), circle("e2", 8, 0, 3)});
+    json sections;
+    double expected = 0;
+    bool ruled = false;
+    std::string mode = "boss", error;
+
+    SUBCASE("three ruled washer sections") {
+        ruled = true;
+        sections = {sketch(0, ring), sketch(15, ring), sketch(40, ring)};
+        expected = 40 * 84 * PI;
+    }
+    SUBCASE("cut leaves the center plug") {
+        add("cylinder", {{"radius", 16}, {"height", 40}, {"at", {0, 0, 20}}}, json::object());
+        mode = "cut";
+        sections = {sketch(5, ring), sketch(45, ring)};
+        expected = (40 * 256 - 35 * 84) * PI;
+    }
+    SUBCASE("holes drawn in reverse order") {
+        const json a = circle("e1", 0, 0, 10);
+        sections = {sketch(0, {a, circle("e2", -4, 0, 2), circle("e3", 4, 0, 2)}),
+                    sketch(40, {a, circle("e2", 4, 0, 2), circle("e3", -4, 0, 2)})};
+        expected = 40 * 92 * PI;
+    }
+    SUBCASE("second region of each sketch") {
+        sections = {sketch(0, pair), sketch(40, pair)};
+        for (auto& s : sections) s["index"] = 1;
+        expected = 40 * 9 * PI;
+    }
+    SUBCASE("whole sketch with multiple regions") {
+        sections = {sketch(0, pair), sketch(40, pair)};
+        error = "one closed region";
+    }
+    SUBCASE("missing inner profile") {
+        sections = {sketch(0, ring), sketch(40, json::array({ring[0]}))};
+        error = "same number of holes";
+    }
+    SUBCASE("ambiguous hole alignment") {
+        const json a = circle("e1", 0, 0, 10);
+        sections = {sketch(0, {a, circle("e2", -4, 0, 2), circle("e3", 4, 0, 2)}),
+                    sketch(40, {a, circle("e2", 0, 4, 2), circle("e3", 0, -4, 2)})};
+        error = "ambiguous hole alignment";
+    }
+    SUBCASE("a planar face of the first body") {
+        add("cylinder", {{"radius", 10}, {"height", 2}, {"at", {0, 0, 1}}}, json::object());
+        const json face = doc_query(doc, {{"of", "face"}, {"side", "top"}}).at("matches").at(0);
+        add("cylinder", {{"radius", 2}, {"height", 2}, {"merge", false},
+                         {"at", {40, 0, 1}}}, json::object());
+        sections = {face, sketch(42, json::array({ring[0]}))};
+        expected = (42 * 100 + 2 * 4) * PI;
+    }
+    SUBCASE("a drilled face retains its original owner and its new hole") {
+        add("cylinder", {{"radius", 10}, {"height", 2}, {"at", {0, 0, 1}}}, json::object());
+        add("cylinder", {{"radius", 4}, {"height", 4}, {"mode", "cut"},
+                         {"at", {0, 0, 1}}}, json::object());
+        const json face = doc_query(doc, {{"of", "face"}, {"side", "top"}}).at("matches").at(0);
+        sections = {face, sketch(42, ring)};
+        expected = 42 * 84 * PI;
+    }
+    SUBCASE("an ambiguous face query") {
+        add("cylinder", {{"radius", 10}, {"height", 2}}, json::object());
+        sections = {json{{"of", "face"}}, sketch(42, ring)};
+        error = "one planar face";
+    }
+    const auto result = add("loft", {{"mode", mode}, {"ruled", ruled}}, {{"sections", sections}});
+    const auto& status = result.at("rebuild").at("feature_status").back();
+    if (error.empty()) {
+        REQUIRE_MESSAGE(status.at("ok").get<bool>(), status.dump());
+        CHECK(doc_eval_mass(doc, 0).at("volume_mm3").get<double>() ==
+              doctest::Approx(expected).epsilon(1e-6));
+        const json check = doc_eval_check(doc, 0);
+        for (const auto& issue : check.at("issues")) {
+            CHECK(issue.at("severity") != "error");
+            CHECK(issue.at("kind") != "free_edges");
+        }
+    } else {
+        CHECK_FALSE(status.at("ok").get<bool>());
+        CHECK_MESSAGE(status.at("error").dump().find(error) != std::string::npos, status.dump());
+    }
+    doc_close(doc);
 }
 
 // A THIN-walled tube: its bore disc has a LARGER area than its wall, so "larger area" picked
@@ -9958,14 +10243,29 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
     CHECK_MESSAGE(changed_sid.mate_status[0].status == "unresolved", outcome(changed_sid));
     CHECK_MESSAGE(changed_sid.mate_status[0].reason.find("stored SID") != std::string::npos,
                   outcome(changed_sid));
+    // The SID alone is not proof. A same-SID face whose plane is unchanged and whose
+    // area drifted a little (a blend trimming its boundary) is accepted, reported and
+    // refreshed; one whose area changed a lot is held for review, not remapped.
     assembly["mates"][0]["refs"][1]["selector"]["sid"] = selector["sid"];
     assembly["mates"][0]["refs"][1]["selector"]["area_or_len"] =
         selector["area_or_len"].get<double>() + 0.01;
+    const auto drifted = compile_assembly(assembly);
+    REQUIRE(drifted.mate_status.size() == 1);
+    CHECK_MESSAGE(drifted.mate_status[0].status == "ok", outcome(drifted));
+    REQUIRE(drifted.mate_status[0].reference_drift.size() == 1);
+    CHECK(drifted.mate_status[0].reference_drift[0]["ref"] == 1);
+    CHECK(drifted.refreshed_selectors.at("m1").at(1)["area_or_len"] == selector["area_or_len"]);
+    assembly["mates"][0]["refs"][1]["selector"]["area_or_len"] =
+        selector["area_or_len"].get<double>() * 1.5;
     const auto changed_fingerprint = compile_assembly(assembly);
     REQUIRE(changed_fingerprint.mate_status.size() == 1);
     CHECK_MESSAGE(changed_fingerprint.mate_status[0].status == "unresolved",
                   outcome(changed_fingerprint));
-    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("area_or_len") != std::string::npos,
+    CHECK(changed_fingerprint.mate_status[0].needs_review);
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("needs review") != std::string::npos,
+                  outcome(changed_fingerprint));
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("area changed 150 -> 100") !=
+                      std::string::npos,
                   outcome(changed_fingerprint));
 
     // Two distinct coincident solids have the same SID and full fingerprint;
@@ -9984,6 +10284,125 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
     REQUIRE(ambiguous.mate_status.size() == 1);
     CHECK(ambiguous.mate_status[0].status == "unresolved");
     CHECK(ambiguous.mate_status[0].reason.find("multiple distinct subshapes") != std::string::npos);
+}
+
+TEST_CASE("native assembly: a mate face trimmed by a later feature resolves on drift") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() /
+        ("chudware_mate_drift-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
+    } cleanup{dir};
+    struct DrainWritebacks {
+        ~DrainWritebacks() { chudware::doc::drain_background_tasks(); }
+    } drain_writebacks;
+
+    // Two plates stacked by coinciding the bottom plate's top face with the top
+    // plate's underside. A hole later drilled through the bottom plate's top face,
+    // centred on it, trims that face (the agent's fillet case) without moving its
+    // plane or centroid, so its SID is unchanged.
+    json plate = {
+        {"schema", "aicad.part/1"}, {"id", "plate"}, {"name", "Plate"},
+        {"units", {{"system", "MMGS"}}},
+        {"features", json::array({
+            {{"id", "f1"}, {"name", "Box"}, {"type", "box"}, {"suppressed", false},
+             {"params", {{"length", 40.0}, {"width", 40.0}, {"height", 5.0},
+                         {"centered", false}, {"mode", "new"}}},
+             {"refs", json::object()}}
+        })}
+    };
+    auto face_at = [](const TopoDS_Shape& shape, double z, double nz) {
+        for (const auto& face : describe_faces(shape))
+            if (face.surf == "plane" && std::abs(face.centroid.z() - z) < 1e-6 &&
+                face.rep_dir && face.rep_dir->z() * nz > 0.5)
+                return make_selector(face);
+        return json();
+    };
+    const auto original = compile_document(plate, json::object());
+    REQUIRE(original.ok);
+    const json top = face_at(original.shapes[0], 5.0, 1.0);
+    const json bottom = face_at(original.shapes[0], 0.0, -1.0);
+    REQUIRE(top.is_object());
+    REQUIRE(bottom.is_object());
+    const fs::path base_path = dir / "base.step+";
+    const fs::path lid_path = dir / "lid.step+";
+    stepplus_save(plate, base_path.string(), {});
+    stepplus_save(plate, lid_path.string(), {});
+    json assembly = {
+        {"schema", "aicad.asm/1"},
+        {"components", json::array({
+            {{"id", "base"}, {"source", {{"path", base_path.string()}}}, {"fixed", true}},
+            {{"id", "lid"}, {"source", {{"path", lid_path.string()}}}, {"fixed", false},
+             {"transform", {1,0,0,0, 0,1,0,0, 0,0,1,7, 0,0,0,1}}}
+        })},
+        {"mates", json::array({
+            {{"id", "m1"}, {"type", "coincident"}, {"align", "aligned"}, {"refs", json::array({
+                {{"component", "base"}, {"selector", top}},
+                {{"component", "lid"}, {"selector", bottom}}
+            })}}
+        })}
+    };
+    auto outcome = [](const auto& result) {
+        std::string text;
+        for (const auto& mate : result.mate_status)
+            text += "mate " + mate.id + ": " + mate.status + " (" + mate.reason + ")\n";
+        return text;
+    };
+    auto drill = [&](double radius) {
+        json changed = plate;
+        changed["features"].push_back({
+            {"id", "f2"}, {"name", "Hole"}, {"type", "cylinder"}, {"suppressed", false},
+            {"params", {{"radius", radius}, {"height", 10.0}, {"centered", false},
+                        {"at", {20.0, 20.0, -2.0}}, {"mode", "cut"}}},
+            {"refs", json::object()}});
+        const auto stamp = fs::last_write_time(base_path);
+        stepplus_save(changed, base_path.string(), {});
+        fs::last_write_time(base_path, stamp + std::chrono::seconds(2));
+    };
+    const auto initial = compile_assembly(assembly);
+    REQUIRE_MESSAGE(initial.converged, outcome(initial));
+    CHECK(initial.mate_status.at(0).reference_drift.empty());
+
+    drill(2.0);  // 1600 -> 1587.4 mm2, -0.8 %
+    const auto trimmed = compile_assembly(assembly);
+    REQUIRE_MESSAGE(trimmed.converged, outcome(trimmed));
+    REQUIRE(trimmed.mate_status.size() == 1);
+    CHECK_MESSAGE(trimmed.mate_status[0].status == "ok", outcome(trimmed));
+    REQUIRE(trimmed.mate_status[0].reference_drift.size() == 1);
+    const json& row = trimmed.mate_status[0].reference_drift[0];
+    CHECK(row["component"] == "base");
+    CHECK(row["sid"] == top["sid"]);
+    CHECK(row["area_or_len"]["stored"].get<double>() == doctest::Approx(1600.0));
+    CHECK(row["area_or_len"]["current"].get<double>() ==
+          doctest::Approx(1600.0 - M_PI * 4.0).epsilon(1e-4));
+    const json refreshed = trimmed.refreshed_selectors.at("m1").at(0);
+    CHECK(refreshed["sid"] == top["sid"]);
+    CHECK(refreshed["area_or_len"].get<double>() ==
+          doctest::Approx(row["area_or_len"]["current"].get<double>()));
+    CHECK(trimmed.transforms.at("lid")[11] == doctest::Approx(5.0));
+
+    // The refreshed fingerprint matches exactly: no drift is reported any more.
+    json refreshed_assembly = assembly;
+    refreshed_assembly["mates"][0]["refs"][0]["selector"] = refreshed;
+    const auto again = compile_assembly(refreshed_assembly);
+    CHECK_MESSAGE(again.mate_status.at(0).status == "ok", outcome(again));
+    CHECK(again.mate_status.at(0).reference_drift.empty());
+
+    // A hole that removes a quarter of the face is no longer a drift: held for review
+    // with its old and new areas, never silently remapped.
+    drill(11.0);
+    const auto gutted = compile_assembly(assembly);
+    REQUIRE(gutted.mate_status.size() == 1);
+    CHECK_MESSAGE(gutted.mate_status[0].status == "unresolved", outcome(gutted));
+    CHECK(gutted.mate_status[0].needs_review);
+    CHECK_MESSAGE(gutted.mate_status[0].reason.find("needs review") != std::string::npos,
+                  outcome(gutted));
+    CHECK_MESSAGE(gutted.mate_status[0].reason.find("area changed 1600 -> ") != std::string::npos,
+                  outcome(gutted));
 }
 
 TEST_CASE("native assembly: partially trimmed hub bores mate on their true axes") {
@@ -10463,6 +10882,53 @@ TEST_CASE("rooted baked imports retain relative provenance and reopen warm") {
         stepplus_save(stored.doc, poison.string(), stored.extra);
         CHECK_THROWS(doc_open(poison.string()));
     }
+}
+
+// Live 2026-12-17 (web demo cell): every autosave of an assembly saved under drone_v2/
+// failed with "native reference must be workspace-relative": the snapshot goes to the
+// daemon's private directory, outside the workspace, and its component references were
+// rebased onto it. It keeps the authored references and reopens bound to the original.
+TEST_CASE("rooted assembly recovery snapshots outside the workspace keep their references") {
+    using namespace chudware::doc;
+    DocumentRootPolicyFixture fixture;
+    const auto folder = fixture.root / "drone_v2";
+    std::filesystem::create_directories(folder);
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeBox(4.0, 5.0, 6.0).Shape(),
+                            (folder / "arm.brep").string().c_str()));
+    const std::string assembly = doc_new("assembly", "Drone").at("doc_id");
+    const auto original = folder / "drone.step+";
+    doc_save(assembly, original.string());
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", "arm.brep"}}}, {"fixed", true}},
+    }), false);
+    doc_save(assembly, original.string());
+    CHECK(stepplus_open(original.string()).doc.at("components")[0].at("source").at("path") ==
+          "arm.brep");
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", "arm.brep"}}}},
+    }), false);
+
+    const auto autosave = fixture.dir / "state" / "hostd_autosave" / "snapshot.step+";
+    std::filesystem::create_directories(autosave.parent_path());
+    const json snapshot = doc_save(assembly, autosave.string(), /*preserve_path=*/true);
+    CHECK(snapshot.at("cache").at("skipped_reason") == "outside_workspace");
+    const json stored = stepplus_open(autosave.string()).doc;
+    REQUIRE(stored.at("components").size() == 2);
+    for (const json& component : stored.at("components"))
+        CHECK(component.at("source").at("path") == "arm.brep");
+    REQUIRE(doc_close(assembly));
+
+    const json recovered = doc_open(autosave.string(), false, /*detach_path=*/true,
+                                    /*recovered=*/true, false, original.string());
+    const std::string id = recovered.at("doc_id");
+    const json tree = doc_tree(id);
+    REQUIRE(tree.at("tree").at("components").size() == 2);
+    const json rebuilt = doc_apply_ops(id, -1, json::array(), false);
+    CHECK(rebuilt.at("rebuild").at("converged") == true);
+    REQUIRE(rebuilt.at("rebuild").at("components").size() == 2);
+    for (const json& status : rebuilt.at("rebuild").at("components"))
+        CHECK(status.value("ok", false));
+    REQUIRE(doc_close(id));
 }
 
 TEST_CASE("rooted native ops reject unsafe references atomically before storing them") {
@@ -11474,6 +11940,37 @@ const json& dogfood_entity(const json& overview, const std::string& id) {
 }
 }  // namespace
 
+TEST_CASE("equation curves give the same region and extruded volume") {
+    using namespace chudware::doc;
+    json curve{{"id", "e1"}, {"type", "eq_curve"}, {"construction", false}};
+    json entities = json::array();
+    double area = 36 * PI;
+    SUBCASE("parametric ellipse preserves the sampling parameter") {
+        curve.update({{"xt", "12*cos(t)"}, {"yt", "3*sin(t)"}, {"t1", 0.0}, {"t2", 2 * PI}});
+    }
+    SUBCASE("explicit parabola and chord") {
+        curve.update({{"yx", "x^2/8"}, {"x1", -8.0}, {"x2", 8.0}});
+        entities.push_back(line("e2", 8, 8, -8, 8));
+        area = 256.0 / 3;
+    }
+    entities.push_back(curve);
+    DogfoodSketch d = dogfood_sketch(entities, json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 1);
+    CHECK(regions[0].at("area").get<double>() == doctest::Approx(area).epsilon(1e-6));
+    const json profile = {{"kind", "region"}, {"sketch", d.sketch}};
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * area).epsilon(1e-6));
+    doc_close(d.doc);
+}
+
 TEST_CASE("sketch probe uses a feature id without disturbing another active sketch") {
     using namespace chudware::doc;
     DogfoodSketch d = dogfood_sketch(json::array({line("e1", 0, 0, 10, 0)}), json::array());
@@ -11696,6 +12193,90 @@ TEST_CASE("dogfood: clockwise and counterclockwise arc-line loops report their r
     const json regions = doc_sketch_regions(d.doc, d.sketch);
     REQUIRE_MESSAGE(regions.at("regions").size() == 1, regions.dump());
     CHECK(regions.at("regions")[0].at("area").get<double>() == doctest::Approx(2.0 * PI).epsilon(1e-6));
+    doc_close(d.doc);
+}
+
+TEST_CASE("a reported region index and centroid select the same face on rebuild") {
+    using namespace chudware::doc;
+    double r = 4, offset = 0;
+    bool wall = false, stale = false;
+    SUBCASE("washer bore") {}
+    SUBCASE("thin tube bore") { r = 9; }
+    SUBCASE("thin tube wall") { r = 9; wall = true; }
+    SUBCASE("wall with its centroid inside an offset hole") { offset = 1; wall = true; }
+    SUBCASE("stale wall index falls back to the bore centroid") { offset = 1; stale = true; }
+    DogfoodSketch d = dogfood_sketch(json::array({
+        circle("e1", 20, 0, 10), circle("e2", 20, offset, r)}), json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 2);
+    const int i = regions[0].at("is_material").get<bool>() == wall ? 0 : 1;
+    const json profile = {{"kind", "region"}, {"sketch", d.sketch},
+                          {"index", regions[stale ? 1 - i : i].at("index")},
+                          {"centroid", regions[i].at("centroid")}};
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    const double area = PI * (wall ? 100 - r * r : r * r);
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * area).epsilon(1e-7));
+    doc_close(d.doc);
+}
+
+TEST_CASE("sketch regions and the extruded part agree on curved cutouts") {
+    using namespace chudware::doc;
+    json e = {{"type", "ellipse"}, {"center", {2.0, 1.0}}, {"rx", 3.0}, {"ry", 8.0}, {"rot", 37.0}};
+    double cut = PI * 3 * 8;
+    bool insert = false;
+    SUBCASE("rotated ellipse with its major axis along local Y") {}
+    SUBCASE("pick the inside of the ellipse") { insert = true; }
+    SUBCASE("straight slot") {
+        e = {{"type", "slot"}, {"p1", {-10, 1}}, {"p2", {10, 1}}, {"width", 6}};
+        cut = 20 * 6 + PI * 9;
+    }
+    SUBCASE("arc slot") {
+        e = {{"type", "arc_slot"}, {"center", {0, 0}}, {"radius", 10}, {"width", 4},
+             {"a0", 0}, {"a1", 90}};
+        cut = 24 * PI;
+    }
+    e["id"] = "e5";
+    e["construction"] = false;
+    DogfoodSketch d = dogfood_sketch(json::array({
+        line("e1", -20, -15, 20, -15), line("e2", 20, -15, 20, 15),
+        line("e3", 20, 15, -20, 15), line("e4", -20, 15, -20, -15), e}), json::array());
+    const json regions = doc_sketch_regions(d.doc, d.sketch).at("regions");
+    REQUIRE(regions.size() == 2);
+    json profile = {{"kind", "region"}, {"sketch", d.sketch}};
+    for (const auto& r : regions) {
+        const bool material = r.at("is_material");
+        CHECK(r.at("area").get<double>() == doctest::Approx(material ? 1200 - cut : cut));
+        CHECK(r.at("holes").size() == (material ? 1 : 0));
+        CHECK_FALSE(r.at("tris").empty());
+        if (!material) {
+            CHECK(r.at("outer").size() > 8);
+            if (insert) {
+                profile["centroid"] = r.at("centroid");
+                profile["index"] = r.at("index");
+            }
+        }
+    }
+    const json result = doc_apply_ops(d.doc, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}}
+    }), false);
+    REQUIRE_MESSAGE(result.at("rebuild").at("feature_status").back().at("ok").get<bool>(),
+                    result.at("rebuild").dump());
+    CHECK(doc_eval_mass(d.doc, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(5 * (insert ? cut : 1200 - cut)).epsilon(1e-7));
+    const json check = doc_eval_check(d.doc, 0);
+    for (const auto& issue : check.at("issues")) {
+        CHECK(issue.at("severity") != "error");
+        CHECK(issue.at("kind") != "free_edges");
+    }
     doc_close(d.doc);
 }
 

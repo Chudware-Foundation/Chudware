@@ -1,10 +1,22 @@
 /* Admin dashboard extras on top of waiting.css. No external assets. */
-.cards { display: flex; flex-wrap: wrap; gap: 0.6em; margin: 0.6em 0; }
-.card { border: 1px solid #3a4652; border-radius: 8px; padding: 0.6em 0.8em; min-width: 9em; }
-.card strong { display: block; font-size: 1.25em; }
-.card span { color: #9aa7b2; font-size: 0.85em; }
-table { border-collapse: collapse; margin: 0.6em 0 1em; font-size: 0.9em; }
-th, td { border: 1px solid #3a4652; padding: 0.3em 0.55em; text-align: left; vertical-align: top; }
-.cols { display: flex; flex-wrap: wrap; gap: 1.2em; }
-.cols pre { font-size: 0.8em; white-space: pre-wrap; word-break: break-word; max-width: 26em; }
-input[type="password"] { padding: 0.5em; min-width: 22em; }
+main.admin { width: min(100% - 2rem, 80rem); margin-inline: auto; display: grid; gap: 1.5rem; }
+main.admin section, #dash { display: grid; gap: .6rem; min-width: 0; }
+#dash { gap: 1.75rem; }
+main.admin h3 { font-size: 1rem; font-weight: 600; margin: .4rem 0 0; }
+main.admin a { color: var(--technical-hi); }
+main.admin code { font-family: var(--mono); font-size: .9em; }
+.cards { display: flex; flex-wrap: wrap; gap: .6rem; }
+.card { display: grid; gap: .15rem; min-width: 9rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.card strong { font-size: 1.25em; font-variant-numeric: tabular-nums; }
+.card span { color: var(--muted); font-size: .85em; }
+/* Wide tables scroll inside their own box instead of widening the page. */
+#site, #site-paths, #site-daily, #traffic, #daily, #sessions, #workspaces, #security { max-width: 100%; overflow-x: auto; }
+table { border-collapse: collapse; font-size: .9em; font-variant-numeric: tabular-nums; }
+th, td { padding: .3rem .55rem; border: 1px solid var(--line); text-align: left; vertical-align: top; white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; background: var(--surface); }
+.row-actions { display: inline-flex; gap: .4rem; }
+.link-out { font: .8rem/1.5 var(--mono); color: var(--technical-hi); word-break: break-all; }
+.link-out:empty { display: none; }
+td button { min-height: 2rem; padding: .3rem .7rem; font-size: .85rem; }
+.cols { display: flex; flex-wrap: wrap; gap: 1.2rem; }
+.cols pre { max-width: 26rem; font: .8rem/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
