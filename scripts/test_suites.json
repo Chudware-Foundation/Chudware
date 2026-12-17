@@ -395,6 +395,7 @@
       "services/mcp/test_simhandoff.py",
       "services/piping",
       "services/sim",
+      "services/test_child_memory.py",
       "services/test_compiled_sim_jobs.py"
     ],
     "topopt": [
