@@ -188,6 +188,34 @@ def _material_of(rec: dict) -> str:
     return ""
 
 
+def _money(value: float, currency: str) -> str:
+    text = f"{value:.2f}" if value >= 1 else f"{value:.6g}"
+    return f"${text}" if currency == "USD" else f"{text} {currency or '(currency unknown)'}"
+
+
+def _price_notes(offer: dict) -> str:
+    """What a shown price buys and when it was read, for the details panel."""
+    from .pricing import _epoch
+    currency, notes = offer.get("currency") or "", []
+    if offer.get("price_basis") == "pack":
+        each = f" ({_money(offer['price'], currency)} each)" if offer.get("price") else ""
+        notes.append(f"Sold in packs of {offer['pack_qty']}: "
+                     f"{_money(offer['pack_price'], currency)} per pack{each}.")
+    elif offer.get("price_basis") == "unknown":
+        notes.append(f"Listed at {_money(offer['listed_price'], currency)}, not stated as per "
+                     "piece or per pack. Check the product page.")
+    fetched = _epoch(offer.get("fetched_ts"))
+    if fetched is not None and (offer.get("price") or offer.get("listed_price")):
+        when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(fetched))
+        if offer.get("price_stale"):
+            age = offer["price_age_s"]
+            ago = (f"{age // 86400} days" if age >= 2 * 86400 else f"{age // 3600} hours")
+            notes.append(f"Price read {when}, {ago} ago. It may have changed.")
+        else:
+            notes.append(f"Price read {when}.")
+    return " ".join(notes)
+
+
 def _record_to_item(rec: dict) -> dict:
     from .pricing import catalog_price
     offer = catalog_price(rec)
@@ -200,6 +228,9 @@ def _record_to_item(rec: dict) -> dict:
         desc = f"{description}  {desc}".strip()
     if rec.get("standard"):
         desc = f"{rec['standard']}  {desc}".strip()
+    price_notes = _price_notes(offer)
+    if price_notes:
+        desc = f"{price_notes}  {desc}".strip()
     title = str(rec.get("title") or "")
     if gref.get("kind") == "core_family" and gref.get("family") == "hobby_servo":
         # Normalize older servo records that carry a descriptive sentence as title.
