@@ -3900,3 +3900,18 @@ containing stroked symbols.
   annotation IDs, layer and `segment_mm` endpoints.
 - `drawing_render_png` accepts optional `highlight_text` (default false) for
   review overlays. The flag leaves document data and vector exports unchanged.
+
+## Composite panel analysis (append-only)
+
+`composite_layup` routes to the native mechanical dispatcher. It takes no document
+handle, is read-only at workspace scope and returns the [composite v1](composite.md)
+envelope. The same method serves the in-process backend, hostd and the MCP simulation
+family. No worker protocol major change.
+
+## Composite solid analysis (append-only)
+
+`sim_run_composite` takes a single `study` object with an explicit mesh. It runs in the
+native simulation lane with actor-scoped run permission, returns
+[`aicad.composite_fea/1`](composite_fea.md), and accepts a `job_id` for `sim_cancel`.
+CAD extraction and optional VTU export belong to the `run_fea_composite` MCP tool,
+which runs this method as a durable `core_rpc` simulation job.

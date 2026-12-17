@@ -299,7 +299,7 @@ def test_ccx_timeout_clean_error():
 # pre-solve work), not the particular seconds.
 
 _RUN_FEA_TOOLS = (
-    "run_fea_adaptive", "run_fea_buckling", "run_fea_contact",
+    "run_fea_adaptive", "run_fea_buckling", "run_fea_composite", "run_fea_contact",
     "run_fea_convergence", "run_fea_fatigue", "run_fea_frequency_response",
     "run_fea_modal", "run_fea_static", "run_fea_thermal",
 )

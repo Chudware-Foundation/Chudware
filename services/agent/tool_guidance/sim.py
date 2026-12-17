@@ -120,6 +120,19 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "datasheet."
         ),
     },
+    "run_fea_composite": {
+        "timeout_s": fea_timeout_s(),
+        "prompt_note": (
+            "Use cad_guide('composite_fea') for curved CAD skins and cohesive laws. "
+            "Check load-step and mesh convergence and use tested fracture properties."
+        ),
+    },
+    "composite_layup": {
+        "prompt_note": (
+            "See cad_guide('composites'). Use tool-to-bag order, cured thickness and loads "
+            "per unit width. Verify the exact material system before relying on strengths."
+        ),
+    },
     "gear_check": {
         "prompt_note": (
             "SF fields stay null until you pass the allowable stresses — "

@@ -1755,6 +1755,7 @@ _OPS_SKETCH_DIVIDER = "---------------------------------------------------------
 
 _MATERIAL_GUIDE = """\
 MATERIAL — engineering identity + appearance for a part or one body.
+For directional plies and layup analysis see cad_guide('composites').
 
 set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `material`)
   material  a registry name/designation ("6061-T6", "A36", "PETG", ...) or an explicit
@@ -1981,6 +1982,68 @@ def cad_guide_text(topic: str = "") -> str:
         return _engine_vocabulary_block().lstrip("\n")
     if topic in ("ops_full", "ops_all"):
         return _OVERVIEW_HEADER + _read_prompt("shared/ops_cheatsheet.md") + _engine_vocabulary_block()
+    if topic in ("composite_fea", "run_fea_composite", "delamination", "progressive_damage"):
+        return (
+            "3D COMPOSITE FEA — small-strain solid tetrahedra, local ply axes and cohesive interfaces.\n"
+            "Example for a radius 10, height 20 mm cylinder centered at the origin along Z. Pick the barrel SID from "
+            "query_geometry. Example interface numbers are synthetic and only for checking setup.\n"
+            "run_fea_composite(doc_id=doc, skin_faces=[barrel_sid], reference=[0,0,1], "
+            "plies=[{'material':'ud_carbon_epoxy_55','angle_deg':0,'thickness_mm':0.5},"
+            "{'material':'ud_eglass_epoxy_55','angle_deg':90,'thickness_mm':0.5}], "
+            "interfaces=[{'plies':[1,2],'source':'synthetic test','K_n_mm3':10000,"
+            "'normal_mpa':20,'shear_mpa':30,'GI_n_mm':0.2,'GII_n_mm':0.5,'eta':1.5}], "
+            "constraints=[{'box_mm':[[-12,-12,-10.01],[12,12,-9.99]],'displacement_mm':[0,0,0]}], "
+            "loads=[{'box_mm':[[-12,-12,9.99],[12,12,10.01]],'force_n':[0,0,100]}], "
+            "load_factors=[0.25,0.5,0.75,1])\n"
+            "The stack grows along CAD normals (inward=True reverses). Project reference into "
+            "the local tangent plane, then rotate by angle_deg. refinements subdivides triangles. "
+            "layers_per_ply (1..16) refines through thickness. vtu_path saves final fields. "
+            "Alternatively pass mesh_size_mm for one whole CAD solid or mesh={points_mm,tets,ply_ids} "
+            "with zero-based node indices and one-based ply IDs. Supply a normal per ply instead of "
+            "thickness_mm for volume meshes. A boundary box selects nodes for displacement_mm "
+            "(null leaves an axis free) or whole exterior triangles for total force_n or inward "
+            "pressure_mpa. Optional ply limits a selection. Load factors scale all inputs.\n"
+            "Provide one tested interface law per touching pair. Plies stay elastic unless given "
+            "damage_source and fracture_n_mm=[Xt,Xc,Yt,Yc,Zt,Zc,S12,S23,S13] energies in N/mm. "
+            "For custom_cards see cad_guide('composites') and add E3_mpa, G13_mpa, G23_mpa, nu13, "
+            "nu23, Zt_mpa, Zc_mpa, S13_mpa, S23_mpa and (thermal) alpha3_ppm_k. "
+            "Inspect history, reactions, ply_peaks and interface_peaks. detail=True returns fields. "
+            "The solve runs in its own process: a long run returns a job_id for get_job, and "
+            "sim_cancel(job_id) stops it. "
+            "Repeat at finer mesh and smaller increments. Check actual ply and interface tests."
+        )
+    if topic in ("composites", "composite", "composite_layup", "laminate", "layup"):
+        return (
+            "COMPOSITES — flat laminate section analysis and vacuum bag planning\n"
+            "Use run_fea_composite for 3D parts and damage (cad_guide('composite_fea')).\n"
+            "Example for a 100 mm wide strip under 500 N axial tension (5 N/mm)\n"
+            "composite_layup(plies=[{'material':'ud_carbon_epoxy_55','angle_deg':0,"
+            "'thickness_mm':0.25}, {'material':'ud_carbon_epoxy_55','angle_deg':90,"
+            "'thickness_mm':0.25}], membrane_n_per_mm=[5,0,0], "
+            "panel={'process':'prepreg','length_mm':300,'width_mm':100,'trim_mm':10,"
+            "'flange_mm':50,'waste_fraction':0.15})\n"
+            "List every ply tool to bag. Angles are CCW from +x (length) toward +y. "
+            "Use cured thickness. Apply [x,y,xy] resultants per width in N/mm and moment_n "
+            "in N mm/mm about the midplane. Positive curvature stretches the bag side. "
+            "delta_t_c is the change from the stress-free temperature. Omitted loads are zero.\n"
+            "research_material_lookup on ud_carbon_epoxy_55, ud_eglass_epoxy_55 or "
+            "ud_aramid_epoxy_55 gives illustrative 55% fiber volume properties. For a specific "
+            "system use custom_cards keyed by a new material ID with source, condition (fiber, "
+            "architecture, resin, volume fraction, cure and environment), reinforcement "
+            "(supplier query) and mechanical {density_g_cm3,E1_mpa,E2_mpa,G12_mpa,nu12,"
+            "Xt_mpa,Xc_mpa,Yt_mpa,Yc_mpa,S12_mpa,alpha1_ppm_k,alpha2_ppm_k}. Use positive "
+            "strength magnitudes. Expansion coefficients are required for temperature changes.\n"
+            "Read both faces of each ply in local 1,2,12 axes. Utilization >=1 reaches a "
+            "maximum-stress limit. This section screen excludes delamination, buckling, "
+            "stress concentrations and progressive failure. Never use isotropic CFRP as proof.\n"
+            "Optional panel uses per-edge trim and flange beyond trim. For wet_layup or "
+            "infusion also give dry_g_m2 per ply and panel.resin (compatible mixed system "
+            "search term). Pair peak_c with tool_limit_c and tool_cte_ppm_k with tool_delta_c "
+            "to check tooling. Pass each part_search object in manufacturing.stock and supplies "
+            "to part_search. cut_polygon_mm gives [along roll,across roll] corners per ply. "
+            "Verify product datasheet, areal weight, width, cure and process "
+            "compatibility against the card before ordering. Search hits are candidates only."
+        )
     if topic in ("material", "set_material", "materials", "material_get"):
         sheet = _read_prompt("shared/cheatsheets/materials.md")
         return _MATERIAL_GUIDE + ("\n" + sheet if sheet else "")
