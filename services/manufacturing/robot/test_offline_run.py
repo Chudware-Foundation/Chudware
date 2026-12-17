@@ -13,7 +13,7 @@ from .trajectory import (
 )
 from .urdf import import_urdf
 
-FIXTURES = Path(__file__).parents[3] / "fixtures" / "mfg" / "robot"
+FIXTURES = Path(__file__).parents[3] / "testdata" / "fixtures" / "mfg" / "robot"
 
 
 def _chain():

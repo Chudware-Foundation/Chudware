@@ -45,7 +45,7 @@ TwinConfig config() {
 }
 
 std::vector<std::string> fixtureProgram() {
-    std::ifstream input(std::string(CHUDWARE_SOURCE_DIR) + "/fixtures/mfg/twin/replay/program.nc");
+    std::ifstream input(std::string(CHUDWARE_SOURCE_DIR) + "/testdata/fixtures/mfg/twin/replay/program.nc");
     if (!input) throw std::runtime_error("unable to read twin replay fixture");
     std::vector<std::string> lines;
     for (std::string line; std::getline(input, line);) if (!line.empty()) lines.push_back(std::move(line));

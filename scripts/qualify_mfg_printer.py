@@ -20,7 +20,7 @@ from typing import Any, Callable
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from fixtures.mfg.printers import VirtualPrinter
+from testdata.fixtures.mfg.printers import VirtualPrinter
 
 STEP_NAMES = [
     "printer discovery is allowlisted and unopened",

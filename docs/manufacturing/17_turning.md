@@ -600,7 +600,7 @@ that dispatches to the Python service). So all 18 rows are authored **once** in
 `MFG-TIER0-ONE-REGISTER` that RPC is a thin wrapper over the same in-daemon register for out-of-process
 domains, a second *entry point* is fine, and a domain-private second *register* is not. The Python
 service reads the rows back over the bridge for rendering and never re-declares them, which is what
-`fixtures/mfg/turn/tier0/turn_tier0_rows_expected.json` (§16.3) pins.
+`testdata/fixtures/mfg/turn/tier0/turn_tier0_rows_expected.json` (§16.3) pins.
 
 | id | Action | Prerequisite | Refusal id | `missing_level` |
 |---|---|---|---|---|
@@ -1038,7 +1038,7 @@ vacuously satisfiable and none is unsatisfiable (DoD §8).
   registers no transport class, so no code path can construct `probed` evidence for it.
 * `services/manufacturing/turning/test_tier0_single_register.py` (new) — the 18 rows come from the
   in-daemon `tier0::registerRows("cam.turn", …)` table, match
-  `fixtures/mfg/turn/tier0/turn_tier0_rows_expected.json`, and no turning module defines a second register or ships
+  `testdata/fixtures/mfg/turn/tier0/turn_tier0_rows_expected.json`, and no turning module defines a second register or ships
   a `tier0.py`; a `class` other than `PREREQ` is rejected; the gateway totality check reports no uncovered
   `(action, artifact_kind, machine_class)` tuple for `cam.turn`.
 * `services/manufacturing/turning/test_canon_replay.py` (new) — Stage A' replay of the recorded traces,
@@ -1048,29 +1048,29 @@ vacuously satisfiable and none is unsatisfiable (DoD §8).
   family `manufacture`, the family is OFF by default in `agent.tool_families`, and none of them is
   `RISK_MOTION` or safety-class.
 
-### 16.3 Fixtures — `fixtures/mfg/turn/**` (closes C9)
+### 16.3 Fixtures — `testdata/fixtures/mfg/turn/**` (closes C9)
 
-Under the ratified top-level fixture root, not the service tree: `fixtures/mfg/**` is the recorded
-path/naming ruling, and six sibling slices (`fixtures/mfg/{gateway,twin,cut,pnp,robot,monitor}/**`)
+Under the ratified top-level fixture root, not the service tree: `testdata/fixtures/mfg/**` is the recorded
+path/naming ruling, and six sibling slices (`testdata/fixtures/mfg/{gateway,twin,cut,pnp,robot,monitor}/**`)
 create the directory in W1.x regardless, so turning's earlier "no `fixtures/` directory exists in this
 repo" rationale no longer holds. Every turning fixture path below, and every reference to one elsewhere
-in this document (§11's Tier-0 pin, §16.1, §16.2), is rooted at `fixtures/mfg/turn/`.
+in this document (§11's Tier-0 pin, §16.1, §16.2), is rooted at `testdata/fixtures/mfg/turn/`.
 
 ```
-fixtures/mfg/turn/jobs/stepped_shaft.json    cylinder_offset stock, 3-jaw chuck, face + OD rough + finish + part
-fixtures/mfg/turn/jobs/bored_sleeve.json     ID case: centre drill + bore rough/finish + OD finish
-fixtures/mfg/turn/jobs/threaded_stub.json    external M20x1.5 thread on a turned-down diameter
-fixtures/mfg/turn/jobs/grooved_pulley.json   grooving with a declared insert width
-fixtures/mfg/turn/nc/linuxcnc_lathe_stepped_shaft.nc
-fixtures/mfg/turn/nc/linuxcnc_lathe_bored_sleeve.nc
-fixtures/mfg/turn/nc/linuxcnc_lathe_threaded_stub.nc
-fixtures/mfg/turn/nc/linuxcnc_lathe_grooved_pulley.nc
-fixtures/mfg/turn/canon/rs274_stepped_shaft.trace.json   + .meta.json  (linuxcnc_version, date, binary_sha256)
-fixtures/mfg/turn/canon/rs274_threaded_stub.trace.json   + .meta.json
-fixtures/mfg/turn/sim/stepped_shaft_remnant.json         expected TurnRemnant (r_out / r_in per slice)
-fixtures/mfg/turn/sim/bored_sleeve_remnant.json
-fixtures/mfg/turn/capability/turn_capability_expected.json
-fixtures/mfg/turn/tier0/turn_tier0_rows_expected.json
+testdata/fixtures/mfg/turn/jobs/stepped_shaft.json    cylinder_offset stock, 3-jaw chuck, face + OD rough + finish + part
+testdata/fixtures/mfg/turn/jobs/bored_sleeve.json     ID case: centre drill + bore rough/finish + OD finish
+testdata/fixtures/mfg/turn/jobs/threaded_stub.json    external M20x1.5 thread on a turned-down diameter
+testdata/fixtures/mfg/turn/jobs/grooved_pulley.json   grooving with a declared insert width
+testdata/fixtures/mfg/turn/nc/linuxcnc_lathe_stepped_shaft.nc
+testdata/fixtures/mfg/turn/nc/linuxcnc_lathe_bored_sleeve.nc
+testdata/fixtures/mfg/turn/nc/linuxcnc_lathe_threaded_stub.nc
+testdata/fixtures/mfg/turn/nc/linuxcnc_lathe_grooved_pulley.nc
+testdata/fixtures/mfg/turn/canon/rs274_stepped_shaft.trace.json   + .meta.json  (linuxcnc_version, date, binary_sha256)
+testdata/fixtures/mfg/turn/canon/rs274_threaded_stub.trace.json   + .meta.json
+testdata/fixtures/mfg/turn/sim/stepped_shaft_remnant.json         expected TurnRemnant (r_out / r_in per slice)
+testdata/fixtures/mfg/turn/sim/bored_sleeve_remnant.json
+testdata/fixtures/mfg/turn/capability/turn_capability_expected.json
+testdata/fixtures/mfg/turn/tier0/turn_tier0_rows_expected.json
 ```
 
 ---
@@ -1127,7 +1127,7 @@ documented list stays the DoD-1 five. **No** C ABI symbol, **no** top-level CMak
 **New:** `core/cam/turn/{turn_semantics,turn_profile,workholding,turn_guard,turn_tool,turn_capability,post_turn,turn_tier0}.{h,cpp}`;
 `core/tests/test_cam_turn.cpp`;
 `services/manufacturing/turning/{__init__,capability,profile,offline_validate,linuxcnc_sidecar,report}.py`
-plus the nine test modules; the `fixtures/mfg/turn/**` tree of §16.3; `scripts/qualify_turn_e2.sh` (opt-in, never
+plus the nine test modules; the `testdata/fixtures/mfg/turn/**` tree of §16.3; `scripts/qualify_turn_e2.sh` (opt-in, never
 called by the gate); `host/src/ui/manufacture/turning_panel.{h,cpp}`.
 
 **Deliberately NOT created:** `services/manufacturing/turning/tier0.py` (one authoring site, §11) and any

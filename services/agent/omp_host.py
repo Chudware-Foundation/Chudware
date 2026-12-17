@@ -224,6 +224,13 @@ def _credential_identity(params: Mapping[str, Any]) -> str | None:
     ).hexdigest()
 
 
+#: Inherited unchanged by a BYOK omp child; everything else is blanked.
+_BYOK_ESSENTIAL_ENV = ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "PI_PACKAGE_DIR")
+#: Windows process essentials a BYOK child also keeps (see _credential_client_scope).
+_BYOK_WINDOWS_ENV = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE",
+                     "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS")
+
+
 def _credential_client_scope(
     params: Mapping[str, Any], session_dir: str | None, resume_file: str | None
 ) -> tuple[tempfile.TemporaryDirectory[str], str, dict[str, str]]:
@@ -254,9 +261,21 @@ def _credential_client_scope(
     # RpcClient merges env into os.environ: blank inherited credentials/config
     # before restoring process essentials and the one selected provider secret.
     clean = {name: "" for name in os.environ}
-    for name in ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "PI_PACKAGE_DIR"):
+    for name in _BYOK_ESSENTIAL_ENV:
         if name in os.environ:
             clean[name] = os.environ[name]
+    if os.name == "nt":
+        # The OS's own variables, not configuration: without SYSTEMROOT and a profile
+        # directory omp (Bun) exits at startup. The per-user folders point into the
+        # scoped home so the child still sees no inherited config or credentials.
+        for name in _BYOK_WINDOWS_ENV:
+            if name in os.environ:
+                clean[name] = os.environ[name]
+        for name, sub in (("USERPROFILE", ""), ("APPDATA", "appdata"),
+                          ("LOCALAPPDATA", "localappdata"), ("TEMP", "tmp"), ("TMP", "tmp")):
+            folder = home / sub if sub else home
+            folder.mkdir(mode=0o700, exist_ok=True)
+            clean[name] = str(folder)
     clean.update({
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(xdg),
@@ -1231,6 +1250,10 @@ class OmpSessionHost:
                         timeout=timeout,
                     )
 
+                # The turn's model, for host tools that record it (bug reports).
+                helper_runtime.model_id = "/".join(
+                    str(helper_settings[k]) for k in ("provider", "model")
+                    if helper_settings.get(k))
                 for context in observed_contexts:
                     context["daemon_connections"] = daemon_connections
                     context["helper_runtime"] = helper_runtime
@@ -3327,6 +3350,13 @@ class OmpSessionHost:
                 # tool is listed only while Chudware's layer turns LSP on (for new processes).
                 if omp_settings.layer_value("lsp.enabled") is True:
                     tools.append("lsp")
+            if demo_lane.enabled():
+                # OMP's web_search finds nothing in a demo cell: the front door drops
+                # server-side tools (Anthropic's hosted search) and a container holds no
+                # search provider key. The agent searches with research_web_search (keyless
+                # DuckDuckGo through the cell's egress broker) instead of reporting that the
+                # web had no answer.
+                tools.remove("web_search")
             kwargs["tools"] = tools
             kwargs["extra_args"] = extra
         from services.agent.omp_bridge import ExtensionBridge

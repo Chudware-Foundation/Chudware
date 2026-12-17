@@ -3887,6 +3887,113 @@ def _material_registry_density(key: Optional[str]) -> Optional[float]:
     return float(density)
 
 
+def _tree_material_placeholder(tree: object) -> bool:
+    """True when a PART tree still carries only the template material every new part starts
+    with (core/doc/session.cpp template_material: alu_6061 marked default) and no body
+    override: nobody chose a material, so its mass, look and FEA properties are a guess."""
+    if not isinstance(tree, dict) or tree.get("components") or tree.get("body_materials"):
+        return False
+    material = tree.get("material")
+    return isinstance(material, dict) and material.get("default") is True
+
+
+def _material_placeholder(doc_id: str) -> bool:
+    """_tree_material_placeholder for an open document; False when it cannot be read."""
+    try:
+        tree = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("tree")
+    except Exception as exc:  # noqa: BLE001
+        _reraise_transport(exc)
+        return False
+    return _tree_material_placeholder(tree)
+
+
+MATERIAL_UNSET_HINT = (
+    "no material set: the part still carries the placeholder 6061 every new part starts "
+    "with, so its mass, rendered look and FEA properties are not the real part's. Call "
+    "set_material(<name>) for what it is made of (e.g. '6061-T6', 'PETG', 'TPU', "
+    "'carbon fiber', 'A36'); it also sets the matching appearance")
+
+
+def _components_without_material(doc_id: str, limit: int = 50) -> list:
+    """Components of an open assembly whose source part never had a material chosen.
+
+    An assembly weighs each component with its source part's material key, which cannot
+    tell a chosen 6061 from the template placeholder, so the roll-up looked material-backed
+    for parts nobody gave a material. Reads each source the way the engine does: the open
+    document when one is bound to that path, else the saved .step+ document.json.
+    Subassemblies are walked (depth-limited). Returns [{component, path}] (deduplicated by
+    source path, at most `limit`); unreadable sources are skipped, never guessed."""
+    import zipfile  # noqa: PLC0415
+
+    try:
+        open_docs = {os.path.normcase(os.path.abspath(e["path"])): e["doc_id"]
+                     for e in (cb.call("doc_list", {}) or {}).get("docs", [])
+                     if isinstance(e, dict) and e.get("path") and e.get("doc_id")}
+        top = cb.call("doc_tree", {"doc_id": doc_id}) or {}
+    except Exception as exc:  # noqa: BLE001
+        _reraise_transport(exc)
+        return []
+
+    def source_tree(path: str) -> Optional[dict]:
+        live = open_docs.get(os.path.normcase(path))
+        if live:
+            try:
+                return (cb.call("doc_tree", {"doc_id": live}) or {}).get("tree")
+            except Exception as exc:  # noqa: BLE001
+                _reraise_transport(exc)
+                return None
+        try:
+            with zipfile.ZipFile(path) as archive:
+                document = json.loads(archive.read("document.json"))
+        except Exception:  # noqa: BLE001 — not a native file / unreadable: no verdict
+            return None
+        return document if isinstance(document, dict) else None
+
+    out: list = []
+    seen: set = set()
+
+    def walk(tree: object, base: Optional[str], depth: int) -> None:
+        if not isinstance(tree, dict) or depth > 4:
+            return
+        for comp in tree.get("components") or []:
+            if len(out) >= limit:
+                return
+            if not isinstance(comp, dict) or comp.get("suppressed"):
+                continue
+            src = comp.get("source") if isinstance(comp.get("source"), dict) else {}
+            raw = src.get("path")
+            if not isinstance(raw, str) or not raw:
+                continue
+            if not os.path.isabs(raw):
+                if not base:
+                    continue
+                raw = os.path.join(base, raw)
+            path = os.path.normcase(os.path.abspath(raw))
+            if path in seen:
+                continue
+            seen.add(path)
+            child = source_tree(path)
+            if not isinstance(child, dict):
+                continue
+            if child.get("components"):
+                walk(child, os.path.dirname(path), depth + 1)
+            elif _tree_material_placeholder(child):
+                out.append({"component": comp.get("name") or comp.get("id"),
+                            "path": os.path.abspath(raw)})
+
+    base = top.get("component_source_base")
+    walk(top.get("tree"), base if isinstance(base, str) and base else None, 0)
+    return out
+
+
+def _components_without_material_warning(unset: list) -> str:
+    names = ", ".join(str(u["component"]) for u in unset[:8])
+    more = f" (+{len(unset) - 8} more)" if len(unset) > 8 else ""
+    return (f"{len(unset)} component part(s) have no material set: {names}{more}. They are "
+            "weighed, rendered and simulated as the placeholder 6061 every new part starts "
+            "with; open each source part and set_material(<name>) for what it is made of")
+
+
 def _material_registry_row(name: str) -> Optional[dict]:
     """Flatten mechanical data, retaining a non-isotropic model restriction for validation."""
     rec = _material_registry_record(name)

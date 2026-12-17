@@ -41,6 +41,9 @@ BUILD_SERVICE = "https://build.stencil.so"
 UPDATE_INTERVAL_SECONDS = 6 * 60 * 60
 _UPDATE_TIMEOUT_SECONDS = 30 * 60
 _VERSION_TIMEOUT_SECONDS = 60
+#: A binary that was just downloaded starts slowly the first time: antivirus scans all of it
+#: before it runs, and on a first start the app is unpacking its other tools at the same time.
+_FIRST_RUN_TIMEOUT_SECONDS = 5 * 60
 _LOCK_STALE_SECONDS = 45 * 60
 MANUAL_INSTALL = (
     "Install Oh My Pi from https://omp.sh (Windows: irm https://omp.sh/install.ps1 | iex; "
@@ -167,12 +170,7 @@ def binary_version(path: str) -> tuple[int, ...] | None:
     key = _identity(path)
     if key is not None and key in _versions:
         return _versions[key]
-    try:
-        completed = subprocess.run([path, "--version"], capture_output=True, text=True,
-                                   timeout=_VERSION_TIMEOUT_SECONDS, **_no_window())
-        version = parse_version(completed.stdout + completed.stderr) if completed.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        version = None
+    version = parse_version(_run_version(path))
     if key is not None:
         _versions[key] = version
     return version
@@ -345,6 +343,13 @@ def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
     build = latest_build()
     destination = official_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # Installs run one at a time (_run_exclusive), so any download already here was left
+    # by an install that was cut off.
+    for stale in destination.parent.glob(".omp.download.*"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
     suffix = ".exe" if os.name == "nt" else ""
     handle, temporary = tempfile.mkstemp(prefix=".omp.download.", suffix=suffix, dir=destination.parent)
     os.close(handle)
@@ -363,7 +368,7 @@ def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
             raise OmpRuntimeError(f"Checksum mismatch for {build['name']}; the download was discarded")
         if os.name != "nt":
             os.chmod(temporary, 0o755)
-        if parse_version(_run_version(temporary)) is None:
+        if parse_version(_run_version(temporary, _FIRST_RUN_TIMEOUT_SECONDS)) is None:
             raise OmpRuntimeError(f"The downloaded omp {build['version']} does not start on this machine")
         os.replace(temporary, destination)
         # A fresh install is the latest stable build: running ``omp update`` straight
@@ -380,13 +385,35 @@ def install(*, on_progress: Callable[[int, int], None] | None = None) -> str:
     return str(destination.resolve())
 
 
-def _run_version(path: str) -> str:
-    try:
-        completed = subprocess.run([path, "--version"], capture_output=True, text=True,
-                                   timeout=_VERSION_TIMEOUT_SECONDS, **_no_window())
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return completed.stdout + completed.stderr if completed.returncode == 0 else ""
+def _run_version(path: str, timeout: float = _VERSION_TIMEOUT_SECONDS) -> str:
+    """``omp --version``'s output, or "" when it fails or outlasts *timeout*.
+
+    The output goes to a file, not a pipe: on Windows, ``subprocess.run`` waits forever
+    after its timeout while anything the child started still holds the pipe open. A
+    timeout ends the whole process tree.
+    """
+    with tempfile.TemporaryFile() as out:
+        try:
+            process = subprocess.Popen([path, "--version"], stdin=subprocess.DEVNULL, stdout=out,
+                                       stderr=subprocess.STDOUT, **_no_window())
+        except OSError:
+            return ""
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _LOG.warning("omp --version did not finish within %d s: %s", timeout, path)
+            if os.name == "nt":
+                try:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                                   capture_output=True, timeout=30, **_no_window())
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            process.kill()
+            process.wait()
+            return ""
+        out.seek(0)
+        text = out.read().decode("utf-8", errors="replace")
+    return text if code == 0 else ""
 
 
 def update(path: str) -> tuple[bool, str]:

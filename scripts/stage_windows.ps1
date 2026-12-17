@@ -1,7 +1,7 @@
 # Stage Windows engine + host into dist\Chudware.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage_windows.ps1
 #
-# With a reviewed offline wheelhouse (wheelhouse\ plus vendor\python\RUNTIME_WHEELS.lock)
+# With a reviewed offline wheelhouse (wheelhouse\ plus extern\python\RUNTIME_WHEELS.lock)
 # the staged dist provisions its own runtime on first launch. Without both, it is a
 # developer dist: run it with CHUDWARE_PYTHON pointing at a venv provisioned from
 # requirements.txt (see services/installer/install.ps1 for the reviewed path).
@@ -55,7 +55,7 @@ try {
 
     $req = Join-Path $Root "requirements.txt"
     if (-not (Test-Path -LiteralPath $req -PathType Leaf)) { throw "runtime declarations missing: $req" }
-    $wheelLock = "vendor/python/RUNTIME_WHEELS.lock"
+    $wheelLock = "extern/python/RUNTIME_WHEELS.lock"
     $wheelhouse = Join-Path $Root "wheelhouse"
     $hasWheelLock = Test-Path -LiteralPath (Join-Path $Root $wheelLock) -PathType Leaf
     $hasWheelhouse = Test-Path -LiteralPath $wheelhouse -PathType Container

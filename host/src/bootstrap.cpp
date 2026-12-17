@@ -216,7 +216,7 @@ bool findPayload(Payload &p) {
 bool installedVenvFresh() {
   Payload pl;
   if (!findPayload(pl) || pl.wheelhouse.empty() ||
-      !fileExists(pl.srcDir + "\\vendor\\python\\RUNTIME_WHEELS.lock"))
+      !fileExists(pl.srcDir + "\\extern\\python\\RUNTIME_WHEELS.lock"))
     return false;
   const std::string py = runtimePython();
   const std::string venv = std::filesystem::path(py).parent_path().parent_path().string();
@@ -244,8 +244,8 @@ bool provisionRuntime(bool force, std::string &log) {
     return false;
   }
   if (pl.wheelhouse.empty() ||
-      !fileExists(pl.srcDir + "\\vendor\\python\\RUNTIME_WHEELS.lock")) {
-    log = "no reviewed runtime wheelhouse (wheelhouse\\ + vendor\\python\\RUNTIME_WHEELS.lock) "
+      !fileExists(pl.srcDir + "\\extern\\python\\RUNTIME_WHEELS.lock")) {
+    log = "no reviewed runtime wheelhouse (wheelhouse\\ + extern\\python\\RUNTIME_WHEELS.lock) "
           "to provision from. For a source checkout, create a venv with "
           "`py -3.13 -m venv .venv-mcp` and `.venv-mcp\\Scripts\\python -m pip install -r "
           "requirements.txt`, then set CHUDWARE_PYTHON to .venv-mcp\\Scripts\\python.exe.";
@@ -574,8 +574,8 @@ bool provisionRuntime(bool force, std::string &log) {
     return false;
   }
   if (pl.wheelhouse.empty() ||
-      !fileExists((fs::path(pl.srcDir) / "vendor/python/RUNTIME_WHEELS.lock").string())) {
-    log = "no reviewed runtime wheelhouse (wheelhouse/ + vendor/python/RUNTIME_WHEELS.lock) "
+      !fileExists((fs::path(pl.srcDir) / "extern/python/RUNTIME_WHEELS.lock").string())) {
+    log = "no reviewed runtime wheelhouse (wheelhouse/ + extern/python/RUNTIME_WHEELS.lock) "
           "to provision from. For a source checkout, run scripts/provision_venv.sh and set "
           "CHUDWARE_PYTHON to .venv-mcp/bin/python.";
     return false;
@@ -667,7 +667,7 @@ bool runtimeReady() {
     return true;
   Payload pl;
   if (!findPayload(pl) || pl.wheelhouse.empty() ||
-      !fileExists((fs::path(pl.srcDir) / "vendor/python/RUNTIME_WHEELS.lock").string()))
+      !fileExists((fs::path(pl.srcDir) / "extern/python/RUNTIME_WHEELS.lock").string()))
     return false;
   const std::string base = resolveBasePython();
   if (base.empty())

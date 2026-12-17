@@ -2,14 +2,17 @@
 // agent progress events back to the main thread.
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 class WorkerClient;
 struct JobState;
 struct AgentEvent;
+struct ChatMsg;
 
 // Launches call the long-lived services worker's `agent_admin_turn` and stream orchestrator events
 // (run_started / stage_started / agent_call / agent_output / stage_result / run_finished)
@@ -33,6 +36,9 @@ struct AgentJobRpcRoute {
     nlohmann::json params = nlohmann::json::object();
     bool cell = false;
     std::string error;
+    // Cell only: the visible transcript (extra `resume_seed`), appended to the request
+    // when the conversation's stored session handle had to be replaced by a fresh one.
+    std::string resumeSeed;
 };
 
 #ifdef __EMSCRIPTEN__
@@ -53,6 +59,18 @@ void bindCellAgentSessionHandle(const std::string& convId, const std::string& ha
 void clearCellAgentSessionHandles();
 bool applyCellAgentHandles(AgentJobRpcRoute& route, const nlohmann::json& reply,
                            std::string& err);
+// One `agent_handles_new` round trip through `call` (request, reply, err). A stored
+// session handle the cell answers `not_found` for (its handle registry and runtime state
+// did not survive a container restart; the chat did) is dropped and a fresh session is
+// minted, carrying `route.resumeSeed` into the request. Binds the issued session to
+// `convId`. On failure `err` holds the cell's own reason.
+using CellHandleCall =
+    std::function<bool(const nlohmann::json&, nlohmann::json&, std::string&)>;
+bool issueCellAgentHandles(const CellHandleCall& call, AgentJobRpcRoute& route,
+                           const std::string& convId, std::string& err);
+// The conversation so far, bounded, as context for a replacement cell session. Skips
+// running/error/maintenance entries and the trailing user message (this turn's request).
+std::string cellResumeSeed(const std::vector<ChatMsg>& chat);
 // Web Stop is remembered even before mint completes. Publishing a handle
 // returns that exact handle when its own job has a pending cancellation.
 std::string requestCellAgentStop(JobState& job);

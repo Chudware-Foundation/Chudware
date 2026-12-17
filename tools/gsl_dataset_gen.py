@@ -16,10 +16,10 @@ Usage from the repo root (module execution keeps canonical packages importable):
 
     python3 -m tools.gsl_dataset_gen --count 50
     python3 -m tools.gsl_dataset_gen --count 10 --families plate_bolt_circle,turned_shaft
-    python3 -m tools.gsl_dataset_gen --count 5 --render --out corpora/gsl_dataset --seed 1000
+    python3 -m tools.gsl_dataset_gen --count 5 --render --out testdata/corpora/gsl_dataset --seed 1000
 
 The generated corpus feeds ``tools/gsl_gnn/train_ranker.py``. See
-corpora/gsl_dataset/README.md for the on-disk layout and label semantics.
+testdata/corpora/gsl_dataset/README.md for the on-disk layout and label semantics.
 """
 from __future__ import annotations
 
@@ -592,13 +592,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--families", type=str, default=None,
                     help=f"comma-separated subset of: {', '.join(FAMILIES)} (default: all)")
     ap.add_argument("--render", action="store_true", help="also render.png each sample (doc_render_png)")
-    ap.add_argument("--out", type=str, default="corpora/gsl_dataset", help="output root directory")
+    ap.add_argument("--out", type=str, default="testdata/corpora/gsl_dataset", help="output root directory")
     ap.add_argument("--seed", type=int, default=0, help="base seed; sample i uses seed base+i")
     ap.add_argument("--translator-pairs", type=int, default=None, metavar="N",
                     help="ENGINE-FREE: emit N verified gsl-ser/v1 translator pairs following "
                          "the DOMAIN_MIX table (paraphrased + groundedness re-checked) "
                          "to --pairs-out, then exit (no libchudware needed).")
-    ap.add_argument("--pairs-out", type=str, default="corpora/translator_pairs.jsonl",
+    ap.add_argument("--pairs-out", type=str, default="testdata/corpora/translator_pairs.jsonl",
                     help="output JSONL for --translator-pairs")
     args = ap.parse_args(argv)
 

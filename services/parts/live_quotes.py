@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import math
 from pathlib import Path
 import secrets
 import threading
@@ -64,8 +65,13 @@ def offer_live(packet, category, params):
                 if (exported.get("ok") is not False and exported.get("expected_solids") == 1
                         and all(stages.get(k, {}).get("status") == "passed" for k in checks)
                         and mesh.is_file() and 84 < mesh.stat().st_size <= _MAX_FILE):
-                    spec["files"]["stl"] = (mesh, sha256(_drawing(mesh)).digest())
-            except (OSError, RuntimeError, ValueError):
+                    # Calloy's reported volume is checked against the engine's solid.
+                    volume = core_bridge.call("eval_mass", {"doc_id": params["doc_id"]}).get("volume_mm3")
+                    if (isinstance(volume, (int, float)) and not isinstance(volume, bool)
+                            and math.isfinite(volume) and volume > 0):
+                        spec["stl_volume_cm3"] = volume / 1000
+                        spec["files"]["stl"] = (mesh, sha256(_drawing(mesh)).digest())
+            except (OSError, RuntimeError, ValueError, AttributeError):
                 pass  # A STEP estimate can still be available.
         if metal and "stl" in spec["files"]:
             spec["metal"] = True

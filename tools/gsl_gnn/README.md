@@ -22,7 +22,7 @@ needs only numpy.
 
 ## Retraining
 
-1. Generate a corpus with the live engine (see `corpora/gsl_dataset/README.md` for
+1. Generate a corpus with the live engine (see `testdata/corpora/gsl_dataset/README.md` for
    the layout; the corpus is a regenerable artifact and is not committed):
 
    ```
@@ -33,7 +33,7 @@ needs only numpy.
    then train:
 
    ```
-   python3 tools/gsl_gnn/train_ranker.py --data corpora/gsl_dataset \
+   python3 tools/gsl_gnn/train_ranker.py --data testdata/corpora/gsl_dataset \
        --epochs 50 --hidden 64 --lr 1e-3 --seed 42 \
        --out tools/gsl_gnn/ranker_weights.json
    ```

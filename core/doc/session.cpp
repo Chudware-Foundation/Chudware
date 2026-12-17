@@ -63,13 +63,7 @@
 
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
-#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
-#include <BRepBuilderAPI_MakeWire.hxx>
-#include <GC_MakeArcOfCircle.hxx>
-#include <GeomAPI_Interpolate.hxx>
-#include <Geom_BSplineCurve.hxx>
-#include <TColgp_HArray1OfPnt.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -134,7 +128,6 @@
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <Geom_Surface.hxx>
-#include <gp_Circ.hxx>
 #include <gp_Pnt2d.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Wire.hxx>  // section_props stores closed section loops by value
@@ -11191,6 +11184,19 @@ json doc_live_source(const std::string& doc_id) {
                                : std::string()}};
 }
 
+bool doc_live_part_shapes(const std::string& doc_id, long revision,
+                          std::vector<TopoDS_Shape>& shapes, json& owners) {
+    DocLock lk;
+    if (!pin_session(doc_id)) return false;
+    Session& s = lk.acquire(doc_id);
+    if (s.is_assembly() || s.revision != revision) return false;
+    const CompileResult& r = ensure_compiled(s);
+    if (!r.ok || s.revision != revision) return false;
+    shapes = r.shapes;
+    owners = r.owner_map;
+    return true;
+}
+
 template<class Visit>
 static void visit_open_by_path(const std::string& path, const std::string& exclude, Visit&& visit) {
     if (path.empty()) return;
@@ -21559,7 +21565,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         if (add_fids.count(st.id) || has_bodies) { base_fid = st.id; break; }
     }
 
-    struct Sample { gp_Pnt p; bool supported; };
+    struct Sample { gp_Pnt p; bool supported; gp_Dir n; };
     // Sample face `f` on an n x n UV grid; `supported` = p + probe * outward normal lies
     // INSIDE one of the rest-of-part solids. A point whose inner side (p - probe * normal) is
     // not in the feature's KEPT material is skipped: a later cut or shell removed the
@@ -21650,6 +21656,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         const int count = n * n;
         std::vector<signed char> state(count, -1);
         std::vector<gp_Pnt> where(count);
+        std::vector<gp_Dir> normal(count);
         std::atomic<int> first_failure{count};
         const bool reversed = f.Orientation() == TopAbs_REVERSED;
         chudware::pool::shared().parallel_for(n, [&](int i) {
@@ -21670,6 +21677,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     state[index] = 0;
                     if (!ts.kept.inside_any(p.Translated(-step))) continue;
                     where[index] = p;
+                    normal[index] = nrm;
                     state[index] = ts.rest.inside_any(p.Translated(step)) ? 2 : 1;
                 }
             } catch (const Standard_Failure&) {
@@ -21685,7 +21693,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         for (int k = 0; k < stop; ++k) {
             if (state[k] < 0) continue;
             ++*in_face;
-            if (state[k] > 0) pts.push_back({where[k], state[k] == 2});
+            if (state[k] > 0) pts.push_back({where[k], state[k] == 2, normal[k]});
         }
         return pts;
     };
@@ -21932,6 +21940,11 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
             // A feature sunk INTO the part (a post set through a plate and flush with its far
             // side) has no seated foot: its best-backed face is a side wall, of which only
             // the buried band is backed. It is held all round, not hanging.
+            // A feature that continues the part in its own plane (a motor pad on an arm plate,
+            // a clevis cheek on a web, each as thick as what it joins) has no foot either: it
+            // is joined along a side wall over its whole length along that wall, and the part
+            // ends flush with both of its caps there. A rib resting on a plate is joined over
+            // its whole width too, but the plate runs on past its ends.
             const auto embedded = [&] {
                 struct Side { int kind; gp_Dir dir; const FaceSupport* fs; };  // 0 plane, 1 cylinder
                 std::vector<Side> sides;
@@ -21978,6 +21991,32 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     if (!(hi > lo)) continue;
                     // A slice of the prism every wall of which is backed by the part.
                     constexpr int kSlices = 36;
+                    // Joined in plane: every slice holds joined wall, and the part behind
+                    // the joint ends flush with the feature's caps at both ends.
+                    std::vector<char> joined(kSlices, 0);
+                    std::size_t joint = 0, flush = 0;
+                    try {
+                        Classify& rest_cls = samplers.mine().rest;
+                        const gp_Vec along(axis);
+                        const double margin = (hi - lo) / kSlices + 2.0 * probe;
+                        for (const FaceSupport* wall : walls)
+                            for (const Sample& sm : fine.at(wall)) {
+                                if (!sm.supported) continue;
+                                const double h = gp_Vec(sm.p.XYZ()).Dot(along);
+                                joined[std::min(kSlices - 1,
+                                                int((h - lo) / (hi - lo) * kSlices))] = 1;
+                                ++joint;
+                                const gp_Pnt behind = sm.p.Translated(gp_Vec(sm.n) * probe);
+                                if (!rest_cls.inside_any(behind.Translated(along * (hi - h + margin))) &&
+                                    !rest_cls.inside_any(behind.Translated(along * (lo - h - margin))))
+                                    ++flush;
+                            }
+                    } catch (const Standard_Failure&) {
+                        joint = 0;
+                    }
+                    if (joint > 0 && 2 * flush >= joint &&
+                        std::all_of(joined.begin(), joined.end(), [](char f) { return f != 0; }))
+                        return true;
                     for (int k = 0; k < kSlices; ++k) {
                         const bool held = std::all_of(stations.begin(), stations.end(),
                             [&](const auto& wall) {
@@ -24836,13 +24875,21 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json saved_doc = snapshot.doc;
     const std::string old_base = snapshot.is_assembly() ? component_source_base(snapshot) : std::string();
     json recovery_source_revisions = json::array();
+    // A rooted (hosted cell) snapshot written outside the workspace, in the daemon's private
+    // autosave directory, cannot hold workspace references relative to itself: it keeps the
+    // authored references, and recovery reopens it bound to the original path, whose folder
+    // they are relative to. Its build caches are keyed to the snapshot's folder, so they are
+    // not written; recovery solves again.
+    const auto target_dir = std::filesystem::absolute(std::filesystem::u8path(target)).parent_path();
+    const bool keep_authored_refs = snapshot.is_assembly() && native_policy::rooted() &&
+                                    !native_policy::inside_root(native_policy::path_utf8(target_dir));
     if (snapshot.is_assembly()) {
         // Recovery files move between tiers; references must not depend on the
         // transient snapshot directory.
-        if (native_policy::rooted())
-            rebase_component_paths(saved_doc, std::filesystem::u8path(old_base),
-                                   std::filesystem::absolute(std::filesystem::u8path(target)).parent_path());
-        else
+        if (native_policy::rooted()) {
+            if (!keep_authored_refs)
+                rebase_component_paths(saved_doc, std::filesystem::u8path(old_base), target_dir);
+        } else
             absolutize_component_paths(saved_doc, std::filesystem::u8path(old_base));
         const auto captured = AssemblySourceScope::current();
         if (captured) {
@@ -24859,6 +24906,10 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     if (empty_geometry && !current_build) {
         cache_diag["skipped_reason"] = "empty_geometry";
+    } else if (keep_authored_refs) {
+        for (const char* name : kBuildStateCaches) snapshot.extra_entries.erase(name);
+        snapshot.extra_entries.erase("geometry.step");
+        cache_diag["skipped_reason"] = "outside_workspace";
     } else if (!snapshot.is_assembly() ||
         (snapshot.asm_result && snapshot.cache_trust != "unverified" &&
          asm_live_fingerprints_match(snapshot.doc, old_base, snapshot.asm_sources))) {
@@ -26809,6 +26860,9 @@ json doc_sketch_drag_commit(const std::string& doc_id, const std::string& sketch
     // Build one sketch_edit_entity op per entity (patch minus "type").
     json ops = json::array();
     for (auto it = coords.begin(); it != coords.end(); ++it) {
+        // Equation curves have no movable coordinates. Their display samples
+        // are derived and are never fields of a sketch_edit_entity patch.
+        if (it.value().value("type", std::string()) == "eq_curve") continue;
         json patch = json::object();
         for (auto kit = it.value().begin(); kit != it.value().end(); ++kit)
             if (kit.key() != "type") patch[kit.key()] = kit.value();
@@ -26943,6 +26997,9 @@ json doc_sketch_exit(const std::string& doc_id, const std::string& sketch_fid,
                 std::string eid = ent["id"].get<std::string>();
                 if (!coords.contains(eid)) continue;
                 const json& c = coords[eid];
+                // Finishing an unmodified equation must not store its samples
+                // or create a spurious revision and undo step.
+                if (c.value("type", std::string()) == "eq_curve") continue;
                 for (auto kit = c.begin(); kit != c.end(); ++kit) {
                     if (kit.key() == "type") continue;
                     if (!ent.contains(kit.key()) || ent[kit.key()] != kit.value()) {
@@ -26964,300 +27021,6 @@ json doc_sketch_exit(const std::string& doc_id, const std::string& sketch_fid,
 }
 
 namespace {
-
-// ---- doc_sketch_regions support (port of sketch.py compute_regions descriptors) ----
-// Loop detection mirrors geom/profile.cpp; here we also build region DESCRIPTORS
-// (centroid/area from the OCCT face surface properties, outer/holes polylines, depth/
-// is_material) and return EVERY loop as a region (material + void), sorted by centroid.
-
-struct RegEdge {
-    TopoDS_Edge edge;
-    Eigen::Vector2d p_start, p_end;
-    bool closed = false;
-    // densely sampled 2D polyline of the edge (for outer/holes overlay), start..end.
-    std::vector<Eigen::Vector2d> samples;
-    // Exact full-circle params (type=="circle"). Nesting uses these for area /
-    // containment so concentric washers classify without sample-ring centroid
-    // ambiguity (both centroids at the shared centre → ray-cast fails).
-    bool is_circle = false;
-    Eigen::Vector2d circle_center{0, 0};
-    double circle_radius = 0.0;
-};
-
-constexpr double kRegEps = 1e-6;
-
-bool reg_near(const Eigen::Vector2d& a, const Eigen::Vector2d& b) {
-    return std::abs(a.x() - b.x()) < kRegEps && std::abs(a.y() - b.y()) < kRegEps;
-}
-
-gp_Pnt reg_lift(const chudware::geom::SketchPlane& pl, const Eigen::Vector2d& uv) {
-    Eigen::Vector3d w = pl.lift(uv);
-    return gp_Pnt(w.x(), w.y(), w.z());
-}
-
-bool reg_build_edge(const json& ent, const chudware::geom::SketchPlane& pl, RegEdge& out) {
-    if (!ent.is_object() || !ent.contains("type")) return false;
-    if (ent.value("construction", false)) return false;
-    const std::string t = ent["type"];
-    try {
-        if (t == "line") {
-            Eigen::Vector2d a(ent["p1"][0], ent["p1"][1]), b(ent["p2"][0], ent["p2"][1]);
-            if (reg_near(a, b)) return false;
-            BRepBuilderAPI_MakeEdge mk(reg_lift(pl, a), reg_lift(pl, b));
-            if (!mk.IsDone()) return false;
-            out.edge = mk.Edge(); out.p_start = a; out.p_end = b; out.closed = false;
-            out.samples = {a, b};
-            return true;
-        }
-        if (t == "circle") {
-            Eigen::Vector2d c(ent["center"][0], ent["center"][1]);
-            double r = ent["radius"];
-            if (r <= kRegEps) return false;
-            gp_Ax2 ax(reg_lift(pl, c), gp_Dir(pl.normal.x(), pl.normal.y(), pl.normal.z()),
-                      gp_Dir(pl.uAxis.x(), pl.uAxis.y(), pl.uAxis.z()));
-            BRepBuilderAPI_MakeEdge mk(gp_Circ(ax, r));
-            if (!mk.IsDone()) return false;
-            out.edge = mk.Edge(); out.p_start = c; out.p_end = c; out.closed = true;
-            out.is_circle = true;
-            out.circle_center = c;
-            out.circle_radius = r;
-            int n = 64;
-            for (int i = 0; i < n; ++i) {
-                double a = 2.0 * M_PI * i / n;
-                out.samples.emplace_back(c.x() + r * std::cos(a), c.y() + r * std::sin(a));
-            }
-            return true;
-        }
-        if (t == "arc") {
-            Eigen::Vector2d c(ent["center"][0], ent["center"][1]);
-            double r = ent["radius"];
-            const double sa = ent["start"], ea = ent["end"];  // degrees
-            if (r <= kRegEps || std::abs(ea - sa) < 1e-9) return false;
-            const bool ccw = ent.value("ccw", true);
-            const double a0 = sa * M_PI / 180.0, a1 = ea * M_PI / 180.0;
-            double sweep = a1 - a0;
-            if (ccw) {
-                while (sweep <= 0.0) sweep += 2.0 * M_PI;
-            } else {
-                while (sweep >= 0.0) sweep -= 2.0 * M_PI;
-            }
-            auto on = [&](double a) {
-                return Eigen::Vector2d(c.x() + r * std::cos(a), c.y() + r * std::sin(a));
-            };
-            const Eigen::Vector2d ps = on(a0), pe = on(a1), pm = on(a0 + 0.5 * sweep);
-            GC_MakeArcOfCircle mkarc(reg_lift(pl, ps), reg_lift(pl, pm), reg_lift(pl, pe));
-            if (!mkarc.IsDone()) return false;
-            BRepBuilderAPI_MakeEdge mk(mkarc.Value());
-            if (!mk.IsDone()) return false;
-            out.edge = mk.Edge(); out.p_start = ps; out.p_end = pe; out.closed = false;
-            int n = 16;
-            for (int i = 0; i <= n; ++i) {
-                out.samples.push_back(on(a0 + sweep * i / n));
-            }
-            return true;
-        }
-        if (t == "spline" || t == "style_spline") {
-            if (!ent.contains("points") || !ent["points"].is_array()) return false;
-            std::vector<Eigen::Vector2d> pts;
-            for (const json& q : ent["points"]) {
-                if (!q.is_array() || q.size() < 2) continue;
-                Eigen::Vector2d p(q[0].get<double>(), q[1].get<double>());
-                if (!pts.empty() && reg_near(pts.back(), p)) continue;
-                pts.push_back(p);
-            }
-            if (pts.size() < 2) return false;
-            const bool self_closed = pts.size() >= 4 && reg_near(pts.front(), pts.back());
-            if (self_closed) pts.pop_back();
-            const int n = static_cast<int>(pts.size());
-            Handle(TColgp_HArray1OfPnt) arr = new TColgp_HArray1OfPnt(1, n);
-            for (int i = 0; i < n; ++i) arr->SetValue(i + 1, reg_lift(pl, pts[i]));
-            GeomAPI_Interpolate interp(
-                arr, self_closed ? Standard_True : Standard_False, 1.0e-6);
-            interp.Perform();
-            if (!interp.IsDone() || interp.Curve().IsNull()) return false;
-            BRepBuilderAPI_MakeEdge mk(interp.Curve());
-            if (!mk.IsDone()) return false;
-            out.edge = mk.Edge();
-            out.p_start = pts.front();
-            out.p_end = self_closed ? pts.front() : pts.back();
-            out.closed = self_closed;
-            out.samples = pts;
-            return true;
-        }
-    } catch (...) { return false; }
-    return false;
-}
-
-struct RegLoop {
-    std::vector<TopoDS_Edge> edges;
-    std::vector<Eigen::Vector2d> poly;  // ordered loop polyline (2D, for containment + overlay)
-    // Exact circle params when this loop is a single full-circle edge (washer nesting).
-    bool is_circle = false;
-    Eigen::Vector2d circle_center{0, 0};
-    double circle_radius = 0.0;
-};
-
-double reg_signed_area(const std::vector<Eigen::Vector2d>& p) {
-    const size_t n = p.size();
-    if (n < 3) return 0.0;
-    double a = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const Eigen::Vector2d& p0 = p[i];
-        const Eigen::Vector2d& p1 = p[(i + 1) % n];
-        a += p0.x() * p1.y() - p1.x() * p0.y();
-    }
-    return 0.5 * a;
-}
-
-Eigen::Vector2d reg_poly_centroid(const std::vector<Eigen::Vector2d>& p) {
-    const size_t n = p.size();
-    Eigen::Vector2d mean(0, 0);
-    for (const auto& q : p) mean += q;
-    if (n) mean /= double(n);
-    double a = reg_signed_area(p);
-    if (n < 3 || std::abs(a) < 1e-12) return mean;
-    double cx = 0, cy = 0;
-    for (size_t i = 0; i < n; ++i) {
-        const Eigen::Vector2d& p0 = p[i];
-        const Eigen::Vector2d& p1 = p[(i + 1) % n];
-        double cross = p0.x() * p1.y() - p1.x() * p0.y();
-        cx += (p0.x() + p1.x()) * cross;
-        cy += (p0.y() + p1.y()) * cross;
-    }
-    return {cx / (6.0 * a), cy / (6.0 * a)};
-}
-
-bool reg_point_in_poly(const Eigen::Vector2d& pt, const std::vector<Eigen::Vector2d>& poly) {
-    const size_t n = poly.size();
-    if (n < 3) return false;
-    bool inside = false;
-    size_t j = n - 1;
-    for (size_t i = 0; i < n; ++i) {
-        double xi = poly[i].x(), yi = poly[i].y(), xj = poly[j].x(), yj = poly[j].y();
-        if (((yi > pt.y()) != (yj > pt.y())) &&
-            (pt.x() < (xj - xi) * (pt.y() - yi) / (yj - yi + 1e-30) + xi))
-            inside = !inside;
-        j = i;
-    }
-    return inside;
-}
-
-// Loop area for nesting: exact pi r^2 for full circles, shoelace otherwise.
-double reg_loop_area(const RegLoop& lp) {
-    if (lp.is_circle && lp.circle_radius > kRegEps)
-        return M_PI * lp.circle_radius * lp.circle_radius;
-    return std::abs(reg_signed_area(lp.poly));
-}
-
-// Representative interior point: circle centre, else polygon centroid.
-Eigen::Vector2d reg_loop_centroid(const RegLoop& lp) {
-    if (lp.is_circle) return lp.circle_center;
-    return reg_poly_centroid(lp.poly);
-}
-
-// Does loop `outer` strictly contain the representative point of `inner`?
-// Circle-in-circle uses radii (inner fully inside outer when |c_i - c_o| + r_i < r_o).
-// Mixed/poly cases fall back to point-in-poly — mirrors geom/profile.cpp::loop_contains.
-bool reg_loop_contains(const RegLoop& outer, const RegLoop& inner) {
-    if (outer.is_circle && outer.circle_radius > kRegEps) {
-        if (inner.is_circle && inner.circle_radius > kRegEps) {
-            const double dx = inner.circle_center.x() - outer.circle_center.x();
-            const double dy = inner.circle_center.y() - outer.circle_center.y();
-            const double d = std::sqrt(dx * dx + dy * dy);
-            // Strict containment: inner disc fully inside outer (positive wall thickness).
-            return d + inner.circle_radius < outer.circle_radius - kRegEps;
-        }
-        const Eigen::Vector2d c = reg_loop_centroid(inner);
-        const double dx = c.x() - outer.circle_center.x();
-        const double dy = c.y() - outer.circle_center.y();
-        return (dx * dx + dy * dy) < outer.circle_radius * outer.circle_radius;
-    }
-    return reg_point_in_poly(reg_loop_centroid(inner), outer.poly);
-}
-
-std::vector<RegLoop> reg_detect_loops(const std::vector<RegEdge>& edges) {
-    std::vector<RegLoop> loops;
-    const size_t n = edges.size();
-    std::vector<bool> used(n, false);
-    for (size_t i = 0; i < n; ++i) {
-        if (!edges[i].closed) continue;
-        used[i] = true;
-        RegLoop lp;
-        lp.edges.push_back(edges[i].edge);
-        lp.poly = edges[i].samples;
-        if (edges[i].is_circle) {
-            lp.is_circle = true;
-            lp.circle_center = edges[i].circle_center;
-            lp.circle_radius = edges[i].circle_radius;
-        }
-        loops.push_back(std::move(lp));
-    }
-    for (size_t start = 0; start < n; ++start) {
-        if (used[start]) continue;
-        struct Step { size_t idx; bool rev; };
-        std::vector<Step> chain{{start, false}};
-        used[start] = true;
-        const Eigen::Vector2d head = edges[start].p_start;
-        Eigen::Vector2d tip = edges[start].p_end;
-        bool closed = false;
-        while (true) {
-            long found = -1; bool frev = false;
-            for (size_t j = 0; j < n; ++j) {
-                if (used[j]) continue;
-                if (reg_near(edges[j].p_start, tip)) { found = (long)j; frev = false; break; }
-                if (reg_near(edges[j].p_end, tip)) { found = (long)j; frev = true; break; }
-            }
-            if (found < 0) break;
-            chain.push_back({(size_t)found, frev});
-            used[found] = true;
-            tip = frev ? edges[found].p_start : edges[found].p_end;
-            if (reg_near(tip, head)) { closed = true; break; }
-        }
-        if (!closed) continue;
-        RegLoop lp;
-        for (const Step& st : chain) {
-            TopoDS_Edge e = edges[st.idx].edge;
-            if (st.rev) e = TopoDS::Edge(e.Reversed());
-            lp.edges.push_back(e);
-            // polyline: edge samples in walk direction, excluding the duplicated joint.
-            std::vector<Eigen::Vector2d> seg = edges[st.idx].samples;
-            if (st.rev) std::reverse(seg.begin(), seg.end());
-            for (size_t k = 0; k + 1 < seg.size(); ++k) lp.poly.push_back(seg[k]);
-        }
-        loops.push_back(std::move(lp));
-    }
-    return loops;
-}
-
-TopoDS_Wire reg_make_wire(const std::vector<TopoDS_Edge>& edges) {
-    BRepBuilderAPI_MakeWire mk;
-    for (const TopoDS_Edge& e : edges) mk.Add(e);
-    if (!mk.IsDone()) return TopoDS_Wire();
-    return mk.Wire();
-}
-
-// CCW-orient a loop's edges (matching _orient_ccw); reverse if signed area < 0.
-std::vector<TopoDS_Edge> reg_orient_ccw(const RegLoop& lp) {
-    if (reg_signed_area(lp.poly) >= 0.0) return lp.edges;
-    std::vector<TopoDS_Edge> out;
-    for (auto it = lp.edges.rbegin(); it != lp.edges.rend(); ++it)
-        out.push_back(TopoDS::Edge(it->Reversed()));
-    return out;
-}
-
-// Build a region face = outer loop minus its direct child (hole) loops.
-TopoDS_Face reg_region_face(const RegLoop& outer, const std::vector<const RegLoop*>& holes) {
-    TopoDS_Wire ow = reg_make_wire(reg_orient_ccw(outer));
-    if (ow.IsNull()) return TopoDS_Face();
-    BRepBuilderAPI_MakeFace mf(ow, true);
-    for (const RegLoop* h : holes) {
-        TopoDS_Wire hw = reg_make_wire(reg_orient_ccw(*h));
-        if (hw.IsNull()) continue;
-        mf.Add(TopoDS::Wire(hw.Reversed()));
-    }
-    if (!mf.IsDone()) return TopoDS_Face();
-    return mf.Face();
-}
 
 // (area_or_len, centroid[u,v]) from a face's surface properties, centroid projected
 // into the plane's local frame (sketch.py _region_descriptor).
@@ -27329,81 +27092,34 @@ json sketch_regions_locked(Session& s, const std::string& sketch_fid) {
     SolveActive packed = solve_active(s, feat, std::nullopt);
     const json& solved = packed.entity_map;  // id -> coord dict
 
-    // Build region edges from non-construction solved entities.
-    std::vector<RegEdge> edges;
-    for (auto it = solved.begin(); it != solved.end(); ++it) {
-        RegEdge re;
-        // re-attach type from the entity record (solve output carries the params).
-        json ent = it.value();
-        if (!ent.contains("type")) {
-            // recover type from the stored params
-            json params = sketch_params(feat);
-            if (params.contains("entities") && params["entities"].is_array())
-                for (const json& e : params["entities"])
-                    if (e.is_object() && e.value("id", std::string()) == it.key()) {
-                        if (e.contains("type")) ent["type"] = e["type"];
-                        if (e.contains("construction")) ent["construction"] = e["construction"];
-                        break;
-                    }
-        }
-        if (reg_build_edge(ent, plane, re)) edges.push_back(std::move(re));
-    }
-
-    std::vector<RegLoop> loops = reg_detect_loops(edges);
-    const size_t n = loops.size();
-
-    std::vector<double> areas(n);
-    std::vector<int> depth(n, 0), parent(n, -1);
-    for (size_t i = 0; i < n; ++i) areas[i] = reg_loop_area(loops[i]);
-    for (size_t i = 0; i < n; ++i) {
-        double best_area = 0.0; int best = -1;
-        for (size_t j = 0; j < n; ++j) {
-            if (i == j || areas[j] <= areas[i]) continue;
-            if (reg_loop_contains(loops[j], loops[i])) {
-                depth[i]++;
-                if (best < 0 || areas[j] < best_area) { best_area = areas[j]; best = (int)j; }
-            }
-        }
-        parent[i] = best;
-    }
-    std::vector<std::vector<int>> children(n);
-    for (size_t i = 0; i < n; ++i)
-        if (parent[i] >= 0) children[parent[i]].push_back((int)i);
-
-    // Region descriptors (every loop, material + void). Paired with their face.
-    struct Reg { json desc; };
-    std::vector<Reg> regs;
-    for (size_t i = 0; i < n; ++i) {
-        std::vector<const RegLoop*> holes;
-        for (int c : children[i]) holes.push_back(&loops[c]);
-        TopoDS_Face face = reg_region_face(loops[i], holes);
-        if (face.IsNull()) continue;
+    // Use the same loops, holes and faces that resolve_profile_faces extrudes.
+    // Sampling a second set of edges here used to hide slots and change splines.
+    std::vector<chudware::geom::SketchRegionContours> contours;
+    const auto faces = chudware::geom::all_region_faces_from_solved_sketch(solved, plane, &contours);
+    json regions = json::array();
+    for (size_t i = 0; i < faces.size(); ++i) {
+        const auto& outline = contours[i];
         double area, cu, cv;
-        reg_face_descriptor(face, plane, area, cu, cv);
+        reg_face_descriptor(faces[i], plane, area, cu, cv);
+        json holes = json::array();
+        for (const auto& hole : outline.holes) holes.push_back(poly_to_json(hole));
         json desc;
         desc["centroid"] = json::array({cu, cv});
         desc["area"] = area;
-        desc["depth"] = depth[i];
-        desc["is_material"] = (depth[i] % 2 == 0);
-        desc["outer"] = poly_to_json(loops[i].poly);
-        json holes_j = json::array();
-        for (int c : children[i]) holes_j.push_back(poly_to_json(loops[c].poly));
-        desc["holes"] = holes_j;
-        desc["tris"] = reg_region_triangles_2d(face, plane);
-        regs.push_back({std::move(desc)});
+        desc["depth"] = outline.depth;
+        desc["is_material"] = (outline.depth % 2 == 0);
+        desc["outer"] = poly_to_json(outline.outer);
+        desc["holes"] = std::move(holes);
+        desc["tris"] = reg_region_triangles_2d(faces[i], plane);
+        regions.push_back(std::move(desc));
     }
 
-    // Sort by centroid (u, then v) for stable indices; stamp index.
-    std::sort(regs.begin(), regs.end(), [](const Reg& a, const Reg& b) {
-        double au = a.desc["centroid"][0], bu = b.desc["centroid"][0];
-        if (au != bu) return au < bu;
-        return double(a.desc["centroid"][1]) < double(b.desc["centroid"][1]);
+    // Match the profile selector's area tie-break for concentric loops.
+    std::sort(regions.begin(), regions.end(), [](const json& a, const json& b) {
+        if (a["centroid"] != b["centroid"]) return a["centroid"] < b["centroid"];
+        return a["area"] < b["area"];
     });
-    json regions = json::array();
-    for (size_t i = 0; i < regs.size(); ++i) {
-        regs[i].desc["index"] = (int)i;
-        regions.push_back(regs[i].desc);
-    }
+    for (size_t i = 0; i < regions.size(); ++i) regions[i]["index"] = (int)i;
 
     // bbox_diag: span of all outer coords * sqrt(2), floored (session.py sketch_regions).
     std::vector<double> coords;
@@ -27420,7 +27136,7 @@ json sketch_regions_locked(Session& s, const std::string& sketch_fid) {
     json out;
     out["plane_frame"] = plane_frame(plane);
     out["bbox_diag"] = diag;
-    out["regions"] = regions;
+    out["regions"] = std::move(regions);
     return out;
 }
 

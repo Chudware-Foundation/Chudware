@@ -79,6 +79,7 @@ class Settings:
     )
     # Concurrent /engine websockets. The client opens one and reconnects on drop;
     # more than one covers a reconnect overlapping its predecessor and extra tabs.
+    # At the cap a newcomer evicts the least recently active bridge (engine_bridge.py).
     max_engine_bridges: int = field(
         default_factory=lambda: _env_int("CHUDWARE_WEB_MAX_ENGINE_BRIDGES", 4)
     )

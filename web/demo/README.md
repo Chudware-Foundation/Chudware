@@ -21,14 +21,25 @@ stranger.
 * **Queue.** At most 3 sessions run at once; everyone else waits in a FIFO queue with a
   waiting page (position, estimated wait, automatic hand-over to the app).
 * **Sessions.** No total time limit: a session in use runs indefinitely. After 15 minutes
-  idle its container stops ("sleeps") and frees the slot; the app shows a banner 5 minutes
-  before that, with a *download your work* action. Sleeping never deletes files.
+  idle its container stops ("sleeps") and frees the slot. Activity is the visitor's proxied
+  requests, input the app reports with `POST /demo/touch` (orbiting, typing a prompt), and
+  the in-app agent's model calls through the AI lane: a running agent turn keeps the
+  session awake for up to `AGENT_KEEPALIVE_SECONDS` (4 h) after the visitor was last active.
+  In the last `WARN_SECONDS` before a sleep the app shows a "Still there?" strip with
+  Keep working and Download your work; after the sleep it shows a "workspace asleep" panel
+  (saying why, from `note`) with a link to resume. Sleeping never deletes files.
 * **Workspaces.** Each visitor's `/work` and `/data` are a persistent directory on disk
   (`<state dir>/workspaces/<sid>/`), bind-mounted into their container. The same cookie
   resumes the same workspace in a fresh container, across sleeps, restarts and upgrades.
   Per-workspace cap 1 GiB (over it the workspace is slept, not deleted) and a 20 GiB total
   cap on brand-new workspaces (returning ones always reopen); see `config.example.env`.
-  Only the visitor (`POST /demo/workspace/delete`) or the admin can ever delete one.
+  Only the visitor (`POST /demo/workspace/delete`) or the admin can ever delete one, and
+  there is no automatic expiry: files are kept until then.
+* **Moving a workspace.** `POST /demo/workspace/link` (the waiting page's *Open in another
+  browser*) returns a signed transfer token valid 24 h; opening `/#claim=<token>` in another
+  browser posts it to `/demo/workspace/claim`, which sets that browser's cookie to the same
+  workspace. The token travels in the URL fragment, so it never reaches a server log. The
+  admin page can mint the same link for any workspace (`POST /admin/api/workspace/link`).
 * **Isolation.** Every session is its own rootless podman container running as a dedicated
   host user whose network egress is firewalled away from the LAN/tailnet (below).
 * **AI.** Free OpenRouter models plus Claude Opus/Sonnet/Haiku 5.5 on the owner's Claude API
@@ -45,12 +56,12 @@ stranger.
 | | |
 |---|---|
 | Join | Explicit button on `/` (`POST /demo/join`); crawlers and link previews never take a slot. |
-| One per client | At most one active-or-queued entry per client address (IPv6 clients share a /64). The address is `CF-Connecting-IP`, trusted **only** from a loopback peer (the listener is loopback behind cloudflared). |
+| One per client | At most one active-or-queued entry per client address (IPv6 clients share a /64). The address is `CF-Connecting-IP`, trusted **only** from a loopback peer (the listener is loopback behind cloudflared). A second browser on the same network is refused with `409 ip_limit`; the waiting page then says the demo is already open in another browser and offers *Close the other session and start here*, which is `POST /demo/join?takeover=1`: the holder's entry sleeps (or leaves the queue) with note `taken_over`, its workspace kept, and the caller joins. The join rate limit still applies. |
 | Abuse limits | Queue max 30; max 6 joins per client per 10 minutes. |
 | Holding a place | A queued visitor must keep asking `GET /demo/status`; an entry not polled for 60 s is dropped. The waiting page keeps one long-poll (`?wait=20`) in flight, which is not a timer, so a background tab whose timers the browser throttles keeps its place. |
 | Admission | When a slot frees, the head is admitted: container started, `/healthz` awaited (90 s) → `active`; on failure the entry ends as `start_failed`, everything is cleaned up and the next visitor is admitted. |
 | Capacity guard | Admission is refused while host `MemAvailable` < 4 GiB or free disk on podman's storage < 3 GiB (sessions still *starting* count 1 GiB each against the floor). The visitor stays queued with `note: "capacity"`; an unreadable probe fails closed. |
-| Activity | Proxied HTTP requests and client-to-server WebSocket frames count; `/healthz`, `/demo/status` polls and pings do not. Any periodic background traffic from the app therefore keeps a session from idling. There is no other time limit. |
+| Activity | Proxied HTTP requests and client-to-server WebSocket frames count; `/healthz`, `GET /workspace/list` (the app's file explorer re-lists open folders on its own every few seconds), `/demo/status` polls and pings do not. Any periodic background traffic from the app therefore keeps a session from idling. There is no other time limit. |
 | Sleep | Checked every second. Idle/ended/quota-exceeded sessions lose their container and become `sleeping` (workspace on disk, resumable). Every 15 s the front door also reconciles with podman: a session whose container died sleeps as `container_exited`, and any untracked `chudware-demo-*` container is removed. Workspace sizes are re-checked every 60 s against the 1 GiB cap. |
 | Graceful stop | `systemctl stop` sleeps every session (so no container outlives its reaper); workspaces stay on disk. |
 | Crash / SIGKILL | On the next start, labelled running containers whose labels are complete, whose host directory exists and that pass a health probe are **adopted** (usage counters restored from the workspace); everything else is removed. Adoption requires a persistent `CHUDWARE_DEMO_COOKIE_KEY` (otherwise nobody could reclaim a session, so containers are removed — their workspaces still survive as sleeping). |
@@ -58,8 +69,15 @@ stranger.
 ## HTTP surface
 
 Own routes: `GET /`, `GET /demo/status`, `POST /demo/join`, `POST /demo/end`,
-`POST /demo/workspace/delete`, `GET /demo/health`, `GET /demo/static/{waiting,admin}.{js,css}`,
+`POST /demo/workspace/delete`, `GET /demo/health`, `GET /demo/static/{waiting,admin}.{js,css}`
+(also as `/admin/static/…`, so the admin page's assets are same-origin on chudware.com),
 and the admin surface below.
+
+Every response carries a CSP. The front door's pages allow only their own origin plus
+Cloudflare Web Analytics, which the edge injects into every HTML page: script-src
+`https://static.cloudflareinsights.com/beacon.min.js/` (a path prefix: that script, any
+version) and connect-src `https://cloudflareinsights.com`. The same two sources are added
+to the CSP of proxied app responses; nothing else of the inner policy changes.
 Proxied to an **admitted** visitor's container only: `/app`, `/app/*`, `/engine` (WebSocket),
 `/workspace/*`, `/files/*`, `/reveng/*`, `/healthz`. Everything else is a 404.
 
@@ -68,7 +86,7 @@ Proxied to an **admitted** visitor's container only: `/app`, `/app/*`, `/engine`
 ```json
 {"state":"queued|starting|active|sleeping|expired|none","position":int|null,"queue_length":int,
  "eta_seconds":int|null,"idle_expires_at":epoch|null,"hard_expires_at":null,"warn":bool,
- "note":null|"capacity"|"storage"|"idle"|"ended"|"quota_exceeded"|"queue_timeout"|"start_failed"|"container_exited"|"shutdown",
+ "note":null|"capacity"|"storage"|"idle"|"ended"|"admin_ended"|"taken_over"|"quota_exceeded"|"queue_timeout"|"start_failed"|"container_exited"|"shutdown",
  "active_sessions":int,"max_sessions":int,"free_ai_available":bool,"claude_available":bool,
  "has_workspace":bool,"workspace_bytes":int,"last_seen_at":epoch|null}
 ```
@@ -82,8 +100,10 @@ and neither the daily nor the monthly USD budget is spent), the workspace fields
 states `sleeping` (container stopped, files on disk; `POST /demo/join` resumes) and
 `none`, returned only to a caller without a valid cookie (an in-app caller whose session
 no longer exists gets `expired`). `?wait=N` (clamped to 25)
-holds the request until the state or position changes. `warn` is true when the idle
-deadline is ≤ 5 minutes away. `eta_seconds` is a rough estimate: current
+holds the request until the state or position changes. `idle_expires_at` includes the
+agent keepalive; `warn` is true when it is ≤ `WARN_SECONDS` (5 minutes) away.
+`POST /demo/touch` (same-origin, admitted session) records activity and returns the same
+document. `eta_seconds` is a rough estimate: current
 occupants free their slot at idle sleep; visitors ahead are assumed to hold one
 for the median of recent sessions (the idle timeout until there is history).
 

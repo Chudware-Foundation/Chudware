@@ -114,8 +114,10 @@ _READ_EXACT = {"hover", "cad_guide", "intake_status", "ecad_status", "cam_job_tr
 _RISK_OVERRIDES: dict[str, str] = {
     # nothing metered/spend today; add here when a paid-compute tool lands.
     # submit_bug_report writes one LOCAL markdown file (Documents/Chudware/
-    # Bug-Reports/) — the `submit_` prefix would auto-classify EXTERNAL
-    # (network egress), which offline/local-only policies would refuse.
+    # Bug-Reports/) and files it on GitHub only when credentials exist and no
+    # offline/compliance mode is on (bugreport_github skips the upload there) —
+    # the `submit_` prefix would auto-classify EXTERNAL (network egress), which
+    # offline/local-only policies would refuse outright.
     "submit_bug_report": RISK_WRITE,
     # box_sync uploads project files to Box.com — real network egress. The name
     # matches no external prefix/suffix, so the WRITE default would let

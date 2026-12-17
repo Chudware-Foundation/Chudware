@@ -270,15 +270,31 @@ def test_cnc_reject_zero_volume_and_wrong_quantity():
     calloy = ("part.stl · 5× VOLUME 6.00 cm³ CNC Machining Material 6061-T6 Aluminum "
               "Cleaning None Finish As-Machined Standard (±0.125mm) "
               "Calloy's estimate Total $45.00 Includes")
-    assert forms._calloy_result(calloy, 5)["unit_price"] == 9
+    assert forms._calloy_result(calloy, 5, 6.0)["unit_price"] == 9
     with pytest.raises(ValueError):
-        forms._calloy_result(calloy.replace("6.00", "0.00"), 5)
+        forms._calloy_result(calloy.replace("6.00", "0.00"), 5, 6.0)
     monte = "€197.99 total for 5 pcs Lead time ≈ 5 working days Total (all 5 pieces) €197.99 Estimated machining"
     single = "€178.87 total for 1 pcs Lead time ≈ 5 working days Total €178.87 Estimated machining"
     assert forms._monte_result(single, 1)["subtotal"] == 178.87
     assert forms._monte_result(monte, 5)["currency"] == "EUR"
     with pytest.raises(ValueError):
         forms._monte_result(monte, 1)
+
+
+@pytest.mark.parametrize("engine_cm3, accepted", [
+    (6.0, True), (6.1, True), (5.86, True),
+    (0.3661, False),   # 16.4 times the solid: a scaled mesh
+    (6000.0, False),   # cm³ mistaken for mm³
+    (7.0, False), (0.0, False)])
+def test_calloy_volume_matches_engine(engine_cm3, accepted):
+    calloy = ("part.stl · 5× VOLUME 6.00 cm³ CNC Machining Material 6061-T6 Aluminum "
+              "Cleaning None Finish As-Machined Standard (±0.125mm) "
+              "Calloy's estimate Total $45.00 Includes")
+    if accepted:
+        assert forms._calloy_result(calloy, 5, engine_cm3)["subtotal"] == 45
+    else:
+        with pytest.raises(ValueError):
+            forms._calloy_result(calloy, 5, engine_cm3)
 
 
 @pytest.mark.parametrize("value", ["$0.00", "$-5.50", "€10.00", "$1,20.00", "$4.20 plus tax", "$5"])
@@ -303,7 +319,12 @@ def test_mesh_uses_facet_checks_when_brep_round_trip_skipped(tmp_path, monkeypat
     stages = {"serialized_facet_collapse": {"status": "passed"},
               "source_solid_facet_incidence_and_orientation": {"status": "passed"}}
 
+    volume = {"volume_mm3": 6000.0}
+
     def export(method, params):
+        if method == "eval_mass":
+            assert params == {"doc_id": "example"}
+            return volume
         assert method == "export_file" and params["format"] == "stl"
         Path(params["path"]).write_bytes(b"0" * 684)
         return {"validated": False, "expected_solids": 1, "validation_stages": stages}
@@ -313,7 +334,12 @@ def test_mesh_uses_facet_checks_when_brep_round_trip_skipped(tmp_path, monkeypat
     assert "Calloy" in packet["live_consent"]
     jobs.offer_live(packet, "custom_fab.metal_printing", {"doc_id": "example"})
     spec = jobs._jobs[packet["live_token"]]["spec"]
-    assert spec["metal"] and set(spec["files"]) == {"stl"}
+    assert spec["metal"] and set(spec["files"]) == {"stl"} and spec["stl_volume_cm3"] == 6
+    # Without the engine's volume Calloy's figure cannot be checked, so no STL is sent.
+    volume["volume_mm3"] = None
+    jobs.offer_live(packet, "custom_fab.cnc_machining", {"doc_id": "example"})
+    assert "Calloy" not in packet["live_consent"]
+    volume["volume_mm3"] = 6000.0
     stages["serialized_facet_collapse"]["status"] = "failed"
     jobs.offer_live(packet, "custom_fab.cnc_machining", {"doc_id": "example"})
     assert "Calloy" not in packet["live_consent"]
@@ -324,8 +350,8 @@ def test_mesh_uses_facet_checks_when_brep_round_trip_skipped(tmp_path, monkeypat
 def test_dmls_rejects_hybrid_milling_price():
     quote = ("part.stl · 5× VOLUME 6.00 cm³ 3D Printing Material Stainless 316L (DMLS) "
              "Cleaning None Finish As-Printed Standard (±0.125mm) Calloy's estimate Total $829.23 Get")
-    assert forms._calloy_result(quote, 5, metal=True)["subtotal"] == 829.23
+    assert forms._calloy_result(quote, 5, 6.0, metal=True)["subtotal"] == 829.23
     with pytest.raises(ValueError):
-        forms._calloy_result(quote.replace("3D Printing", "2 processes CNC Mill 3D Print"), 5, metal=True)
+        forms._calloy_result(quote.replace("3D Printing", "2 processes CNC Mill 3D Print"), 5, 6.0, metal=True)
     with pytest.raises(ValueError):
-        forms._calloy_result(quote, 5)
+        forms._calloy_result(quote, 5, 6.0)

@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 FIXTURE_DIR = os.path.dirname(os.path.abspath(__file__))
-REPO_ROOT = os.path.dirname(os.path.dirname(FIXTURE_DIR))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(FIXTURE_DIR)))
 
 results = []   # list of per-fixture result dicts
 
