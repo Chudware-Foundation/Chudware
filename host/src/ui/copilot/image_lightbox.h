@@ -18,6 +18,8 @@ bool attachmentThumbnail(const std::string& path, float sizePx);
 bool attachmentImagePreview(const std::string& path, float maxWidth, float maxHeight);
 // Request the full-size viewer for `path`. Safe to call any frame.
 void openImageLightbox(const std::string& path);
+// The image the viewer is showing; empty when it is closed.
+std::string imageLightboxPath();
 // Draw the viewer if one is open. Call ONCE per frame, late, from the copilot
 // panel. Handles Esc / click-outside / a close button internally.
 void drawImageLightbox(AppState& st);

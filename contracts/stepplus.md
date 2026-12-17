@@ -531,10 +531,19 @@ save. Only a source on another drive, or one whose sole common ancestor is the f
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
 
-## 30. Deterministic fillet geometry cache epoch
+## 30. Multi-target Boolean results (additive)
+
+The native geometry key is `chudware-geomcache/23` plus the OCCT version from §29.
+Combine accepts two or more distinct targets without a separate tool. Combine and
+Intersect replace every selected target when **Keep tool bodies** is enabled.
+An older display, B-rep or checkpoint can include extra copies of targets
+and overstate mass. Earlier epochs miss on `engine_key` and rebuild through §17.
+The document and cache container formats are unchanged.
+
+## 31. Deterministic fillet geometry cache epoch
 
 The native geometry key is `chudware-geomcache/34` plus the OCCT `major.minor` (§29); the
-container remains `aicad.step+/1`. Epoch numbers 23 to 33 are reserved for other geometry
+container remains `aicad.step+/1`. Epoch numbers 24 to 33 are reserved for other geometry
 changes in flight and may be renumbered when they land; an epoch number orders nothing but
 the key's identity.
 

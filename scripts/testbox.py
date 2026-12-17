@@ -8,7 +8,7 @@
   scripts/testbox.py -- CMD ...                any command inside the container
 
 Other arguments go to scripts/test_lite.py (e.g. --files, --since). Details and the
-storage layout: CONTRIBUTING.md "Running tests".
+storage layout: .github/CONTRIBUTING.md "Running tests".
 """
 from __future__ import annotations
 

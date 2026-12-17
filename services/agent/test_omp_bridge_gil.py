@@ -86,8 +86,8 @@ def _bridge(tmp_path: Path, hold_gil: int = 0, sleep: float = 0.0,
         if entered is not None:
             entered.set()
         if name == "pinned_tool":
-            # Pin the GIL while the extension sleeps between two polls, so no poll is
-            # half-served when the stall starts (that one race would answer "timeout").
+            # Pin the GIL while the bridge is holding the extension's poll open, as it is for
+            # nearly all of a real call.
             polled.wait(10)
             time.sleep(0.05)
             pinned.sleep(hold_gil)
@@ -101,10 +101,9 @@ def _bridge(tmp_path: Path, hold_gil: int = 0, sleep: float = 0.0,
     served = bridge._server._handler
 
     def handler(action, data):
-        result = served(action, data)
         if action == "tool_poll":
             polled.set()
-        return result
+        return served(action, data)
 
     bridge._server._handler = handler
     return bridge

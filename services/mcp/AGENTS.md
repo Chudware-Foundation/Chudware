@@ -33,7 +33,7 @@ in-process instead. There is no C++ MCP server.
 - `scripts/testbox.py --suite agent` — isolated agent suite, including its MCP tests;
   other MCP tests belong to their functional suites. Verify with the suite(s) for the
   touched area; the full gate is only for releases or breakage hunts. See
-  [Running tests](../../CONTRIBUTING.md#running-tests).
+  [Running tests](../../.github/CONTRIBUTING.md#running-tests).
 
 ## Layout
 - Registration: each family registers via `register_*_tools(tool_registry.view(mcp,

@@ -73,6 +73,13 @@ extern char** environ;
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <Geom_OffsetSurface.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_BSplineCurve.hxx>
@@ -3082,5 +3089,125 @@ TEST_CASE("self-intersections found in the worker come back as they were found")
     for (const char* text : {"", "0 0", "9 0\n", "0 1\n", "1 0\n", "1 1 4 4 0 0 0\n", "x\n"}) {
         CAPTURE(text);
         CHECK_FALSE(geom::decode_self_check(text, back));
+    }
+}
+
+// geom::enclosing_box is what lets a multi-body subtract skip a tool without losing a cut.
+// BRepBndLib samples revolved and offset free-form surfaces, and on a narrow bulge its box
+// ends far inside the real surface (18% of the diagonal for the cubic bulge below, 26% for
+// the quadratic one, with OCCT 7.9), so any margin added to it is a guess.
+namespace {
+// A solid of revolution of a clamped B-spline profile whose middle pole is pushed out.
+TopoDS_Shape revolved_bulge(int degree, double tilt_deg) {
+    const int n = 60;
+    TColgp_Array1OfPnt poles(1, n + 1);
+    for (int i = 0; i <= n; ++i)
+        poles(i + 1) = gp_Pnt(i == n / 2 + 1 ? 400.0 : 100.0, 0.0, 400.0 * i / n);
+    const int knots_n = n + 1 - degree + 1;
+    TColStd_Array1OfReal knots(1, knots_n);
+    TColStd_Array1OfInteger mults(1, knots_n);
+    for (int i = 1; i <= knots_n; ++i) {
+        knots(i) = i - 1;
+        mults(i) = (i == 1 || i == knots_n) ? degree + 1 : 1;
+    }
+    Handle(Geom_BSplineCurve) profile = new Geom_BSplineCurve(poles, knots, mults, degree);
+    const gp_Pnt top(0, 0, 400), bottom(0, 0, 0);
+    const TopoDS_Face section = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(
+        BRepBuilderAPI_MakeEdge(profile), BRepBuilderAPI_MakeEdge(profile->EndPoint(), top),
+        BRepBuilderAPI_MakeEdge(top, bottom),
+        BRepBuilderAPI_MakeEdge(bottom, profile->StartPoint())).Wire());
+    gp_Trsf tilt;
+    tilt.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 1, 1)), tilt_deg * std::acos(-1.0) / 180.0);
+    return BRepBuilderAPI_Transform(
+        BRepPrimAPI_MakeRevol(section, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape(),
+        tilt, true).Shape();
+}
+
+// Check that every sampled point of every face lies in the enclosing box; return the
+// largest x reached and how far BRepBndLib's box falls short of it.
+double check_enclosed(const TopoDS_Shape& shape, Bnd_Box& box) {
+    REQUIRE(geom::enclosing_box(shape, box));
+    double lo[3], hi[3];
+    box.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    double outside = 0.0, xmax = -1e300;
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(ex.Current());
+        BRepAdaptor_Surface surface(face);
+        BRepTopAdaptor_FClass2d inside(face, 1e-9);
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        for (int i = 0; i <= 250; ++i)
+            for (int j = 0; j <= 250; ++j) {
+                const gp_Pnt2d uv(u0 + (u1 - u0) * i / 250, v0 + (v1 - v0) * j / 250);
+                if (inside.Perform(uv) == TopAbs_OUT) continue;
+                const gp_Pnt p = surface.Value(uv.X(), uv.Y());
+                const double x[3] = {p.X(), p.Y(), p.Z()};
+                for (int k = 0; k < 3; ++k) outside = std::max({outside, lo[k] - x[k], x[k] - hi[k]});
+                xmax = std::max(xmax, p.X());
+            }
+    }
+    CHECK(outside == 0.0);
+    Bnd_Box sampled;
+    BRepBndLib::Add(shape, sampled, Standard_False);
+    MESSAGE("BRepBndLib box ends " << xmax - sampled.CornerMax().X() << " mm short in x");
+    return xmax;
+}
+}  // namespace
+
+TEST_CASE("enclosing_box holds revolved, offset and rational surfaces that BRepBndLib samples short") {
+    for (int degree : {3, 2}) {
+        CAPTURE(degree);
+        const TopoDS_Shape bulge = revolved_bulge(degree, 13.0);
+        REQUIRE(BRepCheck_Analyzer(bulge).IsValid());
+        Bnd_Box box;
+        const double xmax = check_enclosed(bulge, box);
+
+        // A slab reaching 40 mm into the bulge, beyond BRepBndLib's box, must not be
+        // proven apart, and it does cut.
+        const TopoDS_Shape slab =
+            BRepPrimAPI_MakeBox(gp_Pnt(xmax - 40.0, -500, -500), 100, 1000, 1500).Shape();
+        Bnd_Box slab_box;
+        REQUIRE(geom::enclosing_box(slab, slab_box));
+        CHECK_FALSE(box.IsOut(slab_box));
+        // Volume integration misses the narrow bulge too, so check the cut by its extent:
+        // nothing of the result may remain past the slab's face.
+        const TopoDS_Shape cut = geom::cut(bulge, slab);
+        REQUIRE(BRepCheck_Analyzer(cut).IsValid());
+        Bnd_Box cut_box;
+        CHECK(check_enclosed(cut, cut_box) < xmax - 39.0);
+
+        // A distant tool is still proven apart, so the skip keeps its speed.
+        Bnd_Box far_box;
+        REQUIRE(geom::enclosing_box(BRepPrimAPI_MakeBox(gp_Pnt(2000, 0, 0), 10, 10, 10).Shape(), far_box));
+        CHECK(box.IsOut(far_box));
+    }
+
+    // An offset of the bulge: Geom_OffsetSurface over the revolved surface.
+    BRepOffsetAPI_MakeOffsetShape offset;
+    offset.PerformBySimple(revolved_bulge(3, 13.0), 5.0);
+    REQUIRE(offset.IsDone());
+    bool has_offset_surface = false;
+    for (TopExp_Explorer ex(offset.Shape(), TopAbs_FACE); ex.More(); ex.Next())
+        has_offset_surface |= !Handle(Geom_OffsetSurface)::DownCast(
+            BRep_Tool::Surface(TopoDS::Face(ex.Current()))).IsNull();
+    CHECK(has_offset_surface);
+    Bnd_Box offset_box;
+    check_enclosed(offset.Shape(), offset_box);
+
+    // Rational B-spline faces with unequal weights: a tilted sphere and torus as NURBS.
+    for (const TopoDS_Shape& analytic : {BRepPrimAPI_MakeSphere(gp_Pnt(10, 20, 30), 50).Shape(),
+                                         BRepPrimAPI_MakeTorus(80, 25).Shape()}) {
+        gp_Trsf tilt;
+        tilt.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 2, 3)), 0.4);
+        const TopoDS_Shape nurbs =
+            BRepBuilderAPI_NurbsConvert(BRepBuilderAPI_Transform(analytic, tilt, true).Shape()).Shape();
+        bool rational = false;
+        for (TopExp_Explorer ex(nurbs, TopAbs_FACE); ex.More(); ex.Next()) {
+            const auto bs = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(TopoDS::Face(ex.Current())));
+            rational |= !bs.IsNull() && (bs->IsURational() || bs->IsVRational());
+        }
+        CHECK(rational);
+        Bnd_Box nurbs_box;
+        check_enclosed(nurbs, nurbs_box);
     }
 }

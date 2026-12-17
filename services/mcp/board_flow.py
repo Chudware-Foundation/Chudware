@@ -28,6 +28,7 @@ from typing import Any, Optional, Union
 # core_bridge-backed facades in ecad_common. place/trace_opt have NO C++ counterpart
 # (they live under services/) — the direct imports STAY.
 from services.ecad import place as place_mod  # STAYS: no C++ counterpart
+from services.ecad import schema
 from services.ecad import trace_opt as trace_opt_mod  # STAYS: no C++ counterpart
 
 from services.mcp.ecad_common import (
@@ -209,8 +210,9 @@ def _parts_bbox(doc: dict) -> tuple[float, float, float, float] | None:
         for pad in fp.get("pads", []) or []:
             off = pad.get("pos") or pad.get("at") or pad.get("offset")
             if isinstance(off, (list, tuple)) and len(off) >= 2:
-                xs.append(fx + float(off[0]))
-                ys.append(fy + float(off[1]))
+                x, y = schema.pad_world(fp, {"pos": [float(off[0]), float(off[1])]})
+                xs.append(x)
+                ys.append(y)
                 added = True
         if not added:
             xs.append(fx)

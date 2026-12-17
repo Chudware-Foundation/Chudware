@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI coding agents working in this repository. Human contributors should start
-with [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md); everything here applies
+with [README.md](README.md) and [CONTRIBUTING.md](.github/CONTRIBUTING.md); everything here applies
 to them too.
 
 ## Project overview
@@ -21,7 +21,7 @@ drawings, sheet metal, CAM, ECAD/firmware, FEA/CFD, and sourcing.
   agent turns run in the official OMP runtime (`omp --mode rpc`), hosted by
   `services/agent/omp_host.py`; `core/agent/` holds only provider/auth/http/config helpers.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) for components and data flow,
+Read [ARCHITECTURE.md](docs/ARCHITECTURE.md) for components and data flow,
 [contracts/](contracts/README.md) for the frozen interface seams, and
 [docs/dev/](docs/dev/README.md) for subsystem conventions and invariants.
 
@@ -63,7 +63,7 @@ scripts/testbox.py --gate                                        # full Linux ga
   macOS building block a change. The macOS code paths stay in the tree untouched.
 - Verify a change with the suite(s) for the touched area (or `scripts/testbox.py`
   change-selected mode); run the full gate only before a release or when tracking down
-  breakage. See [Running tests](CONTRIBUTING.md#running-tests) for isolation and the
+  breakage. See [Running tests](.github/CONTRIBUTING.md#running-tests) for isolation and the
   suite list (`geom`, `sketch`, `drawing`, `assembly`, `mesh_fea`, `sim`, `topopt`,
   `cam_mfg`, `ecad`, `formats`, `agent`, `parts`, `platform`, `render`, `gui`, `infra`).
 - `build.sh` modes: `default|app|core|daemon|wasm|all|stage|clean` (see its header).
@@ -186,10 +186,10 @@ credit. Keep the existing Git author identity. Never change `git config user.*`.
 
 ## Security
 
-- Never commit secrets; configuration templates live in `config.example.json`. Do not read
+- Never commit secrets; configuration templates live in `docs/reference/config.example.json`. Do not read
   or transmit credential-bearing files such as `.env`.
 - Dependencies must be license-compatible per `contracts/licenses.md`; copyleft tools stay
   out of process.
 - CEF ships `chrome-sandbox` and related files under `host/build-linux/bin/`; packaging
   handles their permissions, so do not modify them by hand.
-- Security issues are reported privately ([SECURITY.md](SECURITY.md)).
+- Security issues are reported privately ([SECURITY.md](.github/SECURITY.md)).

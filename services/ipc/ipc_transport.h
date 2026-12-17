@@ -61,6 +61,13 @@ public:
     bool readLine(std::string& line, int timeoutMs);
     // Non-consuming hangup probe, safe while the owning thread dispatches.
     bool peerDisconnected() const;
+    // True while bytes of a line whose end has not arrived yet are buffered. Owning
+    // (reading) thread only.
+#ifdef __EMSCRIPTEN__
+    bool hasPartialLine() const { return false; }
+#else
+    bool hasPartialLine() const { return !readBuf_.empty(); }
+#endif
 
     // Write `line` + '\n' fully. Serialized by the CALLER (per-conn write mutex
     // lives in the protocol layer, where response writes and event pushes meet).

@@ -90,6 +90,8 @@ if __name__ == "__main__":
 
 from mcp.server.fastmcp import FastMCP
 
+from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS
+
 # Profile selects how much scaffolding the server exposes + how prescriptive its instructions
 # are. `full` (default) is the supervised experience tuned for small local models: the long
 # how-to instructions plus the DAG/mission/buildgraph/advisory/ledger/workspace orchestration
@@ -262,16 +264,8 @@ _LITE_INSTRUCTIONS = (
     "Poll get_job(job_id) before submitting another edit.\n"
     "ecad_simulate(netlist_source='kicad') uses KiCad-exported SPICE models "
     "with ngspice and never falls back to MNA; inspect the reported backend.\n"
-    "GEOMETRY PITFALLS: box/cylinder primitives are CENTRED on `at` (a cylinder spans "
-    "+-height/2 along `axis`); centered:false puts the base at `at`. mode:'cut' subtracts "
-    "from the CURRENT (last-built) body unless params.body names the target feature; read "
-    "each cut's warning (cut_warnings: removed nothing / split a body / bore open along its side). Sketch offsets run "
-    "along the plane normal: plane.front is -Y, plane.top +Z, plane.right +X "
-    "(cad_guide('planes')). transform targets params.body = the owning feature id (f3) or "
-    "'$N', never b<N>. asm_add_component at/rotate is a pose (world = R*part + at, degrees), "
-    "not a fit: check_interference(members=[...]) the parts you placed; touching pairs are "
-    "listed as contacts. Inside add_features the set_material op takes key; check "
-    "set_material's density_known before trusting mass. wait_job returns still_running "
+    + GEOMETRY_PITFALLS
+    + "wait_job returns still_running "
     "before the client timeout: call it again, unless it reports overdue:true (an edit stuck "
     "in the kernel; work elsewhere, or restart_engine(force=True) if it blocks you). A call that timed out may still have applied: "
     "resend add_features with expect_revision=<revision read before the first try> (a landed "
@@ -284,30 +278,8 @@ _LITE_INSTRUCTIONS = (
     "sub_phase complete is not the job) and cancel only when progress.stalled.\n"
     "SCAN REFERENCES: cad_guide('scan_reference') covers embedded non-solid scans, "
     "placement, visibility and sampled deviation against the editable part.\n"
-    "CONVENTIONS THAT MATTER: prefer STRUCTURED geometry queries such as "
-    "{\"of\":\"face\",\"side\":\"top\"} or {\"of\":\"edge\",\"parallel\":\"z\"}; use "
-    "query_geometry/describe_part to inspect matches before editing (describe_part on huge parts returns truncated:true with a partial digest; use get_part). Simple side words "
-    "are supported, but prose is not a precise selector. "
-    "query_geometry(owner=feature_id) filters raw engine owner_map before geometric predicates; "
-    "page with offset/page_size and heed ambiguous_sids. query_adjacency pages the last body's "
-    "graph with face SIDs; query_geometry({\"of_face\":\"<face sid>\"}) lists the edges of one face; doc_face_edges(body_id, topo_id) returns its bordering edge IDs. "
-    "measure_part density is positive g/cm³ up to 25; heed default-density warnings; body_id "
-    "selects a body and inertia is about its centre of mass. measure_between requires one "
-    "match per target; axis_distance is axis-to-axis, not clearance; parallel_distance is plane-to-plane "
-    "for parallel planes and delta is the X/Y/Z split of the minimum distance. check_symmetry supports "
-    "custom planes and body selection. inspect_section rejects target_center; draft_analysis "
-    "reports threshold-only results. "
-    "Build with the feature a person "
-    "would use (sketch+revolve for round bodies, loft for blended shapes). "
-    "Touching sketch endpoints auto-coincide on every edit, so profiles close on their own. "
-    "render_part() SEES the annotated result; describe_part()/describe_sketch()/describe_scene() "
-    "are the text-only read when you have no vision.\n"
-    "MODEL INTENT: edit original features, define critical dimensions and relations, and "
-    "place structure before dress-ups; prefer meaningful features over minimizing count. "
-    "check_model_history(doc_id) reports native history findings; simplify_part(doc_id, "
-    "apply=False, refine=False) previews conservative cleanup, and explicit apply=True "
-    "commits it. Refine is opt-in, editable and never flattens history "
-    "(cad_guide('model_history')).\n"
+    + CONVENTIONS
+    + (
     "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
     "Explicit delegation settings govern the depth cap; absent a setting, an explicit "
     "request to use subagents can enable delegation for the turn. "
@@ -377,7 +349,7 @@ _LITE_INSTRUCTIONS = (
     "with plm_graph_keyword, navigate with plm_graph_search/plm_graph_neighbors, watch keywords "
     "of interest with plm_graph_watch + plm_graph_changes (cad_guide('plm')).\n"
     "BE ECONOMICAL: model, check what actually needs checking, and deliver. Don't over-verify, "
-    "don't narrate every step, and keep outputs tight — no busywork, no redundant re-renders."
+    "don't narrate every step, and keep outputs tight — no busywork, no redundant re-renders.")
     + _TOOL_CALL_GUIDANCE
     + _soft_tail_for_profile()
 )
@@ -452,6 +424,11 @@ _FULL_INSTRUCTIONS = (
         "fix anything -> measure_part()/query_geometry() to check -> run_fea_static()/"
         "run_fea_modal()/run_cfd_flow() to prove it -> export_part() or make_drawing() to "
         "deliver.\n"
+        "Use run_fea_composite with cad_guide('composite_fea') for 3D solids, curved ply "
+        "stacks, delamination and progressive damage. "
+        "For flat composite parts use composite_layup (cad_guide('composites')) for "
+        "directional ply stresses, tool dimensions and material searches. Isotropic solid "
+        "FEA cannot establish laminate strength.\n"
         "Prefer STRUCTURED geometry queries: {\"of\":\"face\",\"side\":\"top\"}, "
         "{\"of\":\"edge\",\"parallel\":\"z\"}. Inspect matches with query_geometry/"
         "describe_part before editing; simple side words work but prose is not a precise "
@@ -2149,9 +2126,29 @@ def _start_orphan_watchdog() -> None:
                 print("[services.mcp] parent client died — saving, then exiting "
                       "orphan bridge", file=sys.stderr, flush=True)
                 terminal_save("orphan_watchdog")
-                os._exit(0)
+                _exit_now_after_engine_drain()
 
     threading.Thread(target=_watch, name="chudware-orphan-watchdog", daemon=True).start()
+
+
+def _exit_now_after_engine_drain() -> None:
+    """Exit at once, after at most a short wait for an in-process engine's write-backs.
+
+    ``os._exit`` still unloads the engine on Windows, and its static destructors wait
+    for any write-back that exit has already ended, so a drain that does not finish
+    in time ends the process without them.
+    """
+    from services.mcp import core_bridge
+
+    if core_bridge.drain_in_process_tasks_within(20.0) or os.name != "nt":
+        os._exit(0)
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 0)
+    os._exit(0)
 
 
 def main() -> None:
