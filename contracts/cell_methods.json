@@ -1819,6 +1819,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "material_appearance": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "material_cam_data": {
     "cell": "allow",
     "right": "read",

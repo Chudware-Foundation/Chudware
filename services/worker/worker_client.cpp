@@ -343,6 +343,7 @@ bool routeDocToCpp(const std::string &method, const json &params) {
       "material_cam_id",
       "material_cam_materials",
       "material_all",
+      "material_appearance",
       "dfm_known_processes",
       "dfm_get_profile",
       "dfm_resolve_process",

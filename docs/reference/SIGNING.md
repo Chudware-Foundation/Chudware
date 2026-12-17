@@ -44,7 +44,7 @@ public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization
 print(base64.b64encode(seed).decode())
 print("public key:", public.hex(), file=__import__("sys").stderr)
 PY
-gh secret set CHUDWARE_RELEASE_SIGNING_KEY --repo Hunter-124/Chudware < release-key.b64
+gh secret set CHUDWARE_RELEASE_SIGNING_KEY --repo Chudware-Foundation/Chudware < release-key.b64
 shred -u release-key.b64
 ```
 

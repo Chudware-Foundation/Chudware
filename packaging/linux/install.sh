@@ -3,7 +3,7 @@
 #
 # Downloads a release from GitHub Releases and installs it:
 #
-#   curl -fsSL https://github.com/Hunter-124/Chudware/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/Chudware-Foundation/Chudware/releases/latest/download/install.sh | sh
 #   sh install.sh --version 0.2.0 --format rpm
 #
 # Deliberately POSIX sh, not bash: this runs on whatever /bin/sh the machine
@@ -28,7 +28,7 @@
 
 set -eu
 
-REPO="${CHUDWARE_RELEASE_REPO:-Hunter-124/Chudware}"
+REPO="${CHUDWARE_RELEASE_REPO:-Chudware-Foundation/Chudware}"
 VERSION=""
 FORMAT="auto"
 PREFIX="${HOME:-/tmp}/.local/bin"
@@ -54,7 +54,7 @@ Options:
   --prefix <dir>      Where the AppImage is installed. Default ~/.local/bin.
                       Ignored for .deb and .rpm, which install to /opt/chudware.
   --repo <owner/name> GitHub repository to install from. Default
-                      Hunter-124/Chudware, or CHUDWARE_RELEASE_REPO.
+                      Chudware-Foundation/Chudware, or CHUDWARE_RELEASE_REPO.
   --dry-run           Resolve and print the download and verification plan,
                       without downloading the artifact or installing anything.
                       This does NOT authenticate the artifact.
@@ -64,7 +64,7 @@ The AppImage is verified with locally installed OpenSSL 3 or newer (Ed25519).
 No verifier is downloaded and no environment or manifest public key is trusted.
 
 Examples:
-  curl -fsSL https://github.com/Hunter-124/Chudware/releases/latest/download/install.sh | sh
+  curl -fsSL https://github.com/Chudware-Foundation/Chudware/releases/latest/download/install.sh | sh
   sh install.sh --version 0.2.0 --format rpm
   sh install.sh --dry-run
 USAGE

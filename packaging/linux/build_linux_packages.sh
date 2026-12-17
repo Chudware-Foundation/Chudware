@@ -563,7 +563,7 @@ def _copyright(license_path: Path) -> str:
         "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
         "Upstream-Name: Chudware\n"
         "Upstream-Contact: Chudware contributors <support@chudware.com>\n"
-        "Source: https://github.com/Hunter-124/Chudware\n"
+        "Source: https://github.com/Chudware-Foundation/Chudware\n"
         "Comment: Bundled third-party components and their licenses are listed in\n"
         " /opt/chudware/THIRD_PARTY_NOTICES.md.\n"
         "\n"
@@ -1001,7 +1001,7 @@ build_rpm() {
         printf 'Summary:        %s\n' "$SUMMARY"
         printf 'License:        MIT\n'
         printf 'URL:            %s\n' "$HOMEPAGE"
-        printf 'BugURL:         https://github.com/Hunter-124/Chudware/issues\n'
+        printf 'BugURL:         https://github.com/Chudware-Foundation/Chudware/issues\n'
         printf 'Vendor:         %s\n' "$PUBLISHER"
         printf 'Packager:       %s\n' "$CONTACT"
         printf 'Group:          Applications/Engineering\n'
@@ -1062,7 +1062,7 @@ build_rpm() {
         printf '%%changelog\n'
         printf '* %s %s - %s-%s\n' "$(LC_ALL=C date -u -d "@$SOURCE_DATE_EPOCH" '+%a %b %d %Y')" \
             "$CONTACT" "$rpmver" "$rpmrel"
-        printf -- '- Chudware %s: https://github.com/Hunter-124/Chudware/releases/tag/v%s\n' \
+        printf -- '- Chudware %s: https://github.com/Chudware-Foundation/Chudware/releases/tag/v%s\n' \
             "$VERSION" "$VERSION"
     } > "$spec"
 

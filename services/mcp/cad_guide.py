@@ -847,8 +847,8 @@ WORKFLOW
                                             before geometric predicates (boolean-regenerated faces
                                             can be included). Page with offset/page_size; count is
                                             a selection cap. ambiguous_sids identifies shared SIDs.
-     set_material("aluminum" | {color,...})  store a named engineering material + matching
-                                            appearance (explicit colour dicts are visual-only).
+     set_material("aluminum" | {color,...})  store a named engineering material; its look
+                                            follows (explicit colour dicts are visual-only).
   5. run_fea_static(...) / run_cfd_flow(...) prove it (see cad_guide("simulation")).
   6. Native .step+ persistence              Agent edits persist automatically unless human
                                             edits are pending. save_part(path=...) chooses
@@ -1315,7 +1315,12 @@ WHAT A NEW DRAWING CONTAINS (Make Drawing in the app, make_drawing for agents)
 EDITING
   - Sections: chain cutting plane with thick ends, viewing arrows and letters on the parent,
     hatched cut faces, "SECTION A-A" caption. Details: boundary circle + letter on the parent,
-    "DETAIL B  SCALE 2:1" caption.
+    "DETAIL B  SCALE 2:1" caption. A detail keeps the circles it wholly encloses, and a
+    section's cut-plane lines name the face they cut, so both dimension associatively.
+  - set_view(view_id, x, y, scale): x/y are the centre of the view's drawn geometry for every
+    view type; a rescale without x/y keeps the centre and keeps a fitting view on the sheet.
+  - make_drawing(model_items=false) leaves out automatic dimensions and hole notes
+    (hole_callouts=true keeps the notes).
   - arrange_drawing(doc_id, projection?, scale?, size?) re-lays a sheet (switch first/third
     angle, force a standard scale, change paper) and moves dimensions and cuts with their views.
   - Dimensions, tolerances (symmetric / deviation / limit / basic), GD&T frames, datums, surface
@@ -1792,12 +1797,18 @@ _MATERIAL_GUIDE = """\
 MATERIAL — engineering identity + appearance for a part or one body.
 For directional plies and layup analysis see cad_guide('composites').
 
-set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `material`)
+set_material(material, body=None, doc_id=None, faces=None, component=None)
   material  a registry name/designation ("6061-T6", "A36", "PETG", ...) or an explicit
             appearance {"color":[r,g,b], "metallic"?, "roughness"?} (visual only).
   body      "b1", "b2", ... (or the ordinal) for one body; omitted = the whole part, which
             also clears earlier per-body overrides.
   faces     face SIDs/selectors for a visual-only colour on those faces (needs body).
+  component on an ASSEMBLY: the component id ("k3") or name. An assembly has no material
+            of its own (set_material on one without component= is refused, listing the
+            components). A component material overrides its source part's for mass, FEA and
+            look: the way to give a plain STEP/mesh stand-in (battery, board, motor) a
+            material, e.g. set_material("LiPo", component="k3") or
+            set_material({"name":"LiPo 4S 850mAh","mass_g":107}, component="k3").
 Read the reply: material_key and engineering_material_set say whether an engineering
 identity was stored; material_registry_resolved=false with a warning means the designation
 is stored but the registry has no property row (analysis needs explicit properties). A
@@ -1811,8 +1822,11 @@ Inside add_features the op reads `key`, not `material`:
 Give every part you build a material for its function as soon as it has a solid: a new
 part only carries a placeholder 6061, reported as material_unset by add_features, save_part
 and measure_part (on an assembly: components_without_material). The material also sets the
-matching look (aluminium grey, carbon fiber and TPU black, PETG/PLA light), so assemblies
-render true colours. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
+look by itself (aluminium bright metallic, steel darker, stainless lighter, brass gold,
+FR-4 green, carbon fibre near-black satin, TPU/rubber black, nylon off-white, PLA light,
+wood tan, glass pale glossy), so parts and assemblies render true colours in the viewport
+and render_part with no colour call. An explicit colour on a body wins and is kept when its
+material changes; set_material({"color": None}, body=...) returns it to the material look. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
 FR-4 (PCB), carbon fiber plate (quasi-isotropic sheet), TPU and LiPo (effective pack density).
 A bought-part stand-in (motor, battery, board) takes a CUSTOM material with its catalog mass:
   set_material({"name":"LiPo 4S 850mAh", "mass_g":107, "color":[0.1,0.1,0.11]})
@@ -1821,7 +1835,9 @@ save, reopen and assemblies), and measure_part warns if the geometry later stops
 that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
 density-only material is refused by FEA. measure_part's mass.mass_known is false whenever a
 density is a fallback (no material, placeholder, or a key with no density): do not report
-that mass as the part's. measure_part weighs each body with its applied material; run_fea_* without
+that mass as the part's. A body or component with no material density is NOT weighed (no
+steel is assumed): mass.unweighed and warnings name it, mass.mass_complete is false, and
+mass_g covers the rest; give it a material (component= on an assembly) and measure again. measure_part weighs each body with its applied material; run_fea_* without
 material= solve with it (the result's interpreted notes name it), so pass material= only to
 compare an alternative. The table below is typical values for early sizing, not a datasheet.
 """

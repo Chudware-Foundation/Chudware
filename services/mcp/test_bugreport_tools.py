@@ -458,7 +458,7 @@ def test_rest_backend_requests(monkeypatch):
     assert json.loads(data) == {"title": "T", "body": "BODY", "labels": ["agent-report"]}
     assert timeout == bgh.TIMEOUT_S and auth == "Bearer tok"
     assert be.search("cwfpabc in:body") == [{"number": 3, "title": "t", "url": "u"}]
-    assert "is%3Aopen" in sent[-1][1] and "repo%3AHunter-124/Chudware" in sent[-1][1]
+    assert "is%3Aopen" in sent[-1][1] and "repo%3AChudware-Foundation/Chudware" in sent[-1][1]
     assert be.comment(3, "again").endswith("#issuecomment-9")
 
 

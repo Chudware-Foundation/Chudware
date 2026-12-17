@@ -748,8 +748,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "measure_part": {
         "prompt_note": (
-            "Applied materials supply density; missing or unresolved material appears in "
-            "warnings. density_g_cm3 is an override (steel 7.85, not 7850). body_id selects "
+            "Applied materials supply density; a body or component without one is NOT "
+            "weighed (mass.unweighed, mass_complete:false, warnings name it). "
+            "density_g_cm3 is an override (steel 7.85, not 7850). body_id selects "
             "one physical solid. Inertia is g·mm² about the centre of mass, world-aligned."
         ),
     },
@@ -963,7 +964,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
         # Keep document metadata/appearance distinct from explicit solve properties.
         "prompt_note": (
             "set_material(material='A36 steel'|'4140'|'6061-T6', body='b1'|None, "
-            "doc_id=...) stores the registry material key AND matching appearance. "
+            "doc_id=...) stores the registry material key; its look follows unless the "
+            "body has an explicit colour. On an assembly pass component='k3' (a plain STEP "
+            "stand-in carries no material until given one). "
             "An explicit {'color':[r,g,b],...} is appearance-only; a designation the "
             "registry lacks is refused with the nearest names (or pass a custom "
             "{'name','density_g_cm3'|'mass_g','E_mpa','nu','yield_mpa'}). There is no "
@@ -980,8 +983,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "set_view": {
         "prompt_note": (
-            "Use review_drawing sheet mm to fix layout; x/y/scale move or resize, while "
-            "show_hidden/orientation change the projection. Re-review and re-audit after."
+            "Use review_drawing sheet mm to fix layout; x/y are the view's geometry centre "
+            "(every view type) and scale resizes about it, while show_hidden/orientation "
+            "change the projection. Re-review and re-audit after."
         ),
     },
     "show_in_app": {

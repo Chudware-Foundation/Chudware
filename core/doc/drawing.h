@@ -54,7 +54,9 @@ std::vector<SourceTopology> index_source_topology(const std::vector<TopoDS_Shape
 // a piece of it, or a silhouette of a source face), never joined by geometry:
 //   {"kind":"edge","body":b,"edge_id":e[,"sid","face_ids","face_sids"]}   a model edge
 //   {"kind":"outline","body":b,"face_id":f[,"sid","face_ids","face_sids"]} a face silhouette
-//   null  — geometry with no model edge (polygonal fallback, cut-plane edges, half-section line)
+//   {"kind":"section","body":b,"face_id":f[,"sid","face_ids","face_sids"]} a section's
+//         cut-plane edge, where the plane cut through source face f (project_section only)
+//   null  — geometry with no model edge (polygonal fallback, half-section line)
 // body/edge_id/face_id are 1-based and equal doc_query's `body`/`topo`. The bracketed keys
 // (sids from `topology`, one entry per shape) are present only when `topology` is given.
 // A failure (bad orientation / OCCT throw) is CONTAINED: error is set + geometry
@@ -67,9 +69,10 @@ nlohmann::json project_view(const std::vector<TopoDS_Shape>& shapes,
 
 // HLR-project the CUT model for a section view + the hatched section-face polygons.
 // `plane` is {normal:[x,y,z], point:[x,y,z]} (explicit world plane). Returns the
-// project_section JSON (visible/hidden/visible_src/hidden_src/section_faces/bbox/ms/error);
-// provenance follows project_view, routed through the section cut's boolean history so a
-// cut piece of a source edge still names that edge. The 2D cut_line parent-frame form is
+// project_section JSON (visible/hidden/visible_src/hidden_src/arcs/section_faces/bbox/ms/
+// error); provenance follows project_view, routed through the section cut's boolean history
+// so a cut piece of a source edge still names that edge and a cut-plane edge names the face
+// it was cut from. The 2D cut_line parent-frame form is
 // DEFERRED (the explicit-plane form is the gate).
 nlohmann::json project_section(const std::vector<TopoDS_Shape>& shapes,
                                const nlohmann::json& plane, double scale,
@@ -81,7 +84,8 @@ nlohmann::json project_section(const std::vector<TopoDS_Shape>& shapes,
 // `parent_geom` is a prior project_view result; clips visible+hidden to the circle of
 // `radius` about `center` (parent sheet mm), re-origins on the center, magnifies by
 // scale/parent_scale, and translates to `position`. Every clipped piece keeps its parent
-// polyline's visible_src/hidden_src entry. Returns the project_detail JSON.
+// polyline's visible_src/hidden_src entry, and every parent arc the circle wholly contains is
+// carried over (magnified, same src). Returns the project_detail JSON.
 nlohmann::json project_detail(const nlohmann::json& parent_geom,
                               std::array<double, 2> center, double radius,
                               double scale, std::array<double, 2> position,
