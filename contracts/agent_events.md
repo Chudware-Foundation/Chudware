@@ -477,3 +477,30 @@ falls back to `thumb_path`; `delivered:false` shows a "not shown to the model" c
 images of the calls nested under it and "+N more inside". The extra fields persist in the row's
 private detail trailer (`\x1eIMG\x1e`, `host/src/ui/copilot/copilot_internal.h`); sessions saved
 before it load unchanged. Additive; the `/2` schema is unchanged.
+
+## Auto-compaction threshold (append-only, 2026-12-17)
+
+Config keys under `agent.compaction` (Settings → AI → Compaction; `services/agent/config.py`,
+rule in `services/agent/compaction_threshold.py`, GUI mirror `host/src/ui/compaction_threshold.h`):
+
+- `agent.compaction.threshold_tokens` int or absent/null. Absent = Chudware's per-model
+  defaults: every Anthropic model (provider `anthropic`, or a model id containing `claude`)
+  400 000; any other model 500 000 when its context window is >= 1 000 000, else 250 000;
+  a default never exceeds 90% of the model's window. A value applies to every model, lowered
+  to 90% of a smaller window.
+- `agent.compaction.model_thresholds` object `{selector: int}`, at most 64 entries; a selector
+  is OMP's `provider/model-id` or `provider/prefix*` (`*` only last). The exact key wins, then
+  the longest matching prefix; an override is used as given.
+- Every token count is an integer from 10 000 to 10 000 000. An invalid value is refused
+  (`ValueError` → the turn reports it), never replaced.
+
+Online sessions receive them as OMP `compaction.thresholdTokens` (the global fallback),
+`compaction.modelThresholdsEnabled: true` and `compaction.modelThresholds` (fixed `"f<N>"`
+triggers: `anthropic/*` for the default, plus per-model entries derived from the context
+windows that `omp_models_list` records in `<data>/cache/model_windows.json`). They travel with
+`compaction_settings` (session overlay at launch, `settings_set` on change, and
+`omp_apply_compaction_policy`, which re-reads them from config). The CAD extension's
+`settings_set` accepts the three keys and refuses them (`unsupported`) on an OMP without them.
+OMP's own `compaction.thresholdPercent`/`thresholdTokens` rows are no longer listed in
+Settings → AI → Context. The shared service (catalog) process runs with OMP's
+`extendedContext: true`, so `omp_models_list` reports each model's largest window. Additive.

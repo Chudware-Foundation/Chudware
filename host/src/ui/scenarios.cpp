@@ -20768,7 +20768,36 @@ void modelSettingsTick(AppState& st) {
                    shotItem("No live agent session. Session controls are unavailable.", false, "##ai_compaction") &&
                    shotItem("Policy saved for future sessions; no live application reported.", false, "##ai_compaction"),
                    {{"strategy", strategy}, {"items", ui::audit::observedItems()}})) return;
-        p.capture = "scratch/model_settings_shots/08_compaction_pending.png"; next(38); break;
+        p.capture = "scratch/model_settings_shots/08_compaction_pending.png"; next(371); break;
+    }
+    case 371:
+        // The auto-compaction threshold sits under the method, on the same tab.
+        if (clickNative("##comp_threshold", "##ai_compaction", "Compact at")) next(372);
+        break;
+    case 372:
+        if (click("500K tokens", "##Combo")) next(373, 20);
+        break;
+    case 373:
+        if (click("Add", "##ai_compaction")) next(374, 20);
+        break;
+    case 374: {
+        const auto config = readConfigJson();
+        const auto compaction = config.value("agent", nlohmann::json::object())
+                                      .value("compaction", nlohmann::json::object());
+        const auto overrides = compaction.value("model_thresholds", nlohmann::json::object());
+        bool line = false;
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("window", std::string()).find("##ai_compaction") != std::string::npos &&
+                item.value("label", std::string()).find(" compacts at ") != std::string::npos)
+                line = true;
+        if (!check("compaction_threshold_saved",
+                   compaction.value("threshold_tokens", 0) == 500000 && overrides.size() == 1 &&
+                   overrides.begin().value() == 400000 && line &&
+                   shotItem("Per-model overrides", false, "##ai_compaction") &&
+                   shotItem("Threshold saved for future sessions; no live application reported.",
+                            false, "##ai_compaction"),
+                   {{"compaction", compaction}, {"items", ui::audit::observedItems()}})) return;
+        p.capture = "scratch/model_settings_shots/09_compaction_threshold.png"; next(38); break;
     }
     case 38:
         // Back to the Models tab for the narrow-width checks.

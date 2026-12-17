@@ -3246,6 +3246,7 @@ class OmpSessionHost:
         *,
         no_session: bool,
         resume_file: str | None = None,
+        catalog: bool = False,
     ) -> Any:
         factory = self._rpc_factory()
 
@@ -3273,7 +3274,11 @@ class OmpSessionHost:
         if no_session:
             from services.agent.config import memory_backend
             memory = memory_backend() if params.get("workspace_dir") else "off"
-            overlay = _cad_session_overlay(memory)
+            # The shared service process answers the model catalog: it lists each model's
+            # largest window, which the per-model compaction thresholds are derived from
+            # (a threshold above a model's standard window opens the larger one).
+            overlay = (_cad_session_overlay(memory, extended_context=True) if catalog
+                       else _cad_session_overlay(memory))
             if overlay:
                 kwargs["extra_args"] = _cad_config_args(overlay)
         if clean_env is not None:
@@ -3592,7 +3597,7 @@ class OmpSessionHost:
                 if self._service_client is client:
                     self._service_client = None
                     self._service_memory_backend = None
-        client = self._make_client({}, no_session=True)
+        client = self._make_client({}, no_session=True, catalog=True)
         try:
             _start_client(client)
         except Exception:
@@ -4498,9 +4503,11 @@ def _turn_compaction_settings(params: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _cad_session_overlay(memory: str, compaction: Mapping[str, Any] | None = None, *,
-                         todo: str = "option") -> str | None:
+                         todo: str = "option", extended_context: bool = False) -> str | None:
     """Immutable policy overlay: one session must never rewrite another's settings."""
     content = _CAD_SESSION_SETTINGS + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
+    if extended_context:
+        content += "extendedContext: true\n"
     if tenancy.in_cell():
         content += _CAD_CELL_SETTINGS
     if compaction:
