@@ -292,6 +292,79 @@
       } catch (e) {}
       if (kind === 'err') console.error(text); else console.log(text);
     }
+    // ---- Frame pacing ----------------------------------------------------------------
+    // The app renders on demand (wasmFrameWait in app.cpp): it waits here between frames
+    // until something can change what it shows. Busy frames follow animation frames;
+    // idle waits end early on input, on network activity, or on a wake from C++
+    // (anim::wakeLoop, including worker threads). Without this the main thread rendered
+    // back to back and input queued behind it.
+    (function framePacing() {
+      var waiter = null, timer = 0, raf = 0, pending = false;
+      function fire() {
+        var resolve = waiter;
+        waiter = null;
+        clearTimeout(timer);
+        timer = 0;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        if (resolve) resolve();
+      }
+      function nextFrame() {
+        if (!raf) raf = requestAnimationFrame(function() { raf = 0; fire(); });
+        clearTimeout(timer);
+        timer = setTimeout(fire, 100); // hidden tabs pause animation frames
+      }
+      function wake() {
+        if (waiter) nextFrame();
+        else pending = true; // mid-frame: the next wait returns at once
+      }
+      window.chudwareWake = wake;
+      window.chudwareFrameWait = function(ms) {
+        return new Promise(function(resolve) {
+          waiter = resolve;
+          if (pending || !(ms > 0)) {
+            pending = false;
+            nextFrame();
+          } else {
+            timer = setTimeout(fire, ms);
+          }
+        });
+      };
+      ['keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove', 'wheel', 'pointerdown',
+       'pointerup', 'pointermove', 'pointercancel', 'touchstart', 'touchmove', 'touchend',
+       'touchcancel', 'input', 'compositionstart', 'compositionupdate', 'compositionend',
+       'paste', 'copy', 'cut', 'focus', 'blur', 'resize', 'contextmenu', 'dragenter',
+       'dragover', 'dragleave', 'drop'].forEach(function(type) {
+        window.addEventListener(type, wake, { capture: true, passive: true });
+      });
+      document.addEventListener('visibilitychange', wake);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', wake);
+      // Engine socket, gateway fetches (emscripten_fetch uses XHR) and fetch().
+      var NativeWebSocket = window.WebSocket;
+      if (NativeWebSocket) {
+        window.WebSocket = class extends NativeWebSocket {
+          constructor(url, protocols) {
+            super(url, protocols);
+            ['open', 'message', 'error', 'close'].forEach(function(type) {
+              this.addEventListener(type, wake);
+            }, this);
+          }
+        };
+      }
+      var xhrSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function() {
+        this.addEventListener('loadend', wake);
+        return xhrSend.apply(this, arguments);
+      };
+      if (window.fetch) {
+        var fetchFn = window.fetch;
+        window.fetch = function() {
+          var p = fetchFn.apply(window, arguments);
+          p.then(wake, wake);
+          return p;
+        };
+      }
+    })();
+
     var statusEl = document.getElementById('status');
     function setStatus(text, isError) {
       if (!statusEl) return;
@@ -668,7 +741,7 @@
         // keyup still reaches GLFW: it releases keys (and modifiers) it saw go down
         // before focus moved here, so none stays stuck.
         if (ev.target !== textInput || type !== 'keydown') return;
-        ev.stopImmediatePropagation();
+        ev.stopPropagation(); // GLFW listens on document; window listeners still see it
         if (composing || ev.isComposing || ev.keyCode === 229) return;
         var code = domCode(ev);
         // Ctrl+Alt is AltGr on Windows layouts: it types text.
@@ -790,78 +863,6 @@
       });
     });
 
-    // ---- Frame pacing ----------------------------------------------------------------
-    // The app renders on demand (wasmFrameWait in app.cpp): it waits here between frames
-    // until something can change what it shows. Busy frames follow animation frames;
-    // idle waits end early on input, on network activity, or on a wake from C++
-    // (anim::wakeLoop, including worker threads). Without this the main thread rendered
-    // back to back and input queued behind it.
-    (function framePacing() {
-      var waiter = null, timer = 0, raf = 0, pending = false;
-      function fire() {
-        var resolve = waiter;
-        waiter = null;
-        clearTimeout(timer);
-        timer = 0;
-        if (raf) { cancelAnimationFrame(raf); raf = 0; }
-        if (resolve) resolve();
-      }
-      function nextFrame() {
-        if (!raf) raf = requestAnimationFrame(function() { raf = 0; fire(); });
-        clearTimeout(timer);
-        timer = setTimeout(fire, 100); // hidden tabs pause animation frames
-      }
-      function wake() {
-        if (waiter) nextFrame();
-        else pending = true; // mid-frame: the next wait returns at once
-      }
-      window.chudwareWake = wake;
-      window.chudwareFrameWait = function(ms) {
-        return new Promise(function(resolve) {
-          waiter = resolve;
-          if (pending || !(ms > 0)) {
-            pending = false;
-            nextFrame();
-          } else {
-            timer = setTimeout(fire, ms);
-          }
-        });
-      };
-      ['keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove', 'wheel', 'pointerdown',
-       'pointerup', 'pointermove', 'pointercancel', 'touchstart', 'touchmove', 'touchend',
-       'touchcancel', 'input', 'compositionstart', 'compositionupdate', 'compositionend',
-       'paste', 'copy', 'cut', 'focus', 'blur', 'resize', 'contextmenu', 'dragenter',
-       'dragover', 'dragleave', 'drop'].forEach(function(type) {
-        window.addEventListener(type, wake, { capture: true, passive: true });
-      });
-      document.addEventListener('visibilitychange', wake);
-      if (window.visualViewport) window.visualViewport.addEventListener('resize', wake);
-      // Engine socket, gateway fetches (emscripten_fetch uses XHR) and fetch().
-      var NativeWebSocket = window.WebSocket;
-      if (NativeWebSocket) {
-        window.WebSocket = class extends NativeWebSocket {
-          constructor(url, protocols) {
-            super(url, protocols);
-            ['open', 'message', 'error', 'close'].forEach(function(type) {
-              this.addEventListener(type, wake);
-            }, this);
-          }
-        };
-      }
-      var xhrSend = XMLHttpRequest.prototype.send;
-      XMLHttpRequest.prototype.send = function() {
-        this.addEventListener('loadend', wake);
-        return xhrSend.apply(this, arguments);
-      };
-      if (window.fetch) {
-        var fetchFn = window.fetch;
-        window.fetch = function() {
-          var p = fetchFn.apply(window, arguments);
-          p.then(wake, wake);
-          return p;
-        };
-      }
-    })();
 
     (function installHud() {
       var hud = document.getElementById('mobile-hud');
