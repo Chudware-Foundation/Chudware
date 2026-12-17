@@ -4009,3 +4009,34 @@ Worker RPC contract revision 2.14. The wire protocol major remains 2. Additive c
 - A connection whose event backlog is full loses its unwritten `sim.progress` events (a later
   one supersedes each) before it is disconnected for re-sync; any other event that does not
   fit still disconnects it.
+
+## Thermal loaded-area check and explicit element size (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.15. The wire protocol major remains 2. Additive changes.
+
+`doc_face_points` replies carry `cad_area_mm2`, the exact BRep area of the face, beside
+`points`/`tol_mm` (omitted when it is not finite and positive).
+
+`sim_run_thermal` (steady and transient) compares, for every `flux` and `convection` load
+whose faceset carries `cad_area_mm2` (on a terminal faceset, or on every child of a
+compound one), the mesh boundary area the load is integrated over with the CAD area:
+
+- `mesh_quality.load_area`: one entry per checked load, `{load, type, cad_area_mm2,
+  mesh_area_mm2, coverage, load_scale, reliable}`, `coverage = mesh_area_mm2 /
+  cad_area_mm2`.
+- When `|coverage - 1| > 0.02` the flux (W/m²) or film coefficient is multiplied by
+  `load_scale = 1 / coverage`, so q·A and h·A equal the CAD values, and a top-level
+  `warnings` entry names the load (with its selector) and the percentage. Otherwise
+  `load_scale` is 1.
+- When `load_scale > 1.25` or `< 0.8` the entry has `reliable: false`, its warning starts
+  with `UNRELIABLE NEAR` and is placed first in `warnings` (temperatures near that face
+  are unreliable; re-run with a smaller mesh_size_mm), and
+  `mesh_quality.load_area_unreliable` counts such loads (absent when there are none).
+- `coverage < 0.25` or `> 2` is refused (`ok:false`) naming the load and mesh_size_mm.
+- `flux_summary` keeps the REQUESTED `q_w_m2` / `h_w_m2k` and adds `area_scale`.
+
+A faceset without `cad_area_mm2` (inline meshes, hand-built facesets) is not checked and
+is applied as given. `run_fea_thermal` accepts `mesh_size_mm` and `min_size_mm` with the
+`run_fea_static` semantics (study `target_size_mm` / `min_size_mm`; `mesh_size_mm` is
+mutually exclusive with a non-default `mesh_fineness`), and stamps each load faceset with
+its `selector`.
