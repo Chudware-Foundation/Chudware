@@ -621,6 +621,116 @@ def _engine(features, *, id_map, applied=None, **reply):
     return call
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_sketch_edit_grid_is_opt_in(monkeypatch, legacy):
+    from services.agent import tool_categories
+
+    monkeypatch.setattr(tool_categories, "LEGACY_ASCII_VIEWS", legacy)
+    feature = {"id": "s1", **circle_feature()["feature"]}
+    add = _add_features_tool(monkeypatch, _engine([feature], id_map={"$0": "s1"}))
+    result = json.loads(add(ops=[circle_feature()], doc_id="d"))
+    row = result["sketch_readbacks"][0]
+    assert result["ok"] and row["ok"] and row["dof"] == 0
+    assert row["summary"] and "findings" in row
+    for key in ("ascii_ruled", "grid", "index"):
+        assert (key in row) == legacy
+    if not legacy:
+        assert "render_sketch" in result["readback_hint"]
+        assert "ascii" not in json.dumps(result).lower()
+
+
+def test_flat_sketch_reads_native_coordinates_even_when_a_part_exists(monkeypatch):
+    import io
+    import math
+    from PIL import Image
+    from services.mcp import sketch3d_tools as preview
+
+    registry = Tools()
+    preview.register_sketch3d_tools(registry)
+    monkeypatch.setattr(preview, "_doc", lambda doc_id: "part")
+    calls = []
+
+    def call(method, params):
+        calls.append(method)
+        assert params == {"doc_id": "part", "sketch": "s1"}
+        return {"solve_rejected": True, "dof": 2, "conflicting": ["c7", "c9"],
+                "plane_frame": [1,0,0,10, 0,0,-1,20, 0,1,0,30, 0,0,0,1], "entities": [
+            {"id": "l", "type": "line", "p1": [-10, -5], "p2": [10, -5]},
+            {"id": "c", "type": "circle", "center": [0, 5], "radius": 2, "construction": True},
+            {"id": "unavailable", "type": "unknown"}]}
+
+    monkeypatch.setattr(preview.cb, "call", call)
+    image, caption = registry.tools["render_sketch"](sketch="s1", doc_id="part")
+    assert calls == ["doc_sketch_overview"]
+    assert "SOLVE REJECTED" in caption and "authored seed" in caption
+    assert "c7, c9" in caption and "[10, 20, 30] mm, U [1, 0, 0], V [0, 0, 1]" in caption
+    assert "2 entities drawn" in caption and "unavailable" in caption
+    with Image.open(io.BytesIO(image.data)) as raster:
+        assert raster.format == "PNG" and raster.size == (920, 640)
+        # Positive local V is above the profile. Check actual geometry away
+        # from IDs and the header so a blank or default-unit drawing fails.
+        colors = raster.convert("RGB")
+        def pixels(box):
+            region = colors.crop(box)
+            return (rgb for _, rgb in region.getcolors(region.width * region.height))
+
+        assert any(b > r + 75 for r, g, b in pixels((205, 540, 245, 590)))
+        assert any(r > b + 90 for r, g, b in pixels((544, 90, 580, 235)))
+    clockwise = preview._profile_points({"type": "arc", "center": [0, 0], "radius": 4,
+                                         "start": 0, "end": math.pi, "ccw": False})
+    assert min(p[1] for p in clockwise) == pytest.approx(-4)
+    assert max(p[1] for p in clockwise) == pytest.approx(0)
+
+
+def test_sketch_view_distinguishes_solid_context_from_profile(monkeypatch, tmp_path):
+    from PIL import Image
+    from services.mcp import sketch3d_tools as preview
+
+    registry = Tools()
+    preview.register_sketch3d_tools(registry)
+    render = registry.tools["render_sketch"]
+    monkeypatch.setattr(preview, "_doc", lambda doc_id: "part")
+    monkeypatch.setattr(preview, "_tmp", lambda suffix: str(tmp_path / "context.png"))
+
+    def call(method, params):
+        if method == "doc_sketch_overview":
+            return {"status": "full", "dof": 0, "entities": [
+                {"id": "e1", "type": "circle", "center": [0, 0], "radius": 2}]}
+        assert method == "doc_render_contact_sheet"
+        if params["views"] == ["top"]:
+            return {"ok": False, "reason": "no bodies"}
+        assert params["views"] == ["top", "iso"]
+        Image.new("RGB", (64, 32)).save(params["out_path"])
+        return {"ok": True}
+
+    monkeypatch.setattr(preview.cb, "call", call)
+    for views in (["flat", "iso"], ["typo"]):
+        assert not json.loads(render("f1", views=views))["ok"]
+    _, caption = render("f1", views=["top", "iso"])
+    assert "Solid context (top, iso)" in caption
+    image, caption = render("f1", views=["top"])
+    assert image.data and "Solid view unavailable" in caption and "Local U" in caption
+
+
+def test_sketch_preview_repeats_and_dashes_construction_without_hiding_profile():
+    import io
+    from PIL import Image
+    from services.mcp.sketch3d_tools import _render_sketch_wireframe
+
+    overview = {"entities": [
+        {"id": "e1", "type": "line", "p1": [-40, 0], "p2": [40, 0], "construction": True},
+        *[{"id": f"e{i+2}", "type": "circle", "center": [x, y], "radius": 1.5}
+          for i, (x, y) in enumerate((x, y) for x in range(-30, 31, 5) for y in (-12, 12))],
+    ]}
+    data, caption = _render_sketch_wireframe(overview, "f1")
+    assert (data, caption) == _render_sketch_wireframe(overview, "f1")
+    assert "27 entities drawn, 27 labeled" in caption
+    with Image.open(io.BytesIO(data)) as image:
+        orange = [r > b + 80 for r, g, b in (image.getpixel((x, 334)) for x in range(140, 420))]
+        assert 100 < sum(orange) < 220
+        assert sum(a != b for a, b in zip(orange, orange[1:])) >= 24
+
+
 def test_add_features_applies_auto_definition_once_and_reports_counts(monkeypatch):
     constraints = [{"id": "c1", "type": "coincident", "refs": ["e1.center", "origin"]},
                    {"id": "c2", "type": "diameter", "refs": ["e1"], "value": {"value": 8}}]

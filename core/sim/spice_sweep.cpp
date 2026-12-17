@@ -195,23 +195,23 @@ std::vector<json> spice_sweep(const json& circuit, const std::string& param,
     const uint64_t est = estimate_sweep_bytes(circuit, n);
     const chudware::governor::Plan plan =
         chudware::governor::plan_for(est, "spice_sweep", /*want_workers=*/0);
-    // Cap workers at point count (no point oversubscribing empty slots).
-    const int workers = std::max(1, std::min(plan.workers, n));
-    chudware::pool::shared().set_max_workers(workers);
+    // A short sweep must not reduce the thread budget for later jobs.
+    auto& pool = chudware::pool::shared();
+    const int workers = pool.in_worker() ? 1 : std::min({plan.workers, n, pool.max_workers()});
 
     std::vector<json> out(static_cast<std::size_t>(n));
     if (cancel_token) {
-        chudware::pool::shared().parallel_for(n, [&](int i) {
+        pool.parallel_for(n, [&](int i) {
             out[static_cast<std::size_t>(i)] =
                 run_one<true>(circuit, param, values[static_cast<std::size_t>(i)],
                               study, cancel_token);
-        });
+        }, workers);
     } else {
-        chudware::pool::shared().parallel_for(n, [&](int i) {
+        pool.parallel_for(n, [&](int i) {
             out[static_cast<std::size_t>(i)] =
                 run_one<false>(circuit, param, values[static_cast<std::size_t>(i)],
                                study, {});
-        });
+        }, workers);
     }
 
     if (stats) {

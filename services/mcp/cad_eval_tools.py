@@ -1393,12 +1393,10 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
           closure_usage / open_endpoints  open endpoints are a defect only when closure_usage is
                        closed_profile or mixed; for open_path / unknown they are informational
 
-        Workflow: after authoring a sketch, READ the ASCII readback from the mutation response
-        (or call render_sketch_ascii), then call this / sketch_health; if `under`, add the missing
-        relations/driving dimensions and re-check; if `over`, drop a conflicting/redundant
-        constraint. Aim for dof 0 so editing a driving dimension re-solves the geometry
-        parametrically. Before declaring a sketch done: render_sketch_ascii + sketch_health /
-        check_sketch with dof 0.
+        Review sketch_readbacks after edits. If under-constrained, add the missing
+        relations or driving dimensions and re-check. If over-constrained, remove
+        the conflict or redundancy. Inspect the final profile with render_sketch
+        and confirm dof 0 with check_sketch or sketch_health.
         """
         d = None
         try:
@@ -1717,48 +1715,22 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                      body_id: Optional[int] = None,
                      body_limit: int = _MASS_BODY_ROWS, body_offset: int = 0,
                      **kwargs: Annotated[Any, Field(default=None)]) -> str:
-        """Mass properties of the current part: volume (mm^3), mass (g), centre of mass, inertia.
+        """Measure solid volume, mass, centre of mass and inertia. Use measure_between for distances.
 
-        Mass uses the material applied to the model: each body's set_material override, else
-        the part material (assembly components use their source parts' materials). Only a body
-        with no material — or a material key the registry has no density for — falls back to
-        7.85 g/cm^3 steel, and then the top-level `warnings` says so (never silent).
-        `mass.material` names the density and its `source` (body_material | document_material |
-        component_material | default | explicit; `per_body` with `mixed:true` when bodies
-        differ). An applied material whose registry entry carries no density (visual-only or
-        identity-only) is marked `density_known: false` and named in `warnings`: its density
-        is a fallback, not material-backed. density_g_cm3 overrides every body for this readout. It is also accepted as
-        density= / density_g_cc= / material_density= / rho=, or as a NAME: material="aluminum"
-        resolves its registry density, including density-only and orthotropic records. The
-        density is g/cm^3 and a value above 25 (osmium, the densest element, is 22.6) is
-        REFUSED as a unit error — steel is 7.85, not 7850. The geometry sanity check covers
-        only the last compiled body and is skipped for a selected physical solid; use
-        check_geometry_health to check every body. Check failures appear in `warnings`.
+        Read mass.volume_mm3, mass.mass_g, mass.com (mm) and mass.inertia (g·mm²,
+        row-major 3×3 about the centre of mass, axes parallel to world axes).
+        mass.principal_moments and principal_axes describe the principal frame.
+        volume_mm3 is also available at the top level.
 
-        Results are nested under `mass`: use `result["mass"]["volume_mm3"]` and
-        `result["mass"]["mass_g"]`. Volume is also available as top-level `volume_mm3`.
-        Units and frame are stated in `mass.units` / `mass.inertia_frame`: volume mm^3, mass g,
-        com mm, inertia g*mm^2 as the full 3x3 tensor (row-major) about the CENTRE OF MASS with
-        axes parallel to the world axes; principal_moments (g*mm^2, ascending) and
-        principal_axes are its eigen-decomposition.
-        For multi-body docs these are the COMBINED total of ALL bodies (about the combined
-        centre of mass), and `mass.bodies[]` lists each body's own properties (with
-        `mass.body_count`). body_id=N (1-based, an entry of mass.bodies[]) measures just that
-        one physical solid. With more than body_limit bodies (default 20), mass.bodies[] is
-        one page, heaviest first, of {body_id, volume_mm3, mass_g, com, material, ...}
-        without per-body inertia (`mass.bodies_page`; the next page is
-        body_offset=next_offset), plus `mass.bodies_by_material` (count/mass/volume per
-        density source) and `mass.open_body_ids`; totals always cover every body. Per-body
-        warnings repeated by more than three bodies are grouped into one line.
+        Totals cover all bodies unless body_id selects one physical solid (1-based).
+        mass.bodies lists per-body properties. For large models it pages heaviest first
+        without per-body inertia. Pass body_offset=mass.bodies_page.next_offset for more.
+        See mass.bodies_by_material and mass.open_body_ids for grouped results.
 
-        Whole-part wall thickness is also accepted only under exact intent spellings — e.g.
-        `measure_part(kind="thickness")` or `measure_part(what="wall thickness")` routes to
-        `wall_thickness` and returns its exact structured result plus `interpreted`. A face/edge
-        phrase remains a real geometry target and is refused rather than guessed.
-
-        A document with no solid says WHICH situation it is — empty, or every feature failed to
-        rebuild — and gives the call that fixes it.
-        """
+        Density comes from the body, part or assembly component material. Check mass.material
+        and warnings for missing density or a steel fallback (7.85 g/cm³). Override this
+        readout with density_g_cm3 (values above 25 are refused) or material="aluminum".
+        Use check_geometry_health for all bodies. For wall thickness use wall_thickness."""
         d = None
         try:
             extra = _extra_kwargs(dict(kwargs))

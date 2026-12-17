@@ -30,51 +30,6 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-from OCP.BRepLib import BRepLib_ToolTriangulatedShape
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.GCPnts import GCPnts_TangentialDeflection
-from OCP.GeomAbs import (
-    GeomAbs_BSplineCurve,
-    GeomAbs_BSplineSurface,
-    GeomAbs_Circle,
-    GeomAbs_Cone,
-    GeomAbs_Cylinder,
-    GeomAbs_Ellipse,
-    GeomAbs_Line,
-    GeomAbs_Plane,
-    GeomAbs_Sphere,
-    GeomAbs_Torus,
-)
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
-from OCP.TopExp import TopExp
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopTools import (
-    TopTools_IndexedDataMapOfShapeListOfShape,
-    TopTools_IndexedMapOfShape,
-)
-from OCP.TopoDS import TopoDS
-
-# ---------------------------------------------------------------------------
-# Surface / curve type codes (mesh_format.md §2)
-# ---------------------------------------------------------------------------
-_SURF_TYPE: dict = {
-    GeomAbs_Plane: 0,
-    GeomAbs_Cylinder: 1,
-    GeomAbs_Cone: 2,
-    GeomAbs_Sphere: 3,
-    GeomAbs_Torus: 4,
-    GeomAbs_BSplineSurface: 5,
-}
-_CURVE_TYPE: dict = {
-    GeomAbs_Line: 0,
-    GeomAbs_Circle: 1,
-    GeomAbs_Ellipse: 2,
-    GeomAbs_BSplineCurve: 3,
-}
-
-
 # ---------------------------------------------------------------------------
 # Data container
 # ---------------------------------------------------------------------------
@@ -142,6 +97,9 @@ def _is_hidden_edge(edge, anc_map) -> bool:
     zero-length curve collapsing to a point (a cone apex, a sphere pole). Neither is a feature line
     the user expects to see on a smooth body, so we skip them when emitting edge polylines.
     """
+    from OCP.BRep import BRep_Tool
+    from OCP.TopoDS import TopoDS
+
     try:
         if BRep_Tool.Degenerated_s(edge):
             return True
@@ -201,6 +159,50 @@ def tessellate_body(
         (an open shell otherwise vanishes when viewed from its back). Solid bodies leave this
         False so their output is byte-identical to before.
     """
+    # Reading an existing mesh (including for a screenshot) needs only NumPy.
+    # Load the native CAD bindings only when tessellating a B-rep here.
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+    from OCP.BRepLib import BRepLib_ToolTriangulatedShape
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.GCPnts import GCPnts_TangentialDeflection
+    from OCP.GeomAbs import (
+        GeomAbs_BSplineCurve,
+        GeomAbs_BSplineSurface,
+        GeomAbs_Circle,
+        GeomAbs_Cone,
+        GeomAbs_Cylinder,
+        GeomAbs_Ellipse,
+        GeomAbs_Line,
+        GeomAbs_Plane,
+        GeomAbs_Sphere,
+        GeomAbs_Torus,
+    )
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
+    from OCP.TopExp import TopExp
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopTools import (
+        TopTools_IndexedDataMapOfShapeListOfShape,
+        TopTools_IndexedMapOfShape,
+    )
+    from OCP.TopoDS import TopoDS
+
+    # Surface / curve type codes (mesh_format.md §2)
+    surface_types = {
+        GeomAbs_Plane: 0,
+        GeomAbs_Cylinder: 1,
+        GeomAbs_Cone: 2,
+        GeomAbs_Sphere: 3,
+        GeomAbs_Torus: 4,
+        GeomAbs_BSplineSurface: 5,
+    }
+    curve_types = {
+        GeomAbs_Line: 0,
+        GeomAbs_Circle: 1,
+        GeomAbs_Ellipse: 2,
+        GeomAbs_BSplineCurve: 3,
+    }
+
     # Accept both OCP shapes and build123d wrappers
     if hasattr(shape, "wrapped"):
         shape = shape.wrapped
@@ -286,7 +288,7 @@ def tessellate_body(
             _emit_orientation(flip_normals=True, reverse_winding=True)
 
         tri_count = tri.NbTriangles() * (2 if two_sided else 1)
-        surf_type = _SURF_TYPE.get(BRepAdaptor_Surface(face).GetType(), 6)
+        surf_type = surface_types.get(BRepAdaptor_Surface(face).GetType(), 6)
         face_recs.append(FaceRec(fi, first_tri, tri_count, surf_type))
         face_triangulations[face_map.FindKey(fi).__hash__()] = (tri, loc)
 
@@ -347,7 +349,7 @@ def tessellate_body(
                 pass
 
         if pts_for_edge:
-            curve_type = _CURVE_TYPE.get(BRepAdaptor_Curve(edge).GetType(), 4)
+            curve_type = curve_types.get(BRepAdaptor_Curve(edge).GetType(), 4)
             edge_recs.append(
                 EdgeRec(ei, first_pt, len(pts_for_edge) // 3, curve_type)
             )
@@ -694,10 +696,18 @@ def read_aicm(data: bytes) -> dict:
         return _read(blen).decode("utf-8")
 
     def _floats(n: int) -> np.ndarray:
-        return np.frombuffer(_read(n * 4), dtype=np.float32).copy()
+        # Keep the result writable and independent of the packet. Slicing bytes
+        # here used to allocate another complete array before the copy.
+        nonlocal offset
+        values = np.frombuffer(data, dtype="<f4", count=n, offset=offset)
+        offset += n * 4
+        return values.astype(np.float32)
 
     def _uints(n: int) -> np.ndarray:
-        return np.frombuffer(_read(n * 4), dtype=np.uint32).copy()
+        nonlocal offset
+        values = np.frombuffer(data, dtype="<u4", count=n, offset=offset)
+        offset += n * 4
+        return values.astype(np.uint32)
 
     # File header
     magic = _read(4)
@@ -849,14 +859,7 @@ def read_aicm(data: bytes) -> dict:
                 {"name": name, "polylines": polylines, "scalars": scalars_out}
             )
 
-        else:
-            # Unknown fourcc — skip per spec
-            _read(payload_len - (offset - payload_start))
-
-        # Advance to next chunk boundary (guards against any parse drift)
-        drift = offset - payload_start - payload_len
-        if drift != 0:
-            # Should not happen; clamp to prevent cascade errors
-            offset = payload_start + payload_len
+        # Skip unknown chunks and any versioned trailers without copying them.
+        offset = payload_start + payload_len
 
     return result

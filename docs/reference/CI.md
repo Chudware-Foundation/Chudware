@@ -92,6 +92,7 @@ read-only token and cannot reach any of the values below.
 |---|---|---|---|
 | `CHUDWARE_RELEASE_SIGNING_KEY` | Secret (required for releases) | `release.yml` | Base64 32-byte Ed25519 seed of release key `release-ci-v1`. Signs payload manifests and update manifests. `release.yml` also accepts the same seed under its earlier name, `CHUDWARE_RELEASE_CI_KEY`. |
 | `CHUDWARE_WINDOWS_CERTIFICATE`, `CHUDWARE_WINDOWS_CERTIFICATE_PASSWORD` | Secrets (optional) | `release.yml` | Base64 PFX and its password for Authenticode signing of the installer and MSI. |
+| `MS_STORE_PACKAGE_NAME`, `MS_STORE_PUBLISHER`, `MS_STORE_PUBLISHER_DISPLAY_NAME` | Variables (optional) | `release.yml` | Partner Center [product identity](PACKAGING_WINDOWS.md#microsoft-store-releases). Enables a separate MSIX upload artifact on stable releases. |
 | `CHUDWARE_MACOS_CERTIFICATE`, `CHUDWARE_MACOS_CERTIFICATE_PASSWORD` | Secrets (optional) | `release.yml` | Base64 `.p12` with a Developer ID Application identity, and its password. |
 | `CHUDWARE_NOTARY_APPLE_ID`, `CHUDWARE_NOTARY_TEAM_ID`, `CHUDWARE_NOTARY_PASSWORD` | Secrets (optional) | `release.yml` | Apple ID, team ID and app-specific password for notarization. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Secrets | `site-build.yml` | Cloudflare Pages deployment of chudware.com. |

@@ -2,15 +2,18 @@
 #include "util/aicm_handoff.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -55,17 +58,108 @@ PublicationRoot publication_root() {
     return {true, *state ? std::string(state) + "/mesh" : std::string()};
 }
 
-struct CacheEntry {
-    std::shared_ptr<const std::vector<uint8_t>> bytes;
+// Reserve before creating an OS object so simultaneous publishers see
+// in-flight allocations too. Document meshes and studies have separate caps.
+struct MappingPool {
+    unsigned max_count;
+    uint64_t bytes = 0;
+    unsigned count = 0;
+};
+std::mutex g_mapping_mu;
+MappingPool g_studies{32}, g_meshes{256};
+
+struct MappingCharge {
+    MappingPool& pool;
+    size_t size;
+    static std::unique_ptr<MappingCharge> reserve(MappingPool& pool, size_t size, uint64_t limit) {
+        std::lock_guard<std::mutex> lk(g_mapping_mu);
+        if (pool.count >= pool.max_count || size > limit || pool.bytes > limit - size) return {};
+        std::unique_ptr<MappingCharge> charge(new MappingCharge{pool, size});
+        pool.bytes += size;
+        ++pool.count;
+        return charge;
+    }
+    ~MappingCharge() {
+        std::lock_guard<std::mutex> lk(g_mapping_mu);
+        pool.bytes -= size;
+        --pool.count;
+    }
+};
+
+// Each logical revision has its own producer. Equal packets may share the
+// backing object, which is removed only when the final reference goes away.
+struct Publication {
     std::string uri;
     std::string private_root;
+    std::unique_ptr<MappingCharge> mapping;
+#ifdef _WIN32
+    HANDLE handle = nullptr;
+#endif
+    size_t size = 0;
+    ~Publication();
+};
+
+// An assembly can borrow unchanged chunks from the previous publication.
+// The ranges are pinned by the caller for this synchronous write only.
+struct Packet {
+    const ByteRange* parts;
+    size_t count;
+    size_t size;
+
+    const ByteRange* begin() const { return parts; }
+    const ByteRange* end() const { return parts + count; }
+
+    void copy_to(uint8_t* out) const {
+        for (const auto& part : *this) {
+            if (part.size) std::memcpy(out, part.data, part.size);
+            out += part.size;
+        }
+    }
+
+    bool equals(const uint8_t* other) const {
+        for (const auto& part : *this) {
+            if (part.size && std::memcmp(other, part.data, part.size)) return false;
+            other += part.size;
+        }
+        return true;
+    }
+
+    size_t hint() const {
+        // Mix the same windows regardless of where a packet was split.
+        // This is only a lookup hint. Sharing always requires a full match.
+        size_t hash = size;
+        auto sample = [&](size_t offset, size_t length) {
+            for (const auto& part : *this) {
+                if (offset >= part.size) {
+                    offset -= part.size;
+                    continue;
+                }
+                const auto n = std::min(length, part.size - offset);
+                for (size_t i = 0; i < n; ++i)
+                    hash = (hash ^ part.data[offset + i]) * 16777619u;
+                length -= n;
+                if (!length) break;
+                offset = 0;
+            }
+        };
+        sample(0, std::min<size_t>(size, 2048));
+        if (size > 2048) sample(size - 2048, 2048);
+        // Moving one component often leaves both ends of a large assembly
+        // unchanged. Check interior bytes before scanning a file candidate.
+        if (size >= 1024 * 1024) {
+            const auto stride = size / 64;
+            for (size_t i = 0; i < 64; ++i)
+                sample(i * stride + stride / 2, 128);
+        }
+        return hash;
+    }
+};
+
+struct CacheEntry {
+    std::weak_ptr<const std::vector<uint8_t>> producer;
+    std::shared_ptr<Publication> backing;
 };
 std::unordered_map<std::string, CacheEntry> g_cache;
-
-#ifdef _WIN32
-// Keep named file-mapping handles alive until release() (last handle closes the object).
-std::unordered_map<std::string, HANDLE> g_win_keepers;
-#endif
 
 struct MapImpl {
     enum Kind { Shm, Heap };
@@ -73,11 +167,13 @@ struct MapImpl {
 #ifdef _WIN32
     HANDLE map = nullptr;
     void* view = nullptr;
+    // Retire an engine-owned fallback only after closing its last view.
+    std::shared_ptr<Publication> file_owner;
 #else
     void* view = nullptr;
     size_t map_size = 0;
 #endif
-    std::vector<uint8_t> heap;
+    std::unique_ptr<uint8_t[]> heap;
     std::shared_ptr<const std::vector<uint8_t>> retained;
 };
 
@@ -114,13 +210,8 @@ unsigned long process_id() {
 #endif
 }
 
-// Every named object and fallback file is scoped by the publishing process id. Callers key by
-// per-process counters ("compile_<n>", "field_<n>", "overlay_<n>") and per-process sequential
-// doc ids ("doc-cpp00000001"), so a bare key is shared by every engine on the box: the user's
-// hostd, an in-process MCP/training engine, parallel render workers and, on Windows, every
-// service-hosted CI runner (all services share session 0's Local\ namespace). Each publish
-// replaced or reopened the other process's live object (SIGBUS in the reader, or a silently
-// foreign mesh). Readers only ever use the returned URI, so the scope is invisible to them.
+// A host, private service and render worker can all be publishing the
+// same revision concurrently. Use a process scope for every physical name.
 std::string object_key(const std::string& key) {
     return "p" + std::to_string(process_id()) + "_" + sanitize(key);
 }
@@ -207,7 +298,7 @@ int open_private_root(const std::string& root, bool create, std::string& err) {
     return fd;
 }
 
-std::string publish_private_file(const std::string& root, const uint8_t* data, size_t n) {
+std::string publish_private_file(const std::string& root, const Packet& packet) {
     std::string err;
     const int dir = open_private_root(root, true, err);
     if (dir < 0) return {};
@@ -231,14 +322,17 @@ std::string publish_private_file(const std::string& root, const uint8_t* data, s
         return {};
     }
     bool ok = ::fchmod(fd, 0600) == 0;
-    size_t written = 0;
-    while (ok && written < n) {
-        const size_t chunk = std::min(n - written,
-                                     static_cast<size_t>(std::numeric_limits<ssize_t>::max()));
-        const ssize_t count = ::write(fd, data + written, chunk);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) { ok = false; break; }
-        written += static_cast<size_t>(count);
+    for (const auto& part : packet) {
+        size_t written = 0;
+        while (ok && written < part.size) {
+            const size_t chunk = std::min(part.size - written,
+                                         static_cast<size_t>(std::numeric_limits<ssize_t>::max()));
+            const ssize_t count = ::write(fd, part.data + written, chunk);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) { ok = false; break; }
+            written += static_cast<size_t>(count);
+        }
+        if (!ok) break;
     }
     if (::close(fd) != 0) ok = false;
     if (!ok) ::unlinkat(dir, name.c_str(), 0);
@@ -257,15 +351,15 @@ void unlink_private_file(const std::string& root, const std::string& uri) {
     ::close(dir);
 }
 
-bool map_private_file(const std::string& root, const std::string& uri,
-                      Mapping& out, std::string& err) {
+int open_private_file(const std::string& root, const std::string& uri,
+                      size_t& size, std::string& err) {
     const std::string prefix = root + "/";
     if (uri.rfind(prefix, 0) != 0 || !private_filename(uri.substr(prefix.size()))) {
         err = "AICM uri is outside the private publication directory";
-        return false;
+        return -1;
     }
     const int dir = open_private_root(root, false, err);
-    if (dir < 0) return false;
+    if (dir < 0) return -1;
     const int fd = ::openat(dir, uri.c_str() + prefix.size(),
                             O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     ::close(dir);
@@ -275,64 +369,127 @@ bool map_private_file(const std::string& root, const std::string& uri,
         static_cast<uintmax_t>(st.st_size) > std::numeric_limits<size_t>::max()) {
         if (fd >= 0) ::close(fd);
         err = "cannot open private AICM file";
+        return -1;
+    }
+    size = static_cast<size_t>(st.st_size);
+    return fd;
+}
+
+#if defined(__linux__)
+// An unchanged producer can still have a missing or externally replaced file.
+// Read in bounded blocks so a truncated file is a cache miss, even mid-read.
+bool private_file_matches(const std::string& root, const std::string& uri,
+                          const Packet& packet) {
+    std::string err;
+    size_t size = 0;
+    const int fd = open_private_file(root, uri, size, err);
+    if (fd < 0) return false;
+    bool ok = size == packet.size;
+    uint8_t block[16384];
+    for (const auto& part : packet) {
+        size_t offset = 0;
+        while (ok && offset < part.size) {
+            const auto count = ::read(fd, block, std::min(sizeof(block), part.size - offset));
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0 || std::memcmp(block, part.data + offset, static_cast<size_t>(count))) {
+                ok = false;
+                break;
+            }
+            offset += static_cast<size_t>(count);
+        }
+        if (!ok) break;
+    }
+    ::close(fd);
+    return ok;
+}
+#endif
+
+bool map_private_file(const std::string& root, const std::string& uri,
+                      Mapping& out, std::string& err, const Publication* owner) {
+    auto impl = std::make_unique<MapImpl>();
+    size_t size = 0;
+    const int fd = open_private_file(root, uri, size, err);
+    if (fd < 0) return false;
+    if (owner && size != owner->size) {
+        ::close(fd);
+        err = "published AICM file size changed";
         return false;
     }
-    const size_t size = static_cast<size_t>(st.st_size);
     void* view = size ? ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : nullptr;
     ::close(fd);
     if (view == MAP_FAILED) {
         err = "cannot map private AICM file";
         return false;
     }
-    auto* impl = new MapImpl;
     impl->kind = MapImpl::Shm; // The POSIX unmap path releases any mmap-backed bytes.
     impl->view = view;
     impl->map_size = size;
-    out.impl = impl;
+    out.impl = impl.release();
     out.data = static_cast<const uint8_t*>(view);
     out.size = size;
     return true;
 }
 #else
-std::string publish_private_file(const std::string&, const uint8_t*, size_t) { return {}; }
+std::string publish_private_file(const std::string&, const Packet&) { return {}; }
 void unlink_private_file(const std::string&, const std::string&) {}
-bool map_private_file(const std::string&, const std::string&, Mapping&, std::string& err) {
+bool map_private_file(const std::string&, const std::string&, Mapping&, std::string& err,
+                      const Publication*) {
     err = "private AICM publication requires POSIX";
     return false;
 }
 #endif
 
-std::string publish_file(const std::string& key, const uint8_t* data, size_t n) {
+#if defined(__linux__)
+std::string desktop_file_root() {
     std::error_code ec;
-    std::filesystem::path dir = std::filesystem::temp_directory_path(ec) / "chudware_cpp_docs";
+    auto dir = std::filesystem::temp_directory_path(ec);
+    if (ec || !dir.is_absolute()) return {};
+    return (dir / ("chudware_mesh_" + std::to_string(::geteuid()))).string();
+}
+#endif
+
+std::string publish_file(const std::string& key, const Packet& packet,
+                         std::string& private_root) {
+#if defined(__linux__)
+    // Desktop fallbacks also carry private designs. Use exclusive, owner-only
+    // files in a per-user directory even on hosts with a shared /tmp.
+    (void)key;
+    private_root = desktop_file_root();
+    if (private_root.empty()) return {};
+    return publish_private_file(private_root, packet);
+#else
+    (void)private_root;
+    std::error_code ec;
+    auto dir = std::filesystem::temp_directory_path(ec);
+    if (ec || !dir.is_absolute()) return {};
+    dir /= "chudware_cpp_docs";
     std::filesystem::create_directories(dir, ec);
+    if (ec) return {};
     std::filesystem::path target = dir / (object_key(key) + ".aicm");
     std::ofstream f(target, std::ios::binary | std::ios::trunc);
     if (!f) return {};
-    if (n) f.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(n));
+    for (const auto& part : packet) {
+        if (part.size) f.write(reinterpret_cast<const char*>(part.data),
+                               static_cast<std::streamsize>(part.size));
+        if (!f) break;
+    }
     f.close();
-    if (!f) return {};
-    return std::filesystem::absolute(target).string();
+    if (!f) {
+        std::filesystem::remove(target, ec);
+        return {};
+    }
+    const auto utf8 = target.u8string();
+    return std::string(utf8.begin(), utf8.end());
+#endif
 }
 
 #ifdef _WIN32
 std::string shm_object_name(const std::string& key) { return "Local\\chudware_" + object_key(key); }
 
-void unlink_shm_name(const std::string& name) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    auto it = g_win_keepers.find(name);
-    if (it != g_win_keepers.end()) {
-        CloseHandle(it->second);
-        g_win_keepers.erase(it);
-    }
-}
-
-std::string publish_shm(const std::string& key, const uint8_t* data, size_t n) {
+std::string publish_shm(const std::string& key, const Packet& packet, Publication& owner) {
+    const auto n = packet.size;
     const std::string name = shm_object_name(key);
     const size_t total = 8 + n;
-    // Drop this process's previous publication of the key first: a named mapping lives until
-    // its last handle closes, so a republish must never write into the old object in place.
-    unlink_shm_name(name);
     HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
                                   static_cast<DWORD>((total >> 32) & 0xffffffffu),
                                   static_cast<DWORD>(total & 0xffffffffu), name.c_str());
@@ -352,22 +509,14 @@ std::string publish_shm(const std::string& key, const uint8_t* data, size_t n) {
     auto* p = static_cast<uint8_t*>(view);
     const uint64_t sz = static_cast<uint64_t>(n);
     std::memcpy(p, &sz, 8);
-    if (n) std::memcpy(p + 8, data, n);
+    packet.copy_to(p + 8);
     UnmapViewOfFile(view);
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        auto it = g_win_keepers.find(name);
-        if (it != g_win_keepers.end()) {
-            CloseHandle(it->second);
-            it->second = h;
-        } else {
-            g_win_keepers.emplace(name, h);
-        }
-    }
+    owner.handle = h;
     return uri_for_name(name);
 }
 
 bool map_shm(const std::string& name, Mapping& out, std::string& err) {
+    auto impl = std::make_unique<MapImpl>();
     HANDLE h = OpenFileMappingA(FILE_MAP_READ, FALSE, name.c_str());
     if (!h) {
         err = "OpenFileMapping failed for " + name;
@@ -380,12 +529,20 @@ bool map_shm(const std::string& name, Mapping& out, std::string& err) {
         return false;
     }
     uint64_t sz = 0;
-    std::memcpy(&sz, view, 8);
-    auto* impl = new MapImpl;
+    MEMORY_BASIC_INFORMATION region{};
+    const bool readable = VirtualQuery(view, &region, sizeof(region)) &&
+                          region.RegionSize >= sizeof(sz);
+    if (readable) std::memcpy(&sz, view, sizeof(sz));
+    if (!readable || sz > region.RegionSize - sizeof(sz)) {
+        UnmapViewOfFile(view);
+        CloseHandle(h);
+        err = "shm payload size exceeds mapping";
+        return false;
+    }
     impl->kind = MapImpl::Shm;
     impl->map = h;
     impl->view = view;
-    out.impl = impl;
+    out.impl = impl.release();
     out.data = static_cast<const uint8_t*>(view) + 8;
     out.size = static_cast<size_t>(sz);
     return true;
@@ -395,7 +552,7 @@ bool map_shm(const std::string& name, Mapping& out, std::string& err) {
 // consumers fetch aicm-shm:// via GET /files/aicm?shm=… (see loadAicmFile).
 std::string shm_object_name(const std::string& key) { return "/chudware_" + object_key(key); }
 
-std::string publish_shm(const std::string& /*key*/, const uint8_t* /*data*/, size_t /*n*/) {
+std::string publish_shm(const std::string&, const Packet&, Publication&) {
     return {};
 }
 
@@ -404,7 +561,6 @@ bool map_shm(const std::string& name, Mapping& /*out*/, std::string& err) {
     return false;
 }
 
-void unlink_shm_name(const std::string& /*name*/) {}
 #else  // POSIX
 #if defined(__APPLE__)
 // macOS rejects POSIX shm names longer than PSHMNAMLEN (31) with ENAMETOOLONG, and the
@@ -430,7 +586,8 @@ std::string shm_object_name(const std::string& key) {
 std::string shm_object_name(const std::string& key) { return "/chudware_" + object_key(key); }
 #endif
 
-std::string publish_shm(const std::string& key, const uint8_t* data, size_t n) {
+std::string publish_shm(const std::string& key, const Packet& packet, Publication&) {
+    const auto n = packet.size;
     const std::string name = shm_object_name(key);
     shm_unlink(name.c_str());
     // O_EXCL right after the unlink: an object that reappears in between belongs to a racing
@@ -438,7 +595,16 @@ std::string publish_shm(const std::string& key, const uint8_t* data, size_t n) {
     int fd = shm_open(name.c_str(), O_CREAT | O_RDWR | O_EXCL, 0600);
     if (fd < 0) return {};
     const size_t total = 8 + n;
-    if (ftruncate(fd, static_cast<off_t>(total)) != 0) {
+    // ftruncate alone creates a sparse object. On Linux a small /dev/shm
+    // (common in containers) can then SIGBUS on memcpy. Reserve the pages
+    // first so a full tmpfs takes the ordinary file fallback.
+    const bool fits = total <= static_cast<uint64_t>(std::numeric_limits<off_t>::max());
+#if defined(__linux__)
+    const bool sized = fits && posix_fallocate(fd, 0, static_cast<off_t>(total)) == 0;
+#else
+    const bool sized = fits && ftruncate(fd, static_cast<off_t>(total)) == 0;
+#endif
+    if (!sized) {
         close(fd);
         shm_unlink(name.c_str());
         return {};
@@ -452,19 +618,21 @@ std::string publish_shm(const std::string& key, const uint8_t* data, size_t n) {
     auto* p = static_cast<uint8_t*>(view);
     const uint64_t sz = static_cast<uint64_t>(n);
     std::memcpy(p, &sz, 8);
-    if (n) std::memcpy(p + 8, data, n);
+    packet.copy_to(p + 8);
     munmap(view, total);
     return uri_for_name(name);
 }
 
 bool map_shm(const std::string& name, Mapping& out, std::string& err) {
+    auto impl = std::make_unique<MapImpl>();
     int fd = shm_open(name.c_str(), O_RDONLY, 0600);
     if (fd < 0) {
         err = std::string("shm_open failed: ") + std::strerror(errno) + " (" + name + ")";
         return false;
     }
     struct stat st {};
-    if (fstat(fd, &st) != 0 || st.st_size < 8) {
+    if (fstat(fd, &st) != 0 || st.st_size < 8 ||
+        static_cast<uintmax_t>(st.st_size) > std::numeric_limits<size_t>::max()) {
         close(fd);
         err = "shm fstat failed or empty: " + name;
         return false;
@@ -478,27 +646,46 @@ bool map_shm(const std::string& name, Mapping& out, std::string& err) {
     }
     uint64_t sz = 0;
     std::memcpy(&sz, view, 8);
-    if (8 + sz > map_size) {
+    if (sz > map_size - sizeof(sz)) {
         munmap(view, map_size);
         err = "shm payload size exceeds mapping";
         return false;
     }
-    auto* impl = new MapImpl;
     impl->kind = MapImpl::Shm;
     impl->view = view;
     impl->map_size = map_size;
-    out.impl = impl;
+    out.impl = impl.release();
     out.data = static_cast<const uint8_t*>(view) + 8;
     out.size = static_cast<size_t>(sz);
     return true;
 }
 
-void unlink_shm_name(const std::string& name) {
-    if (!name.empty()) shm_unlink(name.c_str());
-}
 #endif
 
-bool map_file(const std::string& path, Mapping& out, std::string& err) {
+bool map_file(const std::string& path, Mapping& out, std::string& err,
+              const std::shared_ptr<Publication>& owner) {
+#ifdef _WIN32
+    // The publisher can retire this packet while a separate host is still
+    // reading it. The CRT's default share mode would prevent deletion and
+    // strand the file. Allow deletion and finish reading from our handle.
+    struct Reader {
+        HANDLE file;
+        ~Reader() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
+    } reader{CreateFileW(std::filesystem::u8path(path).c_str(), GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                        FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
+    if (reader.file == INVALID_HANDLE_VALUE) {
+        err = "cannot open " + path;
+        return false;
+    }
+    LARGE_INTEGER length{};
+    if (GetFileType(reader.file) != FILE_TYPE_DISK || !GetFileSizeEx(reader.file, &length) ||
+        length.QuadPart < 0 || static_cast<uint64_t>(length.QuadPart) > std::vector<uint8_t>().max_size()) {
+        err = "cannot size " + path;
+        return false;
+    }
+    const size_t size = static_cast<size_t>(length.QuadPart);
+#else
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) {
         err = "cannot open " + path;
@@ -506,37 +693,78 @@ bool map_file(const std::string& path, Mapping& out, std::string& err) {
     }
     f.seekg(0, std::ios::end);
     std::streamoff n = f.tellg();
-    if (n < 0) {
+    if (n < 0 || static_cast<uintmax_t>(n) > std::vector<uint8_t>().max_size() ||
+        n > std::numeric_limits<std::streamsize>::max()) {
         err = "cannot size " + path;
         return false;
     }
     f.seekg(0, std::ios::beg);
-    auto* impl = new MapImpl;
-    impl->kind = MapImpl::Heap;
-    impl->heap.resize(static_cast<size_t>(n));
-    if (n > 0) {
-        f.read(reinterpret_cast<char*>(impl->heap.data()), n);
-        if (!f) {
-            delete impl;
+    const size_t size = static_cast<size_t>(n);
+#endif
+    if (owner && size != owner->size) {
+        err = "published AICM file size changed";
+        return false;
+    }
+    auto impl = std::make_unique<MapImpl>();
+#ifdef _WIN32
+    // A large assembly edit may borrow nearly the entire preceding display.
+    // Only the publishing process can keep the file alive until unmap().
+    // Independent readers still take a copy so they never block retirement.
+    if (owner && size >= 1024 * 1024) {
+        HANDLE mapping = CreateFileMappingW(reader.file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (mapping) {
+            if (void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, size)) {
+                impl->kind = MapImpl::Shm;
+                impl->map = mapping;
+                impl->view = view;
+                impl->file_owner = owner;
+                out.data = static_cast<const uint8_t*>(view);
+                out.size = size;
+                out.impl = impl.release();
+                return true;
+            }
+            CloseHandle(mapping);
+        }
+    }
+#endif
+    if (size) impl->heap.reset(new uint8_t[size]);
+#ifdef _WIN32
+    for (size_t offset = 0; offset < size; ) {
+        DWORD count = 0;
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(size - offset, 4u << 20));
+        if (!ReadFile(reader.file, impl->heap.get() + offset, chunk, &count, nullptr) || !count) {
             err = "short read on " + path;
             return false;
         }
+        offset += count;
     }
-    out.impl = impl;
-    out.data = impl->heap.data();
-    out.size = impl->heap.size();
+#else
+    if (size && !f.read(reinterpret_cast<char*>(impl->heap.get()), n)) {
+        err = "short read on " + path;
+        return false;
+    }
+#endif
+    out.data = impl->heap.get();
+    out.size = size;
+    out.impl = impl.release();
     return true;
 }
 
-void remove_publication(const std::string& uri, const std::string& private_root) {
+Publication::~Publication() {
+#ifdef _WIN32
+    if (handle) CloseHandle(handle);
+#endif
     if (uri.empty()) return;
     if (!private_root.empty()) {
         unlink_private_file(private_root, uri);
     } else if (is_shm_uri(uri)) {
-        unlink_shm_name(name_from_uri(uri));
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+        const auto name = name_from_uri(uri);
+        if (!name.empty()) shm_unlink(name.c_str());
+#endif
     } else {
         std::error_code ec;
-        std::filesystem::remove(uri, ec);
+        std::filesystem::remove(std::filesystem::u8path(uri), ec);
     }
 }
 
@@ -575,13 +803,13 @@ std::string key_for(const std::string& doc_id, long revision) {
 }
 
 void release_all() {
-    std::vector<std::string> keys;
+    // Drop exactly the entries present at the time of the call. Teardown
+    // needs no second list of keys, and never holds g_mu during OS cleanup.
+    decltype(g_cache) retired;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        keys.reserve(g_cache.size());
-        for (const auto& kv : g_cache) keys.push_back(kv.first);
+        retired.swap(g_cache);
     }
-    for (const auto& k : keys) release(k);
 }
 
 namespace {
@@ -592,56 +820,227 @@ void ensure_atexit_cleanup() {
 }
 }  // namespace
 
-std::string publish(const std::string& key, const uint8_t* data, size_t n) {
-    if (!data && n) return {};
-    ensure_atexit_cleanup();
-    const PublicationRoot selected = publication_root();
-    std::string private_root;
-    std::string uri;
+static std::shared_ptr<Publication> create_publication(
+    const Packet& packet, const PublicationRoot& selected,
+    MappingPool& pool, uint64_t budget) {
+    const auto n = packet.size;
+    if (n > std::numeric_limits<size_t>::max() - 8) return {};
+    auto p = std::make_shared<Publication>();
+    p->size = n;
     if (selected.enabled) {
         std::string err;
-        if (!normalize_private_root(selected.path, private_root, err)) return {};
-        uri = publish_private_file(private_root, data, n);
+        if (!normalize_private_root(selected.path, p->private_root, err)) return {};
+        p->uri = publish_private_file(p->private_root, packet);
     } else {
-        uri = publish_shm(key, data, n);
-        if (uri.empty()) uri = publish_file(key, data, n);
+        // A logical revision may be replaced while other revisions or
+        // documents still use its previous packet. Never reuse its name.
+        static std::atomic<uint64_t> sequence{0};
+        const auto key = "packet_" + std::to_string(sequence.fetch_add(1));
+        p->mapping = MappingCharge::reserve(pool, n + 8, budget);
+        if (p->mapping) p->uri = publish_shm(key, packet, *p);
+        if (p->uri.empty()) {
+            p->mapping.reset();
+            p->uri = publish_file(key, packet, p->private_root);
+        }
     }
-    if (uri.empty()) return {};
+    return p->uri.empty() ? nullptr : p;
+}
 
-    CacheEntry e;
-    e.bytes = n ? std::make_shared<const std::vector<uint8_t>>(data, data + n)
-                : std::make_shared<const std::vector<uint8_t>>();
-    e.uri = uri;
-    e.private_root = private_root;
-    std::string replaced;
-    std::string replaced_root;
+static std::string remember(const std::string& key, CacheEntry entry) {
+    // Retire the previous object and do file I/O outside g_mu.
+    std::shared_ptr<Publication> previous;
+    const std::string uri = entry.backing->uri;
     {
-        std::lock_guard<std::mutex> lk(g_mu);
-        CacheEntry& slot = g_cache[key];
-        replaced = std::move(slot.uri);
-        replaced_root = std::move(slot.private_root);
-        slot = std::move(e);
+        std::lock_guard<std::mutex> lock(g_mu);
+        auto& slot = g_cache[key];
+        previous = std::move(slot.backing);
+        slot = std::move(entry);
     }
-    // Readers retain immutable bytes/mappings while replaced backing files are removed.
-    if (!replaced.empty() && replaced != uri) remove_publication(replaced, replaced_root);
     return uri;
 }
 
+constexpr uint64_t kMeshMappingLimit = 256ull * 1024 * 1024;
+
+std::string publish(const std::string& key, const uint8_t* data, size_t n) {
+    ensure_atexit_cleanup();
+    if (!data && n) return {};
+    const ByteRange part{data, n};
+    auto backing = create_publication({&part, 1, n}, publication_root(), g_meshes, kMeshMappingLimit);
+    if (!backing) return {};
+    return remember(key, {{}, std::move(backing)});
+}
+
+static bool publication_matches(const PublicationRoot& selected,
+                                const std::string& uri, const std::string& root,
+                                const Packet& packet) {
+    std::string err;
+    if (is_shm_uri(uri)) {
+        Mapping view;
+        return !selected.enabled && map_shm(name_from_uri(uri), view, err) &&
+               view.size == packet.size && packet.equals(view.data);
+    }
+#if defined(__linux__)
+    std::string dir;
+    if (selected.enabled) {
+        if (!normalize_private_root(selected.path, dir, err)) return false;
+    } else {
+        dir = desktop_file_root();
+    }
+    return root == dir && private_file_matches(root, uri, packet);
+#else
+    if (selected.enabled || !root.empty()) return false;
+    std::ifstream stream(std::filesystem::u8path(uri), std::ios::binary);
+    char block[16384];
+    for (const auto& part : packet) {
+        for (size_t i = 0; i < part.size; ) {
+            const auto n = std::min(sizeof(block), part.size - i);
+            if (!stream.read(block, static_cast<std::streamsize>(n)) ||
+                std::memcmp(block, part.data + i, n)) return false;
+            i += n;
+        }
+    }
+    return stream.peek() == std::char_traits<char>::eof() && !stream.bad();
+#endif
+}
+
+// A preview may replace a revision in place. Always check producer
+// identity, and verify file-backed packets even after a cache hit.
+static std::string reuse_publication(const std::string& key, const PublicationRoot& selected,
+                                     const std::shared_ptr<const std::vector<uint8_t>>& owned) {
+    std::shared_ptr<Publication> backing;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        const auto it = g_cache.find(key);
+        if (it == g_cache.end() || it->second.producer.lock() != owned) return {};
+        backing = it->second.backing;
+        if (is_shm_uri(backing->uri)) return selected.enabled ? std::string() : backing->uri;
+    }
+    const ByteRange part{owned->data(), owned->size()};
+    if (!publication_matches(selected, backing->uri, backing->private_root, {&part, 1, part.size}))
+        return {};
+    std::lock_guard<std::mutex> lock(g_mu);
+    const auto it = g_cache.find(key);
+    if (it == g_cache.end() || it->second.backing != backing) return {};
+    return backing->uri;
+}
+
+std::string publish_study(const std::vector<uint8_t>& bytes, uint64_t mapping_budget) {
+    if (bytes.empty()) return {};
+    ensure_atexit_cleanup();
+    const auto selected = publication_root();
+    // A hash locates a candidate without holding a second copy of the plot.
+    // A mismatch (including a changed file or workspace) always gets a fresh
+    // key. Never replace an earlier plot that a client may still be reading.
+    const auto hash = std::hash<std::string_view>{}(
+        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    const std::string base = "overlay_" + std::to_string(hash);
+    const ByteRange part{bytes.data(), bytes.size()};
+    const Packet packet{&part, 1, part.size};
+    // Serialize matching requests without holding the publication table lock
+    // during a disk read or blocking every other study on a large file.
+    static std::mutex buckets[16];
+    std::lock_guard<std::mutex> publish(buckets[hash % 16]);
+    for (std::size_t i = 0; ; ++i) {
+        const auto key = i ? base + "_" + std::to_string(i) : base;
+        std::shared_ptr<Publication> backing;
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            const auto it = g_cache.find(key);
+            if (it != g_cache.end()) backing = it->second.backing;
+        }
+        if (!backing) {
+            backing = create_publication(packet, selected, g_studies, mapping_budget);
+            if (!backing) return {};
+            return remember(key, {{}, std::move(backing)});
+        }
+        if (publication_matches(selected, backing->uri, backing->private_root, packet))
+            return backing->uri;
+    }
+}
+
+static std::string publish_mesh(const std::string& key, const Packet& packet,
+                                const std::shared_ptr<const std::vector<uint8_t>>& bytes,
+                                uint64_t mapping_budget) {
+    ensure_atexit_cleanup();
+    const auto selected = publication_root();
+    if (bytes) {
+        const auto reused = reuse_publication(key, selected, bytes);
+        if (!reused.empty()) return reused;
+    }
+
+    // A size and short samples locate one candidate. Always verify the entire
+    // published packet, including its workspace, before sharing it. Weak
+    // hints keep no packet or mapping alive and have a fixed memory cost.
+    struct Bucket {
+        std::mutex mutex;
+        size_t hint = 0;
+        std::weak_ptr<Publication> recent;
+    };
+    static Bucket hints[64];
+    const auto n = packet.size;
+    const auto hint = packet.hint();
+    Bucket& bucket = hints[hint % 64];
+    std::lock_guard<std::mutex> lock(bucket.mutex);
+    auto backing = bucket.hint == hint ? bucket.recent.lock() : nullptr;
+    if (!backing || backing->size != n || !n ||
+        !publication_matches(selected, backing->uri, backing->private_root, packet)) {
+        backing.reset();  // Release an unrelated candidate before reserving more space.
+        backing = create_publication(packet, selected, g_meshes,
+                                     std::min(kMeshMappingLimit, mapping_budget));
+        if (!backing) return {};
+        bucket.hint = hint;
+        bucket.recent = backing;
+    }
+    return remember(key, {bytes, std::move(backing)});
+}
+
+std::string publish_shared(const std::string& key,
+                           std::shared_ptr<const std::vector<uint8_t>> bytes,
+                           uint64_t mapping_budget) {
+    if (!bytes) return {};
+    const ByteRange part{bytes->data(), bytes->size()};
+    return publish_mesh(key, {&part, 1, part.size}, bytes, mapping_budget);
+}
+
+std::string publish_ranges(const std::string& key, const std::vector<ByteRange>& ranges,
+                           uint64_t mapping_budget) {
+    size_t total = 0;
+    for (const auto& part : ranges) {
+        if ((!part.data && part.size) ||
+            part.size > std::numeric_limits<size_t>::max() - 8 - total) return {};
+        total += part.size;
+    }
+    if (!total) return {};
+    return publish_mesh(key, {ranges.data(), ranges.size(), total}, {}, mapping_budget);
+}
+
 bool map(const std::string& uri, Mapping& out, std::string& err) {
-    out = Mapping{};
+    unmap(out);
     if (uri.empty()) {
         err = "empty AICM uri";
         return false;
     }
 
-    // Pin immutable producer bytes; replacement/release cannot invalidate a reader.
+    const PublicationRoot selected = publication_root();
+    std::string root;
+    if (selected.enabled && !normalize_private_root(selected.path, root, err)) return false;
+
+    // Pin immutable producer bytes, even if the revision is replaced.
+    std::shared_ptr<Publication> reading;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         for (const auto& kv : g_cache) {
-            if (kv.second.uri == uri) {
+            if (kv.second.backing->uri == uri &&
+                (!selected.enabled || kv.second.backing->private_root == root)) {
+                auto bytes = kv.second.producer.lock();
+                if (!bytes) {
+                    // Keep the object alive until the OS reader has its own handle.
+                    reading = kv.second.backing;
+                    continue;  // another document may still own the same bytes
+                }
                 auto* impl = new MapImpl;
                 impl->kind = MapImpl::Heap;
-                impl->retained = kv.second.bytes;
+                impl->retained = std::move(bytes);
                 out.impl = impl;
                 out.data = impl->retained->data();
                 out.size = impl->retained->size();
@@ -650,12 +1049,7 @@ bool map(const std::string& uri, Mapping& out, std::string& err) {
         }
     }
 
-    const PublicationRoot selected = publication_root();
-    if (selected.enabled) {
-        std::string root;
-        if (!normalize_private_root(selected.path, root, err)) return false;
-        return map_private_file(root, uri, out, err);
-    }
+    if (selected.enabled) return map_private_file(root, uri, out, err, reading.get());
 
     if (is_shm_uri(uri)) {
         const std::string name = name_from_uri(uri);
@@ -665,14 +1059,17 @@ bool map(const std::string& uri, Mapping& out, std::string& err) {
         }
         return map_shm(name, out, err);
     }
-    return map_file(uri, out, err);
+#if defined(__linux__)
+    if (reading && !reading->private_root.empty() && reading->size >= 1024 * 1024)
+        return map_private_file(reading->private_root, uri, out, err, reading.get());
+#endif
+    return map_file(uri, out, err, reading);
 }
 
+Mapping::~Mapping() { unmap(*this); }
+
 void unmap(Mapping& m) {
-    if (!m.impl) {
-        m = Mapping{};
-        return;
-    }
+    if (!m.impl) return;
     auto* impl = static_cast<MapImpl*>(m.impl);
 #ifdef _WIN32
     if (impl->kind == MapImpl::Shm) {
@@ -683,26 +1080,20 @@ void unmap(Mapping& m) {
     if (impl->kind == MapImpl::Shm && impl->view) munmap(impl->view, impl->map_size);
 #endif
     delete impl;
-    m = Mapping{};
+    m.impl = nullptr;
+    m.data = nullptr;
+    m.size = 0;
 }
 
 void release(const std::string& key) {
-    std::string uri;
-    std::string private_root;
+    std::shared_ptr<Publication> old;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         auto it = g_cache.find(key);
         if (it != g_cache.end()) {
-            uri = it->second.uri;
-            private_root = std::move(it->second.private_root);
+            old = std::move(it->second.backing);
             g_cache.erase(it);
         }
-    }
-    if (!uri.empty()) {
-        remove_publication(uri, private_root);
-    } else if (!publication_root().enabled) {
-        // Desktop best-effort unlink without a cache hit. Cells never touch shm.
-        unlink_shm_name(shm_object_name(key));
     }
 }
 

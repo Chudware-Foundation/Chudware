@@ -70,14 +70,14 @@ struct BodyMesh {
     std::vector<float> edge_pts;  // 3*total_pts (polyline vertices referenced by EdgeSegment)
     std::vector<BrepVertex> brep_verts;
 
-    // Loader-derived upload payloads. Keep raw topology above for cached tab picking;
-    // the shaded copy transfers ownership to Renderer once, without GL-thread analysis.
+    // Shading and picking upload from the same geometry. Derive the bounds
+    // and pick buffers once on the loader thread, before handing off to GL.
     std::vector<uint32_t> faceIds;
     std::vector<float> edgeLines;
     std::vector<uint32_t> edgeIds;
     std::vector<float> vertexPoints;
     std::vector<uint32_t> vertexIds;
-    Mesh shadedMesh;
+    Vec3 bbMin, bbMax;
 };
 
 // Per-vertex scalar overlay (Evaluate / FEA results). Stored, exposed for C16/C19; minimal use now.
@@ -128,6 +128,10 @@ struct DocMesh {
 // allocating; known sections must match their declared payload exactly. Trailing
 // file bytes and unknown chunks remain forward-compatible.
 bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err);
+
+// Same validated decode for file thumbnails, without viewport picking buffers,
+// per-face analysis or retained simulation results.
+bool parseAicmThumbnail(const uint8_t* data, size_t size, DocMesh& out, std::string& err);
 
 // Parse AICM bytes already in memory (alias of parseAicm; shared by file/mmap and web fetch).
 bool loadAicmBytes(const uint8_t* data, size_t size, DocMesh& out, std::string& err);

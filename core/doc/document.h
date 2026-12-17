@@ -107,7 +107,8 @@ struct ToolRec {
 // The result of compiling a whole document.
 struct CompileResult {
     std::vector<FeatureStatus> statuses;  // one per feature, in tree order
-    std::vector<uint8_t> aicm;            // serialized SURVIVING solid bodies (write_aicm)
+    // The session, incremental cache and in-process readers share one serialized mesh.
+    ::aicm::CowVec<uint8_t> aicm;
     int body_count = 0;                   // surviving solids after the whole tree
     double volume = 0.0;                  // total solid volume of surviving bodies (mm^3)
     // B-rep-exact solid volume / bbox / face + solid counts of `shapes`, memoized by the
@@ -365,8 +366,9 @@ nlohmann::json resolve_pick(const nlohmann::json& doc, const nlohmann::json& env
                             int body_id, const std::string& kind, int topo_id);
 // Overload over an already-compiled document (an open session's cached CompileResult) so a pick
 // resolves without recompiling the whole feature tree on every click.
+struct PickCache;
 nlohmann::json resolve_pick(const CompileResult& r, int body_id, const std::string& kind,
-                            int topo_id);
+                            int topo_id, PickCache* cache = nullptr);
 
 // The unique edge topo_ids bordering a face — for "fillet a whole face" (host expands a face pick
 // into its edges). Empty on a bad id.

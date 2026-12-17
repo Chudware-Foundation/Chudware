@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ecad/schema.h"
@@ -35,11 +36,13 @@ namespace {
 // sexpr.py — bounded tokenizer + iterative parser
 // These are import budgets, not cache/geometry identity: ordinary KiCad trees are
 // shallow, but libraries and routed boards can contain many nodes.
-constexpr std::size_t kMaxInputBytes = 64 * 1024 * 1024;
 constexpr std::size_t kMaxNodes = 1000000;
 constexpr std::size_t kMaxDepth = 128;
 
-std::vector<std::string> tokenize(const std::string& text) {
+// Feed slices of one immutable input to the importer or catalog reader.
+// Both enforce exactly the same byte, token, nesting and node budgets.
+template<class Emit>
+void tokenize(std::string_view text, Emit&& emit) {
     if (text.size() > kMaxInputBytes)
         throw std::runtime_error("KiCad input byte limit exceeded");
     std::size_t nodes = 0, depth = 0, tokens = 0;
@@ -55,15 +58,14 @@ std::vector<std::string> tokenize(const std::string& text) {
         if (c == '(' && ++depth > kMaxDepth)
             throw std::runtime_error("KiCad depth limit exceeded");
     };
-    std::vector<std::string> out;
     std::size_t i = 0;
     const std::size_t n = text.size();
     while (i < n) {
         const char c = text[i];
-        if (std::isspace(static_cast<unsigned char>(c))) { ++i; continue; }
+        if (sexpr_space(c)) { ++i; continue; }
         if (c == '(' || c == ')') {
             account(c);
-            out.emplace_back(1, c);
+            emit(text.substr(i, 1));
             ++i;
             continue;
         }
@@ -74,38 +76,35 @@ std::vector<std::string> tokenize(const std::string& text) {
             const std::size_t end = text.find('|', i + 1);
             if (end == std::string::npos)
                 throw std::runtime_error("Unterminated KiCad data block");
-            out.push_back(text.substr(i, end - i + 1));
+            emit(text.substr(i, end - i + 1));
             i = end + 1;
             continue;
         }
         if (c == '"') {
             account(c);
             // quoted string: "(?:[^"\\]|\\.)*"
-            std::string tok(1, '"');
             std::size_t j = i + 1;
             bool terminated = false;
             while (j < n) {
                 const char d = text[j];
-                tok += d;
-                if (d == '\\' && j + 1 < n) { tok += text[j + 1]; j += 2; continue; }
+                if (d == '\\' && j + 1 < n) { j += 2; continue; }
                 ++j;
                 if (d == '"') { terminated = true; break; }
             }
             if (!terminated) throw std::runtime_error("Unterminated KiCad string");
-            out.push_back(std::move(tok));
+            emit(text.substr(i, j - i));
             i = j;
             continue;
         }
         // bare symbol / number: [^\s()"]+
         account(c);
-        std::size_t j = i;
-        while (j < n && !std::isspace(static_cast<unsigned char>(text[j])) && text[j] != '(' &&
+        std::size_t j = i + 1;
+        while (j < n && !sexpr_space(text[j]) && text[j] != '(' &&
                text[j] != ')' && text[j] != '"')
             ++j;
-        out.push_back(text.substr(i, j - i));
+        emit(text.substr(i, j - i));
         i = j;
     }
-    return out;
 }
 
 
@@ -147,34 +146,6 @@ json parse_atom(const std::string& tok) {
     const double dv = std::strtod(tok.c_str(), &end);
     if (end == tok.c_str() + tok.size() && !tok.empty()) return dv;
     return tok;  // bare symbol
-}
-
-json build(const std::vector<std::string>& toks, std::size_t& pos) {
-    std::vector<json> stack;
-    stack.reserve(kMaxDepth);
-    while (pos < toks.size()) {
-        const std::string& tok = toks[pos];
-        if (tok == "(") {
-            stack.push_back(json::array());
-            ++pos;
-            continue;
-        }
-        if (tok == ")") {
-            if (stack.empty())
-                throw std::runtime_error("Unexpected ')' at token index " + std::to_string(pos));
-            json completed = std::move(stack.back());
-            stack.pop_back();
-            ++pos;
-            if (stack.empty()) return completed;
-            stack.back().push_back(std::move(completed));
-            continue;
-        }
-        json atom = parse_atom(tok);
-        ++pos;
-        if (stack.empty()) return atom;
-        stack.back().push_back(std::move(atom));
-    }
-    throw std::runtime_error("Unexpected end of input: unmatched '('");
 }
 
 // ---------------------------------------------------------------------------
@@ -1023,14 +994,103 @@ json expand_bus_label(const std::string& label) {
 // ---------------------------------------------------------------------------
 
 json sexpr_parse(const std::string& text) {
-    const std::vector<std::string> toks = tokenize(text);
-    if (toks.empty()) throw std::runtime_error("Empty input");
+    std::vector<json> stack;
+    stack.reserve(16);
     std::size_t pos = 0;
-    json tree = build(toks, pos);
-    if (pos < toks.size())
-        throw std::runtime_error("Trailing content at token " + std::to_string(pos) + ": '" +
-                                 toks[pos] + "'");
-    return tree;
+    bool done = false;
+    json result;
+    tokenize(text, [&](std::string_view tok) {
+        if (done)
+            throw std::runtime_error("Trailing content at token " + std::to_string(pos) +
+                                     ": '" + std::string(tok) + "'");
+        if (tok == "(") {
+            stack.push_back(json::array());
+        } else {
+            json value;
+            if (tok == ")") {
+                if (stack.empty())
+                    throw std::runtime_error("Unexpected ')' at token index " + std::to_string(pos));
+                value = std::move(stack.back());
+                stack.pop_back();
+            } else {
+                value = parse_atom(std::string(tok));
+            }
+            if (stack.empty()) {
+                result = std::move(value);
+                done = true;
+            } else {
+                stack.back().push_back(std::move(value));
+            }
+        }
+        ++pos;
+    });
+    if (!pos) throw std::runtime_error("Empty input");
+    if (!done) throw std::runtime_error("Unexpected end of input: unmatched '('");
+    return result;
+}
+
+LibraryMetadata library_metadata(std::string_view text) {
+    LibraryMetadata result{json::array(), 0};
+    // Retain direct fields used by symbol inheritance and search. Geometry
+    // still passes through the bounded tokenizer, including quoted strings
+    // and embedded data blocks, without building a tree for each drawing.
+    int depth = 0, pins = 0;
+    bool first = false, closed = false;
+    std::size_t start = 0, keep = 0;
+    json field;
+    tokenize(text, [&](std::string_view tok) {
+        if (closed) throw std::runtime_error("Trailing KiCad library content");
+        if (tok == "(") {
+            if (++depth == 2) {
+                start = static_cast<std::size_t>(tok.data() - text.data());
+                pins = 0;
+                keep = 0;
+            } else if (depth == 3 && field.size() < keep) {
+                field.push_back(nullptr);  // An array is not a string-valued field.
+            }
+            first = true;
+            return;
+        }
+        if (!depth) throw std::runtime_error("Expected a KiCad library list");
+        if (tok == ")") {
+            if (depth == 2) {
+                if (keep && field[0] == "symbol") {
+                    if (field.size() < 2) field.push_back("");
+                    field.push_back(pins);
+                } else if (pins) {
+                    // Nonstandard pins outside a unit retain their original
+                    // tree so inheritance and recursive counting still apply.
+                    const auto end = static_cast<std::size_t>(tok.data() - text.data()) + 1;
+                    field = sexpr_parse(std::string(text.substr(start, end - start)));
+                    keep = 1;
+                }
+                if (keep) result.node.push_back(std::move(field));
+            }
+            closed = --depth == 0;
+        } else {
+            if (first && (tok == "pin" || tok == "\"pin\"")) ++pins;
+            if (first && (tok == "pad" || tok == "\"pad\"")) ++result.pads;
+            if (depth == 1 && result.node.size() < 2) {
+                result.node.push_back(parse_atom(std::string(tok)));
+            } else if (depth == 2) {
+                if (first) {
+                    if (tok == "property") keep = 3;
+                    else if (tok == "extends" || tok == "symbol" || tok == "descr" || tok == "tags")
+                        keep = 2;
+                    else if (tok == "power") keep = 1;
+                    else if (tok.front() == '"') keep = 3;  // quoted list tag
+                    if (keep) field = json::array();
+                }
+                if (field.size() < keep) {
+                    field.push_back(parse_atom(std::string(tok)));
+                    if (first && field[0] == "symbol") keep = 2;
+                }
+            }
+        }
+        first = false;
+    });
+    if (!closed) throw std::runtime_error("Unclosed KiCad library list");
+    return result;
 }
 
 json symbol_def(const json& node, const std::string& nickname) {

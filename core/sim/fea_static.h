@@ -131,7 +131,8 @@ struct FeaStaticResult {
 
     // Which factorization actually produced this answer — "CholmodSupernodalLLT"
     // with SuiteSparse, "SupernodalLLT" (the in-tree one) without it,
-    // "SimplicialLDLT(AMD)" after either supernodal LLT refused the matrix, "SparseLU(COLAMD)" when only partial
+    // "BlockLDLT(AMD)" for large node-blocked contact with LDLT selected,
+    // "SimplicialLDLT(AMD)" for general LDLT, "SparseLU(COLAMD)" when only partial
     // pivoting could carry it; CHUDWARE_FEA_SOLVER forces a specific one. fea_run
     // surfaces it as provenance.solver and as a solver_notes line, so a result
     // always says how it was computed.

@@ -77,11 +77,10 @@ F1_REF_HZ = _modal_ref_hz()  # 40.77 Hz — the documented ~40.8 Hz anchor
 def _drive(so_path: str, out_path: str) -> None:
     """Build the cantilever through the doc-load contract and solve static+modal."""
     os.environ["CHUDWARE_LIBCHUDWARE"] = so_path
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    import core_bridge as cb  # noqa: PLC0415 — must import AFTER env is set
-    from core_bridge import CoreError  # noqa: PLC0415
+    os.environ["CHUDWARE_ENGINE_DAEMON"] = "0"
+    sys.path.insert(0, str(_repo_root()))
+    from services.mcp import core_bridge as cb  # noqa: PLC0415
+    from services.mcp.core_bridge import CoreError  # noqa: PLC0415
 
     def _emit(payload: dict) -> None:
         Path(out_path).write_text(json.dumps(payload))
@@ -222,9 +221,8 @@ def _live_results():
             cwd=str(_repo_root()),
         )
         if proc.returncode != 0 or not os.path.exists(out_file):
-            reasons.append(f"{so}: driver crashed rc={proc.returncode}: "
-                           f"{(proc.stderr or '')[-300:]}")
-            continue
+            pytest.fail(f"{so}: FEA driver failed rc={proc.returncode}: "
+                        f"{(proc.stderr or '')[-1500:]}")
         payload = json.loads(Path(out_file).read_text())
         os.unlink(out_file)
         if payload.get("skipped"):

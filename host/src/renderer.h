@@ -84,6 +84,9 @@ public:
         float scalarMin = 0.0f, scalarMax = 1.0f;
         std::vector<float> disp;         // 3*n_verts displacement vectors (mm); empty = none
         float dispScaleHint = 1.0f;      // suggested multiplier for unit-visible deformation
+        // AICM uploads borrow the picking geometry for the synchronous set/cache call.
+        // Other callers supply an owned mesh. Neither pointer nor view is retained.
+        const render::BodyMesh* documentBody = nullptr;
     };
 
     // The camera transform for the most recently rendered orbit/view, exposed so the ID-buffer
@@ -531,7 +534,6 @@ private:
         std::vector<MaterialSpan> materials;
         // Retained only for displacement-bearing bodies; static bodies keep no CPU geometry.
         std::vector<float> basePos;   // undeformed positions (3*n)
-        std::vector<float> baseEdge;  // undeformed edge-line verts (3*k)
         std::vector<float> disp;      // 3*n displacement (empty = none)
         bool hasScalar = false;
         float scalarMin = 0.0f, scalarMax = 1.0f;
@@ -563,7 +565,7 @@ private:
     void freeSubs();
     void freeSubVector(std::vector<Sub>& subs);
     void meshCacheTouch(const std::string& key);   // mark key MRU; insert if absent from order
-    void meshCacheEvictIfNeeded();                 // drop oldest until size <= kMeshCacheMaxEntries
+    void meshCacheMakeRoom(uint64_t incomingBytes);
     void buildLut();              // C19: build the SW-style jet LUT texture (lazy)
     void uploadDeformed(Sub& s);  // C19: re-upload displaced positions for the current scale
     void resolveColorTexture() const;  // SS colorTex_ -> final-size resolvedTex_ by box filter
@@ -778,6 +780,7 @@ private:
     float zebraFreq_ = 18.0f;   // stripe band density along the reflected-direction coord
     DisplayStyle displayStyle_ = DisplayStyle::ShadedEdges;
     std::vector<Sub> subs_;
+    uint64_t meshBytes_ = 0;
     std::array<uint64_t, 2> meshesKey_{{0, 0}}, auxMeshKey_{{0, 0}};
     bool meshesKeyValid_ = false, auxMeshKeyValid_ = false;
     struct CachedMesh {
@@ -785,10 +788,12 @@ private:
         Vec3 center;
         float radius = 0.0f;
         std::array<uint64_t, 2> key{{0, 0}};
+        uint64_t bytes = 0;
     };
-    // Parked GPU meshes keyed by "docId\\x1frev". Cap keeps the N most-recent
-    // (doc,rev) entries so multi-tab sessions don't grow VAOs unbounded.
+    // Bound both GL object count and buffer payloads for inactive tabs. The
+    // visible document is never subject to eviction, even on a cache miss.
     static constexpr size_t kMeshCacheMaxEntries = 6;
+    static constexpr uint64_t kMeshCacheMaxBytes = 256ull * 1024 * 1024;
     std::unordered_map<std::string, CachedMesh> meshCache_;
     std::list<std::string> meshCacheOrder_;  // front = most recent
     std::string activeMeshDocId_;

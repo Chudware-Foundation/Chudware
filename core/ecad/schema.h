@@ -10,6 +10,7 @@
 // passthrough data. Structural validation deliberately leaves them intact.
 #pragma once
 
+#include <map>
 #include <set>
 #include <string_view>
 #include <string>
@@ -47,6 +48,19 @@ std::string doc_kind(const nlohmann::json& doc);  // "sch" | "pcb" | ""
 
 // id allocation: next unused "<prefix><n>" scanning current ids (never reused).
 std::string next_id(const nlohmann::json& doc, const std::string& prefix);
+
+// Local to one operation batch. Allocate from the existing maximum once per
+// entity kind, then advance it as entities are appended. Reset after a delete,
+// replacement or any other operation that can invalidate a maximum.
+class IdAllocator {
+public:
+    explicit IdAllocator(const nlohmann::json& doc) : doc_(doc) {}
+    std::string next(const std::string& prefix);
+    void reset() { last_.clear(); }
+private:
+    const nlohmann::json& doc_;
+    std::map<std::string, std::string> last_;
+};
 
 // canonical ordered copper-layer ids for an N-copper stackup (F.Cu, In1.Cu, ..., B.Cu)
 std::vector<std::string> copper_layer_ids(int copper_layers);

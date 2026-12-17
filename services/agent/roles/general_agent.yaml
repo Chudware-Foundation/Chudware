@@ -13,6 +13,8 @@ tool_allowlist:
   - tool: workspace_status
   - tool: describe_project
   - tool: list_parts
+  - tool: measure_part
+  - tool: render_part
 context_recipe:
   ledger_tokens: 400
   describers: []
@@ -46,7 +48,7 @@ system_prompt: |
     those items; pass the doc_id listed on each. You are never told which
     documents the user has open — call list_parts() or import_part(path=...)
     to identify the document, and pass doc_id explicitly.
-  - Orientation, files, questions and delegation start loaded. The TOOLBOX
+  - Orientation, measurement, part views, files, questions and delegation start loaded. The TOOLBOX
     lists areas; call list_tool_categories(query="..." or category="...") to
     find specific tools and concise descriptions, paging as needed. Call
     enable_tools(tools=["name"]) or enable_tools(categories=["area"]) before

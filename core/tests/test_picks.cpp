@@ -37,6 +37,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>  // near: flange bolt holes
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -1351,6 +1352,79 @@ TEST_CASE("geom query near: ranks by distance to the geometry, ties to the neare
         flange, json{{"of", "face"}, {"near", holes.selectors.at(px)["centroid"]}, {"count", 1}});
     REQUIRE(back.faces.size() == 1);
     CHECK(back.selectors.at(0)["sid"] == holes.selectors.at(px)["sid"]);
+}
+
+TEST_CASE("cached queries filter the whole shape and count shared SIDs before restriction") {
+    using namespace chudware::doc;
+    BRep_Builder builder;
+    TopoDS_Compound pair;
+    builder.MakeCompound(pair);
+    const auto left = geom::make_box(10, 20, 30);
+    const auto right = geom::make_box(10, 20, 30);
+    builder.Add(pair, left);
+    builder.Add(pair, right);  // distinct shapes, coincident faces
+    QueryCache cache;
+    auto compare = [&](const TopoDS_Shape& shape, const json& q, const std::set<int>* indices) {
+        const auto fresh = resolve_geom_query(shape, q, indices, true);
+        const auto cached = resolve_geom_query(shape, q, indices, true, &cache);
+        REQUIRE(fresh.error.empty());
+        CHECK(cached.error.empty());
+        CHECK(cached.selectors == fresh.selectors);
+        CHECK(cached.shared_sids == fresh.shared_sids);
+        REQUIRE(cached.faces.size() == fresh.faces.size());
+        REQUIRE(cached.edges.size() == fresh.edges.size());
+        for (size_t i = 0; i < fresh.faces.size(); ++i)
+            CHECK(cached.faces[i].IsEqual(fresh.faces[i]));
+        for (size_t i = 0; i < fresh.edges.size(); ++i)
+            CHECK(cached.edges[i].IsEqual(fresh.edges[i]));
+        return cached;
+    };
+    const std::set<int> only_first{0};
+    const json within{{"of", "face"}, {"within", {{1, 1}}}};
+    const auto restricted = compare(pair, within, &only_first);
+    REQUIRE(restricted.faces.size() == 1);
+    REQUIRE(restricted.shared_sids.size() == 1);
+    CHECK(restricted.shared_sids.begin()->second == 2);
+    const auto faces = cache.faces;
+    CHECK(compare(pair, {{"of", "face"}}, nullptr).faces.size() == 12);
+    compare(pair, {{"of", "edge"}, {"parallel", "x"}}, nullptr);
+    compare(pair, {{"side", "top"}, {"near", {1, 2, 30}}}, nullptr);
+    TopoDS_Compound wrapper, swapped;
+    builder.MakeCompound(wrapper);
+    builder.Add(wrapper, left);
+    builder.Add(wrapper, right);
+    compare(wrapper, within, &only_first);
+    CHECK(cache.faces == faces);
+    builder.MakeCompound(swapped);
+    builder.Add(swapped, right);
+    builder.Add(swapped, left);
+    compare(swapped, within, &only_first);
+    CHECK(cache.faces != faces);
+    compare(pair, within, &only_first);
+    const auto unplaced = cache.faces;
+    gp_Trsf move;
+    move.SetTranslation(gp_Vec(70, 0, 0));
+    compare(pair.Moved(TopLoc_Location(move)), {{"side", "top"}}, nullptr);
+    CHECK(cache.faces != unplaced);
+    compare(pair.Reversed(), {{"of", "edge"}}, nullptr);
+}
+
+TEST_CASE("viewport pick reuse respects owner, orientation, location and invalid IDs") {
+    using namespace chudware::doc;
+    const TopoDS_Shape sphere = BRepPrimAPI_MakeSphere(5).Shape();
+    gp_Trsf move;
+    move.SetTranslation(gp_Vec(7, 11, 13));
+    PickCache cache;
+    for (const auto& body : {sphere, sphere.Moved(TopLoc_Location(move)), sphere.Reversed(),
+                             geom::make_box(30, 40, 50)}) {
+        for (const std::string kind : {"face", "edge", "vertex"}) {
+            for (int id : {1, 2, 0, 50, 1}) {
+                const std::string owner = "feature" + std::to_string(id);
+                CHECK(make_pick_selector(body, kind, id, owner, &cache) ==
+                      make_pick_selector(body, kind, id, owner));
+            }
+        }
+    }
 }
 
 TEST_CASE("fastener geometry reports trimmed world-space bore and seat evidence") {

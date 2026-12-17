@@ -21,6 +21,7 @@
 #include <doctest/doctest.h>
 
 #include "sim/fea_prepare.h"
+#include "sim/fea_run.h"
 
 #include <algorithm>
 #include <array>
@@ -587,6 +588,164 @@ TEST_CASE("selection: the reach the app sends takes the face and nothing beside 
               doctest::Approx(c.value));
     }
   }
+}
+
+TEST_CASE("selection: large block with sparse and dense face ownership") {
+  constexpr int n = 26;
+  auto box = make_box(n, n, n, 1., 1., 1.);
+  PreparedMesh mesh;
+  mesh.points = std::move(box.points);
+  mesh.tets = std::move(box.tets);
+  const auto plane = [&](int axis, double offset) {
+    Vec3 point{}, normal{};
+    point[axis] = offset;
+    normal[axis] = 1.;
+    auto fs = point_faceset({point}, 2. * n);
+    fs["face_normal"] = normal;
+    fs["perp_tol_mm"] = 0.09;
+    return fs;
+  };
+  const auto check = [&](const json &fs, std::size_t nodes, std::size_t sides) {
+    for (int i = 0; i < 2; ++i) {
+      BoundarySelection sel;
+      std::string error;
+      REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                          fs, mesh, "block", sel, error), error);
+      CHECK(sel.nodes.size() == nodes);
+      CHECK(sel.facets.size() == sides * 2 * n * n);
+      CHECK(sel.area_mm2 == doctest::Approx(double(sides * n * n)));
+    }
+  };
+  SUBCASE("corner") { check(point_faceset({{0., 0., 0.}}, 0.1), 1, 0); }
+  SUBCASE("one side") { check(plane(0, 0.), (n + 1) * (n + 1), 1); }
+  SUBCASE("three sides") {
+    check({{"facesets", {plane(0, 0.), plane(1, n), plane(2, 0.)}}},
+          3 * n * (n + 1) + 1, 3);
+  }
+  SUBCASE("all sides") {
+    check(point_faceset({{0., 0., 0.}}, 2. * n), 6 * n * n + 2, 6);
+  }
+}
+
+TEST_CASE("selection: planar grids include the full perpendicular reach") {
+  const std::vector<double> points{0., 0., 0., 0., 0., 1., 0., 0., 1.6,
+                                   0., 0.11, 1.};
+  const double normal[] = {0., 0., 1.};
+  // Both the direct and indexed paths must allow an offset of 1 mm in Z
+  // with an independent 0.1 mm in-plane tolerance.
+  for (int count : {1, 9}) {
+    std::vector<double> samples;
+    for (int i = 0; i < count; ++i)
+      samples.insert(samples.end(), {double(i), 0., 0.});
+    const auto ids = chudware::sim::nodes_in_faceset(points, samples, 0.1,
+                                                    normal, 1.5);
+    const std::vector<int> expected{0, 1};
+    CHECK(ids == expected);
+  }
+}
+
+TEST_CASE("selection: indexed and direct tests agree at a tolerance boundary") {
+  // Scaling by 10 can put the first sample in cell 1 and its match in 3.
+  const double start = std::nextafter(0.2, 0.0);
+  const std::vector<double> points{0.3, 0., 0., std::nextafter(0.3, 1.0), 0., 0.};
+  const std::vector<int> expected{0};
+  for (int count : {1, 9}) {
+    std::vector<double> samples{start, 0., 0.};
+    for (int i = 1; i < count; ++i)
+      samples.insert(samples.end(), {double(i), 0., 0.});
+    CHECK(chudware::sim::nodes_in_faceset(points, samples, 0.1) == expected);
+  }
+
+  // Projecting the node and a distant sample separately loses several
+  // digits. The local pairwise offset is exactly at the perpendicular limit.
+  const double normal[] = {0.6, -0.8, 0.};
+  const std::vector<double> samples{0., 0., 0., 4e8, 3e8, 0.};
+  const std::vector<double> nodes{4e8 + 0.25, 3e8, 0., 4e8 + 0.251, 3e8, 0.};
+  CHECK(chudware::sim::nodes_in_faceset(nodes, samples, 0.21, normal, 0.15) == expected);
+}
+
+TEST_CASE("selection: small grid cells and large signed coordinates") {
+  for (double origin : {200., -200., 2e10, -2e10}) {
+    CAPTURE(origin);
+    std::vector<double> samples;
+    for (int i = 0; i < 12; ++i)
+      samples.insert(samples.end(), {origin + i, 0., 0.});
+    const std::vector<double> points{origin, 0., 0., origin, 0.01, 0.};
+    const std::vector<int> expected{0};
+    CHECK(chudware::sim::nodes_in_faceset(points, samples, 1e-9) == expected);
+    chudware::sim::FacesetSurface sphere;
+    sphere.kind = chudware::sim::FacesetSurface::kSphere;
+    sphere.r1 = std::abs(origin);
+    CHECK(chudware::sim::nodes_in_faceset_surface(points, samples, 1e-9,
+                                                  sphere, 1e-8) == expected);
+  }
+}
+
+TEST_CASE("selection: cached picks follow in-place mesh edits and eviction") {
+  const auto b = make_box(1, 1, 1, 1., 1., 1.);
+  PreparedMesh mesh;
+  mesh.points = b.points;
+  mesh.tets = b.tets;
+  auto pick = [&](double tolerance) {
+    std::string error;
+    BoundarySelection sel;
+    const auto fs = point_faceset({{0., 0., 0.}}, tolerance);
+    REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                        fs, mesh, "pick", sel, error), error);
+    REQUIRE(sel.nodes.size() == 1);
+    return sel.nodes.front();
+  };
+  const int left = b.node(0, 0, 0), right = b.node(1, 0, 0);
+  const int first = pick(0.01);
+  CHECK(first == left);
+  // Same vector, address, size and selector. Only the coordinates changed.
+  std::swap(mesh.points[3 * left], mesh.points[3 * right]);
+  const int edited = pick(0.01);
+  CHECK(edited == right);
+  for (int i = 0; i < 70; ++i) {
+    const int current = pick(0.02 + i * 0.001);
+    CHECK(current == right);
+  }
+  const int after = pick(0.01);
+  CHECK(after == right);
+}
+
+TEST_CASE("selection: midside picks use the corner ownership of a tet10 face") {
+  const Tet10 t = to_tet10(make_box(1, 1, 1, 1., 1., 1.));
+  PreparedMesh mesh;
+  mesh.nodes_per_elem = 10;
+  mesh.points = t.points;
+  mesh.tets = t.tets;
+  // The six tets meet at the body diagonal. Give just one of them a
+  // distinct ID on that edge. Its two incident faces are still internal.
+  mesh.tets[7] = static_cast<int>(mesh.n_nodes());
+  mesh.points.insert(mesh.points.end(), {0.51, 0.5, 0.5});
+  std::string error;
+  BoundarySelection sel;
+  CHECK_FALSE(chudware::sim::resolve_boundary_selection(
+      point_faceset({{0.51, 0.5, 0.5}}, 1e-4), mesh, "internal", sel, error));
+  CHECK(error.find("0 exterior mesh nodes") != std::string::npos);
+  REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                      point_faceset({{0.5, 0., 0.}}), mesh, "edge", sel, error),
+                  error);
+  REQUIRE(sel.nodes.size() == 1);
+  check_vec(coord(mesh.points, sel.nodes.front()), {0.5, 0., 0.});
+  CHECK(sel.facets.empty());
+}
+
+TEST_CASE("selection: three owners of the same face cannot carry traction") {
+  PreparedMesh mesh;
+  mesh.points = {0., 0., 0., 1., 0., 0., 0., 1., 0.,
+                 0., 0., 1., 0., 0., -1., 1., 1., 1.};
+  mesh.tets = {0, 1, 2, 3, 2, 1, 0, 4, 1, 2, 0, 5};
+  BoundarySelection sel;
+  std::string error;
+  const auto base = point_faceset({{0., 0., 0.}, {1., 0., 0.}, {0., 1., 0.}});
+  REQUIRE_MESSAGE(chudware::sim::resolve_boundary_selection(
+                      base, mesh, "shared", sel, error), error);
+  CHECK(sel.nodes.size() == 3);
+  CHECK(sel.facets.empty());
+  CHECK(sel.area_mm2 == 0.0);
 }
 
 TEST_CASE("selection: straight tet10 faces integrate to mid-side tributaries") {

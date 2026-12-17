@@ -608,7 +608,7 @@ void AppState::switchToTab(int idx) {
         if (ribbonTab == RT_Assembly || ribbonTab == RT_PCB ||
             ribbonTab == RT_Schematic)
             ribbonTab = RT_Features;
-        refreshDrawingTab(idx);
+        fetchDrawingTabAsync(dst0.drawingDocId);
         addLog("[tabs] switched to drawing '" + dst0.title + "' (" + dst0.drawingDocId + ")");
         return;
     }
@@ -1503,6 +1503,34 @@ void AppState::refreshDrawingTab(int idx) {
     }
 }
 
+void AppState::fetchDrawingTabAsync(const std::string& drawingDocId) {
+    if (drawingDocId.empty()) return;
+    for (DocTab& t : docTabs)
+        if (t.kind == DocTab::TabKind::Drawing && t.drawingDocId == drawingDocId) {
+            if (t.drawFetching) return;  // one projection in flight per drawing is enough
+            t.drawFetching = true;
+        }
+    rpc.call("drawing_get", {{"doc_id", drawingDocId}},
+             [this, drawingDocId](const core::RpcResult& r) {
+                 for (DocTab& t : docTabs) {
+                     if (t.kind != DocTab::TabKind::Drawing || t.drawingDocId != drawingDocId)
+                         continue;
+                     t.drawFetching = false;
+                     if (!r.ok || !r.result.is_object()) {
+                         // Keep the cached sheet so it doesn't blank on a transient failure.
+                         addLog("[draw] drawing_get failed for " + drawingDocId + ": " + r.err);
+                         return;
+                     }
+                     if (!t.drawingDoc.contains("sheets")) t.drawNeedFit = true;  // first load
+                     t.drawingDoc = r.result;
+                     // The source may have changed components/quantities; refetch the BOM.
+                     t.bomFetched = false;
+                     return;
+                 }
+             },
+             600000);
+}
+
 void AppState::adoptDrawingTab(const std::string& drawingDocId, const std::string& name,
                                const std::string& sourceDocId) {
     if (drawingDocId.empty()) return;
@@ -1510,26 +1538,17 @@ void AppState::adoptDrawingTab(const std::string& drawingDocId, const std::strin
     for (const auto& dt : docTabs)
         if (dt.kind == DocTab::TabKind::Drawing && dt.drawingDocId == drawingDocId) return;
 
-    // Fetch the restored drawing's assembled sheets + view geometry (it reprojects against the
-    // just-reopened part). The drawing is already registered by the engine (doc_open restore), so
-    // this is exactly makeDrawing()'s step 3 without the drawing_new + add_view steps.
-    nlohmann::json drawingDoc;
-    {
-        nlohmann::json res;
-        std::string err;
-        if (worker.call("drawing_get", {{"doc_id", drawingDocId}}, res, err) && res.is_object())
-            drawingDoc = res;
-        else
-            addLog("[draw] adopt drawing_get failed for " + drawingDocId + ": " + err);
-    }
-
+    // The drawing is already registered by the engine (doc_open restore). Its sheets are
+    // fetched when the tab is first shown (activateTab), in the background: projecting each
+    // restored drawing against the reopened part takes 10-25 s, and fetching all of them here
+    // froze the window for minutes on open.
     const std::string title = name.empty() ? std::string("Drawing") : name;
     DocTab t;
     t.kind = DocTab::TabKind::Drawing;
     t.title = title;
     t.drawingDocId = drawingDocId;
     t.sourceDocId = sourceDocId;
-    t.drawingDoc = std::move(drawingDoc);
+    t.drawingDoc = nlohmann::json::object();
     t.drawNeedFit = true;
     docTabs.push_back(std::move(t));
     // Do NOT switch activeTab — the reopened part should remain the active tab; the restored

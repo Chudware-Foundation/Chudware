@@ -479,8 +479,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
 
         Returns per-pair skew/coupling stats in ``diff_pair_stats`` when pairs are routed.
 
-        AUTO-READBACK: response includes compact layer ASCII + net_delta (tracks/vias/crossings).
-        READ it before the next board edit. Call render_board_ascii before declaring done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -590,7 +590,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "hint": head + (" All nets routed." if not failed else
                             f" {len(failed)} net(s) failed — manual routing or more space needed.")
                   + (" " + "; ".join(dp_reading_lines) if dp_reading_lines else "")
-                  + " READ the ascii_readback before the next board edit.",
+                  + " Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         _attach_board_ascii_readback(payload, doc_id=session.doc_id)
@@ -699,7 +699,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                       f"could not route differential pair {pair[0]}/{pair[1]}"),
             "hint": reading,
             "next_actions": (["ecad_run_drc()  # verify pair clearance",
-                              "render_board_ascii()  # inspect the routed pair"]
+                              "describe_board()  # inspect the routed pair"]
                              if routed else
                              ["ecad_status()  # verify exact net names and unrouted airwires",
                               f"ecad_route_diff_pair({pair[0]!r}, {pair[1]!r}, "
@@ -950,8 +950,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         outline bounding box (a full-board GND pour, the common case). The pour is not filled until
         ecad_fill_zones runs (compile fills a coarse preview automatically after this edit).
 
-        AUTO-READBACK: compact layer ASCII + findings after the zone is added. READ it before
-        fill/DRC. Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         try:
             session = _get_pcb(doc_id or None)
@@ -1000,7 +1000,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "warnings": list(resp.get("warnings", [])),
             "hint": (f"Added a {net} copper pour on {layer} ({len(polygon)} vertices). "
                      "Fill it (ecad_fill_zones) to compute the actual copper, then ecad_run_drc. "
-                     "READ the ascii_readback before the next board edit."),
+                     "Check connectivity and layout findings before the next edit."),
             "next_actions": ["ecad_fill_zones()  # compute the poured copper",
                              "ecad_run_drc()  # confirm clearance to other-net copper"],
         }
@@ -1851,8 +1851,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         Typical agent path: ecad_design / capture schematic -> ecad_simulate (gate) ->
         board_from_schematic -> ecad_run_drc / ecad_run_dfm / ecad_run_pdn / thermal checks.
 
-        AUTO-READBACK: compact board ASCII + net_delta + findings. READ it before further
-        place/route. Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         from services.mcp import board_flow as _bf
 
@@ -2040,7 +2040,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "summary": head,
             "hint": head + (" All multi-pad nets routed." if not failed else
                             " Some nets need manual routing or more space.")
-                    + " READ the ascii_readback before the next board edit.",
+                    + " Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         if board_id:
@@ -2057,8 +2057,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         pads, connectors on the edge, passives near their highest-weight neighbour. Deterministic
         (seed=0). Run after ecad_update_from_sch (or board_from_schematic already did this).
 
-        AUTO-READBACK: compact layer ASCII + courtyard/net findings. READ before routing.
-        Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         from services.mcp import board_flow as _bf
 
@@ -2109,7 +2109,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "warnings": list(result.get("warnings") or []),
             "summary": head,
             "hint": head + " Next: ecad_autoroute then ecad_optimize_traces. "
-                    "READ the ascii_readback before the next board edit.",
+                    "Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         _attach_board_ascii_readback(payload, doc_id=session.doc_id)
@@ -2127,8 +2127,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         DRC-guarded: each change that introduces a clearance error is reverted. Residual
         violations after the pass are listed honestly. Safe to re-run (idempotent).
 
-        AUTO-READBACK: compact layer ASCII + net_delta after polish. READ before fill/DRC.
-        Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         from services.mcp import board_flow as _bf
 
@@ -2210,7 +2210,7 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "summary": head,
             "hint": head + (" Traces polished." if n_err == 0 else
                             " Residual DRC named — see residual_drc.")
-                    + " READ the ascii_readback before the next board edit.",
+                    + " Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         _attach_board_ascii_readback(payload, doc_id=session.doc_id)

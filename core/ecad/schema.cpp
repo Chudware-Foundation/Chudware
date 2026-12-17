@@ -4,8 +4,8 @@
 
 #include <cmath>
 #include <map>
-#include <regex>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace chudware::ecad::schema {
 
@@ -135,23 +135,48 @@ std::string doc_kind(const json& doc) {
 }
 
 // ----------------------------------------------------------------- id allocation
+namespace {
+std::string_view id_digits(std::string_view id, std::string_view prefix) {
+    if (id.size() <= prefix.size() || id.compare(0, prefix.size(), prefix) != 0) return {};
+    id.remove_prefix(prefix.size());
+    for (char c : id) if (c < '0' || c > '9') return {};
+    return id;
+}
+
+// Imported IDs can have leading zeros and more digits than a native integer.
+void advance_id(std::string& id, std::size_t prefix) {
+    auto i = id.size();
+    while (i > prefix && id[i - 1] == '9') id[--i] = '0';
+    if (i == prefix) id.insert(i, 1, '1');
+    else ++id[i - 1];
+}
+}  // namespace
+
 std::string next_id(const json& doc, const std::string& prefix) {
     const auto& table = is_schematic(doc) ? sch_prefixes() : pcb_prefixes();
     auto kit = table.find(prefix);
-    int n = 0;
+    std::string_view largest;
     if (kit != table.end() && doc.contains(kit->second) && doc[kit->second].is_array()) {
-        const std::regex pat("^" + prefix + "([0-9]+)$");
         for (const json& it : doc[kit->second]) {
-            if (!it.is_object()) continue;
-            std::string id = it.value("id", std::string());
-            std::smatch m;
-            if (std::regex_match(id, m, pat)) {
-                int v = std::atoi(m[1].str().c_str());
-                if (v > n) n = v;
-            }
+            const auto id = it.find("id");
+            if (id == it.end() || !id->is_string()) continue;
+            auto digits = id_digits(id->get_ref<const std::string&>(), prefix);
+            while (!digits.empty() && digits.front() == '0') digits.remove_prefix(1);
+            if (digits.size() > largest.size() ||
+                (digits.size() == largest.size() && digits > largest)) largest = digits;
         }
     }
-    return prefix + std::to_string(n + 1);
+    std::string result = prefix;
+    if (!largest.empty()) result.append(largest);
+    advance_id(result, prefix.size());
+    return result;
+}
+
+std::string IdAllocator::next(const std::string& prefix) {
+    auto [it, first] = last_.try_emplace(prefix);
+    if (first) it->second = next_id(doc_, prefix);
+    else advance_id(it->second, prefix.size());
+    return it->second;
 }
 
 // ----------------------------------------------------------------- copper layers
@@ -293,10 +318,10 @@ std::string string_value(const json& object, const char* key,
 
 void check_ids(const json& items, const std::string& prefix, const std::string& loc,
                std::vector<std::string>& errs) {
-    std::set<std::string> seen;
-    const std::regex pat("^" + prefix + "[0-9]+$");
+    std::unordered_set<std::string_view> seen;
     int i = 0;
     if (!items.is_array()) return;
+    seen.reserve(items.size());
     for (const json& it : items) {
         std::string li = loc + "[" + std::to_string(i) + "]";
         if (!it.is_object()) {
@@ -304,14 +329,13 @@ void check_ids(const json& items, const std::string& prefix, const std::string& 
             ++i;
             continue;
         }
-        const std::string oid = string_value(it, "id");
-        bool has_id = it.contains("id") && it["id"].is_string();
-        if (!has_id || !std::regex_match(oid, pat)) {
-            errs.push_back(li + ".id: missing or bad prefix (want " + prefix + "<n>) got '" + oid + "'");
-        } else if (seen.count(oid)) {
-            errs.push_back(li + ".id: duplicate '" + oid + "'");
-        } else {
-            seen.insert(oid);
+        const auto id = it.find("id");
+        if (id == it.end() || !id->is_string() ||
+            id_digits(id->get_ref<const std::string&>(), prefix).empty()) {
+            errs.push_back(li + ".id: missing or bad prefix (want " + prefix + "<n>) got '" +
+                           string_value(it, "id") + "'");
+        } else if (!seen.insert(id->get_ref<const std::string&>()).second) {
+            errs.push_back(li + ".id: duplicate '" + id->get_ref<const std::string&>() + "'");
         }
         ++i;
     }
@@ -325,12 +349,13 @@ std::vector<std::string> validate_schematic(const json& doc) {
                 doc.value("schema", std::string()) + "'"};
     if (!(doc.contains("id") && doc["id"].is_string())) errs.push_back("id: missing");
 
-    json cache = doc.contains("lib_cache") ? doc["lib_cache"] : json::object();
-    if (!cache.is_object()) {
-        errs.push_back("lib_cache: must be an object");
-        cache = json::object();
-    }
-    auto get = [&](const char* k) { return doc.contains(k) ? doc[k] : json::array(); };
+    const json empty_object = json::object(), empty_array = json::array(), missing;
+    const auto lib = doc.find("lib_cache");
+    if (lib != doc.end() && !lib->is_object()) errs.push_back("lib_cache: must be an object");
+    const json& cache = lib != doc.end() && lib->is_object() ? *lib : empty_object;
+    // Validation reads each collection for IDs and for geometry. Borrow
+    // both operands of the conditional so neither pass copies the array.
+    auto get = [&](const char* k) -> const json& { return doc.contains(k) ? doc[k] : empty_array; };
     const std::vector<std::string> array_keys{
         "sheets",       "symbols",       "wires",       "junctions",
         "labels",       "buses",         "bus_entries", "power",
@@ -496,7 +521,7 @@ std::vector<std::string> validate_schematic(const json& doc) {
                 ++i;
                 continue;
             }
-            const json& pts = w.contains("pts") ? w["pts"] : json();
+            const json& pts = w.contains("pts") ? w["pts"] : missing;
             bool ok = pts.is_array() && pts.size() >= 2;
             if (ok) for (const json& p : pts) ok = ok && is_xy(p);
             if (!ok) errs.push_back(loc + ".pts: need >=2 [x,y] points");
@@ -555,7 +580,7 @@ std::vector<std::string> validate_schematic(const json& doc) {
                 errs.push_back(loc + ".name: required non-empty string");
             else if (!bus_names.insert(name).second)
                 errs.push_back(loc + ".name: duplicate '" + name + "'");
-            const json& pts = bus.contains("pts") ? bus["pts"] : json();
+            const json& pts = bus.contains("pts") ? bus["pts"] : missing;
             bool ok = pts.is_array() && pts.size() >= 2;
             if (ok) for (const json& p : pts) ok = ok && is_xy(p);
             if (!ok) errs.push_back(loc + ".pts: need >=2 [x,y] points");
@@ -653,7 +678,7 @@ std::vector<std::string> validate_schematic(const json& doc) {
             const std::string kind = graphic.value("kind", std::string());
             if (!graphic_kinds().count(kind))
                 errs.push_back(loc + ".kind: bad value '" + kind + "'");
-            const json& pts = graphic.contains("pts") ? graphic["pts"] : json();
+            const json& pts = graphic.contains("pts") ? graphic["pts"] : missing;
             const std::size_t min_pts = kind == "line" || kind == "rect" || kind == "polyline" ? 2 : 1;
             bool ok = pts.is_array() && pts.size() >= min_pts;
             if (ok) for (const json& p : pts) ok = ok && is_xy(p);
@@ -691,11 +716,10 @@ std::vector<std::string> validate_schematic(const json& doc) {
                 errs.push_back(loc + ".size: must be [x,y]");
             check_sheet(ss, loc);
             std::set<std::string> pin_names;
-            json pins = ss.contains("pins") ? ss["pins"] : json::array();
-            if (!pins.is_array()) {
+            const auto pin_list = ss.find("pins");
+            if (pin_list != ss.end() && !pin_list->is_array())
                 errs.push_back(loc + ".pins: must be a list");
-                pins = json::array();
-            }
+            const json& pins = pin_list != ss.end() && pin_list->is_array() ? *pin_list : empty_array;
             int j = 0;
             for (const json& pn : pins) {
                 const std::string ploc = loc + ".pins[" + std::to_string(j) + "]";
@@ -764,7 +788,8 @@ std::vector<std::string> validate_board(const json& doc) {
                 doc.value("schema", std::string()) + "'"};
     if (!(doc.contains("id") && doc["id"].is_string())) errs.push_back("id: missing");
 
-    json stack = doc.contains("stackup") ? doc["stackup"] : json::object();
+    const json empty_object = json::object(), empty_array = json::array();
+    const json& stack = doc.contains("stackup") ? doc["stackup"] : empty_object;
     int n_cu = stack.contains("copper_layers") && stack["copper_layers"].is_number_integer()
                    ? stack["copper_layers"].get<int>()
                    : 2;
@@ -774,7 +799,7 @@ std::vector<std::string> validate_board(const json& doc) {
     std::vector<std::string> cu_vec = copper_layer_ids(n_cu);
     std::set<std::string> cu_ok(cu_vec.begin(), cu_vec.end());
 
-    auto get = [&](const char* k) { return doc.contains(k) ? doc[k] : json::array(); };
+    auto get = [&](const char* k) -> const json& { return doc.contains(k) ? doc[k] : empty_array; };
     check_ids(get("footprints"), "fp", "footprints", errs);
     check_ids(get("tracks"), "t", "tracks", errs);
     check_ids(get("vias"), "v", "vias", errs);
@@ -875,7 +900,7 @@ std::vector<std::string> validate_board(const json& doc) {
         }
     }
 
-    json outline = doc.contains("outline") ? doc["outline"] : json::object();
+    const json& outline = doc.contains("outline") ? doc["outline"] : empty_object;
     bool closed = outline.value("closed", false);
     bool has_shapes = outline.contains("shapes") && outline["shapes"].is_array() &&
                       !outline["shapes"].empty();

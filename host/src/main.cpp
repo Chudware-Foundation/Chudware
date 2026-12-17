@@ -54,6 +54,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <appmodel.h>
 #include "ipc_windows_local.h"
 #include <dbghelp.h>
 #include <ctime>
@@ -634,7 +635,12 @@ int main(int argc, char** argv) {
         }
     }
 #ifdef _WIN32
-    {
+    // Windows owns MSIX installation and updates. Never apply a pending standalone
+    // update (including recovery from another install) inside a package.
+    UINT32 packageNameLength = 0;
+    const bool useDesktopUpdater =
+        GetCurrentPackageFullName(&packageNameLength, nullptr) == APPMODEL_ERROR_NO_PACKAGE;
+    if (useDesktopUpdater) {
         std::string recoveryError;
         if (!chudware::update::recoverPendingWindowsUpdate(executable, &recoveryError)) {
             std::fprintf(stderr, "chudware: update recovery failed: %s\n", recoveryError.c_str());
@@ -642,6 +648,8 @@ int main(int argc, char** argv) {
             std::_Exit(79);
         }
     }
+#else
+    constexpr bool useDesktopUpdater = true;
 #endif
     {
         const auto verified = chudware::security::verifyInstalledPayload(
@@ -759,7 +767,7 @@ int main(int argc, char** argv) {
     // over the developer tree. Release artifacts are stamped by the pipeline with dirty=0, so
     // the gate still retires them exactly as before.
     constexpr bool kReleaseIdentity = CHUDWARE_BUILD_DIRTY == 0;
-    if (!updateShot && kReleaseIdentity) {
+    if (!updateShot && kReleaseIdentity && useDesktopUpdater) {
         desktopUpdater.configure(CHUDWARE_VERSION, appdataAppDir(),
                                  chudware::platform::executablePath());
         const auto apply = desktopUpdater.applyStagedBeforeWindow();

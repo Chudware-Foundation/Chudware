@@ -1488,9 +1488,10 @@ def _apply(session, ops: list[dict]) -> dict:
 
 def _attach_schematic_ascii_readback(payload: dict, doc_id: str = "",
                                     focus: Optional[list] = None) -> dict:
-    """Best-effort compact schematic ASCII + grid/index on mutation responses."""
+    """Keep electrical checks on mutation responses, with an optional legacy grid."""
     if not isinstance(payload, dict) or not payload.get("ok", True):
         return payload
+    from services.agent.tool_categories import LEGACY_ASCII_VIEWS
     try:
         from services.mcp.ascii2d import (  # noqa: PLC0415
             attach_schematic_readback, _load_schematic,
@@ -1500,10 +1501,10 @@ def _attach_schematic_ascii_readback(payload: dict, doc_id: str = "",
         kwargs: dict = {}
         if focus is not None:
             kwargs["focus"] = focus
-        attach_schematic_readback(payload, sch, **kwargs)
+        attach_schematic_readback(payload, sch, include_ascii=LEGACY_ASCII_VIEWS, **kwargs)
     except Exception:  # noqa: BLE001
         payload.setdefault(
-            "ascii_readback",
+            "ascii_readback" if LEGACY_ASCII_VIEWS else "schematic_readback",
             {"ok": False, "error": "schematic readback unavailable"},
         )
     return payload
@@ -1512,12 +1513,13 @@ def _attach_schematic_ascii_readback(payload: dict, doc_id: str = "",
 def _attach_board_ascii_readback(payload: dict, doc_id: str = "",
                                  focus: Optional[list] = None,
                                  layer: str = "") -> dict:
-    """Best-effort compact ASCII + NL net_delta on a board mutation response.
+    """Return connectivity and layout findings, with an optional legacy grid.
 
     Never raises — mutation success must not depend on the readback path.
     """
     if not isinstance(payload, dict) or not payload.get("ok", True):
         return payload
+    from services.agent.tool_categories import LEGACY_ASCII_VIEWS
     try:
         from services.mcp.ascii2d import (  # noqa: PLC0415
             attach_board_readback, _load_board,
@@ -1529,10 +1531,10 @@ def _attach_board_ascii_readback(payload: dict, doc_id: str = "",
             kwargs["layer"] = layer
         if focus is not None:
             kwargs["focus"] = focus
-        attach_board_readback(payload, board, **kwargs)
+        attach_board_readback(payload, board, include_ascii=LEGACY_ASCII_VIEWS, **kwargs)
     except Exception:  # noqa: BLE001
         payload.setdefault(
-            "ascii_readback",
+            "ascii_readback" if LEGACY_ASCII_VIEWS else "board_readback",
             {"ok": False, "error": "board readback unavailable"},
         )
     return payload

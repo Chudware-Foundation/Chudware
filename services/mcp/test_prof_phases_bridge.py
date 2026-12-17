@@ -91,6 +91,24 @@ def _driver() -> None:
     status = cb.call("prof_status", {})
     report = cb.call("prof_report", {})
 
+    # Compare the preview built from the cached tet10 mesh with the explicit
+    # overlay RPC. Only the first mode should be present, in node order.
+    if modal.get("ok") and static.get("ok") and rerun.get("ok"):
+        from services.aicm_handoff import read_handoff
+
+        mesh = cb.call("sim_mesh", {"step_path": step, "mesh_order": 2, "fineness": 0.3})
+        n = 3 * mesh["n_nodes"]
+        assert len(modal["mode_shapes"]) > n
+        direct = cb.call("sim_modal_overlay", {
+            "points": mesh["points"], "tets": mesh["tets"],
+            "nodes_per_elem": mesh["nodes_per_elem"],
+            "mode_shape": [modal["mode_shapes"][i:i + 3] for i in range(0, n, 3)],
+            "freq_hz": modal["freqs_hz"][0],
+        })
+        assert read_handoff(direct["overlay_aicm"]) == read_handoff(modal["overlay_aicm"])
+        assert read_handoff(static["overlay_aicm"]).startswith(b"AICM")
+        assert read_handoff(rerun["overlay_aicm"]).startswith(b"AICM")
+
     cb.call("doc_close", {"doc_id": doc})
     try:
         os.unlink(step)

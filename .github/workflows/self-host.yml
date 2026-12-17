@@ -7,7 +7,7 @@ on:
       - 'website/**'
   push:
     branches: [master]
-    tags: ['v*']
+    tags: ['v*', '!v*-store.*']
     # website/ is not in the image's build context. Tag pushes ignore path filters.
     paths-ignore:
       - 'website/**'

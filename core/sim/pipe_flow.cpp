@@ -66,6 +66,16 @@ constexpr double W[NQ] = {1.0 / 3.0,  1.0 / 18.0, 1.0 / 18.0, 1.0 / 18.0, 1.0 / 
                           1.0 / 18.0, 1.0 / 18.0, 1.0 / 36.0, 1.0 / 36.0, 1.0 / 36.0,
                           1.0 / 36.0, 1.0 / 36.0, 1.0 / 36.0, 1.0 / 36.0, 1.0 / 36.0,
                           1.0 / 36.0, 1.0 / 36.0, 1.0 / 36.0, 1.0 / 36.0};
+constexpr bool paired_directions() {
+    if (OPP[0] != 0 || CX[0] || CY[0] || CZ[0]) return false;
+    for (int q = 1; q < NQ; q += 2) {
+        if (OPP[q] != q + 1 || OPP[q + 1] != q || W[q] != W[q + 1] ||
+            CX[q] != -CX[q + 1] || CY[q] != -CY[q + 1] || CZ[q] != -CZ[q + 1])
+            return false;
+    }
+    return true;
+}
+static_assert(paired_directions());
 constexpr double CS2 = 1.0 / 3.0;
 // TRT "magic" parameter: Lambda = (tau+ - 1/2)(tau- - 1/2) = 3/16 puts the half-way
 // bounce-back wall exactly mid-link for Poiseuille flow at every viscosity.
@@ -106,7 +116,9 @@ constexpr int kBendCellsAcross = 16;
 constexpr double kEndLegDiameters = 5.0;
 constexpr double kDefaultMaxFluidCells = 3.0e6;
 constexpr double kMaxDenseCells = 64.0e6;
-constexpr double kBytesPerFluidCell = 456.0;  // 2x19 f64 + 19 i32 nbr + macros + dijkstra
+// Conservative peak allowance for D3Q19 populations and links, velocity,
+// pressure windows, path distances and turbulent wall data.
+constexpr double kBytesPerFluidCell = 456.0;
 constexpr double kBytesPerDenseCell = 11.0;   // state + node map + layer/profile scratch
 
 struct V3 {
@@ -568,10 +580,24 @@ std::vector<double> developed_profile(const Grid& g, const std::vector<uint8_t>&
 inline void feq19(double rho, double ux, double uy, double uz, double* out) {
     // He–Luo incompressible equilibrium (rho0 = 1): w (rho + 3cu + 4.5cu^2 - 1.5u^2).
     const double usq = 1.5 * (ux * ux + uy * uy + uz * uz);
-    for (int q = 0; q < NQ; ++q) {
-        const double cu = 3.0 * (CX[q] * ux + CY[q] * uy + CZ[q] * uz);
-        out[q] = W[q] * (rho + cu + 0.5 * cu * cu - usq);
-    }
+    // Opposites share their weight and quadratic term. The projections
+    // and collision moments below follow the D3Q19 order in CX, CY, CZ.
+    out[0] = W[0] * (rho - usq);
+    const auto pair = [&](int q, double projection) {
+        const double cu = 3.0 * projection;
+        const double quad = 0.5 * cu * cu;
+        out[q] = W[q] * (rho + cu + quad - usq);
+        out[q + 1] = W[q] * (rho - cu + quad - usq);
+    };
+    pair(1, ux);
+    pair(3, uy);
+    pair(5, uz);
+    pair(7, ux + uy);
+    pair(9, ux - uy);
+    pair(11, ux + uz);
+    pair(13, ux - uz);
+    pair(15, uy + uz);
+    pair(17, uy - uz);
 }
 
 // Turbulence model constants: log law (kappa, B), van Driest damping A+.
@@ -640,12 +666,11 @@ std::vector<Move> chamfer_moves() {
 
 struct Lattice {
     size_t n_int = 0, n_in = 0, n_out = 0;  // node blocks: interior | inlet | outlet
-    std::vector<size_t> cell;               // node -> grid cell
-    std::vector<int32_t> nbr;               // interior: pull source node per q, -1 = wall
+    std::vector<uint32_t> pull;            // source population index per node and direction
     std::vector<int32_t> bc_nb;             // BC node (offset n_int) -> interior neighbour
     std::vector<V3> inlet_u;                // per inlet node: unit-mean profile * normal
-    // Boundary links (BC node b, direction q from b, interior node i): the net lattice mass
-    // entering the interior per step is G[b][q] - G[i][opp q].
+    // Boundary links (BC node b, direction q from b, interior node i): net lattice
+    // mass entering the interior per step is post(b,q) - post(i,opp q).
     struct Link {
         int32_t b, q, i;
     };
@@ -663,6 +688,8 @@ struct Lattice {
     std::vector<int32_t> recycle;
     V3 inlet_n;  // unit inlet normal (into the fluid)
     size_t nodes() const { return n_int + n_in + n_out; }
+    // A blocked moving link bounces off the wall into its own opposite slot.
+    bool wall_link(size_t i, int q) const { return pull[i * NQ + q] == i * NQ + OPP[q]; }
 };
 
 enum class Collision {
@@ -683,12 +710,11 @@ struct SolveCfg {
     double t_relax = 1000.0;  // slowest relaxation-time estimate (steps)
     double tol = 1e-3;
     int threads = 1;
-    const std::vector<V3>* u_init = nullptr;        // initial velocity per node (optional)
-    const std::vector<double>* rho_init = nullptr;  // initial density per node (optional)
 };
 
 struct SolveOut {
-    bool diverged = false, cancelled = false, converged = false;
+    explicit SolveOut(size_t n) : rho(n, 1.0), ux(n), uy(n), uz(n) {}
+    bool diverged = false, cancelled = false, converged = false, low_memory = false;
     int steps = 0;
     double q_in = 0.0, q_out = 0.0;  // lattice mass flux per step
     double max_drho = 0.0;
@@ -697,6 +723,12 @@ struct SolveOut {
     // Wall model diagnostics (Rans): first-cell y+ and friction velocity (lattice units).
     double yplus_mean = 0.0, yplus_min = 0.0, yplus_max = 0.0, utau_mean = 0.0;
     std::vector<double> utau_wall;  // final friction velocity per wall cell (lattice units)
+
+    void set_velocity(size_t i, const V3& v) {
+        ux[i] = v.x;
+        uy[i] = v.y;
+        uz[i] = v.z;
+    }
 };
 
 double layer_pressure(const std::vector<double>& rho, size_t first, size_t count) {
@@ -705,29 +737,17 @@ double layer_pressure(const std::vector<double>& rho, size_t first, size_t count
     return count ? CS2 * (s / (double)count - 1.0) : 0.0;
 }
 
-SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
+void solve_lattice(const Lattice& L, const SolveCfg& cfg, SolveOut& out,
                        const std::function<bool()>& should_cancel,
                        const std::function<void(int, double, double, double)>& on_check) {
     const size_t N = L.nodes();
-    SolveOut out;
-    std::vector<double> F(N * NQ), G(N * NQ);
-    out.rho.assign(N, 1.0);
-    out.ux.assign(N, 0.0);
-    out.uy.assign(N, 0.0);
-    out.uz.assign(N, 0.0);
+    std::vector<double> F(N * NQ);
     auto& rho = out.rho;
     auto& ux = out.ux;
     auto& uy = out.uy;
     auto& uz = out.uz;
-    for (size_t i = 0; i < N; ++i) {
-        if (cfg.rho_init) rho[i] = (*cfg.rho_init)[i];
-        if (cfg.u_init) {
-            ux[i] = (*cfg.u_init)[i].x;
-            uy[i] = (*cfg.u_init)[i].y;
-            uz[i] = (*cfg.u_init)[i].z;
-        }
+    for (size_t i = 0; i < N; ++i)
         feq19(rho[i], ux[i], uy[i], uz[i], &F[i * NQ]);
-    }
     // Inlet profile (unit-mean shape times the inlet normal). Recycled turbulent runs replace
     // it each window with the downstream cross-section's shape, which converges to the
     // model's own developed profile, so the result carries no artificial entrance loss.
@@ -736,6 +756,8 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
     const double tau0 = 3.0 * nu0 + 0.5;
     const bool rans = cfg.collision == Collision::Rans;
     const bool trt = cfg.collision == Collision::Trt;
+    const double om_p = 1.0 / tau0;
+    const double om_m = trt ? 1.0 / (kTrtMagic / (tau0 - 0.5) + 0.5) : 0.0;
     const int threads = cfg.threads;
 
     // Wall model (Rans): a force-based wall function. Every wall cell keeps half-way
@@ -756,8 +778,8 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
         const V3& n = L.wall_n[w];
         double best = 0.25;
         for (int q = 1; q < NQ; ++q) {
-            const int32_t j = L.nbr[P * NQ + OPP[q]];  // node at P + c_q
-            if (j < 0 || (size_t)j >= L.n_int || L.wall_of[(size_t)j] >= 0) continue;
+            const int32_t j = (int32_t)(L.pull[P * NQ + OPP[q]] / NQ);  // node at P + c_q
+            if ((size_t)j >= L.n_int || L.wall_of[(size_t)j] >= 0) continue;
             const double cl = std::sqrt((double)(CX[q] * CX[q] + CY[q] * CY[q] + CZ[q] * CZ[q]));
             const double a = (CX[q] * n.x + CY[q] * n.y + CZ[q] * n.z) / cl;
             if (a > best) {
@@ -801,15 +823,6 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
         update_mixing();
     }
 
-    auto fluxes = [&](const std::vector<double>& P, double& qin, double& qout) {
-        qin = 0.0;
-        qout = 0.0;
-        for (const auto& l : L.in_links)
-            qin += P[(size_t)l.b * NQ + l.q] - P[(size_t)l.i * NQ + OPP[l.q]];
-        for (const auto& l : L.out_links)
-            qout += P[(size_t)l.i * NQ + OPP[l.q]] - P[(size_t)l.b * NQ + l.q];
-    };
-
     // Window averages (over each check window) filter the weakly damped acoustic modes out of
     // the convergence test and the reported fields.
     std::vector<double> rho_acc(N, 0.0);
@@ -820,6 +833,7 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
     // Heartbeats do not advance or reset the step-based convergence windows.
     constexpr double kHeartbeatS = 1.0;
     auto last_beat = std::chrono::steady_clock::now();
+    auto next_memory_check = last_beat;
     struct Window {
         std::vector<double> rho;
         double qin, qout, dp;
@@ -827,50 +841,66 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
     std::vector<Window> ring;  // last check windows (turbulent averaging + stationarity)
     constexpr size_t kAvg = 4;
     ring.reserve(2 * kAvg);
-    std::vector<double> win_rho(N), recycle_shape(L.recycle.empty() ? 0 : L.n_in);
+    std::vector<double> recycle_shape(L.recycle.empty() ? 0 : L.n_in);
     if (!rans) out.rho_mean.resize(N);
     for (int step = 1; step <= cfg.max_steps; ++step) {
-        // Interior: pull-stream with half-way bounce-back, macros, collision into G (Rans wall
-        // cells: bounce-back tangential momentum swapped for the wall-function stress).
+        // Alternating access (AA). On odd steps each node gathers from its
+        // pull slots and writes the opposite outputs back to those same slots.
+        // The next step reads local slots in reverse direction order and writes
+        // normally. A link joins two opposite slots, or reflects at a wall.
+        // Thus every slot has exactly one writer. Boundary nodes use the
+        // same mapping after the interior pass has completed.
+        const bool exchange = step % 2 != 0;
+        const auto post = [&](size_t i, int q) -> double& {
+            return F[exchange ? L.pull[i * NQ + OPP[q]] : i * NQ + q];
+        };
         node_for(L.n_int, threads, [&](size_t i) {
             const int32_t wi = rans ? L.wall_of[i] : -1;
             double f[NQ];
-            const int32_t* nb = &L.nbr[i * NQ];
-            for (int q = 0; q < NQ; ++q) {
-                const int32_t s = nb[q];
-                f[q] = s >= 0 ? F[(size_t)s * NQ + q] : F[i * NQ + OPP[q]];
+            const uint32_t* pull = &L.pull[i * NQ];
+            double* local = &F[i * NQ];
+            f[0] = local[0];
+            if (exchange) {
+                for (int q = 1; q < NQ; ++q) f[q] = F[pull[q]];
+            } else {
+                for (int q = 1; q < NQ; q += 2) {
+                    f[q] = local[q + 1];
+                    f[q + 1] = local[q];
+                }
             }
-            double r = 0.0, jx = 0.0, jy = 0.0, jz = 0.0;
-            for (int q = 0; q < NQ; ++q) {
-                r += f[q];
-                jx += CX[q] * f[q];
-                jy += CY[q] * f[q];
-                jz += CZ[q] * f[q];
-            }
+            double r = 0.0;
+            for (double fq : f) r += fq;
+            // Preserve direction order for momentum and stress, omitting zero terms.
+            double jx = f[1] - f[2] + f[7] - f[8] + f[9] - f[10] + f[11] - f[12] + f[13] - f[14];
+            double jy = f[3] - f[4] + f[7] - f[8] - f[9] + f[10] + f[15] - f[16] + f[17] - f[18];
+            double jz = f[5] - f[6] + f[11] - f[12] - f[13] + f[14] + f[15] - f[16] - f[17] + f[18];
             double fe[NQ];
             feq19(r, jx, jy, jz, fe);
-            double* gi = &G[i * NQ];
+            double scattered[NQ];
+            double* gi = exchange ? scattered : local;
             if (trt) {
                 // Symmetric part relaxes with the viscosity, antisymmetric at the magic rate.
-                const double om_p = 1.0 / tau0;
-                const double om_m = 1.0 / (kTrtMagic / (tau0 - 0.5) + 0.5);
-                for (int q = 0; q < NQ; ++q) {
-                    const int o = OPP[q];
+                gi[0] = f[0] - om_p * (f[0] - fe[0]);
+                for (int q = 1; q < NQ; q += 2) {
+                    const int o = q + 1;
                     const double fp = 0.5 * (f[q] + f[o]), fm = 0.5 * (f[q] - f[o]);
                     const double ep = 0.5 * (fe[q] + fe[o]), em = 0.5 * (fe[q] - fe[o]);
-                    gi[q] = f[q] - om_p * (fp - ep) - om_m * (fm - em);
+                    const double even = om_p * (fp - ep), odd = om_m * (fm - em);
+                    gi[q] = f[q] - even - odd;
+                    gi[o] = f[o] - even + odd;
                 }
             } else {
-                double pxx = 0, pyy = 0, pzz = 0, pxy = 0, pxz = 0, pyz = 0;
-                for (int q = 1; q < NQ; ++q) {
-                    const double ne = f[q] - fe[q];
-                    pxx += CX[q] * CX[q] * ne;
-                    pyy += CY[q] * CY[q] * ne;
-                    pzz += CZ[q] * CZ[q] * ne;
-                    pxy += CX[q] * CY[q] * ne;
-                    pxz += CX[q] * CZ[q] * ne;
-                    pyz += CY[q] * CZ[q] * ne;
-                }
+                double ne[NQ];
+                for (int q = 1; q < NQ; ++q) ne[q] = f[q] - fe[q];
+                const double pxx = ne[1] + ne[2] + ne[7] + ne[8] + ne[9] + ne[10] +
+                                   ne[11] + ne[12] + ne[13] + ne[14];
+                const double pyy = ne[3] + ne[4] + ne[7] + ne[8] + ne[9] + ne[10] +
+                                   ne[15] + ne[16] + ne[17] + ne[18];
+                const double pzz = ne[5] + ne[6] + ne[11] + ne[12] + ne[13] + ne[14] +
+                                   ne[15] + ne[16] + ne[17] + ne[18];
+                const double pxy = ne[7] + ne[8] - ne[9] - ne[10];
+                const double pxz = ne[11] + ne[12] - ne[13] - ne[14];
+                const double pyz = ne[15] + ne[16] - ne[17] - ne[18];
                 double tau = tau0;
                 if (rans) {
                     // nu_t = l^2 |S| with |S| from the non-equilibrium stress (implicit in tau,
@@ -885,13 +915,21 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
                 // Regularized: rebuild the non-equilibrium part from its stress moment only.
                 const double keep = 1.0 - 1.0 / tau;
                 const double tr3 = (pxx + pyy + pzz) / 3.0;
-                for (int q = 0; q < NQ; ++q) {
-                    const double cpc = CX[q] * CX[q] * pxx + CY[q] * CY[q] * pyy +
-                                       CZ[q] * CZ[q] * pzz +
-                                       2.0 * (CX[q] * CY[q] * pxy + CX[q] * CZ[q] * pxz +
-                                              CY[q] * CZ[q] * pyz);
-                    gi[q] = fe[q] + keep * 4.5 * W[q] * (cpc - tr3);
-                }
+                gi[0] = fe[0] + keep * 4.5 * W[0] * (-tr3);
+                const auto pair = [&](int q, double cpc) {
+                    const double delta = keep * 4.5 * W[q] * (cpc - tr3);
+                    gi[q] = fe[q] + delta;
+                    gi[q + 1] = fe[q + 1] + delta;
+                };
+                pair(1, pxx);
+                pair(3, pyy);
+                pair(5, pzz);
+                pair(7, pxx + pyy + 2.0 * pxy);
+                pair(9, pxx + pyy - 2.0 * pxy);
+                pair(11, pxx + pzz + 2.0 * pxz);
+                pair(13, pxx + pzz - 2.0 * pxz);
+                pair(15, pyy + pzz + 2.0 * pyz);
+                pair(17, pyy + pzz - 2.0 * pyz);
             }
             if (wi >= 0) {
                 // Force-based wall function: swap the bounce-back's tangential momentum
@@ -900,7 +938,7 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
                 const size_t w = (size_t)wi;
                 V3 fw;
                 for (int q = 1; q < NQ; ++q)
-                    if (nb[q] < 0)
+                    if (L.wall_link(i, q))
                         fw = fw + V3{(double)CX[q], (double)CY[q], (double)CZ[q]} * (2.0 * f[q]);
                 const V3& n = L.wall_n[w];
                 const V3 ft = fw - n * dot(fw, n);
@@ -917,6 +955,13 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
                 jx += 0.5 * fc.x;
                 jy += 0.5 * fc.y;
                 jz += 0.5 * fc.z;
+            }
+            if (exchange) {
+                local[0] = gi[0];
+                for (int q = 1; q < NQ; q += 2) {
+                    F[pull[q]] = gi[q + 1];
+                    F[pull[q + 1]] = gi[q];
+                }
             }
             rho[i] = r;
             rho_acc[i] += r;
@@ -954,15 +999,13 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
             }
             double fb[NQ];
             feq19(rb, bx, by, bz, fb);
-            double* gb = &G[b * NQ];
             if (nb >= 0) {
                 double fn[NQ];
                 const size_t s = (size_t)nb;
                 feq19(rho[s], ux[s], uy[s], uz[s], fn);
-                const double* gn = &G[s * NQ];
-                for (int q = 0; q < NQ; ++q) gb[q] = fb[q] + (gn[q] - fn[q]);
+                for (int q = 0; q < NQ; ++q) post(b, q) = fb[q] + (post(s, q) - fn[q]);
             } else {
-                for (int q = 0; q < NQ; ++q) gb[q] = fb[q];
+                for (int q = 0; q < NQ; ++q) post(b, q) = fb[q];
             }
             rho[b] = rb;
             rho_acc[b] += rb;
@@ -970,11 +1013,13 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
             uy[b] = by;
             uz[b] = bz;
         });
-        F.swap(G);
         out.steps = step;
         {
             double qi = 0.0, qo = 0.0;
-            fluxes(F, qi, qo);
+            for (const auto& l : L.in_links)
+                qi += post(l.b, l.q) - post(l.i, OPP[l.q]);
+            for (const auto& l : L.out_links)
+                qo += post(l.i, OPP[l.q]) - post(l.b, l.q);
             qin_acc += qi;
             qout_acc += qo;
             ++acc_n;
@@ -982,13 +1027,20 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
 
         if (should_cancel && should_cancel()) {
             out.cancelled = true;
-            return out;
+            return;
         }
         const bool due_check = step % cfg.check_every == 0 || step == cfg.max_steps;
         const auto now = std::chrono::steady_clock::now();
         if (!due_check && std::chrono::duration<double>(now - last_beat).count() < kHeartbeatS)
             continue;
         last_beat = now;
+        if (now >= next_memory_check) {
+            if (chudware::governor::low_memory_now()) {
+                out.low_memory = true;
+                return;
+            }
+            next_memory_check = now + std::chrono::seconds(1);
+        }
 
         double max_drho = 0.0;
         bool finite = true;
@@ -1003,7 +1055,7 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
         out.max_drho = max_drho;
         if (!finite || max_drho > 0.5) {
             out.diverged = true;
-            return out;
+            return;
         }
         const double qin_mean = qin_acc / acc_n, qout_mean = qout_acc / acc_n;
         double rin = 0.0;
@@ -1032,29 +1084,24 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
         // Turbulent (RANS) runs settle to a statistically steady state with small persistent
         // oscillations: they converge when the mean of the last kAvg windows matches the mean
         // of the kAvg before it, and report the fields averaged over those last windows.
-        // Reuse the expired window's storage; no full-field allocation each check.
-        if (rans && ring.size() == 2 * kAvg) {
-            win_rho.swap(ring.front().rho);
-            ring.erase(ring.begin());
+        // The older windows only need scalar pressure. Recycle the density
+        // field as soon as it drops out of the last kAvg windows.
+        if (rans) {
+            if (ring.size() == 2 * kAvg) ring.erase(ring.begin());
+            if (ring.size() >= kAvg)
+                out.rho_mean.swap(ring[ring.size() - kAvg].rho);
+            out.rho_mean.resize(N);
         }
         node_for(N, threads, [&](size_t i) {
-            win_rho[i] = rho_acc[i] / acc_n;
+            out.rho_mean[i] = rho_acc[i] / acc_n;
             rho_acc[i] = 0.0;
         });
         qin_acc = qout_acc = 0.0;
         acc_n = 0;
         bool stop = false;
         if (rans) {
-            ring.push_back({std::move(win_rho), qin_mean, qout_mean, dp});
-            if (ring.size() < 2 * kAvg) win_rho.resize(N);
+            ring.push_back({std::move(out.rho_mean), qin_mean, qout_mean, dp});
             const size_t nr = std::min(ring.size(), kAvg);
-            out.rho_mean.resize(N);
-            node_for(N, threads, [&](size_t i) {
-                double mean = 0.0;
-                for (size_t r_ = ring.size() - nr; r_ < ring.size(); ++r_)
-                    mean += ring[r_].rho[i] / nr;
-                out.rho_mean[i] = mean;
-            });
             out.q_in = out.q_out = 0.0;
             for (size_t r_ = ring.size() - nr; r_ < ring.size(); ++r_) {
                 out.q_in += ring[r_].qin / nr;
@@ -1074,7 +1121,6 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
         } else {
             out.q_in = qin_mean;
             out.q_out = qout_mean;
-            out.rho_mean.swap(win_rho);
             if (step >= cfg.ramp_steps && std::isfinite(prev_dp) && std::abs(dp) > 0.0) {
                 // An exponential approach changes by ~residual * dt / T per window, so scale
                 // the window change by T / dt to estimate the remaining relative residual.
@@ -1090,6 +1136,16 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
             break;
         }
     }
+    if (!ring.empty()) {
+        // Only the final output needs a mean density field.
+        out.rho_mean = std::move(rho_acc);
+        const size_t nr = std::min(ring.size(), kAvg);
+        node_for(N, threads, [&](size_t i) {
+            double mean = 0.0;
+            for (size_t r = ring.size() - nr; r < ring.size(); ++r) mean += ring[r].rho[i] / nr;
+            out.rho_mean[i] = mean;
+        });
+    }
     if (n_wall) {
         double s = 0.0, su = 0.0, mn = std::numeric_limits<double>::infinity(), mx = 0.0;
         for (size_t w = 0; w < n_wall; ++w) {
@@ -1103,9 +1159,8 @@ SolveOut solve_lattice(const Lattice& L, const SolveCfg& cfg,
         out.yplus_min = mn;
         out.yplus_max = mx;
         out.utau_mean = su / (double)n_wall;
-        out.utau_wall = utau;
+        out.utau_wall = std::move(utau);
     }
-    return out;
 }
 
 struct LineFit {
@@ -1562,7 +1617,8 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         for (size_t c : out_cells) state[c] = kOutlet;
 
         // Interior: everything 18-connected to the downstream side of the inlet layer.
-        std::vector<size_t> stack;
+        auto stack = std::move(fluid);
+        stack.clear();
         for (size_t c : in_cells)
             for (int q = 1; q < NQ; ++q) {
                 if (CX[q] * inlet.n.x + CY[q] * inlet.n.y + CZ[q] * inlet.n.z <= 0.0) continue;
@@ -1600,32 +1656,44 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
 
         // ── Nodes + streaming tables ─────────────────────────────────────────────────────
         Lattice L;
+        auto cell = std::move(stack);  // node -> grid cell, reuse the empty flood-fill stack
         std::vector<int32_t> node_of(g.size(), -1);
         for (size_t c = 0; c < state.size(); ++c)
             if (state[c] == kInterior) {
-                node_of[c] = (int32_t)L.cell.size();
-                L.cell.push_back(c);
+                node_of[c] = (int32_t)cell.size();
+                cell.push_back(c);
             }
-        L.n_int = L.cell.size();
+        L.n_int = cell.size();
         for (size_t c : in_cells) {
-            node_of[c] = (int32_t)L.cell.size();
-            L.cell.push_back(c);
+            node_of[c] = (int32_t)cell.size();
+            cell.push_back(c);
         }
         L.n_in = in_cells.size();
         for (size_t c : out_cells) {
-            node_of[c] = (int32_t)L.cell.size();
-            L.cell.push_back(c);
+            node_of[c] = (int32_t)cell.size();
+            cell.push_back(c);
         }
         L.n_out = out_cells.size();
         if (L.n_int < 8)
             return refuse("pipe_too_short",
                           "fewer than 8 interior voxels between the inlet and outlet planes; "
                           "lower voxel_mm or move the planes apart");
-        L.nbr.assign(L.n_int * NQ, -1);
-        for (size_t i = 0; i < L.n_int; ++i)
+        // Thin sections can occupy more cells than the volume estimate.
+        // Check the actual active count before allocating the streaming table.
+        if (L.nodes() > vol / (v * v * v)) {
+            std::string why;
+            if (!chudware::governor::admit((uint64_t)(L.nodes() * kBytesPerFluidCell),
+                                            "pipe-flow lattice", why))
+                return refuse("insufficient_memory", why);
+        }
+        static_assert(kMaxDenseCells * 1.2 * NQ < UINT32_MAX);
+        L.pull.resize(L.nodes() * NQ);
+        for (size_t i = 0; i < L.nodes(); ++i)
             for (int q = 0; q < NQ; ++q) {
-                const size_t src = g.step(L.cell[i], -CX[q], -CY[q], -CZ[q]);
-                L.nbr[i * NQ + q] = src == SIZE_MAX ? -1 : node_of[src];
+                const size_t src = g.step(cell[i], -CX[q], -CY[q], -CZ[q]);
+                const int32_t j = src == SIZE_MAX ? -1 : node_of[src];
+                L.pull[i * NQ + q] =
+                    (uint32_t)(j >= 0 ? (size_t)j * NQ + q : i * NQ + OPP[q]);
             }
         const size_t n_bc = L.n_in + L.n_out;
         L.bc_nb.assign(n_bc, -1);
@@ -1635,7 +1703,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             auto& links = k < L.n_in ? L.in_links : L.out_links;
             double best = 0.0;
             for (int q = 1; q < NQ; ++q) {
-                const size_t t = g.step(L.cell[b], CX[q], CY[q], CZ[q]);
+                const size_t t = g.step(cell[b], CX[q], CY[q], CZ[q]);
                 if (t == SIZE_MAX || state[t] != kInterior) continue;
                 links.push_back({(int32_t)b, q, node_of[t]});
                 const double cl =
@@ -1664,7 +1732,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             std::priority_queue<Item, std::vector<Item>, std::greater<Item>> pq;
             for (size_t k = 0; k < L.n_in; ++k) {
                 const size_t b = L.n_int + k;
-                dist[b] = std::max(0.0, dot(g.center(L.cell[b]) - inlet.p, inlet.n));
+                dist[b] = std::max(0.0, dot(g.center(cell[b]) - inlet.p, inlet.n));
                 pq.push({dist[b], (int32_t)b});
             }
             while (!pq.empty()) {
@@ -1672,7 +1740,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                 pq.pop();
                 if (d > dist[(size_t)u]) continue;
                 if ((size_t)u >= L.n_int + L.n_in) continue;  // outlet nodes end paths
-                const size_t cu = L.cell[(size_t)u];
+                const size_t cu = cell[(size_t)u];
                 for (const Move& mv : moves) {
                     const size_t t = g.step(cu, mv.d[0], mv.d[1], mv.d[2]);
                     if (!is_node(t)) continue;
@@ -1698,7 +1766,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             V3 m, faces;
             double yw = std::numeric_limits<double>::infinity();
             for (int q = 1; q < NQ; ++q) {
-                if (L.nbr[i * NQ + q] >= 0) continue;
+                if (!L.wall_link(i, q)) continue;
                 const V3 c{(double)CX[q], (double)CY[q], (double)CZ[q]};
                 m = m + c * W[q];
                 if (q <= 6) faces = faces + c;
@@ -1729,7 +1797,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                 const auto [d, u] = pq.top();
                 pq.pop();
                 if (d > L.y[(size_t)u]) continue;
-                const size_t cu = L.cell[(size_t)u];
+                const size_t cu = cell[(size_t)u];
                 for (const Move& mv : moves) {
                     const size_t t = g.step(cu, mv.d[0], mv.d[1], mv.d[2]);
                     if (!is_node(t)) continue;
@@ -1752,7 +1820,7 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
             const size_t b = L.n_int + L.n_in + k;
             if (!std::isfinite(dist[b])) continue;
             out_node_dist += dist[b];
-            out_plane_off += std::max(0.0, dot(g.center(L.cell[b]) - outlet.p, outlet.n));
+            out_plane_off += std::max(0.0, dot(g.center(cell[b]) - outlet.p, outlet.n));
             ++out_counted;
         }
         if (!out_counted)
@@ -1774,6 +1842,8 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         Plane cut = inlet;
         cut.p = inlet.p + inlet.n * (0.5 * v);
         const Section sec = slice_section(shells, idx, cut, blo, bhi);
+        shells.clear();
+        idx.clear();
         double area_mm2 = sec.area_mm2, dh_mm = 0.0;
         if (sec.area_mm2 > 0.0 && sec.perimeter_mm > 0.0) {
             dh_mm = 4.0 * sec.area_mm2 / sec.perimeter_mm;
@@ -1941,18 +2011,15 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
         // Turbulent start: the power-law profile along the flow-path direction (gradient of
         // the inlet distance field) with the Darcy pressure gradient, so the RANS run starts
         // near its developed state instead of diffusing momentum in from rest.
-        std::vector<V3> u0;
-        std::vector<double> rho0;
+        SolveOut S(N);
         if (turbulent) {
-            u0.assign(N, V3{});
-            rho0.assign(N, 1.0);
             const double grad = f_est / d_lat * 0.5 * u_lat * u_lat;  // lattice dp per cell
             auto node_dist = [&](size_t c) {
                 if (c == SIZE_MAX || node_of[c] < 0) return std::numeric_limits<double>::quiet_NaN();
                 return dist[(size_t)node_of[c]];
             };
             for (size_t i = 0; i < L.n_int; ++i) {
-                const size_t c = L.cell[i];
+                const size_t c = cell[i];
                 double gr[3];
                 for (int k = 0; k < 3; ++k) {
                     const int dx = k == 0, dy = k == 1, dz = k == 2;
@@ -1969,21 +2036,26 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                     y_in_max > 0.0
                         ? std::pow(std::min(1.0, L.y[i] / y_in_max), 1.0 / n_pow) / power_mean
                         : 1.0;
-                u0[i] = t * (u_lat * psi);
+                S.set_velocity(i, t * (u_lat * psi));
                 if (std::isfinite(dist[i]))
-                    rho0[i] = 1.0 + 3.0 * grad * std::max(0.0, l_lat - dist[i] / v);
+                    S.rho[i] = 1.0 + 3.0 * grad * std::max(0.0, l_lat - dist[i] / v);
             }
             for (size_t k = 0; k < L.n_in; ++k) {
-                u0[L.n_int + k] = L.inlet_u[k] * cfg.u_node;
-                rho0[L.n_int + k] = 1.0 + 3.0 * grad * l_lat;
+                S.set_velocity(L.n_int + k, L.inlet_u[k] * cfg.u_node);
+                S.rho[L.n_int + k] = 1.0 + 3.0 * grad * l_lat;
             }
             for (size_t k = 0; k < L.n_out; ++k) {
                 const int32_t nb = L.bc_nb[L.n_in + k];
-                if (nb >= 0) u0[L.n_int + L.n_in + k] = u0[(size_t)nb];
+                if (nb >= 0)
+                    S.set_velocity(L.n_int + L.n_in + k, {S.ux[nb], S.uy[nb], S.uz[nb]});
             }
-            cfg.u_init = &u0;
-            cfg.rho_init = &rho0;
         }
+        // Release setup-only maps before allocating the populations.
+        std::vector<size_t>().swap(cell);
+        std::vector<uint8_t>().swap(state);
+        std::vector<int32_t>().swap(node_of);
+        std::vector<size_t>().swap(in_cells);
+        std::vector<size_t>().swap(out_cells);
 
         const SimCancelToken cancel_tok = sim_job_register(job_id);
         struct JobGuard {
@@ -2018,12 +2090,17 @@ json run_pipe_flow(const std::vector<PipeFlowShell>& world_shells, const json& p
                 write_progress_file(progress_path, step, cfg.max_steps);
             }
         };
-        const SolveOut S = solve_lattice(L, cfg, should_cancel, on_check);
+        solve_lattice(L, cfg, S, should_cancel, on_check);
         if (S.cancelled)
             return json{{"ok", false},
                         {"reason", "cancelled"},
                         {"hint", "sim_cancel stopped the run at step " + std::to_string(S.steps)},
                         {"steps", S.steps}};
+        if (S.low_memory)
+            return refuse("insufficient_memory",
+                          "pipe flow stopped at step " + std::to_string(S.steps) +
+                              " because available memory fell below the safety margin. "
+                              "Close other applications or raise voxel_mm and try again.");
         if (S.diverged)
             return refuse("solver_diverged",
                           "the lattice went unstable at step " + std::to_string(S.steps) +

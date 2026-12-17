@@ -399,6 +399,12 @@ void standardCase() {
             "the worker was not told which daemon it belongs to");
     require(general["pid"] != primary["pid"] && general["lane"] == "general" &&
             primary["lane"] == "agent" && general["engine"] == "1", "lane/environment isolation failed");
+    // The encoder must retain escaping and the separate cell envelope.
+    const Json context = {{"test", "line\nbreak"}};
+    const Json args = {{"a", nullptr}, {"nested", Json::array({1, true, "a\"b"})}};
+    const Json expected = {{"id", 7}, {"method", "fixture\n\""}, {"params", args}, {"ctx", context}};
+    require(chudware_ipc::encodeRequest(7, "fixture\n\"", args, &context) == expected.dump(),
+            "JSON request changed on the wire");
     const std::string large(256 * 1024, 'x');
     require(rpc("plm_fixture_large", {{"payload", large}})["payload"] == large,
             "multi-chunk stdio request/response was truncated");

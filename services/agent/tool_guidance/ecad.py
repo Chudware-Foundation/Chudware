@@ -40,8 +40,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Delete a schematic entity by internal id, or a symbol by ref. "
             "Exact dialect: ecad_delete(id_or_ref='w3'|'R1', doc_id=''). "
-            "Use render_schematic_ascii's index rather than guessing ids. "
-            "Next: read the returned net/ERC delta and re-render."
+            "Use the id returned by the edit or a confirmed symbol reference. "
+            "Check the returned net and ERC changes."
         ),
     },
     "ecad_edit_symbol": {

@@ -162,15 +162,21 @@ struct DrawingSession {
     bool source_missing = false;
     bool owns_source = false;
     json cached_views;
-    // Compiled source bodies keyed by the source revision, and orthographic/pictorial HLR
-    // results (at the view origin) keyed by orientation/scale/hidden. A drawing_get, an
-    // arrange or a title-block edit re-uses them, so only a source edit or a new scale pays
-    // for the expensive hidden-line removal again.
+    // Compiled source bodies keyed by the source revision. A drawing_get, an arrange or a
+    // title-block edit re-uses them, so only a source edit pays for them again.
     mutable std::string shapes_key;
     mutable std::vector<TopoDS_Shape> shapes_cache;
-    mutable std::map<std::string, json> projection_cache;
     mutable json source_owners;  // owner map for the cached compiled source topology
 };
+
+// Orthographic/pictorial HLR results (at the view origin), keyed by the source state
+// (DrawingSession::shapes_key) and orientation/scale/hidden. Shared by every drawing of that
+// source: a part's drawings mostly repeat the same views, and hidden-line removal of each
+// one takes seconds on a filleted part, so a part with six drawings projected each view
+// two or three times on open.
+std::mutex g_projection_mtx;
+std::map<std::string, json> g_projection_cache;
+constexpr std::size_t kProjectionCacheMax = 48;
 
 std::mutex g_mtx;
 // Owner-tracking for crash recovery (see force_release_drawing_lock / drawing_session.h).
@@ -405,6 +411,8 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
                 }
             }
         } catch (...) { /* unresolved source projects as an empty view */ }
+    } else if (ref != "inline" && doc_live_part_shapes(ref, rev, out, s.source_owners)) {
+        // The open part's own build (restored from its .step+ cache or already compiled).
     } else {
         CompileResult res = compile_document(tree, env.is_null() ? json::object() : env);
         if (!res.ok) {
@@ -417,10 +425,7 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
         out = std::move(res.shapes);
         s.source_owners = res.owner_map;
     }
-    if (key != s.shapes_key) {
-        s.shapes_key = key;
-        s.projection_cache.clear();
-    }
+    s.shapes_key = key;
     s.shapes_cache = out;
     return out;
 }
@@ -790,18 +795,27 @@ json project_one(DrawingSession& s, const json& view,
     } else {
         std::string orient = view.value("orientation", std::string("front"));
         // Project at origin then translate (mirrors the cache+_shift_to_position path).
-        char key[160];
-        std::snprintf(key, sizeof(key), "%s|%.12g|%d|%d", orient.c_str(), scale,
+        char view_key[160];
+        std::snprintf(view_key, sizeof(view_key), "|%s|%.12g|%d|%d", orient.c_str(), scale,
                       show_hidden ? 1 : 0, topology ? 1 : 0);
-        auto hit = s.projection_cache.find(key);
-        if (hit != s.projection_cache.end()) {
-            proj = hit->second;
-        } else {
+        const std::string key = s.shapes_key + view_key;
+        bool cached = false;
+        {
+            std::lock_guard<std::mutex> lock(g_projection_mtx);
+            auto hit = g_projection_cache.find(key);
+            if (hit != g_projection_cache.end()) {
+                proj = hit->second;
+                cached = true;
+            }
+        }
+        if (!cached) {
             proj = project_view(src_shapes, orient, scale, {0.0, 0.0}, show_hidden, vid, topology);
-            if (s.projection_cache.size() > 48) s.projection_cache.clear();
             const json err = proj.value("error", json());
-            if (err.is_null() || (err.is_string() && err.get<std::string>().empty()))
-                s.projection_cache[key] = proj;
+            if (err.is_null() || (err.is_string() && err.get<std::string>().empty())) {
+                std::lock_guard<std::mutex> lock(g_projection_mtx);
+                if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
+                g_projection_cache[key] = proj;
+            }
         }
         proj = shift_to_position(proj, pos);
     }

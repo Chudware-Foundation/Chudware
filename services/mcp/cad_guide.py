@@ -1602,17 +1602,17 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         model-free `structural_findings`; add_features never calls a model. Call regen_diagnose
         only when you want a proposed repair (it calls a model and returns a fix-preview card).
 
-        SKETCH MUTATIONS: any batch that includes sketch_add_entity / sketch_add_constraint /
-        sketch_set_dim / sketch_fillet / … auto-appends one readback per touched sketch under
-        `sketch_readbacks[]`: `ascii_ruled` (the ruled ASCII picture, the only copy), `summary`
-        (closure / dof / hints), `grid` + `index` (the cell<->world contract
-        apply_ascii_edits resolves cell addresses against) and `findings`. READ that readback
-        before the next sketch edit. Auto-definition results arrive in `sketch_definitions[]`
+        SKETCH MUTATIONS. Check `sketch_readbacks[]` for the summary, dof and findings
+        before editing again. A batch reports up to four sketches and names any omitted ids.
+        Use render_sketch(sketch) to see the profile in its own plane. Check the caption
+        for omitted entities or a rejected solve. Auto-definition results arrive in `sketch_definitions[]`
         (notes, dof_before/dof_after, rounded) and parametric/delete ops in `op_reports[]`.
         Relations first, then only critical dimensions (never `fix` your own profile);
         sketch_probe a driving dimension before adding it; compare authored_dimensions with
-        auto_dimensions. Before declaring a sketch done, call
-        render_sketch_ascii(sketch) + sketch_health(sketch) (or check_sketch) and require dof 0.
+        auto_dimensions. Confirm dof 0 with sketch_health(sketch) or check_sketch.
+        After building a solid, use measure_between for critical distances and measure_part for
+        volume and mass. Inspect the annotated render_part() grid. X-ray tiles show hidden geometry
+        through translucent context. Confirm a unique face match with query_geometry before edits.
         Full sketch reference (ops table, rounding rule, face-sketch frame): cad_guide('sketch').
 
         HEAVY OPS: a costly op (a global fillet/chamfer/shell/boolean on a many-edged body) is
@@ -2118,10 +2118,11 @@ def cad_guide_text(topic: str = "") -> str:
             "ecad_new_schematic or ecad_new_pcb. Use ecad_kicad_status() to inspect "
             "the installation and ecad_find_footprint(query='', limit=30) to find "
             "installed footprints. Respect KiCad locks and external-change conflicts.\n"
-            "describe_board, render_board_ascii, render_schematic_ascii, "
-            "apply_ascii_edits, ecad_thermal_handoff, ecad_airflow_handoff and "
+            "describe_board, ecad_thermal_handoff, ecad_airflow_handoff and "
             "ecad_vibe_check accept a KiCad file path as doc_id as well as a "
-            "bound session id; accepted ASCII edits persist to the file.\n"
+            "bound session id. Check board_readback and schematic_readback for findings. "
+            "Use ecad_export(kind='render') for a KiCad board image and ecad_plot for "
+            "a schematic plot when a visual artifact is needed.\n"
             "board_from_schematic and ecad_make_board create the sibling KiCad "
             "board by default; if it exists, open it with ecad_open and use "
             "ecad_update_from_sch. pcb_name or pcb_path selects a separate "
@@ -3220,8 +3221,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  (Editing later: change a length constraint via edit_feature \u2014 the path\n"
             "   re-solves and the sweep follows parametrically.)\n\n"
             "\u2500\u2500 2D SKETCH PREVIEW \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\n"
-            "  render_sketch(sketch)            multi-view PNG + health caption (2D sketches;\n"
-            "                                   falls back to a wireframe pre-extrude).\n"
+            "  render_sketch(sketch)            sketch-plane PNG with ids, scale and solver status.\n"
+            "                                   Named views show the surrounding solid.\n"
             "  sketch_preview_text(sketch)      no-vision text: plane/entities/constraints/\n"
             "                                   DOF/regions + health schedule (2D).\n"
             "  doc_sketch_contact_sheet()       whole-doc render + health table covering\n"

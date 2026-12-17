@@ -362,18 +362,24 @@ struct DofReduction {
 };
 DofReduction make_dof_reduction(int full_size, const Dirichlet &);
 
+// For small repeated solves the dense fronts and thread dispatch cost more
+// than the scalar factorization. Count free unknowns after applying supports.
+inline constexpr int kSupernodalMinDofs = 2048;
+
 // Fixed CSC pattern of the reduced (free x free) operator for an element DOF
 // map, with a precomputed element-entry -> value slot table so iterations
 // re-assemble values in place (pattern stays identical: analyzePattern once,
 // factorize per iteration). Full (both triangles) pattern; valid for symmetric
-// and unsymmetric operators. Memory: E * k^2 ints for the slot table.
+// and unsymmetric operators. Most meshes need one byte per element entry.
+// Very high valence uses full indices.
 class ReducedPattern {
 public:
   ReducedPattern() = default;
   ReducedPattern(const Eigen::MatrixXi &element_dofs,
                  const DofReduction &reduction);
 
-  const Eigen::SparseMatrix<double> &pattern() const { return pattern_; }
+  // Create a zero matrix with this structure. Keep only the indices here.
+  Eigen::SparseMatrix<double> pattern() const;
   int dofs_per_element() const {
     return static_cast<int>(element_dofs_.rows());
   }
@@ -392,8 +398,9 @@ public:
 private:
   Eigen::MatrixXi element_dofs_;
   DofReduction reduction_;
-  Eigen::SparseMatrix<double> pattern_;
-  std::vector<int> slot_; // E*k*k, -1 when row or col constrained
+  std::vector<int> outer_, inner_;
+  std::vector<std::uint8_t> offset_; // within a column, 255 if constrained
+  std::vector<int> slot_;           // absolute, -1 if constrained (wide columns)
 };
 
 // ── Resolved boundary representation (SI)

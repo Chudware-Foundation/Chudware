@@ -125,7 +125,7 @@ jobs:
           .venv-mcp\Scripts\python scripts\test_lite.py --suite $env:WINDOWS_SUITES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  # Compiles chudware.iss and chudware.wxs around a stub payload, so a broken
+  # Compiles the installers and Store package around fixtures, so a broken
   # installer script fails here and not at the end of a release build.
   installers:
     name: Windows installer scripts
@@ -169,3 +169,11 @@ jobs:
         run: |
           python packaging\windows\smoke_installers.py --out (Join-Path $env:RUNNER_TEMP 'installers')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Pack and unpack a signed test payload with the Windows SDK
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $packages = Get-Content requirements.txt | Where-Object { $_ -match '^(pillow|cryptography)==' } |
+            ForEach-Object { ($_ -split '\s+')[0] }
+          python -m pip install --disable-pip-version-check pytest @packages
+          python -m pytest -q services/installer/test_build_msix.py

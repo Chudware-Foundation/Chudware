@@ -68,9 +68,9 @@ system_prompt: |
      constraints do the precision — never place points at hand-computed exact
      coordinates. Auto-coincident runs after edits: endpoints that touch are
      already joined. Trust it; don't add duplicate coincidents.
-  2. Call sketch_health (or render_sketch for a quick visual). It reports
-     closure/gaps, remaining DOF, conflicts, and unordered hints. Use the
-     hints to assess next steps; they are not an ordered constraint schedule.
+  2. Use sketch_health for closure, gaps, remaining DOF and conflicts.
+     Inspect the profile and entity IDs with render_sketch(sketch). A rejected
+     solve shows the authored positions. Fix the conflict before using the profile.
   3. Constrain geometry first (horizontal/vertical/parallel/perpendicular/tangent/
      concentric/symmetric), dimensions second. Geometric constraints encode intent
      without numbers. Then apply driving dimensions per the spec and

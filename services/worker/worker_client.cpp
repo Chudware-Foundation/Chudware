@@ -1,4 +1,6 @@
 #include "worker_client.h"
+#include "../ipc/line_buffer.h"
+#include "../ipc/rpc_frame.h"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -20,6 +22,7 @@
 #include <thread>
 #include <vector>
 #endif
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 
@@ -1170,7 +1173,7 @@ bool WorkerClient::start(std::string &err, const std::string &module) {
   repo = std::filesystem::path(launcher).parent_path().string();
   compiledWorker = true;
 #endif
-  readBuf_.clear(); // fresh process => fresh stream (matters when restarting
+  chudware_ipc::clearLineBuffer(readBuf_); // fresh process => fresh stream (matters when restarting
                     // after a repair)
 
   if (!fileExists(launcher)) {
@@ -1197,7 +1200,8 @@ bool WorkerClient::start(std::string &err, const std::string &module) {
   sa.bInheritHandle = TRUE;
 
   HANDLE outRd = nullptr, outWr = nullptr, inRd = nullptr, inWr = nullptr;
-  if (!CreatePipe(&outRd, &outWr, &sa, 0) ||
+  // Let the worker queue several fragments while the reader is scheduled.
+  if (!CreatePipe(&outRd, &outWr, &sa, 64 * 1024) ||
       !CreatePipe(&inRd, &inWr, &sa, 0)) {
     err = "CreatePipe failed";
     return false;
@@ -1459,7 +1463,7 @@ bool WorkerClient::terminatePoisonedWorker(std::string &err) {
     childStdoutRd_ = -1;
   }
 #endif
-  readBuf_.clear();
+  chudware_ipc::clearLineBuffer(readBuf_);
   running_ = false;
   return terminated;
 }
@@ -1502,15 +1506,17 @@ WorkerClient::ReadLineResult WorkerClient::readLine(std::string &line,
   return ReadLineResult::Closed;
 #elif defined(_WIN32)
   ULONGLONG start = GetTickCount64();
+  size_t scanFrom = 0;
+  unsigned burstPolls = 0;
   for (;;) {
     if (abort_.load())
       return ReadLineResult::Closed; // C39: teardown — stop polling immediately
-    size_t nl = readBuf_.find('\n');
+    size_t nl = readBuf_.find('\n', scanFrom);
     if (nl != std::string::npos) {
-      line = readBuf_.substr(0, nl);
-      readBuf_.erase(0, nl + 1);
+      chudware_ipc::takeLine(readBuf_, nl, line);
       return ReadLineResult::Line;
     }
+    scanFrom = readBuf_.size();
     if (timeoutMs >= 0 && (int)(GetTickCount64() - start) > timeoutMs)
       return ReadLineResult::Timeout;
 
@@ -1525,38 +1531,40 @@ WorkerClient::ReadLineResult WorkerClient::readLine(std::string &line,
             avail == 0)
           return ReadLineResult::Closed;
       } else {
-        // W1-B (item 11): tighter poll. For the first ~2ms after the request
-        // was written, yield with Sleep(0) (no enforced minimum sleep) so a
-        // fast doc_* round-trip returns with sub-millisecond latency; past
-        // that, fall back to Sleep(1) to avoid burning a core while waiting on
-        // a slow call. Measurable win across the 77 RPC call sites with no
-        // architectural change (still a synchronous busy-poll).
+        // Yield briefly at startup and between fragments of a live reply.
+        // Sleeping a full timer tick per fragment stalls multi-MiB frames.
+        // Once the burst ends, go back to sleeping during long operations.
         ULONGLONG waited = GetTickCount64() - start;
-        if (waited < 2)
+        if (waited < 2 || burstPolls) {
+          if (burstPolls) --burstPolls;
           Sleep(0);
-        else
+        } else {
           Sleep(1);
+        }
         continue;
       }
     }
-    std::string chunk(avail, 0);
+    char chunk[16384];
     DWORD got = 0;
-    if (!ReadFile(childStdoutRd_, chunk.data(), avail, &got, nullptr) ||
+    const DWORD want = std::min<DWORD>(avail, sizeof(chunk));
+    if (!ReadFile(childStdoutRd_, chunk, want, &got, nullptr) ||
         got == 0)
       return ReadLineResult::Closed;
-    readBuf_.append(chunk.data(), got);
+    readBuf_.append(chunk, got);
+    burstPolls = 16;
   }
 #else
   auto start = std::chrono::steady_clock::now();
+  size_t scanFrom = 0;
   for (;;) {
     if (abort_.load())
       return ReadLineResult::Closed; // C39: teardown — stop polling immediately
-    size_t nl = readBuf_.find('\n');
+    size_t nl = readBuf_.find('\n', scanFrom);
     if (nl != std::string::npos) {
-      line = readBuf_.substr(0, nl);
-      readBuf_.erase(0, nl + 1);
+      chudware_ipc::takeLine(readBuf_, nl, line);
       return ReadLineResult::Line;
     }
+    scanFrom = readBuf_.size();
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::steady_clock::now() - start)
                        .count();
@@ -2401,8 +2409,7 @@ bool WorkerClient::callWorkerPipe(const std::string &method,
       workerControlMtx_, activeWorkerRunId_, std::move(workerRunId),
       workerAgentRun);
   int id = nextId_++;
-  json req = {{"id", id}, {"method", method}, {"params", params}};
-  std::string line = req.dump() + "\n";
+  std::string line = chudware_ipc::encodeRequest(id, method, params) + "\n";
 #ifdef _WIN32
   DWORD wrote = 0;
   if (!WriteFile(childStdinWr_, line.data(), (DWORD)line.size(), &wrote,
@@ -2417,6 +2424,7 @@ bool WorkerClient::callWorkerPipe(const std::string &method,
       errorSink_(method, err); // W1-B
     return false;
   }
+  chudware_ipc::clearLineBuffer(line);
   for (;;) {
     std::string resp;
     const ReadLineResult readStatus = readLine(resp, timeoutMs);
@@ -2463,12 +2471,15 @@ bool WorkerClient::callWorkerPipe(const std::string &method,
       continue;
     // Streamed progress notification (no "ok"): deliver and keep waiting.
     if (j.contains("event") && !j.contains("ok")) {
-      if (onEvent)
-        onEvent(j.value("data", json::object()));
+      if (onEvent) {
+        const auto data = j.find("data");
+        if (data != j.end()) onEvent(*data);
+        else onEvent(json::object());
+      }
       continue;
     }
     if (j.value("ok", false)) {
-      result = j.value("result", json::object());
+      result = j.contains("result") ? std::move(j["result"]) : json::object();
       // P-session: doc_list must enumerate BOTH engines during the
       // mixed-cutover phase. The Python worker only knows its own docs; append
       // the C++ core's open sessions. Gated on available() — the DLL only loads
@@ -2496,8 +2507,8 @@ bool WorkerClient::callWorkerPipe(const std::string &method,
     {
       const auto it = j.find("error");
       if (it != j.end() && it->is_object()) {
-        result = *it;
         err = it->value("message", std::string("rpc error"));
+        result = std::move(*it);
         return true;
       }
       err = (it != j.end() && it->is_string())
