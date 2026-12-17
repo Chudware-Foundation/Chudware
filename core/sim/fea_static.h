@@ -41,6 +41,25 @@ struct FeaMaterials {
 // 1..1000000. Reports always contain the actual limit and all active-set solves.
 bool fea_static_uses_iccg();
 
+// While alive, fea_static_* calls made on this thread solve with ICCG as if
+// CHUDWARE_FEA_SOLVER=iccg were set: fea_run's fallback when the direct
+// factorization would not fit the memory budget.
+class FeaIterativeSolverScope {
+public:
+    FeaIterativeSolverScope();
+    ~FeaIterativeSolverScope();
+    FeaIterativeSolverScope(const FeaIterativeSolverScope&) = delete;
+    FeaIterativeSolverScope& operator=(const FeaIterativeSolverScope&) = delete;
+
+private:
+    bool previous_;
+};
+
+// Storage bound of an ICCG solve on a mesh of this size, before any solver
+// allocation, from the mean node adjacency of the element family. Excludes the
+// resident process. The kernel re-admits on the pattern it actually builds.
+uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, int nodes_per_elem);
+
 struct FeaLinearSolveStep {
     int iterations = 0;
     double relative_residual = 0.0;  // independently evaluated ||K*u-rhs|| / ||rhs||

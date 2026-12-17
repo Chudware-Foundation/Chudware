@@ -53,9 +53,40 @@
 
 namespace chudware::sim {
 
+namespace {
+thread_local bool t_iterative_scope = false;
+}  // namespace
+
 bool fea_static_uses_iccg() {
+    if (t_iterative_scope) return true;
     const char* value = std::getenv("CHUDWARE_FEA_SOLVER");
     return value && std::strcmp(value, "iccg") == 0;
+}
+
+FeaIterativeSolverScope::FeaIterativeSolverScope() : previous_(t_iterative_scope) {
+    t_iterative_scope = true;
+}
+
+FeaIterativeSolverScope::~FeaIterativeSolverScope() { t_iterative_scope = previous_; }
+
+uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, int nodes_per_elem) {
+    // Mean distinct neighbours per node (itself included) of the element family's
+    // node graph on graded tet meshes and structured hex grids; the kernel later
+    // admits on the pattern it actually built.
+    const long double neighbours = nodes_per_elem == 10 ? 32 : nodes_per_elem == 8 ? 27 : 15;
+    const long double nodes = static_cast<long double>(n_nodes);
+    const long double nnz = 9 * nodes * neighbours, n = 3 * nodes;
+    const long double lower = (nnz + n) / 2;
+    // The same terms as the kernel's "ICCG matrix/preconditioner/recovery" admission.
+    const long double sparse = (2 * nnz + 2 * lower) * (sizeof(double) + sizeof(int));
+    const long double lists = lower * (sizeof(int) + 5 * sizeof(void*)) +
+                              n * sizeof(std::list<int>);
+    const long double vectors = n * (16 * sizeof(double) + 8 * sizeof(int));
+    const long double recovery = nodes * (40 * sizeof(double) + 12 * sizeof(int)) +
+                                 static_cast<long double>(n_elems) * 2 * sizeof(double);
+    const long double total = sparse + lists + vectors + recovery + (40ull << 20);
+    return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX
+                                                         : static_cast<uint64_t>(total);
 }
 
 nlohmann::json fea_iterative_report_json(const FeaStaticResult& r) {

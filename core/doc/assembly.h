@@ -152,7 +152,8 @@ std::shared_ptr<const AssemblyLiveSource> assembly_live_source(const std::string
 using AssemblyLiveSources = std::map<std::string, std::shared_ptr<const AssemblyLiveSource>>;
 std::shared_ptr<const AssemblyLiveSources> assembly_live_sources();
 
-// Bytes each shared component cache may keep for components no open assembly uses.
+// Bytes each shared component cache may keep for components no open assembly uses;
+// 0 under memory pressure (governor::low_memory_now).
 std::size_t idle_component_cache_budget();
 // Apply that limit now (a document close can leave a whole assembly's components idle).
 void trim_component_caches();
