@@ -183,3 +183,44 @@ mm/min. Without that mode, `cam_feeds.feed` remains mm/min.
 0.001–2.0 mm/rev, and rejects cutting motion with the spindle off or without
 a positive programmed S on spindle-based machines. Laser, plasma, and
 waterjet machine profiles are exempt from the spindle requirement.
+
+## 9. Turning job fields and lathe posts (additive)
+
+Lathe setups (`machine.kind: "lathe"`) gain these keys; all are optional and default to the
+behaviour before this section.
+
+- `Setup.workholding`: `{kind: "three_jaw_chuck"|"four_jaw_chuck"|"collet"|"between_centers",
+  grip_radius, body_face_z, jaw_length, safety_margin, tailstock, tailstock_z,
+  tailstock_radius}` in part Z (mm). `{}` = undeclared. Turning generators refuse a toolpath
+  that goes below the chuck's minimum safe Z (`body_face_z + jaw_length + safety_margin`,
+  collet/centres: `body_face_z + safety_margin`) or into `tailstock_radius + safety_margin`
+  at `Z >= tailstock_z - safety_margin`; `turn_rough` stops at the chuck with a warning.
+- `Tool.lead_angle` (deg, 0 = 95 for turning/boring inserts). For turning inserts
+  `corner_radius` is the nose radius, `tip_angle` the included angle (0 = 80), and for
+  grooving/parting tools `diameter` is the insert width.
+- `Operation` turning fields: `back_turn` (feed toward +Z), `chamfer`, `thread_starts`,
+  `thread_taper` (radius change start→end), `thread_angle` (60), `infeed_angle` (flank infeed,
+  deg), `infeed_mode` (`constant_area` | `constant_depth`; anything else is rejected),
+  `slow_radius`, `slow_feed_scale`. `cycle` on turning ops: `canned` (turn_rough → G71/G70),
+  `longhand` (turn_thread → G32/G33), `tap` | `chipbreak` | `peck` | `drill` (turn_drill).
+- `geometry.profile` points are `[z, radius]` or `[z, radius, bulge]` (bulge = tan(sweep/4),
+  positive counter-clockwise with +Z right and +X up). `geometry.grooves` (turn_groove):
+  `[{z_lo, z_hi, bottom_r, top_r?}]` radial or `[{face: true, r_in, r_out, z_bottom, z_top?}]`.
+  `extra.bore_radius` gives ID operations their starting bore.
+
+Toolpath semantics: turning/boring moves are the insert's imaginary tip (nose radius
+compensated in CAM unless `comp_in_control`); grooving/parting moves are the insert's
+chuck-side corner (face grooves: inner corner). Material an insert cannot reach is left and
+reported in `warnings`; a finish path it cannot follow is a generation refusal.
+
+Post dialects `linuxcnc_lathe`, `fanuc_lathe` and `haas_lathe` are listed by
+`cam_post_dialects` with `lathe: true`. `PostConfig` (and its JSON) adds `thread_style`,
+`thread_longhand`, `thread_lead_word`, `rough_cycle`, `rigid_tap` and `turret_offset_word`.
+A lathe post emits the css-off word before a fixed-rpm `S` after CSS. `cam_post.warnings`
+names any canned cycle that was posted long-hand instead. `cam_audit` recognises G7/G8,
+G32/G33 (lead words are not feeds), G70/G71/G76 cycle blocks, system-A G98/G99 and turret
+`T0101` words on lathe dialects.
+
+`cam_extract(kind="profile")` returns the outside profile chained from the free end (its face
+included) to the chuck-side corner instead of all section points sorted by Z, and adds
+`bore_profile` for a bored part.

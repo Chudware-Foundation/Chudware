@@ -1242,8 +1242,36 @@ FEEDS & SPEEDS ADVISOR (table-driven, aicad.calc/1 contract)
   Materials: alu_6061, steel_1018, steel_304_stainless, ti_6al4v, abs, pla,
              nylon_pa12, cast_iron_gray, inconel_718 (+ aliases from cam_materials()).
 
+TURNING (machine="lathe"; post with linuxcnc_lathe | fanuc_lathe | haas_lathe)
+  Profiles are geometry.profile = [[z, radius], ...] (cam_extract(kind="profile")); a third value
+  is a DXF bulge (tan(sweep/4), + = counter-clockwise with +Z right, +X up) for arcs. X posts as
+  a diameter. Tools: corner_radius = nose radius, tip_angle = insert included angle (80 C, 55 D,
+  35 V), lead_angle (default 95); grooving/parting tool diameter = insert width.
+  Setup workholding={"kind":"three_jaw_chuck","body_face_z":..,"jaw_length":..,"tailstock":..,
+  "tailstock_z":..,"tailstock_radius":..} refuses paths into the jaws or tailstock centre.
+  turn_rough   OD, or ID with id_op=true (+ extra.bore_radius or geometry.stock_profile); pockets
+               and undercuts are entered down their walls; what the insert cannot dive into is LEFT
+               and named in the warnings (use back_turn=true, a sharper insert or a groove op).
+               stepdown, stock_to_leave, stock_to_leave_axial. cycle="canned" posts G71 (+G70 when
+               finish_passes>0) on fanuc_lathe/haas_lathe; long-hand elsewhere.
+  turn_finish  nose radius compensated in CAM; comp_in_control=true posts G41/G42 on the profile.
+               Refused (with the Z range) where the insert cannot follow the profile.
+  turn_face    heights.top -> heights.bottom, crosses centre by the nose radius.
+  turn_groove  geometry.grooves=[{z_lo,z_hi,bottom_r,top_r?}] (OD, ID with id_op) or
+               [{face:true,r_in,r_out,z_bottom,z_top?}]; wide grooves get overlapping plunges;
+               chamfer / finish_passes>0 add a finish pass; infeed = peck depth.
+  turn_thread  thread_pitch, thread_depth (default ISO), infeed (first cut), infeed_mode
+               constant_area|constant_depth, infeed_angle (flank, e.g. 29.5), thread_starts,
+               thread_taper, id_op, back_turn, finish_passes = spring passes. Fixed rpm only.
+               Posts G76 (LinuxCNC one-line, Fanuc two-line, Haas one-line) or cycle="longhand"
+               G32/G33.
+  turn_part    points=[[z, final_r]] (insert's chuck-side corner), chamfer, slow_radius +
+               slow_feed_scale (reduced feed near centre), peck.
+  turn_drill   on centre: cycle=drill|peck|chipbreak (break_chip)|tap (tool thread_pitch; G33.1
+               on LinuxCNC, G32 + M4 reversal on Fanuc/Haas).
 PLATFORMS: 3-axis mill, router, 4/5-axis (3+2), lathe / mill-turn, laser, plasma, waterjet.
-POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach —
+POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach;
+  lathes: linuxcnc_lathe, fanuc_lathe, haas_lathe —
   fully data-driven (cam_post_dialects() lists them); per-controller canned cycles, arc IJK/R,
   work offsets, tool changes, coolant, laser power gating.
 REFERENCE: cam_post_dialects(), cam_materials() (cutting-data DB), cam_tool_types(), cam_op_types(),
