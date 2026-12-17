@@ -285,7 +285,7 @@ class TestRevengSessionLifecycle(_RevengTestBase):
         self.assertFalse(bad["ok"])
         # Real bearing datasheet fixture (RE-15): pdfplumber extracts its table.
         repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-        pdf = os.path.join(repo, "corpora", "reveng", "bearing_spec.pdf")
+        pdf = os.path.join(repo, "testdata", "corpora", "reveng", "bearing_spec.pdf")
         r = _call(self.tools, "reveng_ingest_datasheet", session_id=sid, path=pdf)
         if not r.get("ok"):
             # No PDF backend (docling/pdfplumber) provisioned — honest degradation.

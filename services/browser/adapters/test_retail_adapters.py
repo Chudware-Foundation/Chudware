@@ -340,7 +340,8 @@ def test_retail_search_parses_jsonld(adapter_mods, monkeypatch, site):
     assert hit["url"].startswith("https://")
     assert hit["site"] == site
     assert hit["sku"] == sku
-    assert hit["price"]
+    # Pack-selling sites keep a figure with no stated basis as listed_price only.
+    assert hit["price"] or (retail_mods[site].ADAPTER.pack_prices and hit["listed_price"])
 
 
 def test_metalsdepot_search_refuses_automated_access(adapter_mods, monkeypatch):
@@ -420,7 +421,7 @@ def test_grainger_acquire_end_mill_params_and_datasheet(adapter_mods, monkeypatc
     assert result["source_url"] == "https://www.grainger.com/product/19LR45"
     assert "license_note" in result and result["license_note"]
     assert result["sku"] == "19LR45"
-    assert result["price"] == "58.30"
+    assert (result["price"], result["listed_price"], result["price_basis"]) == (None, 58.30, "unknown")
     assert result["spec"]["milling_dia"] == '1/2"'
     assert result["params"]["tool_diameter_mm"] == pytest.approx(12.7)
     assert result["params"]["flutes"] == 4
@@ -464,6 +465,34 @@ def test_fastenal_acquire_surfaces_spec_table(adapter_mods, monkeypatch):
     assert result["spec"] == {"thread_size": "M8-1.25", "grade": "Class 8.8",
                               "finish": "Zinc Clear"}
 
+
+
+def test_fastenal_acquire_prices_packs_and_keeps_the_page_date(adapter_mods, monkeypatch):
+    """A product page priced per package is totalled per piece, and a page served from the
+    cache keeps the time it was read rather than the time of this call."""
+    _adapters_pkg, session, retail_mods = adapter_mods
+    product = ('<script type="application/ld+json">{"@type": "Product", "sku": "0142811", '
+               '"offers": {"price": "19.83", "priceCurrency": "USD"}}</script>')
+    page = FASTENAL_DETAIL_HTML.replace("</dl>", "<dt>Package Qty</dt><dd>100</dd></dl>")
+    monkeypatch.setattr(session, "browser_fetch", lambda url, s: {
+        "ok": True, "content": page + product + '<a href="/manual.pdf">Manual</a>',
+        "fetched_ts": "2026-01-01T00:00:00Z", "cached": True})
+    def download(url, site, dest):
+        dest.write_bytes(b"%PDF-1.7\nsample")
+        return {"ok": True, "dest": str(dest)}
+    monkeypatch.setattr(session, "browser_download", download)
+    adapter = retail_mods["fastenal"].ADAPTER
+    result = adapter.acquire({"title": "M8 Hex Cap Screw", "sku": "0142811",
+                              "url": "https://www.fastenal.com/product/details/0142811"})
+    assert result["fetched_ts"] == "2026-01-01T00:00:00Z"
+    assert (result["price"], result["pack_qty"], result["pack_price"]) == (0.1983, 100, 19.83)
+    # No package size on the page: the search card's reading of the same figure stands.
+    page = FASTENAL_DETAIL_HTML
+    card = {"title": "M8 Hex Cap Screw", "sku": "0142811", "price": 0.1983, "price_basis": "pack",
+            "pack_qty": 100, "pack_price": 19.83, "listed_price": 19.83,
+            "url": "https://www.fastenal.com/product/details/0142811"}
+    assert adapter.acquire(card)["price"] == 0.1983
+    assert adapter.acquire({**card, "listed_price": 18.0})["price"] is None
 
 def test_onlinemetals_acquire_derives_stock_params(adapter_mods, monkeypatch):
     _adapters_pkg, session, retail_mods = adapter_mods

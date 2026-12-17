@@ -8410,7 +8410,7 @@ void uxQualityTick(AppState& st) {
                 {"surface_sides", 3750},
                 {"presented_motion", 3800}, {"sketch2d_cancel", 3900},
                 {"sketch_framing", 3950},
-                {"equation_rejection", 4000}, {"study_identity", 4100},
+                {"equation_rejection", 4000}, {"equation_curve", 4050}, {"study_identity", 4100},
                 {"sketch3d_cancel", 4200}, {"sketch3d_foreign", 4250},
                 {"sketch_regions", 4270},
                 {"study_lifecycle", 4300}, {"feature_rejection", 4400},
@@ -11148,7 +11148,66 @@ void uxQualityTick(AppState& st) {
     }
     case 4008:
         st.showEquations = false;
-        uxRegressionDone("equation_rejection", 4100); return;
+        uxRegressionDone("equation_rejection", 4050); return;
+    case 4050: {
+        st.shotWorkspacePin = -1;
+        st.activeWorkspace = AppState::Workspace::Model;
+        st.workspaceDir = std::filesystem::absolute(s.dir).string();
+        if (!uxCheck("curve_new_part", st.docMirror.newPart(st.worker, error), {{"error", error}})) return;
+        st.clearViewportForNewDoc(); st.addDocTab(false);
+        st.yaw = 35; st.pitch = 24;
+        s.feature = st.sketchMode->createSketchOnPlane(st, "plane.top");
+        if (!uxCheck("curve_sketch", !s.feature.empty() && st.sketchMode->active(), {})) return;
+        uxNext(4051, 4); return;
+    }
+    case 4051:
+        if (!uxCheck("curve_tool", st.sketchMode->onRibbonCommand(st, "sk_spline_equation"), {})) return;
+        uxNext(4052, 4); return;
+    case 4052:
+        shoot("equation_curve_dialog");
+        uxNext(4058); return;
+    case 4058:
+        if (uxClick("Circle", "##SketchEqCurve")) uxNext(4053, 3);
+        return;
+    case 4053:
+        if (uxClick("OK", "##SketchEqCurve")) uxNext(4054, 6);
+        return;
+    case 4054: {
+        if (st.rpc.busy() || st.rebuildsInFlight) return;
+        nlohmann::json result;
+        const bool queried = st.worker.call("doc_sketch_regions",
+            {{"doc_id", st.docMirror.docId()}, {"sketch", s.feature}}, result, error);
+        if (!uxCheck("curve_closed", queried && result.contains("regions") &&
+                     result["regions"].size() == 1 &&
+                     std::abs(result["regions"][0].value("area", 0.0) - 25.0 * std::acos(-1.0)) < 0.001,
+                     {{"error", error}, {"status", st.sketchMode->statusLine()},
+                      {"tree", st.docMirror.tree()}})) return;
+        shoot("equation_curve_sketch");
+        uxNext(4055); return;
+    }
+    case 4055:
+        st.sketchMode->exitSketch(st, true);
+        uxNext(4056, 4); return;
+    case 4056: {
+        if (ui::cameraAnimating() || st.rpc.busy() || st.rebuildsInFlight) return;
+        const auto profile = nlohmann::json::array({{{"kind", "region"}, {"sketch", s.feature}}});
+        const auto solid = st.docMirror.applyOps(st.worker, nlohmann::json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+                {"params", {{"depth", 5.0}, {"mode", "boss"}, {"end", "blind"}}},
+                {"refs", {{"profile", profile}}}}}}
+        }));
+        if (!uxCheck("curve_extrude", solid.ok && !solid.aicm_path.empty() &&
+                     st.loadDocMesh(solid.aicm_path, error),
+                     {{"error", solid.error_message}, {"mesh_error", error}})) return;
+        uxNext(4057, 8); return;
+    }
+    case 4057: {
+        const auto mass = uxMass(st);
+        if (!uxCheck("curve_volume", uxSolid(mass) && mass.value("body_count", 0) == 1 &&
+                     std::abs(mass.value("volume_mm3", 0.0) - 125.0 * std::acos(-1.0)) < 0.005,
+                     {{"mass", mass}})) return;
+        uxRegressionDone("equation_curve", 4100); return;
+    }
     case 4100:
         st.shotWorkspacePin = -1;
         st.activeWorkspace = AppState::Workspace::Model;
@@ -17672,7 +17731,7 @@ void copilotUiTick(AppState& st) {
     }
     if (!P.want || P.done) return;
     ui::audit::observedItems();
-    if (pipingNow() - P.started > 180) {
+    if (pipingNow() - P.started > 360) {
         cpuiCheck("timeout", false, {{"step", P.step}, {"items", ui::audit::observedItems()},
                                      {"windows", ui::audit::observedWindows()}}); return;
     }
@@ -17923,7 +17982,97 @@ void copilotUiTick(AppState& st) {
                 st.chat.empty() && ui::composerText(st).empty() && st.pendingInlineImagePaths.empty(),
                 {{"previous", P.originalConv}, {"active", st.activeConvId()}})) return;
         next(46); break;
-    case 46:
+    // ---- composer model picker / effort menu: one click opens, Esc closes, a click back
+    // into the box focuses it and keeps the keystrokes (live web demo, 2026-12-16).
+    case 46: {
+        // Demo-lane shaped rows (Claude first, then free models); synthetic, no network.
+        std::vector<ui::BridgeModelMeta> models;
+        auto add = [&](const char* provider, const char* id, const char* name) {
+            ui::BridgeModelMeta m;
+            m.provider = provider; m.id = id; m.name = name;
+            m.reasoningEffortsKnown = true;
+            m.reasoningEfforts = {"low", "medium", "high", "xhigh", "max"};
+            m.visionKnown = true; m.vision = true;
+            models.push_back(std::move(m));
+        };
+        add("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5");
+        add("anthropic", "claude-opus-5-5", "Claude Opus 5.5");
+        add("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5");
+        add("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra");
+        add("openrouter", "google/gemma-4-31b-it:free", "Gemma 4 31B");
+        ui::setModelSettingsScenarioCatalog(st, std::move(models));
+        st.signedInBridgeProviders = {"anthropic", "nvidia", "openrouter"};
+        st.settings.composerFollowRoles = false;
+        st.settings.ompProvider = "anthropic";
+        std::snprintf(st.settings.model, sizeof(st.settings.model), "%s", "claude-sonnet-5-5");
+        ui::composerSetText(st, std::string());
+        next(47, 10); break;
+    }
+    case 47:
+        if (cpuiClick("##model")) next(48, 6); break;
+    case 48:
+        if (!cpuiCheck("model_picker_opens_on_one_click", shotItem("##modelsearch") != nullptr,
+                       nlohmann::json::object())) return;
+        if (!cpuiCheck("model_picker_lists_catalog_rows", shotItem("Claude Opus 5.5", false) != nullptr,
+                       ui::audit::observedItems())) return;
+        cpuiAudit("12_model_picker"); next(49); break;
+    case 49:
+        if (P.input.key(ImGuiKey_Escape)) next(50, 6); break;
+    case 50:
+        if (!cpuiCheck("escape_closes_model_picker", shotItem("##modelsearch", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(51); break;
+    case 51: {
+        // Picker just closed: ONE click into the composer box focuses it and keeps keystrokes.
+        if (P.input.phase > 0) { if (P.input.click(P.input.point)) next(52, 2); break; }
+        const nlohmann::json* prompt = nullptr;
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("label", "").find("##aiprompt") == 0 && item.value("visible", false)) { prompt = &item; break; }
+        if (!prompt) return;
+        if (P.input.click(shotPoint(*prompt))) next(52, 2);
+        break;
+    }
+    case 52:
+        io.AddInputCharactersUTF8("hello"); next(53); break;
+    case 53:
+        if (!cpuiCheck("first_click_after_picker_focuses_composer", ui::composerText(st) == "hello",
+                       {{"text", ui::composerText(st)}})) return;
+        next(54); break;
+    case 54:
+        if (cpuiClick("##model")) next(55, 6); break;
+    case 55:
+        if (!cpuiCheck("model_picker_reopens_on_one_click", shotItem("##modelsearch") != nullptr,
+                       nlohmann::json::object())) return;
+        next(550); break;
+    case 550:
+        // Outside the picker (the drop-up covers the box itself in a short window).
+        if (cpuiClick("##hdr_chat")) next(551, 6); break;
+    case 551:
+        if (!cpuiCheck("outside_click_closes_model_picker", shotItem("##modelsearch", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(56); break;
+    case 56: {
+        const nlohmann::json* model = shotItem("##model");
+        if (!model && P.input.phase == 0) return;
+        const std::string window = model ? (*model)["window"].get<std::string>() : std::string();
+        if (P.input.phase > 0) { if (P.input.click(P.input.point)) next(57, 6); break; }
+        const nlohmann::json* effort = shotItem("Medium", true, window.c_str());
+        if (!effort) effort = shotItem("Default", true, window.c_str());
+        if (!cpuiCheck("effort_control_present", effort != nullptr, ui::audit::observedItems())) return;
+        if (P.input.click(shotPoint(*effort))) next(57, 6);
+        break;
+    }
+    case 57:
+        if (!cpuiCheck("effort_menu_opens_on_one_click", shotItem("Extra high") != nullptr,
+                       nlohmann::json::object())) return;
+        cpuiAudit("13_effort_menu"); next(58); break;
+    case 58:
+        if (P.input.key(ImGuiKey_Escape)) next(59, 6); break;
+    case 59:
+        if (!cpuiCheck("escape_closes_effort_menu", shotItem("Extra high", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(60); break;
+    case 60:
         P.report["ok"] = true; P.done = true; P.capture = P.dir + "/final.png"; break;
     }
 }
@@ -20709,7 +20858,36 @@ void modelSettingsTick(AppState& st) {
                    shotItem("No live agent session. Session controls are unavailable.", false, "##ai_compaction") &&
                    shotItem("Policy saved for future sessions; no live application reported.", false, "##ai_compaction"),
                    {{"strategy", strategy}, {"items", ui::audit::observedItems()}})) return;
-        p.capture = "scratch/model_settings_shots/08_compaction_pending.png"; next(38); break;
+        p.capture = "scratch/model_settings_shots/08_compaction_pending.png"; next(371); break;
+    }
+    case 371:
+        // The auto-compaction threshold sits under the method, on the same tab.
+        if (clickNative("##comp_threshold", "##ai_compaction", "Compact at")) next(372);
+        break;
+    case 372:
+        if (click("500K tokens", "##Combo")) next(373, 20);
+        break;
+    case 373:
+        if (click("Add", "##ai_compaction")) next(374, 20);
+        break;
+    case 374: {
+        const auto config = readConfigJson();
+        const auto compaction = config.value("agent", nlohmann::json::object())
+                                      .value("compaction", nlohmann::json::object());
+        const auto overrides = compaction.value("model_thresholds", nlohmann::json::object());
+        bool line = false;
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("window", std::string()).find("##ai_compaction") != std::string::npos &&
+                item.value("label", std::string()).find(" compacts at ") != std::string::npos)
+                line = true;
+        if (!check("compaction_threshold_saved",
+                   compaction.value("threshold_tokens", 0) == 500000 && overrides.size() == 1 &&
+                   overrides.begin().value() == 400000 && line &&
+                   shotItem("Per-model overrides", false, "##ai_compaction") &&
+                   shotItem("Threshold saved for future sessions; no live application reported.",
+                            false, "##ai_compaction"),
+                   {{"compaction", compaction}, {"items", ui::audit::observedItems()}})) return;
+        p.capture = "scratch/model_settings_shots/09_compaction_threshold.png"; next(38); break;
     }
     case 38:
         // Back to the Models tab for the narrow-width checks.

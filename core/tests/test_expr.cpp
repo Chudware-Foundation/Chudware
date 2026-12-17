@@ -15,6 +15,7 @@
 
 #include "util/expr.h"
 
+#include <cmath>
 #include <map>
 #include <string>
 
@@ -23,6 +24,28 @@ using chudware::util::ExprError;
 
 static const std::map<std::string, double> kEnv = {
     {"A", 3.0}, {"B", 4.0}, {"H", 10.0}, {"W", 80.0}, {"R", 5.0}};
+
+TEST_CASE("planar equation curves use radians without changing document dimensions") {
+    using chudware::util::evaluate_curve;
+    const double pi = std::acos(-1.0);
+    const auto y = evaluate_curve("sin(t) + cos(t)", "t", {0, pi / 2, pi});
+    REQUIRE(y.size() == 3);
+    CHECK(y[0] == doctest::Approx(1.0));
+    CHECK(y[1] == doctest::Approx(1.0));
+    CHECK(y[2] == doctest::Approx(-1.0));
+    CHECK(evaluate_curve("pow(x, 2) + log(e) + exp(0) + (-3 % 2)", "x", {2})[0] ==
+          doctest::Approx(7.0));
+    CHECK(evaluate_curve("asin(1) + atan2(1, 0) - pi + sinh(t) + cosh(t) + tanh(t)", "t", {0})[0] ==
+          doctest::Approx(1.0));
+    CHECK_THROWS_AS(evaluate_curve("sqrt(t)", "t", {1, -1}), ExprError);
+    CHECK_THROWS_AS(evaluate_curve("sin(x)", "t", {1}), ExprError);
+    CHECK_THROWS_AS(evaluate_curve("pow(t)", "t", {1}), ExprError);
+    CHECK_THROWS_AS(evaluate_curve("t % 0", "t", {1}), ExprError);
+    CHECK_THROWS_AS(evaluate_curve("floor(t)", "t", {1}), ExprError);
+    CHECK(evaluate("sin(30)", {}) == doctest::Approx(0.5));
+    CHECK_THROWS_AS(evaluate("2 % 3", {}), ExprError);
+    CHECK_THROWS_AS(evaluate("log(2)", {}), ExprError);
+}
 
 TEST_CASE("basic arithmetic and precedence") {
     CHECK(evaluate("A*B", kEnv) == doctest::Approx(12.0));

@@ -13,7 +13,7 @@ import pytest
 from services.manufacturing import metrology as m
 
 ROOT = Path(__file__).resolve().parents[3]
-FIXTURES = ROOT / "fixtures" / "mfg" / "metrology"
+FIXTURES = ROOT / "testdata" / "fixtures" / "mfg" / "metrology"
 NOW = datetime(2026, 8, 8, tzinfo=timezone.utc)
 
 

@@ -4,9 +4,13 @@
 #include "materials/materials.h"
 
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <vector>
 
 namespace chudware {
 namespace materials {
@@ -111,6 +115,99 @@ const ojson& alias_index() {
 // ordered -> plain json boundary conversion (the registry is ~25 KB; records are tiny).
 json plain(const ojson& v) { return json::parse(v.dump()); }
 
+// A custom material is self-describing: its key carries the properties, so it survives
+// save, reopen, assembly loading and another machine without any table of its own.
+// Shape: "custom:<label>;rho=<g/cm3>[;mass_g=<g>][;E=<MPa>;nu=<->;yield=<MPa>[;uts=<MPa>]]".
+// It is user-supplied data (a purchased-part stand-in or a datasheet the registry lacks),
+// stamped as such in provenance. Malformed or implausible keys are not materials.
+constexpr const char* kCustomPrefix = "custom:";
+
+struct Custom {
+    std::string label;
+    std::map<std::string, double> values;  // rho, mass_g, e, nu, yield, uts
+};
+
+bool parse_custom(const std::string& raw, Custom& out) {
+    const std::string s = strip(lower(raw));
+    const std::string prefix = kCustomPrefix;
+    if (s.compare(0, prefix.size(), prefix) != 0) return false;
+    std::vector<std::string> parts;
+    size_t start = prefix.size();
+    while (true) {
+        const size_t semi = s.find(';', start);
+        parts.push_back(strip(s.substr(start, semi == std::string::npos ? std::string::npos
+                                                                         : semi - start)));
+        if (semi == std::string::npos) break;
+        start = semi + 1;
+    }
+    out.label = parts.front();
+    if (out.label.empty() || out.label.size() > 64 || out.label.find('=') != std::string::npos)
+        return false;
+    for (size_t i = 1; i < parts.size(); ++i) {
+        const size_t eq = parts[i].find('=');
+        if (eq == std::string::npos) return false;
+        const std::string name = strip(parts[i].substr(0, eq));
+        if (name != "rho" && name != "mass_g" && name != "e" && name != "nu" &&
+            name != "yield" && name != "uts")
+            return false;
+        const std::string text = strip(parts[i].substr(eq + 1));
+        char* end = nullptr;
+        const double v = std::strtod(text.c_str(), &end);
+        if (text.empty() || end != text.c_str() + text.size() || !std::isfinite(v) ||
+            out.values.count(name))
+            return false;
+        out.values[name] = v;
+    }
+    const auto has = [&](const char* k) { return out.values.count(k) != 0; };
+    if (!has("rho") || out.values["rho"] <= 0.0 || out.values["rho"] > 25.0) return false;
+    if (has("mass_g") && out.values["mass_g"] <= 0.0) return false;
+    // Stiffness is all-or-nothing: E, nu and yield together make an isotropic solve model.
+    const int mech = int(has("e")) + int(has("nu")) + int(has("yield"));
+    if (mech != 0 && mech != 3) return false;
+    if (has("uts") && mech == 0) return false;
+    if (mech == 3 && (out.values["e"] <= 0.0 || out.values["nu"] <= -1.0 ||
+                      out.values["nu"] >= 0.5 || out.values["yield"] <= 0.0))
+        return false;
+    return true;
+}
+
+std::string number(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.6g", v);
+    return buf;
+}
+
+// The canonical spelling of a parsed custom key (fixed field order, %.6g numbers).
+std::string custom_key(const Custom& c) {
+    std::string key = std::string(kCustomPrefix) + c.label;
+    for (const char* k : {"rho", "mass_g", "e", "nu", "yield", "uts"}) {
+        const auto it = c.values.find(k);
+        if (it != c.values.end())
+            key += std::string(";") + (std::string(k) == "e" ? "E" : k) + "=" + number(it->second);
+    }
+    return key;
+}
+
+json custom_record(const Custom& c) {
+    json mech = {{"density_g_cm3", c.values.at("rho")}};
+    const bool isotropic = c.values.count("e") != 0;
+    if (isotropic) {
+        mech["E_mpa"] = c.values.at("e");
+        mech["nu"] = c.values.at("nu");
+        mech["yield_mpa"] = c.values.at("yield");
+        if (c.values.count("uts")) mech["ultimate_mpa"] = c.values.at("uts");
+    }
+    json rec = {{"key", custom_key(c)},
+                {"name", c.label},
+                {"category", "custom"},
+                {"mechanical", mech},
+                {"provenance", {{"source", "user-supplied custom material (set_material)"},
+                                {"source_type", "user"}}}};
+    if (!isotropic) rec["constitutive_model"] = "custom_density_only";
+    if (c.values.count("mass_g")) rec["target_mass_g"] = c.values.at("mass_g");
+    return rec;
+}
+
 }  // namespace
 
 std::string registry_path() { return resolve_registry_path().string(); }
@@ -121,6 +218,7 @@ json all_materials() { return plain(mats()); }
 
 std::string resolve_key(const std::string& name) {
     if (name.empty()) return "";
+    if (Custom c; parse_custom(name, c)) return custom_key(c);
     const std::string k = strip(lower(name));
     const auto it = alias_index().find(k);
     if (it == alias_index().end() || !it->is_string()) return "";
@@ -128,6 +226,7 @@ std::string resolve_key(const std::string& name) {
 }
 
 json get(const std::string& name) {
+    if (Custom c; parse_custom(name, c)) return custom_record(c);
     const std::string key = resolve_key(name);
     if (key.empty()) return json();
     ojson rec = mats()[key];

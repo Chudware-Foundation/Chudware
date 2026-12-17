@@ -1781,6 +1781,27 @@ TEST_CASE("eval_feature_attachment: a post sunk through a plate is attached") {
     chudware::doc::doc_close(b.id);
 }
 
+// Live 2026-12-17 (web demo, drone frame and camera cradle): features that continue a plate
+// in its own plane, fused through the plate's full thickness, read as overhangs because their
+// best-backed face is a side wall of which only the joint is backed. A motor pad on an arm
+// end (same 4 mm), a clevis cheek on a web (same 2.5 mm, sketched on a side plane). A
+// half-depth post on the plate's rim stays flagged: it is held through only half its length.
+TEST_CASE("eval_feature_attachment: features fused through a plate's thickness are attached") {
+    const Built b = build("attach_fused", json::array({
+        box("Arm", 60, 12, 4, {0, 0, 0}),
+        cyl("MotorPad", 11, 4, {60, 6, 0}),
+        box("Web", 20, 2.5, 15.5, {0, 4, 4}),
+        cyl("Cheek", 12, 2.5, {10, 4, 23.5}, json{{"axis", "+y"}}),
+        cyl("Rim", 3, 8, {30, 0, 0}),
+    }));
+    const json res = chudware::doc::doc_eval_feature_attachment(b.id);
+    INFO(res.dump(2));
+    std::set<std::string> flagged;
+    for (const json& f : res.at("flagged")) flagged.insert(f.get<std::string>());
+    CHECK(flagged == std::set<std::string>{fid(b, 4)});
+    chudware::doc::doc_close(b.id);
+}
+
 TEST_CASE("eval_feature_attachment: a part whose ribs all sit on the plate passes") {
     const Built b = build("attach_ok", json::array({
         box("Plate", 40, 40, 4, {0, 0, 0}),

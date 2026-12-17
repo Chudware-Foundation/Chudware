@@ -1555,6 +1555,9 @@ static void reconcileDemoModelSelection(AppState& st) {
 void refreshBridgeModelCatalog(AppState& st, bool force) {
     if (s_scenarioCatalog) return;
     ensureBridgeCatalogSeeded();
+    // The page learns it is a demo asynchronously (the shell's /healthz probe), possibly after
+    // the catalog landed: reconcile against the live rows then too, not only on the next read.
+    if (s_bridgeCatalogLive) reconcileDemoModelSelection(st);
     if (s_bridgeCatalogInFlight) return;
     const double now = ImGui::GetTime();
     const bool followupReady = startupCatalogFollowupReady(st);
@@ -1610,7 +1613,9 @@ void refreshBridgeModelCatalog(AppState& st, bool force) {
 
 void setModelSettingsScenarioCatalog(AppState& st, std::vector<BridgeModelMeta> models) {
     const char* scenario = std::getenv("CHUDWARE_SHOT");
-    if (!st.shot || !scenario || std::strcmp(scenario, "model_settings") != 0) return;
+    if (!st.shot || !scenario ||
+        (std::strcmp(scenario, "model_settings") != 0 && std::strcmp(scenario, "copilot_ui") != 0))
+        return;
     s_scenarioModels = std::move(models);
     s_scenarioCatalog = true;
 }
@@ -2158,6 +2163,12 @@ void drawModelDropdown(AppState& st, bool busy) {
     refreshSignedInProviders(st, false);  // mirror Settings->Providers signed-in set into the picker
 
     if (ImGui::IsWindowAppearing()) { s_modelSearch[0] = 0; ImGui::SetKeyboardFocusHere(); }
+    // Esc closes the picker. Keyboard nav is off app-wide, so ImGui itself never does, and the
+    // focused search field only reverts its text on Esc.
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ImGui::CloseCurrentPopup();
+        return;
+    }
 
     // Search + glass gear on one row: gear is smaller and sits to the right of a compressed field.
     const float gearSz = ImGui::GetFrameHeight() * 0.82f;
@@ -2319,10 +2330,12 @@ void drawModelDropdown(AppState& st, bool busy) {
     if (webDemoPicker || (st.signedInBridgeProviders.empty() && !modelsLoading && !modelsDeferred &&
                           !modelPickerError())) {
         ImGui::PushStyleColor(ImGuiCol_Text, ui::Palette::toU32(pal.textDim));
-        if (webDemoPicker)
-            ImGui::TextUnformatted(ui::webGapReason("account_signin"));
+        // Wrapped: the popup has a fixed width and an unwrapped hint was clipped mid-word.
+        // The web app has no provider sign-in, so never point a visitor at one there.
+        if (ui::webBuild())
+            ImGui::TextWrapped("%s", ui::webGapReason("account_signin"));
         else
-            ImGui::TextUnformatted("Sign in to a provider in Settings -> AI -> Providers to add models.");
+            ImGui::TextWrapped("Sign in to a provider in Settings -> AI -> Providers to add models.");
         ImGui::PopStyleColor();
     }
 

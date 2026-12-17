@@ -484,6 +484,9 @@ struct JobState {
     // Active agent run_id (from run_started event or result). Used by
     // requestStopRun → agent_cancel so Stop aborts the in-flight provider call.
     std::string runId;
+    // Highest turn_seq hostd stamped on this run's events. A re-attach (agent_turn_attach)
+    // asks for the events after it and duplicates at or below it are dropped.
+    std::uint64_t lastTurnSeq = 0;
     std::string provider;            // launched provider; browser controls never use the current picker
     bool errorIsCad = false;          // error came from CAD code that didn't build (expected,
                                       // the loop self-corrects) — NOT an app/runtime failure
@@ -1087,6 +1090,7 @@ struct AppState {
         std::string drawingDocId;       // drawing registry id (from drawing_new) — NOT a doc_* id
         std::string sourceDocId;        // the part/asm doc this drawing projects from (for Rebuild)
         nlohmann::json drawingDoc;      // cached drawing_get result {sheets:[{...views...}]}
+        bool drawFetching = false;      // a background drawing_get is projecting this tab's views
         // 2D sheet pan/zoom (persisted per tab). pxPerMm scales sheet-mm -> screen px; panPx is the
         // screen-space offset of the sheet origin. needFit=true requests a one-shot fit-to-window.
         float drawZoom = 0.0f;          // 0 = uninitialized -> triggers a fit on first show
@@ -1356,9 +1360,12 @@ struct AppState {
     // Re-fetch a Drawing tab's drawing_get (the engine reprojects from the live source part, so this
     // is how edits to the source reflect). Called on tab activation and by the manual Rebuild button.
     void refreshDrawingTab(int idx);
+    // Same fetch on the async RPC lane, used when a Drawing tab is shown so a slow reprojection
+    // never freezes the window. The result lands in the tab matching the id.
+    void fetchDrawingTabAsync(const std::string& drawingDocId);
     // W12+ — adopt an ALREADY-registered drawing (restored by doc_open from a .step+) into a new
     // Drawing tab. Unlike makeDrawing (which creates a blank drawing + standard views), this just
-    // fetches drawing_get for an existing drawing id and opens its tab. Does NOT steal the active
+    // opens its tab and fetches drawing_get in the background. Does NOT steal the active
     // tab focus (the reopened part stays active). No-op + log on a failed fetch.
     void adoptDrawingTab(const std::string& drawingDocId, const std::string& name,
                          const std::string& sourceDocId);

@@ -668,7 +668,7 @@ add_library(chudware_sketch STATIC
 target_include_directories(chudware_sketch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_sketch PUBLIC chudware_solver chudware_util nlohmann_json::nlohmann_json)
 
-# --- sketch_cli (native sketch-solve driver; corpora/sw_parity/_run_fixtures.py) ---
+# --- sketch_cli (native sketch-solve driver; testdata/corpora/sw_parity/_run_fixtures.py) ---
 # Reads { "sketch":{...}, "env":{...} } from argv[1] (or stdin if "-") and prints
 # the solve_sketch result as one JSON line. Output to bin/ alongside the tests.
 add_executable(sketch_cli
@@ -2431,6 +2431,15 @@ set_target_properties(test_hostd_conn_outbox PROPERTIES
 add_test(NAME hostd_conn_outbox COMMAND test_hostd_conn_outbox)
 set_tests_properties(hostd_conn_outbox PROPERTIES TIMEOUT 120)
 
+# hostd's turn registry (hostd/turn_streams.h): re-attach after a dropped connection,
+# bounded replay, and stopping a turn nobody re-attached to. No engine or daemon process.
+add_executable(test_hostd_turn_streams tests/test_hostd_turn_streams.cpp)
+target_include_directories(test_hostd_turn_streams PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_hostd_turn_streams PRIVATE Threads::Threads nlohmann_json::nlohmann_json)
+set_target_properties(test_hostd_turn_streams PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
+
 # Exercise the production Windows worker bridge with owned native child processes.
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
@@ -2510,7 +2519,7 @@ if(TARGET test_nsolve)
       chudware_doc chudware_geom_occt chudware_sketch chudware_geom chudware_mate
       chudware_host_aicm_loader)
     target_compile_definitions(test_platform_parity PRIVATE
-      CHUDWARE_PLATFORM_PARITY_CORPUS="${CMAKE_CURRENT_SOURCE_DIR}/../corpora/platform_parity")
+      CHUDWARE_PLATFORM_PARITY_CORPUS="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/corpora/platform_parity")
     if(CHUDWARE_WITH_POLYMESH)
       target_link_libraries(test_platform_parity PRIVATE chudware_mesh)
       target_compile_definitions(test_platform_parity PRIVATE CHUDWARE_WITH_POLYMESH)
@@ -2637,7 +2646,7 @@ add_executable(test_cam_processes tests/test_cam_processes.cpp)
 target_include_directories(test_cam_processes PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_cam_processes PRIVATE chudware_cam)
 target_compile_definitions(test_cam_processes PRIVATE
-  CHUDWARE_MFG_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/mfg")
+  CHUDWARE_MFG_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/fixtures/mfg")
 set_target_properties(test_cam_processes PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cam_processes COMMAND test_cam_processes)

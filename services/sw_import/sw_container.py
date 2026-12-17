@@ -4,7 +4,7 @@ A SolidWorks 2015+ document is a sequence of deflate-compressed streams. Each st
 sits four bytes before the signature ``14 00 06 00 08 00``: CRC-32 of the inflated bytes at +14,
 compressed size at +18, inflated size at +22, name length at +26, and the name (each byte rotated
 left by the file's byte 7) at +30, followed by the raw-deflate data. This mirrors
-``vendor/sldprt/src/container/modern.js`` (Apache-2.0), which the native B-rep reader uses.
+``extern/sldprt/src/container/modern.js`` (Apache-2.0), which the native B-rep reader uses.
 
 Pre-2015 documents are OLE2 compound files; their streams are read with the OLE2 reader in the
 same module family (``olefile`` is not a dependency: :func:`read_ole2` is a small reader for

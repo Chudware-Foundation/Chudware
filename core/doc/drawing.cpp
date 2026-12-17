@@ -726,7 +726,12 @@ SectionPolygon section_wire_polygon(const TopoDS_Wire& wire, const TopoDS_Face& 
                                     Vec3 sx, Vec3 sy, double scale,
                                     std::array<double, 2> position) {
     SectionPolygon poly;
-    const double tolerance = 1e-6 * std::max(1.0, std::fabs(scale));
+    // Edges made by the section's boolean cut meet within their vertex tolerance, not
+    // exactly, so a curved edge's last sample can miss the next edge's start by that much.
+    double gap = 1e-6;
+    for (TopExp_Explorer exp(wire, TopAbs_VERTEX); exp.More(); exp.Next())
+        gap = std::max(gap, 2.0 * BRep_Tool::Tolerance(TopoDS::Vertex(exp.Current())));
+    const double tolerance = gap * std::max(1.0, std::fabs(scale));
     auto same = [&](const SectionPoint& a, const SectionPoint& b) {
         return std::hypot(a[0] - b[0], a[1] - b[1]) <= tolerance;
     };
@@ -749,16 +754,17 @@ SectionPolygon section_wire_polygon(const TopoDS_Wire& wire, const TopoDS_Face& 
             append(ad.Value(reversed ? ad.LastParameter() : ad.FirstParameter()), true);
             append(ad.Value(reversed ? ad.FirstParameter() : ad.LastParameter()), false);
         } else {
+            std::vector<gp_Pnt> samples;
             try {
                 const double s = std::max(std::fabs(scale), 1e-6);
                 GCPnts_TangentialDeflection disc(ad, 0.3, 0.05 / s);
-                if (disc.NbPoints() < 2)
-                    throw std::runtime_error("not enough curve samples");
-                for (int k = 1; k <= disc.NbPoints(); ++k)
-                    append(disc.Value(reversed ? disc.NbPoints() + 1 - k : k), k == 1);
+                for (int k = 1; k <= disc.NbPoints(); ++k) samples.push_back(disc.Value(k));
             } catch (...) {
                 throw std::runtime_error("section curved wire sampling failed");
             }
+            if (samples.size() < 2) throw std::runtime_error("section curved wire sampling failed");
+            if (reversed) std::reverse(samples.begin(), samples.end());
+            for (std::size_t k = 0; k < samples.size(); ++k) append(samples[k], k == 0);
         }
     }
     std::size_t expected_edges = 0;

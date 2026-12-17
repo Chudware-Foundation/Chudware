@@ -785,16 +785,18 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Components come from FILES: build parts, save_part each, then "
             "new_assembly → asm_add_component → asm_mate → solve_mates. An open "
-            "assembly of that name is RESUMED with its components (reused, "
-            "component_count); fresh=True makes a separate empty one."
+            "assembly of exactly that name is RESUMED with its components (reused, "
+            "component_count); another name (a _v2 too) is a new document whose reply "
+            "names the open original as earlier_version."
         ),
     },
     "new_part": {
         "prompt_note": (
             "Returns the new doc_id and makes it current — follow with add_features. "
-            "ONE DESIGN IS ONE DOCUMENT: iterate on an existing part IN PLACE, never "
-            "bump the name (holster_v2, bracket-rev4) — versions live in history "
-            "(plm_timeline/plm_rollback), and a bumped name is resumed, not minted."
+            "Iterate on an existing part IN PLACE rather than bumping the name "
+            "(holster_v2, bracket-rev4): versions live in history (plm_timeline/"
+            "plm_rollback). A bumped name is a NEW document; its reply names the open "
+            "original as earlier_version. Use a new name only when the user wants a new file."
         ),
     },
     "preflight_ops": {

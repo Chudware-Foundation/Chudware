@@ -3,7 +3,7 @@
 Two layers:
   - pure recognizer helpers (no engine): seam-split cylinder merging, the exact ring fit for
     an off-origin circular pattern, the blend-setback undo on a cap outline, shell detection;
-  - end-to-end over corpora/sw_fixtures: import_file -> exact_native_brep, then
+  - end-to-end over testdata/corpora/sw_fixtures: import_file -> exact_native_brep, then
     reverse_engineer must rebuild every fixture to a full boolean match with the editable
     feature that SolidWorks used (hole + pattern, revolve, shell, fillet, chamfer).
 
@@ -33,7 +33,7 @@ from services.mcp import core_bridge as cb  # noqa: E402
 from services.mcp import recon_tools as rt  # noqa: E402
 
 _FIXTURES = os.environ.get("CHUDWARE_SW_FIXTURES",
-                           os.path.join(_REPO_ROOT, "corpora", "sw_fixtures"))
+                           os.path.join(_REPO_ROOT, "testdata", "corpora", "sw_fixtures"))
 
 
 # ---------------------------------------------------------------- pure helpers

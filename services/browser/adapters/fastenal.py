@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from . import register
-from ._retail import RetailAdapter, card_image, parse_jsonld_products
+from ._retail import RetailAdapter, card_image, parse_jsonld_products, priced
 
 SITE = "fastenal"
 BASE_URL = "https://www.fastenal.com"
@@ -58,13 +58,15 @@ class FastenalAdapter(RetailAdapter):
     license_note = LICENSE_NOTE
     login_wall_markers = _LOGIN_WALL_MARKERS
     challenge_markers = _CHALLENGE_MARKERS
+    pack_prices = True
 
     def parse_search(self, content: str) -> list[dict]:
         """Parse the server-rendered product cards (no JSON-LD on this page).
 
         Returns hits in the base ``_hit_from_product`` shape:
         ``{ok, title, url, site, sku, price?}``. Price is emitted only when the
-        card actually shows an anonymous ``Online Price`` — never invented.
+        card actually shows an anonymous ``Online Price`` — never invented — and
+        is per piece only when the card says "/ each" or names the package size.
 
         Falls back to JSON-LD Products if the server-rendered cards are absent,
         so any future page variant that ships the SEO layer still parses.
@@ -105,7 +107,8 @@ class FastenalAdapter(RetailAdapter):
                 hit["manufacturer"] = manufacturer.group(1).strip()
             pm = _PRICE_RE.search(seg)
             if pm:
-                hit["price"] = pm.group(1)
+                # "$19.83 / package of 100": keep the pack, price per piece.
+                hit.update(priced(pm.group(1), seg[pm.end():pm.end() + 200]))
             hits.append(hit)
         return hits
 

@@ -538,7 +538,7 @@ if(EMSCRIPTEN)
   target_link_libraries(Chudware PRIVATE nlohmann_json::nlohmann_json chudware_host_miniz)
   # Assets preloaded at /assets (fonts + icon atlases the full app loads at boot).
   set(_WASM_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
-  # Main-thread ImGui with ASYNCIFY yield (emscripten_sleep(0) after swap) +
+  # Main-thread ImGui with ASYNCIFY frame waits (wasmFrameWait in app.cpp) +
   # pthread pool for engine/WS workers. No PROXY_TO_PTHREAD / OffscreenCanvas.
   target_link_options(Chudware PRIVATE
     "SHELL:--use-port=contrib.glfw3"
@@ -1486,7 +1486,7 @@ add_custom_command(TARGET Chudware POST_BUILD
 # The native SolidWorks/Parasolid reader (core/doc/sldprt_native.cpp looks for <exe dir>/sldprt).
 add_custom_command(TARGET Chudware POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
-          "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/sldprt"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../extern/sldprt"
           "$<TARGET_FILE_DIR:Chudware>/sldprt"
   COMMENT "Copying the native SolidWorks reader next to chudware.exe")
 

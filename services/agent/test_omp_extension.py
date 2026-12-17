@@ -738,7 +738,7 @@ def _run_extension_fixture(tmp_path, binary, docs_mode):
         "OMP_SCHEMA_CAD_EXTENSION": str(repo / "services" / "agent" / "omp_extension.ts"),
     })
     completed = subprocess.run([sys.executable, "-c", _RUNNER], cwd=tmp_path,
-                               env=environment, capture_output=True, text=True,
+                               env=environment, capture_output=True, encoding="utf-8", errors="replace",
                                check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     return json.loads(completed.stdout)
@@ -1170,7 +1170,7 @@ def test_installed_omp_restores_mounted_devices_in_new_worker(tmp_path):
 
     def run_worker(**extra):
         completed = subprocess.run([sys.executable, "-c", _RESUME_RUNNER], cwd=tmp_path,
-                                   env={**environment, **extra}, capture_output=True, text=True,
+                                   env={**environment, **extra}, capture_output=True, encoding="utf-8", errors="replace",
                                    check=False, timeout=150)
         assert completed.returncode == 0, completed.stderr + completed.stdout
         return json.loads(completed.stdout)
@@ -1204,6 +1204,11 @@ try:
         _, settings = online_compaction_settings({"agent": {"compaction_strategy": strategy}})
         applied = bridge.call("settings_set", {"compaction": settings}, timeout=60)
         orders[strategy] = applied["compaction"]["methodOrder"]
+    _, settings = online_compaction_settings({"agent": {"compaction": {
+        "model_thresholds": {"openai/gpt-*": 300000}}}}, windows={"openai/gpt-x": 1000000})
+    applied = bridge.call("settings_set", {"compaction": settings}, timeout=60)["compaction"]
+    orders["thresholds"] = {key: applied.get(key) for key in (
+        "thresholdTokens", "modelThresholds", "modelThresholdsEnabled")}
     print(json.dumps(orders))
 finally:
     if session is not None:
@@ -1232,7 +1237,7 @@ def test_official_omp_automatic_compaction_never_runs_snapcompact(tmp_path):
         "ANTHROPIC_API_KEY": "placeholder",  # the runtime needs a selectable model to start
     })
     completed = subprocess.run([sys.executable, "-c", _POLICY_RUNNER], cwd=tmp_path,
-                               env=environment, capture_output=True, text=True,
+                               env=environment, capture_output=True, encoding="utf-8", errors="replace",
                                check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     orders = json.loads(completed.stdout.strip().splitlines()[-1])
@@ -1241,6 +1246,10 @@ def test_official_omp_automatic_compaction_never_runs_snapcompact(tmp_path):
     assert "snapcompact" in orders["initial"]
     assert orders["auto"] == [method for method in orders["initial"] if method != "snapcompact"]
     assert orders["snapcompact"] == ["snapcompact"]
+    # The auto-compaction thresholds reach the live runtime as fixed per-model triggers.
+    assert orders["thresholds"] == {
+        "thresholdTokens": 250000, "modelThresholdsEnabled": True,
+        "modelThresholds": {"anthropic/*": "f400000", "openai/gpt-*": "f300000"}}
 
 
 _CONFIG_RUNNER = r'''
@@ -1364,7 +1373,7 @@ def test_official_omp_settings_round_trip_through_the_users_omp_config_and_chudw
         "ANTHROPIC_API_KEY": "placeholder",
     })
     completed = subprocess.run([sys.executable, "-c", _CONFIG_RUNNER], cwd=tmp_path,
-                               env=environment, capture_output=True, text=True,
+                               env=environment, capture_output=True, encoding="utf-8", errors="replace",
                                check=False, timeout=240)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     steps = json.loads(completed.stdout.strip().splitlines()[-1])
@@ -1393,7 +1402,7 @@ def test_official_omp_settings_round_trip_through_the_users_omp_config_and_chudw
     assert steps["initial_ok"] is True
     assert {row["tab"] for row in rows.values()} <= {
         "models", "context", "memory", "tools", "coding", "agents", "providers"}
-    for key, tab, scope in (("retry.maxRetries", "models", "omp"), ("compaction.thresholdPercent", "context", "omp"),
+    for key, tab, scope in (("retry.maxRetries", "models", "omp"), ("compaction.handoffSaveToDisk", "context", "omp"),
                             ("todo.reminders", "tools", "omp"), ("edit.mode", "coding", "omp"),
                             ("task.maxConcurrency", "agents", "omp"), ("providers.cacheRetention", "providers", "omp"),
                             ("lsp.enabled", "coding", "chudware"), ("task.maxEffort", "agents", "chudware")):
@@ -1404,9 +1413,9 @@ def test_official_omp_settings_round_trip_through_the_users_omp_config_and_chudw
     assert rows["lsp.enabled"]["source"] == "overlay" and rows["lsp.enabled"]["group"] == "LSP"
     assert rows["task.maxEffort"]["current"] == "high" and "xhigh" in [o["value"] for o in rows["task.maxEffort"]["options"]]
     assert rows["retry.maxRetries"]["type"] == "number" and rows["retry.maxRetries"]["source"] == "default"
-    assert rows["compaction.thresholdPercent"]["current"] == "default"
     # Chudware owns, pins or never shows these; credentials are never listed.
-    for key in ("compaction.enabled", "compaction.methodOrder", "todo.eager", "task.maxRuntimeMs",
+    for key in ("compaction.enabled", "compaction.methodOrder", "compaction.thresholdPercent",
+                "compaction.thresholdTokens", "todo.eager", "task.maxRuntimeMs",
                 "memory.backend", "defaultThinkingLevel", "bash.enabled", "theme.dark",
                 "mnemopi.llmApiKey", "hindsight.apiToken"):
         assert key not in rows, key
@@ -1645,7 +1654,7 @@ def test_official_omp_gives_the_model_a_tools_image_on_every_call_path(tmp_path)
         "OMP_IMAGE_CAD_EXTENSION": str(repo / "services" / "agent" / "omp_extension.ts"),
     })
     completed = subprocess.run([sys.executable, "-c", _IMAGE_RUNNER], cwd=tmp_path,
-                               env=environment, capture_output=True, text=True,
+                               env=environment, capture_output=True, encoding="utf-8", errors="replace",
                                check=False, timeout=540)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     report = json.loads(completed.stdout.strip().splitlines()[-1])

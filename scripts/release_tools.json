@@ -35,6 +35,7 @@
     "meshroom_batch": "Fallback for pycolmap, which is in the payload.",
     "claude": "The user's own signed-in command line, offered only when it is there.",
     "codex": "The user's own signed-in command line, offered only when it is there.",
+    "gh": "The user's own signed-in GitHub CLI; agent bug reports are filed as issues through it only when it is there, and stay local otherwise.",
     "chrome": "One of the browsers looked for on Linux; on Windows Edge is part of the OS.",
     "chromium": "One of the browsers looked for on Linux; on Windows Edge is part of the OS.",
     "chromium-browser": "One of the browsers looked for on Linux; on Windows Edge is part of the OS.",
