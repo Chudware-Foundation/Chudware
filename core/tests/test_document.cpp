@@ -9842,12 +9842,22 @@ TopoDS_Face placed_mate_face(const chudware::doc::AsmBodyOut& body,
 TEST_CASE("native assembly: unchanged mate face survives source history edits and reload") {
     using namespace chudware::doc;
     namespace fs = std::filesystem;
-    const auto dir = fs::temp_directory_path() / "chudware_mate_source_rebuild";
+    // Unique per run: concurrent runs of this suite must not delete each other's parts.
+    const auto dir = fs::temp_directory_path() /
+        ("chudware_mate_source_rebuild-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
     struct Cleanup {
         fs::path path;
         ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
     } cleanup{dir};
+    // Finish the component build-state write-backs these compiles start before the parts
+    // are removed, also when a check fails. One still running at exit can deadlock it on
+    // Windows: exit holds the CRT's exit lock while a static destructor waits for the
+    // write-back, and the write-back's OCCT code waits on that lock to register a static.
+    struct DrainWritebacks {
+        ~DrainWritebacks() { chudware::doc::drain_background_tasks(); }
+    } drain_writebacks;
 
     json part = {
         {"schema", "aicad.part/1"}, {"id", "mate-source"}, {"name", "MateSource"},
@@ -9893,10 +9903,19 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
             })}}
         })}
     };
+    // Every mate and component outcome, so a failure on a gate says why.
+    auto outcome = [](const auto& result) {
+        std::string text;
+        for (const auto& mate : result.mate_status)
+            text += "mate " + mate.id + ": " + mate.status + " (" + mate.reason + ")\n";
+        for (const auto& component : result.component_status)
+            if (component.error) text += "component " + component.id + ": " + *component.error + "\n";
+        return text;
+    };
     const auto initial = compile_assembly(assembly);
-    REQUIRE(initial.converged);
+    REQUIRE_MESSAGE(initial.converged, outcome(initial));
     REQUIRE(initial.mate_status.size() == 1);
-    CHECK(initial.mate_status[0].status == "ok");
+    CHECK_MESSAGE(initial.mate_status[0].status == "ok", outcome(initial));
 
     // A real cut on the opposite side of the block changes feature provenance,
     // but not the mated x=0 face. Reload it from the replaced source container.
@@ -9923,27 +9942,31 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
     stepplus_save(part, moving_path.string(), {});
     fs::last_write_time(moving_path, stamp + std::chrono::seconds(2));
     const auto rebuilt = compile_assembly(assembly);
-    REQUIRE(rebuilt.converged);
+    REQUIRE_MESSAGE(rebuilt.converged, outcome(rebuilt));
     REQUIRE(rebuilt.mate_status.size() == 1);
-    CHECK(rebuilt.mate_status[0].status == "ok");
+    CHECK_MESSAGE(rebuilt.mate_status[0].status == "ok", outcome(rebuilt));
     CHECK(rebuilt.mate_geometry.at("m1").size() == 2);
 
     // Owner hints may change, but a same-SID face with changed geometry must
     // never be accepted on the strength of the short SID alone.
     assembly["mates"][0]["refs"][1]["selector"]["owner_feature"] = "old-owner";
-    REQUIRE(compile_assembly(assembly).converged);
+    const auto renamed_owner = compile_assembly(assembly);
+    REQUIRE_MESSAGE(renamed_owner.converged, outcome(renamed_owner));
     assembly["mates"][0]["refs"][1]["selector"]["sid"] = "Fnot-a-current-sid";
     const auto changed_sid = compile_assembly(assembly);
     REQUIRE(changed_sid.mate_status.size() == 1);
-    CHECK(changed_sid.mate_status[0].status == "unresolved");
-    CHECK(changed_sid.mate_status[0].reason.find("stored SID") != std::string::npos);
+    CHECK_MESSAGE(changed_sid.mate_status[0].status == "unresolved", outcome(changed_sid));
+    CHECK_MESSAGE(changed_sid.mate_status[0].reason.find("stored SID") != std::string::npos,
+                  outcome(changed_sid));
     assembly["mates"][0]["refs"][1]["selector"]["sid"] = selector["sid"];
     assembly["mates"][0]["refs"][1]["selector"]["area_or_len"] =
         selector["area_or_len"].get<double>() + 0.01;
     const auto changed_fingerprint = compile_assembly(assembly);
     REQUIRE(changed_fingerprint.mate_status.size() == 1);
-    CHECK(changed_fingerprint.mate_status[0].status == "unresolved");
-    CHECK(changed_fingerprint.mate_status[0].reason.find("area_or_len") != std::string::npos);
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].status == "unresolved",
+                  outcome(changed_fingerprint));
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("area_or_len") != std::string::npos,
+                  outcome(changed_fingerprint));
 
     // Two distinct coincident solids have the same SID and full fingerprint;
     // neither may be chosen as an automatic remap.

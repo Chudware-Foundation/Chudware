@@ -277,6 +277,31 @@ def test_in_process_exit_waits_for_active_call_and_closes_admission(monkeypatch)
     assert engine.chudware_drain_background_tasks.calls == 1
 
 
+def test_bounded_exit_drain_reports_a_drain_still_running(monkeypatch):
+    from services.mcp import core_bridge
+
+    release = threading.Event()
+
+    class Drain:
+        def __call__(self):
+            release.wait(5)
+            return 0
+
+    class Engine:
+        chudware_drain_background_tasks = Drain()
+
+    monkeypatch.setattr(core_bridge, "_native_lifecycle", threading.Condition())
+    monkeypatch.setattr(core_bridge, "_native_calls", 0)
+    monkeypatch.setattr(core_bridge, "_native_closing", False)
+    monkeypatch.setattr(core_bridge, "_dll", Engine())
+    try:
+        assert not core_bridge.drain_in_process_tasks_within(0.2)
+    finally:
+        release.set()
+    monkeypatch.setattr(core_bridge, "_dll", None)
+    assert core_bridge.drain_in_process_tasks_within(5)
+
+
 def test_attach_only_fails_without_daemon(scratch_daemon):
     c = DaemonClient()
     with pytest.raises(DaemonError):

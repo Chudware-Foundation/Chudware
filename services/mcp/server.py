@@ -2126,9 +2126,29 @@ def _start_orphan_watchdog() -> None:
                 print("[services.mcp] parent client died — saving, then exiting "
                       "orphan bridge", file=sys.stderr, flush=True)
                 terminal_save("orphan_watchdog")
-                os._exit(0)
+                _exit_now_after_engine_drain()
 
     threading.Thread(target=_watch, name="chudware-orphan-watchdog", daemon=True).start()
+
+
+def _exit_now_after_engine_drain() -> None:
+    """Exit at once, after at most a short wait for an in-process engine's write-backs.
+
+    ``os._exit`` still unloads the engine on Windows, and its static destructors wait
+    for any write-back that exit has already ended, so a drain that does not finish
+    in time ends the process without them.
+    """
+    from services.mcp import core_bridge
+
+    if core_bridge.drain_in_process_tasks_within(20.0) or os.name != "nt":
+        os._exit(0)
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 0)
+    os._exit(0)
 
 
 def main() -> None:

@@ -11,6 +11,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <cstdint>
@@ -64,6 +65,9 @@ public:
 
     // Teardown only: caller has stopped submitting engine work.
     bool drainBackgroundTasks();
+    // The same drain, waited for at most `budget`. False only when it is still running;
+    // the caller then exits without running the engine's static destructors.
+    bool drainBackgroundTasksWithin(std::chrono::milliseconds budget);
 
 
 private:

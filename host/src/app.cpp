@@ -9651,6 +9651,21 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   ImGui::DestroyContext();
   glfwDestroyWindow(win);
   glfwTerminate();
+#ifndef __EMSCRIPTEN__
+  // An engine loaded in this process may still be saving a component's build state.
+  // Finish it before exit: Windows ends that thread before the engine's static
+  // destructors wait for it, and the process would never exit. One that outlives the
+  // budget is abandoned; its staged file never replaced the part.
+  if (!core::cpp_core().drainBackgroundTasksWithin(std::chrono::seconds(30))) {
+    std::fprintf(stderr, "engine background work still running after 30 s; exiting without it\n");
+    std::fflush(nullptr);
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(shotExitCode));
+#else
+    _exit(shotExitCode);
+#endif
+  }
+#endif
   if (std::getenv("CHUDWARE_DEBUG_SHUTDOWN"))
     std::fprintf(stderr, "[td] done\n");
   return shotExitCode;
