@@ -83,10 +83,10 @@ jobs:
           cmake --build host/build-webview2 --target Chudware test_webview2_browser -- -k 0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # This job builds both trees, so it alone saves the compiler cache: even when a
-      # build fails, so the next run reuses whatever compiled.
+      # Only master can seed other PRs. A PR-only archive takes over 2 GB
+      # and competes with the shared Linux and Windows caches for space.
       - name: Save the compiler cache
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\ccache
