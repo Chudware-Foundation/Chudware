@@ -2231,6 +2231,7 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
+                 "autoroute", "ecad_autoroute", "routing",
                  "ecad_set_board_specs", "ecad_set_net_class", "impedance", "stackup"):
         return (
             "ECAD / KICAD WORKFLOW\n"
@@ -2262,6 +2263,17 @@ def cad_guide_text(topic: str = "") -> str:
             "Chudware retains circuit and bus simulation, "
             "autorouting, placement, AI design and engineering analyses. "
             "Recovery snapshots count toward the time budget for routing and simulation. "
+            "AUTOROUTE: place parts and add pours (ecad_add_zone) first, then "
+            "ecad_autoroute(clear_existing=True). Pour nets (GND) are stitched to their pour "
+            "with a short track and via instead of being routed as traces; power nets "
+            "(VIN, +5V, VBUS, ...) get power_width (0.4 mm) where it fits; *_DP/*_DN and "
+            "*_P/*_N pairs route coupled. time_budget_s (default 20) bounds a run and "
+            "timed_out reports a cut-short run. failed_detail names each failed net's reason: "
+            "pad_unreachable (try a finer pitch), blocked (move parts or the outline), "
+            "congested (spread parts, more ripup_passes), placement (a pad overlaps another "
+            "net's copper: move the part) or time_budget. Only one autoroute "
+            "runs per board: a second call is refused with code busy, so never launch "
+            "parallel variants of one board; poll get_job(job_id) instead. "
             "If status is 'running', poll get_job(job_id) until completion before "
             "editing the board or starting the operation again. "
             "ecad_simulate defaults to netlist_source='native'; select "
