@@ -543,6 +543,9 @@ void EngineClient::pollEventsLocked() {
             break;
         }
     }
+    // The rest of a large event is still in transit and the daemon can only send it as
+    // fast as this side reads. Come back next frame instead of after the idle wait.
+    if (conn_.valid() && !conn_.eof() && conn_.hasPartialLine()) pollLimited_ = true;
 }
 
 bool EngineClient::readResponse(int id, json& out, std::string& err, int timeoutMs,

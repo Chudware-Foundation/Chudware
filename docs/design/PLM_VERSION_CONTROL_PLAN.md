@@ -107,7 +107,7 @@ Why git (hidden): content-addressed dedup + delta compression on canonical
 JSON is excellent; sync to *any* remote gives self-hosting for free; battle-
 tested; zero server required locally. The user-facing vocabulary never says
 git. The OSS survey picked the binding (subprocess git vs pygit2/libgit2 vs
-dulwich — CONTRIBUTING.md license guardrails apply) and surveyed prior art
+dulwich — .github/CONTRIBUTING.md license guardrails apply) and surveyed prior art
 (Ondsel/FreeCAD PDM attempts, DVC, git-LFS locking) before code.
 
 ### 3.2 Project layout

@@ -7,6 +7,9 @@
 #include <filesystem>
 
 #include <cstdlib>
+#include <future>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #if defined(__EMSCRIPTEN__)
@@ -384,6 +387,17 @@ bool CppCore::activity(std::uint64_t counts[3]) {
 bool CppCore::drainBackgroundTasks() {
     // Do not load an otherwise unused engine during shutdown.
     return !available() || (drain_background_tasks_ && drain_background_tasks_() == 0);
+}
+
+bool CppCore::drainBackgroundTasksWithin(std::chrono::milliseconds budget) {
+    if (!available()) return true;
+    auto finished = std::make_shared<std::promise<void>>();
+    std::future<void> done = finished->get_future();
+    std::thread([this, finished] {
+        drainBackgroundTasks();
+        finished->set_value();
+    }).detach();
+    return done.wait_for(budget) == std::future_status::ready;
 }
 
 

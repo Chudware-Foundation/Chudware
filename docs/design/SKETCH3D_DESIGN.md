@@ -52,7 +52,7 @@ experimental.
 
 1. **Every mature 3D constraint solver found is GPL** (SolveSpace, Frontier). Under the
    project's license-isolation policy, copyleft code stays out-of-process: GPL tools are
-   subprocess-only and AGPL is not used (`contracts/licenses.md`, CONTRIBUTING.md).
+   subprocess-only and AGPL is not used (`contracts/licenses.md`, `.github/CONTRIBUTING.md`).
 2. **Every permissively licensed geometric solver is 2D-only** (planegcs LGPL, ezpz MIT).
 3. Chudware **already has a clean-room 2D geometric constraint solver**
    (`core/sketch/sketch.{h,cpp}`): a Newton loop over Eigen with analytic Jacobians,

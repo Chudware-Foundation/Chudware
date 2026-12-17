@@ -5789,11 +5789,15 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     };
     auto body = [](const char* id) { return json{{"kind", "body"}, {"owner_feature", id}}; };
     // A 40 cube, with 10 cubes centred on two opposite faces: each is half inside.
-    auto build = [&](const char* op, const json& targets, const json& tools, bool keep) {
-        return compile_document({{"features", {cube("main", 0, 40), cube("left", -20, 10),
-            cube("right", 20, 10),
+    auto cache = chudware::doc::make_compile_cache();
+    auto build = [&](const char* op, const json& targets, const json& tools, bool keep,
+                     double offset = 20.0) {
+        json refs{{"targets", targets}};
+        if (!tools.empty()) refs["tools"] = tools;
+        return compile_document({{"features", {cube("main", 0, 40), cube("left", -offset, 10),
+            cube("right", offset, 10),
             {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", op}, {"keep_tools", keep}}},
-             {"refs", {{"targets", targets}, {"tools", tools}}}}}}}, json::object());
+             {"refs", refs}}}}}, json::object(), cache.get());
     };
     const json main = json::array({body("main")});
     const json both = json::array({body("left"), body("right")});
@@ -5807,10 +5811,40 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     const CompileResult joined = build("combine", main, both, false);
     REQUIRE(joined.ok);
     CHECK(joined.volume == doctest::Approx(65000.0));
-    const CompileResult listed = build("combine", json::array({body("main"), body("left")}),
-                                       json::array({body("right")}), false);
+    const json targets = json::array({body("main"), body("left")});
+    const json right = json::array({body("right")});
+    const CompileResult listed = build("combine", targets, right, false);
     REQUIRE(listed.ok);
     CHECK(listed.volume == doctest::Approx(65000.0));
+
+    // Keeping the right-hand tool must not also retain the second target.
+    auto check_kept = [](const CompileResult& r, double result_volume) {
+        REQUIRE(r.ok);
+        REQUIRE(r.bodies_info.size() == 2);
+        CHECK(r.bodies_info[0].name == "right");
+        CHECK(r.bodies_info[1].name == "out");
+        CHECK(r.volume == doctest::Approx(result_volume + 1000.0));
+    };
+    const CompileResult combined = build("combine", targets, right, true);
+    check_kept(combined, 65000.0);
+    CHECK(combined.features_reused == 3);
+    CHECK(combined.features_executed == 1);
+    const auto all = json::array({body("main"), body("left"), body("right")});
+    const auto no_tools = json::array();
+    const auto combined_targets = build("combine", all, no_tools, true);
+    REQUIRE(combined_targets.ok);
+    CHECK(combined_targets.body_count == 1);
+    CHECK(combined_targets.volume == doctest::Approx(65000.0));
+    CHECK_FALSE(build("combine", json::array({body("main"), body("main")}), no_tools, false).ok);
+    CHECK_FALSE(build("subtract", all, no_tools, false).ok);
+    CHECK_FALSE(build("intersect", all, no_tools, false).ok);
+    // Move the small cubes together so they share an 8 x 10 x 10 block.
+    check_kept(build("intersect", targets, right, true, 1.0), 800.0);
+    for (const char* op : {"combine", "intersect", "subtract"}) {
+        const CompileResult conflict = build(op, targets, both, true);
+        REQUIRE_FALSE(conflict.ok);
+        CHECK(conflict.statuses.back().error.find("'left' is listed as both") != std::string::npos);
+    }
 
     // Subtracting one body from two makes two results: each small cube loses its inner half.
     const CompileResult two = build("subtract", both, main, false);
@@ -5818,6 +5852,106 @@ TEST_CASE("boolean takes several tool bodies and can keep them") {
     CHECK(two.body_count == 2);
     CHECK(two.volume == doctest::Approx(1000.0));
     CHECK_FALSE(build("subtract", both, both, false).ok);
+}
+
+TEST_CASE("multi-body subtract skips distant tools but cuts every overlapping pair") {
+    auto block = [](const char* id, double x, double length) {
+        return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},
+                    {"length", length}, {"width", length}, {"height", length}};
+    };
+    // Two 20 mm cubes each lose half a 4 mm tool. Another target misses
+    // both cutters and must remain intact, in its original position in the list.
+    auto build = [&](const json& tools) {
+        return compile_document({{"features", {
+            block("a", 0, 20), block("b", 50, 20), block("c", 100, 20),
+            block("tool1", 10, 4), block("tool2", 60, 4),
+            {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", "subtract"}}},
+             {"refs", {{"targets", {"a", "c", "b"}}, {"tools", tools}}}}
+        }}}, json::object());
+    };
+    const auto result = build({"tool2", "tool1"});
+    REQUIRE(result.ok);
+    REQUIRE(result.bodies_info.size() == 3);
+    CHECK(result.bodies_info[0].volume == doctest::Approx(7968.0));
+    CHECK(result.bodies_info[1].volume == doctest::Approx(8000.0));
+    CHECK(result.bodies_info[2].volume == doctest::Approx(7968.0));
+    CHECK_FALSE(build({"tool1", "unknown"}).ok);
+}
+
+TEST_CASE("multi-body subtract keeps a shallow cut into a revolved spline") {
+    // OCCT's box of this tilted dome ends at x = 317.808, inside its real surface.
+    // The tool starts just past that and still removes a sliver of about 1300 mm^3.
+    auto line = [](const char* id, json p1, json p2) {
+        return json{{"id", id}, {"type", "line"}, {"construction", false}, {"p1", p1}, {"p2", p2}};
+    };
+    auto block = [](const char* id, double x, double size) {
+        return json{{"id", id}, {"type", "box"}, {"merge", false}, {"at", {x, 0, 0}},
+                    {"length", size}, {"width", size}, {"height", size}};
+    };
+    const json profile = json::array({
+        line("e1", {0, 0}, {150, 0}),
+        {{"id", "e2"}, {"type", "spline"}, {"construction", false},
+         {"points", {{150, 0}, {270, 100}, {300, 200}, {240, 300}, {120, 400}}}},
+        line("e3", {120, 400}, {0, 400}), line("e4", {0, 400}, {0, 0})});
+    auto dome = [&](const json& targets, const json& tools) {
+        const auto r = compile_document({{"features", {
+            {{"id", "sk"}, {"type", "sketch"}, {"plane", "front"}, {"entities", profile},
+             {"constraints", json::array()}},
+            {{"id", "rev"}, {"type", "revolve"}, {"profile", "sk"}, {"angle", 360.0},
+             {"axis", {{"kind", "datum"}, {"feature", "axis.z"}}}},
+            {{"id", "dome"}, {"type", "transform"}, {"body", "rev"},
+             {"rotate", {{"axis", {1, 1, 1}}, {"angle", 10.0}}}},
+            block("far", 5000, 10), block("tool", 317.82 + 500, 1000), block("tool2", 5005, 4),
+            {{"id", "out"}, {"type", "boolean"}, {"params", {{"op", "subtract"}}},
+             {"refs", {{"targets", targets}, {"tools", tools}}}}
+        }}}, json::object());
+        REQUIRE(r.ok);
+        for (const auto& body : r.bodies_info)
+            if (body.name.rfind("out", 0) == 0) return body;  // the first target's result
+        FAIL("the subtract made no body");
+        return chudware::doc::BodyInfo{};
+    };
+    const auto one = dome({"dome"}, {"tool"});
+    REQUIRE(one.n_faces == 4);  // the dome's three faces and the new flat
+    for (const auto& body : {dome({"dome", "far"}, {"tool"}), dome({"dome"}, {"tool", "tool2"})}) {
+        CHECK(body.n_faces == one.n_faces);
+        CHECK(body.volume == doctest::Approx(one.volume).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("a boss that reaches a revolved spline past OCCT's sampled box merges into it") {
+    // The dome of "multi-body subtract keeps a shallow cut into a revolved spline": OCCT's
+    // sampled box of it ends at x = 317.808, inside the real surface. A boss starting
+    // at 317.82 still overlaps a sliver of the dome, so it must join it, not stand apart.
+    auto line = [](const char* id, json p1, json p2) {
+        return json{{"id", id}, {"type", "line"}, {"construction", false}, {"p1", p1}, {"p2", p2}};
+    };
+    const json profile = json::array({
+        line("e1", {0, 0}, {150, 0}),
+        {{"id", "e2"}, {"type", "spline"}, {"construction", false},
+         {"points", {{150, 0}, {270, 100}, {300, 200}, {240, 300}, {120, 400}}}},
+        line("e3", {120, 400}, {0, 400}), line("e4", {0, 400}, {0, 0})});
+    auto build = [&](bool boss) {
+        json features = {
+            {{"id", "sk"}, {"type", "sketch"}, {"plane", "front"}, {"entities", profile},
+             {"constraints", json::array()}},
+            {{"id", "rev"}, {"type", "revolve"}, {"profile", "sk"}, {"angle", 360.0},
+             {"axis", {{"kind", "datum"}, {"feature", "axis.z"}}}},
+            {{"id", "dome"}, {"type", "transform"}, {"body", "rev"},
+             {"rotate", {{"axis", {1, 1, 1}}, {"angle", 10.0}}}},
+            {{"id", "boss"}, {"type", "box"}, {"at", {317.82 + 500, 0, 0}},
+             {"length", 1000}, {"width", 1000}, {"height", 1000}}};
+        if (!boss) features[3]["merge"] = false;
+        return compile_document({{"features", features}}, json::object());
+    };
+    const auto merged = build(true);
+    REQUIRE_MESSAGE(merged.ok, (merged.statuses.empty() ? std::string() : merged.statuses.back().error));
+    const auto apart = build(false);
+    REQUIRE(apart.ok);
+    REQUIRE(apart.body_count == 2);
+    CHECK(merged.body_count == 1);
+    // The union counts the shared sliver once.
+    CHECK(merged.volume < apart.volume - 1.0);
 }
 
 TEST_CASE("mirror reflects the picked body, not the latest one") {
@@ -9938,12 +10072,22 @@ TopoDS_Face placed_mate_face(const chudware::doc::AsmBodyOut& body,
 TEST_CASE("native assembly: unchanged mate face survives source history edits and reload") {
     using namespace chudware::doc;
     namespace fs = std::filesystem;
-    const auto dir = fs::temp_directory_path() / "chudware_mate_source_rebuild";
+    // Unique per run: concurrent runs of this suite must not delete each other's parts.
+    const auto dir = fs::temp_directory_path() /
+        ("chudware_mate_source_rebuild-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
     struct Cleanup {
         fs::path path;
         ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
     } cleanup{dir};
+    // Finish the component build-state write-backs these compiles start before the parts
+    // are removed, also when a check fails. One still running at exit can deadlock it on
+    // Windows: exit holds the CRT's exit lock while a static destructor waits for the
+    // write-back, and the write-back's OCCT code waits on that lock to register a static.
+    struct DrainWritebacks {
+        ~DrainWritebacks() { chudware::doc::drain_background_tasks(); }
+    } drain_writebacks;
 
     json part = {
         {"schema", "aicad.part/1"}, {"id", "mate-source"}, {"name", "MateSource"},
@@ -9989,10 +10133,19 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
             })}}
         })}
     };
+    // Every mate and component outcome, so a failure on a gate says why.
+    auto outcome = [](const auto& result) {
+        std::string text;
+        for (const auto& mate : result.mate_status)
+            text += "mate " + mate.id + ": " + mate.status + " (" + mate.reason + ")\n";
+        for (const auto& component : result.component_status)
+            if (component.error) text += "component " + component.id + ": " + *component.error + "\n";
+        return text;
+    };
     const auto initial = compile_assembly(assembly);
-    REQUIRE(initial.converged);
+    REQUIRE_MESSAGE(initial.converged, outcome(initial));
     REQUIRE(initial.mate_status.size() == 1);
-    CHECK(initial.mate_status[0].status == "ok");
+    CHECK_MESSAGE(initial.mate_status[0].status == "ok", outcome(initial));
 
     // A real cut on the opposite side of the block changes feature provenance,
     // but not the mated x=0 face. Reload it from the replaced source container.
@@ -10019,27 +10172,31 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
     stepplus_save(part, moving_path.string(), {});
     fs::last_write_time(moving_path, stamp + std::chrono::seconds(2));
     const auto rebuilt = compile_assembly(assembly);
-    REQUIRE(rebuilt.converged);
+    REQUIRE_MESSAGE(rebuilt.converged, outcome(rebuilt));
     REQUIRE(rebuilt.mate_status.size() == 1);
-    CHECK(rebuilt.mate_status[0].status == "ok");
+    CHECK_MESSAGE(rebuilt.mate_status[0].status == "ok", outcome(rebuilt));
     CHECK(rebuilt.mate_geometry.at("m1").size() == 2);
 
     // Owner hints may change, but a same-SID face with changed geometry must
     // never be accepted on the strength of the short SID alone.
     assembly["mates"][0]["refs"][1]["selector"]["owner_feature"] = "old-owner";
-    REQUIRE(compile_assembly(assembly).converged);
+    const auto renamed_owner = compile_assembly(assembly);
+    REQUIRE_MESSAGE(renamed_owner.converged, outcome(renamed_owner));
     assembly["mates"][0]["refs"][1]["selector"]["sid"] = "Fnot-a-current-sid";
     const auto changed_sid = compile_assembly(assembly);
     REQUIRE(changed_sid.mate_status.size() == 1);
-    CHECK(changed_sid.mate_status[0].status == "unresolved");
-    CHECK(changed_sid.mate_status[0].reason.find("stored SID") != std::string::npos);
+    CHECK_MESSAGE(changed_sid.mate_status[0].status == "unresolved", outcome(changed_sid));
+    CHECK_MESSAGE(changed_sid.mate_status[0].reason.find("stored SID") != std::string::npos,
+                  outcome(changed_sid));
     assembly["mates"][0]["refs"][1]["selector"]["sid"] = selector["sid"];
     assembly["mates"][0]["refs"][1]["selector"]["area_or_len"] =
         selector["area_or_len"].get<double>() + 0.01;
     const auto changed_fingerprint = compile_assembly(assembly);
     REQUIRE(changed_fingerprint.mate_status.size() == 1);
-    CHECK(changed_fingerprint.mate_status[0].status == "unresolved");
-    CHECK(changed_fingerprint.mate_status[0].reason.find("area_or_len") != std::string::npos);
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].status == "unresolved",
+                  outcome(changed_fingerprint));
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("area_or_len") != std::string::npos,
+                  outcome(changed_fingerprint));
 
     // Two distinct coincident solids have the same SID and full fingerprint;
     // neither may be chosen as an automatic remap.

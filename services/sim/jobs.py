@@ -42,7 +42,8 @@ pipeline be split into *setup* (parent, needs the live doc) -> *solve* (child, p
   prelude. ``sim_run_topology`` carries a self-contained
   topology envelope (exported STEP or inline tet4 mesh + resolved facesets) and is
   validated by :func:`services.sim.topology.validate_run_envelope`, never as a static
-  or modal study.
+  or modal study. ``sim_run_composite`` carries its layered tet4 mesh inline in
+  ``study.mesh`` and accepts no other params.
 * ``modal_rpc`` — ``sim_run_modal`` plus the free-free rigid-mode subspace widening, so an
   asynchronous modal answer is the same physics as the synchronous one.
 * ``openfoam_tunnel`` — a steady-RANS wind tunnel over an exported STL. Every OpenFOAM
@@ -318,7 +319,7 @@ def _resolve_tokens(value: Any, progress_path: str) -> Any:
 #: METHOD from this closed list — never an import path, a module or a callable.
 CORE_RPC_METHODS = ("sim_run_static", "sim_run_modal", "sim_run_adaptive",
                     "sim_run_fatigue", "sim_run_flow", "sim_run_topology",
-                    "sim_run_pipe_flow")
+                    "sim_run_pipe_flow", "sim_run_composite")
 
 #: Methods whose params carry a self-contained ``study`` (an exported STEP path + JSON),
 #: i.e. everything the child needs is already on disk.
@@ -333,6 +334,9 @@ _DOC_SHAPED_METHODS = ("sim_run_flow",)
 
 #: Methods whose params carry their own self-contained envelope with its own schema.
 _TOPOLOGY_METHODS = ("sim_run_topology",)
+
+#: Methods whose single ``study`` param carries its whole mesh inline (no file, no document).
+_INLINE_STUDY_METHODS = ("sim_run_composite",)
 
 #: Internal-flow methods: the fluid volume arrives as ``params.stl_path`` OR as a document
 #: the child re-opens from ``open_step`` (never both).
@@ -861,6 +865,18 @@ def _validate_core_rpc_payload(payload: dict) -> None:
         return
     if method in _PIPE_FLOW_METHODS:
         _validate_pipe_flow_payload(payload, params)
+        _probe_backend(method)
+        return
+    if method in _INLINE_STUDY_METHODS:
+        if payload.get("open_step") is not None:
+            raise ValueError(f"{method} carries its mesh inline in study.mesh; "
+                             "open_step is not accepted")
+        extra = sorted(set(params) - {"study"})
+        if extra:
+            raise ValueError(f"{method} params accept only study, got {extra}")
+        study = params.get("study")
+        if not isinstance(study, dict) or not isinstance(study.get("mesh"), dict):
+            raise ValueError(f"{method} needs a study object with an inline mesh")
         _probe_backend(method)
         return
     step = payload.get("open_step")

@@ -198,6 +198,9 @@ static std::string chatSessionFilePath(const std::string& id) {
 static std::string chatSubagentsDirPath(const std::string& id) {
     return chatSessionsDir() + "/" + chatSessionFileStem(id) + ".subagents";
 }
+// The bounded copies of the images an agent turn showed, one folder per session stem, written by
+// the services worker (services/agent/tool_images.py: transcript_dir) under the shared data dir.
+static std::string chatAgentImagesDir() { return appdataAppDir() + "/cache/agent_images"; }
 static std::string chatRawLogPath(const std::string& id) {
     return chatSessionsDir() + "/" + chatSessionFileStem(id) + ".raw.jsonl";
 }
@@ -1493,6 +1496,7 @@ static void snapshotChatHistory(AppState& st, bool full) {
     chat_persistence::Snapshot snapshot;
     snapshot.history = true;
     snapshot.directory = chatSessionsDir();
+    snapshot.imagesDirectory = chatAgentImagesDir();
     snapshot.indexPath = chatSessionsIndexPath();
     snapshot.owned = s_pruneableSessionStems;
 #else
@@ -1723,6 +1727,8 @@ static void snapshotChatHistory(AppState& st, bool full) {
                 fs::remove_all(chatSubagentsDirPath(stem), rawEc);
                 rawEc.clear();
                 fs::remove(chatRawLogPath(stem), rawEc);
+                rawEc.clear();
+                fs::remove_all(chatAgentImagesDir() + "/" + stem, rawEc);
                 s_chatRawMessageSnapshots.erase(stem);
                 s_pruneableSessionStems.erase(stem);
             }

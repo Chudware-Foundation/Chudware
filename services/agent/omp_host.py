@@ -2624,12 +2624,17 @@ class OmpSessionHost:
                 session.dispose_started = True
             for run in self._runs.values():
                 run.cancel_requested = True
-        for session in sessions:
-            _stop_client(session.client)
-        if service_client is not None:
-            _stop_client(service_client)
-        for client in helpers:
-            _stop_client(client)
+        # One runtime that cannot be stopped must not leave the others running.
+        failure: Exception | None = None
+        clients = [session.client for session in sessions]
+        clients += [service_client] if service_client is not None else []
+        for client in (*clients, *helpers):
+            try:
+                _stop_client(client)
+            except Exception as exc:  # noqa: BLE001 - reported after every runtime was stopped
+                failure = failure or exc
+        if failure is not None:
+            raise failure
 
     def transient_call(self, command, params=None, emit=None) -> dict[str, Any]:
         """Run a bounded service-level command without creating a saved session."""
@@ -4602,13 +4607,58 @@ def _stop_client(client: Any) -> None:
             hold.set()
 
 
+# omp_rpc's stop() confirms the runtime's exit in about 0.1 s (never 2 s in ~1,200 stops on
+# the omp-compat runner, CPU-saturated runs included). It cannot return while
+# the runtime is in uninterruptible sleep, which on an I/O-stalled machine delays even
+# SIGKILL, or while it closes a pipe that its reader thread still waits on.
+_STOP_SECONDS = 3.0
+# After our own SIGKILL the runtime never runs again; what is left is the kernel finishing
+# the I/O it is blocked in. Wait that long for proof that it is gone before reporting it.
+_KILLED_EXIT_SECONDS = 5.0
+
+
+def _runtime_gone(process: Any, pgid: int | None) -> bool:
+    """Whether the runtime has been reaped and, on POSIX, its whole process group is gone."""
+    if process is None or process.poll() is None:
+        return False
+    if os.name == "nt" or not pgid:
+        return True
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _await_runtime_exit(process: Any, pgid: int | None, seconds: float) -> bool:
+    if process is None:
+        return False
+    deadline = _monotonic() + seconds
+    while not _runtime_gone(process, pgid):
+        if _monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _runtime_state(process: Any) -> str:
+    pid = getattr(process, "pid", None)
+    if pid is None:
+        return "runtime process unknown"
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as handle:
+            return f"runtime pid {pid} state {handle.read().rsplit(')', 1)[1].split()[0]}"
+    except (OSError, IndexError):
+        return f"runtime pid {pid}"
+
+
 def _teardown_client(client: Any) -> None:
-    def kill_owned_process() -> None:
-        process = getattr(client, "_process", None)
+    def kill_owned_process(process: Any, pgid: int | None) -> None:
         if process is None or process.poll() is not None:
             return
         try:
-            pgid = getattr(client, "_pgid", None)
             if os.name != "nt" and pgid:
                 os.killpg(pgid, signal.SIGKILL)
             else:
@@ -4616,8 +4666,11 @@ def _teardown_client(client: Any) -> None:
         except OSError:
             pass
     try:
+        # Captured before stop(): the SDK forgets both once its own teardown finishes.
+        process = getattr(client, "_process", None)
+        pgid = getattr(client, "_pgid", None)
         if getattr(client, "_omp_force_stop", False):
-            kill_owned_process()
+            kill_owned_process(process, pgid)
         bridge = getattr(client, "_omp_bridge", None)
         if bridge is not None:
             bridge.stop()
@@ -4628,16 +4681,21 @@ def _teardown_client(client: Any) -> None:
             client._omp_bridge_dir = None
         stop = getattr(client, "stop", None)
         if callable(stop):
-            try:
-                stopped = _bounded_call(stop, 3.0)
-                if stopped is False:
-                    raise RuntimeError("OMP process teardown left a surviving process")
-            except _BoundedCallTimeout:
-                kill_owned_process()
-                raise RuntimeError("OMP process teardown did not settle") from None
-            except Exception as exc:
-                _LOG.warning("OMP RPC client teardown failed (%s)", type(exc).__name__)
-                raise
+            done, result = _start_call(stop)
+            settled = done.wait(_STOP_SECONDS)
+            if settled and "error" in result:
+                _LOG.warning("OMP RPC client teardown failed (%s)", type(result["error"]).__name__)
+                raise result["error"]
+            if not settled or result.get("value") is False:
+                # The SDK could not confirm the exit in time. Kill the group ourselves and
+                # accept proof that it is gone: stop() may still be blocked on a pipe after
+                # the runtime exited, or have given up just before a stalled runtime died.
+                kill_owned_process(process, pgid)
+                if not _await_runtime_exit(process, pgid, _KILLED_EXIT_SECONDS):
+                    reason = "did not settle" if not settled else "left a surviving process"
+                    raise RuntimeError(f"OMP process teardown {reason} ({_runtime_state(process)})")
+                if not settled:
+                    _LOG.warning("OMP runtime exited; its RPC client is still releasing its pipes")
     finally:
         # It holds the client's credentials: remove it even when the stop failed.
         tempdir = getattr(client, "_chudware_tempdir", None)

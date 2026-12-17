@@ -203,6 +203,23 @@ def test_msiexec_gets_a_target_folder_with_spaces_in_quotes(monkeypatch, tmp_pat
     assert ran == [f'msiexec /a "{tmp_path / "a b.msi"}" /qn TARGETDIR="{destination}"']
 
 
+def test_msiexec_is_told_where_the_store_version_really_keeps_its_files(monkeypatch, tmp_path):
+    """The Windows Installer service runs outside the Store package and cannot follow its AppData redirect."""
+    ran = []
+    monkeypatch.setattr(tool_setup, "_run", lambda command, **_options: ran.append(command))
+    monkeypatch.setattr(tool_setup, "_outside_view", lambda path: f"C:\\LocalCache\\{Path(path).name}")
+    tool_setup.unpack(tmp_path / "lo.msi", {"archive": "msi"}, tmp_path / ".new-libreoffice")
+    assert ran == ['msiexec /a "C:\\LocalCache\\lo.msi" /qn TARGETDIR="C:\\LocalCache\\.new-libreoffice"']
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_the_outside_view_of_an_ordinary_folder_is_that_folder(tmp_path):
+    folder = tmp_path / "with space"
+    folder.mkdir()
+    seen = tool_setup._outside_view(folder)
+    assert not seen.startswith("\\\\?\\") and os.path.samefile(seen, folder)
+
+
 def _replace_failing(monkeypatch, failures: int) -> None:
     real, left = os.replace, [failures]
 

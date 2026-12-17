@@ -333,3 +333,17 @@ def test_role_prompts_do_not_delegate_to_unknown_roles():
             text = path.read_text(encoding="utf-8")
             referenced.update(re.findall(r"delegate\(role=[\"']([^\"']+)", text))
     assert referenced <= known, f"role prompts delegate to unknown roles: {referenced - known}"
+
+
+def test_main_chat_prompt_carries_the_modelling_notes_mcp_clients_read():
+    from services.agent.mission_dispatch import role_prompt
+    from services.mcp import server
+    from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS
+
+    prompt, _ = role_prompt("general_agent")
+    for notes in (GEOMETRY_PITFALLS, CONVENTIONS):
+        assert notes.strip() in prompt
+        assert notes in server._LITE_INSTRUCTIONS
+    assert prompt.index(GEOMETRY_PITFALLS.strip()) < prompt.index("TOOLBOX:")
+    # Delegated specialists keep their own narrower cards.
+    assert GEOMETRY_PITFALLS.strip() not in role_prompt("sketch2d")[0]

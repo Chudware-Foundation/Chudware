@@ -58,8 +58,14 @@ nlohmann::json footprint_def(const nlohmann::json& node, const std::string& fpid
 // Returns {"symbols": {libid: SymbolDef, ...}, "warnings": [...]}.
 nlohmann::json parse_kicad_sym_library(const std::string& text);
 
+// What opening a board had to repair because an older Chudware saved it (kicad_frame.h).
+struct BoardUpgrade {
+    bool changed = false;  // the document no longer matches its file until it is saved
+    std::vector<std::string> warnings;
+};
+
 // engine/ecad/formats.py::import_kicad_pcb — same contract, aicad.pcb/1 result.
-nlohmann::json import_kicad_pcb(const std::string& source);
+nlohmann::json import_kicad_pcb(const std::string& source, BoardUpgrade* upgrade = nullptr);
 
 // Names in a zone node's `layer` or `layers`, with `*.Cu` and `F&B.Cu` spelled out for a board
 // with these copper layers.
