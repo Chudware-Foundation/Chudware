@@ -7,6 +7,7 @@ from services.agent import protected_assets
 from .cad_common import cb  # noqa: F401
 from .gear_guide import SPUR_GEAR_GUIDE
 import os
+import re
 from inspect import cleandoc
 
 
@@ -1834,8 +1835,7 @@ def cad_guide_text(topic: str = "") -> str:
                  "sketch_probe"):
         topic = "sketch"
     if not topic:
-        avail = _cheatsheet_names()
-        return (
+        head = (
             "CAD GUIDE TOPICS — choose cad_guide(topic=...) for focused guidance.\n"
             "Modeling: edit_part, feature_history (insertion, reorder, rollback), model_history, "
             "add_features (complete mutation reference), spur_gear (ready-made involute teeth), assembly, asm_edit_component "
@@ -1848,8 +1848,12 @@ def cad_guide_text(topic: str = "") -> str:
             "code_compliance, design_review.\n"
             "Workflow: eval_helper, narration, deliverables, requirements, dag, interaction, sourcing, "
             "cost, spec, doc_diff, plm.\n"
-            "Feature cheatsheets: " + ", ".join(avail) + "."
         )
+        # A cheatsheet whose name is already a topic above is reached by that
+        # same name, so listing it twice only lengthens the index.
+        listed = set(re.findall(r"[a-z0-9_]+", head))
+        extra = [name for name in _cheatsheet_names() if name not in listed]
+        return head + "Feature cheatsheets: " + ", ".join(extra) + "."
     if topic == "scan_reference":
         return (
             "SCAN REFERENCE — embed the measured surface in an existing part without making "
