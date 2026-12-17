@@ -37,6 +37,12 @@ std::string resolve_key(const std::string& name);
 json get(const std::string& name);
 // density_g_cm3 for a name/alias, or null json when unknown.
 json density(const std::string& name);
+// The default look of a material: {"color":[r,g,b], "metallic", "roughness", "family"}. A
+// registry row's own `appearance` wins; otherwise its key/name (a custom key's label) is
+// classified into a family (aluminium, steel, stainless, brass, FR-4, carbon fibre, PLA,
+// rubber, glass, wood, ...), then its category. Null json when the name is not a material
+// or (a custom label) names no recognisable family. Illustrative finish only.
+json appearance(const std::string& name);
 
 // The FEA mechanical library in the legacy _MATERIALS shape:
 // {friendly_name: {"name","E_mpa","nu","density_g_cm3","yield_mpa","ultimate_mpa",
@@ -55,7 +61,7 @@ json cam_materials();
 // ---- single dispatch entry ------------------------------------------------------
 // Owns "material_get", "material_density", "material_resolve_key", "material_fea_table",
 // "material_fea_aliases", "material_cam_data", "material_cam_id", "material_cam_materials",
-// "material_all". Returns false when the method is not ours. Result envelopes are
+// "material_all", "material_appearance". Returns false when the method is not ours. Result envelopes are
 // {"ok":true,"result":<value>} with the Python value (null json for Python's None).
 bool call(const std::string& method, const json& params, json& result, std::string& err);
 
