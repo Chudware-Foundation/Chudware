@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import zipfile
 from pathlib import Path
@@ -17,7 +18,9 @@ def exchange_daemon():
     from services.mcp import cad_common as C
     from services.mcp import daemon_bridge, private_hostd
 
-    with tempfile.TemporaryDirectory(prefix="cw-exchange-", dir="/tmp") as directory:
+    # Keep Unix socket paths short. Windows named pipes use the normal temp root.
+    root = None if os.name == "nt" else "/tmp"
+    with tempfile.TemporaryDirectory(prefix="cw-exchange-", dir=root) as directory:
         scratch = Path(directory)
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("CHUDWARE_ENGINE_DAEMON", "1")
@@ -125,8 +128,9 @@ def test_nested_reference_export_is_complete_or_refuses(tmp_path, docs):
         refused, _ = _call("export_part", {"doc_id": parent, "fmt": fmt,
                                              "path": str(destination)})
         assert refused.get("ok") is False, refused
-        assert "wheel-module" in json.dumps(refused)
-        assert str(child_path) in json.dumps(refused)
+        assert refused["code"] == "export_failed"
+        assert refused["detail"]["name"] == "wheel-module"
+        assert str(child_path) in refused["error"]
         assert not refused.get("validated")
         assert not destination.exists()
     target = new_doc(docs)
