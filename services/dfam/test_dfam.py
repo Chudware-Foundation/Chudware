@@ -404,6 +404,34 @@ def test_fifty_thousand_triangles_bounded_runtime():
     assert result["estimate"]["part_volume_mm3"] == pytest.approx(3*4/3*np.pi*1000,rel=.01)
 
 
+def test_welded_edges_keep_subset_order_direction_and_nonmanifold_seams():
+    # Three separate pairs of STL vertices describe one edge. The fourth
+    # triangle misses the welding tolerance and must stay separate.
+    corners = np.array([
+        [[0, 0, 0], [2, 0, 0], [0, 1, 0]],
+        [[0, 0, 1], [2, 0, 0], [0, 0, 0]],
+        [[2, 0, 0], [0, 0, 2], [0.00001, 0, 0]],
+        [[0.0002, 0, 0], [2, 0, 0], [1, 1, 1]],
+    ])
+    mesh = PrintMesh.from_arrays(corners.reshape(-1, 3), np.arange(12).reshape(-1, 3))
+    g = BuildGeometry(mesh, (0, 0, 1))
+    left, right, corner = dfam_checks._edge_pairs(g, np.array([2, 0, 3, 1]))
+    assert list(zip(left, right, corner)) == [(1, 3, 0), (3, 0, 1)]
+    left, right, corner = dfam_checks._edge_pairs(g, np.array([1, 2]))
+    assert list(zip(left, right, corner)) == [(0, 1, 1)]
+
+
+def test_face_groups_keep_repeated_samples_in_order_including_unattributed_faces():
+    mesh = mesh_of(box((5, 5, 5)))
+    mesh.faces = [FaceInfo(str(i), 0, 0, None) for i in range(3)]
+    mesh.tri_face[:6] = [1, -1, 0, 2, 1, -1]
+    ctx = dfam_checks.CheckContext(BuildGeometry(mesh, (0, 0, 1)), PrintParams())
+    assert list(ctx.groups([])) == []
+    assert [g.tolist() for g in ctx.groups([4, 3, 1, 4, 5, 2, 0])] == [
+        [1, 5], [2], [4, 4, 0], [3]]
+    assert [g.tolist() for g in ctx.groups([5, 1, 2, 0, 4])] == [[5, 1], [2], [0, 4]]
+
+
 def test_diagonal_bridge_reports_short_direction_span():
     m=slot(6)
     rotation=frame_for_build_dir([0,0,1],45)

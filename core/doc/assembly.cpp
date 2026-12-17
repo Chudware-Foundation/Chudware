@@ -2087,32 +2087,35 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
                 if (needed != mate_components.end())
                     mate_paths[p].insert(needed->second.begin(), needed->second.end());
             }
-            const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
             std::vector<std::shared_ptr<const LoadedComponent>> pins(paths.size());
             std::vector<std::exception_ptr> errors(paths.size());
-            const std::size_t n_workers = std::min<std::size_t>(paths.size(), hw);
+            const std::size_t n_workers = std::min<std::size_t>(paths.size(), governor::solver_threads());
             std::atomic<std::size_t> next{0};
-            std::vector<std::thread> pool;
-            pool.reserve(n_workers);
             const bool recomputing_cache = native_policy::recomputing_cache;
             const auto source_snapshots = AssemblySourceScope::current();
-            for (std::size_t w = 0; w < n_workers; ++w)
-                pool.emplace_back([&]() {
-                    AssemblySourceScope source_scope(source_snapshots);
-                    std::optional<native_policy::CacheRecomputeScope> verification_scope;
-                    if (recomputing_cache) verification_scope.emplace();
-                    for (std::size_t i = next.fetch_add(1); i < paths.size();
-                         i = next.fetch_add(1)) {
-                        try {
-                            auto component = load_component(paths[i], base_dir);
-                            const auto needed = mate_paths.find(paths[i]);
-                            if (needed != mate_paths.end())
-                                for (const auto& kind : needed->second)
-                                    ensure_component_topology(*component, kind);
-                            pins[i] = std::move(component);
-                        } catch (...) { errors[i] = std::current_exception(); }
-                    }
-                });
+            auto load_paths = [&] {
+                AssemblySourceScope source_scope(source_snapshots);
+                std::optional<native_policy::CacheRecomputeScope> verification_scope;
+                if (recomputing_cache) verification_scope.emplace();
+                for (std::size_t i = next.fetch_add(1); i < paths.size(); i = next.fetch_add(1)) {
+                    try {
+                        auto component = load_component(paths[i], base_dir);
+                        const auto needed = mate_paths.find(paths[i]);
+                        if (needed != mate_paths.end())
+                            for (const auto& kind : needed->second)
+                                ensure_component_topology(*component, kind);
+                        pins[i] = std::move(component);
+                    } catch (...) { errors[i] = std::current_exception(); }
+                }
+            };
+            std::vector<std::thread> pool;
+            try {
+                for (std::size_t w = 1; w < n_workers; ++w) pool.emplace_back(load_paths);
+            } catch (...) {
+                // A thread or memory limit can stop a partial launch. The caller
+                // drains the same queue, then joins every worker that did start.
+            }
+            load_paths();
             for (std::thread& t : pool) t.join();
             for (std::size_t i = 0; i < paths.size(); ++i) {
                 if (pins[i]) prefetched.emplace(paths[i], std::move(pins[i]));
@@ -2375,13 +2378,18 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
         fp.push_back(row->second);
     };
     auto append_components = [&](const json& assembly, const std::string& directory) {
+        // Resolving a moved relative source may probe several folders. Share
+        // that result only within this assembly and this source directory.
+        std::map<std::string, std::string> resolved;
         if (assembly.contains("components") && assembly["components"].is_array())
         for (const json& c : assembly["components"]) {
             if (c.value("suppressed", false)) continue;
             const std::string path = c.contains("source") && c["source"].is_object()
                                          ? c["source"].value("path", std::string())
                                          : std::string();
-            append_path(path.empty() ? path : resolve_source_path(path, directory));
+            auto [it, fresh] = resolved.try_emplace(path);
+            if (fresh && !path.empty()) it->second = resolve_source_path(path, directory);
+            append_path(it->second);
         }
         for (const auto& path : external_import_paths(assembly))
             append_path(resolve_source_path(path, {}));
@@ -2398,21 +2406,21 @@ static json component_fingerprints(const json& doc, const std::string& base_dir,
     struct Identity { bool read = false; json doc_hash; bool live_unsaved = false; };
     std::map<std::string, Identity> identities;
     for (size_t i = 0; i < fp.size(); ++i) {
-        if (fp[i].at("path") == "") continue;
-        // Rows are generated above from already validated, resolved paths, not
-        // document-authored references. Reconstruct their OS path without passing
-        // an absolute internal path back through the rooted reference policy.
-        const auto file = (root / std::filesystem::u8path(fp[i].at("path").get<std::string>()))
-                              .lexically_normal();
-        const auto path = native_policy::path_utf8(file);
-        const std::string low = lower(path);
-        if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) continue;
-        auto [known, fresh] = identities.try_emplace(path);
+        const auto& stored = fp[i].at("path").get_ref<const std::string&>();
+        if (stored.empty()) continue;
+        auto [known, fresh] = identities.try_emplace(stored);
         if (!fresh) {
             if (known->second.read) fp[i]["doc_hash"] = known->second.doc_hash;
             if (known->second.live_unsaved) fp[i]["live_unsaved"] = true;
             continue;
         }
+        // Rows are generated above from already validated, resolved paths, not
+        // document-authored references. Reconstruct their OS path without passing
+        // an absolute internal path back through the rooted reference policy.
+        const auto file = (root / std::filesystem::u8path(stored)).lexically_normal();
+        const auto path = native_policy::path_utf8(file);
+        const std::string low = lower(path);
+        if (!ends_with(low, ".step+") && !ends_with(low, ".stepplus")) continue;
         std::error_code ec;
         const auto canonical = std::filesystem::weakly_canonical(file, ec);
         const std::string identity = ec ? path : native_policy::path_utf8(canonical);

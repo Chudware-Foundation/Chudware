@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -29,6 +31,7 @@
 #include "doc/session.h"
 #include "doc/selectors.h"
 #include "doc/stepplus.h"
+#include "util/aicm_handoff.h"
 
 using nlohmann::json;
 namespace fs = std::filesystem;
@@ -1225,20 +1228,49 @@ TEST_CASE("a change to a component file shared by several instances is still det
     REQUIRE_MESSAGE(!r.contains("code"), r.dump());
     const std::string moved = r.at("id_map").at("$2").get<std::string>();
     doc::drain_background_tasks();  // let any build-state write-back to the part settle
-    CHECK(doc::doc_asm_source_status(did).at("status") == "current");
+    const auto check_status = [&](bool matches) {
+        const auto status = doc::doc_asm_source_status(did);
+        CHECK(status.at("matches") == matches);
+        CHECK(status.at("status") == (matches ? "current" : "stale"));
+        REQUIRE(status.at("sources").size() == 3);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto& row = status.at("sources")[i];
+            CHECK(row.at("changed") == !matches);
+            CHECK(row.at("current") == status.at("current")[i]);
+            CHECK(row.at("cached") == status.at("cached")[i]);
+            CHECK(row.at("component") == r.at("tree").at("components")[i].at("id"));
+        }
+    };
+    check_status(true);
     CHECK(doc::doc_bbox(did).at("max").at(0).get<double>() == doctest::Approx(230.0));
+
+    const auto packet = [](const json& result) {
+        chudware::aicm_handoff::Mapping reader;
+        std::string error;
+        const auto uri = result.at("tess").at("aicm_path").get<std::string>();
+        if (!chudware::aicm_handoff::map(uri, reader, error)) throw std::runtime_error(error);
+        return std::vector<std::uint8_t>(reader.data, reader.data + reader.size);
+    };
+    const auto initial = packet(r);
+    REQUIRE(!initial.empty());
+    const auto solved = doc::doc_solve_mates(did);
+    CHECK(solved.at("revision") == r.at("revision"));
+    CHECK(solved.at("tess") == r.at("tess"));
+    CHECK(packet(solved) == initial);
+    CHECK(packet(doc::doc_rebuild(did)) == initial);
+    CHECK(packet(doc::doc_set_explode_state(did, true, 1.0)) != initial);
+    CHECK(packet(doc::doc_set_explode_state(did, false, 0.0)) == initial);
 
     const auto stamp = fs::last_write_time(part);
     doc::stepplus_save(part_doc(50.0), part.string(), {});
     fs::last_write_time(part, stamp + std::chrono::seconds(2));
-    const json status = doc::doc_asm_source_status(did);
-    CHECK(status.at("status") == "stale");
-    REQUIRE(status.at("sources").size() == 3);
-    for (const json& row : status.at("sources")) CHECK(row.at("changed") == true);
+    check_status(false);
     r = doc::doc_apply_ops(did, -1, json::array({
         {{"op", "asm_edit_component"}, {"id", moved}, {"transform", pose_tx(300.0)}}}), false);
     REQUIRE_MESSAGE(!r.contains("code"), r.dump());
-    CHECK(doc::doc_asm_source_status(did).at("status") == "current");
+    check_status(true);
+    CHECK(packet(r) != initial);
+    CHECK(packet(doc::doc_solve_mates(did)) == packet(r));
     CHECK(doc::doc_bbox(did).at("max").at(0).get<double>() == doctest::Approx(350.0));
 }
 

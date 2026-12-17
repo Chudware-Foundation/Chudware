@@ -43,6 +43,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 try:
@@ -225,8 +226,51 @@ def _validate_build(response, ops):
                                response)
 
 
+class _WindowsCounters(ctypes.Structure):
+    # PROCESS_MEMORY_COUNTERS_EX uses two DWORDs followed by pointer-sized fields.
+    _fields_ = [("cb", ctypes.c_uint32), ("PageFaultCount", ctypes.c_uint32)] + [
+        (name, ctypes.c_size_t) for name in (
+            "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+            "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
+            "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+
+@lru_cache(maxsize=1)
+def _windows_kernel():
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.K32GetProcessMemoryInfo.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(_WindowsCounters), ctypes.c_uint32]
+    kernel.GetProcessHandleCount.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    return kernel
+
+
+def _windows_memory():
+    """Working set, committed private bytes and handles of this process."""
+    kernel = _windows_kernel()
+    process = kernel.GetCurrentProcess()
+    memory = _WindowsCounters()
+    memory.cb = ctypes.sizeof(memory)
+    if not kernel.K32GetProcessMemoryInfo(process, ctypes.byref(memory), memory.cb):
+        raise ctypes.WinError(ctypes.get_last_error())
+    result = {"peak_rss_bytes": memory.PeakWorkingSetSize, "rss_bytes": memory.WorkingSetSize,
+              "private_commit_bytes": memory.PrivateUsage,
+              "peak_commit_bytes": memory.PeakPagefileUsage}
+    count = ctypes.c_uint32()
+    if kernel.GetProcessHandleCount(process, ctypes.byref(count)):
+        result["handles"] = count.value
+    return result
+
+
 def _peak_rss():
     result = {"available": False, "unit": "bytes", "scope": "process lifetime high-water mark"}
+    if sys.platform == "win32":
+        try:
+            result.update(available=True, value=_windows_memory()["peak_rss_bytes"],
+                          source="K32GetProcessMemoryInfo.PeakWorkingSetSize")
+        except (OSError, AttributeError) as exc:
+            result["reason"] = str(exc)
+        return result
     if sys.platform == "linux":
         # ru_maxrss can retain a fork launcher's peak across exec. VmHWM belongs
         # to this executable's address space, not the process that launched it.
@@ -426,7 +470,13 @@ def _environment():
     thread_names = {"CHUDWARE_SIM_THREADS", "OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OMP_DYNAMIC",
                     "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "TBB_NUM_THREADS",
                     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"}
-    thread_names.update(name for name in os.environ if "THREAD" in name.upper())
+    # Match only settings that affect the workload. Session identifiers with
+    # "THREAD" in their names would invalidate every cross-session comparison.
+    overrides = {"CHUDWARE_FEA_THREADS", "CHUDWARE_LBM_THREADS", "CHUDWARE_GOVERNOR",
+                 "CHUDWARE_CPU_FRAC", "CHUDWARE_MEM_FRAC", "CHUDWARE_MEM_CAP_GB",
+                 "CHUDWARE_HEADROOM_GB", "OMP_PROC_BIND", "OMP_PLACES", "MKL_DYNAMIC",
+                 "BLIS_NUM_THREADS"}
+    thread_names.update(overrides.intersection(os.environ))
     return {"system": platform.system(), "release": platform.release(),
             "machine": platform.machine(), "hostname": platform.node(),
             "processor": platform.processor(), "cpu_count": os.cpu_count(),

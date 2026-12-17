@@ -440,6 +440,8 @@ struct DocSession {
     int                               cachedRevision = -1;
     core::DocMirrorSnapshot           cachedMirror;
     std::shared_ptr<render::DocMesh>  cachedDocMesh;
+    uint64_t                         cachedMeshBytes = 0;
+    std::chrono::steady_clock::time_point cachedMeshUse{};
     // Coalesce authoritative catch-up requests for a response superseded while this tab was parked.
     bool                              opsCatchupPending = false;
     bool                              opsCatchupNeeded = false;

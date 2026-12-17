@@ -2715,9 +2715,23 @@ void cc_index_body_cache(CompileCache& cache, const json& doc, ::geom::DisplayQu
 
 // Write mixed live and restored bodies, copying cached wire-format chunks directly.
 // Only the body ordinal/name and APRG ordinal can change when a body moves in order.
-std::vector<uint8_t> cc_write_bodies(
+::aicm::CowVec<uint8_t> cc_write_bodies(
     const std::vector<aicm::AicmBody>& bodies,
     const std::vector<std::shared_ptr<const CachedBody>>& encoded) {
+    // A datum or sketch edit often leaves every displayed body untouched. Only
+    // reuse a complete packet if it is still in its original order, including
+    // the body names and any per-body appearance chunks.
+    const auto* previous = !encoded.empty() && encoded.front() ? encoded.front()->encoded.get() : nullptr;
+    if (previous && previous->bodies_info.size() == bodies.size()) {
+        std::size_t pos = 12;
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            const auto& c = encoded[i];
+            if (!c || c->encoded.get() != previous || c->begin != pos ||
+                bodies[i].body_id != i + 1 || bodies[i].name != c->info.name) break;
+            pos = c->end;
+        }
+        if (pos == previous->aicm.size()) return previous->aicm;
+    }
     std::size_t bytes = 12;
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         const auto& b = bodies[i];
@@ -2726,11 +2740,7 @@ std::vector<uint8_t> cc_write_bodies(
             bytes += encoded[i]->end - encoded[i]->begin -
                      (encoded[i]->name_end - encoded[i]->begin - 18) + name_size;
         } else {
-            bytes += 48 + 4 + 2 + name_size + 12 + 8 + 8 +
-                     4 * (b.pos.size() + b.nrm.size() + b.idx.size()) +
-                     4 + 13 * b.faces.size() + 8 + 13 * b.edges.size() +
-                     4 * b.edge_pts.size() + 4 + 16 * b.verts.size();
-            if (!b.appearance_regions.empty()) bytes += 20 + 28 * b.appearance_regions.size();
+            bytes += aicm::body_chunk_bytes(b);
         }
     }
     std::vector<uint8_t> out;
@@ -2742,9 +2752,7 @@ std::vector<uint8_t> cc_write_bodies(
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         const auto& b = bodies[i];
         if (!encoded[i]) {
-            const auto packet = aicm::write_aicm({b});
-            chunks += cc_u32(packet, 8);
-            out.insert(out.end(), packet.begin() + 12, packet.end());
+            chunks += aicm::append_body_chunks(out, b);
             continue;
         }
         const CachedBody& c = *encoded[i];
@@ -2766,7 +2774,7 @@ std::vector<uint8_t> cc_write_bodies(
         }
     }
     for (unsigned i = 0; i < 4; ++i) out[8 + i] = static_cast<uint8_t>(chunks >> (8 * i));
-    return out;
+    return ::aicm::CowVec<uint8_t>(std::move(out));
 }
 
 // Keep the copy and unifier histories local as well as recording them for owner
@@ -2839,8 +2847,9 @@ std::vector<int> refine_fingerprint_matches(const TopoDS_Shape& shape,
                 if (matches(item.second)) found.push_back(static_cast<int>(item.first));
     } else {
         const auto& shapes = output ? topology.after : topology.before;
+        PickCache picks;
         for (int i = 1; i <= shapes.Extent(); ++i) {
-            const json candidate = make_pick_selector(shape, kind, i, std::nullopt);
+            const json candidate = make_pick_selector(shape, kind, i, std::nullopt, &picks);
             if (candidate.is_object() && matches(candidate)) found.push_back(i);
         }
     }
@@ -11803,9 +11812,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
 
     result.body_count = static_cast<int>(with_display ? bodies.size() : result.shapes.size());
     const auto _write_t0 = std::chrono::steady_clock::now();
-    if (with_display)
-        result.aicm = has_encoded_body ? cc_write_bodies(bodies, encoded_bodies)
-                                       : aicm::write_aicm(bodies);
+    if (with_display) {
+        if (has_encoded_body) result.aicm = cc_write_bodies(bodies, encoded_bodies);
+        else result.aicm = aicm::write_aicm(bodies);
+    }
     result.tess_write_ms = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - _write_t0).count();
     result.tess_ms = std::chrono::duration<double, std::milli>(
@@ -11993,7 +12003,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
 // Overload over an ALREADY-compiled document — lets a caller that holds a cached CompileResult
 // (e.g. an open session) resolve a pick without recompiling the whole feature tree per click.
 nlohmann::json resolve_pick(const CompileResult& r, int body_id,
-                            const std::string& kind, int topo_id) {
+                            const std::string& kind, int topo_id, PickCache* cache) {
     if (body_id < 1 || body_id > static_cast<int>(r.shapes.size()))
         return json(nullptr);
     const TopoDS_Shape& shape = r.shapes[body_id - 1];
@@ -12021,7 +12031,7 @@ nlohmann::json resolve_pick(const CompileResult& r, int body_id,
                 }
         }
     }
-    return chudware::doc::make_pick_selector(shape, kind, topo_id, owner);
+    return chudware::doc::make_pick_selector(shape, kind, topo_id, owner, cache);
 }
 
 nlohmann::json resolve_pick(const json& doc, const json& env, int body_id,

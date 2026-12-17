@@ -10,10 +10,10 @@
 #pragma once
 
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <future>
 #include <mutex>
-#include <queue>
 #include <thread>
 #include <vector>
 
@@ -35,8 +35,8 @@ public:
     ThreadPool& operator=(const ThreadPool&) = delete;
 
     int max_workers() const;
-    // Grow / shrink the worker set. Safe when the pool is idle; may block
-    // joining excess workers. Clamped to >= 1.
+    // Workers start on demand. Shrinking can wait for idle to release excess
+    // threads. Calls by this pool's own workers leave the budget unchanged.
     void set_max_workers(int n);
 
     // true when the calling thread is one of this pool's workers (used to
@@ -44,8 +44,8 @@ public:
     bool in_worker() const;
 
     // Run body(i) for i in [0, n). Blocks until every index is done.
-    // Nested-safe: from a pool worker, runs serially on the caller.
-    void parallel_for(int n, const std::function<void(int)>& body);
+    // Nested calls run serially. A positive limit bounds just this batch.
+    void parallel_for(int n, const std::function<void(int)>& body, int limit = 0);
 
     // Enqueue one task. Returns a future; blocks the worker budget the same way
     // as parallel_for. Nested from a worker: runs inline and returns a ready future.
@@ -56,13 +56,13 @@ public:
 
 private:
     void worker_loop(int id);
-    void start_workers(int n);
-    void stop_workers();
+    int ensure_workers(int tasks);  // caller holds mu_
 
     mutable std::mutex mu_;
+    std::mutex resize_mu_;
     std::condition_variable cv_job_;
     std::condition_variable cv_idle_;
-    std::queue<std::function<void()>> jobs_;
+    std::deque<std::function<void()>> jobs_;
     std::vector<std::thread> workers_;
     int max_workers_ = 1;
     int active_ = 0;       // tasks currently executing on workers

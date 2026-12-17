@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <utility>
 
 #include "geom/wall_thickness.h"
 
@@ -83,6 +85,42 @@ TEST_CASE("refinement bounds every edge and keeps faces contiguous") {
     CHECK(chudware::geom::mesh_area(m) == doctest::Approx(2 * (40 * 30 + 40 * 2 + 30 * 2)));
 }
 
+TEST_CASE("a mesh already within the requested spacing keeps its buffers") {
+    auto mesh = box(0, 0, 0, 4, 3, 2);
+    const auto* points = mesh.pos.data();
+    const auto* normals = mesh.nrm.data();
+    const auto* triangles = mesh.idx.data();
+    double spacing = 0;
+    const auto result = chudware::geom::refine_to_budget(std::move(mesh), 6.0, spacing);
+    CHECK(result.pos.data() == points);
+    CHECK(result.nrm.data() == normals);
+    CHECK(result.idx.data() == triangles);
+    CHECK(spacing == 6.0);
+}
+
+TEST_CASE("automatic spacing keeps the materialized result on long, thin triangles") {
+    ThicknessMesh mesh;
+    mesh.pos = {0,0,0, 1,0,0, 1,128,0, 0,128,0};
+    mesh.nrm = {0,0,1, 0,0,1, 0,0,1, 0,0,1};
+    mesh.idx = {0,1,2, 0,2,3};
+    mesh.tri_group = {0, 1};
+    double spacing = 0;
+    const auto refined = chudware::geom::refine_to_budget(mesh, 0, spacing);
+    // The original first trial built 551,009 vertices before deciding to retry.
+    CHECK(spacing == doctest::Approx(0.11757429052306));
+    CHECK(refined.n_verts() == 181361);
+    CHECK(std::is_sorted(refined.tri_group.begin(), refined.tri_group.end()));
+
+    // A span many orders of magnitude longer than the requested interval must
+    // stay bounded even when an area-only estimate would allow the subdivision.
+    mesh.pos[3] = mesh.pos[6] = 1000000.f;
+    mesh.pos[7] = mesh.pos[10] = 1e-8f;
+    const auto limited = chudware::geom::refine_to_budget(mesh, 1e-8, spacing);
+    CHECK(spacing > 1e-8);
+    CHECK(limited.n_verts() <= 1200000);
+    CHECK(limited.n_tris() >= mesh.n_tris());
+}
+
 TEST_CASE("a plate reads its thickness everywhere, edges and sides included") {
     // Rays read ~0 at every convex edge and the plate's long span on its side faces.
     const Field f = measure(box(0, 0, 0, 40, 30, 2), 0.5, 50.0);
@@ -115,6 +153,133 @@ TEST_CASE("thin regions group the thin patch and report its extent") {
     CHECK(all[0].area == doctest::Approx(2 * (0.8 * 20 + 0.8 * 10 + 20 * 10)).epsilon(1e-6));
     CHECK(all[0].groups.size() == 6);
     CHECK(all[0].hi[2] == doctest::Approx(10.0));
+}
+
+TEST_CASE("equidistant opposing walls keep their original normal bin priority") {
+    // The last two samples have a box closer to the query axis, but the first
+    // sample ties the second on distance and belongs to the earlier normal bin.
+    const float a = std::sqrt(0.5f);
+    const auto result = chudware::geom::measure_wall_thickness(
+        {1, 0, -2, -1, 0, -2, 5, 0, -2}, {a, 0, -a, -a, 0, -a, -a, 0, -a},
+        {0, 0, 0}, {0, 0, 1}, {});
+    REQUIRE(result.opposite.size() == 3);
+    CHECK(result.opposite[0] == 1.f);
+    CHECK(result.opposite[2] == -2.f);
+}
+
+TEST_CASE("many normal directions keep a within-cell tie stable across parallel queries") {
+    // Only the first two samples can be inside a ball below z=0. The other
+    // directions exercise the combined index, with both skins of a shell.
+    std::vector<float> pos{1, 0, -2, -1, 0, -2}, nrm{0, 0, -1, 0, 0, -1};
+    for (int i = -4; i <= 4; ++i)
+        for (int j = -4; j <= 4; ++j)
+            for (float sign : {-1.f, 1.f}) {
+                const float d = sign / std::sqrt(float(i * i + j * j + 16));
+                pos.insert(pos.end(), {float(i), float(j), 12.f + sign});
+                nrm.insert(nrm.end(), {4.f * d, i * d, j * d});
+            }
+    constexpr int count = 2048;
+    std::vector<float> p(3 * count), n(3 * count);
+    for (int i = 0; i < count; ++i) n[3 * i + 2] = 1;
+    const auto r = chudware::geom::measure_wall_thickness(pos, nrm, p, n, {});
+    REQUIRE(r.opposite.size() == p.size());
+    for (int i = 0; i < count; ++i) {
+        REQUIRE(r.opposite[3 * i] == 1.f);
+        REQUIRE(r.thickness[i] == 2.f);
+    }
+}
+
+TEST_CASE("curved wall pruning keeps a small inward deviation on a translated sphere") {
+    using chudware::geom::measure_wall_thickness;
+    for (const float shift : {0.f, 50000.f}) {
+        std::vector<float> pos, normals;
+        for (int i = 0; i < 4096; ++i) {
+            const double z = (i + 0.5) / 2048 - 1.0;
+            const double r = std::sqrt(1.0 - z * z);
+            const float x = static_cast<float>(r * std::cos(i * 2.39996323));
+            const float y = static_cast<float>(r * std::sin(i * 2.39996323));
+            pos.insert(pos.end(), {shift + 12 * x, 12 * y, static_cast<float>(12 * z)});
+            normals.insert(normals.end(), {x, y, static_cast<float>(z)});
+        }
+        // First contact with the pole gives a ball of radius 12. A sample
+        // slightly inside that sphere must shrink it on the next iteration.
+        pos.insert(pos.end(), {shift, 0, -12, shift, 0, -11.9375f});
+        normals.insert(normals.end(), {0, 0, -1, 0, 0, -1});
+        const auto result = measure_wall_thickness(pos, normals, {shift, 0, 12}, {0, 0, 1}, {});
+        REQUIRE(result.thickness.size() == 1);
+        CHECK(result.thickness.front() == 23.9375f);
+        CHECK(result.opposite[2] == -11.9375f);
+    }
+}
+
+TEST_CASE("incomplete wall normals leave samples unmeasured") {
+    using chudware::geom::measure_wall_thickness;
+    const std::vector<float> p{0, 0, 0}, n{0, 0, 1};
+    CHECK(std::isnan(measure_wall_thickness(p, n, p, {}, {}).thickness.at(0)));
+    CHECK(std::isnan(measure_wall_thickness(p, {}, p, n, {}).thickness.at(0)));
+    CHECK(std::isnan(measure_wall_thickness(p, {0, 0, 1, 0, 0, 1}, p, n, {}).thickness.at(0)));
+}
+
+TEST_CASE("coverage finds the smallest enclosing ball across tree partitions") {
+    std::vector<float> p, n, walls, normals;
+    for (int i = 0; i < 80; ++i) {
+        const float x = i * 0.25f;
+        p.insert(p.end(), {x, 0.f, 0.f});
+        n.insert(n.end(), {0.f, 0.f, i % 13 ? 1.f : 0.f});
+        // Distinct radii keep this brute-force comparison independent of kd-tree
+        // traversal order when several neighbours cover the same point.
+        walls.insert(walls.end(), {x, 0.f, -1.f - i / 64.f});
+        normals.insert(normals.end(), {0.f, 0.f, -1.f});
+    }
+    chudware::geom::ThicknessOptions opt;
+    const auto raw = chudware::geom::measure_wall_thickness(walls, normals, p, n, opt);
+    opt.coverage_radius_mm = 1.0;
+    opt.coverage_tolerance_mm = 0.25;
+    const auto covered = chudware::geom::measure_wall_thickness(walls, normals, p, n, opt);
+    // Reference a brute-force pass. Each covered sample takes its covering ball's own value.
+    auto expected = raw.thickness;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        double best = std::isfinite(raw.thickness[i]) ? raw.thickness[i] * 0.5
+                                                       : std::numeric_limits<double>::infinity();
+        for (std::size_t j = 0; j < expected.size(); ++j) {
+            const double r = raw.thickness[j] * 0.5;
+            if (!(r < best && r <= opt.coverage_radius_mm)) continue;
+            double d2 = 0;
+            for (int k = 0; k < 3; ++k) {
+                const double d = static_cast<double>(raw.center[3 * j + k]) - p[3 * i + k];
+                d2 += d * d;
+            }
+            const double reach = r + opt.coverage_tolerance_mm;
+            if (d2 <= reach * reach) {
+                best = r;
+                expected[i] = raw.thickness[j];
+            }
+        }
+        if (std::isfinite(expected[i])) CHECK(covered.thickness[i] == expected[i]);
+        else CHECK_FALSE(std::isfinite(covered.thickness[i]));
+    }
+    CHECK_FALSE(std::isfinite(raw.thickness[0]));
+    CHECK(covered.thickness[0] == raw.thickness[1]);
+}
+
+TEST_CASE("thin region links include exact boundaries, seams and transitive neighbours") {
+    ThicknessMesh m;
+    for (int i = 0; i < 36; ++i) {
+        const float x = static_cast<float>(i);
+        m.pos.insert(m.pos.end(), {x, 0.f, 0.f, x, 4.f, 0.f});
+    }
+    m.pos.insert(m.pos.end(), {0.f, 0.f, 0.f});
+    std::vector<float> thickness(m.n_verts(), 0.5f);
+    thickness[45] = 0.25f;
+    const std::vector<double> areas(m.n_verts(), 1.0);
+    const auto regions = chudware::geom::thin_regions(m, thickness, areas, 1.0, 1.0);
+    REQUIRE(regions.size() == 2);
+    CHECK(regions[0].min_vertex == 45);
+    CHECK(regions[0].area == 36);
+    CHECK(regions[0].centroid[0] == 17.5);
+    CHECK(regions[1].min_vertex == 0);
+    CHECK(regions[1].area == 37);
+    CHECK(regions[1].hi[0] == 35);
 }
 
 TEST_CASE("wall coverage uses the original ball even when its own sample is covered") {

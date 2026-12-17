@@ -116,6 +116,7 @@ extern char** environ;
 #include "geom/aicm.h"
 #include "geom/booleans.h"
 #include "geom/dress.h"
+#include "geom/op_history.h"
 #include "geom/self_check.h"
 #include "geom/curves.h"
 #include "geom/features.h"
@@ -2518,8 +2519,22 @@ TEST_CASE("blends that collide when built together merge where they meet") {
     const double united = solid_volume(geom::fuse(alone(edges[0]), alone(edges[1])));
     const double single = boss_blend_volume(kBoss, kRadius, kRadius);
     REQUIRE(united - solid_volume(body) < 2.0 * single - 1.0);  // the blends really overlap
-    check_runoff(geom::fillet_edges(body, kRadius, edges), body, kRadius,
-                 united - solid_volume(body));
+    geom::OpHistoryScope history(true);
+    const auto result = geom::fillet_edges(body, kRadius, edges);
+    check_runoff(result, body, kRadius, united - solid_volume(body));
+
+    // Every original face survives the two blends, including the shortened
+    // cylinders and the trimmed top of the plate. They must remain selectable.
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(result.shape, TopAbs_FACE, faces);
+    for (TopExp_Explorer it(body, TopAbs_FACE); it.More(); it.Next()) {
+        TopTools_ListOfShape images;
+        geom::op_history_images(it.Current(), history.histories(), images);
+        bool found = false;
+        for (TopTools_ListIteratorOfListOfShape image(images); image.More(); image.Next())
+            if (faces.Contains(image.Value())) found = true;
+        CHECK(found);
+    }
 }
 
 // A rebuild must give the same shape however busy the machine is. The fillet search is
