@@ -193,7 +193,8 @@ def _probe_timestamps(path: Path, duration: float, limit: int):
         proc = subprocess.Popen(
             [binary, "-v", "error", "-select_streams", "v:0", "-show_frames",
              "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0",
-             str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+             str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+             encoding="utf-8", errors="replace",
         )
     except OSError:
         return None

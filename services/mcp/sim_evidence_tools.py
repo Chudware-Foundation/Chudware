@@ -1409,7 +1409,7 @@ def register_sim_evidence_tools(mcp: FastMCP) -> None:
                 proc = subprocess.run(
                     child_memory.disposable_argv(argv),
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8", errors="replace",
                     timeout=timeout,
                     cwd=str(out),
                 )

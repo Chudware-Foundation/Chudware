@@ -432,7 +432,8 @@ def _disk_build_id(hostd: Optional[Path]) -> str:
         hit = _DISK_BUILD_ID_CACHE.get(key)
         if hit and hit[0] == mtime:
             return hit[1]
-        out = subprocess.run([key, "--version"], capture_output=True, text=True,
+        out = subprocess.run([key, "--version"], capture_output=True,
+                             encoding="utf-8", errors="replace",
                              timeout=10).stdout.strip()
         bid = out.split()[-1] if out else ""
         _DISK_BUILD_ID_CACHE[key] = (mtime, bid)
@@ -1288,7 +1289,8 @@ def _kill_process(pid: int) -> None:
 def _hostd_cli(hostd: Path, *args: str, timeout: float) -> tuple[int, str, str]:
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
-        p = subprocess.run([str(hostd), *args], capture_output=True, text=True,
+        p = subprocess.run([str(hostd), *args], capture_output=True,
+                           encoding="utf-8", errors="replace",
                            timeout=timeout, creationflags=flags)
     except subprocess.TimeoutExpired:
         return -1, "", f"`chudware-hostd {' '.join(args)}` timed out after {timeout:.0f}s"

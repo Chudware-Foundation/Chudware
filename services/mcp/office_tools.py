@@ -391,7 +391,7 @@ def _soffice_convert(binary: str, src: Path, outdir: Path, target: str) -> Path 
         proc = subprocess.run(
             [binary, "--headless", "--convert-to", target, "--outdir", str(outdir), str(src)],
             capture_output=True,
-            text=True,
+            encoding="utf-8", errors="replace",
             timeout=120,
         )
     except (OSError, subprocess.SubprocessError):
