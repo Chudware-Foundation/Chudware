@@ -26,7 +26,7 @@ def test_policy_exposes_omp_groups_by_chudware_tab_and_never_what_chudware_owns(
 
     assert tab("retry.maxRetries", "model", "Retry & Fallback") == "models"
     assert tab("tier.anthropic", "model", "Sampling") == "models"
-    assert tab("compaction.thresholdPercent", "context", "Compaction") == "context"
+    assert tab("compaction.handoffSaveToDisk", "context", "Compaction") == "context"
     assert tab("lsp.enabled", "files", "LSP") == "coding"
     assert tab("eval.py", "shell", "Eval & Runtimes") == "coding"
     assert tab("task.maxConcurrency", "tasks", "Subagents") == "agents"
@@ -37,6 +37,8 @@ def test_policy_exposes_omp_groups_by_chudware_tab_and_never_what_chudware_owns(
     # Chudware's own controls and per-session pins, the composer's thinking level, terminal rendering.
     for key, omp_tab, group in (
         ("compaction.enabled", "context", "Compaction"), ("compaction.dropUseless", "context", "Compaction"),
+        ("compaction.thresholdPercent", "context", "Compaction"),
+        ("compaction.thresholdTokens", "context", "Compaction"),
         ("todo.eager", "tools", "Todos"), ("task.maxRuntimeMs", "tasks", "Subagents"),
         ("defaultThinkingLevel", "model", "Thinking"), ("hideThinkingBlock", "model", "Thinking"),
         ("bash.enabled", "shell", "Bash"), ("speech.voice", "providers", "Services"),

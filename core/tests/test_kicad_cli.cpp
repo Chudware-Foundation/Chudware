@@ -367,7 +367,9 @@ TEST_CASE("KiCad agrees that two overlapping pours are apart, and refills them t
     const auto native = ecad_fill_zones(id, nullptr, -1);
     CHECK(native["fill_summary"]["zones_filled"] == 2);
     const auto clean = [](const std::string& doc_id) {
-        for (const auto& violation : ecad_kicad_check(doc_id)["violations"]) {
+        // Keep the report alive: a range-for over a member of a temporary dangles.
+        const json report = ecad_kicad_check(doc_id);
+        for (const auto& violation : report["violations"]) {
             CAPTURE(violation.dump());
             CHECK(violation.value("type", std::string()) != "clearance");
             CHECK(violation.value("type", std::string()) != "shorting_items");
@@ -458,7 +460,8 @@ TEST_CASE("a refill keeps every layer of a KiCad plane and clears a new via of a
         CHECK(copper);
     }
     CHECK(saved.find("(keepout") != std::string::npos);
-    for (const auto& item : ecad_kicad_check(session.id)["violations"]) {
+    const json report = ecad_kicad_check(session.id);
+    for (const auto& item : report["violations"]) {
         CAPTURE(item.dump());
         CHECK(item.value("type", std::string()) != "clearance");
         CHECK(item.value("type", std::string()) != "shorting_items");
