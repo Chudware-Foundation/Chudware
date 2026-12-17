@@ -46,7 +46,8 @@ stranger.
   key, through a per-session unix socket. Both keys are read by the front door alone and
   never enter a container.
 * **No accounts.** An anonymous signed cookie (1-year `Max-Age`) names the workspace.
-  Clearing cookies loses it irrecoverably — there is no account to reclaim it with.
+  Clearing cookies loses it unless it was first moved with a transfer link (below) or the
+  admin mints one — there is no account to reclaim it with.
 * **Admin.** `/admin` (only when `CHUDWARE_DEMO_ADMIN_KEY` is set) shows honest traffic
   metrics (document pageviews split from assets/polls/404 scans), host health, live
   sessions and sleeping workspaces, and can sleep a session or delete a workspace.

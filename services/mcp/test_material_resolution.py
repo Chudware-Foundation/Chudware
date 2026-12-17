@@ -293,3 +293,95 @@ def test_unset_material_is_reported_until_one_is_chosen(tmp_path):
     assert "material_unset" not in edited, edited
     after = _call("measure_part", {"doc_id": asm})
     assert "components_without_material" not in after["mass"], after
+
+
+# ------------------------------------------- custom materials (purchased-part stand-ins)
+
+def test_custom_material_spec_parses_stand_ins_and_refuses_guesses():
+    assert cc._custom_material_spec({"color": [0.1, 0.2, 0.3]}) is None
+    assert cc._custom_material_spec("PETG") is None
+    assert cc._custom_material_spec({"name": "anodized", "color": [0.2, 0.2, 0.2]}) is None
+    spec = cc._custom_material_spec({"name": "LiPo 4S; 850=mAh", "mass_g": 107,
+                                     "color": [0.1, 0.1, 0.11]})
+    assert spec["label"] == "LiPo 4S 850 mAh" and spec["mass_g"] == 107
+    assert spec["appearance"] == {"color": [0.1, 0.1, 0.11]}
+    assert cc._custom_material_key(spec, 1.9512345) == \
+        "custom:LiPo 4S 850 mAh;rho=1.95123;mass_g=107"
+    solid = cc._custom_material_spec({"name": "G10", "density": 1.89, "e_mpa": 18000,
+                                      "nu": 0.13, "yield_mpa": 250})
+    assert solid["density_g_cm3"] == 1.89 and solid["E_mpa"] == 18000
+    assert cc._custom_material_key(solid, 1.89) == \
+        "custom:G10;rho=1.89;E=18000;nu=0.13;yield=250"
+    for bad, match in [
+        ({"mass_g": 10}, "needs a name"),
+        ({"name": "x", "mass_g": 10, "density_g_cm3": 1}, "not both"),
+        ({"name": "x", "density_g_cm3": 1, "E_mpa": 1000}, "go together"),
+        ({"name": "x", "density_g_cm3": 1, "ultimate_mpa": 5}, "needs E_mpa"),
+        ({"name": "x", "density_g_cm3": 1, "hardness": 5}, "unknown custom-material"),
+        ({"name": "x", "density_g_cm3": "heavy"}, "finite number"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            cc._custom_material_spec(bad)
+
+
+def test_mass_basis_flags_fallback_density_and_catalog_mass_drift():
+    from services.mcp.cad_eval_tools import _mass_basis
+
+    mass = {"mass_g": 5.0, "material": {"key": "alu_6061", "template_default": True}}
+    assert _mass_basis(mass) == [] and mass["mass_known"] is False
+    mass = {"mass_g": 5.0, "material": {"key": "petg", "density_known": True,
+                                        "source": "document_material"}}
+    assert _mass_basis(mass) == [] and mass["mass_known"] is True
+    key = "custom:lipo;rho=1.95;mass_g=107"
+    mass = {"material": {"mixed": True}, "bodies": [
+        {"mass_g": 107.5, "component": {"id": "k1"}, "material": {"key": key}},
+        {"mass_g": 107.0, "component": {"id": "k2"}, "material": {"key": key}},
+        {"mass_g": 150.0, "component": {"id": "k3"}, "material": {"key": key}},
+        {"mass_g": 3.0, "component": {"id": "k4"}, "material": {"source": "default"}},
+    ]}
+    [warning] = _mass_basis(mass)
+    assert "'lipo' (component k3)" in warning and "107 g" in warning
+    assert mass["mass_known"] is False
+
+
+@pytest.mark.parametrize("name,key,density", [
+    ("FR-4", "fr4_bgm301_laminate", 1.89), ("PCB", "fr4_bgm301_laminate", 1.89),
+    ("PETG-CF", "petg_cf_bambu", 1.25), ("PA-CF", "paht_cf_bambu", 1.06),
+    ("carbon fiber plate", "cfrp_plate_quasi_iso_dragonplate", 1.6),
+    ("LiPo", "lipo_pack_tattu_850_4s", 1.95), ("PA12", "nylon_pa12", None),
+])
+def test_hobby_rows_are_sourced_density_rows(name, key, density):
+    mats = json.loads(_REGISTRY.read_text(encoding="utf-8"))["materials"]
+    rec = mats[key]
+    aliases = {a.strip().lower() for a in [key, rec["name"], *rec.get("aliases", [])]}
+    assert name.lower() in aliases
+    if density is not None:
+        assert rec["mechanical"] == {"density_g_cm3": density}
+        assert rec["constitutive_model"].endswith("_incomplete")
+        assert rec["provenance"]["url"].startswith("https://") and rec["appearance"]["color"]
+
+
+@needs_engine
+def test_custom_stand_in_carries_catalog_mass_into_the_assembly(tmp_path):
+    doc = _call("new_part", {"name": "lipo_stand_in", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Pack", "params": {"length": 60, "width": 30, "height": 30}}]})
+    out = _call("set_material", {"doc_id": doc, "material": {
+        "name": "LiPo 4S 850mAh", "mass_g": 107, "color": [0.1, 0.1, 0.11]}})
+    assert out["ok"] and out["custom_material"] and out["target_mass_g"] == 107, out
+    assert out["material_key"].startswith("custom:lipo 4s 850mah;rho="), out
+    part = _call("measure_part", {"doc_id": doc})
+    assert part["mass"]["mass_g"] == pytest.approx(107, rel=1e-4), part
+    assert part["mass"]["mass_known"] is True and "warnings" not in part, part
+    fea = _call("run_fea_static", {"doc_id": doc, "fixtures": ["bottom"],
+                                   "loads": [{"face": "top", "force": [0, 0, -10]}]})
+    assert fea["ok"] is False, fea
+    path = _call("save_part", {"doc_id": doc, "path": str(tmp_path / "lipo.step+")})["path"]
+    asm = _call("new_assembly", {"name": "lipo_asm"})["doc_id"]
+    for x in (0, 100):
+        assert _call("asm_add_component", {"doc_id": asm, "path": path, "at": [x, 0, 0]})["ok"]
+    total = _call("measure_part", {"doc_id": asm})
+    assert total["mass"]["mass_g"] == pytest.approx(214, rel=1e-4), total
+    assert total["mass"]["mass_known"] is True, total
+    for name, key in [("FR-4", "fr4_bgm301_laminate"), ("PAHT-CF", "paht_cf_bambu")]:
+        assert _key(name) == key

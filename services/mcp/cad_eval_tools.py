@@ -468,6 +468,44 @@ def _mass_warnings(mass: dict) -> list:
     return list(dict.fromkeys(out))
 
 
+def _mass_basis(mass: dict) -> list:
+    """Set mass.mass_known and return custom-material drift warnings.
+
+    mass_known is false when any density in the readout is a fallback (no material, a key
+    without registry density, the untouched placeholder): the number is then a guess, not
+    the part's mass. A custom material set from a catalog mass (key ...;mass_g=<g>) is
+    checked against the geometry it now weighs, per component instance."""
+    def backed(material) -> bool:
+        if not isinstance(material, dict):
+            return True
+        if material.get("source") == "explicit":
+            return True
+        return not (material.get("source") == "default" or material.get("unresolved_key")
+                    or material.get("template_default")
+                    or material.get("density_known") is False)
+
+    bodies = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)]
+    rows = bodies or [mass]
+    mass["mass_known"] = all(backed(r.get("material")) for r in rows)
+    totals: dict = {}
+    for r in rows:
+        material = r.get("material") if isinstance(r.get("material"), dict) else {}
+        key = str(material.get("key") or "")
+        match = re.search(r";mass_g=([0-9.eE+-]+)", key) if key.startswith("custom:") else None
+        if match and isinstance(r.get("mass_g"), (int, float)):
+            group = ((r.get("component") or {}).get("id"), key)
+            totals.setdefault(group, [float(match.group(1)), 0.0])[1] += r["mass_g"]
+    out = []
+    for (component, key), (target, actual) in totals.items():
+        if target > 0 and abs(actual - target) / target > 0.02:
+            label = key.split(";", 1)[0][len("custom:"):]
+            where = f" (component {component})" if component else ""
+            out.append(f"custom material {label!r}{where} was set for a catalog mass of "
+                       f"{target:g} g but the geometry now weighs {actual:.4g} g (its volume "
+                       f"changed since set_material); call set_material again with mass_g")
+    return out
+
+
 _MASS_BODY_ROWS = 20
 _MASS_BODY_KEYS = ("body_id", "volume_mm3", "mass_g", "com", "surface", "closed_solid",
                    "warning", "material")
@@ -1737,7 +1775,10 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         is a fallback, not material-backed. A part whose material nobody set is weighed as the
         6061 it starts with and marked `template_default: true`, `density_known: false`;
         on an assembly, `mass.components_without_material` lists the component parts in
-        that state and `warnings` names them.
+        that state and `warnings` names them. `mass.mass_known` is false whenever any density
+        in the readout is such a fallback: then mass_g is a guess, not the part's mass. A
+        custom material set from a catalog mass (set_material({name, mass_g})) warns when the
+        geometry no longer weighs that mass.
         density_g_cm3 overrides every body for this readout. It is also accepted as
         density= / density_g_cc= / material_density= / rho=, or as a NAME: material="aluminum"
         resolves its registry density, including density-only and orthotropic records. The
@@ -1892,6 +1933,7 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                         top_material["density_known"] = False
                     mass["components_without_material"] = unset
                     warnings.append(_components_without_material_warning(unset))
+            warnings.extend(_mass_basis(mass))
             mass = _compact_mass_bodies(mass, body_limit, body_offset)
             out = {"ok": True, "doc_id": d, "mass": mass}
             if "volume_mm3" in mass:

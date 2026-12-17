@@ -52,6 +52,8 @@ from .cad_common import (
     _resolve_alias,
     _resumable_docs,
     _resolve_appearance,
+    _custom_material_key,
+    _custom_material_spec,
     _material_candidates,
     _material_norm,
     _material_not_modelled,
@@ -9824,8 +9826,16 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         the material and previous body overrides are cleared. An explicit appearance
         dict or RGB list changes visuals only, preserving physical material identity.
 
-        material: registry name/designation (A36, 4140, 6061-T6, PETG, ...) or an explicit
-                  appearance {"color":[r,g,b], "metallic"?:0..1, "roughness"?:0..1}.
+        material: registry name/designation (A36, 4140, 6061-T6, PETG, PETG-CF, PAHT-CF,
+                  FR-4, carbon fiber plate, LiPo, ...), an explicit appearance
+                  {"color":[r,g,b], "metallic"?:0..1, "roughness"?:0..1}, or a CUSTOM
+                  material {"name": "...", "mass_g": <catalog g> | "density_g_cm3": <g/cm3>,
+                  "E_mpa"?, "nu"?, "yield_mpa"?, "ultimate_mpa"?, "color"?, ...} for a
+                  purchased-part stand-in or a datasheet the registry lacks. mass_g sets the
+                  density from the modelled volume (of `body`, else the whole part) so mass
+                  roll-ups carry the catalog mass; measure_part warns if the geometry later
+                  drifts from it. E_mpa, nu and yield_mpa together make it solvable by FEA;
+                  without them FEA refuses it. Without a color the current look is kept.
         body: "b1", "b2", ... or ordinal; default all bodies.
         measure_part (and the Mass Properties panel) weigh each body with its applied
         material, and run_fea_* without material= solve with it. Set one on every part you
@@ -9855,7 +9865,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     raise ValueError("set_material: faces accepts explicit appearance dict/RGB only, not a material name")
             clear_faces = (faces is not None and isinstance(material, dict)
                            and "color" in material and material["color"] is None)
-            ap = {"color": None} if clear_faces else _resolve_appearance(material)
+            custom = None if faces is not None else _custom_material_spec(material)
+            if custom is not None:
+                ap = custom["appearance"]
+            else:
+                ap = {"color": None} if clear_faces else _resolve_appearance(material)
             material_key = None
             registry_material = False
             unsupported_identity = None
@@ -9889,6 +9903,30 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             if body is not None and not clear_faces and targets[0] not in {
                     f"b{i + 1}" for i in range(len(bodies))}:
                 raise ValueError(f"set_material: body {targets[0]!r} is not present in this part")
+            custom_density = None
+            if custom is not None:
+                custom_density = custom.get("density_g_cm3")
+                if "mass_g" in custom:
+                    params = {"doc_id": d, "density_g_cm3": 1.0}
+                    if body is not None:
+                        params["body"] = int(targets[0][1:])
+                    volume_cm3 = cb.call("eval_mass", params).get("mass_g")
+                    if not isinstance(volume_cm3, (int, float)) or volume_cm3 <= 0:
+                        raise ValueError("set_material: mass_g needs a solid with volume; build "
+                                         "the part first or give density_g_cm3")
+                    custom_density = custom["mass_g"] / volume_cm3
+                if not 0 < custom_density <= 25:
+                    raise ValueError(
+                        f"set_material: {custom_density:.4g} g/cm^3 is not a physical density "
+                        "(0..25)" + (" — the catalog mass over this modelled volume; model the "
+                                     "part's real envelope or check mass_g is in grams"
+                                     if "mass_g" in custom else ""))
+                resolved = cb.call("material_resolve_key", {
+                    "name": _custom_material_key(custom, custom_density)}).get("result")
+                if not resolved:
+                    raise ValueError("set_material: the engine refused this custom material "
+                                     "(check nu is in (-1, 0.5) and the values are positive)")
+                material_key = str(resolved)
             ops = []
             if material_key:
                 identity = {"op": "set_material", "key": material_key}
@@ -9899,8 +9937,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 if body is not None:
                     identity["id"] = targets[0]
                 ops.append(identity)
-            ops.extend({"op": "set_appearance", "id": key, **ap,
-                        **({"faces": faces} if faces is not None else {})} for key in targets)
+            if ap is not None:
+                ops.extend({"op": "set_appearance", "id": key, **ap,
+                            **({"faces": faces} if faces is not None else {})}
+                           for key in targets)
             r = cb.call("doc_apply_ops", {"doc_id": d, "ops": ops})
             failure = _engine_reply_failure(r)
             if failure:
@@ -9913,6 +9953,15 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                    "revision": r.get("revision")}
             if faces is not None:
                 out["faces"] = faces
+            if custom is not None:
+                out["custom_material"] = True
+                out["density_known"] = True
+                out["density_g_cm3"] = round(custom_density, 6)
+                if "mass_g" in custom:
+                    out["target_mass_g"] = custom["mass_g"]
+                if "E_mpa" not in custom:
+                    out["note"] = ("custom material carries density only: mass and look are "
+                                   "set; FEA needs E_mpa, nu and yield_mpa")
             if isinstance(material, str) and material.strip():
                 # Whether measure_part can weigh this identity from the registry. False means
                 # mass would come from an unrelated prior/default density, never this name.
