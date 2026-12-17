@@ -15,4 +15,6 @@ Start with `cad_skill(name="simulate", path="execution.md")` for study setup, mo
 - `cad_skill(name="simulate", path="topology.md")` for topology optimization and verdicts.
 - `cad_skill(name="simulate", path="mechanism.md")` for mechanism proof, sampled clearance, steering and motion-to-FEA handoff.
 
-If not already available, call `enable_tools(tools=["em_status", "wait_job", "get_job", "sim_cancel", "render_animation", "slice_part", "import_part", "query_geometry", "set_material"])` and wait for it to succeed before using them. Mode and role restrictions still apply.
+Strength questions ("is it strong enough", "will this hold", "how much does it deflect") are answered by running FEA on the part with real fixtures, loads and material; a hand calculation is the cross-check, not the answer. With no stated load, state an assumed load case and run it.
+
+If not already available, call `enable_tools(tools=["run_fea_static", "run_fea_adaptive", "em_status", "wait_job", "get_job", "sim_cancel", "render_animation", "slice_part", "import_part", "query_geometry", "set_material"])` and wait for it to succeed before using them. Mode and role restrictions still apply.
