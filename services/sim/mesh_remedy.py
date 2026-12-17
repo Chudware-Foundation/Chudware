@@ -42,6 +42,9 @@ _REWRITES: tuple[tuple[re.Pattern, Union[str, Callable[[re.Match], str]]], ...] 
 )
 
 _SUGGESTED = re.compile(r"[Ss]et mesh_size_mm <= " + _NUM)
+# fill_with_recovery's closing advice once its own finer retries failed: every size down
+# to N was tried, so the suggestion has to sit under it rather than at polymesh's hint.
+_TRIED_BELOW = re.compile(r"ask for an element size below " + _NUM + r" mm")
 
 _TAIL = (
     " " + MARKER + " sizes in this message are millimetres, as are mesh_size_mm and "
@@ -62,6 +65,7 @@ def to_mcp(text: str) -> str:
     if out == text:
         return text
     suggested = [float(m) for m in _SUGGESTED.findall(out)]
+    suggested += [0.9 * float(m) for m in _TRIED_BELOW.findall(out)]
     tail = _TAIL
     if suggested:
         tail += f" Suggested retry: mesh_size_mm={min(suggested):.4g}."

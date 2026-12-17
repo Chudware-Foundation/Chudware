@@ -4552,8 +4552,8 @@ bool fill_with_recovery(const LoadedModel &loaded, const MeshOptions &options,
     }
     chain += "; retry at the suggested element size also failed: " + out.error;
     const double next = feature_hint_size_mm(out.error);
-    if (!(next < hint))
-      break;
+    if (!(next > 0.0 && next < hint))
+      break;  // an error without a smaller size (overlaps) keeps the last hint
     hint = next;
   }
   // The size polymesh names can itself land the lattice on a defect instead of
