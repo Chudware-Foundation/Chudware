@@ -1,6 +1,7 @@
 // Scripted screenshot/test scenarios — implementation. Mechanically extracted from
 // app.cpp's run_gui frame loop (behavior-preserving; see scenarios.h).
 #include "scenarios.h"
+#include "memsoak_scenario.h"
 
 #include "gl_compat.h"
 #include "ui/feature_tree.h"
@@ -3085,6 +3086,9 @@ void compactUiTick(AppState& st) {
         ChatMsg user; user.fromUser = true; user.text = "Keep the mounting holes and dimensions.";
         st.chat.push_back(std::move(user));
         ChatMsg answer; answer.text = "The mounting holes are preserved.";
+        // A Claude run in a 200k window (the hosted demo's cap): the meter marks automatic
+        // compaction at 90% of it, 180k.
+        answer.model = "claude-sonnet-5-5";
         st.chat.push_back(std::move(answer));
         st.designStarted = true;
         st.settings.contextWindow = 200000;
@@ -17125,6 +17129,19 @@ void pipeDrawFail(const char* code, const std::string& detail) {
     std::fflush(stdout);
 }
 
+
+// Window width for the copilot_ui / copilot_showcase tours: CHUDWARE_WIN_SIZE=WxH keeps its
+// width, so the same tour can be captured at a narrow (~800 px) or a wide window; the height
+// stays tall enough for the question forms.
+int copilotShotWindowWidth() {
+    int shotW = static_cast<int>(ui::metrics::px(1280.0f));
+    if (const char* ws = std::getenv("CHUDWARE_WIN_SIZE")) {
+        int w = 0, h = 0;
+        if (std::sscanf(ws, "%dx%d", &w, &h) == 2 && w >= 640) shotW = w;
+    }
+    return shotW;
+}
+
 void pipeDrawTick(AppState& st) {
     auto& P = g_pd;
     if (!P.init) {
@@ -17761,7 +17778,7 @@ void copilotUiTick(AppState& st) {
     auto& batch = st.chat.empty() || st.chat[0].asks.empty() ? empty : st.chat[0].asks[0];
     switch (P.step) {
     case 0: {
-        glfwSetWindowSize(st.win, static_cast<int>(ui::metrics::px(1280.0f)),
+        glfwSetWindowSize(st.win, copilotShotWindowWidth(),
                           static_cast<int>(ui::metrics::px(1100.0f)));
         st.chat.clear();
         st.designStarted = true;
@@ -18637,7 +18654,7 @@ void copilotShowcaseTick(AppState& st) {
     switch (P.step) {
     case 0: {
         P.waiting = "assets and synthetic transcript";
-        glfwSetWindowSize(st.win, static_cast<int>(ui::metrics::px(1280.0f)),
+        glfwSetWindowSize(st.win, copilotShotWindowWidth(),
                           static_cast<int>(ui::metrics::px(1100.0f)));
         const bool assetsWritten = cscWriteAssets();   // fills P.files before the evidence is built
         if (!cscCheck("assets_written", assetsWritten, {{"dir", P.assets}, {"files", P.files}})) return;
@@ -19038,9 +19055,39 @@ void copilotShowcaseTick(AppState& st) {
         if (!cscCheck("session_rows_narrow_stack_without_overlap", cscSessionsGeometry(rows), rows)) return;
         if (!cscCheck("image_marker_title_clean_narrow", cscSessionTitlesClean(st, titles), titles)) return;
         cscAudit("15_sessions_narrow");
-        next(28);
+        next(60);
         break;
     }
+    case 60: {
+        // HUD status lane: a running editing turn shows the engine's busy pill and the
+        // "AI editing" badge together. Long labels so a narrow window has to elide or wrap them
+        // instead of running them into each other or under the view toolbar.
+        P.waiting = "HUD status lane";
+        // Back at the tour's own window width, so the lane has the viewport strip to work in.
+        ui::resetOverlayColumns();
+        glfwSetWindowSize(st.win, copilotShotWindowWidth(),
+                          static_cast<int>(ui::metrics::px(1100.0f)));
+        auto run = st.activeRun();
+        run->isCompaction = false;
+        run->convId = st.activeConvId();
+        run->running = true;
+        st.agentV2Running = true;
+        st.livePhase = "Building the mounting flange and the servo ear clearance cut";
+        st.agentV2Status = "Exporting the drawing, the STEP model and the bill of materials";
+        next(61, 16, 1.0);
+        break;
+    }
+    case 61:
+        cscAudit("16_hud_status");
+        next(62);
+        break;
+    case 62:
+        st.activeRun()->running = false;
+        st.agentV2Running = false;
+        st.livePhase.clear();
+        st.agentV2Status.clear();
+        next(28, 4, 0.3);
+        break;
     case 28:
         P.waiting = "default column width restored";
         ui::resetOverlayColumns();
@@ -23439,6 +23486,7 @@ void ScenarioRunner::tick(AppState& st) {
     pipingShotTick(st);
     pipeDrawTick(st);
     thicknessShotTick(st);
+    ui::memSoakTick(st);
     modelHistoryTick(st);
     meshReferenceShotTick(st);
 
@@ -24943,7 +24991,11 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     // waiting for any async worker call to drain so the modal + preview are settled.
     if (apWant) {
         ++st.frame;
-        if (!apCapture.empty() && !st.rpc.busy()) {
+        // A background poll that keeps timing out (an isolated profile with no provider runtime)
+        // holds the RPC lane busy indefinitely: after ~10 s of waiting, capture anyway.
+        static int s_apWaitFrames = 0;
+        s_apWaitFrames = apCapture.empty() ? 0 : s_apWaitFrames + 1;
+        if (!apCapture.empty() && (!st.rpc.busy() || s_apWaitFrames > 600)) {
             std::error_code ec; std::filesystem::create_directories(apSavePath, ec);
             writeBackbufferPng(apCapture.c_str(), dw, dh, screenshotPath);
             std::printf("appearance screenshot -> %s (%dx%d)\n", apCapture.c_str(), dw, dh);
@@ -25077,6 +25129,10 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool thicknessBreak = false;
     if (thicknessShotEndFrame(st, dw, dh, screenshotPath, thicknessBreak))
         return thicknessBreak ? FrameAction::Break : FrameAction::Continue;
+
+    bool memSoakBreak = false;
+    if (ui::memSoakEndFrame(st, memSoakBreak))
+        return memSoakBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelHistoryBreak = false;
     if (modelHistoryEndFrame(st, dw, dh, screenshotPath, modelHistoryBreak))

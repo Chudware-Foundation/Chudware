@@ -42,7 +42,10 @@ def register_bugreport_tools(mcp) -> None:
         Always or Never in Settings, the in-app chat asks them first; elsewhere the
         result is ``github.reason: "needs_consent"``: ask the user, then call again
         with the same title and ``github`` set to their answer ("always", "once"
-        or "never"). Never set ``github`` without the user's answer.
+        or "never"). Never set ``github`` without the user's answer, and never ask
+        the user about filing before calling: where GitHub filing is unavailable (the
+        web demo, no GitHub login, offline) or already decided, the report just stays
+        local; say so. Call it after your other work so any question comes last.
         """
         try:
             from services.agent.config import bug_reports_enabled  # noqa: PLC0415

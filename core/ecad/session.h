@@ -109,7 +109,8 @@ nlohmann::json ecad_impedance(const nlohmann::json& params);
 // + "doc_id". Runs the grid autorouter on the open board session, applies the
 // routed tracks/vias as pcb_add_track / pcb_add_via ops (one batch, one revision
 // bump, undo snapshot, recompile), and attaches the router report (+ a failed-net
-// warning). Mirrors engine/ecad/rpc.py::_ecad_autoroute exactly.
+// warning). The routing runs on a copy outside the ECAD lock; a second call on a board
+// that is being routed throws "busy", and a board edited meanwhile throws stale_revision.
 nlohmann::json ecad_autoroute(const std::string& doc_id, const nlohmann::json& opts,
                               long base_revision);
 

@@ -79,6 +79,11 @@
     "right": "write",
     "scope": "actor"
   },
+  "agent_turn_attach": {
+    "cell": "allow",
+    "right": "run",
+    "scope": "actor"
+  },
   "agent_withdraw_steer": {
     "cell": "allow",
     "right": "run",
@@ -471,6 +476,11 @@
   },
   "config_set_suppression": {
     "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "engine_trim_idle_caches": {
+    "cell": "refuse",
     "right": "write",
     "scope": "workspace"
   },

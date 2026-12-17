@@ -965,6 +965,9 @@ static nlohmann::json rawMessageToJson(const ChatMsg& m) {
     };
 }
 
+// Immutable message fragments are encoded once by the ordered writer, then concatenated.
+static std::map<std::string, chat_persistence::SessionSnapshot> s_sessionSnapshots;
+
 static std::unordered_map<const ChatMsg*, std::pair<std::string, size_t>> s_chatRawOwners;
 // Every s_chatRawOwners key a conversation may hold, so rebinding one never scans them all.
 static std::unordered_map<std::string, std::vector<const ChatMsg*>> s_chatRawBound;
@@ -1242,10 +1245,18 @@ static void seedChatRawSnapshots(const std::string& conversationId,
         snapshots.clear();
         auto& rowCache = s_chatRawRows[conversationId];
         rowCache.clear();
+        // One immutable copy per restored message serves both the archive's change detection
+        // and the session file's snapshot, so the first save compares against it instead of
+        // taking a second full copy of every loaded transcript.
+        auto& session = s_sessionSnapshots[conversationId];
+        session = {};
+        session.messages.reserve(messages.size());
         const double now = chatNowEpoch();
         for (size_t i = 0; i < messages.size(); ++i) {
             const auto& message = messages[i];
-            snapshots.push_back(std::make_shared<const ChatMsg>(message));
+            auto snapshot = std::make_shared<chat_persistence::MessageSnapshot>(message);
+            session.messages.push_back(snapshot);
+            snapshots.emplace_back(snapshot, &snapshot->source);
             // The timeline rows came from disk too: without their stamps the first persist
             // appended every row of every chat to the archive again, on every launch.
             auto& rows = rowCache[{message.ts, i}];
@@ -1451,8 +1462,6 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
 // Defined near the lifecycle functions below.
 static bool conversationIsFresh(const AppState& st, int idx);
 
-// Immutable message fragments are encoded once by the ordered writer, then concatenated.
-static std::map<std::string, chat_persistence::SessionSnapshot> s_sessionSnapshots;
 // Bumped by each dirty save; a conversation is settled once fully compared at this generation.
 static uint64_t s_chatDirtyGen = 1;
 // The last partial save left conversations uncompared; later ticks finish them.

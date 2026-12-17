@@ -227,6 +227,11 @@ void keyValueRow(const char* key, const char* value, Tone valueTone = Tone::Neut
 // Elide `text` to `maxW` px, appending an ellipsis. Returns the elided string; empty input yields
 // empty output. Use with a tooltip carrying the full text.
 std::string elide(const char* text, float maxW);
+// Draw `text` so its INK (the glyphs' visible bounds, not the line box) is centred on `center`.
+// For counts and short labels inside a badge or circle: line-box centring leaves digits high and
+// to the left, because the box includes descender room and the last glyph's side bearing.
+void inkCenteredText(ImDrawList* dl, ImFont* font, float size, ImVec2 center, ImU32 col,
+                     const char* text);
 
 // ---- rhythm --------------------------------------------------------------------------------------
 void rule();        // full-width hairline honouring the active padding

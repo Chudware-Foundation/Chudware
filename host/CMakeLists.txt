@@ -450,6 +450,7 @@ else()
   set(CHUDWARE_NATIVE_SOURCES ${CHUDWARE_CORE_SOURCES})
   list(APPEND CHUDWARE_NATIVE_SOURCES
     src/ui/scenarios.cpp   # native screenshot/test scenarios
+    src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
     ../core/util/randombytes.cpp
     ../core/util/tweetnacl.c
     ../core/security/integrity.cpp

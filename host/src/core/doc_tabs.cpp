@@ -126,7 +126,10 @@ void AppState::reseatActiveSubsystems(DocSession* s) {
 // against a retired session, so we keep it alive until the queue is fully drained. Called once per
 // frame from run_gui (after the rpc drain).
 void AppState::sweepRetiredSessions() {
-    if (!retiredSessions.empty() && !rpc.busy()) retiredSessions.clear();
+    retiredSessions.erase(
+        std::remove_if(retiredSessions.begin(), retiredSessions.end(),
+                       [this](const RetiredSession& r) { return rpc.settledThrough(r.rpcSeq); }),
+        retiredSessions.end());
 }
 
 // Safe JSON string accessor (local; avoids pulling the app_state.h jstr overloads here).
@@ -1115,7 +1118,7 @@ void AppState::closeDocTab(int idx, bool detachOnly) {
     // PM / sketch / evaluate has in flight has drained (their completion lambdas capture `this`).
     // sweepRetiredSessions() releases it once rpc is idle. Harmless for a session with no pending
     // call (cleared next frame).
-    if (closing.session) retiredSessions.push_back(closing.session);
+    if (closing.session) retiredSessions.push_back({rpc.issuedSeq(), closing.session});
 
     // The daemon answers a close with detached:true when the doc SURVIVED it — another
     // client is editing it, or (2026-07-28) a live agent run owns it between its
