@@ -387,6 +387,15 @@ sketch / form. A tab the user closed by hand stays dismissed. See
    and `contracts/doc_ops.md` (both append-only).
 5. Tree nodes render from the document's feature list automatically once the op lands.
 
+**Multi-body editing.** In Features → Multi-body, pick the solids to change under **Target
+bodies**. Subtract and Intersect also require a different body under **Tool bodies**.
+Combine can join two targets directly. **Keep tool bodies** retains only the tools.
+The editor identifies picks by body ID, including the piece suffix after a split.
+Reopening a feature with `fuse`, `cut` or `common` shows Combine, Subtract or Intersect
+respectively. Editing converts the two-body `a`/`b` shorthand to the same target and
+tool lists used for new features. The `uxquality` case `boolean_editor` exercises this
+conversion on a cut and checks the volume after switching to Intersect.
+
 **Assembly component tree** (`feature_tree.cpp` `drawAssemblyTree`). Each component expands
 into a nested, read-only feature tree (a Reference folder plus history features with sketches
 nested under their consuming feature), drawn from the cached referenced documents in

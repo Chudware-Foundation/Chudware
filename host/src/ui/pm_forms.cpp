@@ -521,14 +521,14 @@ static const std::vector<PMFormDef>& forms() {
             Well ("x_dir",  "X Axis (edge/axis)", "Coordinate System", K_EDGEAXIS, false),
             Well ("y_dir",  "Y Axis (edge/axis)", "Coordinate System", K_EDGEAXIS, false),
         }},
-        // --- boolean (Multi-body) --- engine features/boolean.py. op is preset from the ribbon
+        // --- boolean (Multi-body) --- op is preset from the ribbon
         //   command (Combine/Subtract/Intersect), like extrude boss/cut. Body wells (K_BODY): a
         //   pick resolves the clicked element's OWNING body (selection observer -> resolvePick body).
         { "boolean", "Combine", "combine", {
             ComboL ("op",         "Operation",          "Operation",
-                    "combine|subtract|intersect", "Add|Subtract|Common"),
-            Well   ("targets",    "Main / Target Bodies","Bodies", K_BODY, true),
-            Well   ("tools",      "Tool Bodies",        "Bodies", K_BODY, true),
+                    "combine|subtract|intersect", "Combine|Subtract|Intersect"),
+            Well   ("targets",    "Target bodies",      "Bodies", K_BODY, true),
+            Well   ("tools",      "Tool bodies",        "Bodies", K_BODY, true),
             Check  ("keep_tools", "Keep tool bodies",   "Options", false),
         }},
         // --- sm_base_flange (Sheet Metal) --- engine features/sheet_metal sm_base_flange. Profile is
