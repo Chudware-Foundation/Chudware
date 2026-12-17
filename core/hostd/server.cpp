@@ -1,5 +1,7 @@
 #include "server.h"
 
+#include <set>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -733,8 +735,8 @@ struct StreamCtx { hostd::Server* srv; int clientId; bool renewWatchdog = false;
 // browser's primary and per-turn event sockets) and the connection that streamed the call.
 // The actor's sandboxed workers also hold hello'd connections, but those are plain
 // request/response clients that read only while awaiting a reply. Streaming a chatty turn at
-// one fills its socket, hostd's write times out after CHUDWARE_HOSTD_WRITE_TIMEOUT_S (10 s,
-// or its event backlog reaches the limit) and the connection is dropped "for re-sync",
+// one fills its socket until its event backlog reaches the limit (or a write makes no
+// progress for CHUDWARE_HOSTD_WRITE_TIMEOUT_S) and the connection is dropped "for re-sync",
 // which the worker's next call then meets as a broken pipe. Caller holds cellMtx_.
 static bool receivesCellAgentEvents(const ClientConn& conn, const std::string& actor, int requester) {
     return conn.helloDone && conn.actorKey == actor && (conn.gateway || conn.id == requester);
@@ -1203,6 +1205,7 @@ void Server::run(int lingerSecs) {
         watchdog_ = std::thread([this] { watchdogLoop(); });
     while (!stopping_) {
         acceptClient(listener_.accept(cell_ ? 50 : 500), cell_);
+        sweepTurnStreams();
         if (cell_) {
             acceptClient(operatorListener_->accept(0), true, {}, true);
             std::vector<std::pair<std::string, std::shared_ptr<chudware_ipc::IpcListener>>> listeners;
@@ -2014,6 +2017,8 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
         return json{{"ok", true}, {"cancelled", false}, {"reason", "no active agent run"}};
     }
 
+    if (method == "agent_turn_attach") return attachTurn(c, params, isError);
+
     if (method == "omp_apply_compaction_policy") {
         const auto invalid = [] {
             return json{{"ok", false}, {"reason", "invalid compaction policy"}};
@@ -2218,24 +2223,34 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             json wresult;
             std::string werr;
             WorkerBridge::EventFn workerEvent;
+            // An online turn's events go through its TurnStreams entry (begun below, before
+            // dispatch): sequence-stamped, buffered for a re-attaching connection, and sent to
+            // the connections attached to it. Other streaming methods go to the requester only.
+            const std::string streamRun =
+                method == "agent_admin_turn" && p.contains("run_id") && p["run_id"].is_string()
+                    ? p["run_id"].get<std::string>() : std::string();
             if (streamThis) {
                 const int requester = c.id;
                 const std::string owner = cell_ ? p.at("_cell_ctx").value("actor_key", c.actorKey) : std::string();
-                workerEvent = [this, requester, owner](const json& data) {
-                    const std::string encoded = data.dump();
-                    if (!cell_ || owner.empty()) {
-                        sendAgentEvent(requester, encoded.c_str());
-                        return;
-                    }
-                    std::vector<int> recipients;
-                    {
-                        std::lock_guard<std::mutex> lock(clientsMtx_);
-                        std::lock_guard<std::mutex> identityLock(cellMtx_);
-                        for (const auto& [id, conn] : clients_)
-                            if (receivesCellAgentEvents(*conn, owner, requester)) recipients.push_back(id);
-                    }
-                    const std::string line = json{{"event", "agent.event"}, {"data", data}}.dump();
-                    for (int id : recipients) sendEventTo(id, line);
+                workerEvent = [this, requester, owner, streamRun](const json& data) {
+                    const auto deliver = [&](const std::string& encoded, const std::set<int>& attached) {
+                        if (!cell_ || owner.empty()) {
+                            if (attached.empty()) sendAgentEvent(requester, encoded.c_str());
+                            for (int id : attached) sendAgentEvent(id, encoded.c_str());
+                            return;
+                        }
+                        std::set<int> recipients = attached;
+                        {
+                            std::lock_guard<std::mutex> lock(clientsMtx_);
+                            std::lock_guard<std::mutex> identityLock(cellMtx_);
+                            for (const auto& [id, conn] : clients_)
+                                if (receivesCellAgentEvents(*conn, owner, requester)) recipients.insert(id);
+                        }
+                        const std::string line = "{\"event\":\"agent.event\",\"data\":" + encoded + "}";
+                        for (int id : recipients) sendEventTo(id, line);
+                    };
+                    if (streamRun.empty()) deliver(data.dump(), {});
+                    else turnStreams_.publish(streamRun, data, deliver);
                 };
             }
             // An online turn's budget is the caller's optional `timeout` (seconds). The
@@ -2266,38 +2281,37 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                 std::lock_guard<std::mutex> lock(cellMtx_);
                 runOwners_[p.value("run_id", std::string())] = p.at("_cell_ctx").at("actor_key").get<std::string>();
             }
-            // A desktop turn streams only to its requester. Once that connection is gone (the
-            // GUI crashed or quit mid-run) the run keeps its conversation's worker slot while
-            // nobody can see its events or answer its ask_user, and the reopened chat's next
-            // turn queued behind it with no end (2026-11-04: "thinking" forever after a crash).
-            // Its journal already holds the finished work, so the new turn stops it and
-            // resumes from there.
-            const bool trackTurn = !cell_ && method == "agent_admin_turn";
+            // The turn belongs to hostd from here on. If the requester's connection drops (GUI
+            // crash or quit, a write stall, a gateway recycle) the worker keeps running it, so
+            // another connection may re-attach and receive the rest (agent_turn_attach). A
+            // conversation's next turn stops its detached runs at once; sweepTurnStreams stops
+            // any run left detached for the grace period, so nothing runs (and bills) unseen.
             const auto stringParam = [&p](const char* key) {
                 const auto it = p.find(key);
                 return it != p.end() && it->is_string() ? it->get<std::string>() : std::string();
             };
-            const std::string turnRun = trackTurn ? stringParam("run_id") : std::string();
-            const std::string turnSession = trackTurn ? stringParam("session_id") : std::string();
-            if (!turnSession.empty()) supersedeOrphanedTurns(turnSession);
-            struct LiveTurnGuard {
-                Server& server;
-                std::string run;
-                ~LiveTurnGuard() {
-                    if (run.empty()) return;
-                    std::lock_guard<std::mutex> lock(server.liveTurnsMtx_);
-                    server.liveTurns_.erase(run);
-                }
-            } liveTurnGuard{*this, std::string()};
-            if (!turnRun.empty() && !turnSession.empty()) {
+            const std::string turnSession = streamRun.empty() ? std::string() : stringParam("session_id");
+            if (!cell_ && !turnSession.empty()) supersedeOrphanedTurns(turnSession);
+            if (!streamRun.empty()) {
                 json credentials = json::object();
                 for (const char* key : {"byok_key", "byok_provider", "byok_tenant"})
                     if (const auto it = p.find(key); it != p.end()) credentials[key] = *it;
-                std::lock_guard<std::mutex> lock(liveTurnsMtx_);
-                if (liveTurns_.try_emplace(turnRun, LiveTurn{turnSession, &c, std::move(credentials)})
-                        .second)
-                    liveTurnGuard.run = turnRun;
+                turnStreams_.begin(streamRun, turnSession,
+                                   cell_ ? p.at("_cell_ctx").value("actor_key", c.actorKey) : std::string(),
+                                   c.id, std::move(credentials),
+                                   cell_ ? p.at("_cell_ctx") : json::object(), monoMs());
             }
+            // Every exit below records the reply for connections that re-attach.
+            struct TurnFinish {
+                TurnStreams& streams;
+                const std::string& run;
+                json reply;
+                bool isError = true;
+                ~TurnFinish() {
+                    if (!run.empty()) streams.finish(run, std::move(reply), isError, monoMs());
+                }
+            } turnFinish{turnStreams_, streamRun,
+                         json{{"code", "worker_error"}, {"message", "agent turn ended without a reply"}}};
             const bool workerOk =
                 WorkerBridge::dispatch(method, workerParams, wresult, werr,
                                        workerTimeoutMs, workerEvent,
@@ -2307,6 +2321,8 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                 // Worker success: return result verbatim except any legacy
                 // batched event copy; matching progress already streamed live.
                 if (streamThis && wresult.is_object()) wresult.erase("events");
+                turnFinish.isError = false;
+                if (!streamRun.empty()) turnFinish.reply = wresult;
                 return wresult;
             }
             isError = true;
@@ -2317,10 +2333,13 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                 if (!wresult.contains("message"))
                     wresult["message"] = !werr.empty() ? werr : std::string("worker error");
                 if (!wresult.contains("code")) wresult["code"] = "worker_error";
+                if (!streamRun.empty()) turnFinish.reply = wresult;
                 return wresult;
             }
-            return json{{"code", "worker_error"},
-                        {"message", !werr.empty() ? werr : std::string("worker bridge failed")}};
+            json failure{{"code", "worker_error"},
+                         {"message", !werr.empty() ? werr : std::string("worker bridge failed")}};
+            if (!streamRun.empty()) turnFinish.reply = failure;
+            return failure;
         }
         isError = true;
         // Normalize: clients (CoreError mapping) rely on a "message" field. Keep
@@ -2379,24 +2398,89 @@ void Server::endInflight(int clientId) {
     inflight_.erase(clientId);
 }
 
-void Server::supersedeOrphanedTurns(const std::string& sessionId) {
-    std::vector<std::pair<std::string, json>> orphans;
+bool Server::clientAlive(int clientId) {
+    std::shared_ptr<ClientConn> conn;
     {
-        std::lock_guard<std::mutex> lock(liveTurnsMtx_);
-        for (const auto& [run, turn] : liveTurns_)
-            if (turn.sessionId == sessionId && turn.requester->conn.peerDisconnected())
-                orphans.emplace_back(run, turn.credentials);
+        std::lock_guard<std::mutex> lock(clientsMtx_);
+        const auto it = clients_.find(clientId);
+        if (it == clients_.end()) return false;
+        conn = it->second;
     }
-    for (auto& [run, control] : orphans) {
-        control["run_id"] = run;
+    return !conn->conn.peerDisconnected();
+}
+
+// Stop a detached turn over its worker's control lane, off the calling thread: a control
+// request can take seconds against a busy worker and must not hold the accept loop.
+static void stopDetachedTurn(TurnStreams::Orphan orphan, const char* why) {
+    std::thread([orphan = std::move(orphan), why] {
+        json control = orphan.control.is_object() ? orphan.control : json::object();
+        control["run_id"] = orphan.run;
         bool matched = false;
         json result;
         std::string err;
-        const bool ok = WorkerBridge::controlActiveRun("cancel", control, matched, result, err);
-        log().line("agent: stopping run %s of session %s, its requester disconnected (%s)",
-                   run.c_str(), sessionId.c_str(),
+        const bool ok = WorkerBridge::controlActiveRun("cancel", control, matched, result, err,
+                                                       orphan.ctx);
+        log().line("agent: stopping run %s of session %s, %s (%s)", orphan.run.c_str(),
+                   orphan.session.c_str(), why,
                    ok ? "cancel sent" : err.empty() ? "no active worker run" : err.c_str());
+    }).detach();
+}
+
+void Server::supersedeOrphanedTurns(const std::string& sessionId) {
+    for (auto& orphan : turnStreams_.detached(sessionId, [this](int id) { return clientAlive(id); }))
+        stopDetachedTurn(std::move(orphan), "its conversation started a new turn with nobody attached");
+}
+
+void Server::sweepTurnStreams() {
+    const long long now = monoMs();
+    if (now - lastTurnSweepMs_ < 1000) return;
+    lastTurnSweepMs_ = now;
+    for (auto& orphan : turnStreams_.sweep(now, [this](int id) { return clientAlive(id); }))
+        stopDetachedTurn(std::move(orphan), "nobody re-attached within the grace period");
+}
+
+// agent_turn_attach {run_id, after_seq?}: subscribe this connection to an online turn that
+// another (now gone) connection started, replay the events after `after_seq`, stream the rest
+// and answer with the turn's own reply when it ends. In a cell only the owning actor attaches.
+json Server::attachTurn(ClientConn& c, const json& params, bool& isError) {
+    const auto runIt = params.find("run_id");
+    const std::string run = runIt != params.end() && runIt->is_string() ? runIt->get<std::string>()
+                                                                        : std::string();
+    std::uint64_t afterSeq = 0;
+    if (const auto it = params.find("after_seq"); it != params.end() && it->is_number_unsigned())
+        afterSeq = it->get<std::uint64_t>();
+    if (run.empty()) {
+        isError = true;
+        return json{{"code", "bad_request"}, {"message", "agent_turn_attach requires run_id"}};
     }
+    bool truncated = false;
+    const auto attached = turnStreams_.attach(
+        run, cell_ ? c.actorKey : std::string(), c.id, afterSeq,
+        [&](const std::string& encoded) {
+            sendEventTo(c.id, "{\"event\":\"agent.event\",\"data\":" + encoded + "}");
+        },
+        truncated, monoMs());
+    if (attached != TurnStreams::Attach::ok) {
+        isError = true;
+        if (attached == TurnStreams::Attach::foreign)
+            return json{{"code", "not_found"}, {"message", "not_found"}};
+        return json{{"code", "unknown_run"},
+                    {"message", "This agent run is no longer known to the engine (it ended long "
+                                "ago or the engine restarted)."}};
+    }
+    if (truncated)
+        log().line("client #%d: re-attached to run %s; older events were already dropped",
+                   c.id, run.c_str());
+    json reply;
+    bool replyIsError = false;
+    if (!turnStreams_.wait(run, c.id,
+                           [&] { return stopping_.load() || c.conn.peerDisconnected(); },
+                           reply, replyIsError)) {
+        isError = true;
+        return json{{"code", "abandoned"}, {"message", "client disconnected"}};
+    }
+    isError = replyIsError;
+    return reply;
 }
 
 int Server::engineInflightCount() const {

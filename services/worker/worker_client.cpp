@@ -1910,7 +1910,8 @@ bool WorkerClient::callImpl(const std::string &method, const json &params,
   const bool backgroundQuery =
       sharedClient && sharedClient->usesBackgroundConnection(method, params);
   const bool daemonAgentTurn =
-      method == "agent_admin_turn" && engine::daemonMode();
+      (method == "agent_admin_turn" || method == "agent_turn_attach") &&
+      engine::daemonMode();
   const bool bypassCallMutex =
       isAgentControl || isCppSimCancel || backgroundQuery || daemonAgentTurn;
   const engine::RunLane lane = engine::runLane(method);

@@ -749,18 +749,14 @@ def _doc_new_scope() -> dict:
     return {"project_dir": project} if project else {}
 
 # ---------------------------------------------------------------------------
-# Version-series resolution — "the next version" is a REVISION, not a new part.
+# Version series — the open EARLIER VERSION of a requested name.
 # ---------------------------------------------------------------------------
-# Live 2026-08-05: one holster request left NINE documents open at once —
-# ruger_lcp_iwb_holster_v3 … _v11, each 2-6 features, each a successive iteration of
-# the SAME design. new_part's resume contract is keyed on the NAME, so it only catches
-# a model that asks for the same name twice; a model that bumps a version suffix every
-# iteration sails straight past it and mints. Each mint then costs a tab, a .step+ in
-# the user's project folder, its own AI-VC delta chain (services/plm/ai_vc.py keys the
-# chain by doc_id), its own auto-registered PLM item (services/plm/vault.py
-# _explode_project_into_shadow registers every *.step+ it finds under the project as a
-# fresh item), and — because nothing closes mission docs — its own row in the next
-# launch's "Recover unsaved parts?" prompt.
+# new_part/new_assembly mint a version-bumped name ("holster_v4") as the new document
+# the caller asked for, and name the open earlier version ("holster_v3") in the reply.
+# Live 2026-08-05 one holster request left NINE tabs (_v3 … _v11) when a model bumped
+# the name every iteration; live 2026-12-17 the opposite rule silently resumed the
+# user's imported "quadcopter_3p5in" when they asked for a new "_v2" file. Pointing at
+# the earlier version lets the caller decide which one it meant.
 #
 # A trailing EXPLICIT version token is an unambiguous statement of "version N of the
 # thing I already have". A trailing bare NUMBER is not (PN-1235 is a different part from
@@ -794,34 +790,15 @@ def _version_series_base(name: Optional[str]) -> str:
     return base if base != n else ""
 
 
-def _strip_version_suffix(name: str) -> str:
-    """Return the one-document mint name, with any explicit version token removed.
-
-    One design is one document: leaving a version token in the mint name creates a
-    second tab, a second .step+ file, a second vault item, and a recovery row, so the
-    mint name is always the series base and the revision lives in PLM.
-
-    This deliberately carries the shared version regex's known false-positive class:
-    a genuine designator such as ``Intake_Manifold_V8`` is minted as
-    ``Intake_Manifold``. That tradeoff is accepted rather than forking a second
-    definition of "version token"; the tool reply reports the normalization so the
-    caller can see it. This only normalizes new document names, never a save path or
-    an existing document/file.
-    """
-    return _version_series_base(name) or (name or "").strip()
-
-
 def _docs_in_version_series(docs: list, name: str, kind: str = "part") -> list:
     """Open, non-empty `kind` docs that are an EARLIER VERSION of `name`.
 
     Membership is base-to-base, so "holster", "holster_v3", "holster-rev C",
     and "holster_revD_final5" are one series. Excluded deliberately:
       * the exact name asked for — that is the engine's own resume_if_open path, decided
-        under its mint lock, and second-guessing it here reintroduces the unlocked
-        check-then-mint race that produced three tabs for one part (run-42508173312214);
+        under its mint lock;
       * a different `kind` — a part is never a version of an assembly;
-      * EMPTY siblings — a zero-content leftover is not the design. Resuming one would
-        hand the model an empty document while its real work sat in another tab;
+      * EMPTY siblings — a zero-content leftover is not the design;
         _discard_unbuilt_orphans closes those instead.
     """
     base = _version_series_base(name)
@@ -3887,6 +3864,82 @@ def _material_registry_density(key: Optional[str]) -> Optional[float]:
     return float(density)
 
 
+# Physical fields a set_material dict may carry to define a custom (user-supplied) material.
+_CUSTOM_MATERIAL_FIELDS = {
+    "density_g_cm3": "rho", "mass_g": "mass_g", "E_mpa": "E", "nu": "nu",
+    "yield_mpa": "yield", "ultimate_mpa": "uts",
+}
+_CUSTOM_MASS_ALIASES = ("mass_g", "mass", "catalog_mass_g", "weight_g")
+_APPEARANCE_FIELDS = ("color", "rgb", "metallic", "roughness")
+
+
+def _custom_material_spec(material: object) -> Optional[dict]:
+    """Parse a set_material dict that defines a CUSTOM material, else None (appearance only).
+
+    {"name": "LiPo 4S 850", "mass_g": 107 | "density_g_cm3": 1.95, "E_mpa"?, "nu"?,
+     "yield_mpa"?, "ultimate_mpa"?, "color"?, "metallic"?, "roughness"?}.
+    Raises ValueError for an unusable spec; never invents a property."""
+    if not isinstance(material, dict):
+        return None
+    raw = dict(material)
+    mass = None
+    for alias in _CUSTOM_MASS_ALIASES:
+        if alias in raw:
+            if mass is not None:
+                raise ValueError("set_material: give the catalog mass once, as mass_g")
+            mass = raw.pop(alias)
+    label = raw.pop("name", None)
+    if label is None:
+        label = raw.pop("label", None)
+    look = {k: raw.pop(k) for k in _APPEARANCE_FIELDS if k in raw}
+    props = _canonical_material_keys(raw)
+    unknown = [k for k in props if k not in _CUSTOM_MATERIAL_FIELDS]
+    physical = [k for k in props if k in _CUSTOM_MATERIAL_FIELDS]
+    if not physical and mass is None:
+        return None  # an appearance dict (extra keys stay ignored, as they always were)
+    if unknown:
+        raise ValueError(f"set_material: unknown custom-material field(s) {sorted(unknown)}; "
+                         f"use name, density_g_cm3 or mass_g, E_mpa, nu, yield_mpa, "
+                         f"ultimate_mpa and color/metallic/roughness")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("set_material: a custom material needs a name, e.g. "
+                         "{'name': 'LiPo 4S 850mAh', 'mass_g': 107}")
+    clean = " ".join(re.sub(r"[;=:]", " ", label).split())[:64].strip()
+    if not clean:
+        raise ValueError("set_material: the custom material name is empty")
+    spec: dict = {"label": clean}
+    if mass is not None:
+        if "density_g_cm3" in props:
+            raise ValueError("set_material: give mass_g (catalog mass) or density_g_cm3, not "
+                             "both; the density follows from the mass and the modelled volume")
+        props["mass_g"] = mass
+    for field, value in props.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise ValueError(f"set_material: {field} must be a finite number, got {value!r}")
+        spec[field] = float(value)
+    stiff = [f for f in ("E_mpa", "nu", "yield_mpa") if f in spec]
+    if stiff and len(stiff) != 3:
+        raise ValueError("set_material: E_mpa, nu and yield_mpa go together (an isotropic solve "
+                         f"needs all three); got only {stiff}")
+    if "ultimate_mpa" in spec and not stiff:
+        raise ValueError("set_material: ultimate_mpa needs E_mpa, nu and yield_mpa")
+    spec["appearance"] = _resolve_appearance(look) if "color" in look or "rgb" in look else None
+    if look and spec["appearance"] is None:
+        raise ValueError("set_material: an appearance needs 'color': [r, g, b] (0..1)")
+    return spec
+
+
+def _custom_material_key(spec: dict, density: float) -> str:
+    """The self-describing custom key the engine resolves (core/materials/materials.cpp)."""
+    key = f"custom:{spec['label']};rho={density:.6g}"
+    for field, short in (("mass_g", "mass_g"), ("E_mpa", "E"), ("nu", "nu"),
+                         ("yield_mpa", "yield"), ("ultimate_mpa", "uts")):
+        if field in spec:
+            key += f";{short}={spec[field]:.6g}"
+    return key
+
+
 def _tree_material_placeholder(tree: object) -> bool:
     """True when a PART tree still carries only the template material every new part starts
     with (core/doc/session.cpp template_material: alu_6061 marked default) and no body
@@ -4157,7 +4210,10 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
         raise ValueError(
             f"Material {material!r} has constitutive_model={model!r}, not a qualified "
             "isotropic FEA model. Its density may be used for mass, but missing or "
-            "directional stiffness/strength must not be replaced with isotropic defaults.")
+            "directional stiffness/strength must not be replaced with isotropic defaults. "
+            "Pass material={'E_mpa':..., 'nu':..., 'yield_mpa':..., 'density_g_cm3':...} you "
+            "chose for this part (material_get/research_material_lookup show the record's "
+            "property_basis), or use composite_layup for a laminate.")
     # F4: validate that the resolved dict has physically plausible mechanical properties.
     # A zero or missing E_mpa means the C++ will reject the study with a cryptic error;
     # catch it here with a useful message that names the offending material.
@@ -4310,7 +4366,7 @@ def _resolve_appearance(material: Union[str, dict, list, tuple]) -> dict:
 # tungsten, PEEK, concrete, ...). Illustrative only; the engineering identity is the row.
 _REGISTRY_CATEGORY_LOOKS = {
     "metal": "steel", "plastic": "plastic", "composite": "black", "ceramic": "plastic",
-    "elastomer": "rubber", "adhesive": "plastic",
+    "elastomer": "rubber", "adhesive": "plastic", "custom": "plastic",
 }
 
 
