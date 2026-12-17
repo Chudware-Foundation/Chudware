@@ -431,6 +431,7 @@
       "services/mcp/test_ascii2d.py",
       "services/mcp/test_board_flow.py",
       "services/mcp/test_ecad_hardening.py",
+      "services/mcp/test_ecad_native_board.py",
       "services/mcp/test_ecad_packs.py",
       "services/mcp/test_ecad_part_id_dialect.py",
       "services/mcp/test_ecad_pcb_tools.py",

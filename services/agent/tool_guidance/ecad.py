@@ -164,8 +164,12 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "from_ref/from_pad/to_ref/to_pad. The net is READ off the pads "
             "— pads on different nets are refused, never shorted. Width "
             "comes from the ecad_stackup_solve net class unless you pass "
-            "width. Set to_layer to change layer and it inserts a via. Real "
-            "tracks, so ecad_run_drc sees them."
+            "width. It keeps clearance to other nets' copper: straight when "
+            "clear, else routed around it with vias where they fit "
+            "(allow_vias=False: one layer); if nothing clears it adds "
+            "nothing and names the blockers. to_layer finishes on another "
+            "layer; via_at pins the via (checked). Real tracks, so "
+            "ecad_run_drc sees them."
         ),
     },
     "board_from_schematic": {
@@ -240,7 +244,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "ecad_export": {
         "prompt_note": (
-            "KiCad CLI generates fabrication outputs and STEP. Use "
+            "KiCad CLI generates fabrication outputs; without KiCad the "
+            "error names the native alternative (ecad_to_3d for STEP, "
+            "render_part for images). Use "
             "ecad_export(kind='gerber', path=..., opts=None); fabrication "
             "kinds run DRC and DFM first and are refused on errors. "
             "allow_errors=True only when the user accepts them."
@@ -249,7 +255,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "ecad_fill_zones": {
         "prompt_note": (
             "Fill copper zones after routing and re-run after copper edits. "
-            "KiCad's DRC also refills zones for its check."
+            "KiCad fills KiCad-file zones when installed; otherwise the "
+            "native filler pours every zone (a warning says so). KiCad's "
+            "DRC also refills zones for its check."
         ),
     },
     "ecad_find_part": {
@@ -317,14 +325,18 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "ecad_run_drc": {
         "prompt_note": (
-            "KiCad CLI runs the authoritative board DRC. Inspect its "
-            "violations and pair it with ecad_run_dfm before export."
+            "KiCad CLI runs the authoritative board DRC when installed; "
+            "otherwise Chudware's native DRC runs (source:'native'). "
+            "Pour (zone_clearance) errors there mean a stale fill: "
+            "ecad_fill_zones, then check again. Pair it with ecad_run_dfm "
+            "before export."
         ),
     },
     "ecad_run_erc": {
         "prompt_note": (
             "KiCad CLI runs the authoritative schematic ERC before board "
-            "sync. Inspect violations; unavailable is not a clean result."
+            "sync when installed; otherwise the native ERC runs "
+            "(source:'native'). Inspect violations."
         ),
     },
     "ecad_run_hostcheck": {
@@ -414,8 +426,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "ecad_to_3d": {
         "prompt_note": (
             "Run once the board has an outline; writes STEP plus the "
-            "boardphys sidecar that thermal/PDN/power_budget consume. "
-            "Import the STEP for enclosure design."
+            "boardphys sidecar that thermal/PDN/power_budget consume, and "
+            "opens the board as a part (part_doc_id). KiCad's export with "
+            "real models when installed, else engine:'native' (drilled "
+            "board + one box per component). render_part(part_doc_id) "
+            "shows it; use it for enclosure design."
         ),
     },
     "ecad_update_from_sch": {

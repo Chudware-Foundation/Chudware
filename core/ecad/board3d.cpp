@@ -23,6 +23,7 @@
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Interface_Static.hxx>
+#include <Message_Messenger.hxx>
 #include <Quantity_Color.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
@@ -39,6 +40,8 @@
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
+#include <XSControl_TransferWriter.hxx>
+#include <XSControl_WorkSession.hxx>
 #include <gp.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
@@ -49,6 +52,7 @@
 
 #include "ecad/ops.h"
 #include "ecad/schema.h"
+#include "util/exchange_init.h"
 
 namespace chudware::ecad {
 
@@ -447,8 +451,17 @@ Board3d build_board_3d(const json& board) {
 }
 
 void write_board_step(const Board3d& model, const std::string& path) {
+    // Registers OCCT's STEP tables once, under a lock: concurrent first use corrupts the heap.
+    chudware::init_exchange_translators();
     Handle(TDocStd_Document) doc;
     XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", doc);
+    // The XCAF document is registered with the application until closed, error paths included.
+    struct CloseDoc {
+        Handle(TDocStd_Document)& doc;
+        ~CloseDoc() {
+            if (!doc.IsNull() && doc->IsOpened()) XCAFApp_Application::GetApplication()->Close(doc);
+        }
+    } close_doc{doc};
     Handle(XCAFDoc_ShapeTool) shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
     Handle(XCAFDoc_ColorTool) colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
     for (const BoardBody& body : model.bodies) {
@@ -459,13 +472,16 @@ void write_board_step(const Board3d& model, const std::string& path) {
                          XCAFDoc_ColorSurf);
     }
     STEPCAFControl_Writer writer;
+    // OCCT prints transfer statistics to stdout by default; nothing there is useful here.
+    Handle(Message_Messenger) quiet = new Message_Messenger();
+    quiet->ChangePrinters().Clear();
+    writer.ChangeWriter().WS()->TransferWriter()->FinderProcess()->SetMessenger(quiet);
     writer.SetNameMode(Standard_True);
     writer.SetColorMode(Standard_True);
     if (!writer.Transfer(doc, STEPControl_AsIs))
         throw OpError("io_error", "ecad_to_3d: STEP transfer failed", {{"path", path}});
     if (writer.Write(path.c_str()) != IFSelect_RetDone)
         throw OpError("io_error", "ecad_to_3d: cannot write the STEP file", {{"path", path}});
-    XCAFApp_Application::GetApplication()->Close(doc);
 }
 
 }  // namespace chudware::ecad
