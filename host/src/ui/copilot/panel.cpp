@@ -241,19 +241,27 @@ static void drawCopilotHeader(AppState& st, bool busy, bool drawer) {
 
     const float* statusCol = pal.accentMid;
     const char* statusTip = "Idle";
+    const bool running = busy || activeConversationRunning(st);
     if (st.statusKind == 2) { statusCol = pal.statusErr; statusTip = "Error"; }
-    else if (busy || activeConversationRunning(st)) {
+    else if (running) {
         statusCol = pal.accent; statusTip = "Running";
     }
+#ifdef __EMSCRIPTEN__
+    // The browser build renders on demand (see title_bar.cpp): turn only while running.
+    const bool turning = running;
+#else
+    const bool turning = true;
+#endif
     ImGui::SetCursorPos(ImVec2(left, top + (rowH - mark) * 0.5f));
     ImGui::Dummy(ImVec2(mark, mark));
     const ImVec2 mkMin = ImGui::GetItemRectMin();
     ui::drawTesseract(ImGui::GetWindowDrawList(),
                       ImVec2(mkMin.x + mark * 0.5f, mkMin.y + mark * 0.5f),
-                      mark, ImGui::GetTime(), ui::tesseractAnimFromInt(st.settings.brandAnim),
+                      mark, turning ? ImGui::GetTime() : 0.0,
+                      ui::tesseractAnimFromInt(st.settings.brandAnim),
                       ImGui::ColorConvertFloat4ToU32(
                           ImVec4(statusCol[0], statusCol[1], statusCol[2], 1.0f)));
-    ui::anim::requestFramesAt(30);
+    if (turning) ui::anim::requestFramesAt(30);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", statusTip);
 
     float x = left + mark + gap;
@@ -3058,7 +3066,9 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
             else                            drawSessionsPanel(st, busy);
             ui::kit::popDensity();
         } else {
+            ui::gChatLogHasTaskDock = true;   // the Tasks dock sits under this log
             drawChatLogWindowed(st);   // M19: render-windowed endless scroll-back
+            ui::gChatLogHasTaskDock = false;
             chatLogStickToBottom("copilot.panel");
         }
         if (padR > padL) ImGui::Unindent(padL - padR);  // undo before the scrollbar/window reads

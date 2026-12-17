@@ -6466,6 +6466,11 @@ def _ask_user_sync(
     norm = [q for q in norm if str(q.get("prompt") or "").strip()]
     if not norm:
         return ask_user_bad_arguments_error()
+    from services.agent.interaction import bug_report_filing_refusal
+
+    refused = bug_report_filing_refusal(norm)
+    if refused:
+        return refused
 
     # Answers persist where there is somewhere to persist them: a doc-scoped
     # batch lands in the .step+ record and replays on reopen.  With neither a run

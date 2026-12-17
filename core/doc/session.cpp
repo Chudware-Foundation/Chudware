@@ -1204,8 +1204,9 @@ std::shared_ptr<Session> pin_session(const std::string& doc_id) {
 class DocLock;
 thread_local DocLock* t_current_doc_lock = nullptr;
 // True while THIS thread owns one or more session mutexes (force_release probe).
-std::atomic<bool> g_mtx_held{false};
-std::thread::id g_mtx_owner;
+// Per thread: session mutexes are per document, so many threads hold them at once, and
+// a process-wide owner was written concurrently and lost whichever holder came first.
+thread_local bool t_mtx_held = false;
 
 class DocLock {
 public:
@@ -1419,17 +1420,12 @@ private:
         held_.clear();
         clear_owner_if_idle();
     }
-    void mark_owner() {
-        g_mtx_owner = std::this_thread::get_id();
-        g_mtx_held.store(true, std::memory_order_release);
-    }
+    void mark_owner() { t_mtx_held = true; }
     void clear_owner_if_idle() {
-        // Only clear the process flag if no nested DocLock on this thread holds locks.
+        // Only clear the flag if no nested DocLock on this thread holds locks.
         if (prev_ && prev_->holds_any()) return;
         if (!held_.empty()) return;
-        if (g_mtx_owner == std::this_thread::get_id()) {
-            g_mtx_held.store(false, std::memory_order_release);
-        }
+        t_mtx_held = false;
     }
 
     std::vector<Held> held_;
@@ -4807,6 +4803,69 @@ void bind_assembly_reference_frames(json& doc) {
         bind_mate_reference_frames(mate, doc["components"]);
 }
 
+std::string component_source_base(const Session& s);
+
+// A coaxial mate (concentric, or coincident between two axes) created without an
+// `align` takes the branch nearer the components' current poses. A cylinder's axis
+// sense comes from how its face was modelled, not from which way a boss or bore
+// faces, so a fixed "aligned" default turned a boss seated in a hole upside down
+// whenever the two axes happened to point opposite ways. The choice is stored as an
+// ordinary `align`, which asm_edit_mate flips. Refs that do not resolve to two axes
+// keep "aligned".
+void choose_coaxial_align(json& mate, const json& doc) {
+    const std::string type = mate.value("type", std::string());
+    if ((type != "concentric" && type != "coincident") || !apply_session ||
+        !mate.contains("refs") || !mate["refs"].is_array() || mate["refs"].size() < 2 ||
+        !doc.contains("components") || !doc["components"].is_array())
+        return;
+    std::map<std::string, Eigen::Matrix3d> rotation;
+    json components = json::array();
+    for (const json& component : doc["components"]) {
+        if (!component.is_object() || !component.contains("id") || !component["id"].is_string())
+            continue;
+        const std::string cid = component["id"].get<std::string>();
+        for (int i = 0; i < 2; ++i) {
+            const json& ref = mate["refs"][i];
+            if (!ref.is_object() || ref.value("component", std::string()) != cid) continue;
+            Eigen::Matrix3d r = Eigen::Matrix3d::Identity();
+            const auto transform = component.find("transform");
+            if (transform != component.end() && transform->is_array() && transform->size() == 16 &&
+                std::all_of(transform->begin(), transform->end(),
+                            [](const json& v) { return v.is_number(); }))
+                for (int row = 0; row < 3; ++row)
+                    for (int col = 0; col < 3; ++col)
+                        r(row, col) = (*transform)[row * 4 + col].get<double>();
+            rotation[cid] = r;
+            json probe_component = component;
+            probe_component["suppressed"] = false;
+            components.push_back(std::move(probe_component));
+            break;
+        }
+    }
+    json probe_mate = mate;
+    probe_mate["suppressed"] = false;
+    json probe = {{"schema", "aicad.asm/1"},
+                  {"components", std::move(components)},
+                  {"equations", doc.value("equations", json{{"globals", json::array()}})},
+                  {"mates", json::array({probe_mate})}};
+    AssemblyResult resolved;
+    try {
+        resolved = compile_assembly(probe, component_source_base(*apply_session));
+    } catch (const std::exception&) {
+        return;  // the normal rebuild reports why the refs do not resolve
+    }
+    const auto geometry = resolved.mate_geometry.find(mate.value("id", std::string()));
+    if (geometry == resolved.mate_geometry.end()) return;
+    std::optional<Eigen::Vector3d> world[2];
+    for (const AsmMateRefGeom& ref : geometry->second) {
+        if (ref.ref_index < 0 || ref.ref_index > 1 || ref.geom.kind != "axis") continue;
+        const auto r = rotation.find(ref.component);
+        if (r == rotation.end()) continue;
+        world[ref.ref_index] = Eigen::Vector3d(r->second * ref.geom.direction);
+    }
+    if (world[0] && world[1] && world[0]->dot(*world[1]) < 0.0) mate["align"] = "anti";
+}
+
 void op_asm_add_mate(json& doc, const json& op, std::size_t idx, IdGen& gen, json& id_map) {
     if (!op.contains("mate") || !op["mate"].is_object())
         throw OpError("invalid_op", "asm_add_mate requires a 'mate' object", {{"index", idx}});
@@ -4831,11 +4890,13 @@ void op_asm_add_mate(json& doc, const json& op, std::size_t idx, IdGen& gen, jso
     json m = op["mate"];  // deep copy
     m["id"] = gen.next("m");
     if (!m.contains("suppressed")) m["suppressed"] = false;
-    if (!m.contains("align")) m["align"] = "aligned";
+    const bool choose_align = !m.contains("align") || m["align"] == "auto";
+    if (choose_align) m["align"] = "aligned";
     // This field is engine-owned, never accepted from a mate-creation payload.
     m.erase("reference_frames");
     if (doc.contains("components") && doc["components"].is_array())
         bind_mate_reference_frames(m, doc["components"]);
+    if (choose_align) choose_coaxial_align(m, doc);
     if (!doc.contains("mates") || !doc["mates"].is_array()) doc["mates"] = json::array();
     doc["mates"].push_back(m);
     id_map["$" + std::to_string(idx)] = m["id"];
@@ -9113,10 +9174,14 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
                                       {"error", status.ok ? json(nullptr) : json(status.error)},
                                       {"warning", status.warning.empty() ? json(nullptr) : json(status.warning)},
                                       {"dangling_refs", json::array()}});
-        for (const AsmMateStatus& ms : ares->mate_status)
-            mates.push_back({{"id", ms.id}, {"type", ms.type}, {"status", ms.status},
-                             {"dangling_refs", ms.dangling_refs},
-                             {"residual", ms.residual}, {"reason", ms.reason}});
+        for (const AsmMateStatus& ms : ares->mate_status) {
+            json row = {{"id", ms.id}, {"type", ms.type}, {"status", ms.status},
+                        {"dangling_refs", ms.dangling_refs},
+                        {"residual", ms.residual}, {"reason", ms.reason}};
+            if (!ms.reference_drift.empty()) row["reference_drift"] = ms.reference_drift;
+            if (ms.needs_review) row["needs_review"] = true;
+            mates.push_back(std::move(row));
+        }
         dof = ares->dof;
         over_defined = ares->over_defined;
         converged = ares->converged;
@@ -10470,11 +10535,10 @@ std::shared_ptr<const AssemblyLiveSources> assembly_live_sources() {
 // destructor under /EHsc. Called from the libchudware C dispatch boundary's __except
 // filter after such a fault, so the worker thread doesn't EDEADLK on its next call.
 //
-// SAFETY: unlocks only mutexes tracked by this thread's DocLock chain (g_mtx_held &&
-// g_mtx_owner == this-thread). Idempotent: a second call no-ops once the flag is clear.
+// SAFETY: unlocks only mutexes tracked by this thread's DocLock chain (t_mtx_held).
+// Idempotent: a second call no-ops once the flag is clear.
 bool force_release_doc_lock() {
-    if (!g_mtx_held.load(std::memory_order_acquire)) return false;
-    if (g_mtx_owner != std::this_thread::get_id()) return false;
+    if (!t_mtx_held) return false;
     bool released = false;
     // Walk the nested DocLock chain and force-release each.
     DocLock* lk = t_current_doc_lock;
@@ -10485,7 +10549,7 @@ bool force_release_doc_lock() {
         lk = prev;
     }
     t_current_doc_lock = nullptr;  // abandon the orphaned RAII objects
-    g_mtx_held.store(false, std::memory_order_release);
+    t_mtx_held = false;
     return released;
 }
 
@@ -11543,6 +11607,18 @@ json doc_solve_mates(const std::string& doc_id, const json& drag, long expect_re
             auto it = ares.transforms.find(comp.value("id", std::string()));
             if (it != ares.transforms.end()) comp["transform"] = it->second;
         }
+    // Refs accepted on a small fingerprint drift store the current fingerprint, so the
+    // drift is measured from the face as it is now, not as it was when the mate was made.
+    if (!ares.refreshed_selectors.empty() && s.doc.contains("mates") && s.doc["mates"].is_array())
+        for (json& mate : s.doc["mates"]) {
+            const auto it = ares.refreshed_selectors.find(mate.value("id", std::string()));
+            if (it == ares.refreshed_selectors.end() || !mate.contains("refs") ||
+                !mate["refs"].is_array()) continue;
+            for (const auto& [index, selector] : it->second)
+                if (index >= 0 && static_cast<std::size_t>(index) < mate["refs"].size() &&
+                    mate["refs"][index].is_object())
+                    mate["refs"][index]["selector"] = selector;
+        }
     const bool changed =
         moved || s.doc != before || assembly_geometry_changed(s.asm_result.get(), ares);
     s.asm_warm = ares.warm;
@@ -12514,6 +12590,13 @@ static std::string session_bound_path(const std::string& doc_id) {
     return pin->path_index;
 }
 
+void trim_idle_caches() {
+    // Components first: a mesh goes once nothing else holds its shape.
+    trim_component_caches();
+    std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
+    trim_asm_tess_cache();
+}
+
 bool doc_close(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
     // A save-as can rebind the doc between the read and the lock: retry on the new file.
     for (;;) {
@@ -12522,10 +12605,7 @@ bool doc_close(const std::string& doc_id, long expected_revision, long expected_
         if (session_bound_path(doc_id) != bound) continue;
         const bool closed = doc_close_with_path_lock(doc_id, expected_revision, expected_metadata_revision);
         if (closed) {
-            // Components first: a mesh goes once nothing else holds its shape.
-            trim_component_caches();
-            std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
-            trim_asm_tess_cache();
+            trim_idle_caches();
         }
         return closed;
     }
@@ -17036,6 +17116,14 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     json points = json::array();
     for (const auto& p : pts) points.push_back({p[0], p[1], p[2]});
     json result = json{{"points", points}, {"tol_mm", tol_mm}};
+    // Exact BRep area of the face: a thermal study compares it with the mesh boundary
+    // its flux or film is integrated over (fea_run.cpp, loaded-area check).
+    {
+        GProp_GProps area_props;
+        BRepGProp::SurfaceProperties(face, area_props);
+        const double cad_area = area_props.Mass();
+        if (std::isfinite(cad_area) && cad_area > 0.0) result["cad_area_mm2"] = cad_area;
+    }
     if (!surface_desc.is_null()) {
         result["surface"] = surface_desc;
         // Same tight ON-face threshold as the planar path: the analytic distance replaces
@@ -24875,13 +24963,21 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json saved_doc = snapshot.doc;
     const std::string old_base = snapshot.is_assembly() ? component_source_base(snapshot) : std::string();
     json recovery_source_revisions = json::array();
+    // A rooted (hosted cell) snapshot written outside the workspace, in the daemon's private
+    // autosave directory, cannot hold workspace references relative to itself: it keeps the
+    // authored references, and recovery reopens it bound to the original path, whose folder
+    // they are relative to. Its build caches are keyed to the snapshot's folder, so they are
+    // not written; recovery solves again.
+    const auto target_dir = std::filesystem::absolute(std::filesystem::u8path(target)).parent_path();
+    const bool keep_authored_refs = snapshot.is_assembly() && native_policy::rooted() &&
+                                    !native_policy::inside_root(native_policy::path_utf8(target_dir));
     if (snapshot.is_assembly()) {
         // Recovery files move between tiers; references must not depend on the
         // transient snapshot directory.
-        if (native_policy::rooted())
-            rebase_component_paths(saved_doc, std::filesystem::u8path(old_base),
-                                   std::filesystem::absolute(std::filesystem::u8path(target)).parent_path());
-        else
+        if (native_policy::rooted()) {
+            if (!keep_authored_refs)
+                rebase_component_paths(saved_doc, std::filesystem::u8path(old_base), target_dir);
+        } else
             absolutize_component_paths(saved_doc, std::filesystem::u8path(old_base));
         const auto captured = AssemblySourceScope::current();
         if (captured) {
@@ -24898,6 +24994,10 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     if (empty_geometry && !current_build) {
         cache_diag["skipped_reason"] = "empty_geometry";
+    } else if (keep_authored_refs) {
+        for (const char* name : kBuildStateCaches) snapshot.extra_entries.erase(name);
+        snapshot.extra_entries.erase("geometry.step");
+        cache_diag["skipped_reason"] = "outside_workspace";
     } else if (!snapshot.is_assembly() ||
         (snapshot.asm_result && snapshot.cache_trust != "unverified" &&
          asm_live_fingerprints_match(snapshot.doc, old_base, snapshot.asm_sources))) {
@@ -27360,12 +27460,40 @@ bool sketch_auto_coincident_enabled(const json& doc) {
 // Entity id of a handle ("L4.p2" -> "L4"; bare "P3" -> "P3").
 std::string handle_eid(const std::string& h) { return h.substr(0, h.find('.')); }
 
-// Existing point links, normalized to the handles used by entity_endpoints.
+// Existing point links, normalized to the handles used by entity_endpoints, grouped
+// transitively: two handles already joined through a chain (both arc centers coincident
+// to the origin, say) are linked. Pairwise-only checking re-added a redundant
+// center-to-center coincident on every edit of a concentric profile, and deleting it
+// only brought it back under a new id (live 2026-12-17, prop guard BridgeProfile).
 // Concentricity of bare round entities links their centers, not their arc ends.
-std::unordered_set<std::string> coincident_pair_set(const json& constraints,
-                                                     const json& solved_coords) {
-    std::unordered_set<std::string> linked;
-    if (!constraints.is_array()) return linked;
+struct CoincidentGroups {
+    std::unordered_map<std::string, std::string> parent;
+    std::string find(const std::string& h) {
+        auto it = parent.find(h);
+        if (it == parent.end()) return h;
+        std::string root = h;
+        while (true) {
+            auto next = parent.find(root);
+            if (next == parent.end() || next->second == root) break;
+            root = next->second;
+        }
+        for (std::string at = h; at != root;) {  // path compression
+            std::string next = parent[at];
+            parent[at] = root;
+            at = next;
+        }
+        return root;
+    }
+    void join(const std::string& a, const std::string& b) {
+        const std::string ra = find(a), rb = find(b);
+        if (ra != rb) parent[ra] = rb;
+    }
+    bool linked(const std::string& a, const std::string& b) { return find(a) == find(b); }
+};
+
+CoincidentGroups coincident_groups(const json& constraints, const json& solved_coords) {
+    CoincidentGroups groups;
+    if (!constraints.is_array()) return groups;
     auto handle = [&](const std::string& ref) {
         if (ref.find('.') != std::string::npos || !solved_coords.contains(ref)) return ref;
         const std::string type = solved_coords[ref].value("type", std::string());
@@ -27381,12 +27509,9 @@ std::unordered_set<std::string> coincident_pair_set(const json& constraints,
         std::vector<std::string> hs;
         for (const json& r : c["refs"])
             if (r.is_string()) hs.push_back(handle(r.get<std::string>()));
-        for (size_t a = 0; a < hs.size(); ++a)
-            for (size_t b = a + 1; b < hs.size(); ++b)
-                linked.insert(hs[a] < hs[b] ? hs[a] + '\x1f' + hs[b]
-                                            : hs[b] + '\x1f' + hs[a]);
+        for (size_t a = 1; a < hs.size(); ++a) groups.join(hs[0], hs[a]);
     }
-    return linked;
+    return groups;
 }
 
 // Proximity scan: pairs of coincidence-eligible endpoints within tol_mm that are NOT
@@ -27403,7 +27528,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
                           const std::unordered_set<std::string>& touched_eids = {}) {
     std::vector<chudware::sketch::Endpoint> eps =
         chudware::sketch::entity_endpoints(solved_coords);
-    const std::unordered_set<std::string> linked = coincident_pair_set(constraints, solved_coords);
+    CoincidentGroups linked = coincident_groups(constraints, solved_coords);
     const bool scope = !touched_eids.empty();
     struct Cand { int i, j; double gap; };
     std::vector<Cand> cands;
@@ -27418,7 +27543,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
             if (gap > tol_mm) continue;
             const std::string& ha = eps[i].handle;
             const std::string& hb = eps[j].handle;
-            if (linked.count(ha < hb ? ha + '\x1f' + hb : hb + '\x1f' + ha)) continue;
+            if (linked.linked(ha, hb)) continue;
             cands.push_back({(int)i, (int)j, gap});
         }
     std::sort(cands.begin(), cands.end(),

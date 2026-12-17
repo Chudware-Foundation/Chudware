@@ -293,6 +293,27 @@ TEST_CASE("on-edit auto-coincident fires on add_feature without an explicit call
         "the auto-closed profile should yield a material region: " << regs.dump());
 }
 
+TEST_CASE("on-edit auto-coincident skips points already joined through another point") {
+    // Live 2026-12-17 (prop guard BridgeProfile): two concentric arcs whose centers are each
+    // coincident to the origin gained a center-to-center coincident on every edit. It was
+    // redundant by construction, and deleting it only brought it back under a new id.
+    json arc_a = {{"id", "e1"}, {"type", "arc"}, {"construction", false},
+                  {"center", json::array({0, 0})}, {"radius", 10.0},
+                  {"start", -40}, {"end", 40}, {"ccw", true}};
+    json arc_b = {{"id", "e2"}, {"type", "arc"}, {"construction", false},
+                  {"center", json::array({0, 0})}, {"radius", 12.0},
+                  {"start", -40}, {"end", 40}, {"ccw", true}};
+    json cons = json::array({rel("c1", "coincident", {"e1.center", "origin"}),
+                             rel("c2", "coincident", {"e2.center", "origin"})});
+    auto [doc_id, fid] = make_sketch_doc(json::array({arc_a, arc_b}), cons, true);
+    CHECK_MESSAGE(persisted_coincident_count(doc_id, fid) == 2,
+        "no center-to-center coincident may be added, got "
+        << persisted_coincident_count(doc_id, fid));
+    json again = doc_sketch_auto_constrain(doc_id, fid, json{{"apply", false}});
+    CHECK_MESSAGE(again["proposals"].empty(),
+        "transitively joined centers must not be proposed: " << again["proposals"].dump());
+}
+
 TEST_CASE("on-edit auto-coincident closes spline endpoints without moving interior knots") {
     json ents = json::array({
         spline("e1", {{0, 0}, {15, 0}, {18, 20}, {10, 45}, {12, 60}, {0, 60}}),

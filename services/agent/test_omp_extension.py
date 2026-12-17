@@ -307,7 +307,10 @@ export default function (pi) {
         const refused = await observed(session, "bash", "lazy-refused", { command: "omp_dormant_probe --help" });
         const unknown = await observed(session, "bash", "lazy-unknown", { command: "omp_inactive_prob --help" });
         const shell = await observed(session, "bash", "lazy-shell", { command: "definitely_not_a_command_xyz" });
-        lazyDevices.push({ refused, unknown, shell });
+        const unawaited = textOf(await session.extensionRunner.emitToolResult({ type: "tool_result",
+          toolCallId: "lazy-unawaited", toolName: "eval", input: {}, isError: true, details: undefined,
+          content: [{ type: "text", text: "TypeError: argument of type 'coroutine' is not iterable" }] }) ?? {});
+        lazyDevices.push({ refused, unknown, shell, unawaited });
       }
       const concurrentEnable = [];
       for (const session of [root, child]) {
@@ -758,6 +761,7 @@ def _assert_activation_preserves_prefix(output):
         assert "list_tool_categories" in lazy[offset + 2]["unknown"]
         assert "Closest: omp_inactive_probe" in lazy[offset + 2]["unknown"]
         assert "[Chudware]" not in lazy[offset + 2]["shell"]
+        assert "r = await tool.<name>" in lazy[offset + 2]["unawaited"]
     assert len(output["report"]["concurrentEnable"]) == 2
     for item in output["report"]["concurrentEnable"]:
         assert item["docsVisible"] and item["executable"], json.dumps(item)
@@ -1204,6 +1208,11 @@ try:
         _, settings = online_compaction_settings({"agent": {"compaction_strategy": strategy}})
         applied = bridge.call("settings_set", {"compaction": settings}, timeout=60)
         orders[strategy] = applied["compaction"]["methodOrder"]
+    _, settings = online_compaction_settings({"agent": {"compaction": {
+        "model_thresholds": {"openai/gpt-*": 300000}}}}, windows={"openai/gpt-x": 1000000})
+    applied = bridge.call("settings_set", {"compaction": settings}, timeout=60)["compaction"]
+    orders["thresholds"] = {key: applied.get(key) for key in (
+        "thresholdTokens", "modelThresholds", "modelThresholdsEnabled")}
     print(json.dumps(orders))
 finally:
     if session is not None:
@@ -1241,6 +1250,10 @@ def test_official_omp_automatic_compaction_never_runs_snapcompact(tmp_path):
     assert "snapcompact" in orders["initial"]
     assert orders["auto"] == [method for method in orders["initial"] if method != "snapcompact"]
     assert orders["snapcompact"] == ["snapcompact"]
+    # The auto-compaction thresholds reach the live runtime as fixed per-model triggers.
+    assert orders["thresholds"] == {
+        "thresholdTokens": 250000, "modelThresholdsEnabled": True,
+        "modelThresholds": {"anthropic/*": "f400000", "openai/gpt-*": "f300000"}}
 
 
 _CONFIG_RUNNER = r'''
@@ -1393,7 +1406,7 @@ def test_official_omp_settings_round_trip_through_the_users_omp_config_and_chudw
     assert steps["initial_ok"] is True
     assert {row["tab"] for row in rows.values()} <= {
         "models", "context", "memory", "tools", "coding", "agents", "providers"}
-    for key, tab, scope in (("retry.maxRetries", "models", "omp"), ("compaction.thresholdPercent", "context", "omp"),
+    for key, tab, scope in (("retry.maxRetries", "models", "omp"), ("compaction.handoffSaveToDisk", "context", "omp"),
                             ("todo.reminders", "tools", "omp"), ("edit.mode", "coding", "omp"),
                             ("task.maxConcurrency", "agents", "omp"), ("providers.cacheRetention", "providers", "omp"),
                             ("lsp.enabled", "coding", "chudware"), ("task.maxEffort", "agents", "chudware")):
@@ -1404,9 +1417,9 @@ def test_official_omp_settings_round_trip_through_the_users_omp_config_and_chudw
     assert rows["lsp.enabled"]["source"] == "overlay" and rows["lsp.enabled"]["group"] == "LSP"
     assert rows["task.maxEffort"]["current"] == "high" and "xhigh" in [o["value"] for o in rows["task.maxEffort"]["options"]]
     assert rows["retry.maxRetries"]["type"] == "number" and rows["retry.maxRetries"]["source"] == "default"
-    assert rows["compaction.thresholdPercent"]["current"] == "default"
     # Chudware owns, pins or never shows these; credentials are never listed.
-    for key in ("compaction.enabled", "compaction.methodOrder", "todo.eager", "task.maxRuntimeMs",
+    for key in ("compaction.enabled", "compaction.methodOrder", "compaction.thresholdPercent",
+                "compaction.thresholdTokens", "todo.eager", "task.maxRuntimeMs",
                 "memory.backend", "defaultThinkingLevel", "bash.enabled", "theme.dark",
                 "mnemopi.llmApiKey", "hindsight.apiToken"):
         assert key not in rows, key

@@ -1,4 +1,5 @@
 // Chudware worker job launcher (extracted from gui_app.cpp).
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -102,6 +103,82 @@ bool positiveTurnBudget(const nlohmann::json& value) {
     if (!value.is_number()) return false;
     const double seconds = value.get<double>();
     return std::isfinite(seconds) && seconds > 0;
+}
+
+// No reply envelope at all: the connection to hostd was lost, not the turn. hostd keeps
+// running it, so the job re-attaches instead of reporting a failure. The turn's own budget
+// running out on the client ("engine call timed out") is not a loss: that turn is stopped.
+bool turnTransportLost(bool ok, const nlohmann::json& result, const std::string& err) {
+    return !ok && (!result.is_object() || result.empty()) &&
+           err.rfind("engine call timed out", 0) != 0;
+}
+
+void pushTurnStatus(JobState& job, const char* phase, const char* text) {
+    AgentEvent event;
+    event.kind = "orch_status";
+    event.notes = text;
+    std::string runId;
+    {
+        std::lock_guard<std::mutex> lock(job.mtx);
+        runId = job.runId;
+    }
+    event.data = std::make_shared<const nlohmann::json>(
+        nlohmann::json{{"kind", "status"}, {"phase", phase}, {"text", text}, {"run_id", runId}});
+    std::lock_guard<std::mutex> lock(job.evMtx);
+    job.events.push_back(std::move(event));
+}
+
+// How long a job keeps trying to re-attach before it gives up on the turn (and stops it).
+// hostd stops a turn nobody is attached to after its own, longer grace.
+constexpr int kReattachBudgetMs = 90000;
+
+// Re-attach to this job's turn after its connection dropped: replay the events after the last
+// one shown, stream the rest and take the turn's own reply. False when the engine stays
+// unreachable for the budget or no longer knows the run; the caller then stops the turn.
+bool reattachAgentTurn(WorkerClient& w, const std::shared_ptr<JobState>& job,
+                       const WorkerClient::EventFn& onEvent, nlohmann::json& result,
+                       std::string& err) {
+    std::string runId;
+    {
+        std::lock_guard<std::mutex> lock(job->mtx);
+        runId = job->runId;
+    }
+    if (runId.empty()) return false;
+    pushTurnStatus(*job, "reconnecting", "Reconnecting to the engine\xe2\x80\xa6");
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kReattachBudgetMs);
+    int backoffMs = 250;
+    for (;;) {
+        if (job->stopRequested.load()) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
+        backoffMs = std::min(backoffMs * 2, 5000);
+        std::uint64_t after = 0;
+        {
+            std::lock_guard<std::mutex> lock(job->mtx);
+            after = job->lastTurnSeq;
+        }
+        nlohmann::json reply;
+        std::string attachErr;
+        const bool ok = w.call("agent_turn_attach", {{"run_id", runId}, {"after_seq", after}},
+                               reply, attachErr, kWaitForResponseMs, onEvent);
+        if (!turnTransportLost(ok, reply, attachErr)) {
+            const std::string code = jsonString(reply, "code");
+            const std::string message = jsonString(reply, "message");
+            // The engine restarted, the run ended long ago, or this hostd predates re-attach.
+            if (code == "unknown_run" || code == "not_found" ||
+                message.find("unknown method") != std::string::npos ||
+                attachErr.find("unknown method") != std::string::npos) {
+                err = message.empty() ? attachErr : message;
+                return false;
+            }
+            pushTurnStatus(*job, "reconnected", "Reconnected to the engine");
+            result = std::move(reply);
+            err = std::move(attachErr);
+            return ok || result.is_object();
+        }
+        err = attachErr;
+        if (job->stopRequested.load() || std::chrono::steady_clock::now() >= deadline) return false;
+    }
 }
 
 // A client-side wait expiring is not a provider failure: name it for what it is.
@@ -380,6 +457,14 @@ void consumeAgentJobEvent(const std::shared_ptr<JobState>& job, const nlohmann::
         // before dispatch; never guess, bind, or accept another run's event.
         if (actorBroadcast && (runId.empty() || runId != job->runId)) return;
         if (job->runId.empty() && !runId.empty()) job->runId = std::move(runId);
+        // hostd numbers a turn's events. After a re-attach the replay can overlap what this
+        // job already showed, and a cell broadcast can repeat a turn socket's copy.
+        const auto seq = data.find("turn_seq");
+        if (seq != data.end() && seq->is_number_unsigned()) {
+            const auto n = seq->get<std::uint64_t>();
+            if (n <= job->lastTurnSeq) return;
+            job->lastTurnSeq = n;
+        }
     }
     AgentEvent event;
     const std::string kind = jstr(data, "kind");
@@ -529,6 +614,7 @@ void launchAgentRunV2(WorkerClient& w, std::shared_ptr<JobState> job,
         job->partName.clear();
         job->finalRevision = 0;
         job->runId.clear();
+        job->lastTurnSeq = 0;
         job->convId = convId;
         job->docKey = docKey;
         job->runDocId = docId;
@@ -562,8 +648,19 @@ void launchAgentRunV2(WorkerClient& w, std::shared_ptr<JobState> job,
         WorkerClient::EventFn onEvent = [&job, cell = route.cell](const nlohmann::json& data) {
             consumeAgentJobEvent(job, data, /*mission=*/false, cell);
         };
-        const bool ok =
+        bool ok =
             w.call(route.method, route.params, result, err, agentJobWaitMs(route), onEvent);
+        if (turnTransportLost(ok, result, err)) {
+            nlohmann::json attached;
+            std::string attachErr;
+            if (reattachAgentTurn(w, job, onEvent, attached, attachErr)) {
+                ok = true;
+                result = std::move(attached);
+                err = std::move(attachErr);
+            } else if (!attachErr.empty()) {
+                err += " (reconnect failed: " + attachErr + ")";
+            }
+        }
         if (ok) result = normalizeAgentAdminTurnResult(result, /*mission=*/false);
         // Transport loss (timeout/closed) orphans the daemon-side run: hostd keeps
         // executing — and billing — with no client attached. A user resubmit then
@@ -739,6 +836,7 @@ void launchMissionRun(WorkerClient& w, std::shared_ptr<JobState> job,
         job->partName.clear();
         job->finalRevision = 0;
         job->runId.clear();
+        job->lastTurnSeq = 0;
         job->convId = convId;
         job->docKey = docKey;
         job->runDocId = docId;
@@ -771,8 +869,19 @@ void launchMissionRun(WorkerClient& w, std::shared_ptr<JobState> job,
         WorkerClient::EventFn onEvent = [&job, cell = route.cell](const nlohmann::json& data) {
             consumeAgentJobEvent(job, data, /*mission=*/true, cell);
         };
-        const bool ok =
+        bool ok =
             w.call(route.method, route.params, result, err, agentJobWaitMs(route), onEvent);
+        if (turnTransportLost(ok, result, err)) {
+            nlohmann::json attached;
+            std::string attachErr;
+            if (reattachAgentTurn(w, job, onEvent, attached, attachErr)) {
+                ok = true;
+                result = std::move(attached);
+                err = std::move(attachErr);
+            } else if (!attachErr.empty()) {
+                err += " (reconnect failed: " + attachErr + ")";
+            }
+        }
         if (ok) result = normalizeAgentAdminTurnResult(result, /*mission=*/true);
         std::lock_guard<std::mutex> lk(job->mtx);
         if (!ok) {

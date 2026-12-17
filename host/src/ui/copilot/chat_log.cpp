@@ -5,6 +5,7 @@
 
 #include "copilot_internal.h"
 #include "agent_text.h"
+#include "agent_overview.h"         // the docked Tasks list the plan card defers its checklist to
 #include "image_lightbox.h"       // attachmentImagePreview / openImageLightbox
 #include "inline_image_refs.h"
 #include "util/time_local.h"
@@ -730,7 +731,7 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
     for (const auto& a : m.activity)
         if (a.rowKind == 18) { planInTimeline = true; break; }
     if (!planInTimeline && m.planState.present) {
-        drawPlanSection(m, fonts);
+        drawPlanSection(m, fonts, gChatLogHasTaskDock && agentOverviewShowsTodos(st, m.planState));
     } else if (!planInTimeline && m.plan.present) {
         // Lazy normalize so a PlanInfo-only turn still lights the section.
         m.planState = planStateFromPlanInfo(m.plan);
@@ -822,9 +823,12 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
             if (a.streaming || a.status == "running") rowInProgress = true;
         }
         if (!hasLiveContent && !m.text.empty()) hasLiveContent = true;
+        // Only a batch that renders a form can keep the user waited on: an ask with no
+        // questions draws nothing, and "Waiting for your answers" over no form is a dead end.
         const bool waitingOnUser =
-            std::any_of(m.asks.begin(), m.asks.end(),
-                        [](const AskBatch& b) { return b.status == AskStatus::Pending; });
+            std::any_of(m.asks.begin(), m.asks.end(), [](const AskBatch& b) {
+                return b.status == AskStatus::Pending && askBatchAnswerable(b);
+            });
         const double now = chatNowEpoch();
         const bool quiet = hasLiveContent && !rowInProgress && m.lastEventTs > 0.0 &&
                            now - m.lastEventTs >= kQuietWaitS;
@@ -962,7 +966,22 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
         // is the selectable body. Generic "I stopped before fully finishing (unknown reason)"
         // only survives when both stop fields are truly absent.
         std::string body;
+        // An app-side failure reads as ONE clear message: the humanized headline, else the
+        // turn's own sentence, else the first line of the stop detail. The raw stop fields
+        // (often a traceback) live behind "Error details" only, never pasted into the card.
+        std::string stopFull;
         if (!stopReason.empty() || !errorDetail.empty()) {
+            stopFull = "stopped: " + (stopReason.empty() ? std::string("unknown") : stopReason);
+            if (!errorDetail.empty()) stopFull += "\n" + errorDetail;
+        }
+        const bool systemErr = m.errKind == ERR_SYSTEM;
+        if (systemErr) {
+            body = stripMdMarks(bodyText);
+            if (body.empty() && m.errorHuman.empty() && !stopFull.empty()) {
+                const std::string& src = errorDetail.empty() ? stopFull : errorDetail;
+                body = src.substr(0, std::min(src.find('\n'), (size_t)200));
+            }
+        } else if (!stopReason.empty() || !errorDetail.empty()) {
             body = "stopped: ";
             body += stopReason.empty() ? "unknown" : stopReason;
             // Skip the detail when it IS the headline verbatim — core emits
@@ -1006,7 +1025,8 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
         std::string shown = body.substr(0, cut);
         const bool clipped = cut < body.size();
         if (clipped) shown += "\xe2\x80\xa6";
-        const std::string& fullErr = !m.errorFull.empty() ? m.errorFull : body;
+        const std::string& fullErr = !m.errorFull.empty() ? m.errorFull
+                                   : (systemErr && !stopFull.empty()) ? stopFull : body;
         const bool haveFull = !fullErr.empty() && (clipped || fullErr != shown);
 
         if (!shown.empty() || !m.errorHuman.empty()) {
@@ -1103,10 +1123,21 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
 // docked Copilot and the AI workspace (copilot.h), so a blank session reads the same in both.
 // Without it the composer's grey placeholder is the only affordance and the log reads as a
 // broken blank panel. Forwards to the app-wide kit painter.
+//
+// The log sticks to its bottom, so an empty state taller than the log used to scroll its own
+// icon off the top. It is centred in the room the log has (measured from the last frame), and
+// drops its icon when even the text alone barely fits.
 void chatDrawEmptyState() {
-    ui::kit::emptyState("ai_panel", "Start a new session",
-                        "Ask about this model, or describe what to build \xe2\x80\x94 the agent "
-                        "plans, models and verifies it.");
+    static float s_fullH = 0.0f;   // last measured height with the icon
+    const float room = ImGui::GetContentRegionAvail().y;
+    const bool withIcon = s_fullH <= 0.0f || room >= s_fullH;
+    if (withIcon && s_fullH > 0.0f)
+        ImGui::Dummy(ImVec2(0.0f, std::floor((room - s_fullH) * 0.4f)));
+    const float y0 = ImGui::GetCursorPosY();
+    ui::kit::emptyState(withIcon ? "ai_panel" : nullptr, "Start a new session",
+                        "Ask about this model, or describe what to build. The agent plans, "
+                        "models and verifies it.");
+    if (withIcon) s_fullH = ImGui::GetCursorPosY() - y0;
 }
 
 namespace {
@@ -1431,11 +1462,16 @@ void chatDrawJumpToLatest(const char* regionId) {
         return;
     }
     // This is a normal parent item AFTER EndChild, entirely outside the log's hit-test rectangle.
-    // A full-width action also stays reachable in the minimum-width Copilot column.
+    // A compact centred pill, not a full-width bar: it is a navigation aid, and a column-wide
+    // button read as the panel's primary action. It never grows past the column.
     ImGui::PushID(regionId ? regionId : "chat");
+    const float avail = std::max(ImGui::GetContentRegionAvail().x, ui::metrics::stroke(1.0f));
+    const float want = ImGui::CalcTextSize("Jump to latest").x +
+                       ImGui::GetStyle().FramePadding.x * 2.0f + ui::metrics::px(16.0f);
+    const float w = std::min(avail, want);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - w) * 0.5f);
     if (ui::kit::secondaryButton("Jump to latest###chat_jump_latest", true, nullptr,
-                                ImVec2(std::max(ImGui::GetContentRegionAvail().x,
-                                               ui::metrics::stroke(1.0f)), height)))
+                                ImVec2(w, height)))
         chatLogJumpToBottom(regionId);
     ImGui::PopID();
 }

@@ -345,13 +345,15 @@ IpcConn connectTo(const std::string& /*path*/, std::string& err,
         }
         std::lock_guard<std::mutex> lk(st->mu);
         if (!st->open) {
-            err = "connect " + url + ": websocket open timed out or failed";
+            // Shown on the engine chip while the client keeps retrying: it describes the
+            // retry, not a verdict (the URL stays for diagnosis).
+            err = "Reconnecting to the engine\xe2\x80\xa6 (" + url + " did not answer yet)";
             // unlock via guard end then destroy
         }
     }
     if (!st->open) {
         destroySocket(*st);
-        if (err.empty()) err = "connect " + url + ": websocket open timed out or failed";
+        if (err.empty()) err = "Reconnecting to the engine\xe2\x80\xa6 (" + url + " did not answer yet)";
         return IpcConn();
     }
 

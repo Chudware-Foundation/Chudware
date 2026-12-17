@@ -13,11 +13,21 @@
 #pragma once
 
 struct AppState;
+struct PlanState;
 
 namespace ui {
 
 // Draws nothing (zero height) when the viewed conversation has neither sub-agents nor an open
 // todo list. `width` is the block's width in px (the composer column's content width).
 void drawAgentOverview(AppState& st, float width);
+
+// True while the docked block shows `plan`'s todo list (it is the newest plan with real items in
+// the viewed transcript, and the run is live or the list still has open items). The inline plan
+// card then leaves the checklist to the dock instead of listing the same tasks twice.
+bool agentOverviewShowsTodos(const AppState& st, const PlanState& plan);
+
+// Set by a chat surface while it draws its log when the docked block sits under that log (the
+// Copilot column); the AI workspace's log has no dock and keeps the full plan card.
+extern bool gChatLogHasTaskDock;
 
 }  // namespace ui
