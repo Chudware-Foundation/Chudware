@@ -10748,6 +10748,53 @@ TEST_CASE("rooted baked imports retain relative provenance and reopen warm") {
     }
 }
 
+// Live 2026-12-17 (web demo cell): every autosave of an assembly saved under drone_v2/
+// failed with "native reference must be workspace-relative": the snapshot goes to the
+// daemon's private directory, outside the workspace, and its component references were
+// rebased onto it. It keeps the authored references and reopens bound to the original.
+TEST_CASE("rooted assembly recovery snapshots outside the workspace keep their references") {
+    using namespace chudware::doc;
+    DocumentRootPolicyFixture fixture;
+    const auto folder = fixture.root / "drone_v2";
+    std::filesystem::create_directories(folder);
+    REQUIRE(BRepTools::Write(BRepPrimAPI_MakeBox(4.0, 5.0, 6.0).Shape(),
+                            (folder / "arm.brep").string().c_str()));
+    const std::string assembly = doc_new("assembly", "Drone").at("doc_id");
+    const auto original = folder / "drone.step+";
+    doc_save(assembly, original.string());
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", "arm.brep"}}}, {"fixed", true}},
+    }), false);
+    doc_save(assembly, original.string());
+    CHECK(stepplus_open(original.string()).doc.at("components")[0].at("source").at("path") ==
+          "arm.brep");
+    doc_apply_ops(assembly, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", "arm.brep"}}}},
+    }), false);
+
+    const auto autosave = fixture.dir / "state" / "hostd_autosave" / "snapshot.step+";
+    std::filesystem::create_directories(autosave.parent_path());
+    const json snapshot = doc_save(assembly, autosave.string(), /*preserve_path=*/true);
+    CHECK(snapshot.at("cache").at("skipped_reason") == "outside_workspace");
+    const json stored = stepplus_open(autosave.string()).doc;
+    REQUIRE(stored.at("components").size() == 2);
+    for (const json& component : stored.at("components"))
+        CHECK(component.at("source").at("path") == "arm.brep");
+    REQUIRE(doc_close(assembly));
+
+    const json recovered = doc_open(autosave.string(), false, /*detach_path=*/true,
+                                    /*recovered=*/true, false, original.string());
+    const std::string id = recovered.at("doc_id");
+    const json tree = doc_tree(id);
+    REQUIRE(tree.at("tree").at("components").size() == 2);
+    const json rebuilt = doc_apply_ops(id, -1, json::array(), false);
+    CHECK(rebuilt.at("rebuild").at("converged") == true);
+    REQUIRE(rebuilt.at("rebuild").at("components").size() == 2);
+    for (const json& status : rebuilt.at("rebuild").at("components"))
+        CHECK(status.value("ok", false));
+    REQUIRE(doc_close(id));
+}
+
 TEST_CASE("rooted native ops reject unsafe references atomically before storing them") {
     using namespace chudware::doc;
     DocumentRootPolicyFixture fixture;

@@ -24875,13 +24875,21 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json saved_doc = snapshot.doc;
     const std::string old_base = snapshot.is_assembly() ? component_source_base(snapshot) : std::string();
     json recovery_source_revisions = json::array();
+    // A rooted (hosted cell) snapshot written outside the workspace, in the daemon's private
+    // autosave directory, cannot hold workspace references relative to itself: it keeps the
+    // authored references, and recovery reopens it bound to the original path, whose folder
+    // they are relative to. Its build caches are keyed to the snapshot's folder, so they are
+    // not written; recovery solves again.
+    const auto target_dir = std::filesystem::absolute(std::filesystem::u8path(target)).parent_path();
+    const bool keep_authored_refs = snapshot.is_assembly() && native_policy::rooted() &&
+                                    !native_policy::inside_root(native_policy::path_utf8(target_dir));
     if (snapshot.is_assembly()) {
         // Recovery files move between tiers; references must not depend on the
         // transient snapshot directory.
-        if (native_policy::rooted())
-            rebase_component_paths(saved_doc, std::filesystem::u8path(old_base),
-                                   std::filesystem::absolute(std::filesystem::u8path(target)).parent_path());
-        else
+        if (native_policy::rooted()) {
+            if (!keep_authored_refs)
+                rebase_component_paths(saved_doc, std::filesystem::u8path(old_base), target_dir);
+        } else
             absolutize_component_paths(saved_doc, std::filesystem::u8path(old_base));
         const auto captured = AssemblySourceScope::current();
         if (captured) {
@@ -24898,6 +24906,10 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     if (empty_geometry && !current_build) {
         cache_diag["skipped_reason"] = "empty_geometry";
+    } else if (keep_authored_refs) {
+        for (const char* name : kBuildStateCaches) snapshot.extra_entries.erase(name);
+        snapshot.extra_entries.erase("geometry.step");
+        cache_diag["skipped_reason"] = "outside_workspace";
     } else if (!snapshot.is_assembly() ||
         (snapshot.asm_result && snapshot.cache_trust != "unverified" &&
          asm_live_fingerprints_match(snapshot.doc, old_base, snapshot.asm_sources))) {
