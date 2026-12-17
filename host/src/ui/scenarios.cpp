@@ -17672,7 +17672,7 @@ void copilotUiTick(AppState& st) {
     }
     if (!P.want || P.done) return;
     ui::audit::observedItems();
-    if (pipingNow() - P.started > 180) {
+    if (pipingNow() - P.started > 360) {
         cpuiCheck("timeout", false, {{"step", P.step}, {"items", ui::audit::observedItems()},
                                      {"windows", ui::audit::observedWindows()}}); return;
     }
@@ -17923,7 +17923,97 @@ void copilotUiTick(AppState& st) {
                 st.chat.empty() && ui::composerText(st).empty() && st.pendingInlineImagePaths.empty(),
                 {{"previous", P.originalConv}, {"active", st.activeConvId()}})) return;
         next(46); break;
-    case 46:
+    // ---- composer model picker / effort menu: one click opens, Esc closes, a click back
+    // into the box focuses it and keeps the keystrokes (live web demo, 2026-12-16).
+    case 46: {
+        // Demo-lane shaped rows (Claude first, then free models); synthetic, no network.
+        std::vector<ui::BridgeModelMeta> models;
+        auto add = [&](const char* provider, const char* id, const char* name) {
+            ui::BridgeModelMeta m;
+            m.provider = provider; m.id = id; m.name = name;
+            m.reasoningEffortsKnown = true;
+            m.reasoningEfforts = {"low", "medium", "high", "xhigh", "max"};
+            m.visionKnown = true; m.vision = true;
+            models.push_back(std::move(m));
+        };
+        add("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5");
+        add("anthropic", "claude-opus-5-5", "Claude Opus 5.5");
+        add("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5");
+        add("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra");
+        add("openrouter", "google/gemma-4-31b-it:free", "Gemma 4 31B");
+        ui::setModelSettingsScenarioCatalog(st, std::move(models));
+        st.signedInBridgeProviders = {"anthropic", "nvidia", "openrouter"};
+        st.settings.composerFollowRoles = false;
+        st.settings.ompProvider = "anthropic";
+        std::snprintf(st.settings.model, sizeof(st.settings.model), "%s", "claude-sonnet-5-5");
+        ui::composerSetText(st, std::string());
+        next(47, 10); break;
+    }
+    case 47:
+        if (cpuiClick("##model")) next(48, 6); break;
+    case 48:
+        if (!cpuiCheck("model_picker_opens_on_one_click", shotItem("##modelsearch") != nullptr,
+                       nlohmann::json::object())) return;
+        if (!cpuiCheck("model_picker_lists_catalog_rows", shotItem("Claude Opus 5.5", false) != nullptr,
+                       ui::audit::observedItems())) return;
+        cpuiAudit("12_model_picker"); next(49); break;
+    case 49:
+        if (P.input.key(ImGuiKey_Escape)) next(50, 6); break;
+    case 50:
+        if (!cpuiCheck("escape_closes_model_picker", shotItem("##modelsearch", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(51); break;
+    case 51: {
+        // Picker just closed: ONE click into the composer box focuses it and keeps keystrokes.
+        if (P.input.phase > 0) { if (P.input.click(P.input.point)) next(52, 2); break; }
+        const nlohmann::json* prompt = nullptr;
+        for (const auto& item : ui::audit::observedItems())
+            if (item.value("label", "").find("##aiprompt") == 0 && item.value("visible", false)) { prompt = &item; break; }
+        if (!prompt) return;
+        if (P.input.click(shotPoint(*prompt))) next(52, 2);
+        break;
+    }
+    case 52:
+        io.AddInputCharactersUTF8("hello"); next(53); break;
+    case 53:
+        if (!cpuiCheck("first_click_after_picker_focuses_composer", ui::composerText(st) == "hello",
+                       {{"text", ui::composerText(st)}})) return;
+        next(54); break;
+    case 54:
+        if (cpuiClick("##model")) next(55, 6); break;
+    case 55:
+        if (!cpuiCheck("model_picker_reopens_on_one_click", shotItem("##modelsearch") != nullptr,
+                       nlohmann::json::object())) return;
+        next(550); break;
+    case 550:
+        // Outside the picker (the drop-up covers the box itself in a short window).
+        if (cpuiClick("##hdr_chat")) next(551, 6); break;
+    case 551:
+        if (!cpuiCheck("outside_click_closes_model_picker", shotItem("##modelsearch", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(56); break;
+    case 56: {
+        const nlohmann::json* model = shotItem("##model");
+        if (!model && P.input.phase == 0) return;
+        const std::string window = model ? (*model)["window"].get<std::string>() : std::string();
+        if (P.input.phase > 0) { if (P.input.click(P.input.point)) next(57, 6); break; }
+        const nlohmann::json* effort = shotItem("Medium", true, window.c_str());
+        if (!effort) effort = shotItem("Default", true, window.c_str());
+        if (!cpuiCheck("effort_control_present", effort != nullptr, ui::audit::observedItems())) return;
+        if (P.input.click(shotPoint(*effort))) next(57, 6);
+        break;
+    }
+    case 57:
+        if (!cpuiCheck("effort_menu_opens_on_one_click", shotItem("Extra high") != nullptr,
+                       nlohmann::json::object())) return;
+        cpuiAudit("13_effort_menu"); next(58); break;
+    case 58:
+        if (P.input.key(ImGuiKey_Escape)) next(59, 6); break;
+    case 59:
+        if (!cpuiCheck("escape_closes_effort_menu", shotItem("Extra high", false) == nullptr,
+                       nlohmann::json::object())) return;
+        next(60); break;
+    case 60:
         P.report["ok"] = true; P.done = true; P.capture = P.dir + "/final.png"; break;
     }
 }
