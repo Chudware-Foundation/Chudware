@@ -404,8 +404,8 @@ static bool drawManagerTabButton(const char* id,
         const float ph = fsz + 2.0f * S, pw = std::max(ph, ts.x + 6.0f * S);
         const ImVec2 b(p1.x - 1.0f * S, p0.y - 2.0f * S + ph), a(b.x - pw, p0.y - 2.0f * S);
         dl->AddRectFilled(a, b, ui::Palette::toU32(pal.statusWarn), ph * 0.5f);
-        dl->AddText(font, fsz, ImVec2(a.x + (pw - ts.x) * 0.5f, a.y + (ph - ts.y) * 0.5f),
-                    IM_COL32(255, 255, 255, 255), num);
+        ui::kit::inkCenteredText(dl, font, fsz, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f),
+                                 IM_COL32(255, 255, 255, 255), num);
     }
 
     if (hovered) ImGui::SetTooltip("%s", tip);

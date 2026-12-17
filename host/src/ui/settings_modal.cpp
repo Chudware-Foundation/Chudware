@@ -4089,7 +4089,8 @@ static bool drawThinkingChoice(const char* id, const std::string& provider,
     const bool supported = known && std::find(meta->reasoningEfforts.begin(),
                                               meta->reasoningEfforts.end(), effort)
                                       != meta->reasoningEfforts.end();
-    std::string preview = isDefault ? autoLabel : effort;
+    // Same words as the composer's thinking dial ("Extra high", not the wire id "xhigh").
+    std::string preview = isDefault ? autoLabel : ui::reasoningEffortLabel(effort);
     if (!isDefault && !supported) preview += known ? " (unsupported)" : " (unknown)";
     bool changed = false;
     ImGui::SetNextItemWidth(width);
@@ -4103,7 +4104,7 @@ static bool drawThinkingChoice(const char* id, const std::string& provider,
         if (known) {
             for (const auto& level : meta->reasoningEfforts) {
                 const bool selected = effort == level;
-                if (settingsPopupRowSelectable(level.c_str(), selected)) {
+                if (settingsPopupRowSelectable(ui::reasoningEffortLabel(level), selected)) {
                     effort = level;
                     changed = true;
                 }
@@ -4202,8 +4203,16 @@ static void drawModelSizePicker(AppState& st, const char* key, bool ro,
 }
 
 // The model whose reasoning ladder a tier's effort picker offers: the tier's pinned model, or,
-// while it follows the chat model, the chat assignment's pin. Unknown when neither is pinned.
-static void tierEffortModel(const RoleAssign& shown, std::string& provider, std::string& model) {
+// while it follows the chat model, the chat assignment's pin, or — when the chat assignment
+// itself follows the composer — the model picked in the composer. Without that last step a
+// default setup offered no thinking levels at all.
+static void tierEffortModel(const AppState& st, const RoleAssign& shown, std::string& provider,
+                            std::string& model) {
+    if (shown.mode == RoleMode::Default && s_roles.chat.mode == RoleMode::Default) {
+        provider = st.settings.ompProvider;
+        model = st.settings.model;
+        return;
+    }
     const RoleAssign* pinned = shown.mode == RoleMode::Fixed ? &shown
         : shown.mode == RoleMode::Default && s_roles.chat.mode == RoleMode::Fixed ? &s_roles.chat
         : nullptr;
@@ -4217,7 +4226,7 @@ static void tierEffortModel(const RoleAssign& shown, std::string& provider, std:
 static void drawModelSizeThinking(AppState& st, const char* key, bool ro, float width = -1.0f) {
     const RoleAssign shown = shownSizeAssign(key);
     std::string provider, model;
-    tierEffortModel(shown, provider, model);
+    tierEffortModel(st, shown, provider, model);
     RoleAssign next = shown;
     if (ro) ImGui::BeginDisabled();
     if (drawThinkingChoice("##size_think", provider, model, next.thinking, "Auto", width))
@@ -4433,7 +4442,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
             // a role on its tier takes the tier's effort (set above), so it has none of its own.
             std::string effortProvider = a.provider, effortModel = a.model;
             if (a.mode == RoleMode::Size)
-                tierEffortModel(shownSizeAssign(a.size.c_str()), effortProvider, effortModel);
+                tierEffortModel(st, shownSizeAssign(a.size.c_str()), effortProvider, effortModel);
             const bool hasEffort = a.mode == RoleMode::Fixed || a.mode == RoleMode::Size;
             if (rowRo || !hasEffort) ImGui::BeginDisabled();
             RoleAssign next = a;
@@ -6799,6 +6808,7 @@ const SettingsEntry kSettingsEntries[] = {
     { "Seek-CAD split",           "AI \xc2\xb7 Models", SettingsAiVisionRouting },
     // AI > Behavior
     { "Behavior",                 "AI \xc2\xb7 Behavior", SettingsAiBehavior },
+    { "Session settings",         "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Session knobs",            "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Harness",                  "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Run behavior",             "AI \xc2\xb7 Behavior", SettingsAiBehavior },
@@ -9084,8 +9094,8 @@ static void drawAiModelsEditors(AppState& st, float sc) {
 
 static void drawAiBehaviorTab(AppState& st, float sc) {
     aiAnchor("run_preferences");
-    settingsGlassSectionBegin("##ai_harness_session", "Session knobs", 0.0f, /*first=*/true);
-    dimText("Same knobs as Copilot -> Quick settings. Advanced adds the run preferences and "
+    settingsGlassSectionBegin("##ai_harness_session", "Session settings", 0.0f, /*first=*/true);
+    dimText("The same controls as Copilot > Quick settings. Advanced adds the run preferences and "
             "the chat display options.");
     ImGui::Dummy(ImVec2(0, 4.0f * sc));
     if (drawHarnessSessionKnobs(st, sc)) saveSettings(st.settings);
@@ -9119,7 +9129,7 @@ static void drawAiContextEditors(AppState& st, float sc) {
 }
 
 static void drawAiMemoryTab(AppState& st, float sc) {
-    settingsGlassSectionBegin("##ai_memory", "Memory & Learning", 0.0f, /*first=*/true);
+    settingsGlassSectionBegin("##ai_memory", "Memory & learning", 0.0f, /*first=*/true);
     drawMemorySection(st, sc);
     settingsGlassSectionEnd();
 }

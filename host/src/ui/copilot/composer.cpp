@@ -450,21 +450,25 @@ static bool startupComposerMetadataReady(const AppState& st) {
 // Composer pins are sent only for a manually selected model. Following assignments omits
 // them on ordinary online turns so the worker can resolve the configured chat role.
 // Use only the exact selected model's authoritative effort metadata.
+const char* reasoningEffortLabel(const std::string& id) {
+    // Catalog values are wire ids ("xhigh"); the controls show words. Unknown ids show as sent.
+    static const std::pair<const char*, const char*> kLabels[] = {
+        {"off", "Off"}, {"none", "None"}, {"minimal", "Minimal"}, {"low", "Low"},
+        {"medium", "Medium"}, {"high", "High"}, {"xhigh", "Extra high"}, {"max", "Max"}};
+    for (const auto& [wire, label] : kLabels)
+        if (id == wire) return label;
+    return id.c_str();
+}
+
 static int composerEffortLadder(const Settings& s, const char** outLabels,
                                 const char** outValues, int maxN) {
     if (s.ompProvider.empty()) return 0;
     const ui::BridgeModelMeta* model = ui::bridgeModelMeta(s.ompProvider, s.model);
     if (!model || !model->reasoningEffortsKnown) return 0;
-    // Catalog values are wire ids ("xhigh"); the control shows words. Unknown ids show as sent.
-    static const std::pair<const char*, const char*> kLabels[] = {
-        {"off", "Off"}, {"none", "None"}, {"minimal", "Minimal"}, {"low", "Low"},
-        {"medium", "Medium"}, {"high", "High"}, {"xhigh", "Extra high"}, {"max", "Max"}};
     int n = 0;
     for (const auto& effort : model->reasoningEfforts) {
         if (n >= maxN) break;
-        outLabels[n] = effort.c_str();
-        for (const auto& [id, label] : kLabels)
-            if (effort == id) { outLabels[n] = label; break; }
+        outLabels[n] = reasoningEffortLabel(effort);
         outValues[n++] = effort.c_str();
     }
     return n;
@@ -2520,7 +2524,7 @@ static std::string composerProviderLogoId(const Settings& s) {
 //   3. shortModelName, then the raw id.
 // Never carries the provider — the brand mark says that.
 static std::string composerModelName(const Settings& s) {
-    if (!s.model[0]) return "default";
+    if (!s.model[0]) return "Default model";
     if (!s.ompProvider.empty())
         if (const ui::BridgeModelMeta* m = ui::bridgeModelMeta(s.ompProvider, s.model))
             if (!m->name.empty()) return m->name;
@@ -2580,6 +2584,41 @@ static void pollComposerAssignment(AppState& st) {
         }
         v.valid = v.mode == "default" || v.mode == "auto" || v.mode == "fixed";
     });
+}
+
+// Display label for a provider: the OMP provider's name when the model is online, else the CAD
+// slot refined by its endpoint (the shared cloud slot names the real service).
+static std::string providerDisplayName(const Settings& s, const std::string& ompProvider) {
+    if (ompProvider.empty()) return providerLabelForEndpoint(s.provider, s.baseUrl);
+    const std::string label = categoryLabel(ompProvider);
+    return label == "Cloud API" ? ompProvider : label;
+}
+
+// A fixed assignment's model id resolved to the catalog's display name, like the picker shows it.
+static std::string assignedModelName(const std::string& provider, const std::string& model) {
+    if (const BridgeModelMeta* m = bridgeModelMeta(provider, model))
+        if (!m->name.empty()) return m->name;
+    const std::string shortId = shortModelName(model);
+    return shortId.empty() ? model : shortId;
+}
+
+ChatModelSummary chatModelSummary(const AppState& st) {
+    const Settings& s = st.settings;
+    ChatModelSummary out;
+    out.provider = providerDisplayName(s, s.ompProvider);
+    out.model = composerModelName(s);
+    if (!s.composerFollowRoles) return out;
+    const auto& a = s_composerAssignment;
+    out.assigned = true;
+    if (!a.valid) return out;   // not read yet: the picked model is the best available answer
+    if (a.mode == "fixed") {
+        out.provider = providerDisplayName(s, a.provider);
+        out.model = assignedModelName(a.provider, a.model);
+    } else if (a.mode == "auto") {
+        out.provider.clear();
+        out.model = "Auto";
+    }
+    return out;
 }
 
 // ---- composer gauges ---------------------------------------------------------------------
@@ -2805,12 +2844,12 @@ static CtxMeterUsage contextMeterUsage(const AppState& st) {
 // The meter's readout string + whether a ring is meaningful, shared by drawContextMeter() and
 // measureContextMeter() so the reserved width can never disagree with the drawn one. Four honest
 // states, none of which ever prints a zero denominator or a fabricated figure:
-//   measured, win > 0  -> "12k/200k" with a filled fraction ring
-//   estimated, win > 0 -> "~8k/200k" — the tilde is the on-screen mark that this came from
+//   measured, win > 0  -> "ctx 12k/200k" with a filled fraction ring
+//   estimated, win > 0 -> "ctx ~8k/200k" — the tilde is the on-screen mark that this came from
 //                         counting the transcript, not from the provider. ASCII deliberately:
 //                         U+2248 is NOT in the UI font's glyph ranges and rendered as a literal
 //                         "?", which turned the estimate into a broken-looking "?978/262k".
-//   empty transcript   -> "\xe2\x80\x94/200k": nothing measured AND nothing to count, so the
+//   empty transcript   -> "ctx \xe2\x80\x94/200k": nothing measured AND nothing to count, so the
 //                         numerator is an em dash and the ring sits empty — a pure capacity hint
 //   win == 0           -> "ctx N" with no ring when usage is known, otherwise "ctx \xe2\x80\x94":
 //                         an unknown capacity cannot produce a fraction
@@ -2829,12 +2868,14 @@ static CtxMeterText contextMeterText(const AppState& st) {
                       : u.tokens <= 0 ? std::string("\xe2\x80\x94")
                       : u.estimate ? "~" + fmtTokens(u.tokens)
                                    : fmtTokens(u.tokens);
-    if (win.tokens <= 0 || !win.known) return {num, false};
-    return {num + "/" + fmtTokens(win.tokens), true};
+    // One wording in every state: the "ctx" tag always leads, so the readout never flips between
+    // "ctx ~26k" and a bare "~26k/200k" as the window becomes known or the ring finds room.
+    if (win.tokens <= 0 || !win.known) return {"ctx " + num, false};
+    return {"ctx " + num + "/" + fmtTokens(win.tokens), true};
 }
 
-// Context-window gauge for the composer prelude row: a fraction ring + "N/M" readout (compact
-// "ctx N/M" with no ring when the pane is too narrow, or when the window itself is unknown).
+// Context-window gauge for the composer prelude row: a fraction ring + "ctx N/M" readout (the
+// readout alone when the pane is too narrow, or when the window itself is unknown).
 // Drawn at the current cursor; advances it.
 // Moved here from the footer chips, where it was pinned to the pane bottom against the status bar.
 static void drawContextMeter(AppState& st, float roomForMeter) {
@@ -2858,11 +2899,8 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
     const float gap = ui::metrics::px(5), ringAdv = gaugeRingAdvance();
     const CtxMeterText txt = contextMeterText(st);
     const std::string& full = txt.full;
-    // The ringless form only earns its "ctx" tag when the WINDOW is unknown ("ctx —" would
-    // otherwise be a bare em dash). Dropping the ring for lack of ROOM must never swap in a
-    // WIDER string than the one that did not fit — that is what pushed "23k/262k" past the
-    // column's right edge and clipped the trailing glyph.
-    const std::string lean = txt.ringOk ? full : ("ctx " + full);
+    // Dropping the ring for lack of ROOM never swaps in a different (wider) string than the one
+    // that did not fit — that is what once pushed the readout past the column's right edge.
     const float fh = ImGui::GetFrameHeight();
     // Ring + readout only when the window is known AND there is room for both; uses the SAME
     // roomForMeter the caller passed to measureContextMeter() so the width it reserved and the
@@ -2892,7 +2930,7 @@ static void drawContextMeter(AppState& st, float roomForMeter) {
         ImGui::SameLine(0, gap);
     }
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(showRing ? full.c_str() : lean.c_str());
+    ImGui::TextUnformatted(full.c_str());
     ImGui::PopStyleColor();
     ImGui::EndGroup();
     if (ImGui::IsItemHovered()) {
@@ -2997,7 +3035,7 @@ static float measureContextMeter(AppState& st, float roomForMeter) {
     const CtxMeterText txt = contextMeterText(st);
     const float fullTw = ImGui::CalcTextSize(txt.full.c_str()).x;
     if (txt.ringOk && roomForMeter >= ringAdv + gap + fullTw) return ringAdv + gap + fullTw;
-    return txt.ringOk ? fullTw : ImGui::CalcTextSize(("ctx " + txt.full).c_str()).x;
+    return fullTw;
 }
 
 // Provider rate-limit gauges for the prelude row: one ring per usage window the ACTIVE
@@ -3284,11 +3322,9 @@ static void drawComposerPrelude(AppState& st, bool busy) {
         const float clusterW = usageW > 0.0f ? usageW + clusterGap + meterW : meterW;
         const float meterLeftScreen = rowRightScreen - clusterW;
         if (showBusyMark) {
-            const float midScreen = (tmx.x + meterLeftScreen) * 0.5f;
-            float markScreenX = midScreen - segH * 0.5f;
-            // Keep clear of the mode chip; fall back if the row is narrow.
-            if (markScreenX < tmx.x + 4.0f * sc)
-                markScreenX = tmx.x + 8.0f * sc;
+            // Beside the mode chip it belongs to (the run it reports is that mode's), not
+            // floating midway across the row where it read as a stray, off-centre logo.
+            float markScreenX = tmx.x + ui::metrics::px(8);
             if (markScreenX + segH > meterLeftScreen - 4.0f * sc)
                 markScreenX = ImMax(tmx.x + 4.0f * sc, meterLeftScreen - segH - 4.0f * sc);
             ImGui::SameLine(0, 0.0f);
@@ -3428,18 +3464,17 @@ static void drawComposerToolbar(AppState& st, bool busy, bool embedded = false) 
     std::string modelDetail = (s.ompProvider.empty() ? std::string("Provider unavailable") : s.ompProvider) +
                               " \xc2\xb7 " + (s.model[0] ? s.model : "default");
     if (followsRoles) {
+        // Same resolution as the status bar (chatModelSummary), so both name the model that runs.
+        const ChatModelSummary sum = chatModelSummary(st);
+        modelText = sum.model;
         if (!assignment.valid) {
-            modelText = "Assigned model";
-            modelDetail = "Model assignments unavailable or loading.";
+            modelDetail = "Model assignments are loading; showing the picked model.";
         } else if (assignment.mode == "fixed") {
-            modelText = "Assigned \xc2\xb7 " + assignment.model;
-            modelDetail = "Assigned: " + assignment.provider + " \xc2\xb7 " + assignment.model;
+            modelDetail = "Chat assignment: " + sum.provider + " \xc2\xb7 " + assignment.model;
         } else if (assignment.mode == "default") {
-            modelText = "Assigned \xc2\xb7 " + modelText;
-            modelDetail = "Assignment follows chat model: " + modelDetail;
+            modelDetail = "Chat assignment follows the picked model: " + modelDetail;
         } else {
-            modelText = "Assigned \xc2\xb7 Auto";
-            modelDetail = "Assignment selects a model automatically for each turn.";
+            modelDetail = "Chat assignment picks a model automatically for each turn.";
         }
     }
     {

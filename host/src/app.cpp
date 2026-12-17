@@ -48,8 +48,10 @@ inline void wasmBootReady() {
 }
 #define WASM_BOOT_LOG(...)                                                     \
   do {                                                                         \
-    std::fprintf(stderr, __VA_ARGS__);                                         \
-    std::fflush(stderr);                                                       \
+    /* boot progress is informational: stdout is console.log, stderr      */ \
+    /* would be console.error                                             */ \
+    std::fprintf(stdout, __VA_ARGS__);                                         \
+    std::fflush(stdout);                                                       \
     char _wb[256];                                                             \
     std::snprintf(_wb, sizeof(_wb), __VA_ARGS__);                              \
     /* strip trailing newline for DOM */                                       \
@@ -4544,7 +4546,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // connect to hostd and loses; sockPath_ is set for the rest of the
     // session the instant that connect resolves, so this exact string can
     // never recur later. A genuine ongoing outage produces a DIFFERENT,
-    // longer message ("...(reconnect failed: <reason>)") that this
+    // longer message ("Reconnecting to the engine... (<url> ...)") that this
     // intentionally does NOT match, so real connectivity problems still
     // toast.
     (void)method;
@@ -4556,8 +4558,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     // Stop/steer when hostd is already down is a quiet local finalize — log
     // only, no red Error toast. The model list is a background poll that retries
     // in seconds; on a first start its worker is still unpacking and times out.
+    // A failed agent turn (agent_admin_turn) is reported once, by the turn's own
+    // error card: a second "Worker error" toast for the same failure is noise.
     if (method == "omp_models_list" || method == "agent_cancel" || method == "agent_steer" ||
-        method == "agent_withdraw_steer" || method == "agent_answer") {
+        method == "agent_withdraw_steer" || method == "agent_answer" ||
+        method == "agent_admin_turn") {
       st.addLog("[worker] " + method + ": " + err);
       return;
     }
@@ -6523,6 +6528,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         // The actionable one-liner (error_human) and the WHOLE raw failure text.
         // Both ride onto the assistant ChatMsg: headline + expandable "Error details" body.
         std::string assistantErrHuman, assistantErrFull;
+        // Fallback line for an app-side failure with no humanized headline.
+        static const char *const kAgentAppError =
+            "The agent stopped because of an error in the app, not in your design. "
+            "Open Error details for the full message.";
         int assistantErr = ERR_NONE;
         if (!job.error.empty() && job.errorIsCad) {
           // The CAD script didn't build. That's normal territory for an AI
@@ -6560,7 +6569,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           assistantErrFull = job.stopReason + " — " + job.error;
           assistant = job.error;
         } else if (!job.error.empty()) {
-          setStatus("System error", 2);
+          setStatus("Agent turn failed", 2);
           // Prefer the structured provider detail when present (longer, more
           // actionable).
           std::string full =
@@ -6582,8 +6591,12 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           assistantErrFull = full;
           assistantErrHuman = job.errorHuman;
           st.addLog("[err] " + e);
-          st.toast(ui::ToastLevel::Error,
-                   "System error: " + errSummary(full)); // W1-B
+          // The turn's error card in the chat is THE report of this failure (one clear line,
+          // the raw text behind "Error details"). A toast only when that card is out of sight.
+          if (st.settings.copilotCollapsed)
+            st.toast(ui::ToastLevel::Error,
+                     "The agent turn failed: " +
+                         (job.errorHuman.empty() ? errSummary(full) : job.errorHuman));
           assistantErr = ERR_SYSTEM;
           // A missing Python module means the venv is incomplete — auto-repair
           // once.
@@ -6605,9 +6618,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                         "chat cannot continue. Your design and the chat's history are "
                         "safe: start a new chat to keep working.";
           } else {
-            assistant = "Something went wrong on the app side (your design is "
-                        "fine):\n" +
-                        e;
+            // One plain sentence; the raw failure text lives behind the card's "Error details"
+            // (assistantErrFull) instead of being pasted into the message. A humanized headline
+            // (errorHuman) already says what happened, so the generic line is only a fallback.
+            if (job.errorHuman.empty())
+              assistant = kAgentAppError;
             // Point at Settings only for credential-shaped failures; other
             // errors (connection refused, model missing) carry their own
             // guidance.
@@ -6626,7 +6641,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             for (const char *mark : kAuthMarks) {
               if (demoSession) break;
               if (low.find(mark) != std::string::npos) {
-                assistant += "\n(This looks like an authentication problem - "
+                assistant += std::string(assistant.empty() ? "" : "\n") + "(This looks like an authentication problem - "
                              "set your provider/API key in Settings.)";
                 break;
               }
@@ -6635,7 +6650,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                                                "too many requests"};
             for (const char *mark : kRateMarks) {
               if (low.find(mark) != std::string::npos) {
-                assistant += "\n(The provider is rate-limiting you - wait a "
+                assistant += std::string(assistant.empty() ? "" : "\n") + "(The provider is rate-limiting you - wait a "
                              "moment and resend, or switch to a different model "
                              "in Settings.)";
                 break;
@@ -6646,7 +6661,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
                 "prompt is too long", "too many tokens"};
             for (const char *mark : kContextMarks) {
               if (low.find(mark) != std::string::npos) {
-                assistant += "\n(This turn outgrew the model's context window - "
+                assistant += std::string(assistant.empty() ? "" : "\n") + "(This turn outgrew the model's context window - "
                              "start a new session or trim the attached files / "
                              "history, then try again.)";
                 break;
@@ -6888,6 +6903,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
               active->planApprovePending = false;
               active->planApproveReason.clear();
             }
+            // The streamed run_finished event may have brought the humanized headline: then
+            // the generic fallback line would only restate it, vaguer.
+            if (assistantErr == ERR_SYSTEM && assistant == kAgentAppError &&
+                !active->errorHuman.empty())
+              assistant.clear();
             // Replace (never append) so a streamed waterfall isn't duplicated.
             // Prefer authoritative final text when present; keep streamed text
             // if the job produced no summary (non-v2 / empty assistant). On

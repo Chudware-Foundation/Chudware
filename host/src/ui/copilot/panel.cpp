@@ -3058,7 +3058,9 @@ void drawAIPanel(AppState& st, bool busy, bool canRun) {
             else                            drawSessionsPanel(st, busy);
             ui::kit::popDensity();
         } else {
+            ui::gChatLogHasTaskDock = true;   // the Tasks dock sits under this log
             drawChatLogWindowed(st);   // M19: render-windowed endless scroll-back
+            ui::gChatLogHasTaskDock = false;
             chatLogStickToBottom("copilot.panel");
         }
         if (padR > padL) ImGui::Unindent(padL - padR);  // undo before the scrollbar/window reads
