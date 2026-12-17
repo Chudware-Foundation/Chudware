@@ -7893,19 +7893,37 @@ def _drawing_export_review_block(calls: list, args: dict | None) -> str | None:
 
     last_mutation = -1
     last_review = -1
+    failed_review = None
     for index, call in enumerate(calls):
-        if not isinstance(call, dict) or not call.get("ok"):
+        if not isinstance(call, dict):
             continue
         cargs = call.get("args")
         cdoc = str(cargs.get("doc_id") or "") if isinstance(cargs, dict) else ""
         if cdoc != target:
             continue
         ctool = call.get("tool")
+        if not call.get("ok"):
+            if ctool == "review_drawing":
+                failed_review = (index, _failed_call_reason(call.get("result")))
+            continue
         if ctool in _DRAWING_REVIEW_MUTATORS:
             last_mutation = index
         elif ctool == "review_drawing":
             last_review = index
     if last_review <= last_mutation:
+        if failed_review is not None and failed_review[0] > last_mutation:
+            # The model did ask for a review; repeating "not reviewed" would send it round
+            # the same failing call. Say what failed and what export needs instead.
+            reason = failed_review[1] or "no reason was returned"
+            return (
+                f"export_drawing blocked for {target}: review_drawing could not render the "
+                f"sheet ({reason}), so its current state has not been visually checked. "
+                "Export needs one successful review_drawing after the last sheet change: "
+                "fix what the review error names (a wrong doc_id must be the "
+                "drawing_doc_id, not the part) and call review_drawing again. If the "
+                "renderer itself is failing, report that to the user instead of exporting "
+                "an unchecked sheet."
+            )
         state = (
             "the drawing changed after its last review"
             if last_review >= 0
@@ -7918,6 +7936,21 @@ def _drawing_export_review_block(calls: list, args: dict | None) -> str | None:
             "without mutating the sheet again."
         )
     return None
+
+
+def _failed_call_reason(result) -> str:
+    """The error text of a failed tool result (a JSON string or mapping), shortened."""
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return result.strip()[:300]
+    if isinstance(result, dict):
+        for key in ("error", "reason", "message", "content"):
+            value = result.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:300]
+    return ""
 
 
 # mega-8 OpVocab: once-per-mission flag so the allowed-ops cheatsheet is injected
