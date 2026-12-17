@@ -478,21 +478,34 @@ struct OwnedHandle {
     bool valid() const { return value && value != INVALID_HANDLE_VALUE; }
 };
 
-// Nobody else can open the file, and it goes with its last handle.
+// Nobody else can open the file, and it goes with its last handle. The file is created by this
+// one open: GetTempFileNameW would create and close it first, and an antivirus scan of that
+// closed file could then hold it and refuse the exclusive reopen.
 int anonymous_temp_file() {
-    wchar_t directory[MAX_PATH + 1], name[MAX_PATH + 1];
+    wchar_t directory[MAX_PATH + 1];
     const DWORD length = ::GetTempPathW(MAX_PATH + 1, directory);
-    if (!length || length > MAX_PATH || !::GetTempFileNameW(directory, L"chw", 0, name)) return -1;
-    const HANDLE file = ::CreateFileW(name, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
-                                      CREATE_ALWAYS,
-                                      FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        ::DeleteFileW(name);
-        return -1;
+    if (!length || length > MAX_PATH) return -1;
+    static std::atomic<unsigned> sequence{0};
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const unsigned long long stamp = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const std::wstring name = std::wstring(directory) + L"chw" +
+                                  std::to_wstring(::GetCurrentProcessId()) + L"-" +
+                                  std::to_wstring(sequence.fetch_add(1)) + L"-" +
+                                  std::to_wstring(stamp) + L".tmp";
+        const HANDLE file = ::CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0,
+                                          nullptr, CREATE_NEW,
+                                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+                                          nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            if (::GetLastError() == ERROR_FILE_EXISTS) continue;
+            return -1;
+        }
+        const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(file), _O_BINARY);
+        if (fd < 0) ::CloseHandle(file);
+        return fd;
     }
-    const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(file), _O_BINARY);
-    if (fd < 0) ::CloseHandle(file);
-    return fd;
+    return -1;
 }
 
 std::filesystem::path worker_executable() {
