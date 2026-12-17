@@ -83,8 +83,9 @@ std::vector<std::array<double, 3>> edge_points(const TopoDS_Edge& e, double defl
     BRepAdaptor_Curve c(e);
     const double f = c.FirstParameter(), l = c.LastParameter();
     defl = std::max(defl, 1e-4);
-    auto take = [&](auto& d) {
-        if (!d.IsDone() || d.NbPoints() < 2) return false;
+    // GCPnts_TangentialDeflection has no IsDone(): it throws on failure instead.
+    auto take = [&](auto& d, bool done) {
+        if (!done || d.NbPoints() < 2) return false;
         for (int i = 1; i <= d.NbPoints(); ++i) {
             const gp_Pnt p = d.Value(i);
             pts.push_back({p.X(), p.Y(), p.Z()});
@@ -94,20 +95,20 @@ std::vector<std::array<double, 3>> edge_points(const TopoDS_Edge& e, double defl
     bool ok = false;
     try {
         GCPnts_UniformDeflection d(c, defl, f, l);
-        ok = take(d);
+        ok = take(d, d.IsDone());
     } catch (const Standard_Failure&) {}
     if (!ok) {
         pts.clear();
         try {
             GCPnts_QuasiUniformDeflection d(c, defl, f, l);
-            ok = take(d);
+            ok = take(d, d.IsDone());
         } catch (const Standard_Failure&) {}
     }
     if (!ok) {
         pts.clear();
         try {
             GCPnts_TangentialDeflection d(c, f, l, 0.05, defl);
-            ok = take(d);
+            ok = take(d, true);
         } catch (const Standard_Failure&) {}
     }
     if (!ok) {
