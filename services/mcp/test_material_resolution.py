@@ -189,3 +189,107 @@ def test_measure_part_says_when_nobody_set_the_material():
     after = _call("measure_part", {"doc_id": doc})
     assert after["mass"]["material"]["density_known"] is True, after
     assert after["mass"]["mass_g"] == pytest.approx(1.07, rel=1e-3), after
+
+
+# --------------------------------------------------- material_unset (placeholder material)
+
+_PLACEHOLDER = {"key": "alu_6061", "default": True}
+
+
+def test_placeholder_material_is_only_the_untouched_template():
+    assert cc._tree_material_placeholder({"material": _PLACEHOLDER})
+    assert not cc._tree_material_placeholder({"material": {"key": "alu_6061"}})
+    assert not cc._tree_material_placeholder(
+        {"material": _PLACEHOLDER, "body_materials": {"b1": {"key": "petg"}}})
+    assert not cc._tree_material_placeholder({"material": _PLACEHOLDER, "components": [{}]})
+    assert not cc._tree_material_placeholder(None)
+
+
+def _native(path: Path, document: dict) -> str:
+    import zipfile
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("document.json", json.dumps(document))
+    return str(path)
+
+
+def test_components_without_material_reads_open_docs_files_and_subassemblies(
+        tmp_path, monkeypatch):
+    plate = str(tmp_path / "plate.step+")  # open in the engine: its live tree wins
+    _native(Path(plate), {"schema": "aicad.part/1", "material": {"key": "petg"}})
+    standoff = _native(tmp_path / "standoff.step+",
+                       {"schema": "aicad.part/1", "material": {"key": "aluminum_6061_t6"}})
+    (tmp_path / "sub").mkdir()
+    motor = _native(tmp_path / "sub" / "motor.step+",
+                    {"schema": "aicad.part/1", "material": _PLACEHOLDER})
+    sub = _native(tmp_path / "arm.step+", {"schema": "aicad.asm/1", "components": [
+        {"id": "k1", "name": "motor", "source": {"path": "sub/motor.step+"}}]})
+    trees = {
+        "asm": {"tree": {"components": [
+            {"id": "k1", "name": "plate", "source": {"path": plate}},
+            {"id": "k2", "name": "standoff", "source": {"path": "standoff.step+"}},
+            {"id": "k3", "name": "standoff", "source": {"path": standoff}},
+            {"id": "k4", "name": "arm", "source": {"path": sub}},
+            {"id": "k5", "name": "hidden", "suppressed": True, "source": {"path": motor}},
+            {"id": "k6", "name": "missing", "source": {"path": str(tmp_path / "nope.step+")}},
+        ]}, "component_source_base": str(tmp_path)},
+        "live-plate": {"tree": {"material": _PLACEHOLDER}},
+    }
+
+    def fake(method, params):
+        if method == "doc_list":
+            return {"docs": [{"doc_id": "live-plate", "path": plate}]}
+        assert method == "doc_tree", method
+        return trees[params["doc_id"]]
+
+    monkeypatch.setattr(cb, "call", fake)
+    unset = cc._components_without_material("asm")
+    assert [u["component"] for u in unset] == ["plate", "motor"], unset
+    text = cc._components_without_material_warning(unset)
+    assert text.startswith("2 component part(s) have no material set: plate, motor")
+    assert "set_material" in text
+
+
+def test_save_warns_when_no_material_was_chosen(monkeypatch):
+    from services.mcp import cad_doc_tools as cdt
+
+    tree = {"material": _PLACEHOLDER}
+    monkeypatch.setattr(cb, "call", lambda method, params: {"tree": tree})
+    assert cdt._material_save_warnings("d") == [f"material_unset: {cc.MATERIAL_UNSET_HINT}"]
+    tree = {"material": {"key": "petg"}}
+    assert cdt._material_save_warnings("d") == []
+    tree = {"components": [{"id": "k1"}]}
+    monkeypatch.setattr(cdt, "_components_without_material",
+                        lambda doc: [{"component": "frame", "path": "x"}])
+    [warning] = cdt._material_save_warnings("d")
+    assert warning.startswith("material_unset: 1 component part(s) have no material set: frame")
+
+
+def test_materials_rule_reaches_every_agent_lane():
+    from services.mcp import server
+    from services.mcp.modelling_notes import CONVENTIONS, MATERIALS
+
+    assert MATERIALS in CONVENTIONS
+    assert MATERIALS in server._LITE_INSTRUCTIONS and MATERIALS in server._FULL_INSTRUCTIONS
+
+
+@needs_engine
+def test_unset_material_is_reported_until_one_is_chosen(tmp_path):
+    doc = _call("new_part", {"name": "material_unset_probe", "fresh": True})["doc_id"]
+    built = _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Solid", "params": {"length": 10, "width": 10, "height": 10}}]})
+    assert built["material_unset"] == cc.MATERIAL_UNSET_HINT, built
+    path = _call("save_part", {"doc_id": doc, "path": str(tmp_path / "probe.step+")})["path"]
+    asm = _call("new_assembly", {"name": "material_unset_asm"})["doc_id"]
+    assert _call("asm_add_component", {"doc_id": asm, "path": path})["ok"]
+    before = _call("measure_part", {"doc_id": asm})
+    [row] = before["mass"]["components_without_material"]
+    assert row["path"] == path, before
+    material = (before["mass"].get("bodies") or [before["mass"]])[0]["material"]
+    assert material["template_default"] is True, before
+    assert any("have no material set" in w for w in before["warnings"]), before
+    assert _call("set_material", {"doc_id": doc, "material": "PETG"})["density_known"]
+    edited = _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Tab", "params": {"length": 4, "width": 4, "height": 14}}]})
+    assert "material_unset" not in edited, edited
+    after = _call("measure_part", {"doc_id": asm})
+    assert "components_without_material" not in after["mass"], after

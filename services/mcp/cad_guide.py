@@ -1772,8 +1772,15 @@ name with only a visual preset changes appearance but NOT the document material.
 user before substituting another grade.
 Inside add_features the op reads `key`, not `material`:
   {"op":"set_material","key":"<material_key>"} or with "id":"b2" for one body.
-measure_part weighs each body with its applied material; FEA tools take their own
-material input. The table below is typical values for early sizing, not a datasheet.
+Give every part you build a material for its function as soon as it has a solid: a new
+part only carries a placeholder 6061, reported as material_unset by add_features, save_part
+and measure_part (on an assembly: components_without_material). The material also sets the
+matching look (aluminium grey, carbon fiber and TPU black, PETG/PLA light), so assemblies
+render true colours. A bought-part stand-in (motor, battery, PCB) gets its dominant material
+or an appearance {"color":[r,g,b]} (PCB green, battery wrap), and its catalog mass in weight
+roll-ups. measure_part weighs each body with its applied material; run_fea_* without
+material= solve with it (the result's interpreted notes name it), so pass material= only to
+compare an alternative. The table below is typical values for early sizing, not a datasheet.
 """
 
 # Topic aliases that resolve to a per-feature cheatsheet file (shared/cheatsheets/<name>.md).

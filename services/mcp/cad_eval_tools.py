@@ -16,6 +16,8 @@ import re
 
 from .cad_common import (
     COMPONENT_KEY_RE,
+    _components_without_material,
+    _components_without_material_warning,
     component_key_refusal,
     CoreError,
     _BBOX_INTENT_RE,
@@ -1733,7 +1735,9 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         differ). An applied material whose registry entry carries no density (visual-only or
         identity-only) is marked `density_known: false` and named in `warnings`: its density
         is a fallback, not material-backed. A part whose material nobody set is weighed as the
-        6061 it starts with and marked `template_default: true`, `density_known: false`.
+        6061 it starts with and marked `template_default: true`, `density_known: false`;
+        on an assembly, `mass.components_without_material` lists the component parts in
+        that state and `warnings` names them.
         density_g_cm3 overrides every body for this readout. It is also accepted as
         density= / density_g_cc= / material_density= / rho=, or as a NAME: material="aluminum"
         resolves its registry density, including density-only and orthotropic records. The
@@ -1868,6 +1872,26 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
                 params["body"] = body_id
             mass = cb.call("eval_mass", params)
             warnings = _mass_warnings(mass)
+            bodies = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)]
+            top_material = mass.get("material") if isinstance(mass.get("material"), dict) else {}
+            if density is None and (top_material.get("source") == "component_material"
+                                    or any(b.get("component") for b in bodies)):
+                # Component bodies carry only their source's material KEY, which reads the
+                # same for a chosen 6061 and the untouched template: check the sources.
+                unset = _components_without_material(d)
+                if unset:
+                    names = {u["component"] for u in unset}
+                    for b in bodies:
+                        material = b.get("material")
+                        if ((b.get("component") or {}).get("name") in names
+                                and isinstance(material, dict)):
+                            material["template_default"] = True
+                            material["density_known"] = False
+                    if not bodies and top_material:
+                        top_material["template_default"] = True
+                        top_material["density_known"] = False
+                    mass["components_without_material"] = unset
+                    warnings.append(_components_without_material_warning(unset))
             mass = _compact_mass_bodies(mass, body_limit, body_offset)
             out = {"ok": True, "doc_id": d, "mass": mass}
             if "volume_mm3" in mass:

@@ -21,6 +21,10 @@ from .tool_registry import context_doc_unless, result_contract
 
 from .cad_common import (
     _CUR,
+    MATERIAL_UNSET_HINT,
+    _components_without_material,
+    _components_without_material_warning,
+    _tree_material_placeholder,
     open_drawings,
     _DOC_ALIASES,
     _PROCESS_DOCS,
@@ -7493,6 +7497,21 @@ def _native_file_error(exc: Exception, action: str) -> str:
                    "code": str(getattr(exc, "code", ""))[:256], "error_detail_omitted": True})
 
 
+def _material_save_warnings(doc_id: str) -> list:
+    """material_unset warnings for a saved part or assembly (never blocks the save)."""
+    try:
+        tree = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("tree")
+    except cb.CoreError as exc:
+        if exc.code == "engine_connection_lost":
+            raise
+        return []
+    if isinstance(tree, dict) and tree.get("components"):
+        unset = _components_without_material(doc_id)
+        return ([f"material_unset: {_components_without_material_warning(unset)}"]
+                if unset else [])
+    return [f"material_unset: {MATERIAL_UNSET_HINT}"] if _tree_material_placeholder(tree) else []
+
+
 def _native_plan_object(pairs: list[tuple[str, Any]]) -> dict:
     """Reject duplicate JSON keys, especially silently overwritten path-map entries."""
     obj = {}
@@ -9331,6 +9350,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         bbox_after, after_hist, physical_count = None, {}, None
                     out["body_count"] = physical_count
                     out["body_count_basis"] = "physical_solids"
+                    if physical_count and _tree_material_placeholder(tree):
+                        out["material_unset"] = MATERIAL_UNSET_HINT
                     cut_ids = (_cut_batch_feature_ids(ops, r.get("id_map") or {})
                                if baseline_current else None)
                     if cut_ids:
@@ -9806,7 +9827,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                   appearance {"color":[r,g,b], "metallic"?:0..1, "roughness"?:0..1}.
         body: "b1", "b2", ... or ordinal; default all bodies.
         measure_part (and the Mass Properties panel) weigh each body with its applied
-        material; FEA calls still take their own material input for the solve.
+        material, and run_fea_* without material= solve with it. Set one on every part you
+        build: a new part only carries a placeholder 6061, which add_features, save_part
+        and measure_part report as material_unset until a material is chosen.
         A name returns density_known (and density_g_cm3 when true). density_known=false
         with a warning means only a look was applied (e.g. "plastic"): mass does not
         reflect that name, so give measure_part density_g_cm3= or name a registry grade.
@@ -10322,6 +10345,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         Saving with an active rollback bar succeeds but reports `rollback.after`,
         `rollback.hidden_features`, and a loud warning listing the unbuilt suffix.
         Restore the full history before presenting it as complete.
+        A part still on the placeholder material (or an assembly with such component parts)
+        saves with a `material_unset: ...` warning: set_material on those parts.
 
         Agent edits are automatically persisted to their native file or project destination.
         The system reports persistence errors and does not silently save unsaved human edits.
@@ -10429,6 +10454,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 res["rollback"] = r["rollback"]
                 res["warning"] = r["warning"]
                 warnings = [r["warning"], *warnings]
+            warnings.extend(_material_save_warnings(d))
             if warnings:
                 res["warnings"] = warnings
             return _dumps(res)

@@ -90,7 +90,7 @@ if __name__ == "__main__":
 
 from mcp.server.fastmcp import FastMCP
 
-from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS
+from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS, MATERIALS
 
 # Profile selects how much scaffolding the server exposes + how prescriptive its instructions
 # are. `full` (default) is the supervised experience tuned for small local models: the long
@@ -404,7 +404,8 @@ _FULL_INSTRUCTIONS = (
         "apply=False, refine=False) previews conservative cleanup, and explicit apply=True "
         "commits it. Refine is opt-in, editable and never flattens history "
         "(cad_guide('model_history')).\n"
-        "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
+        + MATERIALS
+        + "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
         "Explicit delegation settings govern the depth cap; absent a setting, an explicit "
         "request to use subagents can enable delegation for the turn. "
         "Pass the doc_id returned by new_part/new_assembly/import explicitly for "
