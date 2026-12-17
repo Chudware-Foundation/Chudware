@@ -40,6 +40,12 @@ class TestRealTaxonomyFile:
         ids = {n["id"] for n in _all_nodes(doc)}
         assert "fasteners" in ids, "real taxonomy.json did not load (fallback tree?)"
 
+    def test_composite_consumables_route_to_specialist_catalogs(self):
+        for term in ("peel ply", "infusion epoxy", "unidirectional carbon fiber prepreg"):
+            category = tax.infer_category(term)
+            assert category == "structural_stock.composites"
+            assert {"acpcomposites", "fibreglast", "rockwest"} <= set(tax.route(category)["sites"])
+
     def test_version_and_shape(self):
         doc = tax.load_taxonomy()
         assert doc["version"] == 1

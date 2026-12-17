@@ -24,6 +24,7 @@
 #include "../../services/ipc/ipc_transport.h"
 #include "autosave.h"
 #include "child_supervisor.h"
+#include "conn_outbox.h"
 #include "doc_registry.h"
 #include "worker_bridge.h"
 #include "engine_watchdog.h"
@@ -57,9 +58,11 @@ struct ClientConn {
     // longer than the idle window, holds no attachment and has nothing in flight is a
     // PARKED connection — see Server::pinningClients().
     std::atomic<long long> lastRpcMs{0};
-    std::timed_mutex writeMtx;  // response writes and event pushes interleave
     std::atomic<bool> eventWriteFailureLogged{false};
+    // Every reply and event for this client, in send order (conn_outbox.h).
+    ConnOutbox outbox;
     std::thread thread;
+    ClientConn();
 };
 
 class Server {

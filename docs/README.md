@@ -14,7 +14,7 @@ gateway, and more) live in [`contracts/`](../contracts/README.md), not in `docs/
   including the [release](reference/RELEASING.md) and [signing](reference/SIGNING.md)
   runbooks, CI, Windows build/packaging, and host daemon operations.
 - **Contributors:** use the [developer index](dev/README.md), the source-linked
-  program and GUI flows in [architecture](../ARCHITECTURE.md), and the
+  program and GUI flows in [architecture](ARCHITECTURE.md), and the
   [UX quality map](dev/ux-quality.md) for audited defects, acceptance boundaries
   and evidence status. As-built routing and required, unverified cutover policy
   are identified separately.
@@ -66,6 +66,19 @@ Exact designations rank ahead of neighboring sizes. Live searches return partial
 results and a summarized timeout notice when the shared deadline expires
 (15 seconds by default; set `CHUDWARE_PARTS_LIVE_BUDGET_S` to change it).
 
+## Composite parts and tooling
+
+Use `cad_guide('composites')` and `composite_layup` to compare flat laminate stacks,
+recover ply stresses and plan blanks, tooling and bagging supplies. The
+[worked panel example](../contracts/composite.md) covers loading, material sources
+and model limitations. Browse **Parts Library → Structural & Stock → Composites and tooling**
+for reinforcement and supplies.
+
+For curved skins, solid CAD bodies or region-tagged tetrahedra, start with
+`cad_guide('composite_fea')` and `run_fea_composite`. The [cylinder example](../contracts/composite_fea.md)
+uses two plies, a cohesive interface and an axial load. Inspect each ply and the
+interface samples with a VTU viewer. Progressive ply failure requires fracture data.
+
 ## Fluid simulation and piping / industrial design
 
 - For fluid setup, solver choices and their limitations, see the generated
@@ -107,10 +120,10 @@ clean-room policy for using KiCad as an ECAD reference.
 ## Repository-root documents
 
 - [`README.md`](../README.md) — project overview, building, running
-- [`ARCHITECTURE.md`](../ARCHITECTURE.md) — system architecture
-- [`CONTRIBUTING.md`](../CONTRIBUTING.md) — contributor guide
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — system architecture
+- [`CONTRIBUTING.md`](../.github/CONTRIBUTING.md) — contributor guide
 - [`AGENTS.md`](../AGENTS.md) — guidance for AI coding agents
-- [`SECURITY.md`](../SECURITY.md) — vulnerability reporting
+- [`SECURITY.md`](../.github/SECURITY.md) — vulnerability reporting
 - [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) — third-party licenses
 - [`corpora/`](../corpora/README.md) — consolidated test fixtures
 

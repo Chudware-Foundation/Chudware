@@ -110,10 +110,9 @@ def _fp_extent_local(fp: dict) -> tuple[float, float, float, float]:
     if not xs:
         for pad in fp.get("pads", []) or []:
             px, py = float(pad["pos"][0]), float(pad["pos"][1])
-            size = pad.get("size") or [0.5, 0.5]
-            w, h = float(size[0]), float(size[1] if len(size) > 1 else size[0])
-            xs.extend([px - w / 2.0, px + w / 2.0])
-            ys.extend([py - h / 2.0, py + h / 2.0])
+            hx, hy = schema.pad_local_half(pad)
+            xs.extend([px - hx, px + hx])
+            ys.extend([py - hy, py + hy])
     if not xs:
         return (-1.0, -1.0, 1.0, 1.0)
     return (min(xs), min(ys), max(xs), max(ys))

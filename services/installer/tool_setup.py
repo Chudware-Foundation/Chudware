@@ -291,7 +291,7 @@ def unpack(archive: Path, tool: dict[str, Any], destination: Path) -> None:
     elif tool["archive"] == "msi":
         # An administrative install only unpacks: no elevation, registry or shortcuts.
         # msiexec wants the quotes after "TARGETDIR=", where an argument list cannot put them.
-        _run(f'msiexec /a "{archive}" /qn TARGETDIR="{destination}"')
+        _run(f'msiexec /a "{_outside_view(archive)}" /qn TARGETDIR="{_outside_view(destination)}"')
     elif tool["archive"] == "file":
         shutil.copyfile(archive, destination / tool["check"][0])
     elif tool["archive"] in ("7z", "nsis", "7z-bootstrap"):
@@ -346,6 +346,41 @@ def _drop_top_folder(destination: Path) -> None:
     moved = folders[0].rename(destination.with_name(destination.name + "-top"))
     destination.rmdir()
     moved.rename(destination)
+
+
+def _outside_view(path: Path) -> str:
+    """Where *path* really is on disk, for a program that runs outside Chudware's package.
+
+    In the Microsoft Store version Windows keeps new AppData files in the package's own
+    LocalCache folder, and only processes inside the package are sent there. The Windows
+    Installer service is not one of them, so it is given the real location instead.
+    """
+    if os.name != "nt":
+        return str(path)
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel32.GetFinalPathNameByHandleW.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD,
+                                                   wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    # Any sharing, open existing, and FILE_FLAG_BACKUP_SEMANTICS so folders open too.
+    handle = kernel32.CreateFileW(str(path), 0, 7, None, 3, 0x02000000, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        return str(path)
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = kernel32.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
+    finally:
+        kernel32.CloseHandle(handle)
+    if not 0 < length < len(buffer):
+        return str(path)
+    text = buffer.value
+    if text.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + text[8:]
+    return text[4:] if text.startswith("\\\\?\\") else text
 
 
 def _long(path: Path) -> str:

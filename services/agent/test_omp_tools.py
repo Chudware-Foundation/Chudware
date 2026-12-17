@@ -202,7 +202,7 @@ class HostToolDefinitionTests(unittest.TestCase):
         )
 
     def test_unrestricted_root_and_compact_fixture_keep_catalog_deferred(self):
-        from services.agent.tool_categories import MAIN_CHAT_CORE_TOOLS
+        from services.agent.mission_dispatch import role_prompt
 
         entries = {
             "get_part": _entry(_alpha, "Read part"),
@@ -212,40 +212,66 @@ class HostToolDefinitionTests(unittest.TestCase):
         root = {binding.name: binding for binding in build_host_tools(
             _context(entries, allowed_tools=None, mode="agent", categories=[]))}
         fixture = {binding.name: binding for binding in build_host_tools(
-            _context(entries, allowed_tools=list(MAIN_CHAT_CORE_TOOLS),
+            _context(entries, allowed_tools=role_prompt("general_agent")[1],
                      mode="agent", categories=[]))}
         self.assertEqual(set(root), set(fixture))
         self.assertEqual({n for n, b in root.items() if b.active},
                          {n for n, b in fixture.items() if b.active})
         self.assertTrue(root["get_part"].active)
         self.assertTrue(all(not root[f"domain_{i}"].active for i in range(100)))
-        self.assertFalse(root["add_features"].active)
-        self.assertLessEqual(sum(b.active for b in root.values()), 30)
+        # Everyday modelling is a direct function from the first message.
+        self.assertTrue(root["add_features"].active)
+        self.assertEqual(root["add_features"].load_mode, "essential")
+        self.assertLessEqual(sum(b.active for b in root.values()), 45)
+
+    def test_main_chat_starts_with_the_build_measure_and_look_tools(self):
+        from services.agent.tool_categories import (
+            MAIN_CHAT_CORE_TOOLS, MAIN_CHAT_MODELING_TOOLS,
+        )
+
+        self.assertFalse(set(MAIN_CHAT_CORE_TOOLS) & set(MAIN_CHAT_MODELING_TOOLS))
+        self.assertIn("cad_guide", MAIN_CHAT_MODELING_TOOLS)
+        entries = {
+            **{name: _entry(_beta, name) for name in MAIN_CHAT_MODELING_TOOLS},
+            "ecad_place_symbol": _entry(_beta, "Place a symbol"),
+        }
+        root = {binding.name: binding for binding in build_host_tools(
+            _context(entries, allowed_tools=None, mode="agent", categories=[]))}
+        for name in MAIN_CHAT_MODELING_TOOLS:
+            self.assertTrue(root[name].active, name)
+            self.assertEqual(root[name].load_mode, "essential", name)
+        self.assertFalse(root["ecad_place_symbol"].active)
+        # A role that narrows the surface is not widened by the bootstrap.
+        narrowed = {binding.name: binding for binding in build_host_tools(
+            _context(entries, allowed_tools=["render_part"], mode="agent",
+                     categories=[]))}
+        self.assertTrue(narrowed["render_part"].active)
+        self.assertFalse(narrowed["add_features"].active)
 
     def test_category_enablement_publishes_active_catalog_subset(self):
         from types import SimpleNamespace
         from services.agent.omp_roles import _register_category_refresh
 
         entries = {"get_part": _entry(_alpha, "Read part"),
-                   "add_features": _entry(_beta, "Edit part")}
+                   "asm_mate": _entry(_beta, "Mate components")}
         context = _context(entries, allowed_tools=None, categories=[])
         bindings = build_host_tools(context)
         published = []
         client = SimpleNamespace(_omp_bridge=SimpleNamespace(
             publish_tools=lambda definitions: published.append(definitions)))
         _register_category_refresh(context, bindings)(client)
-        result = context["enable_categories"](["add_features"])
-        self.assertIn("add_features", result["added"])
+        result = context["enable_categories"](["asm_mate"])
+        self.assertIn("asm_mate", result["added"])
         by_name = {item["name"]: item for item in published[-1]}
         self.assertTrue(by_name["get_part"]["active"])
-        self.assertTrue(by_name["add_features"]["active"])
-        self.assertEqual(by_name["add_features"]["load_mode"], "essential")
+        self.assertTrue(by_name["asm_mate"]["active"])
+        self.assertEqual(by_name["asm_mate"]["load_mode"], "essential")
 
     def test_category_publication_failure_rolls_back_selection(self):
         from types import SimpleNamespace
         from services.agent.omp_roles import _register_category_refresh
 
-        context = _context({"add_features": _entry(_beta, "Edit part")},
+        context = _context({"asm_mate": _entry(_beta, "Mate components")},
                            allowed_tools=None, categories=[])
         bindings = build_host_tools(context)
         def reject(_definitions):
@@ -253,7 +279,7 @@ class HostToolDefinitionTests(unittest.TestCase):
         client = SimpleNamespace(_omp_bridge=SimpleNamespace(publish_tools=reject))
         _register_category_refresh(context, bindings)(client)
         with self.assertRaisesRegex(RuntimeError, "bridge unavailable"):
-            context["enable_categories"](["add_features"])
+            context["enable_categories"](["asm_mate"])
         self.assertEqual(context["categories"], [])
 
     def test_extension_descriptor_and_factory_use_official_load_modes(self):

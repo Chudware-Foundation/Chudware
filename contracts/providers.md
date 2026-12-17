@@ -214,7 +214,7 @@ is offline-safe only on a loopback endpoint (§5), like `llamacpp`.
   tested in `services/agent/test_providers_conformance.py` (neutral schema round-trip + offline-safety,
   incl. `provider_offline_safe`).
 - C++ mirrors the same neutral layer; it is developed against the Python engine as the
-  differential oracle (CONTRIBUTING.md). New neutral-layer changes land in Python first, then
+  differential oracle (.github/CONTRIBUTING.md). New neutral-layer changes land in Python first, then
   the C++ port matches.
 
 ## §4.5 Subscription usage/identity (2026-07-14)

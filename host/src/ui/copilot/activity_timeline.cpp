@@ -14,6 +14,7 @@
 #include "ui/copilot/image_lightbox.h"
 #include "util/time_local.h"
 #include "ui/file_dialog.h"
+#include <unordered_set>
 
 namespace ui {
 
@@ -1260,8 +1261,19 @@ ToolRowDetail splitToolRowDetail(const std::string& detail) {
         d.arts = d.args.substr(std::strlen(kArtMarkBare));
         d.args.clear();
     }
-    // CAP sits between ERR and ART (feed.cpp packs it just ahead of ART), so it is lifted off the
-    // remaining tail before the ERR split.
+    // IMG rides between CAP and ART.
+    const char* kImgMark = "\n\x1e" "IMG\x1e\n";
+    const char* kImgMarkBare = "\x1e" "IMG\x1e\n";
+    mark = d.args.find(kImgMark);
+    if (mark != std::string::npos) {
+        d.imgs = d.args.substr(mark + std::strlen(kImgMark));
+        d.args = d.args.substr(0, mark);
+    } else if (d.args.rfind(kImgMarkBare, 0) == 0) {
+        d.imgs = d.args.substr(std::strlen(kImgMarkBare));
+        d.args.clear();
+    }
+    // CAP sits between ERR and ART (feed.cpp packs it just ahead of IMG and ART), so it is lifted
+    // off the remaining tail before the ERR split.
     const char* kCapMark = "\n\x1e" "CAP\x1e\n";
     const char* kCapMarkBare = "\x1e" "CAP\x1e\n";
     mark = d.args.find(kCapMark);
@@ -1346,6 +1358,116 @@ static bool hasImageArtifacts(const std::string& blob) {
         if (artifactLine(line, &kind, nullptr) && kind == "image") return true;
     }
     return false;
+}
+
+ToolRowEvidence toolRowEvidence(const ToolRowDetail& d) {
+    ToolRowEvidence ev;
+    std::unordered_map<std::string, std::pair<bool, std::string>> extra;   // path -> withheld, thumb
+    {
+        std::istringstream iss(d.imgs);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.rfind("+\t", 0) == 0) {
+                ev.omitted = std::max(0, std::atoi(line.c_str() + 2));
+            } else if (line.rfind("i\t", 0) == 0) {
+                const size_t flagsEnd = line.find('\t', 2);
+                const size_t thumbEnd =
+                    flagsEnd == std::string::npos ? flagsEnd : line.find('\t', flagsEnd + 1);
+                if (thumbEnd == std::string::npos) continue;
+                extra[line.substr(thumbEnd + 1)] = {
+                    line.compare(2, flagsEnd - 2, "n") == 0,
+                    line.substr(flagsEnd + 1, thumbEnd - flagsEnd - 1)};
+            }
+        }
+    }
+    std::istringstream iss(d.arts);
+    std::string line;
+    while (std::getline(iss, line)) {
+        std::string kind;
+        ToolRowImage image;
+        if (!artifactLine(line, &kind, &image.path) || kind != "image") continue;
+        if (const auto it = extra.find(image.path); it != extra.end()) {
+            image.withheld = it->second.first;
+            image.thumb = it->second.second;
+        }
+        ev.images.push_back(std::move(image));
+    }
+    return ev;
+}
+
+std::string toolRowImageTrailer(const nlohmann::json& artifacts, int omitted) {
+    std::string out;
+    if (omitted > 0) out = "+\t" + std::to_string(omitted);
+    if (!artifacts.is_array()) return out;
+    const auto clean = [](const std::string& text) {
+        return text.find_first_of("\t\n\r\x1e") == std::string::npos;
+    };
+    for (const auto& art : artifacts) {
+        if (!art.is_object() || !art.contains("path") || !art["path"].is_string()) continue;
+        if (!art.contains("kind") || art["kind"] != "image") continue;
+        const std::string path = art["path"].get<std::string>();
+        std::string thumb;
+        if (art.contains("thumb_path") && art["thumb_path"].is_string())
+            thumb = art["thumb_path"].get<std::string>();
+        const bool withheld = art.contains("delivered") && art["delivered"].is_boolean() &&
+                              !art["delivered"].get<bool>();
+        if ((thumb.empty() && !withheld) || !clean(path) || !clean(thumb)) continue;
+        if (!out.empty()) out += "\n";
+        out += std::string("i\t") + (withheld ? "n" : "-") + "\t" + thumb + "\t" + path;
+    }
+    return out;
+}
+
+// What the timeline draws, tallied per frame for the scripted captures (scenarios.cpp).
+static TimelineEvidenceStats g_evidenceDrawn;
+static TimelineEvidenceStats& evidenceTally() {
+    static TimelineEvidenceStats current;
+    static int frame = -1;
+    const int now = ImGui::GetFrameCount();
+    if (frame != now) {
+        g_evidenceDrawn = frame == now - 1 ? current : TimelineEvidenceStats{};
+        current = TimelineEvidenceStats{};
+        frame = now;
+    }
+    return current;
+}
+TimelineEvidenceStats timelineEvidenceStats() {
+    evidenceTally();
+    return g_evidenceDrawn;
+}
+
+static constexpr char kWithheldTip[] =
+    "The tool returned this image's path, but the model was not sent the picture.";
+
+// One image of a row, at `width`: the file the tool reported, else the copy kept with the
+// conversation. Hover names it, a click opens the viewer. Returns false when neither file can be
+// shown (pruned, or still decoding), so the caller says so in its own way.
+static bool evidenceThumb(const ToolRowImage& image, float width, const std::string& label,
+                          ImVec2* centre = nullptr) {
+    std::string shown = image.path;
+    Tex tx = artTexFor(image.path);
+    if (!tx.id && !image.thumb.empty()) {
+        tx = artTexFor(image.thumb);
+        shown = image.thumb;
+    }
+    if (!tx.id) return false;
+    ImGui::Image((ImTextureID)(intptr_t)tx.id,
+                 ImVec2(width, width * (float)tx.h / (float)std::max(1, tx.w)));
+    if (centre)
+        *centre = ImVec2((ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f,
+                         (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::BeginTooltip();
+        ImGui::PushStyleColor(ImGuiCol_Text, chatSurf().textTertiary);
+        if (!label.empty()) ImGui::TextUnformatted(label.c_str());
+        ImGui::TextUnformatted(image.path.c_str());
+        ImGui::TextUnformatted("Click to enlarge");
+        ImGui::PopStyleColor();
+        ImGui::EndTooltip();
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ui::openImageLightbox(shown);
+    }
+    return true;
 }
 
 // A restored Session files row is an aggregate index, not another return from the agent. Suppress
@@ -1511,6 +1633,7 @@ struct NestGroup {
     int calls = 0;                  // every descendant tool call
     int failed = 0;                 // ... of which failed
     size_t last = 0;                // the latest descendant by arrival ("last harness_route")
+    std::vector<size_t> imageRows;  // descendants that returned images, in arrival order
     uint64_t sig = 1469598103934665603ULL;   // descendants' revisions: a change re-measures the owner
 };
 
@@ -1639,6 +1762,8 @@ static void buildNestIndex(const std::vector<ActivityItem>& rows, NestIndex& out
     for (size_t i = 0; i < n; ++i) {
         const ActivityItem& a = rows[i];
         const bool failed = a.status == "fail";
+        const size_t art = a.rowKind == 3 ? a.detail.find("\x1e" "ART\x1e\n") : std::string::npos;
+        const bool imaged = art != std::string::npos && a.detail.find("image\t", art) != std::string::npos;
         bool direct = true;
         int32_t o = out.owner[i];
         for (int hop = 0; o >= 0 && hop < 8; ++hop, direct = false, o = out.owner[size_t(o)]) {
@@ -1653,6 +1778,7 @@ static void buildNestIndex(const std::vector<ActivityItem>& rows, NestIndex& out
             ++g.calls;
             if (failed) ++g.failed;
             g.last = i;   // rows ascend, so the latest write is the latest descendant
+            if (imaged) g.imageRows.push_back(i);
             g.sig = (g.sig ^ (a.revision + 1)) * 1099511628211ULL;
             g.sig = (g.sig ^ i) * 1099511628211ULL;
         }
@@ -2119,6 +2245,7 @@ struct NestCtx {
 };
 static void drawNestSummary(const NestCtx& nc, const NestGroup& g, float room);
 static void drawNestedCalls(NestCtx& nc, const NestGroup& g);
+static void drawNestEvidence(NestCtx& nc, const NestGroup& g);
 static void drawSubRunNest(NestCtx& nc, ActivityItem& card, const NestGroup& g);
 
 // M14 — one tool call as ONE dense rounded LOG LINE, not a card: the tool
@@ -2256,8 +2383,20 @@ static void drawToolCallRowImpl(AppState& st, ActivityItem& a, const ui::Fonts& 
 
     // Drawer / simplified-mode artifact list: dim "kind: path" lines + file actions for meshes and
     // files — and, with renders explicitly disabled, images with the caption the tool returned.
+    // "+N more": the event lists a bounded number of artifacts and counts the rest.
+    auto drawOmitted = [&](int omitted) {
+        if (omitted <= 0) return;
+        ++evidenceTally().moreLines;
+        ImGui::PushStyleColor(ImGuiCol_Text, surf.textTertiary);
+        ImGui::Text("+%d more", omitted);
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("This call returned %d more file%s or image%s than a row lists.",
+                              omitted, omitted == 1 ? "" : "s", omitted == 1 ? "" : "s");
+    };
     auto drawArtifacts = [&](const ToolRowDetail& d) {
         if (d.arts.empty()) return;
+        if (!inlineEvidence) drawOmitted(toolRowEvidence(d).omitted);
         std::istringstream iss(d.arts);
         std::string line;
         int artI = 0;
@@ -2283,48 +2422,42 @@ static void drawToolCallRowImpl(AppState& st, ActivityItem& a, const ui::Fonts& 
             ImGui::PopID();
         }
     };
-    // Inline evidence for ONE call: each returned image (bounded thumbnail, larger on hover; a
-    // missing file keeps the dim "image: path" line) with its file actions, then the caption the
-    // tool returned with them — its first paragraph inline, the whole text on hover.
+    // Inline evidence for ONE call: each returned image (bounded thumbnail; a click opens the
+    // viewer; a file that is gone falls back to the copy kept with the conversation, then to the
+    // dim "image: path" line) with its file actions, a chip on an image the model was sent only
+    // the path of, then the caption the tool returned with them — its first paragraph inline, the
+    // whole text on hover.
     auto drawEvidence = [&](const ToolRowDetail& d) {
         if (!inlineEvidence || d.arts.empty()) return;
         const float logW = ImGui::GetContentRegionAvail().x;
-        std::istringstream iss(d.arts);
-        std::string line;
+        const ToolRowEvidence evidence = toolRowEvidence(d);
         int imgI = 0;
-        while (std::getline(iss, line)) {
-            std::string kindA, path;
-            if (!artifactLine(line, &kindA, &path) || kindA != "image") continue;
+        for (const ToolRowImage& image : evidence.images) {
+            const std::string& path = image.path;
             if (a.stage == "artifacts" && timeline && timelineHasEvidencePath(*timeline, path))
                 continue;
             ++imgI;
             ImGui::PushID(imgI);
-            const Tex tx = artTexFor(path);
-            if (tx.id) {
-                const float maxTw = ui::metrics::copilotThumbW();
-                const float tw = logW < maxTw ? logW : maxTw;
-                const float th = tw * (float)tx.h / (float)std::max(1, tx.w);
-                ImGui::Image((ImTextureID)(intptr_t)tx.id, ImVec2(tw, th));
-                if (ImGui::IsItemHovered()) {
-                    const float bigW = ImMin(ui::metrics::px(560.0f), (float)tx.w);
-                    ImGui::BeginTooltip();
-                    ImGui::Image((ImTextureID)(intptr_t)tx.id,
-                                 ImVec2(bigW, bigW * (float)tx.h / (float)std::max(1, tx.w)));
-                    ImGui::PushStyleColor(ImGuiCol_Text, surf.textTertiary);
-                    ImGui::TextUnformatted(path.c_str());
-                    ImGui::PopStyleColor();
-                    ImGui::EndTooltip();
-                }
+            const float maxTw = ui::metrics::copilotThumbW();
+            ImVec2 centre;
+            if (evidenceThumb(image, logW < maxTw ? logW : maxTw, std::string(), &centre)) {
+                TimelineEvidenceStats& tally = evidenceTally();
+                if (tally.rowImages++ == 0) tally.firstRowImage = centre;
             } else {
                 ImGui::PushStyleColor(ImGuiCol_Text, surf.textTertiary);
                 ImGui::TextWrapped("image: %s", path.c_str());
                 ImGui::PopStyleColor();
+            }
+            if (image.withheld) {
+                ++evidenceTally().withheldChips;
+                ui::kit::chip("not shown to the model", ui::kit::Tone::Warn, false, kWithheldTip);
             }
             ImGui::PushID(1000);
             chatArtifactActions(st, path);
             ImGui::PopID();
             ImGui::PopID();
         }
+        drawOmitted(evidence.omitted);
         if (imgI == 0 || d.cap.empty()) return;
         const std::string lead = evidenceCaptionLead(d.cap);
         ImGui::PushStyleColor(ImGuiCol_Text, surf.textSecondary);
@@ -2626,6 +2759,8 @@ static void drawToolCallRowImpl(AppState& st, ActivityItem& a, const ui::Fonts& 
         } else {
             drawEvidence(parts);
         }
+        // Closed, the row still shows what the calls nested under it returned.
+        if (ng && !wantOpen) drawNestEvidence(*nest, *ng);
         ImGui::Unindent(ind);
     }
     ImRect rowRect = endRowShell(sh);
@@ -2698,6 +2833,75 @@ static void drawNestedCalls(NestCtx& nc, const NestGroup& g) {
     ImGui::Unindent(ind);
 }
 
+static constexpr size_t kNestThumbs = 4;   // images a closed owner shows for the calls under it
+
+// A closed owner's evidence: the latest images the calls under it returned, small, in arrival order,
+// each a click away from the viewer, and a count of the earlier ones. Opened, every call shows its
+// own images at its own row instead.
+static void drawNestEvidence(NestCtx& nc, const NestGroup& g) {
+    if (!ui::chatShowRenders() || g.imageRows.empty()) return;
+    const std::vector<ActivityItem>& rows = nc.m->activity;
+    std::vector<std::pair<ToolRowImage, size_t>> picks;   // newest first while collecting
+    std::unordered_set<std::string> seen;
+    size_t total = 0;
+    for (size_t q = g.imageRows.size(); q-- > 0;) {
+        const size_t k = g.imageRows[q];
+        const ToolTimelineRow* cached =
+            k < nc.cache->rows.size() && nc.cache->rows[k].valid && nc.cache->rows[k].partsCached
+                ? &nc.cache->rows[k] : nullptr;
+        ToolRowEvidence evidence =
+            toolRowEvidence(cached ? cached->parts : splitToolRowDetail(rows[k].detail));
+        for (size_t j = evidence.images.size(); j-- > 0;) {
+            if (!seen.insert(evidence.images[j].path).second) continue;
+            ++total;
+            if (picks.size() < kNestThumbs) picks.emplace_back(std::move(evidence.images[j]), k);
+        }
+    }
+    if (picks.empty()) return;
+    const ui::AdaptiveSurface& surf = chatSurf();
+    const float tw = ui::metrics::copilotNestThumbW();
+    const float gap = ui::metrics::U(1.5f);
+    const float right = ImGui::GetWindowPos().x + ImGui::GetCursorPosX() +
+                        ImGui::GetContentRegionAvail().x - ImGui::GetScrollX();
+    ImGui::PushID("##nest_evidence");
+    for (size_t p = picks.size(); p-- > 0;) {
+        const ToolRowImage& image = picks[p].first;
+        const ActivityItem& call = rows[picks[p].second];
+        if (p + 1 < picks.size()) {
+            if (ImGui::GetItemRectMax().x + gap + tw <= right) ImGui::SameLine(0, gap);
+        }
+        ImGui::PushID(int(p));
+        ImGui::BeginGroup();
+        const std::string label = ui::toolPhrase(call.title, call.reason, call.status != "fail").title;
+        if (evidenceThumb(image, tw, label)) {
+            ++evidenceTally().ownerImages;
+        } else {
+            // Pruned, or still decoding: hold the slot so the strip does not reflow.
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(tw, tw * 0.75f));
+            ImGui::GetWindowDrawList()->AddRect(at, ImVec2(at.x + tw, at.y + tw * 0.75f),
+                                                ImGui::ColorConvertFloat4ToU32(surf.textTertiary),
+                                                ui::metrics::U(1.0f));
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s\n%s\nThe image file is not available.", label.c_str(),
+                                  image.path.c_str());
+        }
+        if (image.withheld) {
+            ++evidenceTally().withheldChips;
+            ui::kit::chip("not shown to the model", ui::kit::Tone::Warn, false, kWithheldTip);
+        }
+        ImGui::EndGroup();
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+    if (total > picks.size()) {
+        ++evidenceTally().moreLines;
+        ImGui::PushStyleColor(ImGuiCol_Text, surf.textTertiary);
+        ImGui::Text("+%d more inside", int(total - picks.size()));
+        ImGui::PopStyleColor();
+    }
+}
+
 // A sub-agent card's body: the summary line toggles the list of the calls it made.
 static void drawSubRunNest(NestCtx& nc, ActivityItem& card, const NestGroup& g) {
     const bool open = card.expanded;
@@ -2709,6 +2913,7 @@ static void drawSubRunNest(NestCtx& nc, ActivityItem& card, const NestGroup& g) 
     if (hh.clicked) { card.expanded = !open; card.userToggled = true; }
     headerChevron(lanes, centerY, open ? 1.0f : 0.0f, hh.hovered);
     if (open) drawNestedCalls(nc, g);
+    else drawNestEvidence(nc, g);
 }
 
 // Open every owner above `row` so it is on screen. `nest` is the message's index, found by the caller

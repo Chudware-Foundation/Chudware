@@ -39,6 +39,8 @@ namespace hostd {
 
 using nlohmann::json;
 static void sendConnectionEvent(ClientConn& c, const std::string& line);
+// How long a disconnect waits for a reading client to take its last queued events.
+static constexpr std::chrono::milliseconds kFinalEventWait{2000};
 
 namespace {
 std::mutex cacheSinkMutex;
@@ -462,6 +464,7 @@ void Server::retireActorGeneration(const std::string& actor, long long revokedTh
                           {"actor_key", actor}}}}.dump());
         if (conn->id != controlClient) {
             registry_.onDisconnect(conn->id, conn->kind);
+            conn->outbox.flush(kFinalEventWait);
             conn->conn.shutdown();
         }
     }
@@ -623,21 +626,39 @@ void Server::rememberCellHandles(const ClientConn& c, const json& params, const 
     }
 }
 
-static void sendConnectionEvent(ClientConn& c, const std::string& line) {
-    // Dispatch/event callbacks never run while owning writeMtx: the connection
-    // loop locks it only AFTER dispatch returns. Waiting here cannot deadlock on
-    // a response needing the engine/registry lock. Bound both contention and the
-    // transport write (IpcConn's send timeout) so a wedged spectator cannot stall
-    // another writer indefinitely, without silently losing a live doc update.
-    std::unique_lock<std::timed_mutex> wlk(c.writeMtx, std::defer_lock);
-    const bool locked = wlk.try_lock_for(std::chrono::seconds(2));
-    if (locked && c.conn.writeLine(line)) return;
+// Unwritten events one client may have queued before it is disconnected to re-sync.
+// A client that keeps reading, however slowly, stays well under it; one that has stopped
+// reading must not grow the daemon without bound.
+static std::size_t eventBacklogLimit() {
+    static const std::size_t limit = [] {
+        if (const char* s = std::getenv("CHUDWARE_HOSTD_EVENT_BACKLOG_MB"); s && *s)
+            return (std::size_t)std::max(1, std::atoi(s)) << 20;
+        return (std::size_t)256 << 20;
+    }();
+    return limit;
+}
+
+static void dropForResync(ClientConn& c, const char* why) {
     if (!c.eventWriteFailureLogged.exchange(true))
         log().line("client #%d: event delivery failed (%s); disconnecting for re-sync",
-                   c.id, locked ? "socket write" : "write mutex timeout");
-    // A timed-out/partial event must not leave a client silently watching stale
+                   c.id, why);
+    // A lost or partial event must not leave a client silently watching stale
     // geometry (nor a partial JSON line). Reconnect re-subscribes and re-lists.
     c.conn.shutdown();
+}
+
+ClientConn::ClientConn()
+    : outbox(conn, eventBacklogLimit(), [this](bool eventLost) {
+          if (eventLost) dropForResync(*this, "socket write");
+          else conn.shutdown();
+      }) {}
+
+static void sendConnectionEvent(ClientConn& c, const std::string& line) {
+    // Queued for the connection's writer, never written here: this runs on another
+    // client's dispatch thread (often before its reply, with its document's mutation
+    // guard held) and on the accept loop, so it must not wait on this client's reader.
+    if (c.outbox.event(line) == ConnOutbox::Queued::overflow)
+        dropForResync(c, "backlog limit");
 }
 
 void Server::sendEventToAll(const std::string& line) {
@@ -685,7 +706,7 @@ struct StreamCtx { hostd::Server* srv; int clientId; bool renewWatchdog = false;
 // The actor's sandboxed workers also hold hello'd connections, but those are plain
 // request/response clients that read only while awaiting a reply. Streaming a chatty turn at
 // one fills its socket, hostd's write times out after CHUDWARE_HOSTD_WRITE_TIMEOUT_S (10 s,
-// stalling every other recipient meanwhile) and the connection is dropped "for re-sync",
+// or its event backlog reaches the limit) and the connection is dropped "for re-sync",
 // which the worker's next call then meets as a broken pipe. Caller holds cellMtx_.
 static bool receivesCellAgentEvents(const ClientConn& conn, const std::string& actor, int requester) {
     return conn.helloDone && conn.actorKey == actor && (conn.gateway || conn.id == requester);
@@ -1040,9 +1061,13 @@ void Server::disconnectAllClients() {
         std::lock_guard<std::mutex> lk(clientsMtx_);
         for (auto& [id, c] : clients_) live.push_back(c);
     }
+    // Give a reading client its last queued events (the clean-exit notice) first.
     // shutdown() (not close()) so a thread parked in readLine()'s poll() gets POLLHUP and
     // returns at once; clientLoop's disconnect tail then reclaims the fd and the slot.
-    for (const auto& c : live) c->conn.shutdown();
+    for (const auto& c : live) {
+        c->outbox.flush(kFinalEventWait);
+        c->conn.shutdown();
+    }
 }
 
 // The GC grace does not pin an idle daemon: shutdown snapshots and migrates
@@ -1355,6 +1380,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     // (final autosave, child shutdown, sidecar reap) runs. Nothing in this loop may propagate
     // out, and the disconnect tail below must run whatever happens in it.
     try {
+        c->outbox.start();
         std::string line = std::move(firstLine);
         bool pending = !line.empty();  // a request admitWhileDraining already read
         while (!stopping_ && (pending || c->conn.readLine(line, -1))) {
@@ -1434,8 +1460,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                           .dump();
             }
             if (out.size() >= DocumentArenaTrim::largeFrame) arenaTrim.active = true;
-            std::lock_guard<std::timed_mutex> wlk(c->writeMtx);
-            if (!c->conn.writeLine(out)) break;
+            if (!c->outbox.reply(std::move(out))) break;
             if (c->retireAfterReply) break;
         }
     } catch (const std::exception& e) {
@@ -1449,6 +1474,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     // it would leak this client's slot and the clients_ count — and a stuck count is itself one
     // of the things that stops the daemon ever idle-exiting. It must not throw out of the thread
     // either, hence the guard around it.
+    c->outbox.stop();
     try {
         {
             std::lock_guard<std::mutex> lk(clientsMtx_);
