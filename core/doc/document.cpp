@@ -3345,7 +3345,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
     };
     // A picked edge always belongs to its named body, even if a newer
     // body was added or an intervening edit replaced the original.
-    auto surf_sketch_wire = [&](const json& ref, const char* slot) -> TopoDS_Wire {
+    auto surf_sketch_wire = [&](const json& ref, const char* slot,
+                                TopoDS_Face* support = nullptr) -> TopoDS_Wire {
         std::string owner = selector_owner_id(ref);
         // Direct compile callers can supply an older untagged edge fingerprint.
         const bool raw_edge = ref.is_object() && ref.contains("centroid") &&
@@ -3354,6 +3355,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                           chudware::doc::is_geom_query(ref);
         if (!edge) {
             const SketchResult& src = require_sketch(results, owner, slot);
+            if (support)
+                throw std::runtime_error(std::string(slot) + ": a sketch has no tangent support. Use g0.");
             TopoDS_Wire w = chudware::geom::wire_from_solved_sketch(src.entities, src.plane);
             if (w.IsNull())
                 throw std::runtime_error(std::string("surf: ") + slot + " sketch produced no wire");
@@ -3369,6 +3372,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         TopoDS_Edge e = resolve_edge_on(body, ref, slot, true);
         if (BRep_Tool::Degenerated(e))
             throw std::runtime_error(std::string(slot) + ": degenerate edge");
+        if (support) {
+            // A free edge has one unambiguous tangent support on the picked body.
+            // A solid rim can have two different normals, with no face selected.
+            TopTools_IndexedDataMapOfShapeListOfShape adjacent;
+            TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, adjacent);
+            if (!adjacent.Contains(e) || adjacent.FindFromKey(e).Extent() != 1)
+                throw std::runtime_error(std::string(slot) + ": G1 needs a free edge of one face. "
+                                         "Use g0 for a shared edge.");
+            *support = TopoDS::Face(adjacent.FindFromKey(e).First());
+        }
         BRepBuilderAPI_MakeWire wire(e);
         if (!wire.IsDone())
             throw std::runtime_error(std::string("surf: ") + slot + " edge produced no wire");
@@ -10375,9 +10388,16 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             } else if (type == "surf_fill" || type == "surf_boundary") {
                 // Boundary edges come from sketch region curve(s). For surf_fill the
                 // ref slot is "edges"; for surf_boundary it is "dir1" (+ optional dir2).
+                const std::string continuity = feat.value("continuity", std::string("g0"));
+                const bool tangent = continuity == "g1" || continuity == "G1";
+                if (!tangent && continuity != "g0" && continuity != "G0")
+                    throw std::runtime_error(type + ": continuity must be g0 or g1");
                 std::vector<TopoDS_Edge> edges;
+                std::vector<TopoDS_Face> supports;
                 auto add_wire_edges = [&](const json& ref, const char* slot) {
-                    TopoDS_Wire w = surf_sketch_wire(ref, slot);
+                    TopoDS_Face support;
+                    TopoDS_Wire w = surf_sketch_wire(ref, slot, tangent ? &support : nullptr);
+                    if (tangent) supports.push_back(support);
                     for (TopExp_Explorer ex(w, TopAbs_EDGE); ex.More(); ex.Next())
                         edges.push_back(TopoDS::Edge(ex.Current()));
                 };
@@ -10398,10 +10418,15 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         else add_wire_edges(*d2, "dir2");
                     }
                 }
-                const int cont = (feat.value("continuity", std::string("g0")) == "g1") ? 1 : 0;
-                TopoDS_Shape patch = ::geom::surf_fill_patch(edges, cont);
+                TopoDS_Shape patch;
+                try {
+                    patch = ::geom::surf_fill_patch(edges, tangent ? 1 : 0, supports);
+                } catch (const Standard_Failure&) {
+                    // Report a selection error below.
+                }
                 if (patch.IsNull())
-                    throw std::runtime_error(type + ": BRepFill_Filling failed");
+                    throw std::runtime_error(type + ": choose one closed boundary without crossings or gaps." +
+                        (tangent ? " If the tangents are incompatible, use g0." : ""));
                 results[id] = SolidResult{patch};
                 solid_order.push_back(id);
                 body_kinds[id] = "surface";

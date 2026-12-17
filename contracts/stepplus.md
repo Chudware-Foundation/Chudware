@@ -601,3 +601,9 @@ profile. A miss rebuilds those sweeps from the original inputs under §17.
 The engine key advances to `chudware-geomcache/32`. Earlier display and rebuild
 caches can contain a crossed ruled sheet or a patch resolved on a different
 body. The feature data is unchanged. Rebuild from the saved references.
+
+## 40. Surface patch perimeters (additive)
+
+The engine key advances to `chudware-geomcache/33`. Older fills and boundary
+patches can contain invented closing curves, omitted edges or an approximated
+plane. Rebuild from the selected edges before reusing their geometry.

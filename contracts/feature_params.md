@@ -1196,3 +1196,15 @@ connections. Reversing a parallel line therefore preserves the sheet. Reusing
 the same edge for both rails, producing a zero-area face or folding a planar
 sheet between two straight rails fails the feature. The rails can share an
 endpoint to form a triangle or cross in projection at different heights.
+
+## Surface patch perimeters (append-only, 2026-12-16)
+
+`surf_fill.edges` and the union of `surf_boundary.dir1` and `dir2` each describe
+one closed perimeter. A single closed curve is sufficient. Edge order and
+direction can vary. Incomplete, repeated, disconnected or self-crossing planar
+boundaries fail the feature. Use `surf_ruled` to connect two open rails.
+
+With default `continuity: "g0"`, planar boundaries produce an exact planar face.
+Nonplanar boundaries use a fitted patch. Tangency (`"g1"`) requires free edges,
+each with exactly one supporting face. Use `"g0"` for sketch curves and shared
+solid edges. Both continuity values also accept an uppercase G.
