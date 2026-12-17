@@ -166,7 +166,7 @@ struct FilletResult {
 // EXACT. With `exact` the correction search never runs: the request is built as asked
 // (run-off and swept builds included) or the fillet fails.
 
-// The wall-clock safety stop of one fillet search (120 s). Setting zero restores it;
+// The wall-clock safety stop of one fillet search (600 s). Setting zero restores it;
 // tests shrink it to show that a stopped search fails rather than changing the shape.
 std::chrono::milliseconds fillet_safety_limit();
 void set_fillet_safety_limit(std::chrono::milliseconds limit);

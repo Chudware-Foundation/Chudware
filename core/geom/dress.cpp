@@ -2255,7 +2255,7 @@ FilletProbe fillet_probe(const TopoDS_Shape& shape,
 // pathological input, far above any ordinary search even on a loaded machine; when it
 // fires the fillet fails, so elapsed time never selects a radius.
 constexpr int kFilletMaxProbes = 72;
-constexpr std::chrono::milliseconds kFilletSafetyLimit{120000};
+constexpr std::chrono::milliseconds kFilletSafetyLimit{600000};
 std::atomic<long long> g_fillet_safety_ms{0};  // nonzero: a test's override
 // Largest lower bound on a downward radius correction (see clamp_floor).
 constexpr double kFilletMinCorrected = 0.05;

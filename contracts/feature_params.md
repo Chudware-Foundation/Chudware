@@ -1218,7 +1218,7 @@ swept build's quarter of the budget):
 - The search is bounded by work only: at most 72 probes, with the unchanged request, run-off
   and swept builds tried first in a fixed order. The same body, selection and radii give the
   same result, effective radius and probe count on any machine and under any load.
-- A wall-clock safety stop (120 s per search) remains for pathological input. When it stops a
+- A wall-clock safety stop (600 s per search) remains for pathological input. When it stops a
   search, or a probe or its validation does not finish in time, the fillet fails as
   `timed_out` with no shape. It never returns an earlier candidate or a smaller radius, and a
   run-off or swept build that runs out of time ends the search instead of letting the radius

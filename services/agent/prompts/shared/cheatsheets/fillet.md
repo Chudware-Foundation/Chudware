@@ -59,7 +59,7 @@ failures and finite nonpositive or unresolvable inputs, accepting only a valid s
 covering EVERY selected edge. A downward correction of a constant radius stops at min(0.05 mm,
 0.1% of the body's thinnest extent, a tenth of the request): if only a smaller radius builds, the fillet fails instead
 of producing a micro-blend. The search is bounded by probes, not time, so a rebuild
-gives the same radius on any machine. A search stopped by its 120 s safety limit (or a
+gives the same radius on any machine. A search stopped by its 600 s safety limit (or a
 validation that did not finish) fails as `timed_out`: never read that as "radius too
 large"; retry or simplify the body instead of lowering the radius. Variable endpoints are refined
 in deterministic order with the other endpoint held fixed; this is not a global
