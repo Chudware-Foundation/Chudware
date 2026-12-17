@@ -1204,8 +1204,9 @@ std::shared_ptr<Session> pin_session(const std::string& doc_id) {
 class DocLock;
 thread_local DocLock* t_current_doc_lock = nullptr;
 // True while THIS thread owns one or more session mutexes (force_release probe).
-std::atomic<bool> g_mtx_held{false};
-std::thread::id g_mtx_owner;
+// Per thread: session mutexes are per document, so many threads hold them at once, and
+// a process-wide owner was written concurrently and lost whichever holder came first.
+thread_local bool t_mtx_held = false;
 
 class DocLock {
 public:
@@ -1419,17 +1420,12 @@ private:
         held_.clear();
         clear_owner_if_idle();
     }
-    void mark_owner() {
-        g_mtx_owner = std::this_thread::get_id();
-        g_mtx_held.store(true, std::memory_order_release);
-    }
+    void mark_owner() { t_mtx_held = true; }
     void clear_owner_if_idle() {
-        // Only clear the process flag if no nested DocLock on this thread holds locks.
+        // Only clear the flag if no nested DocLock on this thread holds locks.
         if (prev_ && prev_->holds_any()) return;
         if (!held_.empty()) return;
-        if (g_mtx_owner == std::this_thread::get_id()) {
-            g_mtx_held.store(false, std::memory_order_release);
-        }
+        t_mtx_held = false;
     }
 
     std::vector<Held> held_;
@@ -10470,11 +10466,10 @@ std::shared_ptr<const AssemblyLiveSources> assembly_live_sources() {
 // destructor under /EHsc. Called from the libchudware C dispatch boundary's __except
 // filter after such a fault, so the worker thread doesn't EDEADLK on its next call.
 //
-// SAFETY: unlocks only mutexes tracked by this thread's DocLock chain (g_mtx_held &&
-// g_mtx_owner == this-thread). Idempotent: a second call no-ops once the flag is clear.
+// SAFETY: unlocks only mutexes tracked by this thread's DocLock chain (t_mtx_held).
+// Idempotent: a second call no-ops once the flag is clear.
 bool force_release_doc_lock() {
-    if (!g_mtx_held.load(std::memory_order_acquire)) return false;
-    if (g_mtx_owner != std::this_thread::get_id()) return false;
+    if (!t_mtx_held) return false;
     bool released = false;
     // Walk the nested DocLock chain and force-release each.
     DocLock* lk = t_current_doc_lock;
@@ -10485,7 +10480,7 @@ bool force_release_doc_lock() {
         lk = prev;
     }
     t_current_doc_lock = nullptr;  // abandon the orphaned RAII objects
-    g_mtx_held.store(false, std::memory_order_release);
+    t_mtx_held = false;
     return released;
 }
 
