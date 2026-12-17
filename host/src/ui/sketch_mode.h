@@ -704,6 +704,9 @@ private:
     bool dragInFlight_ = false;
     bool dragPending_ = false;
     nlohmann::json dragPendingExtra_;
+    // Last sample queued in this gesture. A held, unmoved cursor repeats it every frame;
+    // re-solving the same target is wasted work and keeps the RPC lane from going idle.
+    nlohmann::json dragLastQueued_;
     void queueSketchDrag(AppState& st, nlohmann::json extra);
     void kickSketchDragAsync(AppState& st);
     // C50: click-vs-drag on a point handle. Mouse-down near an endpoint/center ARMS a potential

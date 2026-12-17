@@ -606,4 +606,30 @@ TEST_CASE("dragging a fitted curve end changes only that end's parameter") {
         run(json::array({parabola}));
     }
     SUBCASE("independent curves in one sketch") { run(json::array({ellipse, parabola})); }
+    SUBCASE("a gesture of many samples follows the cursor") {
+        // The GUI sends one sample per frame and commits on release. The second
+        // curve puts the drag on the multi-component path.
+        const std::string doc = doc_new("part", "CurveEndGesture").at("doc_id");
+        const json built = doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "S"},
+                {"params", {{"entities", json::array({ellipse, parabola})},
+                            {"constraints", json::array()}}},
+                {"refs", {{"plane", "plane.top"}}}}}}
+        }), false);
+        const std::string fid = built.at("id_map").at("$0");
+        const auto token = doc_sketch_enter(doc, fid).at("session_id").get<std::uint64_t>();
+        json moved;
+        for (int i = 1; i <= 12; ++i) {
+            const double a = (90 + 45.0 * i / 12) * pi / 180;
+            moved = doc_sketch_drag(doc, fid, "e1.end",
+                                    json::array({10 * std::cos(a), 5 * std::sin(a)}), json(), token);
+            CHECK(moved.value("ok", true));
+        }
+        for (const auto& e : moved.at("entities")) {
+            if (e.at("id") != "e1") continue;
+            CHECK(e.at("a0").get<double>() == doctest::Approx(0).epsilon(1e-6));
+            CHECK(e.at("a1").get<double>() == doctest::Approx(135).epsilon(0.02));
+        }
+        doc_close(doc);
+    }
 }

@@ -4246,10 +4246,13 @@ void SketchMode::beginGroupDrag(const std::vector<std::string>& ids, float start
     }
     groupDragStartUV_ = ImVec2(startU, startV);
     groupDragging_ = true;
+    dragLastQueued_ = nullptr;
 }
 
 // Latest-wins async sketch_drag — never block the GL thread on a solve.
 void SketchMode::queueSketchDrag(AppState& st, nlohmann::json extra) {
+    if (extra == dragLastQueued_) return;
+    dragLastQueued_ = extra;
     dragPendingExtra_ = std::move(extra);
     dragPending_ = true;
     kickSketchDragAsync(st);
@@ -8278,6 +8281,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (std::hypot(io.MousePos.x - dragDownPos_.x, io.MousePos.y - dragDownPos_.y) > kDragArmPx) {
                 dragging_ = true; dragHandle_ = pendingHandle_; dragFrame_ = -1; dragArmed_ = false;
+                dragLastQueued_ = nullptr;
             }
         }
         // C51: armed group -> promote to a live profile/selection translate past the threshold.

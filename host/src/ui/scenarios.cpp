@@ -11907,18 +11907,17 @@ void uxQualityTick(AppState& st) {
         if (!sceneShotPoint(st, from, p0) || !sceneShotPoint(st, to, p1)) {
             uxCheck("fitted_drag_in_view", false, {}); return;
         }
+        // Hold at the target until its drag sample has landed (a held cursor
+        // queues nothing new), then release; the release commits that sample.
         constexpr int moves = 12;
         auto& io = ImGui::GetIO();
         const int k = s.input.phase;
-        if (k > moves + 1 && st.rpc.interactionBusy()) {   // let the last drag sample land
-            io.AddMousePosEvent(p1.x, p1.y); return;
-        }
-        ++s.input.phase;
         const float t = std::clamp(float(k - 1) / moves, 0.0f, 1.0f);
         io.AddMousePosEvent(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t);
         if (k == 1) io.AddMouseButtonEvent(0, true);
+        if (k == moves + 4 && st.rpc.interactionBusy()) return;
         if (k == moves + 4) io.AddMouseButtonEvent(0, false);
-        if (k < moves + 8) return;
+        if (++s.input.phase < moves + 8) return;
         s.input.phase = 0;
         uxNext(4377, 12); return;
     }
