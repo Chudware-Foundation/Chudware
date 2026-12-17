@@ -10241,14 +10241,29 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
     CHECK_MESSAGE(changed_sid.mate_status[0].status == "unresolved", outcome(changed_sid));
     CHECK_MESSAGE(changed_sid.mate_status[0].reason.find("stored SID") != std::string::npos,
                   outcome(changed_sid));
+    // The SID alone is not proof. A same-SID face whose plane is unchanged and whose
+    // area drifted a little (a blend trimming its boundary) is accepted, reported and
+    // refreshed; one whose area changed a lot is held for review, not remapped.
     assembly["mates"][0]["refs"][1]["selector"]["sid"] = selector["sid"];
     assembly["mates"][0]["refs"][1]["selector"]["area_or_len"] =
         selector["area_or_len"].get<double>() + 0.01;
+    const auto drifted = compile_assembly(assembly);
+    REQUIRE(drifted.mate_status.size() == 1);
+    CHECK_MESSAGE(drifted.mate_status[0].status == "ok", outcome(drifted));
+    REQUIRE(drifted.mate_status[0].reference_drift.size() == 1);
+    CHECK(drifted.mate_status[0].reference_drift[0]["ref"] == 1);
+    CHECK(drifted.refreshed_selectors.at("m1").at(1)["area_or_len"] == selector["area_or_len"]);
+    assembly["mates"][0]["refs"][1]["selector"]["area_or_len"] =
+        selector["area_or_len"].get<double>() * 1.5;
     const auto changed_fingerprint = compile_assembly(assembly);
     REQUIRE(changed_fingerprint.mate_status.size() == 1);
     CHECK_MESSAGE(changed_fingerprint.mate_status[0].status == "unresolved",
                   outcome(changed_fingerprint));
-    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("area_or_len") != std::string::npos,
+    CHECK(changed_fingerprint.mate_status[0].needs_review);
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("needs review") != std::string::npos,
+                  outcome(changed_fingerprint));
+    CHECK_MESSAGE(changed_fingerprint.mate_status[0].reason.find("area changed 150 -> 100") !=
+                      std::string::npos,
                   outcome(changed_fingerprint));
 
     // Two distinct coincident solids have the same SID and full fingerprint;
@@ -10267,6 +10282,125 @@ TEST_CASE("native assembly: unchanged mate face survives source history edits an
     REQUIRE(ambiguous.mate_status.size() == 1);
     CHECK(ambiguous.mate_status[0].status == "unresolved");
     CHECK(ambiguous.mate_status[0].reason.find("multiple distinct subshapes") != std::string::npos);
+}
+
+TEST_CASE("native assembly: a mate face trimmed by a later feature resolves on drift") {
+    using namespace chudware::doc;
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() /
+        ("chudware_mate_drift-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
+    } cleanup{dir};
+    struct DrainWritebacks {
+        ~DrainWritebacks() { chudware::doc::drain_background_tasks(); }
+    } drain_writebacks;
+
+    // Two plates stacked by coinciding the bottom plate's top face with the top
+    // plate's underside. A hole later drilled through the bottom plate's top face,
+    // centred on it, trims that face (the agent's fillet case) without moving its
+    // plane or centroid, so its SID is unchanged.
+    json plate = {
+        {"schema", "aicad.part/1"}, {"id", "plate"}, {"name", "Plate"},
+        {"units", {{"system", "MMGS"}}},
+        {"features", json::array({
+            {{"id", "f1"}, {"name", "Box"}, {"type", "box"}, {"suppressed", false},
+             {"params", {{"length", 40.0}, {"width", 40.0}, {"height", 5.0},
+                         {"centered", false}, {"mode", "new"}}},
+             {"refs", json::object()}}
+        })}
+    };
+    auto face_at = [](const TopoDS_Shape& shape, double z, double nz) {
+        for (const auto& face : describe_faces(shape))
+            if (face.surf == "plane" && std::abs(face.centroid.z() - z) < 1e-6 &&
+                face.rep_dir && face.rep_dir->z() * nz > 0.5)
+                return make_selector(face);
+        return json();
+    };
+    const auto original = compile_document(plate, json::object());
+    REQUIRE(original.ok);
+    const json top = face_at(original.shapes[0], 5.0, 1.0);
+    const json bottom = face_at(original.shapes[0], 0.0, -1.0);
+    REQUIRE(top.is_object());
+    REQUIRE(bottom.is_object());
+    const fs::path base_path = dir / "base.step+";
+    const fs::path lid_path = dir / "lid.step+";
+    stepplus_save(plate, base_path.string(), {});
+    stepplus_save(plate, lid_path.string(), {});
+    json assembly = {
+        {"schema", "aicad.asm/1"},
+        {"components", json::array({
+            {{"id", "base"}, {"source", {{"path", base_path.string()}}}, {"fixed", true}},
+            {{"id", "lid"}, {"source", {{"path", lid_path.string()}}}, {"fixed", false},
+             {"transform", {1,0,0,0, 0,1,0,0, 0,0,1,7, 0,0,0,1}}}
+        })},
+        {"mates", json::array({
+            {{"id", "m1"}, {"type", "coincident"}, {"align", "aligned"}, {"refs", json::array({
+                {{"component", "base"}, {"selector", top}},
+                {{"component", "lid"}, {"selector", bottom}}
+            })}}
+        })}
+    };
+    auto outcome = [](const auto& result) {
+        std::string text;
+        for (const auto& mate : result.mate_status)
+            text += "mate " + mate.id + ": " + mate.status + " (" + mate.reason + ")\n";
+        return text;
+    };
+    auto drill = [&](double radius) {
+        json changed = plate;
+        changed["features"].push_back({
+            {"id", "f2"}, {"name", "Hole"}, {"type", "cylinder"}, {"suppressed", false},
+            {"params", {{"radius", radius}, {"height", 10.0}, {"centered", false},
+                        {"at", {20.0, 20.0, -2.0}}, {"mode", "cut"}}},
+            {"refs", json::object()}});
+        const auto stamp = fs::last_write_time(base_path);
+        stepplus_save(changed, base_path.string(), {});
+        fs::last_write_time(base_path, stamp + std::chrono::seconds(2));
+    };
+    const auto initial = compile_assembly(assembly);
+    REQUIRE_MESSAGE(initial.converged, outcome(initial));
+    CHECK(initial.mate_status.at(0).reference_drift.empty());
+
+    drill(2.0);  // 1600 -> 1587.4 mm2, -0.8 %
+    const auto trimmed = compile_assembly(assembly);
+    REQUIRE_MESSAGE(trimmed.converged, outcome(trimmed));
+    REQUIRE(trimmed.mate_status.size() == 1);
+    CHECK_MESSAGE(trimmed.mate_status[0].status == "ok", outcome(trimmed));
+    REQUIRE(trimmed.mate_status[0].reference_drift.size() == 1);
+    const json& row = trimmed.mate_status[0].reference_drift[0];
+    CHECK(row["component"] == "base");
+    CHECK(row["sid"] == top["sid"]);
+    CHECK(row["area_or_len"]["stored"].get<double>() == doctest::Approx(1600.0));
+    CHECK(row["area_or_len"]["current"].get<double>() ==
+          doctest::Approx(1600.0 - M_PI * 4.0).epsilon(1e-4));
+    const json refreshed = trimmed.refreshed_selectors.at("m1").at(0);
+    CHECK(refreshed["sid"] == top["sid"]);
+    CHECK(refreshed["area_or_len"].get<double>() ==
+          doctest::Approx(row["area_or_len"]["current"].get<double>()));
+    CHECK(trimmed.transforms.at("lid")[11] == doctest::Approx(5.0));
+
+    // The refreshed fingerprint matches exactly: no drift is reported any more.
+    json refreshed_assembly = assembly;
+    refreshed_assembly["mates"][0]["refs"][0]["selector"] = refreshed;
+    const auto again = compile_assembly(refreshed_assembly);
+    CHECK_MESSAGE(again.mate_status.at(0).status == "ok", outcome(again));
+    CHECK(again.mate_status.at(0).reference_drift.empty());
+
+    // A hole that removes a quarter of the face is no longer a drift: held for review
+    // with its old and new areas, never silently remapped.
+    drill(11.0);
+    const auto gutted = compile_assembly(assembly);
+    REQUIRE(gutted.mate_status.size() == 1);
+    CHECK_MESSAGE(gutted.mate_status[0].status == "unresolved", outcome(gutted));
+    CHECK(gutted.mate_status[0].needs_review);
+    CHECK_MESSAGE(gutted.mate_status[0].reason.find("needs review") != std::string::npos,
+                  outcome(gutted));
+    CHECK_MESSAGE(gutted.mate_status[0].reason.find("area changed 1600 -> ") != std::string::npos,
+                  outcome(gutted));
 }
 
 TEST_CASE("native assembly: partially trimmed hub bores mate on their true axes") {
