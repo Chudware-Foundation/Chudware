@@ -281,6 +281,195 @@ std::string cam_material_id(const std::string& name) {
     return it->get<std::string>();
 }
 
+namespace {
+
+struct Look {
+    const char* family;
+    float color[3];
+    float metallic;
+    float roughness;
+};
+
+// Default finishes per material family. The values mirror the visual presets agents and the
+// PropertyManager already use (services/mcp/cad_common.py _APPEARANCE_PRESETS) where a family
+// exists there. The renderer has no transparency or procedural textures, so glass and clear
+// polymers read as pale glossy surfaces and carbon fibre as a plain near-black satin.
+constexpr Look kLooks[] = {
+    {"aluminum", {0.83f, 0.85f, 0.88f}, 0.90f, 0.35f},
+    {"steel", {0.50f, 0.52f, 0.55f}, 0.85f, 0.30f},
+    {"stainless", {0.69f, 0.71f, 0.74f}, 0.88f, 0.30f},
+    {"cast_iron", {0.33f, 0.33f, 0.34f}, 0.70f, 0.60f},
+    {"brass", {0.80f, 0.62f, 0.28f}, 0.95f, 0.30f},
+    {"bronze", {0.68f, 0.46f, 0.22f}, 0.90f, 0.32f},
+    {"copper", {0.85f, 0.54f, 0.40f}, 0.95f, 0.30f},
+    {"titanium", {0.62f, 0.61f, 0.60f}, 0.85f, 0.42f},
+    {"magnesium", {0.76f, 0.77f, 0.78f}, 0.80f, 0.45f},
+    {"zinc", {0.72f, 0.74f, 0.76f}, 0.80f, 0.40f},
+    {"nickel_alloy", {0.66f, 0.66f, 0.64f}, 0.85f, 0.35f},
+    {"tungsten", {0.47f, 0.48f, 0.50f}, 0.85f, 0.35f},
+    {"lead", {0.40f, 0.41f, 0.44f}, 0.60f, 0.60f},
+    {"fr4", {0.05f, 0.38f, 0.16f}, 0.00f, 0.45f},
+    {"lipo", {0.10f, 0.10f, 0.11f}, 0.00f, 0.50f},
+    {"carbon_fiber", {0.07f, 0.07f, 0.08f}, 0.10f, 0.35f},
+    {"aramid", {0.86f, 0.71f, 0.26f}, 0.00f, 0.60f},
+    {"glass_fiber", {0.82f, 0.84f, 0.74f}, 0.00f, 0.40f},
+    {"glass", {0.80f, 0.88f, 0.90f}, 0.00f, 0.05f},
+    {"clear_polymer", {0.85f, 0.90f, 0.95f}, 0.00f, 0.10f},
+    {"wood", {0.72f, 0.51f, 0.28f}, 0.00f, 0.65f},
+    {"concrete", {0.62f, 0.62f, 0.60f}, 0.00f, 0.95f},
+    {"rubber", {0.12f, 0.12f, 0.13f}, 0.00f, 0.90f},
+    {"tpu", {0.12f, 0.12f, 0.13f}, 0.00f, 0.80f},
+    {"pla", {0.93f, 0.93f, 0.91f}, 0.00f, 0.55f},
+    {"petg", {0.18f, 0.42f, 0.66f}, 0.00f, 0.30f},
+    {"abs", {0.20f, 0.21f, 0.23f}, 0.00f, 0.60f},
+    {"asa", {0.88f, 0.88f, 0.86f}, 0.00f, 0.65f},
+    {"nylon", {0.90f, 0.89f, 0.85f}, 0.00f, 0.55f},
+    {"pom", {0.90f, 0.89f, 0.85f}, 0.00f, 0.45f},
+    {"polyethylene", {0.92f, 0.92f, 0.90f}, 0.00f, 0.70f},
+    {"peek", {0.78f, 0.68f, 0.52f}, 0.00f, 0.50f},
+    {"polyurethane", {0.72f, 0.44f, 0.08f}, 0.00f, 0.75f},
+    {"plastic", {0.71f, 0.76f, 0.82f}, 0.00f, 0.50f},
+    {"composite", {0.20f, 0.20f, 0.21f}, 0.00f, 0.50f},
+    {"ceramic", {0.86f, 0.85f, 0.82f}, 0.00f, 0.40f},
+};
+
+const Look* look_of(const std::string& family) {
+    for (const Look& l : kLooks)
+        if (family == l.family) return &l;
+    return nullptr;
+}
+
+// Whole-word tokens of a name: lower-cased, split on anything that is not a letter or digit.
+std::vector<std::string> tokens_of(const std::string& text) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char ch : lower(text)) {
+        if (std::isalnum(static_cast<unsigned char>(ch))) {
+            cur += ch;
+        } else if (!cur.empty()) {
+            out.push_back(cur);
+            cur.clear();
+        }
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+// The family a material name belongs to, "" when none matches. Rules run in order and the
+// first hit wins, so the subject of a name beats an ingredient: "stainless steel" is
+// stainless, "carbon steel" is steel (not carbon fibre), "Ti-6Al-4V" is titanium.
+std::string family_of(const std::string& text) {
+    const std::vector<std::string> t = tokens_of(text);
+    const auto has = [&](std::initializer_list<const char*> words) {
+        for (const std::string& tok : t)
+            for (const char* w : words)
+                if (tok == w) return true;
+        return false;
+    };
+    const auto starts = [&](std::initializer_list<const char*> stems) {
+        for (const std::string& tok : t)
+            for (const char* s : stems)
+                if (tok.rfind(s, 0) == 0) return true;
+        return false;
+    };
+    const auto pair = [&](const char* a, const char* b) {
+        for (std::size_t i = 0; i + 1 < t.size(); ++i)
+            if (t[i] == a && t[i + 1] == b) return true;
+        return false;
+    };
+    if (has({"stainless", "sus420j2", "304", "304l", "316", "316l", "440c"}) || pair("17", "4"))
+        return "stainless";
+    if (pair("cast", "iron") || has({"castiron"})) return "cast_iron";
+    if (has({"fr4", "g10", "pcb"}) || pair("fr", "4") || pair("g", "10") ||
+        pair("circuit", "board"))
+        return "fr4";
+    if (has({"lipo", "battery", "lithium"}) || pair("li", "po")) return "lipo";
+    if (has({"steel", "chromoly", "42crmo4", "100cr6", "a36", "4130", "4140", "1018", "1045",
+             "52100"}))
+        return "steel";
+    if (has({"titanium", "ti6al4v"}) || pair("ti", "6al")) return "titanium";
+    if (has({"aluminum", "aluminium", "alu", "6061", "6063", "7075", "2024", "5052", "5083",
+             "3003"}))
+        return "aluminum";
+    if (has({"brass"})) return "brass";
+    if (has({"bronze"})) return "bronze";
+    if (has({"copper"})) return "copper";
+    if (has({"magnesium", "az31b"})) return "magnesium";
+    if (has({"zinc", "zamak", "zamak3"})) return "zinc";
+    if (has({"inconel", "nickel", "hastelloy", "monel"})) return "nickel_alloy";
+    if (has({"tungsten"})) return "tungsten";
+    if (has({"lead"})) return "lead";
+    if (has({"aramid", "kevlar"})) return "aramid";
+    if (has({"eglass", "fiberglass", "fibreglass", "gfrp", "grp"}) || pair("e", "glass") ||
+        pair("glass", "fiber") || pair("glass", "fibre"))
+        return "glass_fiber";
+    if (has({"carbon", "cfrp", "cf"}) || starts({"carbonfib"})) return "carbon_fiber";
+    if (has({"glass"})) return "glass";
+    if (has({"acrylic", "pmma", "polycarbonate", "pc", "lexan", "plexiglass", "clear"}))
+        return "clear_polymer";
+    if (has({"wood", "plywood", "birch", "oak", "pine", "maple", "beech", "bamboo", "walnut",
+             "mdf", "timber", "hardwood", "softwood"}))
+        return "wood";
+    if (has({"concrete"})) return "concrete";
+    if (has({"tpu", "tpe"})) return "tpu";
+    if (has({"rubber", "neoprene", "silicone", "elastomer", "epdm", "nbr", "nr", "cr"}))
+        return "rubber";
+    if (has({"petg"})) return "petg";
+    if (has({"pla"})) return "pla";
+    if (has({"abs"})) return "abs";
+    if (has({"asa"})) return "asa";
+    if (has({"nylon", "polyamide", "pa", "pa6", "pa12", "pa66", "tecamid66"})) return "nylon";
+    if (has({"pom", "acetal", "delrin", "tecaform"})) return "pom";
+    if (has({"hdpe", "ldpe", "uhmw", "uhmwpe", "polyethylene", "starboard"}))
+        return "polyethylene";
+    if (has({"peek"})) return "peek";
+    if (has({"polyurethane", "pu"})) return "polyurethane";
+    return "";
+}
+
+json look_json(const Look& l) {
+    return json{{"color", {l.color[0], l.color[1], l.color[2]}},
+                {"metallic", l.metallic},
+                {"roughness", l.roughness},
+                {"family", l.family}};
+}
+
+}  // namespace
+
+json appearance(const std::string& name) {
+    const json rec = get(name);
+    if (rec.is_null()) return json();
+    const auto ap = rec.find("appearance");
+    if (ap != rec.end() && ap->is_object() && ap->contains("color") &&
+        (*ap)["color"].is_array() && (*ap)["color"].size() == 3) {
+        json out = {{"color", (*ap)["color"]},
+                    {"metallic", ap->value("metallic", 0.0)},
+                    {"roughness", ap->value("roughness", 0.5)},
+                    {"family", "registry"}};
+        return out;
+    }
+    const std::string category = rec.value("category", std::string());
+    const std::string key = rec.value("key", std::string());
+    std::string family;
+    if (category == "custom") {
+        family = family_of(rec.value("name", std::string()));
+        // A custom label naming no family keeps the default look: inventing one would be a guess.
+        if (family.empty()) return json();
+    } else {
+        family = family_of(key + " " + rec.value("name", std::string()));
+        if (family.empty()) {
+            if (category == "metal") family = "steel";
+            else if (category == "plastic" || category == "adhesive") family = "plastic";
+            else if (category == "elastomer") family = "rubber";
+            else if (category == "composite") family = "composite";
+            else if (category == "ceramic") family = "ceramic";
+            else family = "plastic";
+        }
+    }
+    const Look* look = look_of(family);
+    return look ? look_json(*look) : json();
+}
+
 json cam_materials() {
     ojson out = ojson::object();
     for (auto it = mats().begin(); it != mats().end(); ++it) {
@@ -317,6 +506,8 @@ bool call(const std::string& method, const json& params, json& result, std::stri
         value = cam_materials();
     else if (method == "material_all")
         value = all_materials();
+    else if (method == "material_appearance")
+        value = appearance(name_arg());
     else
         return false;
     result = {{"ok", true}, {"result", std::move(value)}};

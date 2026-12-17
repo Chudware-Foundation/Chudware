@@ -4734,7 +4734,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     update.state = chudware::update::State::Available;
     update.version = "1.2.0";
     update.message = "Update available \xe2\x80\x94 1.2.0";
-    update.downloadUrl = "https://github.com/Hunter-124/Chudware/releases/tag/v1.2.0";
+    update.downloadUrl = "https://github.com/Chudware-Foundation/Chudware/releases/tag/v1.2.0";
     chudware::update::globalUpdater().setTestSnapshot(std::move(update));
     std::printf("[update-shot] mode=%s chip=Update-available-1.2.0 auto_modal=0\n",
                 shotMode);

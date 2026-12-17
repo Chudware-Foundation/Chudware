@@ -299,7 +299,13 @@
         "FR-4 laminate",
         "PCB laminate",
         "PCB",
-        "printed circuit board"
+        "printed circuit board",
+        "circuit board",
+        "PCB board",
+        "FR4 PCB",
+        "FR-4 PCB",
+        "FR4 board",
+        "FR-4 board"
       ],
       "condition": "Flame-retardant woven-glass epoxy sheet, NEMA G10/FR4, 1.5 mm test thickness",
       "constitutive_model": "laminate_incomplete",
@@ -511,6 +517,11 @@
         "LiPo pack",
         "lithium polymer battery",
         "lithium polymer pack",
+        "lithium polymer",
+        "Li-Po",
+        "Li-Po battery",
+        "LiPo cell",
+        "LiPo pouch",
         "Tattu 850mAh 4S"
       ],
       "condition": "Whole pack: cells, wrap and leads, nominal 107 g over a 60 x 30 x 30.5 mm body envelope",
