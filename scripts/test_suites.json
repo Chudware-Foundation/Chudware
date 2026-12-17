@@ -276,7 +276,8 @@
       "test_command_capability",
       "test_property_manager",
       "test_spell_check",
-      "test_text_wrap"
+      "test_text_wrap",
+      "test_win_chrome"
     ]
   },
   "host_targets": {
