@@ -961,6 +961,26 @@ def grid_place_board(doc: dict, opts: dict | None = None) -> dict:
     }
 
 
+def too_dense(report: dict) -> bool:
+    """Whether a placement report says the board is too small for its parts."""
+    return bool(report.get("off_board")) or any(
+        v > _DENSE_FILL for v in (report.get("fill") or {}).values())
+
+
+def room_warnings(report: dict, who: str) -> list[str]:
+    """Warnings for a board too small for its parts: a crowded side, parts left off it."""
+    out: list[str] = []
+    dense = {k: v for k, v in (report.get("fill") or {}).items() if v > _DENSE_FILL}
+    if dense:
+        out.append(f"{who}: the parts' courtyards cover " + ", ".join(
+            f"{round(v * 100)}% of the {k}" for k, v in sorted(dense.items()))
+            + " of the board; above ~60% routing jams: enlarge the outline")
+    if report.get("off_board"):
+        out.append(f"{who}: no room on the board for " + ", ".join(report["off_board"])
+                   + ": they sit past the board edge; enlarge the outline before routing")
+    return out
+
+
 def autoplace(session: Any, opts: dict | None = None) -> dict:
     """Run :func:`place_board` on ``session.doc`` and write back via ``session.swap_doc``.
 
@@ -987,16 +1007,7 @@ def autoplace(session: Any, opts: dict | None = None) -> dict:
         f"footprints; ratsnest={report.get('ratsnest_len_mm', 0):.2f} mm; "
         f"overlaps={report.get('overlaps', 0)}"
     ]
-    dense = {k: v for k, v in (report.get("fill") or {}).items() if v > _DENSE_FILL}
-    if dense:
-        warnings.append(
-            "autoplace: the parts cover " + ", ".join(
-                f"{round(v * 100)}% of the {k}" for k, v in sorted(dense.items()))
-            + " of the board; above ~60% routing jams: enlarge the outline")
-    if report.get("off_board"):
-        warnings.append(
-            "autoplace: no room on the board for " + ", ".join(report["off_board"])
-            + ": they sit past the board edge; enlarge the outline or use fewer/smaller parts")
+    warnings += room_warnings(report, "autoplace")
     resp = esess.swap_doc(session, placed, base_revision=base_rev, warnings=warnings)
     # Surface the placer report alongside the ops-response.
     resp = dict(resp)

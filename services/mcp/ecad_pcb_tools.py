@@ -2340,7 +2340,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         ]
         if n_err:
             next_actions.insert(0, f"ecad_run_drc()  # {n_err} residual error(s)")
-        if rep.get("off_board") or max((rep.get("fill") or {}).values(), default=0) > 0.6:
+        from services.ecad import place as place_mod  # STAYS: no C++ counterpart
+
+        if place_mod.too_dense(rep):
             next_actions.insert(0, "the board is too small for its parts: enlarge the outline "
                                    "(ecad_make_board or pcb_set_outline), then ecad_autoplace()")
         payload = {

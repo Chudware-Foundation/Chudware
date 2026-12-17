@@ -492,7 +492,7 @@ def board_from_schematic(
                 f"ratsnest={place_rep.get('ratsnest_len_mm', 0):.2f} mm"
             ],
         )
-        warnings.extend(_room_warnings(place_rep, "place_board"))
+        warnings.extend(place_mod.room_warnings(place_rep, "place_board"))
         report["steps"].append({
             "step": "place_board",
             "ok": True,
@@ -501,7 +501,6 @@ def board_from_schematic(
             "ratsnest_len_mm": place_rep.get("ratsnest_len_mm", 0.0),
             "overlaps": place_rep.get("overlaps", 0),
             "off_board": place_rep.get("off_board", []),
-            "overlaps": place_rep.get("overlaps", 0),
         })
         # Prefer post-place ratsnest length for "before routing" metric if available.
         if place_rep.get("ratsnest_len_mm") is not None and report["ratsnest_before"] == 0:
@@ -672,21 +671,6 @@ def board_from_schematic(
     }
 
 
-def _room_warnings(place_rep: dict, who: str) -> list[str]:
-    """Warnings for a board too small for its parts: a crowded side, parts left off it."""
-    out: list[str] = []
-    dense = {k: v for k, v in (place_rep.get("fill") or {}).items()
-             if v > place_mod._DENSE_FILL}
-    if dense:
-        out.append(f"{who}: the parts' courtyards cover " + ", ".join(
-            f"{round(v * 100)}% of the {k}" for k, v in sorted(dense.items()))
-            + " of the board; above ~60% routing jams: enlarge the outline")
-    if place_rep.get("off_board"):
-        out.append(f"{who}: no room on the board for " + ", ".join(place_rep["off_board"])
-                   + ": they sit past the board edge; enlarge the outline before routing")
-    return out
-
-
 def autoplace_board(pcb_session_or_doc: Any, opts: Optional[dict] = None) -> dict:
     """Connectivity-aware placement on an active board (standalone tool helper).
 
@@ -720,7 +704,7 @@ def autoplace_board(pcb_session_or_doc: Any, opts: Optional[dict] = None) -> dic
             f"autoplace: moved {place_rep.get('moved', 0)}/{place_rep.get('n_footprints', 0)} "
             f"footprints; ratsnest={place_rep.get('ratsnest_len_mm', 0):.2f} mm; "
             f"overlaps={place_rep.get('overlaps', 0)}"
-        ] + _room_warnings(place_rep, "autoplace"),
+        ] + place_mod.room_warnings(place_rep, "autoplace"),
     )
     residual = _drc_residuals(session)
     return {
