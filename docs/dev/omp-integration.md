@@ -359,7 +359,11 @@ cache lifetime, but accumulated idle time and provider policy still matter; an e
 reconstruct thought history to claim a guaranteed cache hit.
 
 Eval's `await tool.<name>(args)` returns `{text, details}`; `details` is already decoded: JSON objects/arrays remain structured,
-while `cad_guide` and `cad_skill` remain plain strings. The shared `edit-part` helper
+while `cad_guide` and `cad_skill` remain plain strings. From OMP 19.7 the result also has `images`, and the
+runtime attaches every bridged call's image blocks to the cell result, so a render reaches the
+model the same whether the tool was called directly, as a `bash` tool command or through Eval
+(`test_official_omp_gives_the_model_a_tools_image_on_every_call_path` reads this out of the next
+provider request). The shared `edit-part` helper
 loads structured `_truncated.full_result` JSON before checking `ok` or consuming fields;
 a spill is not a failed operation. Missing recovery files require a narrower read, never
 replaying an already-applied mutation. Plain-text spills retain their explicit recovery
