@@ -274,6 +274,7 @@
     "gui": [
       "test_clipboard_image",
       "test_command_capability",
+      "test_idle_wait",
       "test_property_manager",
       "test_spell_check",
       "test_text_wrap"

@@ -776,6 +776,15 @@ set_target_properties(test_property_manager PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_property_manager COMMAND test_property_manager)
 
+# The idle frame loop's sleep is a pure rule in anim.h.
+add_executable(test_idle_wait tests/test_idle_wait.cpp)
+target_include_directories(test_idle_wait PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${imgui_SOURCE_DIR})
+set_target_properties(test_idle_wait PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_idle_wait COMMAND test_idle_wait)
+
 add_executable(test_command_capability
   tests/test_command_capability.cpp
   src/ui/ribbon_def.cpp)

@@ -5603,6 +5603,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     return false;
   });
   int postInputFrames = 0;
+  double lastInputAt = 0.0;
   bool quitAfterPendingEdits = false;
   WASM_BOOT_LOG("[wasm-boot] entering main loop\n");
   for (;;) {
@@ -5752,7 +5753,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const double ambientWait = ui::anim::consumeAmbientWait(
           wasmActive ? 0.05 : ImGui::GetIO().WantTextInput ? 0.2 : 0.5);
 #else
-      const double ambientWait = ui::anim::consumeAmbientWait();
+      // Web pages, camera previews and the other workspaces' pollers rely on the 50 ms cadence.
+      const bool modelling = (st.activeWorkspace == AppState::Workspace::Model ||
+                              st.activeWorkspace == AppState::Workspace::Drawing) && !st.showWeb;
+      const bool active = !modelling || !st.workerStarted || st.setupRunning.load() ||
+                          st.anyRunActive() || (st.simClient && st.simClient->busy());
+      const double ambientWait = ui::anim::consumeAmbientWait(ui::anim::idleWaitSeconds(
+          ImGui::GetIO().AppFocusLost, active, glfwGetTime() - lastInputAt));
 #endif
       const bool busy = wantFrames || postInputFrames > 0 || st.animActive ||
                         st.rebuildsInFlight > 0 || st.rpc.interactionBusy();
@@ -5786,9 +5793,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::markWait(timing.elapsedMs());
       // Empty events posted by background workers wake delivery, not three vsync frames.
       // Input (including ImGui's trickled press/release queue) does need settle frames.
-      if (ctx->InputEventsQueue.Size > 0)
+      if (ctx->InputEventsQueue.Size > 0) {
         postInputFrames = 3;
-      else if (postInputFrames > 0)
+        lastInputAt = glfwGetTime();
+      } else if (postInputFrames > 0)
         --postInputFrames;
       ui::anim::beginFrame();
     }
