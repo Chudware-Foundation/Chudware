@@ -168,6 +168,7 @@ user/SYSTEM ACL, including elevated launches.
 | `CHUDWARE_HOSTD_AGENT_PAUSE_GRACE_S` | How long an MCP/agent client's last call keeps the daemon up while non-internal docs are open, default 300 s. |
 | `CHUDWARE_HOSTD_DRAIN_GRACE_S` | Explicit drain deadline, default 20 s, minimum 1 s. |
 | `CHUDWARE_HOSTD_EVENT_BACKLOG_MB` | Unwritten events one client may have queued before hostd disconnects it to re-sync, default 256, minimum 1. Events are queued per connection, so a slow reader delays only itself. |
+| `CHUDWARE_HOSTD_TURN_ORPHAN_GRACE_S` | How long an online agent turn may run with no connection attached (its requester gone, nobody re-attached with `agent_turn_attach`) before hostd cancels it in its worker, default 120 s, minimum 1 s. |
 | `CHUDWARE_HOSTD_CONNECT_BUDGET_S` | MCP bridge connect/spawn budget, default 15 s. |
 | `CHUDWARE_ENGINE_DAEMON_RETRY_MS` | GUI outer retry-wait budget, default 2850 ms; separate from the underlying IPC spawn budget. |
 | `CHUDWARE_STARTUP_TRACE` | Exact `1` enables desktop stderr startup milestones in milliseconds from main entry, through first presentation, daemon readiness and starter visibility. Any other non-empty value is a file the milestones are appended to, for launches with no stderr (a Store package started from the shell). Unset by default. |

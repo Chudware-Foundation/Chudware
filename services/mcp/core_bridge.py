@@ -816,14 +816,19 @@ def call(method: str, params: Optional[dict] = None) -> dict:
     doc_id = args.get("doc_id")
     mutating = _may_mutate_document(method, args)
     # Checkpoints require write access in hostd but do not themselves change the
-    # document revision or constitute an authored edit.
-    if (mutating or (method == "doc_checkpoint" and doc_id)) and active_daemon_mode():
+    # document revision or constitute an authored edit. So does a save in a hosted cell:
+    # its method policy grants doc_save to writers only, while the desktop daemon lets a
+    # read-only attachment snapshot what it sees. A part this turn only listed or read
+    # (lease_document) or another chat opened is attached read-only here, and its save was
+    # refused as read_only until the lease was upgraded like a checkpoint's.
+    needs_write = method == "doc_checkpoint" or (method == "doc_save" and in_cell())
+    if (mutating or (needs_write and doc_id)) and active_daemon_mode():
         from .daemon_bridge import client
         connection = client()
         readers = getattr(connection, "_mcp_reader_docs", set())
         writers = getattr(connection, "_mcp_writer_docs", set())
         # A reused/open document can have an untracked read-only attachment.
-        if doc_id in readers or (method == "doc_checkpoint" and doc_id not in writers):
+        if doc_id in readers or (needs_write and doc_id not in writers):
             reply = _dispatch_call("attach_doc", {"doc_id": doc_id, "mode": "rw"})
             if reply.get("ok") is False or reply.get("mode") == "ro":
                 raise CoreError(

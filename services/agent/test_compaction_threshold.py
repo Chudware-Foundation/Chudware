@@ -155,3 +155,33 @@ def test_models_list_records_the_windows(monkeypatch, tmp_path):
         "ok": True, "models": [{"id": "gpt-5.6-sol", "provider": "openai-codex", "contextWindow": 1_000_000}]})
     assert worker_rpc._omp_models_list({}, lambda _event: None)["ok"]
     assert ct.load_windows() == {"openai-codex/gpt-5.6-sol": 1_000_000}
+
+
+def test_a_demo_cell_compacts_inside_its_lanes_capped_windows(monkeypatch):
+    from services.agent import demo_lane
+
+    # The hosted demo advertises Claude at 200k: compaction starts at 90% of that (180k),
+    # the point its meter marks, not OMP's reserve under a 400k trigger (170k).
+    monkeypatch.setattr(agent_config, "in_cell", lambda: True)
+    monkeypatch.setattr(demo_lane, "enabled", lambda *a, **k: True)
+    monkeypatch.setattr(demo_lane, "models", lambda **_: [
+        {"id": "claude-sonnet-5-5", "provider": "anthropic", "contextWindow": 200_000},
+        {"id": "meta/llama:free", "provider": "openrouter", "contextWindow": 131_072},
+        {"id": "no-window", "provider": "openrouter"},
+    ])
+    settings = agent_config.compaction_threshold_settings({})
+    assert settings["modelThresholds"] == {
+        "anthropic/*": "f400000",
+        "anthropic/claude-sonnet-5-5": "f180000",
+        "openrouter/meta/llama:free": "f117964",
+    }
+    assert settings["thresholdTokens"] == 250_000
+
+
+def test_a_cell_without_a_lane_keeps_the_plain_defaults(monkeypatch):
+    from services.agent import demo_lane
+
+    monkeypatch.setattr(agent_config, "in_cell", lambda: True)
+    monkeypatch.setattr(demo_lane, "enabled", lambda *a, **k: False)
+    assert agent_config.compaction_threshold_settings({})["modelThresholds"] == {
+        "anthropic/*": "f400000"}

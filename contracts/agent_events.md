@@ -504,3 +504,11 @@ windows that `omp_models_list` records in `<data>/cache/model_windows.json`). Th
 OMP's own `compaction.thresholdPercent`/`thresholdTokens` rows are no longer listed in
 Settings → AI → Context. The shared service (catalog) process runs with OMP's
 `extendedContext: true`, so `omp_models_list` reports each model's largest window. Additive.
+
+## Turn event sequence numbers (append-only, 2026-12-17)
+
+hostd adds `turn_seq` (unsigned, from 1, per turn) to every `agent.event` it streams for an
+`agent_admin_turn`, as it streams them. A connection that re-attaches to the turn
+(`agent_turn_attach`, `contracts/worker_rpc.md`) passes the last `turn_seq` it showed and
+receives only later events; a client drops an event whose `turn_seq` it already showed. Events
+of other streaming methods carry no `turn_seq`. Additive; existing payloads are unchanged.

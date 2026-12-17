@@ -54,11 +54,17 @@ the worker state without pausing it (for example, `py-spy dump --pid <worker-pid
 --nonblocking`, without `--locals`). A surviving turn may be waiting for an unanswered
 question even after its GUI was closed. Do not terminate that session to apply this fix.
 
-A desktop turn streams only to the connection that started it. Once that connection is
-gone (GUI crash or quit), nobody can see the run's events or answer its `ask_user`, so
-the conversation's next `agent_admin_turn` cancels that orphaned run over the worker
-control lane before it queues, then resumes from the journal, which already holds the
-orphan's finished work. A run whose requester is still connected is never superseded.
+A turn belongs to hostd, not to the connection that started it (`core/hostd/turn_streams.h`).
+hostd numbers the turn's events (`turn_seq`) and keeps the recent ones and, for a while, its
+reply. When the GUI's connection drops mid-turn (a hostd write stall, a gateway bridge recycle,
+an IPC hiccup) the job shows "Reconnecting to the engine…" and re-attaches on a new connection
+(`agent_turn_attach {run_id, after_seq}`): it gets the events it missed, the live ones and the
+turn's own reply. Never report a turn failed while it still runs: a GUI that cannot re-attach
+within 90 s cancels the run, and hostd cancels any turn left with no attached connection for
+`CHUDWARE_HOSTD_TURN_ORPHAN_GRACE_S` (120 s). Nobody can answer a detached run's `ask_user`, so
+the conversation's next `agent_admin_turn` also cancels its detached runs at once before it
+queues, then resumes from the journal, which already holds their finished work. A run with a
+live attached connection is never superseded.
 
 For user-requested recovery of an already-stalled legacy chat, back up its journal and
 target only the stale run's persisted `run_id` with `agent_cancel`; never stop the shared

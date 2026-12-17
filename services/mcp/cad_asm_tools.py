@@ -21,7 +21,6 @@ from .cad_common import (
     _describe_type,
     _doc,
     _doc_new_scope,
-    _docs_named,
     _docs_in_version_series,
     _dumps,
     _err,
@@ -39,9 +38,7 @@ from .cad_common import (
     _resolve_material,
     _resumable_docs,
     _sid_match,
-    _strip_version_suffix,
     _tmp,
-    _version_series_base,
     cb,
     coerce_json_or_repr,
     claim_process_doc,
@@ -114,7 +111,17 @@ def _solve_report(rebuild: dict, include_mate: Optional[str] = None) -> dict:
     source_problems = [{"component": c.get("id"), "error": c.get("error")}
                        for c in (rb.get("components") or [])
                        if isinstance(c, dict) and c.get("ok") is False]
-    return {"converged": converged, "worst_mate": worst_mate,
+    drift = [{"id": m.get("id"), "refs": m["reference_drift"]} for m in mates
+             if m.get("reference_drift")]
+    review = [m.get("id") for m in mates if m.get("needs_review")]
+    extra = {}
+    if drift:
+        # Accepted: the referenced face only drifted (a blend trimmed it); the solve
+        # stores its current fingerprint.
+        extra["reference_drift"] = drift[:16]
+    if review:
+        extra["needs_review"] = review
+    return {**extra, "converged": converged, "worst_mate": worst_mate,
             "worst_residual": worst_res, "tolerance": rb.get("tolerance"),
             "mates_over_defined": over, "worst": worst, "mate_total": len(mates),
             "mate_omitted": len(mates) - len(worst), "message": msg, "reason": reason,
@@ -1957,69 +1964,45 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         transform features) also works — but only an assembly gives you mates, motion
         (simulate_motion) and per-component BOM identity.
 
-        ONE DESIGN IS ONE DOCUMENT, exactly as for new_part: an assembly of that name that
-        is already open is RESUMED, and so is the assembly this one is the next VERSION of
-        ("motor_mount_v2" while "motor_mount" is open with components). Iterating by
-        bumping the name gives the user a duplicate tab, a duplicate file, a duplicate PLM
-        item and a "Recover unsaved parts?" row per round; the versions of one design live
-        in its history (plm_timeline / plm_rollback). Reuse the name the reply hands back.
-        A resumed assembly reports `reused: true` and its `component_count` — it still holds
-        the components it had; add to them, don't re-add them.
+        An assembly of EXACTLY this name that is already open is RESUMED, as for
+        new_part: retries and respawned workers asking for the same name land on one
+        document. A resumed assembly reports `reused: true` and its `component_count` — it
+        still holds the components it had; add to them, don't re-add them. Any OTHER name
+        is a new document under exactly that name: "motor_mount_v2" while "motor_mount" is
+        open creates "motor_mount_v2" (the user asked for a new file), and the reply's
+        `earlier_version` names the open "motor_mount" so a revision you meant to make in
+        place can go there instead (its history: plm_timeline / plm_rollback).
 
-        `fresh=True` is the ONLY way to get a separate EMPTY assembly while one of that name
-        (or version series) is open: it skips both resumes and the engine numbers the new
-        document if the name is taken. Use it for a deliberately separate assembly, not to
-        iterate on the same design.
+        `fresh=True` forces a separate EMPTY assembly even when one of that exact name is
+        open; the engine numbers the new document if the name is taken.
         """
         try:
             docs = _resumable_docs()
-            series = (None if fresh else
-                      _pick_best_doc(_docs_in_version_series(docs, name, kind="assembly")))
-            if series is not None:
-                did = series["doc_id"]
-                _CUR["doc_id"] = did
-                claim_process_doc(did)
-                actual = series.get("name") or name
-                count = series.get("component_count")
-                return _dumps({
-                    "ok": True, "doc_id": did, "name": actual, "kind": "assembly",
-                    "revision": series.get("revision", 0),
-                    "reused": True, "resumed": True, "resumed_by": "version_series",
-                    "version_series": _version_series_base(name),
-                    "requested_name": name,
-                    "component_count": count,
-                    "note": f'"{name}" is the next VERSION of the open assembly '
-                            f'"{actual}" (doc_id={did}), not a separate assembly — '
-                            f"resumed it ({_components_phrase(count)}) so the design stays "
-                            f"ONE document with ONE version history (plm_timeline / "
-                            f'plm_rollback). Edit it in place and keep calling it "{actual}"; '
-                            f"call new_assembly(name, fresh=True) only for a deliberately "
-                            f"separate empty assembly."})
-            # resume_if_open makes the engine decide check-and-mint under its mint lock,
-            # so two callers racing on one name get one document (the same contract
-            # new_part relies on — see cad_doc_tools.new_part and core/doc/session.cpp).
-            # Verbatim when an assembly of that exact name is already open — that is the
-            # engine's resume_if_open match and it keys on the name as given, so stripping
-            # the token would miss it and mint a duplicate (same guard as new_part).
-            exact_open = [e for e in _docs_named(docs, name)
-                          if (e.get("kind") or "part") == "assembly"]
-            mint_name = name if (exact_open and not fresh) else _strip_version_suffix(name)
-            r = cb.call("doc_new", {"kind": "assembly", "name": mint_name,
+            # Only the exact name resumes (the engine's resume_if_open, decided under its
+            # mint lock). A version-bumped name is a new document: the user asked for it.
+            earlier = (None if fresh else
+                       _pick_best_doc(_docs_in_version_series(docs, name, kind="assembly")))
+            r = cb.call("doc_new", {"kind": "assembly", "name": name,
                                     "resume_if_open": not fresh, **_doc_new_scope()})
             did = r.get("doc_id")
             _CUR["doc_id"] = did
             claim_process_doc(did)
             # doc_new UNIQUIFIES a colliding name; report what the document is really
             # called, never the ask, or every later name-based lookup repeats the lie.
-            actual = r.get("name") or mint_name
+            actual = r.get("name") or name
             out = {"ok": True, "doc_id": did, "name": actual,
                    "kind": "assembly", "revision": r.get("revision", 0)}
-            if not r.get("reused") and mint_name != name:
-                out["requested_name"] = name
+            if earlier is not None and not r.get("reused"):
+                count = earlier.get("component_count")
+                out["earlier_version"] = {"doc_id": earlier["doc_id"],
+                                          "name": earlier.get("name"),
+                                          "component_count": count}
                 out["note"] = (
-                    f'dropped the version token from "{name}" because revisions are '
-                    f'tracked in PLM (plm_checkpoint / plm_timeline); this assembly was '
-                    f'minted as "{actual}", so keep calling it "{actual}" from now on')
+                    f'created "{actual}" as a NEW, EMPTY assembly alongside the open '
+                    f'"{earlier.get("name")}" (doc_id={earlier["doc_id"]}, '
+                    f"{_components_phrase(count)}). If you meant to revise that design "
+                    f"rather than start a new file, close this one and edit "
+                    f'"{earlier.get("name")}" in place (plm_timeline keeps its history).')
             if fresh:
                 out["fresh"] = True
                 if actual != name:
@@ -2188,7 +2171,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def asm_mate(mate_type: str, a: Union[dict, str, list], b: Union[dict, str, list],
                  value: Optional[Union[float, dict]] = None,
-                 align: str = "aligned", solve: bool = True,
+                 align: Optional[str] = None, solve: bool = True,
                  doc_id: Optional[str] = None,
                  extra: Optional[list] = None) -> str:
         """Add a MATE between components of the current assembly (and solve it).
@@ -2253,7 +2236,12 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                     its component's source part.
         extra     : further operands in the same forms, for the types above that take them
                     (width, symmetric, hinge, angle). The count must match the type.
-        align     : "aligned" or "anti". For planar coincident, aligned puts outward
+        align     : "aligned" or "anti"; omit it to let the engine choose. A concentric
+                    (or axis-to-axis coincident) mate without `align` takes the branch
+                    nearest the components' current poses, so a boss seated in a hole
+                    stays upright whichever way the two cylinders were modelled; the reply
+                    reports `align` and `align_chosen`, and asm_edit_mate(align=...) flips
+                    it. Other types default to "aligned". For planar coincident, aligned puts outward
                     normals opposite and anti puts them in the same direction; for
                     parallel, aligned means same and anti opposite. Planar distance
                     uses normal·(point_b - point_a) = sign*value, with sign +1 for
@@ -2296,7 +2284,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             if not isinstance(extra_raw, list):
                 raise ValueError("asm_mate: extra must be a list of operands, e.g. "
                                  "[{'component': 'k3', 'query': {'of':'face','side':'top'}}].")
-            if align not in ("aligned", "anti"):
+            if align not in (None, "aligned", "anti"):
                 raise ValueError(f"asm_mate: align must be 'aligned' or 'anti', got {align!r}.")
             kind = _check_mate_request(mate_type, value, 2 + len(extra_raw))
             # LIVE-DIALECT (run-97813015264134 pattern): a model can send `a`/`b` as a
@@ -2316,8 +2304,9 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                 if "error" in resolved:
                     return _dumps({"ok": False, **resolved})
                 refs.append(resolved["ref"])
-            mate: dict = {"type": kind, "align": align, "suppressed": False,
-                          "refs": refs}
+            mate: dict = {"type": kind, "suppressed": False, "refs": refs}
+            if align is not None:
+                mate["align"] = align
             if value is not None:
                 mate["value"] = dict(value) if isinstance(value, dict) else {"value": float(value)}
                 if (kind in ("angle", "hinge") and isinstance(value, dict)
@@ -2346,10 +2335,19 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             # Both mated components now owe their pose to the solver, not to a raw transform.
             for ref in refs:
                 note_placement_source(d, ref.get("component"), "mate")
+            committed = next((m for m in ((r.get("tree") or {}).get("mates") or [])
+                              if isinstance(m, dict) and m.get("id") == mate_id), None)
+            mate["align"] = (committed or {}).get("align") or align or "aligned"
             out: dict = {"ok": True, "doc_id": d, "mate": mate_id, "mate_id": mate_id,
-                         "mate_status": None, "type": kind,
+                         "mate_status": None, "type": kind, "align": mate["align"],
                          "placement_source": {ref["component"]: placement_source_of(
                              d, ref["component"]) for ref in refs}}
+            if align is None and kind in ("concentric", "coincident") and committed:
+                other = "anti" if mate["align"] == "aligned" else "aligned"
+                out["align_chosen"] = (
+                    f'engine default "{mate["align"]}": for two axes, the branch nearest the '
+                    f"current poses (no part turned over); flip with add_features("
+                    f'[{{"op":"asm_edit_mate","id":"{mate_id}","align":"{other}"}}])')
             if solve:
                 sr = cb.call("doc_solve_mates", {"doc_id": d})
                 rb = sr.get("rebuild") or {}
