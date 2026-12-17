@@ -141,3 +141,39 @@ TEST_CASE("a failed write reports the lost event once and closes the outbox") {
     CHECK(outbox.event("{}") == ConnOutbox::Queued::closed);
     CHECK_FALSE(outbox.reply("{\"id\":2}"));
 }
+
+TEST_CASE("a burst of progress events behind a slow reader is coalesced, not a disconnect") {
+    // 2026-12-17 demo: an FEA turn's sim.progress burst filled a browser connection's
+    // backlog. Progress only reports the solver's current phase, so the stale ones go.
+    Pair pipe;
+    ConnOutbox outbox(pipe.server, 4u << 20, [](bool) {});
+    outbox.start();
+    const auto progress = [](int i) {
+        return "{\"data\":{\"type\":\"sim.progress\",\"n\":" + std::to_string(i) + ",\"pad\":\"" +
+               std::string(512 << 10, 'p') + "\"},\"event\":\"agent.event\"}";
+    };
+    for (int i = 0; i < 64; ++i) CHECK(outbox.event(progress(i), true) == ConnOutbox::Queued::ok);
+    // A tool row (not progress) after the burst still fits: progress made room for it.
+    const std::string row = bigEvent(99);
+    CHECK(outbox.event(row) == ConnOutbox::Queued::ok);
+    CHECK(outbox.droppedProgress() > 0);
+
+    // The client reads whole lines in order; the row arrives after the progress kept.
+    std::string line;
+    int lastProgress = -1;
+    for (;;) {
+        REQUIRE(pipe.client.readLine(line, 10000));
+        if (line == row) break;
+        const auto at = line.find("\"n\":");
+        REQUIRE(at != std::string::npos);
+        const int n = std::stoi(line.substr(at + 4));
+        CHECK(n > lastProgress);
+        lastProgress = n;
+    }
+    CHECK(outbox.flush(milliseconds(2000)));
+
+    // Without progress to discard, a client too far behind still overflows.
+    ConnOutbox full(pipe.server, 2u << 20, [](bool) {});
+    CHECK(full.event(bigEvent(0)) == ConnOutbox::Queued::ok);
+    CHECK(full.event(bigEvent(1)) == ConnOutbox::Queued::overflow);
+}

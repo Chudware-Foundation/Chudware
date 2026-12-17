@@ -13,7 +13,9 @@ Usage:
       python tools/memprof/heavy_ops.py --case fea:0.6
 
 Cases: fea:<mesh_size_mm> (static study of a drilled 200x80x10 plate), assembly:<count>
-(an assembly of <count> filleted, drilled parts, rendered twice).
+(an assembly of <count> filleted, drilled parts, rendered twice), bracket:<sizes> (the
+static/convergence/film chain an agent ran on a small L-bracket; sizes are the ladder,
+e.g. bracket:2,1,0.5, and each step's peak is printed to stderr as it finishes).
 """
 from __future__ import annotations
 
@@ -35,7 +37,131 @@ def _peak_rss_mib() -> float:
         import psutil  # noqa: PLC0415
 
         return psutil.Process().memory_info().peak_wset / 1048576.0
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    # Solves run in a job-worker child: count the largest finished child too.
+    return max(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+               resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss) / 1024.0
+
+
+class _StepPeaks:
+    """Peak resident memory of this process and its children while each step runs."""
+
+    def __init__(self) -> None:
+        import threading  # noqa: PLC0415
+
+        import psutil  # noqa: PLC0415
+
+        self._psutil = psutil
+        self._me = psutil.Process()
+        self._lock = threading.Lock()
+        self._own = self._children = 0
+        self.steps: list[dict] = []
+        self._stop = threading.Event()
+        threading.Thread(target=self._sample, daemon=True).start()
+
+    def _sample(self) -> None:
+        while not self._stop.wait(0.05):
+            try:
+                own = self._me.memory_info().rss
+                kids = sum(c.memory_info().rss for c in self._me.children(recursive=True))
+            except self._psutil.Error:
+                continue
+            with self._lock:
+                self._own = max(self._own, own)
+                self._children = max(self._children, kids)
+
+    def step(self, name: str, call):
+        with self._lock:
+            self._own = self._me.memory_info().rss
+            self._children = 0
+        started = time.monotonic()
+        reply = call()
+        with self._lock:
+            row = {"step": name, "seconds": round(time.monotonic() - started, 1),
+                   "peak_own_mib": round(self._own / 1048576.0, 1),
+                   "peak_children_mib": round(self._children / 1048576.0, 1),
+                   "ok": not (isinstance(reply, dict) and reply.get("ok") is False)}
+        if isinstance(reply, dict) and reply.get("ok") is False:
+            row["error"] = str(reply.get("error"))[:240]
+        self.steps.append(row)
+        print(json.dumps(row), file=sys.stderr, flush=True)
+        return reply
+
+
+def _ring_study(session, size: str):
+    """A thin-walled drone prop guard: 100 mm ring, 1.6 mm wall, 12 mm tall. The wall
+    forces several elements across 1.6 mm, so the element count is large for its size."""
+    import agent_loop  # noqa: PLC0415
+
+    peaks = _StepPeaks()
+    created = session.tool("new_part", name="prop_guard", fresh=True)
+    doc_id = created["doc_id"]
+    session.tool("add_features", doc_id=doc_id, ops=[
+        agent_loop._feat("cylinder", "Disc", {"radius": agent_loop._dim(50), "height": agent_loop._dim(12)}),
+        agent_loop._sketch("Bore", "plane.top", [{"id": "e1", "type": "circle", "center": [0, 0],
+                                                  "radius": 48.4}], offset=12),
+        agent_loop._feat("extrude", "Cut", {"mode": "cut", "end": "through_all"},
+                         {"profile": [agent_loop._region("$1", (0, 0))]})])
+    tool = "run_fea_static"
+    args = {"doc_id": doc_id, "material": "petg", "fixtures": ["-z"],
+            "loads": [{"face": "+z", "force": [0, 0, -50]}]}
+    if size == "modal":  # default-fineness modal, as an agent would first call it
+        tool = "run_fea_modal"
+        args = {"doc_id": doc_id, "material": "petg", "fixtures": ["-z"]}
+    elif size and size != "auto":
+        args["mesh_size_mm"] = float(size)
+    reply = peaks.step(tool, lambda: session.solve(tool, timeout_s=1800.0, **args))
+    out = {"ok": bool(isinstance(reply, dict) and reply.get("ok")), "steps": peaks.steps}
+    if isinstance(reply, dict):
+        out["error"] = reply.get("error")
+        out["summary"] = reply.get("summary")
+        provenance = reply.get("provenance") or {}
+        out["solver"] = provenance.get("solver")
+        out["governor"] = {k: (provenance.get("governor") or {}).get(k) for k in
+                           ("estimate_gb", "iterative_estimate_gb", "solver_fallback",
+                            "estimated_elems", "reason")}
+        mesh = reply.get("mesh") if isinstance(reply.get("mesh"), dict) else {}
+        quality = reply.get("mesh_quality") if isinstance(reply.get("mesh_quality"), dict) else {}
+        out["n_elems"] = reply.get("n_elems") or mesh.get("n_elems") or quality.get("n_elems")
+        out["mesh_quality"] = {k: quality.get(k) for k in ("char_len_mm", "n_elems", "n_nodes")}
+    return out
+
+
+def _bracket_chain(session, workdir: Path, sizes: str):
+    """What the in-app agent ran on a 2 mm-thick 6061 L-bracket (40x30x30 mm) before the
+    hosted container ran out of memory: two static studies, three convergence ladders,
+    the study-setup render and an FEA film of the result."""
+    import agent_loop  # noqa: PLC0415
+
+    peaks = _StepPeaks()
+    created = session.tool("new_part", name="bracket", fresh=True)
+    doc_id = created["doc_id"]
+    session.tool("add_features", doc_id=doc_id, ops=[
+        agent_loop._feat("box", "Base", {"length": agent_loop._dim(40), "width": agent_loop._dim(30),
+                                         "height": agent_loop._dim(2)}),
+        agent_loop._feat("box", "Wall", {"length": agent_loop._dim(40), "width": agent_loop._dim(2),
+                                         "height": agent_loop._dim(30),
+                                         "center": [0, 14, 15]})])
+    session.tool("set_material", doc_id=doc_id, material="aluminum_6061")
+    out = workdir / "project" / "bracket"
+    out.mkdir(parents=True, exist_ok=True)
+    setup = {"fixtures": ["-z"], "loads": [{"face": "+z", "force": [0, -200, 0]}],
+             "material": "aluminum_6061"}
+    ladder = [float(v) for v in sizes.split(",")]
+    vtu = str(out / "static.vtu")
+    for k in range(2):
+        peaks.step(f"run_fea_static#{k}", lambda: session.solve(
+            "run_fea_static", doc_id=doc_id, vtu_path=vtu, **setup))
+    for k in range(3):
+        peaks.step(f"run_fea_convergence#{k}", lambda: session.solve(
+            "run_fea_convergence", timeout_s=1800.0, doc_id=doc_id, sizes_mm=ladder,
+            vtu_dir=str(out / f"ladder{k}"), **setup))
+    peaks.step("render_study_setup", lambda: session.tool(
+        "render_study_setup", doc_id=doc_id, fixtures=setup["fixtures"], loads=setup["loads"],
+        save_path=str(out / "setup.png")))
+    reply = peaks.step("render_animation", lambda: session.tool(
+        "render_animation", kind="fea", vtu_path=vtu, save_path=str(out / "film.gif")))
+    return {"ok": all(row["ok"] for row in peaks.steps), "steps": peaks.steps,
+            "last": reply if isinstance(reply, dict) else None}
 
 
 def _child(case: str, workdir: Path) -> dict:
@@ -72,11 +198,17 @@ def _child(case: str, workdir: Path) -> dict:
         reply = session.tool("render_part", doc_id=asm, view="iso")
         session.tool("render_part", doc_id=asm, view="top")
         reply = session.tool("check_interference", doc_id=asm)
+    elif kind == "ring":
+        reply = _ring_study(session, value)
+    elif kind == "bracket":
+        reply = _bracket_chain(session, workdir, value or "2,1,0.5")
     else:
         raise SystemExit(f"unknown case {case!r}")
     summary = None
     if isinstance(reply, dict):
-        summary = {key: reply[key] for key in ("ok", "error", "code", "summary", "mesh", "refused")
+        summary = {key: reply[key] for key in ("ok", "error", "code", "summary", "mesh", "refused",
+                                               "steps", "solver", "governor", "n_elems",
+                                               "mesh_quality")
                    if key in reply}
     return {"case": case, "seconds": round(time.monotonic() - started, 1),
             "peak_rss_mib": round(_peak_rss_mib(), 1),

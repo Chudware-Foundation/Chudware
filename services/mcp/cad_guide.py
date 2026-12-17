@@ -55,6 +55,12 @@ def _cheatsheet_names() -> list:
 _SIM_GUIDE = """\
 SIMULATION GUIDE — FEA + CFD on the live part.
 
+"Is it strong enough / will it hold / how far does it bend?" is answered by running FEA on
+the part with real fixtures, loads and material, not by a hand calculation alone: the hand
+calculation is the independent cross-check. If the user gives no load, state an assumed
+load case (what, where, how big) and run it; refine the mesh or use run_fea_adaptive
+before calling the result.
+
 Faces for fixtures and loads are named with the SAME plain-English geometry queries you
 build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","side":"bottom",
 "pick":"largest"}). Use query_geometry(...) first if unsure what faces a part has.
@@ -91,6 +97,16 @@ run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on t
   Flux/convection loads are supported; a fixed temperature or convection anchors the
   datum, so a heat source cooled by air needs only loads=[flux, convection]. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
   writes the mesh with nodal temperature. No time axis and no external solver.
+  Mesh: mesh_fineness (0..1) OR mesh_size_mm (exact element size, mm), plus optional
+  min_size_mm, as in run_fea_static. Thin fins or a fill-guard refusal: pass a smaller
+  mesh_size_mm (about the fin thickness or less).
+  Loaded area: each flux/convection face's mesh area is checked against its CAD area
+  (mesh_quality.load_area). Past 2 % the load is rescaled so q*A and h*A match the CAD
+  faces and `warnings` names the face and its coverage. A rescale past 1.25x means the
+  mesh is wrong there: that warning leads the list as "UNRELIABLE NEAR ...", the entry
+  has reliable:false and mesh_quality.load_area_unreliable counts them; re-run with a
+  smaller mesh_size_mm before trusting temperatures near that face. Under 25 % or over
+  200 % coverage the run is refused — mesh finer.
 
 run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the REAL part mesh
   (C++ core, backward Euler). transient={"t_end_s":60, "dt_s":0.5,
@@ -876,6 +892,8 @@ EMBEDDED PYTHON EVAL
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
   results are at details._truncated.full_result.
   tool.X failing with "registered but not available" means call enable_tools(tools=["X"]) first.
+  tool.X(...) is async: without await it returns a coroutine and never runs, and the next
+  line fails with a TypeError such as "argument of type 'coroutine' is not iterable".
   A reply with status:"running" and a job_id has NOT been applied yet, though ok is true:
   end the cell and call wait_job(job_id) as its own tool call.
   The helper loads structured _truncated.full_result and spilled text JSON before checking ok or using fields. Recover the saved reply,
@@ -1782,9 +1800,12 @@ set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `mat
   faces     face SIDs/selectors for a visual-only colour on those faces (needs body).
 Read the reply: material_key and engineering_material_set say whether an engineering
 identity was stored; material_registry_resolved=false with a warning means the designation
-is stored but the registry has no property row (analysis needs explicit properties), and a
-name with only a visual preset changes appearance but NOT the document material. Tell the
-user before substituting another grade.
+is stored but the registry has no property row (analysis needs explicit properties). A
+designation the registry lacks is refused with the nearest registry names: pick one only if
+it is genuinely that grade, else pass its datasheet as a custom material (below). Only look
+words (black, wood, plastic, ...) change appearance without a document material. Tell the
+user before substituting another grade. Sheet-metal rows: 5052-H32, 5083-H111, 3003-H14,
+6061-T6, 304 and 316 stainless sheet, CRS (A1008/1008), galvanized (A653 SS33), C110, C260.
 Inside add_features the op reads `key`, not `material`:
   {"op":"set_material","key":"<material_key>"} or with "id":"b2" for one body.
 Give every part you build a material for its function as soon as it has a solid: a new
@@ -2133,7 +2154,9 @@ def cad_guide_text(topic: str = "") -> str:
             "Find the requested native file in the selected workspace; list_parts() identifies "
             "open documents. import_part(path) attaches to the live document or binds "
             "the native file, preserving feature IDs and history. Use copy=True for an "
-            "independent document. Use the returned doc_id explicitly.\n"
+            "independent scratch copy (e.g. a variant for a study): it is never saved into "
+            "the workspace automatically, save_part(path=...) keeps it and close_part "
+            "discards it. Use the returned doc_id explicitly.\n"
             "Live turns retain opened, attached or read documents between tool calls. "
             "A doc_not_found may provide an exact import_part(path=..., resume=True) for a "
             "verified saved file; otherwise check recover_parts(all=True) before reopening "
@@ -2222,6 +2245,7 @@ def cad_guide_text(topic: str = "") -> str:
         )
     if topic in ("ecad", "electronics", "kicad", "pcb", "schematic",
                  "ecad_open", "ecad_kicad_status", "ecad_find_footprint",
+                 "autoroute", "ecad_autoroute", "routing",
                  "ecad_set_board_specs", "ecad_set_net_class", "impedance", "stackup"):
         return (
             "ECAD / KICAD WORKFLOW\n"
@@ -2270,6 +2294,17 @@ def cad_guide_text(topic: str = "") -> str:
             "Chudware retains circuit and bus simulation, "
             "autorouting, placement, AI design and engineering analyses. "
             "Recovery snapshots count toward the time budget for routing and simulation. "
+            "AUTOROUTE: place parts and add pours (ecad_add_zone) first, then "
+            "ecad_autoroute(clear_existing=True). Pour nets (GND) are stitched to their pour "
+            "with a short track and via instead of being routed as traces; power nets "
+            "(VIN, +5V, VBUS, ...) get power_width (0.4 mm) where it fits; *_DP/*_DN and "
+            "*_P/*_N pairs route coupled. time_budget_s (default 20) bounds a run and "
+            "timed_out reports a cut-short run. failed_detail names each failed net's reason: "
+            "pad_unreachable (try a finer pitch), blocked (move parts or the outline), "
+            "congested (spread parts, more ripup_passes), placement (a pad overlaps another "
+            "net's copper: move the part) or time_budget. Only one autoroute "
+            "runs per board: a second call is refused with code busy, so never launch "
+            "parallel variants of one board; poll get_job(job_id) instead. "
             "If status is 'running', poll get_job(job_id) until completion before "
             "editing the board or starting the operation again. "
             "ecad_simulate defaults to netlist_source='native'; select "
@@ -2619,6 +2654,10 @@ def cad_guide_text(topic: str = "") -> str:
             "then call again with the SAME title and github='always' (file and remember),\n"
             "'once' (file just this one) or 'never' (remember: stay local). Never pick for them.\n"
             "github.url is the issue (a matching open issue gets a comment, action='commented').\n"
+            "Never ask the user about filing before calling it (ask_user refuses such a\n"
+            "question): the tool settles it, and where filing is unavailable (web demo, no\n"
+            "GitHub login, offline) or already decided the report simply stays local. Call it\n"
+            "after your other work, so any consent question comes at the end of the turn.\n"
             "Tell the user the link. github.ok:false with reason not_now, declined, disabled,\n"
             "no_credentials, offline_mode, web_demo or rate_limited (5 per session) means the\n"
             "report stayed local; that is fine, carry on.\n"
@@ -2632,6 +2671,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  Pass questions as a native array of objects. JSON-encoded arrays/objects\n"
             "  are also decoded; an ordinary string becomes one free-text question. Never\n"
             "  call it with an empty list or placeholder text: that is an error, not a form.\n"
+            "  Never call it without at least one concrete question; if there is nothing\n"
+            "  to ask, proceed.\n"
             "  blocking=false records the questions, returns their suggested defaults at\n"
             "  once and shows no form; mention the open questions in your final message.\n\n"
             "  DO NOT ask by default. Prefer a typed suggested default + required:false, or\n"

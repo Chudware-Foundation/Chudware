@@ -2212,6 +2212,34 @@ def _is_recovery_path(path: str) -> bool:
     return any(resolved.is_relative_to(root.resolve()) for root in roots)
 
 
+# Scratch copies (import_part(copy=True), e.g. a variant to try an FEA setup on) never
+# get a harness-chosen file in the user's workspace: live 2026-12-17 (web demo) each one
+# left a stray .step+ in /work. Keyed by trusted owner, like every other per-doc registry.
+_SCRATCH_DOCS: set = set()
+
+
+def _scratch_key(doc_id: str) -> tuple:
+    try:
+        owner = owner_key()
+    except Exception:  # noqa: BLE001 — a missing cell envelope is checked elsewhere
+        owner = None
+    return owner, doc_id
+
+
+def mark_scratch_doc(doc_id: Optional[str]) -> None:
+    if doc_id:
+        _SCRATCH_DOCS.add(_scratch_key(doc_id))
+
+
+def forget_scratch_doc(doc_id: Optional[str]) -> None:
+    if doc_id:
+        _SCRATCH_DOCS.discard(_scratch_key(doc_id))
+
+
+def is_scratch_doc(doc_id: Optional[str]) -> bool:
+    return bool(doc_id) and _scratch_key(doc_id) in _SCRATCH_DOCS
+
+
 def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional[str]:
     """Refresh the doc's real native deliverable, or choose its first project path.
 
@@ -2243,6 +2271,10 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
                         detail={"doc_id": doc_id})
     current = _native_deliverable_path(entry)
     chosen_by_harness = False
+    if not current and is_scratch_doc(doc_id):
+        raise CoreError("Scratch copy: not saved into the workspace. save_part(path=...) keeps "
+                        "it; close_part discards it.", code="scratch_not_persisted",
+                        detail={"doc_id": doc_id})
     if current:
         path = Path(current)
     elif root:
@@ -2301,6 +2333,9 @@ def persist_result(doc_id: str, out: dict, name: Optional[str] = None) -> None:
         out["persisted"] = True
     except Exception as exc:  # noqa: BLE001
         out["persisted"] = False
+        if getattr(exc, "code", None) == "scratch_not_persisted":
+            out["scratch"] = True
+            return
         out["persist_error"] = {
             "code": getattr(exc, "code", None) or "save_failed",
             "message": str(exc),
@@ -2765,6 +2800,9 @@ def save_touched_docs(run_id=None) -> dict:
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == "human_dirty":
                 out["skipped_human_edits"].append(item)
+            elif getattr(exc, "code", None) == "scratch_not_persisted":
+                out["skipped"].append({**item, "reason": "scratch"})
+                retire(did)
             else:
                 code = getattr(exc, "code", None) or "save_failed"
                 if code in ("document_not_found", "doc_not_found", "not_found"):
@@ -3773,9 +3811,6 @@ _MATERIAL_SAME_ALLOY = {
 # All property values are public-handbook nominals (ASM Metals Reference / ASTM grade
 # minimums), the same provenance class as core/data/materials/registry.json.
 _MATERIAL_NOT_MODELLED = {
-    "316": ("Stainless 316", "stainless (304)", "316 yields 290 MPa vs 304's 215 MPa",
-            "{'E_mpa': 193000, 'nu': 0.30, 'density_g_cm3': 8.0, 'yield_mpa': 290, "
-            "'ultimate_mpa': 580}"),
     "316l": ("Stainless 316L", "stainless (304)", "316L yields 170 MPa vs 304's 215 MPa",
              "{'E_mpa': 193000, 'nu': 0.30, 'density_g_cm3': 8.0, 'yield_mpa': 170, "
              "'ultimate_mpa': 485}"),
@@ -3846,6 +3881,66 @@ def _material_registry_record(name: str) -> Optional[dict]:
         _reraise_transport(exc)  # ... but a lost or draining engine is an outage, not a miss
         return None
     return rec if isinstance(rec, dict) else None
+
+
+def _is_look_name(material: str) -> bool:
+    """True when a free-text name is appearance vocabulary (a preset or one of its aliases:
+    "black", "wood", "plastic", "plywood"), not an engineering designation."""
+    key = " ".join(str(material).strip().lower().split())
+    return key in _APPEARANCE_PRESETS or key in _APPEARANCE_ALIASES
+
+
+def _material_suggestions(material: str, n: int = 5) -> list:
+    """Registry names nearest to an unresolved designation, one per row, best first."""
+    import difflib  # noqa: PLC0415
+
+    path = os.environ.get("CHUDWARE_MATERIALS_REGISTRY") or str(
+        Path(__file__).resolve().parents[2] / "core" / "data" / "materials" / "registry.json")
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8")).get("materials") or {}
+    except (OSError, ValueError):
+        return []
+    by_norm: dict = {}
+    for key, rec in rows.items():
+        for alias in [rec.get("name"), *(rec.get("aliases") or [])]:
+            if isinstance(alias, str) and alias.strip():
+                by_norm.setdefault(_material_norm(alias), (key, alias))
+    want = _material_norm(material)
+    head = re.match(r"[a-z]*\d+", want.replace(" ", ""))
+    picks = difflib.get_close_matches(want, list(by_norm), n=4 * n, cutoff=0.5)
+    if head and len(head.group(0)) >= 2:
+        # Same alloy family first: "5754-H22" -> the 5xxx rows, "6082" -> 6061/6063.
+        h = head.group(0)
+        stem = h[0] if h.isdigit() and len(h) == 4 else (h[:-2] if len(h) > 2 else h)
+        def same_family(alias: str) -> bool:
+            m = re.match(r"[a-z]*\d+", alias.replace(" ", ""))
+            return bool(m) and m.group(0).startswith(stem) and len(m.group(0)) == len(h)
+
+        family = sorted((a for a in by_norm if same_family(a)), key=len)
+        picks = family[:2 * n] + picks
+    out: list = []
+    seen: set = set()
+    for norm in picks:
+        key, alias = by_norm[norm]
+        if key not in seen:
+            seen.add(key)
+            out.append(alias)
+        if len(out) == n:
+            break
+    return out
+
+
+def _unknown_material_error(material: str) -> str:
+    near = _material_suggestions(material)
+    return (
+        f"set_material: {material!r} is not in the engineering materials registry, so nothing "
+        "was stored (a look-only change would leave mass and FEA on the old material). "
+        + (f"Nearest registry names: {', '.join(repr(a) for a in near)}; use one only if it "
+           "is genuinely that grade. " if near else "")
+        + "Otherwise pass the datasheet values as a custom material: set_material({'name': "
+        f"{material!r}, 'density_g_cm3': ..., 'E_mpa': ..., 'nu': ..., 'yield_mpa': ..., "
+        "'color': [r, g, b]}) (stored as a self-describing 'custom:' key), or "
+        "{'color': [r, g, b]} to change only the look.")
 
 
 def _material_registry_density(key: Optional[str]) -> Optional[float]:

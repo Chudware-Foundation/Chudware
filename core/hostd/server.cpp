@@ -687,7 +687,12 @@ static void sendConnectionEvent(ClientConn& c, const std::string& line) {
     // Queued for the connection's writer, never written here: this runs on another
     // client's dispatch thread (often before its reply, with its document's mutation
     // guard held) and on the accept loop, so it must not wait on this client's reader.
-    if (c.outbox.event(line) == ConnOutbox::Queued::overflow)
+    // Simulation progress (sim.progress) only reports the solver's current phase; a later
+    // event supersedes it, so a backlogged client may lose some instead of its connection.
+    // (A key-order-agnostic textual check: gateway-bound lines are re-serialised sorted.)
+    const bool progress = line.find("\"event\":\"agent.event\"") != std::string::npos &&
+                          line.find("\"type\":\"sim.progress\"") != std::string::npos;
+    if (c.outbox.event(line, progress) == ConnOutbox::Queued::overflow)
         dropForResync(c, "backlog limit");
 }
 
@@ -699,6 +704,35 @@ void Server::sendEventToAll(const std::string& line) {
         for (auto& [id, c] : clients_) live.push_back(c);
     }
     for (auto& c : live) sendConnectionEvent(*c, line);
+}
+
+// The web gateway reads hostd lines with a fixed cap (CHUDWARE_WEB_WS_MAX_MESSAGE_BYTES,
+// 4 MiB by default) and drops the whole browser connection on a longer one. hostd keeps
+// every gateway-bound line under the same cap; set CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES when
+// the gateway's cap is changed.
+static std::size_t gatewayFrameLimit() {
+    static const std::size_t limit = [] {
+        if (const char* s = std::getenv("CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES"); s && *s)
+            return (std::size_t)std::max(4096LL, std::atoll(s));
+        return (std::size_t)4 << 20;
+    }();
+    return limit;
+}
+
+// A gateway-bound event too large to forward: its identity and small scalar fields, so an
+// agent's tool row or a document event still lands, marked `truncated`.
+static json oversizedEventStub(const json& event, std::size_t bytes) {
+    json data = json::object();
+    if (const auto it = event.find("data"); it != event.end() && it->is_object()) {
+        for (const auto& [key, value] : it->items()) {
+            if (value.is_number() || value.is_boolean() ||
+                (value.is_string() && value.get_ref<const std::string&>().size() <= 256))
+                data[key] = value;
+        }
+    }
+    data["truncated"] = true;
+    data["original_bytes"] = bytes;
+    return json{{"event", event.value("event", std::string("agent.event"))}, {"data", std::move(data)}};
 }
 
 void Server::sendEventTo(int clientId, const std::string& line) {
@@ -719,7 +753,24 @@ void Server::sendEventTo(int clientId, const std::string& line) {
         auto event = json::parse(line, nullptr, false);
         if (!event.is_object()) return;
         workspaceRelativePaths(event, cellWork_);
-        sendConnectionEvent(*c, event.dump());
+        std::string out;
+        try {
+            out = event.dump();
+        } catch (const std::exception&) {
+            return;  // invalid UTF-8: the gateway would refuse it too
+        }
+        if (out.size() >= gatewayFrameLimit()) {
+            // The gateway closes a browser's engine socket (and with it this connection
+            // and any turn on it) on a line over its frame cap. Send what the client needs
+            // to keep its view consistent instead; the full payload stays in the journal.
+            const std::size_t bytes = out.size();
+            out = oversizedEventStub(event, bytes).dump();
+            if (!c->oversizedEventLogged.exchange(true))
+                log().line("client #%d: replaced a %zu-byte '%s' event over the gateway frame "
+                           "limit with a summary", c->id, bytes,
+                           event.value("event", std::string()).c_str());
+        }
+        sendConnectionEvent(*c, std::move(out));
     } else sendConnectionEvent(*c, line);
 }
 
@@ -808,6 +859,7 @@ Server::~Server() {
     stopping_ = true;
     // The watchdog thread polls stopping_ every 500ms; join it before tearing down.
     if (watchdog_.joinable()) watchdog_.join();
+    if (cacheJanitor_.joinable()) cacheJanitor_.join();
     // If detachSocketForFlockRelease already ran, path is empty and close is a no-op
     // on the fd; otherwise fall back to the historical unlink-on-close behavior.
     listener_.close(/*unlink_path=*/true);
@@ -1203,6 +1255,7 @@ void Server::run(int lingerSecs) {
     // independently, so disabling the interactive one must not silently disable the long one.
     if (engineWatchdogMs_ > 0 || engineWatchdogLongMs() > 0)
         watchdog_ = std::thread([this] { watchdogLoop(); });
+    cacheJanitor_ = std::thread([this] { cacheJanitorLoop(); });
     while (!stopping_) {
         acceptClient(listener_.accept(cell_ ? 50 : 500), cell_);
         sweepTurnStreams();
@@ -1485,6 +1538,16 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                            method.c_str(), e.what());
                 out = json{{"id", id},
                            {"error", {{"code", "encoding_error"}, {"message", e.what()}}}}
+                          .dump();
+            }
+            if (cell_ && c->gateway && out.size() >= gatewayFrameLimit()) {
+                // Over the gateway's frame cap the browser connection would be closed.
+                log().line("client #%d: response to '%s' is %zu bytes, over the gateway frame "
+                           "limit", c->id, method.c_str(), out.size());
+                out = json{{"id", id},
+                           {"error", {{"code", "reply_too_large"},
+                                      {"message", "The engine's answer (" + std::to_string(out.size()) +
+                                                      " bytes) is too large for the web connection."}}}}
                           .dump();
             }
             if (!c->outbox.reply(std::move(out))) break;
@@ -2491,6 +2554,22 @@ int Server::engineInflightCount() const {
 
 // Background watchdog bounds engine calls that cannot be interrupted in-process.
 // Agent turns end on their caller's optional budget, Stop, or worker death, not this tier.
+void Server::cacheJanitorLoop() {
+    constexpr long long kCacheTrimPeriodMs = 15000;
+    long long last = monoMs();
+    while (!stopping_.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (stopping_.load() || monoMs() - last < kCacheTrimPeriodMs) continue;
+        last = monoMs();
+        // Never load the engine just to trim it; an engine that predates the method
+        // answers unknown-method, which is harmless.
+        if (!core::cpp_core().available()) continue;
+        json result;
+        std::string err;
+        core::cpp_core().call("engine_trim_idle_caches", json::object(), result, err);
+    }
+}
+
 void Server::watchdogLoop() {
     const long long longCeilingMs = engineWatchdogLongMs();
     while (!stopping_.load()) {

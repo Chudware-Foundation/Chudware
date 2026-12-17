@@ -22,6 +22,8 @@ from .tool_registry import context_doc_unless, result_contract
 
 from .cad_common import (
     _CUR,
+    forget_scratch_doc,
+    is_scratch_doc,
     MATERIAL_UNSET_HINT,
     _components_without_material,
     _components_without_material_warning,
@@ -54,6 +56,8 @@ from .cad_common import (
     _resolve_appearance,
     _custom_material_key,
     _custom_material_spec,
+    _is_look_name,
+    _unknown_material_error,
     _material_candidates,
     _material_norm,
     _material_not_modelled,
@@ -9732,6 +9736,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                   roll-ups carry the catalog mass; measure_part warns if the geometry later
                   drifts from it. E_mpa, nu and yield_mpa together make it solvable by FEA;
                   without them FEA refuses it. Without a color the current look is kept.
+                  A designation the registry lacks (e.g. "5754-H22") is refused with the
+                  nearest registry names; only look words ("black", "wood", "plastic")
+                  change the appearance alone.
         body: "b1", "b2", ... or ordinal; default all bodies.
         measure_part (and the Mass Properties panel) weigh each body with its applied
         material, and run_fea_* without material= solve with it. Set one on every part you
@@ -9762,10 +9769,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             clear_faces = (faces is not None and isinstance(material, dict)
                            and "color" in material and material["color"] is None)
             custom = None if faces is not None else _custom_material_spec(material)
-            if custom is not None:
-                ap = custom["appearance"]
-            else:
-                ap = {"color": None} if clear_faces else _resolve_appearance(material)
             material_key = None
             registry_material = False
             unsupported_identity = None
@@ -9786,6 +9789,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     # engineering identity instead of silently retaining default 6061.
                     material_key = _material_norm(material).replace(" ", "_")
                     unsupported_identity = material_key
+                if not material_key and not _is_look_name(material):
+                    # Never a silent look-only change for a designation the registry lacks
+                    # (live: "5052-H32" painted aluminium and stored no material).
+                    raise ValueError(_unknown_material_error(material))
+            if custom is not None:
+                ap = custom["appearance"]
+            else:
+                ap = {"color": None} if clear_faces else _resolve_appearance(material)
             # Resolve the live body inventory before accepting a selected-body identity.
             info = cb.call("asm_world_bodies", {"doc_id": d})
             bodies = info.get("bodies", [])
@@ -10050,12 +10061,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         so a reopened copy's drawings are the only ones left; a drawing with unsaved edits
         stays open, frozen, and is listed under kept_drawings. doc_id may also name one
         drawing (a dwg-cpp… id) to close just it; discard=True closes it even with
-        unsaved edits.
+        unsaved edits. A scratch copy (import_part(copy=True)) is always discarded.
         """
         try:
             if isinstance(doc_id, str) and doc_id.strip().lower().startswith("dwg"):
                 return _close_drawing(doc_id.strip(), discard)
             d = _doc(doc_id)
+            if is_scratch_doc(d):
+                discard = True  # a scratch copy has nothing to keep: release it whole
             if not discard:
                 rows = (cb.call("doc_list", {}) or {}).get("docs", [])
                 entry = next((e for e in rows if isinstance(e, dict)
@@ -10090,6 +10103,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # the unsaved-changes refusal above returns before reaching this point.
             _PROCESS_DOCS.discard(d)
             forget_touched_doc(d)
+            forget_scratch_doc(d)
             if r.get("detached"):
                 _unpublish(d)
                 if _CUR["doc_id"] == d:

@@ -76,6 +76,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from services import child_memory as _child_memory
 from services.agent import request_context as _rc
 from services.reentry import module_argv as _module_command
 from services.sim import mesh_remedy as _mesh_remedy
@@ -1017,7 +1018,7 @@ def start(kind: str, stage: str, payload: dict, meta: Optional[dict] = None) -> 
     try:
         log = open(d / "worker.log", "wb")
         try:
-            proc = subprocess.Popen(
+            proc = _rc.popen_detached(
                 _rc.sandbox_argv([*_module_command("services.sim.job_worker"), job_id,
                                   *(["--job-dir", str(d)] if _rc.in_cell() else [])]),
                 cwd="/work" if _rc.in_cell() else str(repo_root),
@@ -1121,7 +1122,9 @@ def _reconcile(row: sqlite3.Row) -> dict:
     # partial and result before exiting; a missing result read made BEFORE an
     # exit check can otherwise turn a successful completion into a permanent failure.
     alive = state != DONE and pid_alive(row["pid"], row["proc_key"])
+    oom_killed = False
     if not alive:
+        oom_killed = _killed_for_memory(job_id)  # before reaping drops the handle
         _reap(job_id)
     finished = _read_json(d / "result.json")
     if state == DONE:
@@ -1166,8 +1169,15 @@ def _reconcile(row: sqlite3.Row) -> dict:
         else:
             state = FAILED
             tail = _log_tail(job_id)
-            error = ("the solver process exited without writing a result"
-                     + (f"; last output: {tail}" if tail else ""))
+            if oom_killed:
+                limit = _child_memory.memory_limit_bytes()
+                error = ("the solver ran out of memory and was killed"
+                         + (f" (memory limit {_child_memory.gib(limit)})" if limit else "")
+                         + ": use a coarser mesh (a larger mesh size), first-order "
+                           "elements, or a smaller model")
+            else:
+                error = ("the solver process exited without writing a result"
+                         + (f"; last output: {tail}" if tail else ""))
         done_at = time.time()
         _set(job_id, state=state, error=error, done_at=done_at)
         out.update(state=state, error=error, done_at=done_at)
@@ -1495,6 +1505,19 @@ def cancel(job_id: str, timeout_s: float = 5.0) -> dict:
             result.update(reason="manager_stop", control_delegate=delegate)
         return result
     return out
+
+
+def _killed_for_memory(job_id: str) -> bool:
+    """True when this process started the job and its solver ended by SIGKILL."""
+    proc = _LOCAL_PROCS.get(_rc.scoped_key(job_id))
+    if proc is None:
+        return False
+    try:
+        # Not poll(): it answers None while another thread holds the wait lock.
+        code = proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        return False
+    return _child_memory.killed_for_memory(code)
 
 
 def _reap_nb(job_id: str) -> None:

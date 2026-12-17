@@ -2,6 +2,291 @@
   "version": "v1",
   "provenance_note": "Engineering fact table compiled from public handbooks, standards and manufacturer datasheets. Record-level property_basis distinguishes typical/nominal data, published minima, characteristic values and analyst assumptions. Engineering selections are not received-stock certificates or design allowables; incomplete constitutive data must not be replaced with invented isotropic properties. No MatWeb/MakeItFrom/Matmatch content.",
   "materials": {
+    "aluminum_5052_h32_sheet": {
+      "name": "Aluminium 5052-H32 sheet",
+      "category": "metal",
+      "aliases": [
+        "5052-H32",
+        "5052 H32",
+        "5052",
+        "AA5052-H32",
+        "aluminum 5052",
+        "aluminium 5052",
+        "5052 aluminum",
+        "5052 aluminium",
+        "5052-H32 aluminum",
+        "5052 sheet",
+        "UNS A95052"
+      ],
+      "condition": "Strain hardened and stabilized, quarter hard, sheet",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 70300,
+        "nu": 0.33,
+        "density_g_cm3": 2.68,
+        "yield_mpa": 193,
+        "ultimate_mpa": 228,
+        "endurance_mpa": 117
+      },
+      "property_basis": {
+        "value_class": "Aluminum Association TYPICAL values (the source marks them not for design); ASTM B209 H32 sheet minimums are lower (about 160 MPa proof, 215 MPa tensile)",
+        "E_mpa": "typical, average of tension and compression",
+        "endurance_mpa": "5e8 cycles, completely reversed, R.R. Moore specimen"
+      },
+      "selection_status": "Default sheet-metal aluminium for brackets and enclosures; check B209 minimums for design.",
+      "provenance": {
+        "source": "ASM Aerospace Specification Metals, Aluminum 5052-H32 data sheet (Aluminum Association typical data)",
+        "source_type": "supplier_compilation",
+        "url": "https://www.aerospacemetals.com/wp-content/uploads/2023/06/Aluminum-5052-H32.pdf"
+      }
+    },
+    "aluminum_5083_h111_sheet": {
+      "name": "Aluminium 5083-O/H111 sheet",
+      "category": "metal",
+      "aliases": [
+        "5083-H111",
+        "5083 H111",
+        "5083-O",
+        "5083",
+        "aluminum 5083",
+        "aluminium 5083",
+        "5083 aluminum",
+        "5083 aluminium",
+        "marine aluminium",
+        "marine aluminum",
+        "EN AW-5083"
+      ],
+      "condition": "Annealed O/H111 sheet 0.2-6.3 mm (EN 485-2)",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 72000,
+        "nu": 0.33,
+        "density_g_cm3": 2.65,
+        "yield_mpa": 125,
+        "ultimate_mpa": 275
+      },
+      "property_basis": {
+        "yield_mpa": "0.2% proof stress MINIMUM, sheet 0.2-6.3 mm (plate 6.3-80 mm: 110 MPa)",
+        "ultimate_mpa": "tensile MINIMUM of the 275-350 MPa range",
+        "nu": "aluminium convention, not given by the source",
+        "density_g_cm3": "2.65 g/cm3 (the source prints 265, a unit typo)"
+      },
+      "selection_status": "Marine and welded sheet; the O/H111 minimum is also a fair welded-condition basis.",
+      "provenance": {
+        "source": "Aalco Metals, Aluminium Alloy 5083 O/H111 Sheet and Plate data sheet (EN 485-2 minimums)",
+        "source_type": "supplier",
+        "url": "https://www.aalco.co.uk/datasheets/Aluminium-Alloy-5083-0-H111-Sheet-and-Plate_149.ashx"
+      }
+    },
+    "aluminum_3003_h14_sheet": {
+      "name": "Aluminium 3003-H14 sheet",
+      "category": "metal",
+      "aliases": [
+        "3003-H14",
+        "3003 H14",
+        "3003",
+        "aluminum 3003",
+        "aluminium 3003",
+        "3003 aluminum",
+        "3003 aluminium",
+        "3003 sheet",
+        "UNS A93003"
+      ],
+      "condition": "Strain hardened, half hard, flat rolled sheet (ASTM B209M)",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 69000,
+        "nu": 0.33,
+        "density_g_cm3": 2.73,
+        "yield_mpa": 115,
+        "ultimate_mpa": 140
+      },
+      "property_basis": {
+        "yield_mpa": "0.2% proof MINIMUM (ASTM B209M)",
+        "ultimate_mpa": "MINIMUM of the 140-180 MPa range",
+        "E_mpa": "typical",
+        "density_g_cm3": "typical 2730 kg/m3",
+        "nu": "aluminium convention, not given by the source"
+      },
+      "selection_status": "Formable, low-strength sheet (covers, ducts, tanks).",
+      "provenance": {
+        "source": "Atlas Steels, Aluminium Alloy 3003 Data Sheet (rev. 24/06/2021), ASTM B209M values",
+        "source_type": "supplier",
+        "url": "https://atlassteels.com.au/wp-content/uploads/2021/08/Aluminium-Alloy-3003-Data-Sheet-24-06-21.pdf"
+      }
+    },
+    "stainless_316_sheet_a240": {
+      "name": "Stainless 316/316L sheet (ASTM A240)",
+      "category": "metal",
+      "aliases": [
+        "316",
+        "316 stainless",
+        "316 stainless steel",
+        "316 sheet",
+        "316 stainless sheet",
+        "316/316L",
+        "SS316",
+        "SS 316",
+        "AISI 316",
+        "A240 316",
+        "marine stainless",
+        "UNS S31600"
+      ],
+      "condition": "Annealed (condition A) plate, sheet and strip per ASTM A240",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 200000,
+        "nu": 0.28,
+        "density_g_cm3": 8.03,
+        "yield_mpa": 205,
+        "ultimate_mpa": 515
+      },
+      "property_basis": {
+        "yield_mpa": "ASTM A240 MINIMUM, 30 ksi (typical at 70F: 42.2 ksi)",
+        "ultimate_mpa": "ASTM A240 MINIMUM, 75 ksi (typical: 82.4 ksi)",
+        "E_mpa": "29e6 psi at 68F",
+        "density_g_cm3": "0.29 lb/in3"
+      },
+      "selection_status": "Corrosion-resistant sheet; dual-certified 316/316L meets the 316 minimums.",
+      "provenance": {
+        "source": "Rolled Alloys 316/316L data sheet (ASTM A240 minimums, typical properties)",
+        "source_type": "supplier",
+        "url": "https://www.rolledalloys.com/wp-content/uploads/316_316L_Stainless_DataSheet_RolledAlloys.pdf"
+      }
+    },
+    "steel_a1008_crs_sheet": {
+      "name": "Cold rolled steel sheet, 1008 (ASTM A1008 CS)",
+      "category": "metal",
+      "aliases": [
+        "CRS",
+        "cold rolled steel",
+        "cold-rolled steel",
+        "cold rolled",
+        "1008",
+        "1008 steel",
+        "AISI 1008",
+        "SAE 1008",
+        "A1008",
+        "ASTM A1008",
+        "1008 CRS",
+        "CR 1008",
+        "mild steel sheet",
+        "steel sheet",
+        "sheet steel",
+        "CRS 1008"
+      ],
+      "condition": "Cold rolled, annealed and temper rolled commercial steel sheet",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 200000,
+        "nu": 0.29,
+        "density_g_cm3": 7.83,
+        "yield_mpa": 172,
+        "ultimate_mpa": 276
+      },
+      "property_basis": {
+        "yield_mpa": "approx. 25 ksi as published by the fabricator; A1008 CS has no guaranteed minimum and lots vary (other suppliers quote up to 45 ksi)",
+        "ultimate_mpa": "lower end of the published approx. 40-45 ksi",
+        "density_g_cm3": "0.283 lb/in3",
+        "E_mpa": "carbon steel convention, not given by the source",
+        "nu": "carbon steel convention, not given by the source"
+      },
+      "selection_status": "Conservative basis for laser-cut and bent mild steel sheet; use the mill cert for design.",
+      "provenance": {
+        "source": "SendCutSend, A1008 cold rolled carbon steel material page",
+        "source_type": "fabricator",
+        "url": "https://sendcutsend.com/materials/mild-steel/cold-rolled"
+      }
+    },
+    "steel_a653_ss33_galvanized": {
+      "name": "Galvanized steel sheet (ASTM A653 SS Grade 33)",
+      "category": "metal",
+      "aliases": [
+        "galvanized steel",
+        "galvanised steel",
+        "galvanized",
+        "galvanised",
+        "galvanized sheet",
+        "galvanised sheet",
+        "galvanized steel sheet",
+        "GI steel",
+        "A653",
+        "ASTM A653",
+        "A653 SS33",
+        "A653 SS 33",
+        "G90 steel",
+        "zinc coated steel"
+      ],
+      "condition": "Hot-dip zinc coated (G30-G115) structural steel sheet, cold-roll base",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 200000,
+        "nu": 0.29,
+        "density_g_cm3": 7.85,
+        "yield_mpa": 228,
+        "ultimate_mpa": 310
+      },
+      "property_basis": {
+        "yield_mpa": "A653 SS 33 MINIMUM, 33 ksi",
+        "ultimate_mpa": "A653 SS 33 MINIMUM, 45 ksi",
+        "density_g_cm3": "carbon steel nominal; the zinc layer is negligible in mass",
+        "E_mpa": "carbon steel convention",
+        "nu": "carbon steel convention",
+        "cs_note": "A653 CS (commercial) has no strength requirement; SS 33 is the lowest structural grade"
+      },
+      "selection_status": "Galvanized sheet for brackets, ducting and enclosures.",
+      "appearance": {
+        "color": [
+          0.7,
+          0.72,
+          0.74
+        ],
+        "metallic": 0.8,
+        "roughness": 0.5
+      },
+      "provenance": {
+        "source": "Steel Dynamics Butler, Cold Roll Base Galvanized Product Capabilities (ASTM A653 property requirements)",
+        "source_type": "mill",
+        "url": "https://butler.steeldynamics.com/wp-content/uploads/2021/09/Butler-Cold-Rolled-Based-Galvanized-GalvannealedProduct-Capabilities.pdf"
+      }
+    },
+    "brass_c26000_h02": {
+      "name": "Cartridge brass C26000 (260), H02 half hard",
+      "category": "metal",
+      "aliases": [
+        "C260",
+        "C26000",
+        "260 brass",
+        "brass 260",
+        "cartridge brass",
+        "70/30 brass",
+        "brass sheet",
+        "C260 brass",
+        "UNS C26000"
+      ],
+      "condition": "H02 half hard; ASTM B927 rod minimums (sheet per ASTM B19/B36 is not tabulated by the source)",
+      "constitutive_model": "isotropic",
+      "mechanical": {
+        "E_mpa": 110317,
+        "nu": 0.33,
+        "density_g_cm3": 8.53,
+        "yield_mpa": 205,
+        "ultimate_mpa": 345
+      },
+      "property_basis": {
+        "yield_mpa": "H02 MINIMUM, 0.5% EUL, rod over 1 in (the lowest H02 minimum listed)",
+        "ultimate_mpa": "H02 MINIMUM, rod over 1 in",
+        "E_mpa": "16000 ksi (CDA)",
+        "nu": "copper-alloy convention, not given by the source",
+        "density_g_cm3": "8.53 g/cm3 at 20C"
+      },
+      "selection_status": "Formable brass sheet and strip; the rod minimums are conservative for thin H02 sheet.",
+      "provenance": {
+        "source": "Wieland Concast C26000 data sheet (ASTM B927/B927M-23, CDA physical properties)",
+        "source_type": "supplier",
+        "url": "https://www.concast.com/files/C26000.pdf"
+      }
+    },
     "fr4_bgm301_laminate": {
       "name": "FR-4 glass-epoxy laminate (BGM301 G10/FR4)",
       "category": "composite",
@@ -1968,7 +2253,12 @@
         "ss",
         "304",
         "stainless steel",
-        "steel_304_stainless"
+        "steel_304_stainless",
+        "304 sheet",
+        "304 stainless sheet",
+        "stainless sheet",
+        "304 stainless",
+        "SS304"
       ],
       "mechanical": {
         "E_mpa": 193000,
@@ -2014,7 +2304,10 @@
         "6061",
         "alu",
         "6061-t6",
-        "alu_6061"
+        "alu_6061",
+        "6061-T6 sheet",
+        "6061 sheet",
+        "6061-T6 plate"
       ],
       "mechanical": {
         "E_mpa": 69000,
@@ -2363,7 +2656,11 @@
       "aliases": [
         "copper",
         "c110",
-        "electrolytic copper"
+        "electrolytic copper",
+        "C11000",
+        "ETP copper",
+        "copper sheet",
+        "C110 copper"
       ],
       "mechanical": {
         "E_mpa": 117000,

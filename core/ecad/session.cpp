@@ -1878,13 +1878,43 @@ json apply_route_result(Session& s, const json& result, long base_revision,
 }  // namespace
 
 json ecad_autoroute(const std::string& doc_id, const json& opts, long base_revision) {
+    // Route a copy outside the ECAD lock so other documents stay editable meanwhile; one
+    // route per board at a time, as a second would only redo the work on a stale board.
+    static std::set<std::string> routing;  // guarded by the ECAD lock
+    json board;
+    long revision = 0;
+    {
+        EcadLock lk;
+        Session& s = require_session(doc_id);
+        if (!schema::is_board(s.doc))
+            throw OpError("invalid_op", "ecad_autoroute requires a pcb document",
+                          {{"reason", "wrong doc kind"}, {"doc_id", doc_id}});
+        if (base_revision >= 0 && base_revision != s.revision)
+            throw OpError("stale_revision",
+                          "base_revision " + std::to_string(base_revision) + " != current " +
+                              std::to_string(s.revision),
+                          {{"current_revision", s.revision}});
+        if (!routing.insert(doc_id).second)
+            throw OpError("busy", "an autoroute is already running on this board; wait for it",
+                          {{"doc_id", doc_id}});
+        board = s.doc;
+        revision = s.revision;
+    }
+    struct Release {
+        const std::string& id;
+        ~Release() {
+            EcadLock lk;
+            routing.erase(id);
+        }
+    } release{doc_id};
+    json result = autoroute(board, opts.is_null() ? json::object() : opts);
     EcadLock lk;
     Session& s = require_session(doc_id);
-    if (!schema::is_board(s.doc))
-        throw OpError("invalid_op", "ecad_autoroute requires a pcb document",
-                      {{"reason", "wrong doc kind"}, {"doc_id", doc_id}});
-    json result = autoroute(s.doc, opts.is_null() ? json::object() : opts);
-    return apply_route_result(s, result, base_revision, doc_id);
+    if (s.revision != revision)
+        throw OpError("stale_revision",
+                      "the board changed while it was being routed; route it again",
+                      {{"current_revision", s.revision}});
+    return apply_route_result(s, result, revision, doc_id);
 }
 
 json ecad_route_diff_pair(const std::string& doc_id, const std::string& net_p,
