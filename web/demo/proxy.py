@@ -43,6 +43,18 @@ PREFIXES = ("/app/", "/workspace/", "/files/", "/reveng/")
 _BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\]")
 _NO_BODY_METHODS = frozenset({"GET", "HEAD"})
 PASSIVE_TARGETS = ("/healthz", "/workspace/list")
+# Workspace routes that add bytes. At the storage cap they are refused (507) while
+# reading, downloading, renaming and deleting keep working, so a full workspace is
+# never locked: the visitor can always free space.
+GROWING_WRITES = frozenset({"/workspace/upload", "/workspace/mkdir", "/workspace/copy",
+                            "/workspace/scad-export"})
+STORAGE_FULL_MESSAGE = ("Your workspace is at its {quota} storage cap, so new files can't be "
+                        "saved. Download or delete files you no longer need; everything else "
+                        "keeps working.")
+
+
+def _mib(value: int) -> str:
+    return f"{value / (1024 ** 3):g} GiB" if value >= 1024 ** 3 else f"{value // (1024 ** 2)} MiB"
 # Cloudflare Web Analytics: the edge injects <script src=".../beacon.min.js/v<hash>"> into
 # every HTML response and the beacon reports to cloudflareinsights.com. The trailing slash
 # makes the script source a path prefix, so exactly that script (any version) is allowed.
@@ -148,6 +160,18 @@ class Proxy:
         # them would keep a tab that was merely left open from ever going idle.
         if not target.startswith(PASSIVE_TARGETS):
             self.manager.touch(sid)
+        path = unquote(target.split("?", 1)[0])   # as the inner router will see it
+        writes = request.method not in _NO_BODY_METHODS and path.startswith("/workspace/")
+        if writes and path in GROWING_WRITES:
+            storage = self.manager.session_storage(sid) or {}
+            if storage.get("state") in ("full", "over"):
+                quota = int(storage.get("quota_bytes") or self.cfg.workspace_quota_bytes)
+                return JSONResponse(
+                    {"error": {"code": "storage_full",
+                               "message": STORAGE_FULL_MESSAGE.format(quota=_mib(quota))},
+                     "detail": STORAGE_FULL_MESSAGE.format(quota=_mib(quota)),
+                     "storage": storage},
+                    status_code=507, headers={"Cache-Control": "no-store"})
 
         has_body = (request.method not in _NO_BODY_METHODS
                     and (declared not in ("", "0") or "transfer-encoding" in request.headers))
@@ -162,6 +186,9 @@ class Proxy:
         except httpx.HTTPError as exc:
             log.warning("upstream error sid=%s: %s", sid[:8], type(exc).__name__)
             return JSONResponse({"error": {"code": "session_unreachable"}}, status_code=502)
+        if writes:
+            # A write or delete changed the workspace: re-measure now, not at the next minute.
+            self.manager.storage_changed(sid)
 
         prefix = f"http://127.0.0.1:{port}"
         headers: list[tuple[bytes, bytes]] = []
