@@ -69,3 +69,51 @@ def test_audit_enforces_growth_limit_on_a_clean_workload(audit, monkeypatch):
     assert code == 1
     assert report["failures"] == []
     assert report["growth_bytes_per_iteration"] == 3 * 1024**2
+
+
+@pytest.mark.parametrize("condition", ["steady", "missing", "restarted"])
+def test_audit_samples_only_the_private_daemon(audit, monkeypatch, condition):
+    import subprocess
+
+    from services.mcp import daemon_bridge
+
+    connections, measured, stopped = [], [], []
+
+    class Client:
+        def connect(self, *, spawn):
+            assert not spawn
+            connections.append(self)
+            if condition == "missing" and len(connections) == 2:
+                raise OSError("daemon unavailable")
+            # Even reusing a process id cannot join samples across engine restarts.
+            changed = condition == "restarted" and len(connections) > 2
+            self.server_info = {"daemon_pid": 42, "daemon_start_id": "new" if changed else "old"}
+
+        def close(self):
+            self.closed = True
+
+    def process(pid):
+        measured.append(pid)
+        return SimpleNamespace(memory_info=lambda: SimpleNamespace(rss=1024**2))
+
+    def iteration(session, args, index):
+        session.steps += 1
+
+    monkeypatch.setattr(daemon_bridge, "DaemonClient", Client)
+    psutil = SimpleNamespace(Process=process, process_iter=lambda *_: ())
+    monkeypatch.setitem(sys.modules, "psutil", psutil)
+    monkeypatch.setattr(agent_loop, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: stopped.append(cmd))
+    code, report = audit(iteration, "--hostd", "private-hostd", "--max-growth-mib", "1")
+    assert stopped == [["private-hostd", "--stop"]]
+    if condition == "steady":
+        assert code == 0
+        assert report["growth_bytes_per_iteration"] == 0
+        assert all(s["rss"] == 1024**2 for s in report["samples"])
+    else:
+        assert code == 1
+        assert report["growth_bytes_per_iteration"] is None
+        assert any(s["rss"] is None for s in report["samples"])
+        assert report["failures"][0]["step"] == "hostd_sample"
+    assert len(connections) == 4 and all(c.closed for c in connections)
+    assert measured and set(measured) == {42}
