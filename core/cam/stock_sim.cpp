@@ -237,7 +237,24 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
         int nz = std::max(2, (int)std::ceil((top - bottom) / res_mm));
         double dz = (top - bottom) / nz;
         std::vector<double> rad(nz, cyl_r);   // outer radius per axial slice
+        std::vector<double> rin(nz, 0.0);     // bore radius per axial slice
         for (const Toolpath& tp : toolpaths) {
+            const Operation* op = nullptr;
+            for (const Operation& o : setup.operations) if (o.id == tp.op_id) { op = &o; break; }
+            const Tool* tl = tools.find(tp.tool_number);
+            // ID ops open the bore; centre drills open it to the drill radius; grooving and
+            // parting inserts cut their full width (programmed at the chuck-side corner).
+            // Face grooves are annular in Z and are not representable in R(z): skipped.
+            const bool internal = op && op->id_op;
+            const bool centre = op && op->type == OpType::TurnDrill;
+            bool face_groove = false;
+            if (op && op->geometry.contains("grooves"))
+                for (const auto& g : op->geometry["grooves"])
+                    if (g.is_object() && g.value("face", false)) face_groove = true;
+            if (face_groove) continue;
+            const bool wide = tl && (tl->type == ToolType::GroovingTool || tl->type == ToolType::PartingTool);
+            const double width = wide ? tl->diameter : 0.0;
+            const double drill_r = tl ? tl->diameter * 0.5 : 0.0;
             Vec3 prev{0, 0, 0};
             bool have = false;
             for (const Move& m : tp.moves) {
@@ -251,23 +268,32 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
                     bool radial = std::fabs(to.z - prev.z) < 1e-9;  // pure infeed at one Z
                     for (int k = 0; k < nz; ++k) {
                         double zc = bottom + (k + 0.5) * dz;
-                        if (zc < z0 - dz || zc > z1 + dz) continue;
+                        if (zc < z0 - dz || zc > z1 + width + dz) continue;
+                        if (centre) {
+                            if (zc >= z0 - dz && zc <= z1 + dz) rin[k] = std::max(rin[k], drill_r);
+                            continue;
+                        }
+                        if (zc > z1 + (wide ? width : 0.0) + dz) continue;
                         double xr;
                         if (radial) {
-                            xr = std::min(std::fabs(prev.x), std::fabs(to.x));
+                            // a pure infeed reaches its deepest radius (outward for ID)
+                            xr = internal ? std::max(std::fabs(prev.x), std::fabs(to.x))
+                                          : std::min(std::fabs(prev.x), std::fabs(to.x));
                         } else {
                             double f = (zc - prev.z) / (to.z - prev.z);
                             f = std::max(0.0, std::min(1.0, f));
                             xr = std::fabs(prev.x + (to.x - prev.x) * f);
                         }
-                        if (xr < rad[k]) rad[k] = xr;   // tool leaves the smallest radius it reached
+                        if (internal) rin[k] = std::max(rin[k], xr);
+                        else if (xr < rad[k]) rad[k] = xr;   // tool leaves the smallest radius it reached
                     }
                 }
                 prev = to;
             }
         }
         double remaining = 0;
-        for (int k = 0; k < nz; ++k) remaining += M_PI * rad[k] * rad[k] * dz;
+        for (int k = 0; k < nz; ++k)
+            remaining += M_PI * std::max(0.0, rad[k] * rad[k] - std::min(rin[k], rad[k]) * std::min(rin[k], rad[k])) * dz;
         double removed = std::max(0.0, stock_vol - remaining);
         res.stock_volume_mm3 = stock_vol;
         res.removed_volume_mm3 = removed;

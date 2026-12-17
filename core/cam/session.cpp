@@ -247,6 +247,7 @@ OpContext make_ctx(const Setup& su, const ToolLibrary& lib, int tool_number) {
     ctx.machine = su.machine;
     ctx.stock = su.stock;
     ctx.wcs = su.wcs;
+    ctx.workholding = su.workholding;
     ctx.material_id = su.stock.material.empty() ? "aluminum" : su.stock.material;
     const Tool* t = lib.find(tool_number);
     if (t) ctx.tool = *t;
@@ -323,6 +324,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (op.contains("machine")) su->machine = Machine::from_json(op["machine"]);
         if (op.contains("stock")) su->stock = Stock::from_json(op["stock"]);
         if (op.contains("wcs")) su->wcs = WCS::from_json(op["wcs"]);
+        if (op.contains("workholding")) su->workholding = Workholding::from_json(op["workholding"]);
         if (op.contains("model_bodies")) {
             su->model_bodies.clear();
             for (auto& b : op["model_bodies"]) su->model_bodies.push_back(b.get<std::string>());

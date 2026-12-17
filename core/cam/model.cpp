@@ -83,6 +83,10 @@ const std::vector<std::pair<CutDirection, const char*>> kDir = {
 
 const std::vector<std::pair<CompSide, const char*>> kComp = {
     {CompSide::On, "on"}, {CompSide::Left, "left"}, {CompSide::Right, "right"}};
+
+const std::vector<std::pair<WorkholdingKind, const char*>> kHold = {
+    {WorkholdingKind::ThreeJawChuck, "three_jaw_chuck"}, {WorkholdingKind::FourJawChuck, "four_jaw_chuck"},
+    {WorkholdingKind::Collet, "collet"}, {WorkholdingKind::BetweenCenters, "between_centers"}};
 }  // namespace
 
 const char* to_string(StockType v) { return lookup(kStock, v); }
@@ -95,6 +99,7 @@ const char* to_string(RampType v) { return lookup(kRamp, v); }
 const char* to_string(CutPattern v) { return lookup(kPattern, v); }
 const char* to_string(CutDirection v) { return lookup(kDir, v); }
 const char* to_string(CompSide v) { return lookup(kComp, v); }
+const char* to_string(WorkholdingKind v) { return lookup(kHold, v); }
 
 StockType stock_type_from_string(const std::string& s) { return lookup_rev(kStock, s, StockType::BoxOffset); }
 MachineKind machine_kind_from_string(const std::string& s) { return lookup_rev(kMachine, s, MachineKind::Mill3); }
@@ -106,6 +111,9 @@ RampType ramp_type_from_string(const std::string& s) { return lookup_rev(kRamp, 
 CutPattern cut_pattern_from_string(const std::string& s) { return lookup_rev(kPattern, s, CutPattern::Zigzag); }
 CutDirection cut_direction_from_string(const std::string& s) { return lookup_rev(kDir, s, CutDirection::Climb); }
 CompSide comp_side_from_string(const std::string& s) { return lookup_rev(kComp, s, CompSide::On); }
+WorkholdingKind workholding_kind_from_string(const std::string& s) {
+    return lookup_rev(kHold, s, WorkholdingKind::ThreeJawChuck);
+}
 
 std::string tool_class(ToolType t) {
     switch (t) {
@@ -284,7 +292,8 @@ json Tool::to_json() const {
                 {"flutes", flutes}, {"flute_length", flute_length},
                 {"shoulder_length", shoulder_length}, {"overall_length", overall_length},
                 {"shank_diameter", shank_diameter}, {"taper_angle", taper_angle},
-                {"thread_pitch", thread_pitch}, {"holder_diameter", holder_diameter},
+                {"thread_pitch", thread_pitch}, {"lead_angle", lead_angle},
+                {"holder_diameter", holder_diameter},
                 {"holder_length", holder_length}, {"pocket", pocket},
                 {"tool_material", tool_material}, {"cutting_overrides", cutting_overrides}};
 }
@@ -303,6 +312,7 @@ Tool Tool::from_json(const json& j) {
     t.shank_diameter = num(j.value("shank_diameter", json(t.shank_diameter)), t.shank_diameter);
     t.taper_angle = num(j.value("taper_angle", json(0.0)));
     t.thread_pitch = num(j.value("thread_pitch", json(0.0)));
+    t.lead_angle = num(j.value("lead_angle", json(0.0)));
     t.holder_diameter = num(j.value("holder_diameter", json(t.holder_diameter)), t.holder_diameter);
     t.holder_length = num(j.value("holder_length", json(t.holder_length)), t.holder_length);
     t.pocket = j.value("pocket", 0);
@@ -386,7 +396,10 @@ json Operation::to_json() const {
         {"tip_through", tip_through},
         {"css", css}, {"max_turn_rpm", max_turn_rpm}, {"turn_clearance", turn_clearance},
         {"infeed", infeed}, {"thread_pitch", thread_pitch}, {"thread_depth", thread_depth},
-        {"thread_passes", thread_passes}, {"id_op", id_op},
+        {"thread_passes", thread_passes}, {"id_op", id_op}, {"back_turn", back_turn},
+        {"chamfer", chamfer}, {"thread_starts", thread_starts}, {"thread_taper", thread_taper},
+        {"thread_angle", thread_angle}, {"infeed_angle", infeed_angle}, {"infeed_mode", infeed_mode},
+        {"slow_radius", slow_radius}, {"slow_feed_scale", slow_feed_scale},
         {"passes", passes}, {"pierce_delay", pierce_delay}, {"pierce_height", pierce_height},
         {"cut_height", cut_height}, {"kerf_override", kerf_override}, {"power", power},
         {"feed_rate", feed_rate},
@@ -447,6 +460,18 @@ Operation Operation::from_json(const json& j) {
     o.thread_depth = num(j.value("thread_depth", json(0.0)));
     o.thread_passes = j.value("thread_passes", 0);
     o.id_op = j.value("id_op", false);
+    o.back_turn = j.value("back_turn", false);
+    o.chamfer = num(j.value("chamfer", json(0.0)));
+    o.thread_starts = j.value("thread_starts", 1);
+    o.thread_taper = num(j.value("thread_taper", json(0.0)));
+    o.thread_angle = num(j.value("thread_angle", json(o.thread_angle)), o.thread_angle);
+    o.infeed_angle = num(j.value("infeed_angle", json(0.0)));
+    o.infeed_mode = j.value("infeed_mode", o.infeed_mode);
+    if (o.infeed_mode != "constant_area" && o.infeed_mode != "constant_depth")
+        throw OpError("invalid_op", "infeed_mode must be constant_area or constant_depth",
+                      json{{"infeed_mode", o.infeed_mode}});
+    o.slow_radius = num(j.value("slow_radius", json(0.0)));
+    o.slow_feed_scale = num(j.value("slow_feed_scale", json(o.slow_feed_scale)), o.slow_feed_scale);
     o.passes = j.value("passes", 1);
     o.pierce_delay = num(j.value("pierce_delay", json(0.0)));
     o.pierce_height = num(j.value("pierce_height", json(0.0)));
@@ -501,12 +526,36 @@ Toolpath Toolpath::from_json(const json& j) {
     return t;
 }
 
+// ──────────────────────────────────────────────────────────── Workholding ──
+json Workholding::to_json() const {
+    if (!declared) return json::object();
+    return json{{"kind", cam::to_string(kind)}, {"grip_radius", grip_radius_mm},
+                {"body_face_z", body_face_z_mm}, {"jaw_length", jaw_length_mm},
+                {"safety_margin", safety_margin_mm}, {"tailstock", tailstock},
+                {"tailstock_z", tailstock_z_mm}, {"tailstock_radius", tailstock_radius_mm}};
+}
+Workholding Workholding::from_json(const json& j) {
+    Workholding w;
+    if (!j.is_object() || j.empty()) return w;
+    w.declared = true;
+    w.kind = workholding_kind_from_string(j.value("kind", std::string("three_jaw_chuck")));
+    w.grip_radius_mm = num(j.value("grip_radius", json(0.0)));
+    w.body_face_z_mm = num(j.value("body_face_z", json(0.0)));
+    w.jaw_length_mm = num(j.value("jaw_length", json(0.0)));
+    w.safety_margin_mm = num(j.value("safety_margin", json(w.safety_margin_mm)), w.safety_margin_mm);
+    w.tailstock = j.value("tailstock", false) || w.kind == WorkholdingKind::BetweenCenters;
+    w.tailstock_z_mm = num(j.value("tailstock_z", json(0.0)));
+    w.tailstock_radius_mm = num(j.value("tailstock_radius", json(0.0)));
+    return w;
+}
+
 // ───────────────────────────────────────────────────────────── Setup/Job ──
 json Setup::to_json() const {
     json ops = json::array();
     for (auto& o : operations) ops.push_back(o.to_json());
     return json{{"id", id}, {"name", name}, {"machine", machine.to_json()},
                 {"stock", stock.to_json()}, {"wcs", wcs.to_json()},
+                {"workholding", workholding.to_json()},
                 {"model_bodies", model_bodies}, {"operations", ops}};
 }
 Setup Setup::from_json(const json& j) {
@@ -516,6 +565,8 @@ Setup Setup::from_json(const json& j) {
     if (j.contains("machine")) s.machine = Machine::from_json(j["machine"]);
     if (j.contains("stock")) s.stock = Stock::from_json(j["stock"]);
     if (j.contains("wcs")) s.wcs = WCS::from_json(j["wcs"]);
+    if (j.contains("workholding") && j["workholding"].is_object())
+        s.workholding = Workholding::from_json(j["workholding"]);
     if (j.contains("model_bodies")) for (auto& b : j["model_bodies"]) s.model_bodies.push_back(b.get<std::string>());
     if (j.contains("operations")) for (auto& o : j["operations"]) s.operations.push_back(Operation::from_json(o));
     return s;
