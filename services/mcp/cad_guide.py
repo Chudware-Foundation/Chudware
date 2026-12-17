@@ -1318,7 +1318,12 @@ WHAT A NEW DRAWING CONTAINS (Make Drawing in the app, make_drawing for agents)
 EDITING
   - Sections: chain cutting plane with thick ends, viewing arrows and letters on the parent,
     hatched cut faces, "SECTION A-A" caption. Details: boundary circle + letter on the parent,
-    "DETAIL B  SCALE 2:1" caption.
+    "DETAIL B  SCALE 2:1" caption. A detail keeps the circles it wholly encloses, and a
+    section's cut-plane lines name the face they cut, so both dimension associatively.
+  - set_view(view_id, x, y, scale): x/y are the centre of the view's drawn geometry for every
+    view type; a rescale without x/y keeps the centre and keeps a fitting view on the sheet.
+  - make_drawing(model_items=false) leaves out automatic dimensions and hole notes
+    (hole_callouts=true keeps the notes).
   - arrange_drawing(doc_id, projection?, scale?, size?) re-lays a sheet (switch first/third
     angle, force a standard scale, change paper) and moves dimensions and cuts with their views.
   - Dimensions, tolerances (symmetric / deviation / limit / basic), GD&T frames, datums, surface

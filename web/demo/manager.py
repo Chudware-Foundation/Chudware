@@ -12,7 +12,13 @@ RAM/CPU are freed) but the visitor's workspace -- ``<workspace_root>/<sid>/{work
 named by their signed cookie -- stays on disk, and the same cookie later *resumes* it
 in a fresh container. Workspaces are never deleted by a timer; only the visitor (own
 cookie) or the admin can delete one. Sleeping likewise happens on explicit end,
-shutdown, container exit and quota excess (files always kept).
+shutdown and container exit (files always kept).
+
+Storage (``storage.py`` measures): only the visitor's own files count against the
+quota. Over it the workspace stays awake in a read/delete mode -- the proxy refuses
+writes that add files and the agent is told -- so a visitor can always get back in to
+download or delete. Only a workspace that keeps growing past the ceiling sleeps, and
+never while an agent turn is running.
 """
 
 from __future__ import annotations
@@ -22,7 +28,6 @@ import collections
 import contextlib
 import heapq
 import logging
-import os
 import shutil
 import socket
 import statistics
@@ -35,7 +40,8 @@ from typing import Any
 from .broker import Usage
 from .config import DemoConfig
 from .cookies import SID_RE
-from .podman import NAME_PREFIX, PERSISTENT_MOUNTS, ContainerInfo, PodmanError, SessionSpec
+from . import storage
+from .podman import NAME_PREFIX, ContainerInfo, PodmanError, SessionSpec
 
 log = logging.getLogger("chudware-demo.manager")
 
@@ -43,6 +49,14 @@ QUEUED, STARTING, ACTIVE, ENDING = "queued", "starting", "active", "ending"
 SLEEPING = "sleeping"   # no container; the workspace is on disk, resumable by cookie
 TOMBSTONE_TTL = 3600.0
 TOMBSTONE_MAX = 2000
+# Storage states, by the visitor's charged bytes: warned, writes refused ("full"), and the
+# agent's model calls refused too ("over", past the quota by its overdraft).
+STORAGE_OK, STORAGE_WARN, STORAGE_FULL, STORAGE_OVER = "ok", "warn", "full", "over"
+STORAGE_WARN_RATIO = 0.8
+# A model call this recent means an agent turn is running: the ceiling sleep waits.
+AGENT_BUSY_SECONDS = 120.0
+# A write or delete through the proxy re-measures this soon (not at the next minute).
+REMEASURE_SECONDS = 2.0
 
 CapacityProbe = Callable[[], tuple["int | None", "int | None"]]
 EndHook = Callable[[str], Awaitable[None]]
@@ -72,8 +86,12 @@ class Entry:
     usage: Usage = field(default_factory=Usage)
     start_task: asyncio.Task | None = field(default=None, repr=False)
     destroy_task: asyncio.Task | None = field(default=None, repr=False)
-    workspace_bytes: int = 0
+    workspace_bytes: int = 0      # charged to the visitor (see storage.py)
+    internal_bytes: int = 0       # Chudware's own regenerable state, not charged
     quota_checked_at: float = 0.0
+    # Charged bytes when this session started: a workspace resumed above the ceiling
+    # may grow by the overdraft before it sleeps again, so a resume never loops.
+    storage_floor: int = 0
     had_workspace: bool = False   # workspace existed before this start attempt
 
 
@@ -85,6 +103,7 @@ class Dormant:
     last_seen: float = 0.0
     reason: str | None = None
     workspace_bytes: int = 0
+    internal_bytes: int = 0
     usage: Usage = field(default_factory=Usage)
 
 
@@ -165,29 +184,75 @@ class DemoManager:
             root.chmod(0o700)
         return root
 
-    async def _measure_workspace(self, sid: str) -> int:
-        """Workspace size. On the real host the files are owned by the container's
-        mapped subuid at mode 0700, so only the runtime (``podman unshare``) can
-        walk them; the plain walk is the fallback (tests, first creation)."""
-        fn = getattr(self.runtime, "workspace_usage", None)
+    def _charged(self, measured: dict[str, Any]) -> tuple[int, int]:
+        """(charged, internal) bytes: internal state beyond its budget is charged too."""
+        user, internal = int(measured.get("user", 0)), int(measured.get("internal", 0))
+        return user + max(0, internal - self.cfg.workspace_internal_bytes), internal
+
+    async def _measure_workspace(self, sid: str, mode: str = "measure") -> tuple[int, int]:
+        """(charged, internal) bytes of a workspace, after pruning internal state when
+        ``mode`` is "prune" (live) or "fresh" (no container: scratch is wiped).
+
+        On the real host the files are owned by the container's mapped subuid at mode
+        0700, so only the runtime (``podman unshare``) can walk them; the in-process walk
+        is the fallback (tests, first creation)."""
+        directory = self.workspace_dir(sid)
+        budget = self.cfg.workspace_internal_bytes
+        measured = None
+        fn = getattr(self.runtime, "workspace_storage", None)
         if fn is not None:
             try:
-                measured = await fn(self.workspace_dir(sid))
+                measured = await fn(directory, mode, budget)
             except Exception:  # noqa: BLE001 - fall back to whatever we can see
                 measured = None
-            if measured is not None:
-                return measured
-        return self.workspace_bytes(sid)
+        if measured is None:
+            measured = (storage.measure(str(directory)) if mode == "measure"
+                        else storage.prune(str(directory), budget, fresh=mode == "fresh"))
+        return self._charged(measured)
 
     def workspace_bytes(self, sid: str) -> int:
-        """Bytes in the persistent mounts (work, data, actors); symlinks not followed."""
-        total = 0
-        for sub in PERSISTENT_MOUNTS:
-            for dirpath, _dirs, files in os.walk(self.workspace_dir(sid) / sub):
-                for name in files:
-                    with contextlib.suppress(OSError):
-                        total += os.lstat(os.path.join(dirpath, name)).st_size
-        return total
+        """Charged bytes, walked in-process (symlinks not followed)."""
+        return self._charged(storage.measure(str(self.workspace_dir(sid))))[0]
+
+    def storage_state(self, charged: int) -> str:
+        quota = self.cfg.workspace_quota_bytes
+        if charged >= quota + self.cfg.workspace_overdraft_bytes:
+            return STORAGE_OVER
+        if charged >= quota:
+            return STORAGE_FULL
+        if charged >= quota * STORAGE_WARN_RATIO:
+            return STORAGE_WARN
+        return STORAGE_OK
+
+    def storage_info(self, charged: int, internal: int) -> dict[str, Any]:
+        return {"state": self.storage_state(charged), "used_bytes": charged,
+                "quota_bytes": self.cfg.workspace_quota_bytes,
+                "warn_bytes": int(self.cfg.workspace_quota_bytes * STORAGE_WARN_RATIO),
+                "internal_bytes": internal}
+
+    def session_storage(self, sid: str) -> dict[str, Any] | None:
+        """Storage of an admitted session (the proxy and the AI lane gate on it)."""
+        entry = self.admitted(sid)
+        if entry is None:
+            return None
+        return self.storage_info(entry.workspace_bytes, entry.internal_bytes)
+
+    def storage_changed(self, sid: str) -> None:
+        """A write or delete went through: re-measure within a couple of seconds."""
+        entry = self.admitted(sid)
+        if entry is not None:
+            entry.quota_checked_at = min(
+                entry.quota_checked_at,
+                self.clock() - self.cfg.quota_check_seconds + REMEASURE_SECONDS)
+            self._kick.set()
+
+    def _ceiling(self, entry: Entry) -> int:
+        return max(self.cfg.workspace_ceiling_bytes,
+                   entry.storage_floor + self.cfg.workspace_overdraft_bytes)
+
+    def _agent_busy(self, entry: Entry, now: float) -> bool:
+        return (entry.last_agent_activity is not None
+                and now - entry.last_agent_activity < AGENT_BUSY_SECONDS)
 
     def stored_bytes(self) -> int:
         known = {sid: d.workspace_bytes for sid, d in self.dormant.items()}
@@ -243,7 +308,7 @@ class DemoManager:
         await self.adopt()
         self.scan_dormant()
         for dormant in self.dormant.values():
-            dormant.workspace_bytes = await self._measure_workspace(dormant.sid)
+            dormant.workspace_bytes, dormant.internal_bytes = await self._measure_workspace(dormant.sid)
         keep = set(self.entries)
         for child in root.iterdir():
             if child.name not in keep and child.is_dir():
@@ -397,6 +462,7 @@ class DemoManager:
             "free_ai_available": self.broker.free_ai_available(),
             "claude_available": self.broker.claude_available(),
             "has_workspace": False, "workspace_bytes": 0, "last_seen_at": None,
+            "storage": None,
         }
         if sid is None:
             return out
@@ -408,6 +474,7 @@ class DemoManager:
                 out["note"] = dormant.reason
                 out["has_workspace"] = True
                 out["workspace_bytes"] = dormant.workspace_bytes
+                out["storage"] = self.storage_info(dormant.workspace_bytes, dormant.internal_bytes)
                 out["last_seen_at"] = dormant.last_seen
                 return out
             tomb = self.tombstones.get(sid)
@@ -417,6 +484,8 @@ class DemoManager:
         out["state"] = entry.state
         out["has_workspace"] = sid in self.dormant or self.workspace_dir(sid).is_dir()
         out["workspace_bytes"] = entry.workspace_bytes
+        if entry.state in (STARTING, ACTIVE):
+            out["storage"] = self.storage_info(entry.workspace_bytes, entry.internal_bytes)
         if entry.state == QUEUED:
             entry.last_poll = now
             out["position"] = self.queue.index(sid) + 1
@@ -519,8 +588,15 @@ class DemoManager:
                 due.append((entry, "idle"))
             elif now - entry.quota_checked_at >= self.cfg.quota_check_seconds:
                 entry.quota_checked_at = now
-                entry.workspace_bytes = await self._measure_workspace(entry.sid)
-                if entry.workspace_bytes > self.cfg.workspace_quota_bytes:
+                before = self.storage_state(entry.workspace_bytes)
+                entry.workspace_bytes, entry.internal_bytes = \
+                    await self._measure_workspace(entry.sid, "prune")
+                if self.storage_state(entry.workspace_bytes) != before:
+                    self._changed()
+                # Over the quota the workspace stays awake (writes refused, agent told);
+                # only one still growing past the ceiling sleeps, and never mid agent turn.
+                if (entry.workspace_bytes >= self._ceiling(entry)
+                        and not self._agent_busy(entry, now)):
                     due.append((entry, "quota_exceeded"))
         if due:
             await asyncio.gather(*(self._destroy(e, why) for e, why in due))
@@ -571,7 +647,11 @@ class DemoManager:
             workspace = self.ensure_workspace(entry.sid)
             self.dormant.pop(entry.sid, None)
             entry.usage = Usage.load(workspace / "host" / "usage.json")
-            entry.workspace_bytes = await self._measure_workspace(entry.sid)
+            # No container runs yet: scratch from the last session is wiped and the
+            # caches bounded before the visitor's bytes are measured.
+            entry.workspace_bytes, entry.internal_bytes = \
+                await self._measure_workspace(entry.sid, "fresh")
+            entry.storage_floor = entry.workspace_bytes
             entry.quota_checked_at = self.clock()
             await self.broker.open_session(entry.sid, entry.run_dir, entry.usage,
                                            workspace / "host" / "usage.json",
@@ -634,10 +714,10 @@ class DemoManager:
         # resumes it. Only a session that never started (queued, or a start that
         # failed before a workspace existed) leaves just a tombstone.
         if self.workspace_dir(sid).is_dir() and (entry.had_workspace or entry.activated_at is not None):
-            entry.workspace_bytes = await self._measure_workspace(sid)
+            entry.workspace_bytes, entry.internal_bytes = await self._measure_workspace(sid)
             self.dormant[sid] = Dormant(sid=sid, ip_tag=entry.ip_tag, last_seen=now,
                                         reason=reason, workspace_bytes=entry.workspace_bytes,
-                                        usage=entry.usage)
+                                        internal_bytes=entry.internal_bytes, usage=entry.usage)
         else:
             if self.workspace_dir(sid).is_dir():   # created by a start that never ran
                 await asyncio.to_thread(shutil.rmtree, self.workspace_dir(sid), True)
@@ -729,13 +809,15 @@ class DemoManager:
                 "last_activity": e.last_activity,
                 "idle_in_seconds": (max(0, int(self.idle_deadline(e) - now))
                                     if e.state == ACTIVE and e.last_activity else None),
-                "workspace_bytes": e.workspace_bytes, "port": e.port,
+                "workspace_bytes": e.workspace_bytes, "internal_bytes": e.internal_bytes,
+                "storage_state": self.storage_state(e.workspace_bytes), "port": e.port,
                 "ai_requests": e.usage.requests, "ai_tokens": e.usage.tokens,
                 "claude_usd": round(e.usage.claude_micros / 1_000_000, 4),
             })
         workspaces = [{
             "sid": d.sid[:8], "full_sid": d.sid, "last_seen": d.last_seen,
             "reason": d.reason, "workspace_bytes": d.workspace_bytes,
+            "internal_bytes": d.internal_bytes,
             "ai_requests": d.usage.requests, "ai_tokens": d.usage.tokens,
             "claude_usd": round(d.usage.claude_micros / 1_000_000, 4),
         } for d in sorted(self.dormant.values(), key=lambda d: -d.last_seen)]

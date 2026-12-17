@@ -166,12 +166,13 @@ def test_persistent_mounts_replace_work_and_data_tmpfs(tmp_path):
     assert f"{tmp_path}/ws/{sid_for(1)}/actors:/state/actors:rw,nosuid,nodev,U" in joined
 
 
-def test_workspace_quota_sleeps_but_never_deletes(tmp_path):
+def test_workspace_over_quota_stays_awake_and_never_deletes(tmp_path):
     async def main():
         from demo.manager import DemoManager
         from .support import FakeBroker, FakeClock, FakeRuntime, PLENTY
         clock = FakeClock()
-        cfg = make_cfg(tmp_path, workspace_quota_bytes=10, quota_check_seconds=1)
+        cfg = make_cfg(tmp_path, workspace_quota_bytes=10, workspace_overdraft_bytes=10,
+                       workspace_ceiling_bytes=1000, quota_check_seconds=1)
         mgr = DemoManager(cfg, FakeRuntime(), FakeBroker(), clock=clock,
                           capacity_probe=lambda: PLENTY, port_free=lambda p: True)
         cfg.session_root.mkdir(parents=True, exist_ok=True)
@@ -182,9 +183,9 @@ def test_workspace_quota_sleeps_but_never_deletes(tmp_path):
         (mgr.workspace_dir(sid) / "work" / "big.bin").write_bytes(b"x" * 100)
         clock.advance(2)
         await mgr.tick()
-        assert sid not in mgr.entries
+        # Over the quota the workspace stays open (writes refused) so files can be deleted.
         status = mgr.status(sid)
-        assert status["state"] == "sleeping" and status["note"] == "quota_exceeded"
+        assert status["state"] == "active" and status["storage"]["state"] == "over"
         assert (mgr.workspace_dir(sid) / "work" / "big.bin").exists()   # kept, not deleted
     asyncio.run(main())
 

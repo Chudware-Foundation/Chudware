@@ -9101,7 +9101,7 @@ static void drawToolsSections(AppState& st, float sc) {
             "Keep bug reports on this PC only"};
         const char* kGithubHelp =
             "With a gh login or GitHub token on this PC, a report can also be filed "
-            "as a public issue on github.com/Hunter-124/Chudware under that account "
+            "as a public issue on github.com/Chudware-Foundation/Chudware under that account "
             "(tokens, e-mail addresses and your home folder are removed first). Never "
             "in offline or compliance modes. CHUDWARE_BUG_REPORTS_GITHUB=0 or 1 "
             "overrides this. Saved immediately to config.json agent.bug_reports_github.";
