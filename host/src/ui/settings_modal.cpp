@@ -8838,8 +8838,7 @@ static void drawToolsSections(AppState& st, float sc) {
     settingsGlassSectionBegin("##ai_bugreports", "Bug reports");
     dimText("Give the agent a submit_bug_report tool so it can file a "
             "report when it hits tool errors or broken behavior. Reports "
-            "are markdown files in Documents/Chudware/Bug-Reports/ \xe2\x80\x94 "
-            "nothing leaves this machine.");
+            "are markdown files in Documents/Chudware/Bug-Reports/.");
     {
         static bool s_bugReports = loadAgentConfigBool("bug_reports", true);
         if (ui::kit::checkbox("bug_reports", "Send bug reports", &s_bugReports))
@@ -8847,6 +8846,45 @@ static void drawToolsSections(AppState& st, float sc) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Saved immediately to config.json "
                               "agent.bug_reports.");
+    }
+    {
+        // agent.bug_reports_github is tri-state: unset/"ask" = ask before the first
+        // upload, true = always file, false = never (services/agent/config.py). The
+        // agent's question card can save it too, so reload whenever the row reappears.
+        static int s_bugGithub = 0;
+        static int s_bugGithubFrame = -2;
+        const int frame = ImGui::GetFrameCount();
+        if (frame - s_bugGithubFrame > 1) {
+            s_bugGithub = 0;
+            try {
+                const nlohmann::json j = readConfigJson();
+                auto agent = j.value("agent", nlohmann::json::object());
+                if (agent.is_object() && agent.contains("bug_reports_github") &&
+                    agent["bug_reports_github"].is_boolean())
+                    s_bugGithub = agent["bug_reports_github"].get<bool>() ? 1 : 2;
+            } catch (...) {}
+        }
+        s_bugGithubFrame = frame;
+        static const char* kGithubLabels[] = {"Ask", "Always", "Never"};
+        static const char* kGithubTips[] = {
+            "Ask once, before the first report would be posted",
+            "File every report as a public issue without asking",
+            "Keep bug reports on this PC only"};
+        const char* kGithubHelp =
+            "With a gh login or GitHub token on this PC, a report can also be filed "
+            "as a public issue on github.com/Hunter-124/Chudware under that account "
+            "(tokens, e-mail addresses and your home folder are removed first). Never "
+            "in offline or compliance modes. CHUDWARE_BUG_REPORTS_GITHUB=0 or 1 "
+            "overrides this. Saved immediately to config.json agent.bug_reports_github.";
+        settingsLabelLead("File on GitHub", kGithubHelp,
+                          settingsLabelLeadWidth("File on GitHub", true));
+        if (ui::kit::segmented("##bug_reports_github", kGithubLabels, 3, &s_bugGithub,
+                               0.0f, kGithubTips)) {
+            if (s_bugGithub == 0)
+                saveAgentConfigValue("bug_reports_github", "ask");
+            else
+                saveAgentConfigValue("bug_reports_github", s_bugGithub == 1);
+        }
     }
     settingsGlassSectionEnd();
 }

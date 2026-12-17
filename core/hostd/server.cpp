@@ -539,41 +539,70 @@ bool Server::cellAdmit(ClientConn& c, const std::string& method, json& params, j
             p = normalized;
             return true;
         };
-    std::function<bool(json&, bool, unsigned)> paths = [&](json& value, bool path, unsigned depth) {
+    // The first refused field, for an error that names what to change.
+    std::string refusedField, refusedValue, refusedWhy;
+    const auto refuse = [&](const std::string& field, const std::string& raw, const char* why) {
+        refusedField = field;
+        refusedValue = raw.find('\0') == std::string::npos ? raw : std::string("<contains NUL>");
+        refusedWhy = why;
+        return false;
+    };
+    const auto actorPath = [&](const std::filesystem::path& p) {
+        return !c.gateway && p.is_absolute() &&
+               (p == "/actor" || p.string().rfind("/actor/", 0) == 0);
+    };
+    std::function<bool(json&, bool, unsigned, const std::string&)> paths =
+        [&](json& value, bool path, unsigned depth, const std::string& where) {
         if (value.is_object()) {
             for (auto& field : value.items()) {
                 const bool isPath = std::find(pathKeys.begin(), pathKeys.end(), field.key()) != pathKeys.end();
-                if (!paths(field.value(), isPath, depth + 1)) return false;
+                const std::string child = where.empty() ? field.key() : where + "." + field.key();
+                if (!paths(field.value(), isPath, depth + 1, child)) return false;
             }
         } else if (value.is_array()) {
-            for (auto& item : value) if (!paths(item, path, depth + 1)) return false;
+            std::size_t index = 0;
+            for (auto& item : value)
+                if (!paths(item, path, depth + 1, where + "[" + std::to_string(index++) + "]"))
+                    return false;
         } else if (path && value.is_string() && !value.get_ref<const std::string&>().empty()) {
             const auto& raw = value.get_ref<const std::string&>();
-            if (raw.find('\0') != std::string::npos) return false;
+            if (raw.find('\0') != std::string::npos) return refuse(where, raw, "contains a NUL byte");
             std::filesystem::path p(raw);
-            if (depth > 1) {
+            // Document content (doc_apply_ops) persists its references, so a private /actor
+            // path is never one of them.
+            if (depth > 1 && (method == "doc_apply_ops" || !actorPath(p))) {
                 // Paths embedded in document content are persisted references,
                 // not file-operation arguments. Preserve their relative spelling;
                 // the engine resolves them and enforces symlink confinement.
-                if (p.is_absolute()) return false;
+                if (p.is_absolute())
+                    return refuse(where, raw, "is an absolute path nested in the request; spell "
+                                              "it relative to the workspace root /work");
                 for (const auto& component : p)
-                    if (component == "..") return false;
+                    if (component == "..")
+                        return refuse(where, raw, "climbs out with '..'; use a path inside the "
+                                                  "workspace");
                 return true;
             }
-            if (!c.gateway && p.is_absolute() &&
-                (p == "/actor" || p.string().rfind("/actor/", 0) == 0))
-                p = own / p.lexically_relative("/actor");
+            // An actor's own private state (/actor/...: its temporary files, render cache) is
+            // never a workspace reference, so a nested one (a study's exported step_path) is
+            // confined and rewritten exactly like a top-level argument, and only ever into
+            // the actor's own directory.
+            const bool actor = actorPath(p);
+            if (actor) p = own / p.lexically_relative("/actor");
             if (!p.is_absolute()) p = std::filesystem::path(cellWork_) / p;
-            if (!resolveFilePath(p, 0)) return false;
+            if (!resolveFilePath(p, 0) || (actor && depth > 1 && !under(p, own)))
+                return refuse(where, raw, actor ? "leaves this actor's private /actor directory"
+                                                : "is outside the workspace /work (use a "
+                                                  "workspace-relative path)");
             value = p.string();
         }
         return true;
     };
-    if (!paths(params, false, 0)) {
+    if (!paths(params, false, 0, std::string())) {
         error = json{{"code", "cell_refused"},
-                     {"message", "cell_refused: a path in this request is outside the workspace, "
-                                 "or an absolute path nested in document content (use a "
-                                 "workspace-relative one)"}};
+                     {"field", refusedField},
+                     {"message", "cell_refused: " + method + " argument '" + refusedField +
+                                     "' = \"" + refusedValue + "\" " + refusedWhy + "."}};
         return false;
     }
     json context = cellContext(c);
@@ -704,8 +733,8 @@ struct StreamCtx { hostd::Server* srv; int clientId; bool renewWatchdog = false;
 // browser's primary and per-turn event sockets) and the connection that streamed the call.
 // The actor's sandboxed workers also hold hello'd connections, but those are plain
 // request/response clients that read only while awaiting a reply. Streaming a chatty turn at
-// one fills its socket, hostd's write times out after CHUDWARE_HOSTD_WRITE_TIMEOUT_S (10 s,
-// or its event backlog reaches the limit) and the connection is dropped "for re-sync",
+// one fills its socket until its event backlog reaches the limit (or a write makes no
+// progress for CHUDWARE_HOSTD_WRITE_TIMEOUT_S) and the connection is dropped "for re-sync",
 // which the worker's next call then meets as a broken pipe. Caller holds cellMtx_.
 static bool receivesCellAgentEvents(const ClientConn& conn, const std::string& actor, int requester) {
     return conn.helloDone && conn.actorKey == actor && (conn.gateway || conn.id == requester);

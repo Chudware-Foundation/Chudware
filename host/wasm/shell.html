@@ -251,7 +251,7 @@
 </head>
 <body>
   <div id="app-surface">
-    <canvas id="canvas" tabindex="0" aria-label="Chudware modeling workspace" oncontextmenu="event.preventDefault()"></canvas>
+    <canvas id="canvas" tabindex="0" aria-label="Chudware modeling workspace"></canvas>
     <textarea id="mobile-input" aria-label="Keyboard input for the selected Chudware field"
               tabindex="-1" autocomplete="off" autocorrect="off" autocapitalize="off"
               spellcheck="false" enterkeyhint="enter"></textarea>
@@ -541,6 +541,29 @@
       });
     })();
 
+    // ---- Press position → GLFW -------------------------------------------------------
+    // contrib GLFW reports the cursor to ImGui only from mousemove. A press at a point no
+    // mousemove reported (the first click after focus returns to the page, a tap or click
+    // delivered without motion) used to land at the stale position: the first click missed
+    // its button and only a second one worked. Report the press position first. Installed
+    // after the touch bridge, whose capture listener drops touch-compatibility mouse events.
+    (function installPressPositionSync() {
+      var canvas = document.getElementById('canvas');
+      var lastX = NaN, lastY = NaN;
+      window.addEventListener('mousemove', function(ev) {
+        if (ev.target === canvas) { lastX = ev.clientX; lastY = ev.clientY; }
+      }, true);
+      window.addEventListener('mousedown', function(ev) {
+        if (ev.target !== canvas || !ev.isTrusted) return;
+        if (ev.clientX === lastX && ev.clientY === lastY) return;
+        canvas.dispatchEvent(new MouseEvent('mousemove', {
+          bubbles: true, cancelable: true, view: window,
+          clientX: ev.clientX, clientY: ev.clientY, button: 0,
+          buttons: ev.buttons & ~([1, 4, 2][ev.button] || 0)   // not yet the pressed one
+        }));
+      }, true);
+    })();
+
     // ---- Mobile HUD → WASM ccall -------------------------------------------------
     function callChudware(name, sig, args) {
       if (!runtimeReady || window.__chudwareUnsupported) return null;
@@ -774,21 +797,36 @@
       var downloadNoteTimer = 0;
       var pollTimer = 0, tickTimer = 0;
 
-      // ---- probe: short timeout, any failure => not demo ----
-      var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
-      var abortTimer = ctl ? setTimeout(function() { ctl.abort(); }, 3000) : 0;
-      setTimeout(function() { if (!window.chudwareDemoKnown) setDemo(false); }, 3500);
-      nativeFetch('/healthz', { cache: 'no-store', credentials: 'same-origin',
-                                signal: ctl ? ctl.signal : undefined })
-        .then(function(r) { return r.ok ? r.json() : null; })
-        .then(function(j) { return !!(j && j.demo === true); })
-        .catch(function() { return false; })
-        .then(function(isDemo) {
-          clearTimeout(abortTimer);
-          if (window.chudwareDemoKnown) return;   // the 3.5 s guard already answered
-          setDemo(isDemo);
-          if (isDemo) start();
-        });
+      // ---- probe: only a JSON answer settles it; anything else is retried, then => not demo ----
+      // No page-clock deadline races the answer: while the wasm compiles, the main thread can
+      // stall for seconds, and a timer that fired first used to settle a demo session as "not
+      // demo" for the page's lifetime (empty model picker, desktop sign-in copy). Until the probe
+      // settles, ui::webDemo() answers false without caching.
+      var PROBE_DELAYS = [1000, 2000, 4000, 8000];
+      function probe(attempt) {
+        var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+        var abortTimer = ctl ? setTimeout(function() { ctl.abort(); }, 10000) : 0;
+        nativeFetch('/healthz', { cache: 'no-store', credentials: 'same-origin',
+                                  signal: ctl ? ctl.signal : undefined })
+          .then(function(r) { return r.ok ? r.json() : null; })
+          .catch(function() { return null; })
+          .then(function(j) {
+            clearTimeout(abortTimer);
+            if (window.chudwareDemoKnown) return;
+            if (!j || typeof j !== 'object') {
+              if (attempt < PROBE_DELAYS.length) {
+                setTimeout(function() { probe(attempt + 1); }, PROBE_DELAYS[attempt]);
+                return;
+              }
+              setDemo(false);
+              return;
+            }
+            var isDemo = j.demo === true;
+            setDemo(isDemo);
+            if (isDemo) start();
+          });
+      }
+      probe(0);
 
       function start() {
         // Keep the banner's own controls away from GLFW's window/document listeners (same
@@ -837,7 +875,7 @@
               sawSuccess = true;
               netFailures = 0;
               if (j.state !== 'active' && j.state !== 'queued' && j.state !== 'starting') {
-                end('state ' + j.state);   // expired, none (no valid cookie) or unknown
+                end('state ' + j.state, j.note);   // sleeping, expired, none or unknown
                 return;
               }
               state = j;      // queued/starting: keep polling quietly, banner stays hidden
@@ -890,8 +928,9 @@
       // no countdown strip looming over the workspace. The banner element stays
       // hidden for the whole session; the only demo UI a visitor ever sees is
       // the "workspace asleep" overlay in end(), after the container has
-      // actually stopped. (The Download button inside the hidden strip is
-      // reachable the same way as before a sleep, from the landing page.)
+      // actually stopped. Sleeping keeps the files, so nothing is lost; to take
+      // files away, visitors use the in-app file dialog's download. (The strip's
+      // Download-your-work button is therefore never on screen either.)
       function render() {
         if (finished) return;
         document.documentElement.style.setProperty('--demo-banner-h', '0px');
@@ -905,7 +944,26 @@
       }
 
       // ---- session ended: blocking panel ----
-      function end(reason) {
+      // Why the workspace stopped, from /demo/status's note. Anything else (idle, a lost
+      // status poll) gets the generic text.
+      var ENDED_TEXT = {
+        taken_over: ['This session moved to another browser',
+          'The demo was started in another browser on your network, and only one session per '
+          + 'network runs at a time. Files you saved here are kept with this browser.',
+          'Use the demo here instead'],
+        quota_exceeded: ['Workspace asleep \u2014 over its 1 GiB storage cap',
+          'Your saved files are kept. Resume it to delete or download files and get back under the cap.',
+          'Resume my workspace'],
+        admin_ended: ['Workspace asleep \u2014 your saved files are kept',
+          'The operator put this workspace to sleep. Resume it to keep working.', 'Resume my workspace'],
+        container_exited: ['Workspace stopped unexpectedly \u2014 your saved files are kept',
+          'Resume it to start a fresh copy of the app on your files. Unsaved changes in the open '
+          + 'document may be lost.', 'Resume my workspace'],
+        shutdown: ['The demo restarted \u2014 your saved files are kept',
+          'Resume to reopen them. Unsaved changes in the open document may be lost.',
+          'Resume my workspace'],
+      };
+      function end(reason, note) {
         if (finished) return;
         finished = true;
         clearInterval(pollTimer);
@@ -914,17 +972,20 @@
         banner.classList.remove('visible');
         document.documentElement.style.setProperty('--demo-banner-h', '0px');
         endedBody.textContent = '';
+        var text = ENDED_TEXT[note] || ['Workspace asleep \u2014 your saved files are kept',
+          'This workspace stopped after a while without activity, or the server restarted. '
+          + 'Files you saved are still on the server under this browser\u2019s cookie; '
+          + 'resume to reopen them. Unsaved changes in the open document may be lost.',
+          'Resume my workspace'];
         var h = document.createElement('h1');
-        h.textContent = 'Workspace asleep \u2014 your saved files are kept';
+        h.textContent = text[0];
         var p = document.createElement('p');
         p.className = 'dim';
-        p.textContent = 'This workspace stopped (idle timeout or server restart). '
-          + 'Files you saved are still on the server under this browser\u2019s cookie; '
-          + 'resume to reopen them. Unsaved changes in the open document may be lost.';
+        p.textContent = text[1];
         var a = document.createElement('a');
         a.className = 'rejoin';
         a.href = '/';
-        a.textContent = 'Resume my workspace';
+        a.textContent = text[2];
         endedBody.appendChild(h);
         endedBody.appendChild(p);
         endedBody.appendChild(a);
@@ -1083,6 +1144,9 @@
           : undefined,
       canvas: (function() {
         var c = document.getElementById('canvas');
+        // Right-click is the app's own context menu, never the browser's. (A listener, not
+        // an inline oncontextmenu attribute: the gateway's CSP blocks inline handlers.)
+        c.addEventListener('contextmenu', function(ev) { ev.preventDefault(); });
         // Bootstrap at CSS size only; GLFW owns DPR and the backing store.
         c.width = Math.max(1, surface.clientWidth);
         c.height = Math.max(1, surface.clientHeight);

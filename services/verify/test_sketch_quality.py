@@ -151,3 +151,36 @@ def test_battery_empty_roster_honestly_skips(monkeypatch):
     result = battery.verify("d1", ["check_sketch"])
     assert result["scores"] == {}
     assert result["skipped"] == ["check_sketch"]
+
+
+def test_point_defined_spline_loft_sections_are_an_info_note(monkeypatch):
+    """Live 2026-12-17 (web demo): a propeller's blade sections, point-defined splines used
+    only as loft sections, failed check_sketch as "under-defined by 52 DOF"."""
+    from services.mcp import core_bridge
+
+    spline = {"id": "e1", "type": "spline", "points": [[0, 0], [5, 2], [10, 0]]}
+    features = [
+        {"id": "f1", "type": "sketch", "params": {"entities": [spline]}},
+        {"id": "f2", "type": "sketch", "params": {"entities": [spline]}},
+        {"id": "f3", "type": "loft", "refs": {"sections": ["f1", "f2"]}},
+        {"id": "f4", "type": "sketch", "params": {"entities": [spline]}},
+        {"id": "f5", "type": "extrude", "refs": {"profile": ["f4"]}},
+        {"id": "f6", "type": "sketch", "params": {"entities": [
+            spline, {"id": "e2", "type": "line", "p1": [0, 0], "p2": [10, 0]}]}},
+        {"id": "f7", "type": "loft", "refs": {"sections": ["f6", "f2"]}},
+    ]
+    monkeypatch.setattr(core_bridge, "call", lambda method, params: {"tree": {"features": features}})
+    under = {"kind": "under_dimensioned", "severity": "warning", "message": "52 DOF remain"}
+    results = {sid: _full(sid, status="under", dof=52, fully_defined=False, findings=[under])
+               for sid in ("f1", "f2", "f4", "f6")}
+    monkeypatch.setattr(battery, "_get_fn",
+                        lambda module, name: lambda sketch, doc_id=None: json.dumps(results[sketch]))
+    quality = battery.verify("d1", ["check_sketch"])["check_results"]["check_sketch"]
+    # Loft-only spline sections pass with a note; an extruded spline profile and a
+    # section that also holds a line still need dimensions.
+    assert sorted(f["sketch"] for f in quality["failures"]) == ["f4", "f6"]
+    by_id = {r["sketch"]: r for r in quality["sketches"]}
+    assert by_id["f1"]["fully_defined"] is True
+    assert {f["kind"] for f in by_id["f1"]["findings"]} == {"under_dimensioned",
+                                                            "freeform_loft_section"}
+    assert all(f["severity"] == "info" for f in by_id["f1"]["findings"])

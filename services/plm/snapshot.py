@@ -34,6 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from services import file_lock
 from services.plm.canonical import canonical_dump
 
 # Container entries we explode to first-class shadow-tree paths.
@@ -129,7 +130,8 @@ def explode_container(
     thumb: bytes | None = None
     extras: dict[str, bytes] = {}
 
-    with zipfile.ZipFile(io.BytesIO(raw) if isinstance(raw, bytes) else raw, "r") as zf:
+    with (io.BytesIO(raw) if isinstance(raw, bytes) else file_lock.open_shared(raw)) as stream, \
+            zipfile.ZipFile(stream, "r") as zf:
         members = zf.infolist()
         if len(members) > _MAX_ZIP_ENTRIES:
             raise ValueError("container ZIP entry count limit exceeded")

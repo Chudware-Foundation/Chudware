@@ -216,4 +216,5 @@ def test_marker_at_home_or_fs_root_is_ignored(tmp_path, monkeypatch):
     monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: home))
 
     assert pc.resolve_project_root(work) == work
-    assert pc.resolve_project_root(pathlib.Path("/")) == pathlib.Path("/")
+    root = pathlib.Path(work.anchor)  # "/" on POSIX, the drive root on Windows
+    assert pc.resolve_project_root(root) == root

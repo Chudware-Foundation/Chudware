@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -508,6 +509,15 @@ void testCellHandlesAndPaths() {
         check(!applyCellAgentHandles(route, invalid, err) && route.params == before,
               "malformed mint reply never mutates the route");
     }
+    {
+        const auto before = route.params;
+        check(!applyCellAgentHandles(route, {{"code", "worker_lane_busy"},
+                                             {"message", "worker lane busy (agent turn in progress)"}},
+                                     err) &&
+                  err == "Cell did not issue agent handles: worker_lane_busy" &&
+                  route.params == before,
+              "a refused mint names the cell's own reason");
+    }
     for (const char* path : {"/srv/gateway", "../outside", "parts/../outside"}) {
         const auto bad = buildAgentJobRpcRoute("go", "doc", "chat", false,
             {{"options", {{"workspace_dir", path}}}}, false, true);
@@ -517,6 +527,106 @@ void testCellHandlesAndPaths() {
         check(!attachment.error.empty(), "cell route rejects unsafe attachment paths");
     }
     clearCellAgentSessionHandles();
+}
+
+void testCellLostSessionReissue() {
+    // A resumed demo container keeps the chat (and its stored cell_session_id) but not
+    // the cell's handle registry: the stored handle comes back not_found.
+    clearCellAgentSessionHandles();
+    bindCellAgentSessionHandle("restored-chat", "stale-session", "anthropic");
+    auto route = buildAgentJobRpcRoute("continue", "doc", "restored-chat", false,
+                                       {{"resume_seed", "SEED"}}, false, true);
+    check(route.params["session_id"] == "stale-session" && route.resumeSeed == "SEED" &&
+              !route.params.contains("resume_seed"),
+          "resume seed rides beside the route, never as a turn parameter");
+    std::vector<nlohmann::json> requests;
+    const CellHandleCall cell = [&](const nlohmann::json& request, nlohmann::json& reply,
+                                    std::string&) {
+        requests.push_back(request);
+        reply = request.contains("session_id")
+            ? nlohmann::json{{"ok", false}, {"reason", "not_found"}, {"code", "not_found"}}
+            : nlohmann::json{{"ok", true}, {"run_id", "fresh-run"}, {"session_id", "fresh-session"}};
+        return true;
+    };
+    std::string err;
+    check(issueCellAgentHandles(cell, route, "restored-chat", err) && err.empty(),
+          "an unknown stored session is replaced instead of failing the turn");
+    check(requests.size() == 2 && requests[0]["session_id"] == "stale-session" &&
+              requests[1] == nlohmann::json::object(),
+          "the replacement is a fresh mint without the stale handle");
+    check(route.params["session_id"] == "fresh-session" && route.params["run_id"] == "fresh-run" &&
+              route.params["options"]["session_id"] == "fresh-session",
+          "the turn runs on the replacement handles");
+    check(route.params["request"] == "continue\n\nSEED",
+          "the replacement session is seeded with the visible conversation");
+    check(cellAgentSessionHandle("restored-chat") == "fresh-session" &&
+              cellAgentSessionProvider("restored-chat") == "anthropic",
+          "the chat is rebound to the replacement session");
+
+    // A known session resumes as before: no reissue, no seed.
+    requests.clear();
+    auto resumed = buildAgentJobRpcRoute("again", "doc", "restored-chat", false,
+                                         {{"resume_seed", "SEED"}}, false, true);
+    const CellHandleCall known = [&](const nlohmann::json& request, nlohmann::json& reply,
+                                     std::string&) {
+        requests.push_back(request);
+        reply = {{"ok", true}, {"run_id", "run-2"}, {"session_id", request["session_id"]}};
+        return true;
+    };
+    check(issueCellAgentHandles(known, resumed, "restored-chat", err) && requests.size() == 1 &&
+              resumed.params["session_id"] == "fresh-session" && resumed.params["request"] == "again",
+          "a live session resumes unchanged");
+
+    // Any other refusal reaches the error card with the cell's own reason.
+    const CellHandleCall refused = [](const nlohmann::json&, nlohmann::json& reply, std::string&) {
+        reply = {{"ok", false}, {"reason", "credential_isolation_unsupported"}};
+        return true;
+    };
+    auto denied = buildAgentJobRpcRoute("go", "doc", "restored-chat", false, {}, false, true);
+    check(!issueCellAgentHandles(refused, denied, "restored-chat", err) &&
+              err.find("credential_isolation_unsupported") != std::string::npos &&
+              cellAgentSessionHandle("restored-chat") == "fresh-session",
+          "a refusal surfaces its reason and keeps the binding");
+    const CellHandleCall codeOnly = [](const nlohmann::json&, nlohmann::json& reply, std::string&) {
+        reply = {{"ok", false}, {"code", "cell_refused"}};
+        return true;
+    };
+    check(!issueCellAgentHandles(codeOnly, denied, "restored-chat", err) &&
+              err.find("cell_refused") != std::string::npos,
+          "a refusal without a reason surfaces its code");
+    const CellHandleCall transport = [](const nlohmann::json&, nlohmann::json&, std::string& e) {
+        e = "engine call timed out";
+        return false;
+    };
+    check(!issueCellAgentHandles(transport, denied, "restored-chat", err) &&
+              err == "engine call timed out",
+          "a transport failure keeps its own error");
+    const auto desktop = buildAgentJobRpcRoute("go", "doc", "chat", false,
+                                               {{"resume_seed", "SEED"}}, false, false);
+    check(!desktop.params.contains("resume_seed") && desktop.resumeSeed.empty(),
+          "desktop routes never carry a resume seed");
+    clearCellAgentSessionHandles();
+
+    std::vector<ChatMsg> chat(6);
+    chat[0].fromUser = true;  chat[0].text = "make a bracket";
+    chat[1].text = "Built bracket.step";
+    chat[2].text = "provider exploded"; chat[2].errKind = ERR_SYSTEM;
+    chat[3].fromUser = true;  chat[3].text = "now add holes";
+    chat[4].running = true;
+    chat[5].fromUser = true;  chat[5].text = "unreachable";
+    std::swap(chat[4], chat[5]);  // the live turn: its user prompt, then the running reply
+    const std::string seed = cellResumeSeed(chat);
+    check(seed.rfind("RESUMED CONVERSATION", 0) == 0 &&
+              seed.find("User: make a bracket\n\nAssistant: Built bracket.step\n\nUser: now add holes") !=
+                  std::string::npos,
+          "the seed holds the earlier turns, oldest first");
+    check(seed.find("provider exploded") == std::string::npos &&
+              seed.find("unreachable") == std::string::npos,
+          "error cards and this turn's own request stay out of the seed");
+    std::vector<ChatMsg> longChat(40);
+    for (auto& m : longChat) m.text = std::string(5000, 'x');
+    check(cellResumeSeed(longChat).size() < 13000, "the seed is bounded");
+    check(cellResumeSeed({}).empty(), "an empty chat has no seed");
 }
 
 void testCellPendingStop() {
@@ -587,6 +697,7 @@ int main() {
     testLateStopCompactionReceipt();
     testWorkspaceRelativePaths();
     testCellHandlesAndPaths();
+    testCellLostSessionReissue();
     testCellPendingStop();
     testCellProtocolAdmission();
     if (failures) return 1;
