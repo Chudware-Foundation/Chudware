@@ -10,10 +10,18 @@ Credentials, in order: ``CHUDWARE_GITHUB_TOKEN``, the token of an existing
 Chudware never asks for or stores a token; without one the report stays local
 (``reason: "no_credentials"``).
 
-Skipped (local only) when ``bug_reports_github_enabled`` is off
-(``CHUDWARE_BUG_REPORTS_GITHUB=0``), in offline / compliance modes (no
-technical data leaves the machine there), and in the hosted web demo
-(``CHUDWARE_WEB_DEMO=1`` or a tenancy cell), which has no credentials by design.
+Consent (``agent.bug_reports_github``, see ``config.bug_reports_github_mode``):
+``true`` files, ``false`` keeps reports local, unset asks the user once. In an
+interactive in-app turn the tool shows a question card naming the public repo
+and the GitHub account (Always / Not now / Never); Always and Never are saved
+to config.json, Not now keeps reports local for the rest of the session.
+Without a question card (MCP clients, headless runs) nothing is posted: the
+result is ``reason: "needs_consent"`` and the agent asks the user, then calls
+again with ``github="always" | "once" | "never"``.
+
+Skipped (local only) as well in offline / compliance modes (no technical data
+leaves the machine there) and in the hosted web demo (``CHUDWARE_WEB_DEMO=1`` or
+a tenancy cell), which has no credentials by design.
 
 Dedupe: the body carries a stable fingerprint (last failing tool + its error
 class, or the normalized title when nothing failed). An open issue with the
@@ -31,11 +39,12 @@ import re
 import shutil
 import subprocess
 import threading
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 REPO = "Hunter-124/Chudware"
 LABEL = "agent-report"
@@ -47,6 +56,11 @@ _MAX_BODY_CHARS = 60000  # GitHub caps issue/comment bodies at 65536
 _LOCK = threading.Lock()
 _WRITES: dict[str, int] = {}             # session key -> GitHub writes made
 _KNOWN: dict[str, tuple[int, str]] = {}  # fingerprint -> (issue number, url)
+_NOT_NOW: set[str] = set()               # sessions whose user answered "Not now"
+_LOGINS: dict[str, str] = {}             # backend token -> GitHub login ("" = unknown)
+
+#: Answers of the consent question, and the ``github`` argument of the tool.
+CONSENT_CHOICES = ("always", "once", "never")
 
 
 def clear() -> None:
@@ -54,6 +68,8 @@ def clear() -> None:
     with _LOCK:
         _WRITES.clear()
         _KNOWN.clear()
+        _NOT_NOW.clear()
+        _LOGINS.clear()
         _GH_TOKEN.clear()
 
 
@@ -159,6 +175,7 @@ class Backend(Protocol):
     def create(self, title: str, body: str, labels: list[str]) -> dict: ...
     def comment(self, number: int, body: str) -> str: ...
     def ensure_label(self) -> None: ...
+    def login(self) -> str: ...
 
 
 def _no_window() -> dict[str, Any]:
@@ -208,6 +225,19 @@ class RestBackend:
         self._req("POST", f"/repos/{REPO}/labels",
                   {"name": LABEL, "color": "5319E7",
                    "description": "Filed automatically by the Chudware in-app agent"})
+
+    def login(self) -> str:
+        """GitHub login the token belongs to (cached per process, "" if unknown)."""
+        with _LOCK:
+            if self._token in _LOGINS:
+                return _LOGINS[self._token]
+        try:
+            login = str(self._req("GET", "/user").get("login") or "")
+        except Exception:  # noqa: BLE001 - the question then names no account
+            login = ""
+        with _LOCK:
+            _LOGINS[self._token] = login
+        return login
 
 
 _GH_TOKEN: list[str] = []  # [] = not looked up yet; [""] = no gh login (per process)
@@ -263,7 +293,7 @@ def _skip_reason() -> str | None:
     if os.environ.get("CHUDWARE_WEB_DEMO") == "1" or in_cell():
         return "web_demo"
     cfg = cfg_mod.load_config()
-    if not cfg_mod.bug_reports_github_enabled(cfg):
+    if cfg_mod.bug_reports_github_mode(cfg) == "never":
         return "disabled"
     if cfg_mod.local_only_enabled(cfg) or cfg_mod.compliance_mode(cfg) != "off":
         return "offline_mode"
@@ -289,8 +319,109 @@ def _find_open(backend: Backend, fp: str, title: str) -> tuple[int, str] | None:
     return None
 
 
-def publish(title: str, report_md: str, failures: list[dict]) -> dict:
-    """File (or comment on) the GitHub issue for one report. Never raises."""
+def _consent_question(login: str) -> dict:
+    """The one-time question card (contracts/interaction.md batch envelope)."""
+    account = f" as @{login}" if login else " under your GitHub account"
+    return {
+        "schema": "aicad.interaction/1",
+        "batch_id": "bugreport-github-" + uuid.uuid4().hex[:12],
+        "scope": "run",
+        "blocking": True,
+        "questions": [{
+            "id": "bug_report_github",
+            "kind": "choice",
+            "prompt": f"File this bug report publicly on github.com/{REPO}{account}?",
+            "why": ("The issue shows the report's title, summary and recent tool errors; "
+                    "tokens, e-mail addresses and your home folder are removed. The report "
+                    "is saved in Documents/Chudware/Bug-Reports/ either way. Change this "
+                    "later in Settings > AI > Tools > Bug reports."),
+            "options": [
+                {"value": "always", "label": "Always - file this and future reports"},
+                {"value": "not_now", "label": "Not now - keep this one local"},
+                {"value": "never", "label": "Never - keep bug reports local"},
+            ],
+            "suggested": "not_now",
+            "required": True,
+        }],
+    }
+
+
+def _ask_consent(ask: Callable[[dict], Any], login: str) -> tuple[str, str | None]:
+    """Show the consent card; ``(choice, user_reply)``, choice in always/never/not_now."""
+    resolution = ask(_consent_question(login))
+    source = getattr(resolution, "source", "")
+    if source == "user":
+        value = (getattr(resolution, "answers", None) or {}).get("bug_report_github")
+        if isinstance(value, dict):
+            value = value.get("value")
+        value = str(value or "").strip().lower()
+        return (value if value in ("always", "never") else "not_now"), None
+    if source == "reply":
+        # A typed chat reply answers the card; only an explicit word changes the setting.
+        reply = str(getattr(resolution, "reply", "") or "")
+        words = set(re.findall(r"[a-z]+", reply.lower()))
+        choice = ("never" if "never" in words else
+                  "always" if "always" in words else "not_now")
+        return choice, reply
+    return "not_now", None  # dismissed, or the run was stopped
+
+
+def _consent(consent: str, ask: Callable[[dict], Any] | None, backend: Backend,
+             session: str) -> dict | None:
+    """Resolve an unset setting; None = go ahead and file, else the local-only result."""
+    login = ""
+    try:
+        login = backend.login()
+    except Exception:  # noqa: BLE001
+        pass
+    account = {"account": login} if login else {}
+    if callable(ask):
+        with _LOCK:
+            if session in _NOT_NOW:
+                return {"ok": False, "reason": "not_now"}
+        choice, reply = _ask_consent(ask, login)
+        extra = {"user_reply": reply} if reply else {}
+        if choice == "never":
+            _persist(False)
+            return {"ok": False, "reason": "declined", "saved": "never", **extra}
+        if choice == "not_now":
+            with _LOCK:
+                _NOT_NOW.add(session)
+            return {"ok": False, "reason": "not_now", **extra}
+        _persist(True)
+        return None
+    consent = (consent or "").strip().lower()
+    if consent == "always":
+        _persist(True)
+        return None
+    if consent == "once":
+        return None
+    if consent == "never":
+        _persist(False)
+        return {"ok": False, "reason": "declined", "saved": "never"}
+    return {"ok": False, "reason": "needs_consent", "repo": REPO, **account,
+            "ask_user": (f"Ask the user whether to file bug reports publicly on "
+                         f"github.com/{REPO}" + (f" as @{login}" if login else "")
+                         + " (always / just this one / never), then call "
+                         "submit_bug_report again with the same title and "
+                         "github=\"always\", \"once\" or \"never\". Do not choose "
+                         "for them.")}
+
+
+def _persist(always: bool) -> None:
+    from services.agent import config as cfg_mod  # noqa: PLC0415
+    cfg_mod.set_bug_reports_github(always)
+
+
+def publish(title: str, report_md: str, failures: list[dict], *, consent: str = "",
+            ask: Callable[[dict], Any] | None = None) -> dict:
+    """File (or comment on) the GitHub issue for one report. Never raises.
+
+    With ``agent.bug_reports_github`` unset, *ask* (the in-app question card,
+    ``ask_human``) asks the user; without it *consent* (``always`` / ``once`` /
+    ``never``, the tool's ``github`` argument) decides, and with neither nothing
+    is posted (``needs_consent``).
+    """
     try:
         reason = _skip_reason()
         if reason:
@@ -300,13 +431,20 @@ def publish(title: str, report_md: str, failures: list[dict]) -> dict:
             if _WRITES.get(session, 0) >= MAX_PER_SESSION:
                 return {"ok": False, "reason": "rate_limited",
                         "limit": MAX_PER_SESSION}
-            # Reserve the slot before the network call so parallel calls cannot overshoot.
-            _WRITES[session] = _WRITES.get(session, 0) + 1
         backend = resolve_backend()
         if backend is None:
-            with _LOCK:
-                _WRITES[session] -= 1
             return {"ok": False, "reason": "no_credentials"}
+        from services.agent import config as cfg_mod  # noqa: PLC0415
+        if cfg_mod.bug_reports_github_mode(cfg_mod.load_config()) == "ask":
+            refused = _consent(consent, ask, backend, session)
+            if refused is not None:
+                return refused
+        with _LOCK:
+            if _WRITES.get(session, 0) >= MAX_PER_SESSION:
+                return {"ok": False, "reason": "rate_limited",
+                        "limit": MAX_PER_SESSION}
+            # Reserve the slot before the network call so parallel calls cannot overshoot.
+            _WRITES[session] = _WRITES.get(session, 0) + 1
         return _publish_with(backend, scrub(title.strip())[:200], report_md, failures, session)
     except Exception as exc:  # noqa: BLE001 — GitHub never fails the tool
         return {"ok": False, "reason": f"error: {scrub(str(exc))[:300]}"}
