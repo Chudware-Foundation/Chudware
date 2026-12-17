@@ -3995,3 +3995,16 @@ Supersedes "A desktop turn streams only to the connection that started it" in
 - The GUI re-attaches on a transport loss of a turn (connection closed or timed out) for up to
   90 s, showing a `status` event "Reconnecting to the engine…" instead of a failure; only a turn
   it cannot recover is reported failed, and it then cancels that run.
+
+## Gateway frame cap and progress coalescing (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.14. The wire protocol major remains 2. Additive changes.
+
+- In a cell, no line hostd sends a web gateway connection exceeds
+  `CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES` (default 4 MiB, the gateway's own frame cap). A longer
+  event is sent as `{event, data}` where `data` keeps the original's numbers, booleans and
+  strings of at most 256 characters and adds `truncated: true` and `original_bytes`. A longer
+  reply becomes the error `reply_too_large`. The connection stays open in both cases.
+- A connection whose event backlog is full loses its unwritten `sim.progress` events (a later
+  one supersedes each) before it is disconnected for re-sync; any other event that does not
+  fit still disconnects it.

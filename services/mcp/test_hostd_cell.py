@@ -797,3 +797,53 @@ def test_private_principal_control_is_narrow_and_creates_no_actor_listener(cell)
     assert not (cell.state / "actors").exists()
     operator.call("cell_drain", {"admission": "open", "generation": closed["generation"]})
     assert cell.connect("retired-actor", "viewer", 2).call("ping")["ok"]
+
+
+def test_bursty_turn_events_and_oversized_lines_never_drop_the_browser_connection():
+    """2026-12-17 demo: an FEA turn's browser connection was dropped "for re-sync".
+
+    The gateway closes a browser's engine socket on any hostd line over its frame cap, and
+    a reader that falls behind used to be disconnected once its event backlog filled. Here a
+    browser connection that does not read while an agent worker runs static studies keeps
+    its connection: progress is coalesced under a 1 MiB backlog, an over-cap reply becomes a
+    named error, and every line it then reads is whole.
+    """
+    with tempfile.TemporaryDirectory(prefix="cw-cell-", dir="/tmp") as directory:
+        cell = Cell(Path(directory), env_extra={"CHUDWARE_HOSTD_EVENT_BACKLOG_MB": "1",
+                                                "CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES": "4096"})
+        try:
+            actor = str(uuid.uuid4())
+            owner = cell.connect(actor, "owner")
+            slow = cell.connect(actor, "owner")  # a browser's turn socket that stalls
+            doc = owner.call("doc_new", {"name": "burst-plate"})["doc_id"]
+            long_name = json.loads(json.dumps(BOX_OPS))
+            long_name[0]["feature"]["name"] = "b" + "x" * 5000  # echoed: the reply passes the cap
+            too_large = owner.rpc("doc_apply_ops", {"doc_id": doc, "ops": long_name})
+            assert too_large["error"]["code"] == "reply_too_large"
+            assert owner.call("ping")["ok"]
+            own_root = cell.state / "actors" / hashlib.sha256(actor.encode()).hexdigest()[:32]
+            (own_root / "tmp").mkdir(exist_ok=True)
+            internal = cell.internal(actor)
+            internal.call("hello", {"client": "agent", "proto": 1})
+            internal.call("doc_export_step", {"doc_id": doc, "path": "/actor/tmp/burst.step"})
+
+            def face_points(side):
+                matches = internal.call("doc_query", {"doc_id": doc,
+                                                      "query": {"of": "face", "side": side}})["matches"]
+                face = next(m for m in matches if m.get("kind") == "face")
+                return internal.call("doc_face_points", {"doc_id": doc, "selector": face})
+
+            study = {"step_path": "/actor/tmp/burst.step",
+                     "material": {"E_mpa": 70000.0, "nu": 0.33, "density_g_cm3": 2.7,
+                                  "yield_mpa": 95.0},
+                     "fixtures": [face_points("left")],
+                     "loads": [{"type": "force", "vector": [0.0, 0.0, -10.0],
+                                "faces": face_points("right")}],
+                     "mesh_order": 1, "fineness": 0.3}
+            for _ in range(3):
+                assert internal.call("sim_run_static", {"study": study}).get("ok")
+            assert slow.call("ping")["ok"]  # still connected, every line whole
+            events = slow.drain()
+            assert all(len(json.dumps(event)) < 4096 for event in events)
+        finally:
+            cell.stop()
