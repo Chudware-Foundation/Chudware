@@ -704,7 +704,7 @@ mcp = FastMCP(
         "Embedded Eval's tool.<name>(args) returns {text, details}; details is already decoded, "
         "so do not JSON-decode returned strings. cad_guide and cad_skill return plain text through the same checked helper. "
         "For existing native parts, see cad_guide('edit_part'): import_part(path) "
-        "attaches to the live document; copy=True opens an independent copy. get_part features are in tree.features; "
+        "attaches to the live document; copy=True opens an independent scratch copy (never auto-saved into the workspace; save_part(path) keeps it, close_part discards it). get_part features are in tree.features; "
         "feature_ids selects complete records without dumping the whole tree. "
         "cad_guide('feature_history') covers insertion, reorder and rollback. "
         "Compact reads retain tree.rollback_after; mutation features[].rolled_back marks "
