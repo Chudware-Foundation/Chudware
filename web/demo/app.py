@@ -66,6 +66,8 @@ REFUSAL_STATUS_TEXT = {
     "ip_limit": "Another session from this network is active or queued; POST /demo/join?takeover=1 ends it.",
     "rate_limited": "Too many join attempts.", "session_ending": "Your previous session is still closing.",
 }
+# How long a "open this workspace in another browser" link stays valid.
+TRANSFER_SECONDS = 24 * 3600
 PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
 _LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
 
@@ -246,10 +248,63 @@ class FrontDoor:
             await self.manager.end(sid)
         return self._json(self.manager.status(sid))
 
+    async def touch(self, request: Request) -> Response:
+        """The app reports visitor input that made no request of its own (orbiting the
+        view, reading, typing a prompt): it counts as activity like a proxied request."""
+        if not self._origin_ok(request):
+            return self._json({"error": {"code": "cross_origin"}}, 403)
+        sid = self.session_of(request)
+        if self.manager.admitted(sid) is None:
+            return self._json({"error": {"code": "no_session"}}, 401)
+        self.manager.touch(sid)
+        return self._json(self.manager.status(sid))
+
     async def health(self, request: Request) -> Response:
         status = self.manager.status(None)
         return self._json({"ok": True, "active": status["active_sessions"],
                            "queued": status["queue_length"], "max": status["max_sessions"]})
+
+    def _has_workspace(self, sid: str | None) -> bool:
+        return bool(sid) and (sid in self.manager.entries or sid in self.manager.dormant
+                              or self.manager.workspace_dir(sid).is_dir())
+
+    def _transfer(self, sid: str) -> Response:
+        expires = int(self.manager.clock()) + TRANSFER_SECONDS
+        return self._json({"token": cookies.sign_transfer(self.cfg.cookie_key, sid, expires),
+                           "expires_at": expires})
+
+    async def workspace_link(self, request: Request) -> Response:
+        """A link that opens this browser's workspace in another browser (24 h, bearer).
+
+        The workspace is identified only by this browser's cookie; the link is how a
+        visitor carries it to another browser or device. The client puts the token in
+        the URL fragment, so it never reaches a server log."""
+        if not self._origin_ok(request):
+            return self._json({"error": {"code": "cross_origin"}}, 403)
+        sid = self.session_of(request)
+        if not self._has_workspace(sid):
+            return self._json({"error": {"code": "no_workspace"}}, 409)
+        self.metrics.event("workspace_link")
+        return self._transfer(sid)
+
+    async def workspace_claim(self, request: Request) -> Response:
+        """Adopt the workspace a transfer link names: this browser's cookie becomes its."""
+        if not self._origin_ok(request):
+            return self._json({"error": {"code": "cross_origin"}}, 403)
+        try:
+            body = await request.json()
+        except (ValueError, json.JSONDecodeError):
+            body = None
+        token = body.get("token") if isinstance(body, dict) else None
+        sid = cookies.verify_transfer(self.cfg.cookie_key, token, self.manager.clock())
+        if sid is None or not self._has_workspace(sid):
+            return self._json({"error": {"code": "invalid_link"}}, 410)
+        self.metrics.event("workspace_claimed")
+        response = self._json(self.manager.status(sid))
+        response.set_cookie(cookies.COOKIE_NAME, cookies.sign(self.cfg.cookie_key, sid),
+                            max_age=self.cfg.cookie_max_age, path="/", secure=True,
+                            httponly=True, samesite="lax")
+        return response
 
     async def delete_workspace(self, request: Request) -> Response:
         """The visitor erases their own saved workspace (cookie-named, sleeping only)."""
@@ -352,6 +407,21 @@ class FrontDoor:
         self.metrics.event("admin_session_ended")
         return self._json({"ok": True})
 
+    async def admin_workspace_link(self, request: Request) -> Response:
+        """A transfer link for any live or sleeping workspace (the operator recovering a
+        visitor's files, or handing a workspace to another browser)."""
+        if await self._admin_email(request) is None:
+            return self._json({"error": {"code": "admin_auth_required"}}, 401)
+        if not self._origin_ok(request):
+            return self._json({"error": {"code": "cross_origin"}}, 403)
+        sid = await self._admin_body_sid(request)
+        full = next((s for s in list(self.manager.entries) + list(self.manager.dormant)
+                     if s == sid or s.startswith(str(sid))), None) if sid else None
+        if full is None:
+            return self._json({"error": {"code": "no_such_workspace"}}, 404)
+        self.metrics.event("admin_workspace_link")
+        return self._transfer(full)
+
     async def admin_workspace_delete(self, request: Request) -> Response:
         if await self._admin_email(request) is None:
             return self._json({"error": {"code": "admin_auth_required"}}, 401)
@@ -397,6 +467,7 @@ def create_app(config: DemoConfig | None = None, *, runtime: Any = None, broker:
     manager = DemoManager(cfg, runtime, broker, **kwargs)
     metrics = Metrics(cfg.state_dir / "metrics.json", clock=clock)
     manager.event_hook = metrics.event
+    broker.activity_hook = manager.agent_touch
     door = FrontDoor(cfg, manager, metrics)
     proxy = Proxy(cfg, manager, door.session_of, client=http_client)
     manager.add_end_hook(proxy.close_session)
@@ -421,12 +492,16 @@ def create_app(config: DemoConfig | None = None, *, runtime: Any = None, broker:
         Route("/demo/status", door.status, methods=["GET"]),
         Route("/demo/join", door.join, methods=["POST"]),
         Route("/demo/end", door.end, methods=["POST"]),
+        Route("/demo/touch", door.touch, methods=["POST"]),
         Route("/demo/workspace/delete", door.delete_workspace, methods=["POST"]),
+        Route("/demo/workspace/link", door.workspace_link, methods=["POST"]),
+        Route("/demo/workspace/claim", door.workspace_claim, methods=["POST"]),
         Route("/demo/health", door.health, methods=["GET"]),
         Route("/admin", door.admin_page, methods=["GET", "HEAD"]),
         Route("/admin/api/metrics", door.admin_metrics, methods=["GET"]),
         Route("/admin/api/session/end", door.admin_session_end, methods=["POST"]),
         Route("/admin/api/workspace/delete", door.admin_workspace_delete, methods=["POST"]),
+        Route("/admin/api/workspace/link", door.admin_workspace_link, methods=["POST"]),
         Route("/app", proxy.http, methods=PROXY_METHODS),
         Route("/app/{path:path}", proxy.http, methods=PROXY_METHODS),
         Route("/workspace/{path:path}", proxy.http, methods=PROXY_METHODS),

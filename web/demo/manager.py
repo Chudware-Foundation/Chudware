@@ -66,6 +66,7 @@ class Entry:
     run_dir: Path | None = None
     activated_at: float | None = None
     last_activity: float | None = None
+    last_agent_activity: float | None = None   # the session's AI lane was used
     end_reason: str | None = None
     end_requested: str | None = None
     usage: Usage = field(default_factory=Usage)
@@ -349,6 +350,23 @@ class DemoManager:
         if entry is not None and entry.state == ACTIVE:
             entry.last_activity = self.clock()
 
+    def agent_touch(self, sid: str) -> None:
+        """The session's AI lane served a request: an agent turn is running."""
+        entry = self.entries.get(sid)
+        if entry is not None and entry.state == ACTIVE:
+            entry.last_agent_activity = self.clock()
+
+    def idle_deadline(self, entry: Entry) -> float:
+        """When an active session sleeps: idle_seconds after the visitor's last activity,
+        extended by agent activity (an agent turn keeps calling its model) but never past
+        agent_keepalive_seconds after the visitor was last active."""
+        deadline = entry.last_activity + self.cfg.idle_seconds
+        if entry.last_agent_activity is not None:
+            agent = min(entry.last_agent_activity + self.cfg.idle_seconds,
+                        entry.last_activity + self.cfg.agent_keepalive_seconds)
+            deadline = max(deadline, agent)
+        return deadline
+
     def admitted(self, sid: str | None) -> Entry | None:
         """The entry for ``sid`` only while its container is up and serving."""
         entry = self.entries.get(sid) if sid else None
@@ -410,7 +428,7 @@ class DemoManager:
                 out["eta_seconds"] = self._eta(out["position"])
         elif entry.state == ACTIVE:
             # No hard expiry any more; hard_expires_at stays in the document as null.
-            idle_end = entry.last_activity + self.cfg.idle_seconds
+            idle_end = self.idle_deadline(entry)
             out["idle_expires_at"] = idle_end
             out["warn"] = idle_end - now <= self.cfg.warn_seconds
         return out
@@ -458,7 +476,7 @@ class DemoManager:
         free_at: list[float] = []
         for entry in self.entries.values():
             if entry.state == ACTIVE:
-                end = entry.last_activity + self.cfg.idle_seconds
+                end = self.idle_deadline(entry)
                 free_at.append(max(0.0, end - now))
             elif entry.state == STARTING:
                 free_at.append(self.cfg.start_timeout + typical)
@@ -497,7 +515,7 @@ class DemoManager:
         for entry in self.entries.values():
             if entry.state != ACTIVE:
                 continue
-            if now - entry.last_activity >= self.cfg.idle_seconds:
+            if now >= self.idle_deadline(entry):
                 due.append((entry, "idle"))
             elif now - entry.quota_checked_at >= self.cfg.quota_check_seconds:
                 entry.quota_checked_at = now
@@ -709,7 +727,7 @@ class DemoManager:
                 "sid": e.sid[:8], "state": e.state, "ip_tag": e.ip_tag[:8],
                 "joined_at": e.joined_at, "activated_at": e.activated_at,
                 "last_activity": e.last_activity,
-                "idle_in_seconds": (max(0, int(e.last_activity + self.cfg.idle_seconds - now))
+                "idle_in_seconds": (max(0, int(self.idle_deadline(e) - now))
                                     if e.state == ACTIVE and e.last_activity else None),
                 "workspace_bytes": e.workspace_bytes, "port": e.port,
                 "ai_requests": e.usage.requests, "ai_tokens": e.usage.tokens,

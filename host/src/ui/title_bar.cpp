@@ -757,9 +757,16 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 const ImVec2 markMin(winX + 12.0f * s,
                                      ImGui::GetWindowPos().y + ImFloor((barH - markSz) * 0.5f));
-                ui::anim::requestFramesAt(30.0f);
+#ifdef __EMSCRIPTEN__
+                // The browser build renders on demand: a mark that turns forever keeps the
+                // page's main thread rendering. It turns while work runs, at rest otherwise.
+                const bool turning = st.anyRunActive();
+#else
+                const bool turning = true;
+#endif
+                if (turning) ui::anim::requestFramesAt(30.0f);
                 ui::drawTesseract(dl, ImVec2(markMin.x + markSz * 0.5f, markMin.y + markSz * 0.5f),
-                                  markSz, ImGui::GetTime(),
+                                  markSz, turning ? ImGui::GetTime() : 0.0,
                                   ui::tesseractAnimFromInt(st.settings.brandAnim),
                                   ui::Palette::toU32(ui::palette.accent));
                 ImGui::PushFont(wordFont);

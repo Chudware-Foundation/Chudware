@@ -170,7 +170,10 @@ function toolLoadNames(value: unknown): string[] {
       value.some(name => typeof name !== "string" || !name || name.length > 256)) invalid();
   return [...new Set(value as string[])];
 }
-const COMPACTION_KEYS = ["enabled", "methodOrder", "supersedeReads", "dropUseless", "keepRecentTokens"] as const;
+const COMPACTION_KEYS = ["enabled", "methodOrder", "supersedeReads", "dropUseless", "keepRecentTokens",
+  "thresholdTokens", "modelThresholds", "modelThresholdsEnabled"] as const;
+/** The auto-compaction thresholds: absent from an OMP without them, refused there when asked for. */
+const OPTIONAL_COMPACTION_KEYS: ReadonlySet<string> = new Set(["thresholdTokens", "modelThresholds", "modelThresholdsEnabled"]);
 
 type ConfigOption = { value: string; label: string; description?: string };
 
@@ -521,16 +524,20 @@ async function control(pi: ExtensionAPI, ctx: ExtensionContext, settings: Extens
     case "settings_get":
     case "settings_set": {
       keysOnly(args, operation === "settings_set" ? ["compaction"] : []);
-      const handles = COMPACTION_KEYS.map(key => {
+      const handles = COMPACTION_KEYS.flatMap(key => {
         const handle = lookup(`compaction.${key}`);
-        if (!handle) unsupported();
-        return [key, handle] as const;
+        if (!handle) {
+          if (OPTIONAL_COMPACTION_KEYS.has(key)) return [];
+          unsupported();
+        }
+        return [[key, handle!] as const];
       });
       if (operation === "settings_set") {
         const value = args.compaction;
         if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
         const policy = value as Record<string, unknown>;
         keysOnly(policy, [...COMPACTION_KEYS]);
+        if (Object.keys(policy).some(key => !handles.some(([known]) => known === key))) unsupported();
         if (policy.methodOrder !== undefined &&
             (!Array.isArray(policy.methodOrder) || policy.methodOrder.length !== 1 ||
              !["snapcompact", "shake", "soft", "remote", "handoff"].includes(policy.methodOrder[0]))) invalid();
