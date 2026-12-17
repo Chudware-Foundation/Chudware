@@ -50,7 +50,8 @@ namespace geom { struct FilletValidationResult; }
 namespace chudware::doc {
 
 // Shared solid policy for document fillets and the isolated shape-build worker.
-::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape);
+::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape,
+                                                    const TopoDS_Shape& source);
 
 // One feature's compile outcome, in tree order. `ok==false` carries a non-empty
 // `error` (mirrors compiler.py's per-feature status dicts).

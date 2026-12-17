@@ -934,8 +934,10 @@ ContactJoin join_contact_edges(const TopoDS_Shape& shape, double r,
 }
 
 // The public geometry API is also used without the document compiler's more
-// detailed validator. In that case perform the same essential solid checks here.
-std::string fillet_solid_rejection(const TopoDS_Shape& shape,
+// detailed validator. In that case perform the same essential solid checks here. Only the
+// faces the fillet made or changed are checked for self-intersection: an interference between
+// two faces of `source` was there before the fillet.
+std::string fillet_solid_rejection(const TopoDS_Shape& shape, const TopoDS_Shape& source,
                                     std::chrono::steady_clock::time_point deadline) {
     if (shape.IsNull() || !is_watertight(shape) || !BRepCheck_Analyzer(shape).IsValid())
         return "fillet result is not a valid closed solid";
@@ -950,7 +952,8 @@ std::string fillet_solid_rejection(const TopoDS_Shape& shape,
             return "fillet result contains a zero-area face";
     }
     for (int i = 1; i <= solids.Extent(); ++i) {
-        const SelfCheckResult check = check_self_intersection(solids(i), deadline);
+        const SelfCheckResult check =
+            check_self_intersection(solids(i), deadline, changed_faces(solids(i), source));
         if (check.status == SelfCheckStatus::incomplete)
             return "fillet self-intersection validation timed out";
         if (check.status == SelfCheckStatus::failed)
@@ -2159,11 +2162,11 @@ FilletProbe fillet_probe(const TopoDS_Shape& shape,
                 return fail(FilletFailure::invalid_geometry, fillet_invalid_solid_reason(current));
             FilletValidationResult validation;
             if (validate.in_process) {
-                validation = validate.in_process(current);
+                validation = validate.in_process(current, shape);
             } else if (validate.policy == FilletValidationPolicy::document_solid) {
                 return fail(FilletFailure::isolation_failed, "document fillet validation is unavailable");
             } else {
-                validation.reason = fillet_solid_rejection(current, deadline);
+                validation.reason = fillet_solid_rejection(current, shape, deadline);
                 if (!validation.reason.empty()) validation.status = FilletValidationStatus::rejected;
             }
             if (validation.status == FilletValidationStatus::timed_out ||
@@ -2892,8 +2895,19 @@ int fillet_worker_main(int argc, char** argv, FilletValidationFn document_valida
                             const FilletWorkerParameters& parameters,
                             std::string& sidecar) -> IsolatedShapeResult {
             if (parameters.self_check) {
-                if (!refs.empty()) return {};
-                sidecar = encode_self_check(check_self_intersection(source, parameters.deadline));
+                // References, if any, name the faces the check is focused on.
+                FaceFocus focus;
+                if (!refs.empty()) {
+                    TopTools_IndexedMapOfShape faces;
+                    TopExp::MapShapes(source, TopAbs_FACE, faces);
+                    focus.assign(static_cast<std::size_t>(faces.Extent()), 0);
+                    for (const ShapeWorkerEdge& ref : refs) {
+                        if (ref.index > focus.size()) return {};
+                        focus[ref.index - 1] = 1;
+                    }
+                }
+                sidecar = encode_self_check(
+                    check_self_intersection(source, parameters.deadline, focus));
                 return {false, {}, ShapeBuildFailure::construction};
             }
             if (parameters.document_validation && !document_validate) return {};
