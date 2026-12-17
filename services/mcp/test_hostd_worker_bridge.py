@@ -247,7 +247,7 @@ for raw in sys.stdin:
                                 register_cad_doc_tools(tools)
                                 with cad_common.agent_doc_context("builder", scope=run_id):
                                     resume_result = json.loads(
-                                        tools._tool_manager._tools["new_part"].fn(name="resume_part_v2"))
+                                        tools._tool_manager._tools["new_part"].fn(name="resume_part_v1"))
                             return {"result": result, "doc_id": target, "pid": os.getpid(),
                                     "writer_group": conn.writer_group, "job_result": job_result,
                                     "resume_result": resume_result}

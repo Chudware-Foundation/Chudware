@@ -2212,6 +2212,34 @@ def _is_recovery_path(path: str) -> bool:
     return any(resolved.is_relative_to(root.resolve()) for root in roots)
 
 
+# Scratch copies (import_part(copy=True), e.g. a variant to try an FEA setup on) never
+# get a harness-chosen file in the user's workspace: live 2026-12-17 (web demo) each one
+# left a stray .step+ in /work. Keyed by trusted owner, like every other per-doc registry.
+_SCRATCH_DOCS: set = set()
+
+
+def _scratch_key(doc_id: str) -> tuple:
+    try:
+        owner = owner_key()
+    except Exception:  # noqa: BLE001 — a missing cell envelope is checked elsewhere
+        owner = None
+    return owner, doc_id
+
+
+def mark_scratch_doc(doc_id: Optional[str]) -> None:
+    if doc_id:
+        _SCRATCH_DOCS.add(_scratch_key(doc_id))
+
+
+def forget_scratch_doc(doc_id: Optional[str]) -> None:
+    if doc_id:
+        _SCRATCH_DOCS.discard(_scratch_key(doc_id))
+
+
+def is_scratch_doc(doc_id: Optional[str]) -> bool:
+    return bool(doc_id) and _scratch_key(doc_id) in _SCRATCH_DOCS
+
+
 def _project_save(doc_id: Optional[str], name: Optional[str] = None) -> Optional[str]:
     """Refresh the doc's real native deliverable, or choose its first project path.
 
@@ -2243,6 +2271,10 @@ def _project_save_locked(doc_id: Optional[str], name: Optional[str]) -> Optional
                         detail={"doc_id": doc_id})
     current = _native_deliverable_path(entry)
     chosen_by_harness = False
+    if not current and is_scratch_doc(doc_id):
+        raise CoreError("Scratch copy: not saved into the workspace. save_part(path=...) keeps "
+                        "it; close_part discards it.", code="scratch_not_persisted",
+                        detail={"doc_id": doc_id})
     if current:
         path = Path(current)
     elif root:
@@ -2301,6 +2333,9 @@ def persist_result(doc_id: str, out: dict, name: Optional[str] = None) -> None:
         out["persisted"] = True
     except Exception as exc:  # noqa: BLE001
         out["persisted"] = False
+        if getattr(exc, "code", None) == "scratch_not_persisted":
+            out["scratch"] = True
+            return
         out["persist_error"] = {
             "code": getattr(exc, "code", None) or "save_failed",
             "message": str(exc),
@@ -2765,6 +2800,9 @@ def save_touched_docs(run_id=None) -> dict:
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == "human_dirty":
                 out["skipped_human_edits"].append(item)
+            elif getattr(exc, "code", None) == "scratch_not_persisted":
+                out["skipped"].append({**item, "reason": "scratch"})
+                retire(did)
             else:
                 code = getattr(exc, "code", None) or "save_failed"
                 if code in ("document_not_found", "doc_not_found", "not_found"):
@@ -3743,6 +3781,8 @@ def _ensure_materials() -> None:
 _MATERIAL_GENERIC_WORDS = frozenset({
     "steel", "stainless", "aluminum", "aluminium", "alu", "al", "titanium", "ti",
     "brass", "plastic", "metal", "alloy", "filament",
+    # What a stand-in is, not what it is made of: "fr4 pcb", "lipo battery pack".
+    "pcb", "board", "battery", "pack", "cell", "pouch", "laminate",
 })
 
 # Designations that name EXACTLY the same alloy as a registry row but that the registry's
@@ -3773,9 +3813,6 @@ _MATERIAL_SAME_ALLOY = {
 # All property values are public-handbook nominals (ASM Metals Reference / ASTM grade
 # minimums), the same provenance class as core/data/materials/registry.json.
 _MATERIAL_NOT_MODELLED = {
-    "316": ("Stainless 316", "stainless (304)", "316 yields 290 MPa vs 304's 215 MPa",
-            "{'E_mpa': 193000, 'nu': 0.30, 'density_g_cm3': 8.0, 'yield_mpa': 290, "
-            "'ultimate_mpa': 580}"),
     "316l": ("Stainless 316L", "stainless (304)", "316L yields 170 MPa vs 304's 215 MPa",
              "{'E_mpa': 193000, 'nu': 0.30, 'density_g_cm3': 8.0, 'yield_mpa': 170, "
              "'ultimate_mpa': 485}"),
@@ -3846,6 +3883,66 @@ def _material_registry_record(name: str) -> Optional[dict]:
         _reraise_transport(exc)  # ... but a lost or draining engine is an outage, not a miss
         return None
     return rec if isinstance(rec, dict) else None
+
+
+def _is_look_name(material: str) -> bool:
+    """True when a free-text name is appearance vocabulary (a preset or one of its aliases:
+    "black", "wood", "plastic", "plywood"), not an engineering designation."""
+    key = " ".join(str(material).strip().lower().split())
+    return key in _APPEARANCE_PRESETS or key in _APPEARANCE_ALIASES
+
+
+def _material_suggestions(material: str, n: int = 5) -> list:
+    """Registry names nearest to an unresolved designation, one per row, best first."""
+    import difflib  # noqa: PLC0415
+
+    path = os.environ.get("CHUDWARE_MATERIALS_REGISTRY") or str(
+        Path(__file__).resolve().parents[2] / "core" / "data" / "materials" / "registry.json")
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8")).get("materials") or {}
+    except (OSError, ValueError):
+        return []
+    by_norm: dict = {}
+    for key, rec in rows.items():
+        for alias in [rec.get("name"), *(rec.get("aliases") or [])]:
+            if isinstance(alias, str) and alias.strip():
+                by_norm.setdefault(_material_norm(alias), (key, alias))
+    want = _material_norm(material)
+    head = re.match(r"[a-z]*\d+", want.replace(" ", ""))
+    picks = difflib.get_close_matches(want, list(by_norm), n=4 * n, cutoff=0.5)
+    if head and len(head.group(0)) >= 2:
+        # Same alloy family first: "5754-H22" -> the 5xxx rows, "6082" -> 6061/6063.
+        h = head.group(0)
+        stem = h[0] if h.isdigit() and len(h) == 4 else (h[:-2] if len(h) > 2 else h)
+        def same_family(alias: str) -> bool:
+            m = re.match(r"[a-z]*\d+", alias.replace(" ", ""))
+            return bool(m) and m.group(0).startswith(stem) and len(m.group(0)) == len(h)
+
+        family = sorted((a for a in by_norm if same_family(a)), key=len)
+        picks = family[:2 * n] + picks
+    out: list = []
+    seen: set = set()
+    for norm in picks:
+        key, alias = by_norm[norm]
+        if key not in seen:
+            seen.add(key)
+            out.append(alias)
+        if len(out) == n:
+            break
+    return out
+
+
+def _unknown_material_error(material: str) -> str:
+    near = _material_suggestions(material)
+    return (
+        f"set_material: {material!r} is not in the engineering materials registry, so nothing "
+        "was stored (a look-only change would leave mass and FEA on the old material). "
+        + (f"Nearest registry names: {', '.join(repr(a) for a in near)}; use one only if it "
+           "is genuinely that grade. " if near else "")
+        + "Otherwise pass the datasheet values as a custom material: set_material({'name': "
+        f"{material!r}, 'density_g_cm3': ..., 'E_mpa': ..., 'nu': ..., 'yield_mpa': ..., "
+        "'color': [r, g, b]}) (stored as a self-describing 'custom:' key), or "
+        "{'color': [r, g, b]} to change only the look.")
 
 
 def _material_registry_density(key: Optional[str]) -> Optional[float]:
@@ -4037,6 +4134,101 @@ def _components_without_material(doc_id: str, limit: int = 50) -> list:
     base = top.get("component_source_base")
     walk(top.get("tree"), base if isinstance(base, str) and base else None, 0)
     return out
+
+
+def _material_look(key: Optional[str]) -> Optional[dict]:
+    """The engine's default appearance for a material key (materials::appearance), else None."""
+    if not key:
+        return None
+    try:
+        look = cb.call("material_appearance", {"name": key}).get("result")
+    except Exception as exc:  # noqa: BLE001
+        _reraise_transport(exc)
+        return None
+    return look if isinstance(look, dict) and look.get("color") else None
+
+
+def _tree_body_material_key(tree: dict, body_key: str) -> Optional[str]:
+    """The material key a part body carries: its body_materials override, else the part's."""
+    for entry in ((tree.get("body_materials") or {}).get(body_key), tree.get("material")):
+        if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
+            return entry["key"]
+    return None
+
+
+def _auto_material_look(stored: object, key: Optional[str]) -> bool:
+    """True when a stored body appearance is the look an older set_material wrote for `key`
+    (it painted every material explicitly), not a look somebody chose."""
+    if not key:
+        return False
+    if isinstance(stored, list):
+        stored = {"color": stored}
+    if not isinstance(stored, dict) or not isinstance(stored.get("color"), list):
+        return False
+    looks = [_material_look(key)]
+    try:
+        looks.append(_resolve_appearance(key))
+    except ValueError:
+        pass
+    for look in looks:
+        if not isinstance(look, dict) or len(look.get("color") or []) != 3:
+            continue
+        same = all(abs(float(a) - float(b)) < 2e-3
+                   for a, b in zip(stored["color"], look["color"]))
+        for channel in ("metallic", "roughness"):
+            if stored.get(channel) is not None and look.get(channel) is not None:
+                same = same and abs(float(stored[channel]) - float(look[channel])) < 2e-3
+        if same:
+            return True
+    return False
+
+
+def _assembly_component(tree: dict, ref: object) -> dict:
+    """The live component of an assembly tree named by id ("k3") or name; refuses otherwise,
+    listing the components (and which have no material of their own)."""
+    comps = [c for c in (tree.get("components") or []) if isinstance(c, dict)]
+    want = str(ref).strip().lower() if ref is not None else ""
+    if want:
+        for by in ("id", "name"):
+            hits = [c for c in comps if str(c.get(by) or "").strip().lower() == want]
+            if len(hits) == 1:
+                return hits[0]
+            if len(hits) > 1:
+                raise ValueError(f"set_material: {len(hits)} components are named {ref!r}; "
+                                 f"pass the component id ({', '.join(c['id'] for c in hits)})")
+    rows = ", ".join(
+        f"{c.get('id')} ({c.get('name')}"
+        + (f", material {c['material']['key']}" if isinstance(c.get("material"), dict) else "")
+        + ")" for c in comps[:20])
+    head = (f"set_material: assembly has no component {ref!r}" if want else
+            "set_material on an assembly needs component=<id or name>: an assembly has no "
+            "material of its own")
+    raise ValueError(
+        f"{head}. A component material overrides what its source part carries for mass, "
+        "FEA and look (a plain STEP or mesh carries none); to change a part's own material, "
+        f"set it in the source part. Components: {rows or '(none)'}")
+
+
+def _assembly_appearance_id(tree: dict, component_id: str) -> str:
+    """The appearance key ("b<ordinal>") the assembly compile reads for a component: its
+    1-based position among the non-suppressed components."""
+    ordinal = 0
+    for c in tree.get("components") or []:
+        if not isinstance(c, dict) or c.get("suppressed"):
+            continue
+        ordinal += 1
+        if c.get("id") == component_id:
+            return f"b{ordinal}"
+    raise ValueError(f"set_material: component {component_id!r} is suppressed")
+
+
+def _component_volume_cm3(doc_id: str, component_id: str) -> Optional[float]:
+    """Modelled volume (cm^3) of one assembly component, from a unit-density eval_mass."""
+    mass = cb.call("eval_mass", {"doc_id": doc_id, "density_g_cm3": 1.0}) or {}
+    rows = [b for b in (mass.get("bodies") or []) if isinstance(b, dict)] or [mass]
+    total = sum(float(b.get("mass_g") or 0.0) for b in rows
+                if (b.get("component") or {}).get("id") == component_id)
+    return total or None
 
 
 def _components_without_material_warning(unset: list) -> str:

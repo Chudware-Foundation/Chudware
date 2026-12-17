@@ -1940,10 +1940,13 @@ std::string stepplus_cache_engine_key() {
     // Earlier sheets could be twisted or taken from an unrelated solid.
     // /33 builds exact planar patches and checks the selected boundary before
     // fitting. Older caches can include invented edges or a partial patch.
+    // /34 the fillet search is bounded by probes, not elapsed time: an older snapshot built on
+    // a loaded machine can hold a smaller radius chosen because a run-off build ran out of
+    // time, and its fillet correction.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/33";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/34";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else

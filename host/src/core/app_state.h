@@ -894,8 +894,10 @@ void drawProseBox(const char* id, const std::string& text, float maxH, bool grow
 // the per-pair overlap volumes (red) and clearance gaps (dim) below it.
 void drawFitReadout(const FitReport& fit, bool detailed);
 
-// Multi-shape Plan / Objectives section (tiles + todos tree + subagents).
-void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts);
+// Multi-shape Plan / Objectives section (tiles + todos tree + subagents). `checklistDocked`:
+// the panel's docked Tasks list (ui::drawAgentOverview) is showing this plan's checklist, so the
+// card keeps its header and progress line and leaves the step list to the dock.
+void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts, bool checklistDocked = false);
 
 // Manufacture operator surface owns only presentation/request state. Authoritative
 // device/run/approval state lives in ui::MfgMirror and the hostd manufacturing lane.
@@ -1210,9 +1212,14 @@ struct AppState {
     // completion lambdas (live preview, AI assist, sketch overview/regions, evaluate). Destroying the
     // session while such a call is queued would make the later GL-thread drain deref a freed object,
     // so closeDocTab parks the closing session here instead of letting it die; sweepRetiredSessions()
-    // releases them once the async queue is fully drained (rpc not busy). Bounded: the common
-    // no-pending-call case clears it the very next frame.
-    std::vector<std::shared_ptr<DocSession>> retiredSessions;
+    // releases each once every call queued before its close has been drained
+    // (rpc.settledThrough), so background polls that keep the queue busy cannot pin a closed
+    // document's state. The common no-pending-call case clears it the very next frame.
+    struct RetiredSession {
+        uint64_t rpcSeq = 0;  // rpc.issuedSeq() when the tab closed
+        std::shared_ptr<DocSession> session;
+    };
+    std::vector<RetiredSession> retiredSessions;
     void sweepRetiredSessions();
     // Human mutations are keyed by stable document identity, including parked drawings.
     std::unordered_map<std::string, unsigned> pendingHumanMutations;

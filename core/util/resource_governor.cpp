@@ -171,9 +171,46 @@ uint64_t process_anon_rss_bytes() {
 struct CgroupMem {
     uint64_t limit = UINT64_MAX;
     uint64_t others = 0;
+    bool measured = true;  // others read from memory.stat, not assumed
     bool capped() const { return limit != UINT64_MAX; }
     uint64_t claimable() const { return (limit > others) ? (limit - others) : 0; }
 };
+
+// The share of a shared memory limit one job may plan on when the others' usage is
+// unknown, and the most the small-job floor may lift a squeezed cgroup budget to. The
+// daemon, services worker, agent runtime and page cache share the rest; it matches
+// services/child_memory.py BUDGET_FRACTION.
+constexpr double kSharedLimitShare = 0.6;
+
+// CHUDWARE_MEMORY_LIMIT_BYTES: the container's memory limit, set by a launcher that
+// can read the cgroup for a process that cannot (the hosted cell's sandbox).
+uint64_t env_limit_bytes() {
+    const char* e = std::getenv("CHUDWARE_MEMORY_LIMIT_BYTES");
+    if (!e || !e[0]) return UINT64_MAX;
+    char* end = nullptr;
+    const unsigned long long v = std::strtoull(e, &end, 10);
+    return (end != e && *end == '\0' && v > 0) ? static_cast<uint64_t>(v) : UINT64_MAX;
+}
+
+CgroupMem cgroup_files_mem();
+
+// The binding limit of the cgroup files and the inherited limit together. When only
+// the inherited limit is known, what the rest of the container holds is not, and a
+// fixed share of it is left to them.
+CgroupMem cgroup_mem() {
+    CgroupMem out = cgroup_files_mem();
+    const uint64_t inherited = env_limit_bytes();
+    if (inherited < out.limit) {
+        const bool from_files = out.capped();
+        out.limit = inherited;
+        if (!from_files) {
+            out.others = static_cast<uint64_t>(static_cast<double>(inherited) *
+                                               (1.0 - kSharedLimitShare));
+            out.measured = false;
+        }
+    }
+    return out;
+}
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 template<class Visit>
@@ -221,7 +258,7 @@ void visit_memory_limits(const Visit& visit) {
 }
 #endif
 
-CgroupMem cgroup_mem() {
+CgroupMem cgroup_files_mem() {
 #if defined(_WIN32) || defined(__APPLE__)
     return {};
 #else
@@ -298,7 +335,10 @@ BudgetCalc compute_budget(const HostMem& m) {
     out.cg_limit = cg.limit;
     out.cg_others = cg.others;
     if (cg.capped()) {
-        const uint64_t cg_bytes = std::max(cg.claimable(), std::min(floor_b, cg.limit));
+        const uint64_t rescue = std::min(
+            floor_b, static_cast<uint64_t>(static_cast<double>(cg.limit) * kSharedLimitShare));
+        const uint64_t cg_bytes =
+            std::min(cg.limit, std::max(cg.claimable(), rescue));
         if (cg_bytes < out.bytes) {
             out.bytes = cg_bytes;
             out.binding = Term::Cgroup;
@@ -639,6 +679,19 @@ bool admit_fea(uint64_t n_elements, int nodes_per_element, int dof_per_node,
 
 bool low_memory_now() {
     if (disabled()) return false;
+    // Inside a memory limit, low means close to it: less than an eighth of the limit
+    // (at least 256 MiB) left beyond what this process and the others hold. With an
+    // inherited limit alone the others' share is an assumption, so low means this
+    // process has used up the share a job may plan on.
+    const CgroupMem cg = cgroup_mem();
+    if (cg.capped()) {
+        const uint64_t claimable = cg.claimable();
+        const uint64_t own = process_anon_rss_bytes();
+        const uint64_t left = claimable > own ? claimable - own : 0;
+        const uint64_t reserve =
+            cg.measured ? std::max<uint64_t>(256ull << 20, cg.limit / 8) : 1;
+        if (left < reserve) return true;
+    }
     const HostMem m = host_mem();
     const uint64_t headroom = gb_bytes(env_f("CHUDWARE_HEADROOM_GB", 4.0));
     uint64_t threshold = std::max(kGB, headroom / 2);

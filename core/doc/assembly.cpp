@@ -86,12 +86,15 @@ std::shared_ptr<const AssemblyLiveSources> AssemblySourceScope::current() {
 }
 
 std::size_t idle_component_cache_budget() {
+    // Three caches draw on this (component loads, parsed sources, assembly meshes),
+    // so together they keep at most 384 MiB of idle components: a sixteenth of the
+    // memory budget each, from 32 to 128 MiB. A share of the budget alone let them
+    // hold 2-3 GB on a 32 GB machine; under memory pressure they keep nothing idle.
     constexpr std::uint64_t kMiB = 1024 * 1024;
-    // Loads, parsed documents and local meshes each use this allowance.
-    // Live results hold their own pins, so pressure can evict all idle data.
     if (governor::low_memory_now()) return 0;
-    return static_cast<std::size_t>(std::min<std::uint64_t>(
-        256 * kMiB, governor::budget_bytes() / 16));
+    const std::uint64_t host = governor::budget_bytes();
+    if (host == std::numeric_limits<std::uint64_t>::max()) return 128 * kMiB;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(host / 16, 32 * kMiB, 128 * kMiB));
 }
 
 static std::shared_ptr<const AssemblyLiveSource> current_assembly_source(const std::string& path) {
@@ -2246,6 +2249,19 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
         body.transform = xform;
         body.appearance_regions = lit->second->appearance_regions;
         body.body_material_keys = lit->second->body_material_keys;
+        // A component material (set_material id:<component>, doc_ops §40) replaces whatever its
+        // source carries for every body: the stand-in for a plain STEP / mesh that has none,
+        // or a deliberate assembly-level identity. Its default look comes with it.
+        const std::string override_key =
+            comp.contains("material") && comp["material"].is_object() &&
+                    comp["material"].contains("key") && comp["material"]["key"].is_string()
+                ? comp["material"]["key"].get<std::string>() : std::string();
+        if (!override_key.empty()) {
+            std::fill(body.body_material_keys.begin(), body.body_material_keys.end(), override_key);
+            for (auto& appearance : body.appearance_regions)
+                apply_material_appearance(override_key, appearance.color, appearance.metallic,
+                                          appearance.roughness);
+        }
         body.mesh_key = lit->second->content_key;
         body.body_mesh_keys = lit->second->body_mesh_keys;
         for (auto& appearance : body.appearance_regions)

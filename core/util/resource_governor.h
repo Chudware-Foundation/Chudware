@@ -39,11 +39,16 @@
 // would collapse the term to nothing after a big STEP/VTU read. Because the limit
 // is a kill line it is applied AFTER the small-job floor: no knob may raise a
 // budget above it. The sibling subtraction, being an estimate of a moving target,
-// does keep the floor — the term is max(claimable, min(floor, limit)) — so one
-// sibling's transient GB cannot refuse every study inside a roomy scope, while a
-// cgroup limit genuinely below the floor still binds. With no cgroup v2 limit
-// anywhere on the path the term is infinite and nothing changes. A refusal on
-// this term names the limit AND how much of it the siblings hold.
+// does keep the floor, up to 60% of the limit — the term is
+// max(claimable, min(floor, 0.6 x limit)) — so one sibling's transient GB cannot
+// refuse every study inside a roomy scope, while the rescue never hands one job the
+// memory the daemon, worker and agent runtime sharing the limit live in. With no
+// cgroup v2 limit anywhere on the path the term is infinite and nothing changes. A
+// refusal on this term names the limit AND how much of it the siblings hold.
+// CHUDWARE_MEMORY_LIMIT_BYTES is the same limit handed down by a launcher that can
+// read the cgroup to a process that cannot (the hosted cell's sandbox); with only
+// that number the siblings are taken to hold 40% of it. low_memory_now() also trips
+// when less than an eighth of the limit is left.
 //
 // Env knobs (all optional; shared naming with benchmarks/simsuite/resguard.py):
 //   CHUDWARE_GOVERNOR=0     disable every check (admit everything, full threads)

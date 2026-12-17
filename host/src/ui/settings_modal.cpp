@@ -4090,7 +4090,8 @@ static bool drawThinkingChoice(const char* id, const std::string& provider,
     const bool supported = known && std::find(meta->reasoningEfforts.begin(),
                                               meta->reasoningEfforts.end(), effort)
                                       != meta->reasoningEfforts.end();
-    std::string preview = isDefault ? autoLabel : effort;
+    // Same words as the composer's thinking dial ("Extra high", not the wire id "xhigh").
+    std::string preview = isDefault ? autoLabel : ui::reasoningEffortLabel(effort);
     if (!isDefault && !supported) preview += known ? " (unsupported)" : " (unknown)";
     bool changed = false;
     ImGui::SetNextItemWidth(width);
@@ -4104,7 +4105,7 @@ static bool drawThinkingChoice(const char* id, const std::string& provider,
         if (known) {
             for (const auto& level : meta->reasoningEfforts) {
                 const bool selected = effort == level;
-                if (settingsPopupRowSelectable(level.c_str(), selected)) {
+                if (settingsPopupRowSelectable(ui::reasoningEffortLabel(level), selected)) {
                     effort = level;
                     changed = true;
                 }
@@ -4203,8 +4204,16 @@ static void drawModelSizePicker(AppState& st, const char* key, bool ro,
 }
 
 // The model whose reasoning ladder a tier's effort picker offers: the tier's pinned model, or,
-// while it follows the chat model, the chat assignment's pin. Unknown when neither is pinned.
-static void tierEffortModel(const RoleAssign& shown, std::string& provider, std::string& model) {
+// while it follows the chat model, the chat assignment's pin, or — when the chat assignment
+// itself follows the composer — the model picked in the composer. Without that last step a
+// default setup offered no thinking levels at all.
+static void tierEffortModel(const AppState& st, const RoleAssign& shown, std::string& provider,
+                            std::string& model) {
+    if (shown.mode == RoleMode::Default && s_roles.chat.mode == RoleMode::Default) {
+        provider = st.settings.ompProvider;
+        model = st.settings.model;
+        return;
+    }
     const RoleAssign* pinned = shown.mode == RoleMode::Fixed ? &shown
         : shown.mode == RoleMode::Default && s_roles.chat.mode == RoleMode::Fixed ? &s_roles.chat
         : nullptr;
@@ -4218,7 +4227,7 @@ static void tierEffortModel(const RoleAssign& shown, std::string& provider, std:
 static void drawModelSizeThinking(AppState& st, const char* key, bool ro, float width = -1.0f) {
     const RoleAssign shown = shownSizeAssign(key);
     std::string provider, model;
-    tierEffortModel(shown, provider, model);
+    tierEffortModel(st, shown, provider, model);
     RoleAssign next = shown;
     if (ro) ImGui::BeginDisabled();
     if (drawThinkingChoice("##size_think", provider, model, next.thinking, "Auto", width))
@@ -4434,7 +4443,7 @@ static void drawModelRolesSection(AppState& st, float sc) {
             // a role on its tier takes the tier's effort (set above), so it has none of its own.
             std::string effortProvider = a.provider, effortModel = a.model;
             if (a.mode == RoleMode::Size)
-                tierEffortModel(shownSizeAssign(a.size.c_str()), effortProvider, effortModel);
+                tierEffortModel(st, shownSizeAssign(a.size.c_str()), effortProvider, effortModel);
             const bool hasEffort = a.mode == RoleMode::Fixed || a.mode == RoleMode::Size;
             if (rowRo || !hasEffort) ImGui::BeginDisabled();
             RoleAssign next = a;
@@ -4476,14 +4485,15 @@ bool        drawHarnessSessionKnobs(AppState& st, float sc);
 
 
 static void drawHarnessOrganizationSection(AppState& st, float sc) {
-    // Mode chips in 2 columns (3 on wide panes): active mode accented, others secondary.
+    // Mode lines on one row of 3 on wide panes, else stacked: two columns left the third mode
+    // dangling alone on a second row. Active mode accented, others secondary.
     dimText("Composer mode is a user choice (Agent / Plan / Ask); "
             "switch it from the copilot composer.");
     const int active = normalizeCopilotMode(st.settings.copilotMode);
 
     ImGui::Dummy(ImVec2(0, 2.0f * sc));
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(4.0f * sc, 1.5f * sc));
-    const int modeCols = ImGui::GetContentRegionAvail().x >= 780.0f * sc ? 3 : 2;
+    const int modeCols = ImGui::GetContentRegionAvail().x >= 780.0f * sc ? 3 : 1;
     if (ImGui::BeginTable("##harness_modes", modeCols,
                           ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
         for (int i = 0; i < kHarnessModeCount; ++i) {
@@ -4692,7 +4702,9 @@ bool drawHarnessSessionKnobs(AppState& st, float sc) {
                                   "Simplified: plain sentences only. Normal: sentences with an "
                                   "expandable raw drawer. Diagnostic: raw arguments, engine "
                                   "document ids and timings, drawers open by default.",
-                                  0.0f);
+                                  // Same caption column as the preference combos above, so
+                                  // every combo in the left column starts at one x.
+                                  adv ? harnessLeftColW : 0.0f);
                 ImGui::SetNextItemWidth(-1.0f);
                 static const char* kChatDetail[] = {"Simplified", "Normal", "Diagnostic"};
                 int detail = ui::chatToolDetail();
@@ -4828,15 +4840,14 @@ static bool drawVisionRoutingSection(AppState& st, float sc) {
                "emits/parses the CAD operations. Pick it in Settings -> AI -> Providers or the "
                "composer's model chip. Shown here so you can see both routes side by side.");
     {
-        const char* provLabel = settings.ompProvider.empty()
-            ? ui::providerLabelForEndpoint(settings.provider, settings.baseUrl)
-            : settings.ompProvider.c_str();
-        char cm[600];
-        std::snprintf(cm, sizeof(cm), "   %s  \xc2\xb7  %s", provLabel,
-                      settings.model[0] ? settings.model : "(default)");
+        // The same provider / model words as the composer chip and the status bar.
+        const ui::ChatModelSummary chat = ui::chatModelSummary(st);
+        const std::string cm = "   " + (chat.provider.empty() ? chat.model
+                                                              : chat.provider + "  \xc2\xb7  " +
+                                                                    chat.model);
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ui::palette.accent[0], ui::palette.accent[1],
                                                     ui::palette.accent[2], 1));
-        ImGui::TextUnformatted(cm);
+        ImGui::TextUnformatted(cm.c_str());
         ImGui::PopStyleColor();
     }
     // Web demo: the only models are the server's free list; the hardcoded vision presets
@@ -6299,8 +6310,8 @@ static void drawSettingsSkillsTab(AppState& st, float S) {
     }
 
     // Each column fills one viewport of the tab body below the group title that Interwebz
-    // paints above the child (title + underline).
-    const float titleBudget = ImGui::GetTextLineHeight() + 10.0f * S;
+    // paints above the child (gap + title).
+    const float titleBudget = ImGui::GetTextLineHeight() + 16.0f * S;
     const float colH = aiEditorHeight(titleBudget);
     ui::InterwebzTwoColumnBegin(12.0f);
     if (ui::InterwebzGroupBegin("##set_skill_list", "Skills", ImVec2(0, colH))) {
@@ -6707,7 +6718,7 @@ static void drawSettingsContextTab(AppState& st, float S) {
 
     const ImVec4 dimCol(ui::palette.textDim[0], ui::palette.textDim[1],
                         ui::palette.textDim[2], 1);
-    const float titleBudget = ImGui::GetTextLineHeight() + 10.0f * S;
+    const float titleBudget = ImGui::GetTextLineHeight() + 16.0f * S;
     const float colH = aiEditorHeight(titleBudget);
     ui::InterwebzTwoColumnBegin(10.0f);
     if (ui::InterwebzGroupBegin("##set_trig_list", "Rules", ImVec2(0, colH))) {
@@ -7015,6 +7026,7 @@ const SettingsEntry kSettingsEntries[] = {
     { "Seek-CAD split",           "AI \xc2\xb7 Models", SettingsAiVisionRouting },
     // AI > Behavior
     { "Behavior",                 "AI \xc2\xb7 Behavior", SettingsAiBehavior },
+    { "Session settings",         "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Session knobs",            "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Harness",                  "AI \xc2\xb7 Behavior", SettingsAiBehavior },
     { "Run behavior",             "AI \xc2\xb7 Behavior", SettingsAiBehavior },
@@ -7030,6 +7042,7 @@ const SettingsEntry kSettingsEntries[] = {
     { "Feature sequence",         "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Monolithic solid",         "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
     { "Experimental",             "AI \xc2\xb7 Behavior", SettingsAiRunPreferences },
+    { "Composer modes",           "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
     { "Harness organization",     "AI \xc2\xb7 Behavior", SettingsAiHarnessOrg },
     { "Maintenance",              "AI \xc2\xb7 Behavior", SettingsAiMaintenance },
     { "Repair runtime",           "AI \xc2\xb7 Behavior", SettingsAiMaintenance },
@@ -9088,7 +9101,7 @@ static void drawToolsSections(AppState& st, float sc) {
             "Keep bug reports on this PC only"};
         const char* kGithubHelp =
             "With a gh login or GitHub token on this PC, a report can also be filed "
-            "as a public issue on github.com/Hunter-124/Chudware under that account "
+            "as a public issue on github.com/Chudware-Foundation/Chudware under that account "
             "(tokens, e-mail addresses and your home folder are removed first). Never "
             "in offline or compliance modes. CHUDWARE_BUG_REPORTS_GITHUB=0 or 1 "
             "overrides this. Saved immediately to config.json agent.bug_reports_github.";
@@ -9300,8 +9313,8 @@ static void drawAiModelsEditors(AppState& st, float sc) {
 
 static void drawAiBehaviorTab(AppState& st, float sc) {
     aiAnchor("run_preferences");
-    settingsGlassSectionBegin("##ai_harness_session", "Session knobs", 0.0f, /*first=*/true);
-    dimText("Same knobs as Copilot -> Quick settings. Advanced adds the run preferences and "
+    settingsGlassSectionBegin("##ai_harness_session", "Session settings", 0.0f, /*first=*/true);
+    dimText("The same controls as Copilot > Quick settings. Advanced adds the run preferences and "
             "the chat display options.");
     ImGui::Dummy(ImVec2(0, 4.0f * sc));
     if (drawHarnessSessionKnobs(st, sc)) saveSettings(st.settings);
@@ -9311,7 +9324,7 @@ static void drawAiBehaviorTab(AppState& st, float sc) {
         // Harness organization is a structural/diagnostic surface — the shipped arrangement is
         // correct for normal use.
         aiAnchor("harness_org");
-        settingsGlassSectionBegin("##ai_harness_org", "Harness organization");
+        settingsGlassSectionBegin("##ai_harness_org", "Composer modes");
         drawHarnessOrganizationSection(st, sc);
         settingsGlassSectionEnd();
     } else {
@@ -9335,7 +9348,7 @@ static void drawAiContextEditors(AppState& st, float sc) {
 }
 
 static void drawAiMemoryTab(AppState& st, float sc) {
-    settingsGlassSectionBegin("##ai_memory", "Memory & Learning", 0.0f, /*first=*/true);
+    settingsGlassSectionBegin("##ai_memory", "Memory & learning", 0.0f, /*first=*/true);
     drawMemorySection(st, sc);
     settingsGlassSectionEnd();
 }

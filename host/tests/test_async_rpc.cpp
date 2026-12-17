@@ -1156,6 +1156,75 @@ void test_worker_method_absent_is_strict_and_separate_from_lane_busy() {
 
 }  // namespace
 
+// Closed documents park their per-document state until the calls queued before the close have
+// drained (AppState::sweepRetiredSessions). A background poll that never goes idle must not pin
+// that state, but a callback chain started before the close must, until its last link drains.
+void test_settled_through_ignores_later_polls_and_follows_callback_chains() {
+    WorkerClient w;
+    core::AsyncRpc rpc(w);
+    std::atomic<bool> pollEntered{false}, releasePoll{false};
+    g_fakeCall = [&](const std::string& method, const json&, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        if (method == "omp_models_list") {
+            pollEntered.store(true);
+            while (!releasePoll.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        result = {{"ok", true}};
+        return true;
+    };
+    assert(rpc.settledThrough(rpc.issuedSeq()));
+
+    bool editDone = false;
+    rpc.call("doc_apply_ops", {{"doc_id", "A"}}, [&](const core::RpcResult&) { editDone = true; });
+    const uint64_t closedAt = rpc.issuedSeq();
+    assert(!rpc.settledThrough(closedAt));
+    // A poll queued after the close stays in flight for the rest of the test.
+    bool pollDone = false;
+    rpc.call("omp_models_list", json::object(), [&](const core::RpcResult&) { pollDone = true; });
+    drainUntil(rpc, editDone);
+    assert(rpc.busy() && !pollDone);
+    assert(rpc.settledThrough(closedAt));
+    assert(!rpc.settledThrough(rpc.issuedSeq()));
+
+    releasePoll.store(true);
+    drainUntil(rpc, pollDone);
+    assert(!rpc.busy() && rpc.settledThrough(rpc.issuedSeq()));
+
+    // A callback that queues a follow-up continues its call's lineage.
+    std::atomic<bool> releaseFollow{false};
+    auto previous = g_fakeCall;
+    g_fakeCall = [&](const std::string& method, const json& params, json& result,
+                     std::string& err, const WorkerClient::EventFn& ev) {
+        if (method == "doc_preview" && params.value("again", false))
+            while (!releaseFollow.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return previous(method, params, result, err, ev);
+    };
+    bool firstDone = false, followDone = false;
+    rpc.call("doc_preview", {{"doc_id", "B"}}, [&](const core::RpcResult&) {
+        firstDone = true;
+        rpc.call("doc_preview", {{"doc_id", "B"}, {"again", true}},
+                 [&](const core::RpcResult&) { followDone = true; });
+    });
+    const uint64_t closedB = rpc.issuedSeq();
+    drainUntil(rpc, firstDone);
+    assert(!followDone && !rpc.settledThrough(closedB));
+    releaseFollow.store(true);
+    drainUntil(rpc, followDone);
+    assert(rpc.settledThrough(closedB));
+
+    // A coalesced replacement drops the superseded call from the watermark at once.
+    rpc.callCoalesced("sketch_drag", {{"x", 1}}, [](const core::RpcResult&) { assert(false); },
+                      "drag", 120000, 200);
+    const uint64_t superseded = rpc.issuedSeq();
+    bool dragDone = false;
+    rpc.callCoalesced("sketch_drag", {{"x", 2}}, [&](const core::RpcResult&) { dragDone = true; },
+                      "drag", 120000, 200);
+    assert(rpc.settledThrough(superseded) && !rpc.settledThrough(rpc.issuedSeq()));
+    drainUntil(rpc, dragDone);
+    assert(rpc.settledThrough(rpc.issuedSeq()));
+    rpc.shutdown();
+}
+
 int main() {
     test_no_event_call_passes_empty_eventfn_and_completes();
     test_mesh_reference_reads_do_not_block_interaction();
@@ -1175,6 +1244,7 @@ int main() {
     test_rejected_open_does_not_replace_the_existing_mirror();
     test_sync_human_observers_and_open_mesh_admission();
     test_worker_method_absent_is_strict_and_separate_from_lane_busy();
+    test_settled_through_ignores_later_polls_and_follows_callback_chains();
     std::printf("test_async_rpc: OK\n");
     return 0;
 }

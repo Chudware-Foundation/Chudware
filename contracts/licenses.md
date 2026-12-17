@@ -177,8 +177,8 @@ row says otherwise, Chudware's setup downloads the ones in
 `services/installer/tools.lock.json` from their own projects during the install, and a copy
 the user already has (`PATH` or an environment variable) is used instead; they
 are not shipped in desktop artifacts. The browser container additionally installs
-ngspice as a separate Fedora OS package, retaining its package notices and source
-obligations. Absence of an optional tool degrades its feature with an actionable message.
+ngspice and FFmpeg (`ffmpeg-free`) as separate Fedora OS packages, retaining their package
+notices and source obligations. Absence of an optional tool degrades its feature with an actionable message.
 The licenses below are those published by each upstream project.
 
 | tool | license | role | posture |
@@ -204,7 +204,7 @@ The licenses below are those published by each upstream project.
 | Meshroom / AliceVision | MPL-2.0 | photogrammetry (`MESHROOM_BIN`) | subprocess; user-installed |
 | OpenMVS v2.4.0 | AGPL-3.0 | dense reconstruction (`OPENMVS_BIN`) | subprocess; setup on Windows, else downloaded on request by `scripts/provision_reveng.py` from the upstream release (SHA-256 pinned in `services/vision/reveng_provision.py`), never bundled or linked. Tracked in `license_debt.md`. |
 | Brush v0.3.0 | Apache-2.0 | Gaussian-splat trainer for reverse engineering | subprocess; downloaded on request by `scripts/provision_reveng.py` from the upstream release (SHA-256 and source commit pinned in `services/vision/reveng_provision.py`) |
-| FFmpeg / ffprobe | LGPL-2.1-or-later or GPL, depending on the user-installed build and enabled codecs | optional video stream metadata, timing and decoding fallback | subprocess; setup on Windows (an LGPL build), else user-installed on `PATH`. The separate Windows OCCT FFmpeg DLL debt remains tracked in `license_debt.md` item 24. |
+| FFmpeg / ffprobe | LGPL-2.1-or-later or GPL, depending on the user-installed build and enabled codecs | optional video stream metadata, timing and decoding fallback | subprocess; setup on Windows (an LGPL build), else user-installed on `PATH`; installed in the browser container as Fedora's `ffmpeg-free` OS package (GPL-3.0-or-later build, patent-free codecs, OpenH264 for H.264), which encodes `render_animation` films there. The separate Windows OCCT FFmpeg DLL debt remains tracked in `license_debt.md` item 24. |
 | llama.cpp `llama-server` | MIT | local OpenAI-compatible model server | subprocess or user-run server; setup on Windows |
 | 7-Zip | LGPL-2.1-or-later AND BSD-3-Clause AND LicenseRef-unRAR-restriction | unpacks setup's downloads | subprocess; setup on Windows |
 | KiCad | GPL-3.0-or-later | symbol, footprint and 3D libraries and `kicad-cli` (`core/ecad/kicad_cli.cpp`) | subprocess; setup on Windows, else user-installed |

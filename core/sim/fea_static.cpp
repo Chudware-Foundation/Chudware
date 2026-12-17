@@ -52,9 +52,41 @@
 
 namespace chudware::sim {
 
+namespace {
+thread_local bool t_iterative_scope = false;
+}  // namespace
+
 bool fea_static_uses_iccg() {
+    if (t_iterative_scope) return true;
     const char* value = std::getenv("CHUDWARE_FEA_SOLVER");
     return value && std::strcmp(value, "iccg") == 0;
+}
+
+FeaIterativeSolverScope::FeaIterativeSolverScope() : previous_(t_iterative_scope) {
+    t_iterative_scope = true;
+}
+
+FeaIterativeSolverScope::~FeaIterativeSolverScope() { t_iterative_scope = previous_; }
+
+uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, int nodes_per_elem) {
+    // Mean distinct neighbours per node (itself included) of the element family's
+    // node graph on graded tet meshes and structured hex grids; the kernel later
+    // admits on the pattern it actually built.
+    const long double neighbours = nodes_per_elem == 10 ? 32 : nodes_per_elem == 8 ? 27 : 15;
+    const long double nodes = static_cast<long double>(n_nodes);
+    const long double nnz = 9 * nodes * neighbours, n = 3 * nodes;
+    const long double lower = (nnz + n) / 2;
+    // The same terms as the kernel's "ICCG matrix/preconditioner/recovery" admission.
+    const long double sparse = (2 * nnz + 2 * lower) * (sizeof(double) + sizeof(int));
+    const long double lists = lower * (sizeof(int) + 5 * sizeof(void*)) +
+                              n * sizeof(std::list<int>);
+    const long double vectors = n * (16 * sizeof(double) + 8 * sizeof(int));
+    const long double ordering = (2 * nnz + 8 * n) * sizeof(int);
+    const long double recovery = nodes * (40 * sizeof(double) + 12 * sizeof(int)) +
+                                 static_cast<long double>(n_elems) * 2 * sizeof(double);
+    const long double total = sparse + lists + vectors + ordering + recovery + (40ull << 20);
+    return total >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX
+                                                         : static_cast<uint64_t>(total);
 }
 
 nlohmann::json fea_iterative_report_json(const FeaStaticResult& r) {
@@ -64,10 +96,12 @@ nlohmann::json fea_iterative_report_json(const FeaStaticResult& r) {
     double worst = 0.0;
     bool finite = true;
     for (const auto& step : info.solves) {
-        steps.push_back({{"iterations", step.iterations},
-                         {"relative_residual", std::isfinite(step.relative_residual)
-                             ? json(step.relative_residual) : json(nullptr)},
-                         {"converged", step.converged}});
+        json entry{{"iterations", step.iterations},
+                   {"relative_residual", std::isfinite(step.relative_residual)
+                       ? json(step.relative_residual) : json(nullptr)},
+                   {"converged", step.converged}};
+        if (step.attained_floor > 0.0) entry["accepted_at_rounding_floor"] = step.attained_floor;
+        steps.push_back(std::move(entry));
         finite = finite && std::isfinite(step.relative_residual);
         worst = std::max(worst, step.relative_residual);
     }
@@ -1252,12 +1286,14 @@ bool admit_iccg(long double additional, const char* stage, FeaStaticResult& res)
     return chudware::governor::admit(report.projected_peak_bytes, stage, res.error);
 }
 
-// Natural ordering makes symbolic workspace bounded without a fill-ordering
-// extrapolation. Eigen's limited-memory IC keeps at most the input lower triangle
-// (dropping by original column count), but may shift its PRECONDITIONER. K itself
-// is never shifted. Neither successful IC nor CG certifies absence of rigid modes.
+// Eigen's limited-memory IC keeps at most the input lower triangle (dropping by
+// original column count), so its storage stays bounded whatever the ordering; it may
+// shift its PRECONDITIONER, never K. AMD ordering keeps that bounded factor much
+// closer to K than the mesh's natural node order: a 2 mm tet10 bracket reached the
+// rounding floor in 885 iterations instead of about 1800. Neither successful IC nor
+// CG certifies absence of rigid modes.
 class IccgSolver {
-    Eigen::IncompleteCholesky<double, Eigen::Lower, Eigen::NaturalOrdering<int>> ic_;
+    Eigen::IncompleteCholesky<double, Eigen::Lower, Eigen::AMDOrdering<int>> ic_;
     bool analyzed_ = false;
 public:
     bool solve(const Eigen::SparseMatrix<double>& K, const Eigen::VectorXd& rhs,
@@ -1334,6 +1370,28 @@ public:
         p = z;
         double best = 1.0;
         int stale = 0;
+        // CG minimises the energy norm of the error, not the residual: on stiff thin
+        // parts the residual first GROWS for hundreds of iterations (a 2 mm bracket
+        // peaked at 26x the load before converging). Stagnation is judged only once
+        // the residual has fallen below the load; that early phase may use a quarter
+        // of the iteration budget.
+        bool descending = false;
+        const int climb_limit = std::max(512, report.iteration_limit / 4);
+        // ||K*u - f|| cannot be evaluated more accurately than the rounding of K*u
+        // itself, eps*|| |K||u| ||. On a stiff part that exceeds 1e-10*||f|| (6e-10
+        // on the bracket above), so no double-precision solution, direct or
+        // iterative, could show the nominal tolerance: accept at that floor when it
+        // is the larger, and report it.
+        Eigen::VectorXd magnitude(rhs.size());
+        auto attainable_floor = [&]() {
+            magnitude.setZero();
+            for (int col = 0; col < K.cols(); ++col) {
+                const double uc = std::abs(u[col]);
+                for (Eigen::SparseMatrix<double>::InnerIterator it(K, col); it; ++it)
+                    magnitude[it.row()] += std::abs(it.value()) * uc;
+            }
+            return std::numeric_limits<double>::epsilon() * magnitude.stableNorm() / rhs_norm;
+        };
         for (int i = 0; i < report.iteration_limit; ++i) {
             if (cancelled()) return fail("cancelled");
             ap.noalias() = K * p;
@@ -1363,10 +1421,19 @@ public:
                     step.converged = true;
                     return true;
                 }
+                if (descending) {  // one extra |K|*|u| product per checkpoint
+                    const double floor = attainable_floor();
+                    if (step.relative_residual <= floor) {
+                        step.attained_floor = floor;
+                        step.converged = true;
+                        return true;
+                    }
+                }
                 if (step.relative_residual < best * (1.0 - 64 * std::numeric_limits<double>::epsilon())) {
                     best = step.relative_residual;
                     stale = 0;
-                } else if (++stale >= 16) {
+                    descending = descending || best < 1.0;
+                } else if (descending ? ++stale >= 16 : step.iterations >= climb_limit) {
                     return fail("stagnated without satisfying true residual tolerance");
                 }
                 // Preserve conjugacy unless the recursively updated residual has
@@ -1418,7 +1485,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     FeaStaticResult res;
     const bool iterative = fea_static_uses_iccg();
     if (iterative) {
-        res.solver = "ICCG(IncompleteCholesky,Natural)";
+        res.solver = "ICCG(IncompleteCholesky,AMD)";
         res.iterative.iteration_limit = 10000;
         if (const char* value = std::getenv("CHUDWARE_FEA_ICCG_MAX_ITERATIONS")) {
             char* end = nullptr;
@@ -1922,13 +1989,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             const long double lists = lower * (sizeof(int) + 5 * sizeof(void*)) +
                                       n * sizeof(std::list<int>);
             const long double vectors = n * (16 * sizeof(double) + 8 * sizeof(int));
+            // AMD ordering of the full symmetric pattern and its permutations.
+            const long double ordering = (2 * nnz + 8 * n) * sizeof(int);
             const long double recovery = static_cast<long double>(n_nodes) *
                                          (40 * sizeof(double) + 12 * sizeof(int)) +
                                          static_cast<long double>(n_tets) * 2 * sizeof(double);
             const long double contact = contact_mode
                 ? nnz * sizeof(double) + static_cast<long double>(pairs.size()) *
                   (2 * sizeof(ContactPair) + 16 * sizeof(double)) : 0;
-            if (!admit_iccg(sparse + lists + vectors + recovery + contact + (40ull << 20),
+            if (!admit_iccg(sparse + lists + vectors + ordering + recovery + contact +
+                                (40ull << 20),
                             "ICCG matrix/preconditioner/recovery (storage bound)", res))
                 return res;
         }

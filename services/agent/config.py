@@ -1268,14 +1268,29 @@ def compaction_threshold_settings(cfg: dict | None = None,
     """Omp ``compaction.*`` threshold keys for the configured thresholds.
 
     ``windows`` (``provider/model-id`` -> context window) defaults to the catalog windows
-    the worker recorded; a cell uses none (its lane catalog is not recorded).
+    the worker recorded; a cell reads them from its demo lane's allowlist instead, so a
+    model the lane caps (Claude at 200k there) compacts at 90% of that cap, as its meter shows.
     """
     from services.agent import compaction_threshold
 
     threshold, overrides = get_compaction_thresholds(cfg)
     if windows is None:
-        windows = {} if in_cell() else compaction_threshold.load_windows()
+        windows = _cell_windows() if in_cell() else compaction_threshold.load_windows()
     return compaction_threshold.omp_settings(threshold, overrides, windows)
+
+
+def _cell_windows() -> dict[str, int]:
+    """The demo lane's ``provider/model-id`` -> context window ({} without a lane)."""
+    from services.agent import demo_lane
+
+    if not demo_lane.enabled():
+        return {}
+    try:
+        rows = demo_lane.models()
+    except demo_lane.LaneError:
+        return {}
+    return {f"{row['provider']}/{row['id']}": row["contextWindow"]
+            for row in rows if isinstance(row.get("contextWindow"), int)}
 
 
 def online_compaction_settings(cfg: dict | None = None,

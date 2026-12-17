@@ -1420,3 +1420,22 @@ TEST_CASE("doc_solve_mates stores the fingerprint of a mate face accepted on dri
     const json again = doc::doc_solve_mates(did, json(), -1);
     CHECK_FALSE(again.at("rebuild").at("mates").at(0).contains("reference_drift"));
 }
+
+// The daemon trims idle caches on a timer, whatever the documents are doing. Trimming
+// while an assembly is open must leave it intact, and a later rebuild must still
+// resolve its components (from the cache or by reloading them).
+TEST_CASE("trimming idle caches keeps an open assembly whole and rebuildable") {
+    const fs::path a = tmp("trim_a.step"), b = tmp("trim_b.step");
+    const TwoComp assembly = two_component_assembly(a, b, "trim_idle_caches");
+    doc::trim_idle_caches();
+    json rebuilt = doc::doc_rebuild(assembly.doc_id);
+    CHECK_FALSE(rebuilt.contains("code"));
+    json tree = doc::doc_tree(assembly.doc_id);
+    const json& body = tree.contains("tree") ? tree["tree"] : tree;
+    REQUIRE(body["components"].size() == 2);
+    CHECK(comp_transform(assembly.doc_id, assembly.cid_b).size() == 16);
+    close_session_when_idle(assembly.doc_id);
+    doc::trim_idle_caches();  // nothing open: every idle entry may go
+    fs::remove(a);
+    fs::remove(b);
+}
