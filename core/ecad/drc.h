@@ -41,6 +41,14 @@ std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>> out
 // net helpers
 bool same_net(const nlohmann::json& a, const nlohmann::json& b);
 
+// Signed edge-to-edge gap between two copper shapes (negative = overlap), as DRC measures it.
+double shape_gap(const Shape& a, const Shape& b);
+
+// Clearance DRC requires between copper of `net_a` and `net_b`: the larger of the two nets'
+// class clearances, else the board's global clearance.
+double net_clearance(const nlohmann::json& board, const nlohmann::json& net_a,
+                     const nlohmann::json& net_b);
+
 // Keyhole bridges occur twice and are not copper boundaries.
 using ZonePoint = std::pair<double, double>;
 using PolygonEdge = std::pair<ZonePoint, ZonePoint>;

@@ -1154,6 +1154,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "ecad_route_connection": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "ecad_route_diff_pair": {
     "cell": "allow",
     "right": "write",
