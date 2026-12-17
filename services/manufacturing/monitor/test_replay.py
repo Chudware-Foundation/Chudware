@@ -6,6 +6,7 @@ from services.manufacturing.monitor.replay import decode_captured_transcript, re
 
 FIXTURE = (
     Path(__file__).resolve().parents[3]
+    / "testdata"
     / "fixtures"
     / "mfg"
     / "monitor"

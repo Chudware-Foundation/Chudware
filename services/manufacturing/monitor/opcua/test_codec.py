@@ -54,7 +54,7 @@ from .codec import (
     register_extension_type,
 )
 
-FIXTURES = Path(__file__).resolve().parents[4] / "fixtures" / "mfg" / "monitor" / "opcua"
+FIXTURES = Path(__file__).resolve().parents[4] / "testdata" / "fixtures" / "mfg" / "monitor" / "opcua"
 STAMP = datetime(2026, 8, 8, 12, 34, 56, 123456, tzinfo=timezone.utc)
 
 

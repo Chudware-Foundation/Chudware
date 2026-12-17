@@ -958,7 +958,7 @@ Amends the `import` feature for `sldprt`, `sldasm`, `x_t` and `x_b` sources
 (`core/doc/sldprt_native.h`, `resolve_solidworks_source`):
 
 - `.sldprt`, `.x_t`, `.x_b` MUST first try the native reader (the part's own Parasolid body
-  written as exact STEP by the vendored `vendor/sldprt` converter), then SolidWorks COM → STEP;
+  written as exact STEP by the vendored `extern/sldprt` converter), then SolidWorks COM → STEP;
   `.sldasm` starts at COM. Modern `.sldprt`/`.sldasm` then fall back to the saved display
   tessellation; Parasolid with no working lane fails with `import_failed` naming every lane.
 - `params.import_fidelity` records the lane: `"exact_native_brep"`, `"solidworks_com_step"`, or
@@ -1023,7 +1023,7 @@ Amends the SolidWorks import lanes above and adds the export contract (`services
 Amends the SolidWorks / Parasolid import lanes above for `.sldprt` on the native lane:
 
 - The native reader also writes a feature-provenance sidecar beside its intermediate STEP
-  (`vendor/sldprt/chudware_provenance.js`), and `solidworks_source.feature_provenance` names
+  (`extern/sldprt/chudware_provenance.js`), and `solidworks_source.feature_provenance` names
   it. It lists every face of the part's Parasolid body with its surface, area, an interior
   sample point and outward normal (SolidWorks model space, mm), its neighbouring faces, and the
   SolidWorks feature records of its `FACE_ID_2001` attribute (`records: [{tag, feature,

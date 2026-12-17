@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
 
@@ -29,7 +29,7 @@ def cb():
 class TestBracketTour:
     def test_tour_runs_headless(self, cb):
         """The bracket guided tour must complete all steps headless with 0 failures."""
-        from samples.tours.bracket_tour import run_bracket_tour
+        from testdata.samples.tours.bracket_tour import run_bracket_tour
         result = run_bracket_tour(cb)
         assert result["ok"], (
             f"Tour had {result['failed']} failure(s): "
@@ -39,7 +39,7 @@ class TestBracketTour:
 
     def test_tour_cam_step(self, cb):
         """The CAM step in the tour must produce at least 1 operation."""
-        from samples.tours.bracket_tour import run_bracket_tour
+        from testdata.samples.tours.bracket_tour import run_bracket_tour
         result = run_bracket_tour(cb)
         cam_step = next((s for s in result["steps"] if s["step"] == "cam"), None)
         assert cam_step is not None, "CAM step not found in tour results"
