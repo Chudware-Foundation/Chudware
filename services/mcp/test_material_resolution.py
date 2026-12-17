@@ -361,6 +361,54 @@ def test_hobby_rows_are_sourced_density_rows(name, key, density):
         assert rec["provenance"]["url"].startswith("https://") and rec["appearance"]["color"]
 
 
+def test_unknown_designation_names_the_nearest_rows_and_the_custom_form():
+    assert cc._is_look_name("Black") and cc._is_look_name("plywood")
+    assert not cc._is_look_name("5754-H22") and not cc._is_look_name("6082-T6")
+    assert cc._material_suggestions("5754-H22")[:2] == ["5052", "5083"]
+    assert "6061" in cc._material_suggestions("6082-T6")
+    msg = cc._unknown_material_error("5754-H22")
+    assert "nothing was stored" in msg and "'5052'" in msg and "custom:" in msg, msg
+
+
+@pytest.mark.parametrize("name,key,yield_mpa", [
+    ("5052-H32", "aluminum_5052_h32_sheet", 193), ("5083-H111", "aluminum_5083_h111_sheet", 125),
+    ("3003-H14", "aluminum_3003_h14_sheet", 115), ("316 sheet", "stainless_316_sheet_a240", 205),
+    ("CRS", "steel_a1008_crs_sheet", 172), ("galvanized steel", "steel_a653_ss33_galvanized", 228),
+    ("C260", "brass_c26000_h02", 205), ("6061-T6 sheet", "aluminum_6061_t6", None),
+    ("304 sheet", "stainless_304", None), ("C11000", "copper_c110", None),
+])
+def test_sheet_metal_rows_are_sourced_isotropic_rows(name, key, yield_mpa):
+    mats = json.loads(_REGISTRY.read_text(encoding="utf-8"))["materials"]
+    rec = mats[key]
+    assert name.lower() in {a.strip().lower() for a in [key, rec["name"], *rec["aliases"]]}
+    if yield_mpa is not None:
+        mech = rec["mechanical"]
+        assert mech["yield_mpa"] == yield_mpa and rec["constitutive_model"] == "isotropic"
+        assert mech["E_mpa"] > 0 and 0 < mech["nu"] < 0.5 and mech["density_g_cm3"] > 2
+        assert rec["provenance"]["url"].startswith("https://")
+    # 316L's minimums are lower than 316's: it must not resolve onto the 316 row.
+    assert "316l" not in {a.lower() for a in mats["stainless_316_sheet_a240"]["aliases"]}
+
+
+@needs_engine
+def test_set_material_refuses_unknown_designations_but_keeps_look_words():
+    doc = _call("new_part", {"name": "unknown_grade_probe", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Bracket", "params": {"length": 40, "width": 20, "height": 2}}]})
+    sheet = _call("set_material", {"doc_id": doc, "material": "5052-H32"})
+    assert sheet["ok"] and sheet["material_key"] == "aluminum_5052_h32_sheet", sheet
+    assert sheet["density_g_cm3"] == 2.68, sheet
+    assert sheet["appearance"] == cc._APPEARANCE_PRESETS["aluminum"], sheet
+    before = cb.call("doc_tree", {"doc_id": doc})["tree"]
+    refused = _call("set_material", {"doc_id": doc, "material": "5754-H22"})
+    assert refused.get("ok") is False and "5052" in str(refused), refused
+    after = cb.call("doc_tree", {"doc_id": doc})["tree"]
+    assert after.get("material") == before.get("material"), (before, after)
+    assert after.get("appearances") == before.get("appearances"), (before, after)
+    look = _call("set_material", {"doc_id": doc, "material": "black"})
+    assert look["ok"] and look["material_key"] is None and look["warning"], look
+
+
 @needs_engine
 def test_custom_stand_in_carries_catalog_mass_into_the_assembly(tmp_path):
     doc = _call("new_part", {"name": "lipo_stand_in", "fresh": True})["doc_id"]

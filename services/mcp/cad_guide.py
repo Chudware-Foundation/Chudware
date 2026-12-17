@@ -1768,9 +1768,12 @@ set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `mat
   faces     face SIDs/selectors for a visual-only colour on those faces (needs body).
 Read the reply: material_key and engineering_material_set say whether an engineering
 identity was stored; material_registry_resolved=false with a warning means the designation
-is stored but the registry has no property row (analysis needs explicit properties), and a
-name with only a visual preset changes appearance but NOT the document material. Tell the
-user before substituting another grade.
+is stored but the registry has no property row (analysis needs explicit properties). A
+designation the registry lacks is refused with the nearest registry names: pick one only if
+it is genuinely that grade, else pass its datasheet as a custom material (below). Only look
+words (black, wood, plastic, ...) change appearance without a document material. Tell the
+user before substituting another grade. Sheet-metal rows: 5052-H32, 5083-H111, 3003-H14,
+6061-T6, 304 and 316 stainless sheet, CRS (A1008/1008), galvanized (A653 SS33), C110, C260.
 Inside add_features the op reads `key`, not `material`:
   {"op":"set_material","key":"<material_key>"} or with "id":"b2" for one body.
 Give every part you build a material for its function as soon as it has a solid: a new
