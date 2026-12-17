@@ -290,10 +290,11 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
   // (walls, not a plate: on a plate the wall IS the thin bbox side and the bbox
   // floor already keeps four elements through it), the wall sets the size: the
   // automatic element puts 1 + 2 * fineness elements through the wall (two at
-  // the default fineness) whatever the diagonal says, the budget prediction is
-  // a volume count measured on such parts, and no budget may coarsen past
-  // kWallSizeCoarse * wall (about one quadratic element through the wall, the
-  // coarsest size the graded fill still resolves: 2.1 mm on the 1.6 mm ring).
+  // the default fineness) unless the diagonal already asks for finer, the
+  // budget prediction is a volume count measured on such parts, and no budget
+  // may coarsen past kWallSizeCoarse * wall (about one quadratic element
+  // through the wall, the coarsest size the graded fill still resolves: 2.1 mm
+  // on the 1.6 mm ring).
   // `wall_mm` is an area-weighted low percentile of the tessellation's local
   // thickness (mesher.cpp thin_wall_thickness_mm), so a small boss or fillet
   // root does not set the size of the whole part.
@@ -310,13 +311,23 @@ SizeBand resolve_size_band(const TopoDS_Shape &shape,
     coarsen_cap = std::max(wall_size, kWallSizeCoarse * wall_mm);
     band.thin_wall_mm = wall_mm;
     char text[320];
-    std::snprintf(text, sizeof(text),
-                  "thin walls: %.3g mm measured wall, element size %.3g->%.3g mm "
-                  "for about %.2g element(s) through it (the bounding box alone "
-                  "is blind to the wall)",
-                  wall_mm, base, wall_size, wall_mm / wall_size);
+    if (wall_size < base) {
+      std::snprintf(text, sizeof(text),
+                    "thin walls: %.3g mm measured wall, element size %.3g->%.3g mm "
+                    "for about %.2g element(s) through it (the bounding box alone "
+                    "is blind to the wall)",
+                    wall_mm, base, wall_size, wall_mm / wall_size);
+      base = wall_size;
+    } else {
+      // A wall the fineness base already resolves keeps that base: the wall
+      // only ever refines it (the hole-array bracket's 12 mm plate under a
+      // 52 mm boss stays at 3.93 mm), and still sets the count and the cap.
+      std::snprintf(text, sizeof(text),
+                    "thin walls: %.3g mm measured wall, which the %.3g mm element "
+                    "already crosses about %.2g times",
+                    wall_mm, base, wall_mm / base);
+    }
     append_note(text);
-    base = wall_size;
   }
   // The size the GEOMETRY and the study's own controls asked for, before either
   // element-count budget touched it. mesh_loaded_model re-meshes here when a
