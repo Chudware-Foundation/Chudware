@@ -35,6 +35,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -169,6 +170,15 @@ public:
 
     // True while any call is queued, executing, or finished-but-undrained.
     bool busy() const { return pending_.load() > 0; }
+    // Sequence watermark: issuedSeq() names the newest call queued so far. settledThrough(seq)
+    // is true once no call queued at or before it is still queued, executing or undrained
+    // (superseded coalesced calls and shutdown drop theirs), counting a call queued from inside
+    // another call's callback or event as part of that earlier call, so a callback chain
+    // started before `seq` keeps it unsettled until the chain ends. Owners of objects that
+    // queued callbacks capture release them on that, instead of waiting for the whole queue
+    // (unrelated background polls included) to go idle.
+    uint64_t issuedSeq() const { return issued_.load(); }
+    bool settledThrough(uint64_t seq);
     // Metadata/background polling must not disable a setup gesture or pin the GUI to vsync.
     // Explicitly classified reference-mesh and ECAD hub reads are background; other
     // document reads, writes and unknown methods remain interaction-relevant.
@@ -195,6 +205,8 @@ private:
         bool blocksInteraction = true;
         bool primary = false;
         bool background = false;
+        uint64_t seq = 0;   // issue order, for settledThrough()
+        uint64_t root = 0;  // seq of the call that started this callback chain (own seq if none)
     };
 
     void threadMain(bool background);
@@ -219,13 +231,21 @@ private:
     std::vector<std::unique_ptr<Pending>> doneQ_;   // finished, awaiting drain()
     // Streamed events awaiting drain() (Event copied per entry — the owning Pending may be
     // drained in the same pass; the copy keeps delivery self-contained).
-    std::vector<std::pair<Event, nlohmann::json>> eventQ_;
+    struct QueuedEvent {
+        Event handler;
+        nlohmann::json data;
+        uint64_t root = 0;  // the emitting call's lineage
+    };
+    std::vector<QueuedEvent> eventQ_;
     std::atomic<bool> quit_{false};
     std::atomic<int> pending_{0};                   // queued + executing + undrained
     std::atomic<int> interactionPending_{0};
     std::atomic<int> documentPending_{0};           // pending_ on the document lane
     std::atomic<void (*)()> onWake_{nullptr};
     std::atomic<PrimaryCall> primaryCall_{nullptr};
+    std::atomic<uint64_t> issued_{0};
+    // Guarded by mtx_: seq -> lineage root of every queued, executing or undrained call.
+    std::map<uint64_t, uint64_t> outstanding_;
 };
 
 }  // namespace core

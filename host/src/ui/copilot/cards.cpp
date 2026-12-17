@@ -712,7 +712,7 @@ std::string planProgressLine(const ChatMsg& m) {
     return out;
 }
 
-void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts) {
+void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts, bool checklistDocked) {
     const PlanState& plan = m.planState;
     const auto& activity = m.activity;
     if (!plan.present) return;
@@ -862,8 +862,16 @@ void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts) {
         ImGui::PopStyleColor();
     }
 
+    // The docked Tasks list under the chat is showing this plan's checklist right now: the card
+    // keeps its header + live progress and points there, instead of a second copy of the steps.
+    if (checklistDocked && plan.shape != "objectives") {
+        ImGui::PushStyleColor(ImGuiCol_Text, surf.textTertiary);
+        ImGui::TextWrapped("Steps are tracked in the Tasks list below the chat.");
+        ImGui::PopStyleColor();
+    }
+
     // TILES row — compact status+title chips with hover tooltips.
-    if (!plan.items.empty() && plan.shape != "objectives") {
+    if (!checklistDocked && !plan.items.empty() && plan.shape != "objectives") {
         ImGui::Dummy(ImVec2(0, ui::metrics::cpMenuLabelGap()));
         if (plan.shape == "dag") {
             planDrawTilesRow(plan.items, activity, fonts, "node");
@@ -890,7 +898,9 @@ void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts) {
     }
 
     // Shape-specific subsections.
-    if (plan.shape == "objectives") {
+    if (checklistDocked && plan.shape != "objectives") {
+        // The dock lists the steps (see above).
+    } else if (plan.shape == "objectives") {
         planDrawObjectives(plan, activity, fonts);
     } else if (plan.shape == "checklist" || plan.shape == "phased_todo" ||
                plan.shape == "build_plan") {
@@ -1590,8 +1600,9 @@ static void drawAskCard(AppState& st, ChatMsg& m, AskBatch& b, size_t index,
                         const ui::Fonts& fonts) {
     if (b.batchId.empty()) ImGui::PushID((int)index);
     else ImGui::PushID(b.batchId.c_str());
-    if (askStatusOpen(b.status)) drawAskForm(st, m, b, fonts);
-    else drawAskSummary(b, fonts);
+    if (askBatchAnswerable(b)) drawAskForm(st, m, b, fonts);
+    else if (!askStatusOpen(b.status)) drawAskSummary(b, fonts);
+    // An open batch without questions has nothing to answer: no form, no waiting state.
     ImGui::PopID();
 }
 

@@ -31,6 +31,9 @@ def register_advisor_tools(mcp) -> None:
         interference check.  Returns the rendered [ADVISORY] block plus the raw
         items so the caller can act on candidate fixes programmatically.  When a
         ``run_id`` is given the advisory is also logged to that ledger (§3).
+        Checks with no adapter yet (part_verify, sim, cam presence checks) are listed
+        under ``skipped`` (status ``partial`` or ``checks_unavailable``); that is
+        not a failure, so carry on.
         """
         try:
             from services.agent.advisor import adapters, engine, render
@@ -89,21 +92,28 @@ def register_advisor_tools(mcp) -> None:
             if finding.source_kind == "harness"
             and finding.extra.get("outcome") == "skipped"
         ]
-        no_checks = not _stages.check_battery(stage)
-        executed = not errors and not skipped and not no_checks
+        battery = _stages.check_battery(stage)
+        # A check this stage has no adapter for is unavailable, not failed: it must not
+        # turn the whole call into a block (live 2026-12-17: advise(stage="sim") before a
+        # modal study came back ok:false/guard_block because every sim_* check was skipped).
         if errors:
             outcome_kind = "internal_error"
             status = "check_error"
-        elif skipped or no_checks:
-            outcome_kind = "guard_block"
-            status = "checks_unavailable" if skipped else "no_checks"
         else:
             outcome_kind = "ok"
-            status = "executed"
+            if not battery:
+                status = "no_checks"
+            elif len(skipped) >= len(battery):
+                status = "checks_unavailable"
+            elif skipped:
+                status = "partial"
+            else:
+                status = "executed"
+        ok = not errors
 
         return {
-            "ok": executed,
-            "executed": executed,
+            "ok": ok,
+            "executed": ok,
             "policy_refusal": False,
             "outcome_kind": outcome_kind,
             "status": status,

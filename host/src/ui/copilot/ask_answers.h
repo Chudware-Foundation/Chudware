@@ -106,6 +106,9 @@ std::string askAnswerText(const AskQuestion& q, const nlohmann::json& raw);
 const char* askStatusName(AskStatus s);
 AskStatus askStatusParse(const std::string& s);
 bool askStatusOpen(AskStatus s);   // pending or submitting
+// An open batch the user can actually answer: it has at least one question. A batch without
+// questions renders no form, so nothing may say the agent is waiting on the user for it.
+bool askBatchAnswerable(const AskBatch& b);
 // Fold an agent.answer payload into its batch. The worker is authoritative, except that a
 // resolution the user already made (answered/reply/declined) is never downgraded to cancelled.
 void applyAskAnswerEvent(AskBatch& b, const nlohmann::json& data);
