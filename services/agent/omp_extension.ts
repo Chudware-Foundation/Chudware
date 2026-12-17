@@ -796,6 +796,34 @@ export default async function cadExtension(pi: ExtensionAPI) {
   // when Eval's schema and the system prompt are unchanged. Keep the provider
   // description independent of that changing roster; enabled tools announce
   // their names and `<name> --help` usage in the enable_tools result instead.
+  // A resumed conversation can reference an image whose file is gone (deleted, or
+  // lost with a runtime before scoped stores were persistent). OMP then leaves its
+  // `blob:sha256:` reference in place of the base64 data, which a provider rejects and
+  // which would end the conversation. Send the model a note in that image's place.
+  pi.on("context", event => {
+    let changed = false;
+    const replace = (content: unknown): unknown => {
+      if (!Array.isArray(content)) return content;
+      let local = false;
+      const next = content.map(part => {
+        if (!part || typeof part !== "object") return part;
+        const item = part as Record<string, unknown>;
+        if (item.type !== "image" || typeof item.data !== "string" || !item.data.startsWith(IMAGE_BLOB_PREFIX))
+          return part;
+        local = true;
+        return { type: "text", text: "[An image was here; it is no longer available.]" };
+      });
+      if (!local) return content;
+      changed = true;
+      return next;
+    };
+    const messages = event.messages.map(message => {
+      const content = (message as { content?: unknown }).content;
+      const next = replace(content);
+      return next === content ? message : { ...message, content: next } as typeof message;
+    });
+    return changed ? { messages } : undefined;
+  });
   pi.on("before_provider_request", event => {
     const payload = event.payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
