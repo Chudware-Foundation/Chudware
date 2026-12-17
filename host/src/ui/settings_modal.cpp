@@ -5004,7 +5004,7 @@ static std::string compactionTokensLabel(int64_t tokens) {
 // agent.compaction.model_thresholds; the worker hands them to OMP per model
 // (services/agent/compaction_threshold.py) and applies a change to live sessions through
 // omp_apply_compaction_policy.
-static void drawCompactionThreshold(AppState& st, float sc, std::string& status) {
+static void drawCompactionThreshold(AppState& st, float sc) {
     static bool loaded = false;
     static ui::compaction::Config cfg;
     static bool custom = false;
@@ -5012,8 +5012,7 @@ static void drawCompactionThreshold(AppState& st, float sc, std::string& status)
     static char selector[257] = {};
     static int overrideK = 400;
     static std::string issue;
-    static std::string* statusSink = nullptr;
-    statusSink = &status;
+    static std::string status;   // save/apply outcome, under the current-model line
     if (!loaded) {
         loaded = true;
         try {
@@ -5028,7 +5027,7 @@ static void drawCompactionThreshold(AppState& st, float sc, std::string& status)
         if (cfg.thresholdTokens > 0) customK = (int)(cfg.thresholdTokens / 1000);
     }
     auto save = [&st]() {
-        std::string& out = *statusSink;
+        std::string& out = status;
         const bool saved = updateConfigJson([](nlohmann::json& config) {
             if (!config.contains("agent") || !config["agent"].is_object())
                 config["agent"] = nlohmann::json::object();
@@ -5058,8 +5057,7 @@ static void drawCompactionThreshold(AppState& st, float sc, std::string& status)
         out = "Applying compaction threshold...";
         st.rpc.call("omp_apply_compaction_policy", nlohmann::json::object(),
                     [](const core::RpcResult& r) {
-            if (!statusSink) return;
-            *statusSink = r.ok && r.result.is_object() && optionalJsonBool(r.result, "ok", false)
+            status = r.ok && r.result.is_object() && optionalJsonBool(r.result, "ok", false)
                               ? "Threshold saved and applied to the live sessions."
                               : "Threshold saved; live sessions pick it up on their next turn.";
         }, 30000);
@@ -5122,6 +5120,7 @@ static void drawCompactionThreshold(AppState& st, float sc, std::string& status)
         if (at < t.tokens) line += ", capped by its window";
         settingsAuditedDimText(line.c_str());
     }
+    if (!status.empty()) settingsAuditedDimText(status.c_str());
 
     // Per-model overrides: OMP's model selectors; the most specific one wins.
     ImGui::Spacing();
@@ -5321,7 +5320,7 @@ static void drawCompactionSection(AppState& st, float sc) {
         else if (!meta || !meta->visionKnown)
             settingsAuditedDimText("Snapcompact requires image input; model capability is unknown.");
     }
-    drawCompactionThreshold(st, sc, compactionStatus);
+    drawCompactionThreshold(st, sc);
     settingsSectionHeader("Active agent session");
     const auto* link = ui::ompSessionLink(st.activeConvId());
     if (!link || !link->runtimeLive)
