@@ -3,8 +3,8 @@
 Family: ``workspace`` (user-facing utility; the dedicated ``agent.bug_reports``
 toggle is the real gate — checked at call time so external MCP clients honor
 the setting too).
-Risk: ``write`` — it writes one local markdown file and, when this machine
-has GitHub credentials, files the same report on the project's issue tracker.
+Risk: ``write`` — it writes one local markdown file and, when the user opted in
+(``agent.bug_reports_github``) and this machine has GitHub credentials, files the same report on the project's issue tracker.
 That upload is skipped in offline / compliance modes, so the tool stays usable
 under local-only policies; the ``submit_`` prefix would auto-classify EXTERNAL
 and refuse it there, so tool_registry carries an explicit override.
@@ -28,7 +28,7 @@ def register_bugreport_tools(mcp) -> None:
         Give a short title and summary of what happened versus what was expected,
         plus optional context and severity. The report automatically includes
         recent session tool failures; summarize rather than paste raw payloads.
-        It is saved locally (``path``) and, when possible, filed on the Chudware
+        It is saved locally (``path``) and, if the user opted in, filed on the Chudware
         GitHub issue tracker (``github.url``; an existing open issue for the same
         bug gets a comment). Tell the user the issue link when there is one.
         """

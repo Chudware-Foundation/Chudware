@@ -1292,16 +1292,19 @@ BUG_REPORTS_GITHUB_KEY = "bug_reports_github"
 def bug_reports_github_enabled(cfg: dict | None = None) -> bool:
     """Return whether a filed bug report is also sent to GitHub issues.
 
-    ``agent.bug_reports_github`` (bool, default True); the environment
-    variable ``CHUDWARE_BUG_REPORTS_GITHUB=0`` turns it off regardless. On
-    only means "try": the upload still needs a gh login or token on this
-    machine and is skipped in offline / compliance modes and the web demo
+    Opt-in: ``agent.bug_reports_github`` (bool, default False), or the
+    environment variable ``CHUDWARE_BUG_REPORTS_GITHUB`` (``1`` on, ``0`` off,
+    which wins over the config). Filing posts a public issue under the GitHub
+    account this machine is logged in to, so it never happens unless the user
+    turned it on. On only means "try": the upload still needs a gh login or
+    token and is skipped in offline / compliance modes and the web demo
     (``services.agent.bugreport_github``).
     """
-    if os.environ.get("CHUDWARE_BUG_REPORTS_GITHUB", "").strip() == "0":
-        return False
-    raw = _agent_block(cfg).get(BUG_REPORTS_GITHUB_KEY, True)
-    return raw if isinstance(raw, bool) else True
+    env = os.environ.get("CHUDWARE_BUG_REPORTS_GITHUB", "").strip()
+    if env in ("0", "1"):
+        return env == "1"
+    raw = _agent_block(cfg).get(BUG_REPORTS_GITHUB_KEY, False)
+    return raw if isinstance(raw, bool) else False
 
 
 def bugreport_floor(cfg: dict | None = None) -> frozenset:

@@ -248,7 +248,7 @@ class _FakeBackend:
 @pytest.fixture()
 def gh(env, monkeypatch):
     """GitHub filing switched on with a fake backend; yields it."""
-    monkeypatch.delenv("CHUDWARE_BUG_REPORTS_GITHUB", raising=False)
+    monkeypatch.setenv("CHUDWARE_BUG_REPORTS_GITHUB", "1")
     monkeypatch.delenv("CHUDWARE_WEB_DEMO", raising=False)
     fake = _FakeBackend()
     monkeypatch.setattr(bgh, "resolve_backend", lambda: fake)
@@ -321,7 +321,7 @@ def test_github_rate_limit_per_session(gh):
 
 
 def test_github_no_credentials_falls_back_to_local(env, monkeypatch):
-    monkeypatch.delenv("CHUDWARE_BUG_REPORTS_GITHUB", raising=False)
+    monkeypatch.setenv("CHUDWARE_BUG_REPORTS_GITHUB", "1")
     monkeypatch.delenv("CHUDWARE_WEB_DEMO", raising=False)
     for var in ("CHUDWARE_GITHUB_TOKEN", "GITHUB_TOKEN"):
         monkeypatch.delenv(var, raising=False)
@@ -341,10 +341,27 @@ def _cfg(cfg, data):
     cfg.write_text(json.dumps(data), encoding="utf-8")
 
 
+def test_github_filing_is_off_unless_turned_on(env, monkeypatch):
+    """Filing posts a public issue under the user's GitHub login: never by default."""
+    monkeypatch.delenv("CHUDWARE_BUG_REPORTS_GITHUB", raising=False)
+    monkeypatch.delenv("CHUDWARE_WEB_DEMO", raising=False)
+    fake = _FakeBackend()
+    monkeypatch.setattr(bgh, "resolve_backend", lambda: fake)
+    out = _tool()(title="default", summary="s")
+    assert out["ok"] is True and out["path"]
+    assert out["github"] == {"ok": False, "reason": "disabled"}
+    assert not fake.created and not fake.queries
+    cfg, _ = env
+    _cfg(cfg, {"agent": {"bug_reports_github": True}})
+    monkeypatch.setenv("CHUDWARE_BUG_REPORTS_GITHUB", "0")
+    assert _tool()(title="env wins", summary="s")["github"] == {"ok": False, "reason": "disabled"}
+
+
 @pytest.mark.parametrize("setup,reason", [
     (lambda mp, cfg: mp.setenv("CHUDWARE_WEB_DEMO", "1"), "web_demo"),
     (lambda mp, cfg: mp.setenv("CHUDWARE_BUG_REPORTS_GITHUB", "0"), "disabled"),
-    (lambda mp, cfg: _cfg(cfg, {"agent": {"bug_reports_github": False}}), "disabled"),
+    (lambda mp, cfg: (mp.delenv("CHUDWARE_BUG_REPORTS_GITHUB"),
+                      _cfg(cfg, {"agent": {"bug_reports_github": False}})), "disabled"),
     (lambda mp, cfg: _cfg(cfg, {"offline_mode": True}), "offline_mode"),
     (lambda mp, cfg: _cfg(cfg, {"compliance_mode": "redact"}), "offline_mode"),
 ])

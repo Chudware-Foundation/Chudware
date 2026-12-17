@@ -10,8 +10,9 @@ Credentials, in order: ``CHUDWARE_GITHUB_TOKEN``, the token of an existing
 Chudware never asks for or stores a token; without one the report stays local
 (``reason: "no_credentials"``).
 
-Skipped (local only) when ``bug_reports_github_enabled`` is off
-(``CHUDWARE_BUG_REPORTS_GITHUB=0``), in offline / compliance modes (no
+Opt-in, because an issue is public and filed under the machine's GitHub
+account: skipped (local only) unless ``bug_reports_github_enabled`` is on
+(``agent.bug_reports_github: true`` or ``CHUDWARE_BUG_REPORTS_GITHUB=1``), in offline / compliance modes (no
 technical data leaves the machine there), and in the hosted web demo
 (``CHUDWARE_WEB_DEMO=1`` or a tenancy cell), which has no credentials by design.
 
