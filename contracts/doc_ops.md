@@ -1202,3 +1202,18 @@ renewed `_mate_source_state`) into that ref's stored selector. A same-SID face t
 fails the plane, axis, radius or area test is not remapped: the mate is
 `unresolved`, its row carries `needs_review: true`, and `reason` states the old and
 new measure. Edges, other surfaces, missing or shared SIDs keep the earlier rules.
+
+## 40. Assembly convergence vs completeness (append-only, 2026-12-17)
+
+The assembly rebuild (`ops_response` / `doc_solve_mates` `rebuild`) separates two
+verdicts. `converged` is the mate solve's own: residual within `tolerance` and no
+`conflicting`, `unsatisfied` or `unresolved` mate, except a mate unresolved only because
+it references a component that failed to rebuild; such a mate row carries
+`on_failed_component: true`. The new `complete` is false while a component or authored
+assembly feature failed to rebuild or any mate is unresolved. A component rebuild
+failure therefore no longer reports a converged solve as not converged.
+
+The assembly persisted-geometry cache in `doc_save` checks, in order: live sources
+unsaved, empty mesh, `component_failed` (with `failed_components`), `not_converged`,
+then the new `incomplete` (an unresolved mate or failed assembly feature).
+`eval_assembly_dof` still requires both `converged` and `complete`.

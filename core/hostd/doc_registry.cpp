@@ -1219,17 +1219,28 @@ int DocRegistry::savedRevision(const std::string& docId) const {
     return it == docs_.end() ? -1 : static_cast<int>(it->second.savedRevision);
 }
 
-bool DocRegistry::closeBlockedBy(const std::string& docId, int requester) const {
+bool DocRegistry::releaseForClose(const std::string& docId, int requester,
+                                  const std::function<bool(int)>& droppableViewer) {
     std::lock_guard<std::mutex> lk(mtx_);
     const auto it = docs_.find(docId);
     if (it == docs_.end()) return false;
-    const DocState& d = it->second;
-    if (!d.agentRuns.empty()) return true;
+    DocState& d = it->second;
     if (d.hold.active && d.hold.clientId != requester) return true;
+    std::set<std::string> own;
+    if (const auto client = clientAgentRuns_.find(requester); client != clientAgentRuns_.end())
+        own.insert(client->second.begin(), client->second.end());
+    for (const auto& scope : d.agentRuns)
+        if (!own.count(scope)) return true;
+    std::vector<int> viewers;
     for (const auto& [client, attachment] : d.attach) {
-        (void)attachment;
-        if (client != requester) return true;
+        if (client == requester) continue;
+        if (attachment.mode != "ro" || !droppableViewer || !droppableViewer(client)) return true;
+        viewers.push_back(client);
     }
+    if (d.agentRuns.empty() && viewers.empty()) return false;
+    d.agentRuns.clear();
+    for (int client : viewers) d.attach.erase(client);
+    ++d.attachmentGeneration;
     return false;
 }
 

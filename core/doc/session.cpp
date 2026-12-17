@@ -9156,6 +9156,7 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
     int dof = 0;
     bool over_defined = false;
     bool converged = true;
+    bool complete = true;
     double max_residual = 0.0;
     double tolerance = 0.0;
     std::string worst_mate;
@@ -9180,11 +9181,13 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
                         {"residual", ms.residual}, {"reason", ms.reason}};
             if (!ms.reference_drift.empty()) row["reference_drift"] = ms.reference_drift;
             if (ms.needs_review) row["needs_review"] = true;
+            if (ms.on_failed_component) row["on_failed_component"] = true;
             mates.push_back(std::move(row));
         }
         dof = ares->dof;
         over_defined = ares->over_defined;
         converged = ares->converged;
+        complete = ares->complete;
         max_residual = ares->max_residual;
         tolerance = ares->tolerance;
         worst_mate = ares->worst_mate;
@@ -9209,6 +9212,9 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
         {"worst_mate", worst_mate},
         {"tolerance", tolerance},
         {"dof_summary", dof_summary},
+        // Separate from `converged`: false while a component or feature failed to
+        // rebuild or a mate did not resolve (see `components` and `mates`).
+        {"complete", complete},
     };
     if (const int drives = angle_drive_dof(s.doc); drives > 0) {
         rebuild["residual_dof"] = dof;
@@ -11445,7 +11451,7 @@ json doc_eval_assembly_dof(const std::string& doc_id, const json& params) {
     if (!s.is_assembly())
         throw OpError("invalid_op", "eval_assembly_dof requires an assembly");
     ensure_assembly_current(s);
-    if (!s.asm_result || !s.asm_result->converged)
+    if (!s.asm_result || !s.asm_result->converged || !s.asm_result->complete)
         return {{"ok", false}, {"code", "assembly_not_converged"},
                 {"error", "Resolve failed components and mates before evaluating free motion."}};
     const AssemblyResult& ar = *s.asm_result;
@@ -24676,11 +24682,13 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 cache_diag["skipped_reason"] = "live_sources_unsaved";
             } else if (ar.bodies.empty()) {
                 cache_diag["skipped_reason"] = "empty_mesh";
-            } else if (!ar.converged) {
-                cache_diag["skipped_reason"] = "not_converged";
             } else if (!failed.empty()) {
                 cache_diag["skipped_reason"] = "component_failed";
                 cache_diag["failed_components"] = failed;
+            } else if (!ar.converged) {
+                cache_diag["skipped_reason"] = "not_converged";
+            } else if (!ar.complete) {
+                cache_diag["skipped_reason"] = "incomplete";
             } else {
                 // geometry.step for an assembly is the FLATTENED placed set: each component
                 // body in world coordinates, exactly as gather_export_shapes feeds every
@@ -30029,7 +30037,7 @@ json doc_simulate_motion(const std::string& doc_id,
                     {"first_collision_value", nullptr}, {"detail", json::array()}}},
                 {"summary", error}};
     };
-    if (!initial.converged)
+    if (!initial.converged || !initial.complete)
         return unresolved("driver_initial_pose_unresolved",
                           "assembly must solve completely before driving");
     warm = initial.warm;

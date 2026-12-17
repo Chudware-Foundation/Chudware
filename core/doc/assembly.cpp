@@ -2297,16 +2297,37 @@ AssemblyResult compile_assembly(const json& doc, const std::string& base_dir,
 
     res.dof = solve_res.dof;
     res.over_defined = solve_res.over_defined;
-    res.converged = solve_res.converged &&
+    std::set<std::string> failed_components;
+    for (const AsmComponentStatus& cs : res.component_status)
+        if (!cs.ok) failed_components.insert(cs.id);
+    if (!failed_components.empty())
+        for (AsmMateStatus& st : res.mate_status) {
+            if (st.status != "unresolved") continue;
+            for (const json& mate : mates) {
+                if (!mate.is_object() || mate.value("id", std::string()) != st.id ||
+                    !mate.contains("refs") || !mate["refs"].is_array())
+                    continue;
+                for (const json& ref : mate["refs"])
+                    if (ref.is_object() &&
+                        failed_components.count(ref.value("component", std::string())))
+                        st.on_failed_component = true;
+            }
+        }
+    // The mate solver's own `converged` also fails on an unresolved mate; judge those
+    // here, so one unresolved only through a failed component does not count.
+    res.converged = solve_res.solved &&
+        std::none_of(res.mate_status.begin(), res.mate_status.end(),
+                     [](const AsmMateStatus& st) {
+                         return st.status == "conflicting" || st.status == "unsatisfied" ||
+                                (st.status == "unresolved" && !st.on_failed_component);
+                     });
+    res.complete =
         std::all_of(res.component_status.begin(), res.component_status.end(),
                     [](const AsmComponentStatus& st) { return st.ok; }) &&
         std::all_of(res.feature_status.begin(), res.feature_status.end(),
                     [](const FeatureStatus& st) { return st.ok; }) &&
         std::none_of(res.mate_status.begin(), res.mate_status.end(),
-                     [](const AsmMateStatus& st) {
-                         return st.status == "unresolved" || st.status == "conflicting" ||
-                                st.status == "unsatisfied";
-                     });
+                     [](const AsmMateStatus& st) { return st.status == "unresolved"; });
     res.max_residual = solve_res.residuals.empty() ? solve_res.max_residual
                                                    : solve_res.residuals.front().max_abs;
     res.tolerance = solve_res.tolerance;

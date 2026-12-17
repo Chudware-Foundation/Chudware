@@ -2426,6 +2426,7 @@ MateSolveResult solve_mates(const json& components, const json& mates,
         if (!std::isfinite(mr.max_abs) || mr.max_abs > eff_tol) res_converged = false;
         out.residuals.push_back(std::move(mr));
     }
+    out.solved = res_converged;
     for (auto& rec : mate_records) {
         const std::string& mid = rec.first;
         const std::string& forced = rec.second;

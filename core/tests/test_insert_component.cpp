@@ -232,7 +232,9 @@ TEST_CASE("missing component paths retain other geometry and usable assembly his
     CHECK(inserted.at("tree").at("components")[1].at("source") == invalid_source);
     const auto check_partial = [&](const json& response) {
         const auto& rebuild = response.at("rebuild");
-        CHECK(rebuild.at("converged") == false);
+        // A failed component makes the assembly incomplete, not the mate solve unconverged.
+        CHECK(rebuild.at("converged") == true);
+        CHECK(rebuild.at("complete") == false);
         const auto& components = rebuild.at("components");
         REQUIRE(components.size() == 2);
         CHECK(components[0].at("ok") == true);
@@ -252,6 +254,7 @@ TEST_CASE("missing component paths retain other geometry and usable assembly his
     const json undone = doc::doc_undo(did);
     CHECK(undone.at("tree").at("components").size() == 1);
     CHECK(undone.at("rebuild").at("converged") == true);
+    CHECK(undone.at("rebuild").at("complete") == true);
     CHECK(doc::doc_tessellate_bodies(did).size() == 1);
     check_partial(doc::doc_redo(did));
 
@@ -274,12 +277,13 @@ TEST_CASE("missing component paths retain other geometry and usable assembly his
     CHECK(opened.at("cache_trust") == "verified");
     CHECK(opened.at("cache_verification_pending") == false);
     REQUIRE(opened.at("rebuild").at("components").size() == 2);
-    CHECK(opened.at("rebuild").at("converged") == false);
+    CHECK(opened.at("rebuild").at("converged") == true);
+    CHECK(opened.at("rebuild").at("complete") == false);
     CHECK(opened.at("rebuild").at("components")[0].at("ok") == true);
     CHECK(opened.at("rebuild").at("components")[1].at("ok") == false);
     CHECK(doc::doc_tessellate_bodies(reopened).size() == 1);
     const json activated = doc::doc_activate(reopened);
-    CHECK(activated.at("rebuild").at("converged") == false);
+    CHECK(activated.at("rebuild").at("complete") == false);
     CHECK(activated.at("cache_verification_pending") == false);
 }
 
@@ -316,12 +320,13 @@ TEST_CASE("nested assembly fingerprints retain missing source rows and real depe
     CHECK_FALSE(built.component_status[0].ok);
     REQUIRE(built.component_status[0].error.has_value());
     CHECK(built.component_status[0].error->find("no source.path") != std::string::npos);
-    CHECK_FALSE(built.converged);
+    CHECK(built.converged);
+    CHECK_FALSE(built.complete);
     CHECK(built.bodies.size() == 1);
     REQUIRE(fs::remove(part));
     CHECK_FALSE(doc::asm_fingerprints_match(root, {}, fingerprints));
     const auto missing = doc::compile_assembly(root);
-    CHECK_FALSE(missing.converged);
+    CHECK_FALSE(missing.complete);
     CHECK(missing.bodies.empty());
 }
 
@@ -1387,4 +1392,91 @@ TEST_CASE("doc_solve_mates stores the fingerprint of a mate face accepted on dri
     // The stored fingerprint now matches exactly: the next solve reports no drift.
     const json again = doc::doc_solve_mates(did, json(), -1);
     CHECK_FALSE(again.at("rebuild").at("mates").at(0).contains("reference_drift"));
+}
+
+TEST_CASE("a component that fails to rebuild leaves the mate solve converged and the assembly incomplete") {
+    // Quadcopter demo: one prop failed to rebuild and solve_mates reported "did not
+    // converge" with a max residual far below tolerance, and save_part skipped the
+    // assembly cache as not_converged. The rebuild failure is reported on its own.
+    const json plate{{"schema", "aicad.part/1"}, {"id", "plate"}, {"name", "Plate"},
+                     {"units", {{"system", "MMGS"}}},
+                     {"features", json::array({
+                         {{"id", "f1"}, {"name", "Box"}, {"type", "box"}, {"suppressed", false},
+                          {"params", {{"length", 40.0}, {"width", 40.0}, {"height", 5.0},
+                                      {"centered", false}, {"mode", "new"}}},
+                          {"refs", json::object()}}})}};
+    const fs::path base_path = tmp("incomplete_base.step+");
+    const fs::path lid_path = tmp("incomplete_lid.step+");
+    const fs::path prop_path = tmp("incomplete_prop.step+");
+    const fs::path saved_path = tmp("incomplete_asm.step+");
+    for (const fs::path& p : {base_path, lid_path, prop_path})
+        doc::stepplus_save(plate, p.string(), {});
+    const auto compiled = doc::compile_document(plate, json::object());
+    REQUIRE(compiled.ok);
+    json top, bottom;
+    for (const auto& face : doc::describe_faces(compiled.shapes[0]))
+        if (face.surf == "plane" && face.rep_dir) {
+            if (face.rep_dir->z() > 0.5) top = doc::make_selector(face);
+            if (face.rep_dir->z() < -0.5) bottom = doc::make_selector(face);
+        }
+    REQUIRE(top.is_object());
+    REQUIRE(bottom.is_object());
+    const std::string did = doc::doc_new("assembly", "incomplete").at("doc_id").get<std::string>();
+    struct Cleanup {
+        std::string id;
+        std::vector<fs::path> files;
+        ~Cleanup() {
+            close_session_when_idle(id);
+            std::error_code ec;
+            for (const fs::path& p : files) fs::remove(p, ec);
+        }
+    } cleanup{did, {base_path, lid_path, prop_path, saved_path}};
+    const json shifted = json::array({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 9, 0, 0, 0, 1});
+    const json inserted = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", base_path.string()}}}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", lid_path.string()}}},
+         {"transform", shifted}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", prop_path.string()}}},
+         {"transform", shifted}},
+    }), false);
+    REQUIRE_MESSAGE(!inserted.contains("code"), inserted.dump());
+    const std::string cid_base = inserted.at("id_map").at("$0").get<std::string>();
+    const std::string cid_lid = inserted.at("id_map").at("$1").get<std::string>();
+    const std::string cid_prop = inserted.at("id_map").at("$2").get<std::string>();
+    auto stack = [&](const std::string& upper) {
+        return json{{"op", "asm_add_mate"}, {"mate", {{"type", "coincident"}, {"refs", json::array({
+            {{"component", cid_base}, {"selector", top}},
+            {{"component", upper}, {"selector", bottom}}})}}}};
+    };
+    const json added = doc::doc_apply_ops(did, -1, json::array({stack(cid_lid), stack(cid_prop)}),
+                                          false);
+    REQUIRE_MESSAGE(!added.contains("code"), added.dump());
+    const json before = doc::doc_solve_mates(did, json(), -1).at("rebuild");
+    REQUIRE_MESSAGE(before.at("converged") == true, before.dump());
+    CHECK(before.at("complete") == true);
+
+    fs::remove(prop_path);
+    const json rb = doc::doc_solve_mates(did, json(), -1).at("rebuild");
+    CHECK_MESSAGE(rb.at("converged") == true, rb.dump());
+    CHECK(rb.at("complete") == false);
+    CHECK(rb.at("max_residual").get<double>() <= rb.at("tolerance").get<double>());
+    for (const json& row : rb.at("components"))
+        CHECK(row.at("ok") == (row.at("id") != cid_prop));
+    int lost = 0;
+    for (const json& row : rb.at("mates")) {
+        if (row.at("status") == "unresolved") {
+            ++lost;
+            CHECK(row.value("on_failed_component", false));
+        } else {
+            CHECK(row.at("status") == "ok");
+        }
+    }
+    CHECK(lost == 1);
+    CHECK(comp_transform(did, cid_lid)[11] == doctest::Approx(5.0));
+
+    // The cache is skipped for the failed component, not for a solve that never failed.
+    const json saved = doc::doc_save(did, saved_path.string());
+    CHECK_MESSAGE(saved.at("cache").value("skipped_reason", std::string()) == "component_failed",
+                  saved.dump());
+    CHECK(saved.at("cache").at("failed_components") == json::array({cid_prop}));
 }

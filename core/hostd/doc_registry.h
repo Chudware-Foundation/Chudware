@@ -105,7 +105,12 @@ public:
     // Any edit (human or agent) newer than the last save.
     bool hasUnsavedChanges(const std::string& docId) const;
     int savedRevision(const std::string& docId) const;
-    bool closeBlockedBy(const std::string& docId, int requester) const;
+    // An explicit close by `requester`. Its own agent-run scopes never keep the document
+    // alive (the run is the one asking), and neither does a read-only attachment that
+    // `droppableViewer(client)` accepts. Returns true when anything else still holds
+    // the document; otherwise drops those scopes and viewers and returns false.
+    bool releaseForClose(const std::string& docId, int requester,
+                         const std::function<bool(int)>& droppableViewer);
     void restoreRecoveryState(const std::string& docId, const std::string& originKind,
                               bool humanDirty, long revision, long savedRevision);
 

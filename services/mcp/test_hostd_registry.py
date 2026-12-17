@@ -1708,6 +1708,34 @@ def test_explicit_doc_close_waits_for_read_only_holder(scratch_daemon):
     assert any(e.get("doc_id") == doc for e in gui.call("doc_list", {})["docs"])
 
 
+def test_agent_discard_closes_its_doc_under_the_apps_read_only_mirror(scratch_daemon):
+    """close_part(discard=True) on an agent's scratch assembly returned closed:false
+    because the app's read-only mirror tab held it. The agent's discard closes it and the
+    app receives doc.closed; a plain close and a human-edited document keep waiting."""
+    gui = _gui_client(scratch_daemon)
+    gui.call("subscribe", {"doc_ids": "*"})
+    agent = DaemonClient()
+    agent.connect()
+    scratch = agent.call("doc_new", {"name": "scratch-asm", "kind": "assembly"})["doc_id"]
+    assert gui.call("attach_doc", {"doc_id": scratch, "mode": "ro"}).get("ok") is True
+    closed = agent.call("doc_discard", {"doc_id": scratch})
+    assert closed.get("detached") is False and closed.get("discarded") is True, closed
+    assert all(e.get("doc_id") != scratch for e in gui.call("doc_list", {})["docs"])
+    assert any(e["data"]["doc_id"] == scratch for e in _events(gui, "doc.closed"))
+
+    kept = agent.call("doc_new", {"name": "plain-close"})["doc_id"]
+    assert gui.call("attach_doc", {"doc_id": kept, "mode": "ro"}).get("ok") is True
+    assert agent.call("doc_close", {"doc_id": kept}).get("detached") is True
+
+    human = gui.call("doc_new", {"name": "human-part"})["doc_id"]
+    gui.call("doc_apply_ops", {"doc_id": human, "ops": BOX_OPS})
+    assert agent.call("attach_doc", {"doc_id": human, "mode": "rw"}).get("ok") is True
+    gui.call("detach_doc", {"doc_id": human})
+    assert gui.call("attach_doc", {"doc_id": human, "mode": "ro"}).get("ok") is True
+    assert agent.call("doc_discard", {"doc_id": human}).get("detached") is True
+    agent.close()
+
+
 def test_explicit_presentation_tracks_live_document_without_edit_custody(scratch_daemon, tmp_path):
     owner, peer, viewer = DaemonClient(), DaemonClient(), DaemonClient()
     owner.connect()

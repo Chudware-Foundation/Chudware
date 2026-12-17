@@ -1240,7 +1240,7 @@ TEST_CASE("cached assembly activation does not hide a deleted descendant source"
     const json activated = doc_activate(reopened);
     REQUIRE(activated["rebuild"]["components"].size() == 1);
     CHECK(activated["rebuild"]["components"][0]["ok"] == false);
-    CHECK(activated["rebuild"]["converged"] == false);
+    CHECK(activated["rebuild"]["complete"] == false);
     CHECK(activated["tess"]["bodies"].empty());
     doc_close(reopened);
     doc_close(source.id);

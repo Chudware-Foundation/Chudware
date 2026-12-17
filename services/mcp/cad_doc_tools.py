@@ -9066,8 +9066,19 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         feature.update(meta)
                     feats.append(feature)
                 bodies = (r.get("tess") or {}).get("bodies", [])
+                # An assembly's component rows report whether each SOURCE rebuilt. A source
+                # that fails on a component this batch did not insert (a re-point, or one
+                # already broken) is not this batch's failure: reverting the batch for it
+                # left a copied assembly that could never be re-pointed. Those edits stay
+                # and each failing component is named; a newly inserted one still rejects.
+                inserted = {v for v in (r.get("id_map") or {}).values() if isinstance(v, str)}
+                kept_ids = {c.get("id") for c in tree.get("components") or []
+                            if isinstance(c, dict)} - inserted
+                component_failures = [
+                    {"component": f["id"], "error": f.get("error")} for f in feats
+                    if f["id"] in kept_ids and not f.get("ok")]
                 ok = (r.get("ok") is not False and "rejected_tree" not in r
-                      and (all(s.get("ok") for s in fs) if fs else True))
+                      and all(s.get("ok") for s in fs if s.get("id") not in kept_ids))
 
                 if ok:
                     stray = _stray_near_picks(ops, r.get("id_map") or {},
@@ -9191,11 +9202,21 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     out["bbox_basis"] = "brep_exact"
                 if r.get("equation_errors"):
                     out["equation_errors"] = r["equation_errors"]
+                if component_failures:
+                    out["component_failures"] = component_failures
+                    failed_text = (
+                        f"{len(component_failures)} component(s) did not rebuild from their "
+                        "source and are missing from the assembly: " + "; ".join(
+                            f"{c['component']}: {str(c.get('error') or '')[:160]}"
+                            for c in component_failures[:6]))
+                    out["warning"] = (f"{out['warning']} | {failed_text}"
+                                      if out.get("warning") else failed_text)
                 if isinstance(r.get("warnings"), list) and r["warnings"]:
                     out["engine_warnings"] = r["warnings"]
                 if r.get("auto_rollback"):
                     out["auto_rollback"] = r["auto_rollback"]
-                    out["warning"] = r.get("warning")
+                    out["warning"] = (f"{r.get('warning')} | {out['warning']}"
+                                      if out.get("warning") else r.get("warning"))
                 invalid_text = _invalid_body_warning(exact_after)
                 if invalid_text:
                     out["body_valid"] = False
@@ -10053,7 +10074,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
         Agent changes are saved automatically when possible. A document with outstanding
         human edits is not automatically saved or destroyed. discard=True releases this
-        exact document; other clients keep it, and dirty work may be retained for recovery.
+        exact document (an assembly, a scratch document or a copy alike) and frees its name:
+        your own agent run and the app's read-only view of it do not keep it open. Another
+        agent or a human editing it does; dirty work may be retained for recovery.
 
         Closing a part also closes its drawings (dwg-cpp… ids) that have nothing unsaved,
         so a reopened copy's drawings are the only ones left; a drawing with unsaved edits
