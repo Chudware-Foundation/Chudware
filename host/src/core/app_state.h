@@ -892,8 +892,10 @@ void drawProseBox(const char* id, const std::string& text, float maxH, bool grow
 // the per-pair overlap volumes (red) and clearance gaps (dim) below it.
 void drawFitReadout(const FitReport& fit, bool detailed);
 
-// Multi-shape Plan / Objectives section (tiles + todos tree + subagents).
-void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts);
+// Multi-shape Plan / Objectives section (tiles + todos tree + subagents). `checklistDocked`:
+// the panel's docked Tasks list (ui::drawAgentOverview) is showing this plan's checklist, so the
+// card keeps its header and progress line and leaves the step list to the dock.
+void drawPlanSection(const ChatMsg& m, const ui::Fonts& fonts, bool checklistDocked = false);
 
 // Manufacture operator surface owns only presentation/request state. Authoritative
 // device/run/approval state lives in ui::MfgMirror and the hostd manufacturing lane.

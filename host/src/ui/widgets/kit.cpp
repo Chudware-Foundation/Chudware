@@ -25,7 +25,9 @@
 // GL/GUI thread only.
 #include "kit.h"
 
+#include <algorithm>
 #include <array>
+#include <cfloat>
 #include <functional>
 #include <string_view>
 #include <cmath>
@@ -1519,6 +1521,33 @@ void keyValueRowCol(const char* key, const char* value, Tone valueTone, bool cop
 
 void keyValueRow(const char* key, const char* value, Tone valueTone, bool copyable) {
     detail::keyValueRowCol(key, value, valueTone, copyable, 0.0f);
+}
+
+void inkCenteredText(ImDrawList* dl, ImFont* font, float size, ImVec2 center, ImU32 col,
+                     const char* text) {
+    if (!dl || !font || !text || !*text) return;
+    const float scale = size / font->FontSize;
+    float x = 0.0f;
+    float x0 = FLT_MAX, x1 = -FLT_MAX, y0 = FLT_MAX, y1 = -FLT_MAX;
+    for (const char* p = text; *p;) {
+        unsigned int c = (unsigned char)*p;
+        if (c < 0x80) ++p;
+        else p += ImTextCharFromUtf8(&c, p, nullptr);
+        const ImFontGlyph* g = font->FindGlyph((ImWchar)c);
+        if (!g) continue;
+        if (g->Visible) {
+            x0 = std::min(x0, x + g->X0 * scale);
+            x1 = std::max(x1, x + g->X1 * scale);
+            y0 = std::min(y0, g->Y0 * scale);
+            y1 = std::max(y1, g->Y1 * scale);
+        }
+        x += g->AdvanceX * scale;
+    }
+    if (x0 > x1) return;
+    // Whole pixels: a half-pixel offset blurs small digits.
+    const ImVec2 pos(std::floor(center.x - (x0 + x1) * 0.5f + 0.5f),
+                     std::floor(center.y - (y0 + y1) * 0.5f + 0.5f));
+    dl->AddText(font, size, pos, col, text);
 }
 
 std::string elide(const char* text, float maxW) {

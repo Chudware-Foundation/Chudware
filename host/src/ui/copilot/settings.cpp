@@ -1065,7 +1065,7 @@ void drawAISettingsBody(AppState& st, bool busy) {
     ui::kit::pushDensity(ui::kit::Density::Cozy);
 
     cpMenuHeader(st.fonts, "Quick settings",
-                 "Session knobs. Full providers, roles and prompts live in Settings.");
+                 "Settings for this chat session. Providers, model roles and prompts are in Settings > AI.");
 
     // Two-column rows: caption left in ONE shared column (sized from the widest caption, capped
     // so the control keeps most of the row), control right. Small enumerations are kit segmented
@@ -1106,18 +1106,9 @@ void drawAISettingsBody(AppState& st, bool busy) {
             w = avail - col - gap;
         }
         if (segOk) return ui::kit::segmented(id, items, n, sel, w);
-        bool changed = false;
-        const int cur = (*sel >= 0 && *sel < n) ? *sel : 0;
-        ImGui::SetNextItemWidth(w);
-        ui::kit::constrainNextComboPopup(ImGui::GetCursorScreenPos().x, w, n);
-        if (ui::beginCombo(id, items[cur])) {
-            for (int i = 0; i < n; ++i)
-                if (ImGui::Selectable(items[i], i == cur) && i != cur) {
-                    *sel = i;
-                    changed = true;
-                }
-            ui::endCombo();
-        }
+        // The kit combo face (vector chevron), like the Model sizes pickers below, not ImGui's
+        // stock arrow button.
+        const bool changed = ui::kit::enumCombo(id, sel, items, n, w);
         if (tip && ImGui::IsItemHovered()) ui::kit::tooltip(tip);
         return changed;
     };

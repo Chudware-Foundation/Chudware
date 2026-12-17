@@ -155,6 +155,21 @@ std::string bridgeModelCostDetail(const BridgeModelMeta& m);
 void drawSessionCostStrip(AppState& state);
 
 
+// The chat model the next turn will use, named the way the composer's model chip names it:
+// the fixed chat assignment when the composer follows model assignments, else the picked model.
+// `provider` is a display label ("Anthropic"), empty when the assignment picks per turn;
+// `model` is the display name ("Claude Sonnet 5", "Auto", "Provider default").
+// Display word for a reasoning-effort wire id ("xhigh" -> "Extra high"); an unknown id is
+// returned as sent. One table for the composer dial and the Settings > AI pickers.
+const char* reasoningEffortLabel(const std::string& id);
+
+struct ChatModelSummary {
+    std::string provider;
+    std::string model;
+    bool        assigned = false;  // follows the model assignments (Settings > AI > Models)
+};
+ChatModelSummary chatModelSummary(const AppState& state);
+
 // Session-local "Show assistant thoughts" toggle (Copilot quick settings + Settings).
 // Not persisted — lives for the process only.
 bool& assistantThoughtsVisible();
