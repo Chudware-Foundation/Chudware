@@ -861,3 +861,16 @@ samples. A coincident last point closes the spline periodically. This
 is a sampled approximation, so use a continuous expression and limit the
 range to resolve fine detail. Only the expressions and bounds are authored.
 Finishing a sketch or dragging another entity never writes back the samples.
+
+## Parabola focus handle and curve-end drags (append-only, 2026-12-17)
+
+The handle grammar of §3.2 gains `"e3.focus"` (parabola focus):
+`^e\d+(\.(p1|p2|mid|p|center|start|end|vertex|focus|apex|p\d+))?$`. The focus
+is a point handle like the vertex, so relations and drags can use it.
+
+The `start` and `end` of an `arc`, `arc_slot`, `ellipse_arc` or `parabola` have
+no coordinates of their own. `sketch_drag` on one of them projects the target
+onto the curve with its shape held and moves only that end's parameter (`start`
+or `end`, `a0` or `a1`, `t0` or `t1`). The centre, vertex, focus, radii and
+rotation do not follow the cursor. Conic `start`, `end` and `apex` are the
+entity's own points and still move directly.
