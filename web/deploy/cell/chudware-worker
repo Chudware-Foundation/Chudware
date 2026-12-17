@@ -10,7 +10,7 @@ BOOTSTRAP = ('import runpy,sys; sys.path.insert(0,"/opt/chudware"); '
              'runpy.run_module("services.compiled_entry", run_name="__main__", alter_sys=True)')
 WORKER_ENV = frozenset({"HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
     "CHUDWARE_ACTOR_SANDBOX", "CHUDWARE_ACTOR_STATE", "CHUDWARE_HOSTD_SOCKET", "CHUDWARE_WEB_DEMO",
-    "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "SSL_CERT_FILE"})
+    "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "SSL_CERT_FILE", "CHUDWARE_MEMORY_LIMIT_BYTES"})
 
 
 def worker_argv(arguments):
@@ -19,6 +19,13 @@ def worker_argv(arguments):
     environment = {**BASE_ENV, **actor_environment(), **{key: os.environ[key] for key in WORKER_ENV if key in os.environ},
         "CHUDWARE_WORKER_PYTHON": "/opt/chudware/venv/bin/python",
         "CHUDWARE_OMP_BIN": "/opt/chudware/bin/omp"}
+    # The worker's temporary files (a render image, a STEP exported for a study) are
+    # paths the daemon is handed back: they must be in the actor's scratch directory,
+    # which the daemon maps, never the sandbox's private /tmp, which it refuses.
+    tmpdir = os.environ.get("TMPDIR", "")
+    if not tmpdir.startswith("/actor/") or any(p in (".", "..", "") for p in tmpdir.split("/")[2:]):
+        raise ValueError("worker TMPDIR must be the actor's scratch directory")
+    environment["TMPDIR"] = tmpdir
     executable = "/opt/chudware/venv/bin/python"
     return executable, [executable, "-I", "-c", BOOTSTRAP, *arguments], environment
 
