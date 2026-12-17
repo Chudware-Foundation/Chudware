@@ -197,9 +197,12 @@ private:
     void watchdogLoop();
     // Preserve authored abandoned work before closing, except on explicit
     // discard. Recheck attachment generation atomically before removal.
+    // explicitDiscard: a discard that releaseForDiscard released. Read-only views do not
+    // hold the document, and dirty work is retired to recovery even in a cell (whose idle
+    // reap otherwise leaves dirty documents open).
     bool gcCloseDoc(const std::string& docId, const char* reason = "gc",
                     int clientId = 0, const std::string& clientKind = "daemon",
-                    const char* method = "gc");
+                    const char* method = "gc", bool explicitDiscard = false);
     void sendEventTo(int clientId, const std::string& line);
     void sendEventToAll(const std::string& line);
     // Live agent-event streaming (transparency): push one emitted run event to a client as a

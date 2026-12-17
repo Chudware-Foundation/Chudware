@@ -106,6 +106,11 @@ public:
     bool hasUnsavedChanges(const std::string& docId) const;
     int savedRevision(const std::string& docId) const;
     bool closeBlockedBy(const std::string& docId, int requester) const;
+    // Explicit discard of an AI document (any origin but "gui") without human edits:
+    // read-only views of other clients (an app mirror tab) and the requester's own agent
+    // turn do not keep it alive. Drops those holders and returns true when nothing else
+    // (a writer, an edit hold, another agent's turn) still holds the document.
+    bool releaseForDiscard(const std::string& docId, int requester);
     void restoreRecoveryState(const std::string& docId, const std::string& originKind,
                               bool humanDirty, long revision, long savedRevision);
 
@@ -155,9 +160,13 @@ public:
 
     // Reap only an unchanged abandonment generation. closeFn executes under
     // the attachment lock and must not call back into the registry.
-    bool reapToken(const std::string& docId, std::uint64_t& token) const;
+    // ignoreReadOnly: read-only views (app mirror tabs) do not hold the document; only an
+    // explicit discard released by releaseForDiscard passes it.
+    bool reapToken(const std::string& docId, std::uint64_t& token,
+                   bool ignoreReadOnly = false) const;
     bool closeAbandoned(const std::string& docId, std::uint64_t token,
-                        const std::string& reason, const std::function<bool()>& closeFn);
+                        const std::string& reason, const std::function<bool()>& closeFn,
+                        bool ignoreReadOnly = false);
 
     // True while `clientId` still holds at least one attachment. A connection with no
     // attachments, no in-flight call and no recent traffic is a PARKED connection, not
