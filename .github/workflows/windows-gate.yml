@@ -201,3 +201,8 @@ jobs:
             ForEach-Object { ($_ -split '\s+')[0] }
           python -m pip install --disable-pip-version-check pytest @packages
           python -m pytest -q services/installer/test_build_msix.py
+
+      - name: Check that build.bat finds the toolchain
+        run: |
+          python -m pytest -q scripts/test_build_bat.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
