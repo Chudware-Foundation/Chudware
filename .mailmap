@@ -1,4 +1,3 @@
-# Canonical author identities for git shortlog, blame, and log --use-mailmap.
-
-Hunter Edmonds <167375961+Hunter-124@users.noreply.github.com> <haedmonds69@gmail.com>
-Hunter Edmonds <167375961+Hunter-124@users.noreply.github.com> opus-fenn <noreply@anthropic.com>
+# Maps commit identities to one canonical author for git log, shortlog and blame.
+# Commits from Gissa's machine in July 2026 were made with a misconfigured email.
+Gissa777 <295905942+Gissa777@users.noreply.github.com> gissa <haedmonds69@gmail.com>

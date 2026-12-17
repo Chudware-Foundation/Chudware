@@ -145,10 +145,10 @@ The complete image is transferred as a short-lived Actions artifact after
 HTTP/assets/security/native CAD/Python-worker and recreation-persistence smoke
 passes. The publication job does not rebuild or execute repository scripts.
 Only that job has `packages: write`, uses the run's `GITHUB_TOKEN` for GHCR, and
-logs out afterward. It runs only in `Hunter-124/Chudware` on `master` or `v*`
+logs out afterward. It runs only in `Chudware-Foundation/Chudware` on `master` or `v*`
 tags; manual runs on other branches cannot publish.
 
-The configured package destination is `ghcr.io/hunter-124/chudware-web`, not an
+The configured package destination is `ghcr.io/chudware-foundation/chudware-web`, not an
 assertion that a public image already exists. Publication emits immutable
 `sha-<full-commit>` tags. Publication is serialized across refs. Only a missing
 manifest (registry `MANIFEST_UNKNOWN` or `NAME_UNKNOWN` with HTTP 404)
@@ -162,7 +162,7 @@ advance the supported moving `edge` channel. Tags never advance it; no
 native-runtime job is a prerequisite.
 
 Package visibility and anonymous pulls must be enabled and verified by the owner
-after a real publication. Public MIT source at https://github.com/Hunter-124/Chudware
+after a real publication. Public MIT source at https://github.com/Chudware-Foundation/Chudware
 or an authenticated push does not establish public image access. See
 [RELEASING.md](RELEASING.md) for publication prerequisites and native runtime
 requirements. Native payload/update signing remains unchanged.
@@ -229,7 +229,7 @@ The repository is public, and a fork's pull request runs its own copy of the wor
 files, so it could name these labels. Each runner therefore runs a job-started hook
 (`ACTIONS_RUNNER_HOOK_JOB_STARTED`; `/usr/local/libexec/chudware-runner-gate.sh` and
 `C:\Program Files\chudware-runner\gate.ps1`, writable only by root/administrators)
-that fails every job unless the repository is `Hunter-124/Chudware`, the event is
+that fails every job unless the repository is `Chudware-Foundation/Chudware`, the event is
 `push` or `workflow_dispatch`, the ref is `master` or a `v*` tag and the actor is
 `Hunter-124`. GitHub's own setting additionally holds every outside contributor's
 workflow run for approval.

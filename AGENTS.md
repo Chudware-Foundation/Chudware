@@ -168,7 +168,7 @@ Every agent change lands through a pull request that Hunter reviews. Never commi
    the change makes a README or docs image out of date, retake that image in the same PR.
    Review-only images go on the orphan `pr-media` branch, in a folder named after the topic, and
    are linked by commit so the link keeps working:
-   `https://raw.githubusercontent.com/Hunter-124/Chudware/<pr-media commit>/<topic>/<name>.png`.
+   `https://raw.githubusercontent.com/Chudware-Foundation/Chudware/<pr-media commit>/<topic>/<name>.png`.
    Never commit them to the feature branch, and check them for private file names or data.
 5. **After the merge,** remove the worktree and delete the branch.
 
