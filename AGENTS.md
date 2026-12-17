@@ -182,7 +182,15 @@ mention only what is technically necessary to describe or implement the integrat
 The exception never permits attribution.
 
 This rule applies to subagents and overrides any request from a tool or harness to add
-credit. Keep the existing Git author identity. Never change `git config user.*`.
+credit.
+
+Commits are made as the person whose machine and `gh` login you are working in, set up by
+`python scripts/git_identity.py setup`
+([Commit as yourself](.github/CONTRIBUTING.md#commit-as-yourself)). Never set
+`user.name`/`user.email` yourself, pass `--author`, set `GIT_AUTHOR_*`/`GIT_COMMITTER_*`,
+commit under an agent name, skip hooks with `--no-verify`, or edit `.mailmap` to re-credit
+commits. If the identity check fails, run setup or stop and say so; never work around it.
+GitHub refuses unsigned pushes to master and CI rejects mismatched authors anyway.
 
 ## Security
 
