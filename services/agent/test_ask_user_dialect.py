@@ -271,6 +271,28 @@ class TestNoEmptyForm:
         assert result["answers"]["mat"]["source"] == "default"
         assert "not shown as a form" in result["note"]
 
+    @pytest.mark.parametrize("prompt", [
+        "Should I file them with submit_bug_report, and publicly on GitHub?",
+        "File these bug reports publicly?",
+        "Open a GitHub issue for the mesher bug?",
+    ])
+    def test_bug_report_filing_is_never_asked(self, md, prompt):
+        # Live 2026-12-17 (web demo): this question blocked a finished turn for 24 min
+        # where GitHub filing was not even possible; submit_bug_report settles it itself.
+        shown = []
+        result = md.ask_user(questions=[{"id": "file", "prompt": prompt,
+                                         "kind": "choice", "options": ["once", "local", "never"]}],
+                             ask_human=lambda batch: shown.append(batch))
+        assert shown == []
+        assert result["ok"] is False and "submit_bug_report" in result["error"]
+
+    def test_ordinary_questions_mentioning_files_still_ask(self, md):
+        shown = []
+        md.ask_user(questions=[{"id": "fmt", "prompt": "Which file format should I export?",
+                                "suggested": "STEP"}],
+                    ask_human=lambda batch: shown.append(batch) or {"fmt": "STEP"})
+        assert len(shown) == 1
+
     def test_the_tool_schema_names_the_question_shape(self):
         from services.agent import omp_tools
 
