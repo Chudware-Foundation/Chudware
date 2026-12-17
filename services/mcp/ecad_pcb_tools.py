@@ -7,11 +7,14 @@ from typing import Union
 import json
 import math
 import os
+import threading
+import time
 
 from .cad_common import coerce_json_or_repr, require_list, require_mapping
 from .ecad_common import (
     OpError,
     _ECAD,
+    _ECAD_BUDGET_LOCAL,
     _apply,
     _attach_board_ascii_readback,
     _budget_timeout_err,
@@ -35,6 +38,12 @@ from .ecad_common import (
     ecad_session,
     netlist_mod,
 )
+
+
+# Boards with an autoroute in flight, so a second one on the same board is refused instead
+# of queueing behind it (it would redo the same work on a board about to change).
+_AUTOROUTE_LOCK = threading.Lock()
+_AUTOROUTE_RUNNING: dict[str, dict] = {}
 
 
 def _resolve_out_path(path: str) -> str:
@@ -499,14 +508,32 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        ripup_passes: int = 2,
                        min_clearance: float = 0.0,
                        doc_id: str = "",
-                       clear_existing: bool = False) -> str:
-        """Auto-route the active board's ratsnest with a basic 2-layer grid (Lee/A*) router.
+                       clear_existing: bool = False,
+                       time_budget_s: float = 20.0,
+                       power_width: float = 0.4) -> str:
+        """Auto-route the active board's ratsnest with a grid (Lee/A*) router.
 
         Connects the unrouted airwires with orthogonal tracks + through-vias, respecting clearance.
-        Honest about limits: failed nets are reported by name and need manual routing or more space.
+        Each net is grown as a tree; nets that fail are retried with negotiated-congestion rip-up
+        and reroute. Honest about limits: failed nets are reported by name in ``failed_nets``,
+        and ``failed_detail`` says why each failed (``pad_unreachable`` at this pitch,
+        ``blocked`` by parts/outline, ``congested`` by other nets, ``placement`` when a pad
+        overlaps another net's copper, or ``time_budget``).
 
         ``pitch`` (mm) overrides the grid resolution (default 0.25); finer threads tighter gaps
         but is slower. Run ecad_update_from_sch first so there is a ratsnest to route.
+
+        Pours: a net with a copper zone (e.g. GND) is not routed as traces. Its pads are
+        stitched to the pour with a short track, plus a via where the pour is on the other
+        layer. Add the pours (ecad_add_zone) BEFORE autorouting. Power and ground nets (GND,
+        VIN, +5V, VBUS, ...) whose own net class sets no width are routed at ``power_width`` mm
+        (default 0.4), falling back to the class width where the wide track does not fit.
+        USB-style pairs (``*_P/*_N``, ``*+/*-``, ``*_DP/*_DN``, ``*_DP/*_DM``) route coupled.
+
+        ``time_budget_s`` (default 20) bounds the routing; when it runs out the call returns what
+        was routed with ``timed_out: true``. Only one autoroute runs per board at a time: a
+        second call while one is running is refused with code ``busy`` (poll its ``job_id`` with
+        get_job). Do not start several variants in parallel; they would only queue.
 
         ``clear_existing=True`` removes every unlocked track and via first and routes from
         scratch. Use it after moving parts: the old tracks stay where they were and block the
@@ -538,6 +565,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         if pitch and pitch > 0:
             opts["pitch"] = float(pitch)
         opts["ripup_passes"] = max(0, int(ripup_passes))
+        opts["time_budget_s"] = min(600.0, max(1.0, float(time_budget_s or 20.0)))
+        if power_width is not None and float(power_width) >= 0:
+            opts["power_width"] = float(power_width)
         if min_clearance and float(min_clearance) > 0:
             opts["min_clearance"] = float(min_clearance)
         # diff_pairs: None/'auto'/'' -> let the router auto-detect; a list -> pass through
@@ -556,19 +586,45 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                        for kind in ("track", "via")
                        for item in session.doc.get(f"{kind}s") or [] if not item.get("locked")]
 
+        key = session.doc_id
+        mine = {"started": time.monotonic(), "budget_s": opts["time_budget_s"]}
+        with _AUTOROUTE_LOCK:
+            running = _AUTOROUTE_RUNNING.get(key)
+            if running is None:
+                _AUTOROUTE_RUNNING[key] = mine
+        if running is not None:
+            age = time.monotonic() - running["started"]
+            job = running.get("job_id")
+            return _err(
+                f"an autoroute is already running on this board (started {age:.0f} s ago, "
+                f"time budget {running['budget_s']:.0f} s)",
+                code="busy", board_changed=False, job_id=job,
+                hint="Wait for it to finish instead of starting another: a second run on the "
+                     "same board redoes the same work, and its result would be stale.",
+                next_actions=[f"get_job('{job}')" if job else "ecad_status()  # once it ends"])
+
         def _route():
-            if removal:
-                try:
-                    # A background snapshot may outlive the caller. Never clear
-                    # tracks from a later edit while waiting for the save.
-                    ecad_session.apply_ops(session, revision, removal)
-                except OpError as e:
-                    raise OpError(e.code, f"could not clear the old routing: {e.message}",
-                                  e.detail) from e
-            return ecad_session.mutate_rpc(session, "ecad_autoroute", {"opts": opts})
+            try:
+                if removal:
+                    try:
+                        # A background snapshot may outlive the caller. Never clear
+                        # tracks from a later edit while waiting for the save.
+                        ecad_session.apply_ops(session, revision, removal)
+                    except OpError as e:
+                        raise OpError(e.code, f"could not clear the old routing: {e.message}",
+                                      e.detail) from e
+                return ecad_session.mutate_rpc(session, "ecad_autoroute", {"opts": opts})
+            finally:
+                with _AUTOROUTE_LOCK:
+                    if _AUTOROUTE_RUNNING.get(key) is mine:
+                        del _AUTOROUTE_RUNNING[key]
 
         status, resp = _run_with_budget(_route, autosave=True)
         if status == "timeout":
+            pending = getattr(_ECAD_BUDGET_LOCAL, "pending", None)
+            with _AUTOROUTE_LOCK:
+                if pending:
+                    mine["job_id"] = pending[1]
             return _budget_timeout_err(
                 "autoroute",
                 simplify="Give the router less to do: route fewer nets, use a coarser pitch "
@@ -576,6 +632,9 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 next_actions=["ecad_autoroute(pitch=0.3)  # coarser grid is much faster",
                               "ecad_status()"])
         if status == "error":
+            with _AUTOROUTE_LOCK:  # the worker may never have started
+                if _AUTOROUTE_RUNNING.get(key) is mine:
+                    del _AUTOROUTE_RUNNING[key]
             e = resp  # on 'error', _run_with_budget returns the raised exception
             if isinstance(e, OpError):
                 return _err(f"autoroute failed: {e.message}", hint=e.message,
@@ -589,6 +648,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
         warnings = list(resp.get("warnings", []))
         ripup_iters = report.get("ripup_iterations", 0)
         dp_stats = report.get("diff_pairs", [])
+        failed_detail = report.get("failed_detail", [])
+        timed_out = bool(report.get("timed_out"))
 
         # Build a human-readable summary of diff-pair results.
         dp_reading_lines: list[str] = []
@@ -615,14 +676,25 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
                 + (f"; {len(dp_stats)} diff pair(s)" if dp_stats else "") + ".")
         next_actions: list[str] = []
         if failed:
+            codes = {d.get("code") for d in failed_detail}
             next_actions.append(
-                f"{len(failed)} net(s) failed ({', '.join(map(str, failed[:6]))}) — "
-                "route them by hand pad-by-pad, or give the router more space "
-                "(move parts apart / finer pitch).")
+                f"{len(failed)} net(s) failed ({', '.join(map(str, failed[:6]))}); "
+                "failed_detail gives the reason for each.")
+            if "time_budget" in codes or timed_out:
+                next_actions.append("ecad_autoroute(time_budget_s=60)  # it ran out of time")
+            if "pad_unreachable" in codes:
+                next_actions.append("ecad_autoroute(pitch=0.1)  # a finer grid reaches "
+                                    "fine-pitch pads")
+            if "placement" in codes:
+                next_actions.append("move the parts failed_detail names apart (a pad overlaps "
+                                    "another net's copper), then "
+                                    "ecad_autoroute(clear_existing=True)")
+            if codes & {"blocked", "congested"}:
+                next_actions.append("move the parts around the failed nets apart (ecad_autoplace "
+                                    "or by hand), then ecad_autoroute(clear_existing=True)")
             next_actions.append(
                 "ecad_route_pad_to_pad('U1', '1', 'R1', '2')  # hand-route one failed "
                 "connection; the net is detected from the pads")
-            next_actions.append("ecad_autoroute(pitch=0.15)  # retry with a finer grid")
         else:
             next_actions.append("ecad_fill_zones()  # pour copper, then ecad_run_drc()")
         if dp_stats and any(not dp.get("routed", True) for dp in dp_stats):
@@ -637,11 +709,17 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             "vias": report.get("vias", 0), "length_mm": report.get("length_mm", 0.0),
             "grid": report.get("grid", {}),
             "ripup_iterations": ripup_iters,
+            "failed_detail": failed_detail,
+            "pour_stitches": report.get("pour_stitches", 0),
+            "power_nets": report.get("power_nets", {}),
+            "elapsed_s": report.get("elapsed_s"),
+            "timed_out": timed_out,
             "diff_pair_stats": dp_stats,
             "diff_pair_reading": "; ".join(dp_reading_lines) if dp_reading_lines else None,
             "warnings": warnings,
             "hint": head + (" All nets routed." if not failed else
-                            f" {len(failed)} net(s) failed — manual routing or more space needed.")
+                            f" {len(failed)} net(s) failed — see failed_detail for why.")
+                  + (" The time budget ran out (timed_out)." if timed_out else "")
                   + (" " + "; ".join(dp_reading_lines) if dp_reading_lines else "")
                   + " READ the ascii_readback before the next board edit.",
             "next_actions": next_actions,

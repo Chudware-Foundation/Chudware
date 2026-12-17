@@ -411,6 +411,8 @@ endif()
 add_executable(test_autoroute tests/test_autoroute.cpp)
 target_include_directories(test_autoroute PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_autoroute PRIVATE chudware_ecad)
+target_compile_definitions(test_autoroute PRIVATE
+  CHUDWARE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 set_target_properties(test_autoroute PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME autoroute COMMAND test_autoroute)
