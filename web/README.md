@@ -152,7 +152,8 @@ What the flag changes inside the container, and nothing else:
 - `GET /healthz` answers `{"ok": true, "demo": true}` (otherwise exactly `{"ok": true}`). The
   app shell then polls the front door's `/demo/status` and, once the workspace has gone to
   sleep, shows a resume overlay saying why (idle, taken over by another browser, storage
-  cap, restart). There is no idle-countdown banner. Saved files persist per browser cookie on the front-door host (see
+  cap, restart). Only in the last minutes before an idle sleep does a "Still there?" strip
+  appear (Keep working posts `/demo/touch`; any input dismisses it). Saved files persist per browser cookie on the front-door host (see
   `web/demo/README.md`); there is no total session time limit.
 - If the front door mounted its per-session socket at `/run/chudware-demo/provider.sock`, each
   actor sandbox also gets it at the same path plus a fixed loopback forwarder on

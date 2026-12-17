@@ -279,6 +279,7 @@
        hidden unless GET /healthz answered {"demo": true}. Built/updated via textContent. -->
   <div id="demo-banner" role="status"><span class="msg" id="demo-banner-msg"></span><span
        class="msg" id="demo-banner-ai"></span><button
+       type="button" id="demo-keep">Keep working</button><button
        type="button" id="demo-download">Download your work</button></div>
   <div id="demo-ended" role="alert" aria-live="assertive"><div class="wrap"
        id="demo-ended-body"></div></div>
@@ -783,6 +784,7 @@
       var msgEl = document.getElementById('demo-banner-msg');
       var aiEl = document.getElementById('demo-banner-ai');
       var dlBtn = document.getElementById('demo-download');
+      var keepBtn = document.getElementById('demo-keep');
       var endedPanel = document.getElementById('demo-ended');
       var endedBody = document.getElementById('demo-ended-body');
       var state = null;            // last parsed /demo/status
@@ -848,6 +850,13 @@
         dlBtn.addEventListener('click', function(ev) {
           ev.preventDefault();
           if (!downloading && !finished) downloadWorkspace();
+        });
+        keepBtn.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          touch(true);
+        });
+        ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function(type) {
+          window.addEventListener(type, function() { touch(false); }, { capture: true, passive: true });
         });
         document.addEventListener('visibilitychange', function() {
           if (!document.hidden) poll();
@@ -923,18 +932,48 @@
         };
       }
 
-      // ---- banner: deliberately never shown ----
-      // Idle sleep is standard behaviour, not something to warn about: there is
-      // no countdown strip looming over the workspace. The banner element stays
-      // hidden for the whole session; the only demo UI a visitor ever sees is
-      // the "workspace asleep" overlay in end(), after the container has
-      // actually stopped. Sleeping keeps the files, so nothing is lost; to take
-      // files away, visitors use the in-app file dialog's download. (The strip's
-      // Download-your-work button is therefore never on screen either.)
+      // ---- banner: only in the last minutes before an idle sleep ----
+      // The front door sets warn when the idle deadline is close (no input from the
+      // visitor and no running agent turn). The strip asks "still there?" with a
+      // Keep-working button and the workspace download; any input dismisses it too.
+      // Otherwise it stays hidden: there is no countdown over normal work.
       function render() {
         if (finished) return;
-        document.documentElement.style.setProperty('--demo-banner-h', '0px');
-        banner.classList.remove('visible', 'warn', 'critical');
+        var show = !!(state && state.state === 'active' && state.warn && state.idle_expires_at);
+        if (!show && !downloading && !downloadNote) {
+          document.documentElement.style.setProperty('--demo-banner-h', '0px');
+          banner.classList.remove('visible', 'warn', 'critical');
+          return;
+        }
+        if (show) {
+          var left = state.idle_expires_at - (Date.now() / 1000 + clockOffset);
+          var minutes = Math.max(1, Math.ceil(left / 60));
+          msgEl.textContent = downloadNote || ('Still there? This workspace goes to sleep in '
+            + (left < 60 ? 'under a minute' : minutes + ' min') + ' without activity. Your files are kept.');
+          banner.classList.toggle('critical', left < 60);
+        } else {
+          msgEl.textContent = downloadNote;
+        }
+        aiEl.textContent = '';
+        keepBtn.style.display = show ? '' : 'none';
+        banner.classList.add('visible', 'warn');
+        document.documentElement.style.setProperty('--demo-banner-h', BANNER_H);
+      }
+
+      // Input that makes no request of its own (orbiting the view, reading, typing a
+      // prompt) still means the visitor is there: report it, at most once a minute, or
+      // at once while the warning is up.
+      var lastTouchAt = 0;
+      function touch(force) {
+        if (finished || !state || state.state !== 'active') return;
+        var now = Date.now();
+        if (!force && now - lastTouchAt < 60000 && !state.warn) return;
+        if (now - lastTouchAt < 2000) return;
+        lastTouchAt = now;
+        nativeFetch('/demo/touch', { method: 'POST', cache: 'no-store', credentials: 'same-origin' })
+          .then(function(r) { return r.ok ? r.json() : null; })
+          .then(function(j) { if (j && typeof j.state === 'string') { state = j; render(); } })
+          .catch(function() {});
       }
       function noteDownload(text, ms) {
         downloadNote = text;
