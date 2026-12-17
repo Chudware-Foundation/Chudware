@@ -39,7 +39,9 @@
 #include <Geom_Curve.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_Writer.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Compound.hxx>
@@ -1033,4 +1035,285 @@ TEST_CASE("local refine: centroid grading leaves the distant background alone") 
     REQUIRE(before.second > 1.02 * options.target_size_mm);
     CHECK(after.second > 1.02 * options.target_size_mm);
     std::filesystem::remove(step);
+}
+
+// ── Thin-walled 3D-print ring ──────────────────────────────────────────────────
+// A PETG drone prop guard in miniature: a 100 mm ring with a 1.6 mm wall, 12 mm
+// tall, a 2 mm jaw plate fused across the wall, fillets where the plate meets
+// the ring and an M2 clearance hole through the plate. The element size the
+// study asks for is about the wall thickness, which is exactly where the live
+// full-ring guard failed at every size: the global sliver-collapse pass folded
+// cells in a wall one element thick and the quality gate refused the mesh as
+// "overlapping tetrahedra".
+namespace {
+
+constexpr double kRingOuter = 50.0;
+constexpr double kRingWall = 1.6;
+constexpr double kRingHeight = 12.0;
+constexpr double kJawX0 = 36.0;   // the plate's free (fixture) face
+constexpr double kJawHalf = 1.0;  // half the 2 mm plate thickness
+constexpr double kJawHeight = 24.0;
+
+TopoDS_Shape build_thin_ring_guard() {
+    const double inner = kRingOuter - kRingWall;
+    TopoDS_Shape outer = BRepPrimAPI_MakeCylinder(kRingOuter, kRingHeight).Shape();
+    TopoDS_Shape bore = BRepPrimAPI_MakeCylinder(inner, kRingHeight).Shape();
+    TopoDS_Shape ring = BRepAlgoAPI_Cut(outer, bore).Shape();
+    // The plate runs from the fixture face into the middle of the wall.
+    TopoDS_Shape jaw =
+        BRepPrimAPI_MakeBox(gp_Pnt(kJawX0, -kJawHalf, 0.0),
+                            inner + 0.5 * kRingWall - kJawX0, 2.0 * kJawHalf, kJawHeight)
+            .Shape();
+    TopoDS_Shape body = BRepAlgoAPI_Fuse(ring, jaw).Shape();
+    // The vertical edges where the plate meets the bore.
+    BRepFilletAPI_MakeFillet fillet(body);
+    int added = 0;
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(body, TopAbs_EDGE, edges);
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        const TopoDS_Edge& edge = TopoDS::Edge(edges(i));
+        Standard_Real first, last;
+        Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+        if (curve.IsNull()) continue;
+        const gp_Pnt a = curve->Value(first), b = curve->Value(last);
+        const auto at_junction = [&](const gp_Pnt& p) {
+            return std::abs(std::hypot(p.X(), p.Y()) - inner) < 1e-3 &&
+                   std::abs(std::abs(p.Y()) - kJawHalf) < 1e-6;
+        };
+        if (at_junction(a) && at_junction(b) && std::abs(a.Z() - b.Z()) > 1.0) {
+            fillet.Add(1.0, edge);
+            ++added;
+        }
+    }
+    REQUIRE(added == 2);
+    fillet.Build();
+    REQUIRE(fillet.IsDone());
+    body = fillet.Shape();
+    // M2 clearance hole through the plate, above the ring.
+    gp_Ax2 hole_axis(gp_Pnt(42.0, -2.0, 18.0), gp_Dir(0, 1, 0));
+    TopoDS_Shape hole = BRepPrimAPI_MakeCylinder(hole_axis, 1.1, 4.0).Shape();
+    return BRepAlgoAPI_Cut(body, hole).Shape();
+}
+
+}  // namespace
+
+TEST_CASE("thin ring: a wall about one element thick meshes without overlapping cells") {
+    const std::string step = write_step(build_thin_ring_guard(), "thin_ring_sizes");
+    for (const double h : {1.6, 2.1, 2.6}) {
+        MeshOptions options;
+        options.order = 2;
+        options.target_size_mm = h;
+        const auto started = std::chrono::steady_clock::now();
+        const MeshOut mesh = mesh_step(step, options);
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        INFO("h=" << h << " " << mesh.note);
+        MESSAGE("thin ring h=" << h << ": " << mesh.n_elems << " elements in " << seconds
+                               << " s, thin_wall_ratio " << mesh.thin_wall_ratio);
+        // fill_quality's overlap gate is part of mesh.ok: a fold refuses the mesh.
+        check_mesh_quality(mesh, "thin ring");
+        CHECK(mesh.char_len_mm == doctest::Approx(h).epsilon(0.1));
+        CHECK(mesh.connected_components == 1);
+        CHECK(seconds < wall_ceiling_sec());
+    }
+    std::filesystem::remove(step);
+}
+
+TEST_CASE("thin ring: the automatic size follows the wall and the static study solves") {
+    const auto started = std::chrono::steady_clock::now();
+    const std::string step = write_step(build_thin_ring_guard(), "thin_ring_auto");
+    MeshOptions options;
+    options.order = 2;  // default fineness 0.5, no explicit size
+    const MeshOut mesh = mesh_step(step, options);
+    INFO(mesh.note);
+    check_mesh_quality(mesh, "thin ring (auto size)");
+    MESSAGE("thin ring auto: h=" << mesh.char_len_mm << " mm, " << mesh.n_elems
+                                 << " elements, thin_wall_ratio " << mesh.thin_wall_ratio);
+    // The bounding box (100 x 100 x 24 mm) alone asked for ~7.5 mm, more than
+    // four times the wall; the measured wall now sizes the element.
+    CHECK(mesh.note.find("thin walls:") != std::string::npos);
+    CHECK(mesh.char_len_mm <= 1.3 * kRingWall);
+    CHECK(mesh.char_len_mm >= 0.9 * kRingWall);
+    CHECK(mesh.thin_wall_ratio > 0.4);
+    CHECK(mesh.connected_components == 1);
+
+    // Fixed at the plate's free face, pulled sideways at the far side of the ring.
+    json fix = json::array();
+    for (int i = 0; i <= 4; ++i)
+        for (int k = 0; k <= 8; ++k)
+            fix.push_back({kJawX0, -kJawHalf + 2.0 * kJawHalf * i / 4.0,
+                           kJawHeight * k / 8.0});
+    json load = json::array();
+    for (int i = -3; i <= 3; ++i)
+        for (int k = 0; k <= 4; ++k) {
+            const double angle = M_PI + 0.05 * i;
+            load.push_back({kRingOuter * std::cos(angle), kRingOuter * std::sin(angle),
+                            kRingHeight * k / 4.0});
+        }
+    json study;
+    study["step_path"] = step;
+    study["mesh_order"] = 2;
+    study["material"] = json{{"E_mpa", 2100.0}, {"nu", 0.38}, {"yield_mpa", 50.0},
+                             {"density_g_cm3", 1.27}};
+    study["fixtures"] = json::array({json{{"points", fix}, {"tol_mm", 0.3}}});
+    study["loads"] = json::array({json{{"faces", {{"points", load}, {"tol_mm", 0.3}}},
+                                       {"type", "force"},
+                                       {"vector", {0.0, 2.0, 0.0}}}});
+    const json result = fea_run_static(study);
+    check_static_ok(result, "thin ring");
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    MESSAGE("thin ring mesh+solve wall time = " << seconds << " s");
+    CHECK(seconds < wall_ceiling_sec());
+    std::filesystem::remove(step);
+}
+
+// ── Small thin-walled print: a camera cradle ───────────────────────────────────
+// A ~30 mm TPU FPV camera cradle: a 3 mm pad with two 4 mm cheeks standing on
+// it, 1 mm root fillets where the cheeks meet the pad, and a lens slot through
+// one cheek. The default modal mesh of the live part came out at h = 0.69 mm
+// (~220k tet10) and the mesher failed outright once the root fillets went in.
+namespace {
+
+constexpr double kPad = 3.0;     // pad thickness
+constexpr double kCheek = 4.0;   // cheek thickness
+constexpr double kCradleX = 30.0, kCradleY = 24.0, kCheekHeight = 20.0;
+
+TopoDS_Shape build_camera_cradle() {
+    TopoDS_Shape pad = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), kCradleX, kCradleY, kPad).Shape();
+    TopoDS_Shape left =
+        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, kPad), kCheek, kCradleY, kCheekHeight).Shape();
+    TopoDS_Shape right = BRepPrimAPI_MakeBox(gp_Pnt(kCradleX - kCheek, 0, kPad), kCheek,
+                                             kCradleY, kCheekHeight)
+                             .Shape();
+    TopoDS_Shape body = BRepAlgoAPI_Fuse(BRepAlgoAPI_Fuse(pad, left).Shape(), right).Shape();
+    // Root fillets: the two inner edges along Y where a cheek meets the pad top.
+    BRepFilletAPI_MakeFillet fillet(body);
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(body, TopAbs_EDGE, edges);
+    int added = 0;
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        const TopoDS_Edge& edge = TopoDS::Edge(edges(i));
+        Standard_Real first, last;
+        Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+        if (curve.IsNull()) continue;
+        const gp_Pnt a = curve->Value(first), b = curve->Value(last);
+        const bool root = std::abs(a.Z() - kPad) < 1e-6 && std::abs(b.Z() - kPad) < 1e-6 &&
+                          std::abs(a.X() - b.X()) < 1e-6 &&
+                          (std::abs(a.X() - kCheek) < 1e-6 ||
+                           std::abs(a.X() - (kCradleX - kCheek)) < 1e-6) &&
+                          std::abs(a.Y() - b.Y()) > 1.0;
+        if (root) {
+            fillet.Add(1.0, edge);
+            ++added;
+        }
+    }
+    REQUIRE(added == 2);
+    fillet.Build();
+    REQUIRE(fillet.IsDone());
+    body = fillet.Shape();
+    // Lens slot through the right cheek.
+    gp_Ax2 lens_axis(gp_Pnt(kCradleX - kCheek - 1.0, kCradleY / 2.0, 14.0), gp_Dir(1, 0, 0));
+    TopoDS_Shape lens = BRepPrimAPI_MakeCylinder(lens_axis, 4.0, kCheek + 2.0).Shape();
+    return BRepAlgoAPI_Cut(body, lens).Shape();
+}
+
+}  // namespace
+
+TEST_CASE("camera cradle: the automatic size puts about two elements through its walls") {
+    const std::string step = write_step(build_camera_cradle(), "camera_cradle");
+    MeshOptions options;
+    options.order = 2;  // default fineness, no explicit size
+    const auto started = std::chrono::steady_clock::now();
+    const MeshOut mesh = mesh_step(step, options);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    INFO(mesh.note);
+    check_mesh_quality(mesh, "camera cradle");
+    MESSAGE("camera cradle auto: h=" << mesh.char_len_mm << " mm, " << mesh.n_elems
+                                     << " elements in " << seconds << " s, thin_wall_ratio "
+                                     << mesh.thin_wall_ratio);
+    CHECK(mesh.connected_components == 1);
+    // About two elements through the 3 mm pad (the interactivity budget may
+    // trim it a little), and no global fine size below that: the bounding box
+    // alone asked for 1.32 mm and then coarsened to 3.48 mm, one through the pad.
+    CHECK(mesh.note.find("thin walls:") != std::string::npos);
+    CHECK(mesh.char_len_mm >= 0.4 * kPad);
+    CHECK(mesh.char_len_mm <= 0.6 * kPad);
+    CHECK(mesh.thin_wall_ratio >= 1.7);
+    CHECK(mesh.n_elems < 60000);
+    CHECK(seconds < wall_ceiling_sec());
+    std::filesystem::remove(step);
+}
+
+// ── The drone prop guard that the demo could not mesh ───────────────────────
+// fixtures/prop_guard_ring.brep is the full 102 x 102 x 30 mm PETG prop guard from the
+// demo: a 1.6-2.8 mm ring, 2.4 mm jaw plates with 1 mm root fillets, M2
+// bosses and a tapered skirt. Every size from 1.5 to 7 mm used to fail with
+// "overlapping tetrahedra": the global sliver collapse re-oriented cells it had
+// turned inside out, which hid ~300 folded face pairs from its own checks.
+// 2.8 mm also lands the lattice on a coincident skin at the jaw plates, and
+// its coarser 17/16 retry loses a plate.
+TEST_CASE("prop guard: the full ring meshes at the sizes that folded, and solves") {
+    const std::string step =
+        (std::filesystem::path(__FILE__).parent_path() / "fixtures/prop_guard_ring.brep")
+            .string();
+    REQUIRE(std::filesystem::exists(step));
+    for (const double h : {2.1, 2.8}) {
+        MeshOptions options;
+        options.order = 2;
+        options.target_size_mm = h;
+        const auto started = std::chrono::steady_clock::now();
+        const MeshOut mesh = mesh_step(step, options);
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        INFO("h=" << h << " " << mesh.error << " " << mesh.note);
+        MESSAGE("prop guard h=" << h << ": " << mesh.char_len_mm << " mm delivered, "
+                                << mesh.n_elems << " elements in " << seconds << " s");
+        check_mesh_quality(mesh, "prop guard");
+        CHECK(mesh.connected_components == 1);
+        CHECK(seconds < wall_ceiling_sec());
+    }
+
+    // The automatic size, end to end: the ring is fixed at the inner face of
+    // the +x jaw and the far side is pushed down.
+    const auto started = std::chrono::steady_clock::now();
+    MeshOptions options;
+    options.order = 2;
+    const MeshOut mesh = mesh_step(step, options);
+    INFO(mesh.error << " " << mesh.note);
+    check_mesh_quality(mesh, "prop guard (auto size)");
+    CHECK(mesh.note.find("thin walls:") != std::string::npos);
+    CHECK(mesh.connected_components == 1);
+    double r_min = 1e9, x_min = 1e9;
+    for (size_t i = 0; i + 2 < mesh.points.size(); i += 3) {
+        r_min = std::min(r_min, std::hypot(mesh.points[i], mesh.points[i + 1]));
+        x_min = std::min(x_min, mesh.points[i]);
+    }
+    json fix = json::array(), load = json::array();
+    for (size_t i = 0; i + 2 < mesh.points.size(); i += 3) {
+        const double x = mesh.points[i], y = mesh.points[i + 1], z = mesh.points[i + 2];
+        if (x > 0.0 && std::hypot(x, y) < r_min + 1.0 && fix.size() < 400)
+            fix.push_back({x, y, z});
+        if (x < x_min + 1.0 && load.size() < 400)
+            load.push_back({x, y, z});
+    }
+    REQUIRE(fix.size() > 20);
+    REQUIRE(load.size() > 20);
+    json study;
+    study["step_path"] = step;
+    study["mesh_order"] = 2;
+    study["material"] = json{{"E_mpa", 2100.0}, {"nu", 0.38}, {"yield_mpa", 50.0},
+                             {"density_g_cm3", 1.27}};
+    study["fixtures"] = json::array({json{{"points", fix}, {"tol_mm", 0.05}}});
+    study["loads"] = json::array({json{{"faces", {{"points", load}, {"tol_mm", 0.05}}},
+                                       {"type", "force"},
+                                       {"vector", {0.0, 0.0, -20.0}}}});
+    const json result = fea_run_static(study);
+    check_static_ok(result, "prop guard");
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    MESSAGE("prop guard auto: " << mesh.char_len_mm << " mm, " << mesh.n_elems
+                                << " elements; mesh+solve " << seconds << " s");
+    CHECK(seconds < wall_ceiling_sec());
 }
