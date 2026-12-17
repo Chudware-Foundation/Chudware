@@ -1767,6 +1767,14 @@ bool fieldEnum(const char* id, const char* label, int* sel, const char* const* i
     return changed;
 }
 
+bool enumCombo(const char* id, int* sel, const char* const* items, int n, float w) {
+    if (!sel || !items || n < 0) return false;
+    ImGui::PushID(id);
+    const bool changed = comboCore("##combo", sel, n, arrayItem, items, w, FieldOpts());
+    ImGui::PopID();
+    return changed;
+}
+
 bool fieldCombo(const char* id, const char* label, int* sel, const std::vector<std::string>& items,
                 const FieldOpts& o) {
     if (!sel) return false;

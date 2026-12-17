@@ -450,6 +450,10 @@ bool askStatusOpen(AskStatus s) {
     return s == AskStatus::Pending || s == AskStatus::Submitting;
 }
 
+bool askBatchAnswerable(const AskBatch& b) {
+    return askStatusOpen(b.status) && !b.questions.empty();
+}
+
 void applyAskAnswerEvent(AskBatch& b, const nlohmann::json& data) {
     if (!data.is_object()) return;
     const std::string source = jsonStr(data, "source");

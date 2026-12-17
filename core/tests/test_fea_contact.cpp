@@ -20,6 +20,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 #include "environment_test_support.h"
 #include "util/resource_governor.h"
@@ -1688,6 +1689,45 @@ TEST_CASE("ICCG: iteration exhaustion and cancellation never return a direct ans
     CHECK_FALSE(cancelled.ok);
     CHECK(cancelled.error.find("cancelled") != std::string::npos);
     CHECK(cancelled.displacement.empty());
+}
+
+// fea_run falls back to ICCG through this scope when the direct factorization would
+// not fit; it must select ICCG for this thread only, and only while it lives.
+TEST_CASE("ICCG: the iterative solver scope selects ICCG without the environment") {
+    SolverEnvironment backend("CHUDWARE_FEA_SOLVER", nullptr);
+    Mesh m;
+    add_box(m, 1, 1, 1, 0, 0, 0, 1, 1, 1);
+    std::vector<double> loads(m.points.size(), 0.0);
+    for (int n : nodes_at_z(m, 1)) loads[n * 3 + 2] = -1;
+    CHECK_FALSE(chudware::sim::fea_static_uses_iccg());
+    {
+        const chudware::sim::FeaIterativeSolverScope scope;
+        CHECK(chudware::sim::fea_static_uses_iccg());
+        bool other_thread = true;
+        std::thread([&] { other_thread = chudware::sim::fea_static_uses_iccg(); }).join();
+        CHECK_FALSE(other_thread);
+        const auto iterative = chudware::sim::fea_static_solve(
+            m.points, m.tets, kE, kNu, kYield, nodes_at_z(m, 0), loads);
+        REQUIRE(iterative.ok);
+        CHECK(iterative.solver.rfind("ICCG", 0) == 0);
+    }
+    CHECK_FALSE(chudware::sim::fea_static_uses_iccg());
+    const auto direct = chudware::sim::fea_static_solve(
+        m.points, m.tets, kE, kNu, kYield, nodes_at_z(m, 0), loads);
+    REQUIRE(direct.ok);
+    CHECK(direct.solver.rfind("ICCG", 0) != 0);
+}
+
+// The fallback is only worth taking where the iterative bound grows slower than the
+// direct factor: at the sizes the direct solver is refused for, ICCG must fit in a
+// fraction of it.
+TEST_CASE("ICCG: storage bound grows linearly and undercuts the direct estimate") {
+    const uint64_t small = chudware::sim::fea_iccg_storage_bytes(140000, 100000, 10);
+    const uint64_t large = chudware::sim::fea_iccg_storage_bytes(560000, 400000, 10);
+    CHECK(large > 3 * small);
+    CHECK(large < 5 * small);
+    CHECK(large < chudware::governor::fea_peak_bytes(400000, 10, 3) / 2);
+    CHECK(chudware::sim::fea_iccg_storage_bytes(560000, 400000, 4) < large);
 }
 
 TEST_CASE("ICCG: conservative governor refusal survives explicit iterative selection") {
