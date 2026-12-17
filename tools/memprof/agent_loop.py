@@ -39,11 +39,19 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[2]
 
 
-def _isolate_environment(workdir: Path) -> None:
+def _isolate_environment(workdir: Path, hostd: str | None = None) -> None:
     token = uuid.uuid4().hex[:12]
-    os.environ["CHUDWARE_ENGINE_DAEMON"] = "0"
-    os.environ["CHUDWARE_HOSTD_SOCKET"] = str(Path(tempfile.gettempdir()) / f"cw-memprof-{token}.sock")
-    os.environ["CHUDWARE_HOSTD_PIPE"] = rf"\\.\pipe\cw-memprof-{token}"
+    if hostd:
+        # A private daemon under its own instance key, never the user's shared hostd.
+        os.environ["CHUDWARE_ENGINE_DAEMON"] = "1"
+        os.environ["CHUDWARE_HOSTD_BIN"] = hostd
+        os.environ["CHUDWARE_INSTANCE_KEY"] = f"memprof-{token}"
+        os.environ.pop("CHUDWARE_HOSTD_SOCKET", None)
+        os.environ.pop("CHUDWARE_HOSTD_PIPE", None)
+    else:
+        os.environ["CHUDWARE_ENGINE_DAEMON"] = "0"
+        os.environ["CHUDWARE_HOSTD_SOCKET"] = str(Path(tempfile.gettempdir()) / f"cw-memprof-{token}.sock")
+        os.environ["CHUDWARE_HOSTD_PIPE"] = rf"\\.\pipe\cw-memprof-{token}"
     os.environ.setdefault("CHUDWARE_ASM_CACHE_DIR", str(workdir / "asm-cache"))
     os.environ["CHUDWARE_PROJECT_DIR"] = str(workdir / "project")
     os.environ.setdefault("PYTHONUTF8", "1")
@@ -78,6 +86,21 @@ def _rss_bytes() -> int:
     import psutil  # noqa: PLC0415
 
     return int(psutil.Process().memory_info().rss)
+
+
+def _hostd_process():
+    """The private hostd this run started (matched by its instance key), or None."""
+    import psutil  # noqa: PLC0415
+
+    key = os.environ.get("CHUDWARE_INSTANCE_KEY")
+    for proc in psutil.process_iter(["name"]):
+        try:
+            if "chudware-hostd" in (proc.info["name"] or "") and \
+                    proc.environ().get("CHUDWARE_INSTANCE_KEY") == key:
+                return proc
+        except (psutil.Error, OSError):
+            continue
+    return None
 
 
 def _trimmed_rss_bytes() -> int | None:
@@ -133,6 +156,15 @@ class Session:
         except Exception as exc:  # noqa: BLE001
             self._fail(method, repr(exc)[:300])
             return None
+
+    def undo(self, doc_id: str) -> None:
+        # Over hostd an agent may not undo (it checkpoints and reverts instead).
+        if os.environ.get("CHUDWARE_ENGINE_DAEMON") == "0":
+            self.rpc("doc_undo", {"doc_id": doc_id})
+
+    def redo(self, doc_id: str) -> None:
+        if os.environ.get("CHUDWARE_ENGINE_DAEMON") == "0":
+            self.rpc("doc_redo", {"doc_id": doc_id})
 
     def solve(self, name: str, /, timeout_s: float = 600.0, **args):
         reply = self.tool(name, **args)
@@ -274,8 +306,8 @@ def _build_parts(session: Session, count: int, iteration: int, outdir: Path,
         session.tool("measure", doc_id=doc_id, targets=[{"of": "face", "side": "top"}], annotate=False)
         session.tool("get_part", doc_id=doc_id, summary=True)
         # Undo the last feature and redo it, as an agent does after a bad edit.
-        session.rpc("doc_undo", {"doc_id": doc_id})
-        session.rpc("doc_redo", {"doc_id": doc_id})
+        session.undo(doc_id)
+        session.redo(doc_id)
         path = outdir / f"{name}.step+"
         session.tool("save_part", doc_id=doc_id, path=str(path))
         if not keep_open:
@@ -291,7 +323,7 @@ def _build_parts(session: Session, count: int, iteration: int, outdir: Path,
         session.tool("add_features", doc_id=doc_id, ops=[
             _feat("cylinder", "Boss", {"radius": _dim(3), "height": _dim(4)})])
         session.tool("render_part", doc_id=doc_id, view="front")
-        session.rpc("doc_undo", {"doc_id": doc_id})
+        session.undo(doc_id)
         session.tool("close_part", doc_id=doc_id, discard=True)
     return built
 
@@ -375,6 +407,9 @@ def main(argv=None) -> int:
     parser.add_argument("--parts", type=int, default=15, help="parts built per iteration")
     parser.add_argument("--components", type=int, default=30, help="assembly components (0 skips)")
     parser.add_argument("--no-fea", dest="fea", action="store_false", help="skip the FEA study")
+    parser.add_argument("--hostd", metavar="BIN",
+                        help="drive a private chudware-hostd (this binary) instead of an "
+                             "in-process engine, and sample the daemon's memory")
     parser.add_argument("--keep-open", action="store_true",
                         help="leave parts and assemblies open, as a long GUI session does; "
                              "growth per iteration is then the cost of the open documents")
@@ -388,7 +423,7 @@ def main(argv=None) -> int:
 
     workdir = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="cw-memprof-"))
     workdir.mkdir(parents=True, exist_ok=True)
-    _isolate_environment(workdir)
+    _isolate_environment(workdir, args.hostd)
     sys.path.insert(0, str(_ROOT))
     session = Session(workdir)
 
@@ -407,8 +442,14 @@ def main(argv=None) -> int:
         before_failures = len(session.failures)
         _iteration(session, args, iteration)
         gc.collect()
-        rss = _rss_bytes()
-        trimmed = _trimmed_rss_bytes()
+        if args.hostd:
+            time.sleep(2.0)  # no activity census over IPC; let deferred work settle
+            daemon = _hostd_process()
+            rss = daemon.memory_info().rss if daemon else 0
+            trimmed = None
+        else:
+            rss = _rss_bytes()
+            trimmed = _trimmed_rss_bytes()
         sample = {"iteration": iteration, "seconds": round(time.monotonic() - started, 2),
                   "rss": rss, "rss_trimmed": trimmed, "steps": session.steps,
                   "failures": len(session.failures) - before_failures}
@@ -440,6 +481,10 @@ def main(argv=None) -> int:
         Path(args.json).write_text(json.dumps({
             "samples": samples, "growth_bytes_per_iteration": growth,
             "failures": session.failures}, indent=2), encoding="utf-8")
+    if args.hostd:
+        import subprocess  # noqa: PLC0415
+
+        subprocess.run([args.hostd, "--stop"], check=False, timeout=60)
     if not args.workdir:
         shutil.rmtree(workdir, ignore_errors=True)
     if args.max_growth_mib is not None and growth > args.max_growth_mib * 1048576.0:
