@@ -667,6 +667,48 @@ def _draining_peer(path: str, answer_hello: bool) -> threading.Thread:
     return thread
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows named pipe")
+def test_pipe_connect_waits_out_a_busy_pipe_and_fails_fast_on_a_missing_one():
+    """Between hostd accepting a client and creating the next instance, opening the
+    pipe fails with ERROR_PIPE_BUSY (EINVAL from open()). That must not read as "hostd
+    not running": attach-only connects failed on it, and spawning connects forked a
+    second daemon."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateNamedPipeW.restype = wintypes.HANDLE
+    kernel.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR] + [wintypes.DWORD] * 6 + [wintypes.LPVOID]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    path = rf"\\.\pipe\chudware-test-busy-{uuid.uuid4().hex}"
+
+    def instance():
+        # Duplex byte pipe, blocking, two instances allowed, default (owner) security.
+        handle = kernel.CreateNamedPipeW(path, 0x3, 0x0, 2, 4096, 4096, 0, None)
+        assert handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
+        return handle
+
+    handles = [instance()]
+    first = daemon_bridge._PipeIO(path)  # takes the only instance: the pipe is now busy
+    timer = threading.Timer(0.3, lambda: handles.append(instance()))
+    timer.start()
+    try:
+        started = time.monotonic()
+        second = daemon_bridge._PipeIO(path)
+        assert 0.2 < time.monotonic() - started < daemon_bridge._PipeIO.BUSY_WAIT_S
+        second.close()
+    finally:
+        timer.join()
+        first.close()
+        for handle in handles:
+            kernel.CloseHandle(handle)
+
+    started = time.monotonic()
+    with pytest.raises(FileNotFoundError):
+        daemon_bridge._PipeIO(path)
+    assert time.monotonic() - started < 0.5
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX stand-in peer")
 @pytest.mark.parametrize("answer_hello", [True, False], ids=["refusal", "event_then_close"])
 def test_draining_daemon_refusal_is_named_and_never_falls_back(monkeypatch, answer_hello):

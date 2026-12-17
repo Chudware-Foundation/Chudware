@@ -98,7 +98,11 @@ Desktop/native dispatch, filesystem paths and session files are unaffected.
   are preserved byte-for-byte, bound to local chats, and persisted explicitly as
   `cell_session_id`; historical native runtime ids are not adopted as cell handles.
   Resume, compaction, voice and recovery actions use this binding. Branch
-  commits replace it with the returned child handle.
+  commits replace it with the returned child handle. A stored handle the cell
+  answers `not_found` for (its registry did not survive a restart that kept the
+  chat) is replaced by a fresh `agent_handles_new {}` mint, and that turn's request
+  carries a bounded transcript of the visible chat; any other refusal reaches the
+  error card with the cell's own `reason` (else `code`).
 - Browser Stop is always per-job and exact-handle. Stop before mint records a
   pending cancellation; on mint completion that exact run is cancelled and its
   turn is not sent. No browser path emits empty-run-id cancellation. Desktop Stop

@@ -61,6 +61,9 @@ EXCLUDED = frozenset({
     # Chudware's own controls drive these (compaction method, task list) or pin them per session.
     "compaction.enabled", "compaction.supersedeReads", "compaction.dropUseless",
     "compaction.experimentalContextManagement", "todo.eager", "task.maxRuntimeMs",
+    # Settings → AI → Compaction's auto-compaction threshold drives these per model.
+    "compaction.thresholdPercent", "compaction.thresholdTokens",
+    "compaction.modelThresholds", "compaction.modelThresholdsEnabled",
     "mnemopi.scoping", "async.enabled",
     # The composer chooses the thinking level for every turn.
     "defaultThinkingLevel", "providers.autoThinkingMaxEffort",

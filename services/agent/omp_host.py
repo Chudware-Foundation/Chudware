@@ -224,6 +224,40 @@ def _credential_identity(params: Mapping[str, Any]) -> str | None:
     ).hexdigest()
 
 
+#: Inherited unchanged by a BYOK omp child; everything else is blanked.
+_BYOK_ESSENTIAL_ENV = ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "PI_PACKAGE_DIR")
+#: Windows process essentials a BYOK child also keeps (see _credential_client_scope).
+_BYOK_WINDOWS_ENV = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE",
+                     "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS")
+
+
+def _link_scoped_blobs(agent: Path, scoped: Path) -> None:
+    """Keep a credential scope's conversation images beside its journals.
+
+    OMP stores the images a journal references (``blob:sha256:<hash>``) under
+    ``<agent dir>/blobs``. A scoped runtime's agent dir is temporary, so without this
+    a worker restart (an OOM kill, an idle eviction) left every image of the chat
+    behind and the next turn could not resume it. The blobs live in the scope's own
+    ``.blobs`` directory instead: content-addressed, so concurrent runtimes of the
+    same scope share them safely, and never reachable from another scope.
+    """
+    store = scoped / ".blobs"
+    if store.is_symlink():
+        raise RuntimeError("credential image store cannot be a symlink")
+    store.mkdir(mode=0o700, exist_ok=True)
+    store.chmod(0o700)
+    link = agent / "blobs"
+    # The path as this process sees it, not resolved: a cell's OMP shares only /actor, so a
+    # resolved host path behind a mount or link would not exist there.
+    target = store.absolute()
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 def _credential_client_scope(
     params: Mapping[str, Any], session_dir: str | None, resume_file: str | None
 ) -> tuple[tempfile.TemporaryDirectory[str], str, dict[str, str]]:
@@ -251,12 +285,29 @@ def _credential_client_scope(
     agent, xdg = home / "agent", home / "xdg"
     agent.mkdir(mode=0o700)
     xdg.mkdir(mode=0o700)
+    try:
+        _link_scoped_blobs(agent, scoped)
+    except BaseException:
+        tempdir.cleanup()
+        raise
     # RpcClient merges env into os.environ: blank inherited credentials/config
     # before restoring process essentials and the one selected provider secret.
     clean = {name: "" for name in os.environ}
-    for name in ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "PI_PACKAGE_DIR"):
+    for name in _BYOK_ESSENTIAL_ENV:
         if name in os.environ:
             clean[name] = os.environ[name]
+    if os.name == "nt":
+        # The OS's own variables, not configuration: without SYSTEMROOT and a profile
+        # directory omp (Bun) exits at startup. The per-user folders point into the
+        # scoped home so the child still sees no inherited config or credentials.
+        for name in _BYOK_WINDOWS_ENV:
+            if name in os.environ:
+                clean[name] = os.environ[name]
+        for name, sub in (("USERPROFILE", ""), ("APPDATA", "appdata"),
+                          ("LOCALAPPDATA", "localappdata"), ("TEMP", "tmp"), ("TMP", "tmp")):
+            folder = home / sub if sub else home
+            folder.mkdir(mode=0o700, exist_ok=True)
+            clean[name] = str(folder)
     clean.update({
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(xdg),
@@ -305,6 +356,7 @@ def _demo_client_scope(
     try:
         agent = Path(tempdir.name) / "agent"
         agent.mkdir(mode=0o700)
+        _link_scoped_blobs(agent, scoped)
         try:
             rows = demo_lane.models()
         except demo_lane.LaneError as exc:
@@ -3250,6 +3302,7 @@ class OmpSessionHost:
         *,
         no_session: bool,
         resume_file: str | None = None,
+        catalog: bool = False,
     ) -> Any:
         factory = self._rpc_factory()
 
@@ -3277,7 +3330,11 @@ class OmpSessionHost:
         if no_session:
             from services.agent.config import memory_backend
             memory = memory_backend() if params.get("workspace_dir") else "off"
-            overlay = _cad_session_overlay(memory)
+            # The shared service process answers the model catalog: it lists each model's
+            # largest window, which the per-model compaction thresholds are derived from
+            # (a threshold above a model's standard window opens the larger one).
+            overlay = (_cad_session_overlay(memory, extended_context=True) if catalog
+                       else _cad_session_overlay(memory))
             if overlay:
                 kwargs["extra_args"] = _cad_config_args(overlay)
         if clean_env is not None:
@@ -3331,6 +3388,13 @@ class OmpSessionHost:
                 # tool is listed only while Chudware's layer turns LSP on (for new processes).
                 if omp_settings.layer_value("lsp.enabled") is True:
                     tools.append("lsp")
+            if demo_lane.enabled():
+                # OMP's web_search finds nothing in a demo cell: the front door drops
+                # server-side tools (Anthropic's hosted search) and a container holds no
+                # search provider key. The agent searches with research_web_search (keyless
+                # DuckDuckGo through the cell's egress broker) instead of reporting that the
+                # web had no answer.
+                tools.remove("web_search")
             kwargs["tools"] = tools
             kwargs["extra_args"] = extra
         from services.agent.omp_bridge import ExtensionBridge
@@ -3596,7 +3660,7 @@ class OmpSessionHost:
                 if self._service_client is client:
                     self._service_client = None
                     self._service_memory_backend = None
-        client = self._make_client({}, no_session=True)
+        client = self._make_client({}, no_session=True, catalog=True)
         try:
             _start_client(client)
         except Exception:
@@ -4001,23 +4065,33 @@ def recover_session_image_assets(client: Any, session_file: str | Path) -> dict[
             raise SessionAssetError("the session image context changed while recovering assets")
     for digest in frames_missing:
         unavailable.setdefault(digest, "archived frame is missing or unsafe")
+    # An image the resumed context needs that is simply gone does not end the chat: OMP
+    # keeps its reference unresolved and the CAD extension sends the model a note that
+    # the image is no longer available in its place. Only a corrupt or unsafe file in
+    # the store refuses the resume, because OMP would otherwise read it as the image.
     for digest in hashes:
-        if (digest in unavailable and
-                (digest in required or digest in unsafe_current and
-                 (digest in eager or digest in frames_selected or digest in frames_missing))):
+        if (digest in unsafe_current and
+                (digest in required or digest in eager or digest in frames_selected or
+                 digest in frames_missing)):
             raise SessionAssetError(f"{_IMAGE_BLOB_PREFIX}{digest}: {unavailable[digest]}")
+    context_unavailable = [{"reference": _IMAGE_BLOB_PREFIX + digest, "reason": unavailable[digest]}
+                           for digest in hashes if digest in required and digest in unavailable]
 
     frame_unavailable = [{"reference": _IMAGE_BLOB_PREFIX + digest, "reason": unavailable[digest]}
                          for digest in hashes if digest in frames_seen and digest in unavailable]
     historical_unavailable = [{"reference": _IMAGE_BLOB_PREFIX + digest, "reason": unavailable[digest]}
-                              for digest in hashes if digest not in frames_seen and digest in unavailable]
+                              for digest in hashes
+                              if digest not in frames_seen and digest not in required and digest in unavailable]
     frame_malformed = int(malformed_frame)
     historical_malformed = max(0, malformed - frame_malformed)
-    if historical_unavailable or historical_malformed or frame_unavailable or frame_malformed:
-        _LOG.warning("Session images unavailable: historical=%s malformed=%d frames=%s malformed_frames=%d",
-                     historical_unavailable, historical_malformed, frame_unavailable, frame_malformed)
+    if (context_unavailable or historical_unavailable or historical_malformed or
+            frame_unavailable or frame_malformed):
+        _LOG.warning("Session images unavailable: context=%s historical=%s malformed=%d frames=%s "
+                     "malformed_frames=%d", context_unavailable, historical_unavailable,
+                     historical_malformed, frame_unavailable, frame_malformed)
     return {"referenced": len(hashes), "present": len(hashes) - imported - len(unavailable),
-            "imported": imported, "historical_unavailable": historical_unavailable,
+            "imported": imported, "context_unavailable": context_unavailable,
+            "historical_unavailable": historical_unavailable,
             "historical_malformed": historical_malformed, "frame_unavailable": frame_unavailable,
             "frame_malformed": frame_malformed}
 
@@ -4026,13 +4100,18 @@ def _session_image_notice(client: Any) -> dict[str, str] | None:
     result = getattr(client, "_omp_image_recovery", None)
     if not isinstance(result, Mapping):
         return None
+    context = result.get("context_unavailable")
     historical = result.get("historical_unavailable")
     frames = result.get("frame_unavailable")
+    context_count = len(context) if isinstance(context, list) else 0
     old_count = (len(historical) if isinstance(historical, list) else 0) + result.get("historical_malformed", 0)
     frame_count = (len(frames) if isinstance(frames, list) else 0) + result.get("frame_malformed", 0)
-    if not old_count and not frame_count:
+    if not context_count and not old_count and not frame_count:
         return None
     parts = []
+    if context_count:
+        parts.append(f"{context_count} image(s) in this conversation are no longer available; "
+                     "the agent sees a note in their place.")
     if old_count:
         parts.append(f"{old_count} older conversation image reference(s) could not be restored.")
     if frame_count:
@@ -4502,9 +4581,11 @@ def _turn_compaction_settings(params: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _cad_session_overlay(memory: str, compaction: Mapping[str, Any] | None = None, *,
-                         todo: str = "option") -> str | None:
+                         todo: str = "option", extended_context: bool = False) -> str | None:
     """Immutable policy overlay: one session must never rewrite another's settings."""
     content = _CAD_SESSION_SETTINGS + _CAD_MEMORY_SETTINGS[memory] + _CAD_TODO_SETTINGS[todo]
+    if extended_context:
+        content += "extendedContext: true\n"
     if tenancy.in_cell():
         content += _CAD_CELL_SETTINGS
     if compaction:

@@ -462,11 +462,12 @@ long long expires_at_ms(const json& cred) {
 std::string b64url_decode(const std::string& in) {
     static const std::string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     std::string out;
-    int val = 0, bits = -8;
+    std::uint32_t val = 0;  // only the low bits are read; unsigned wraps instead of overflowing
+    int bits = -8;
     for (unsigned char c : in) {
         size_t pos = alpha.find(c);
         if (pos == std::string::npos) break;
-        val = (val << 6) + static_cast<int>(pos);
+        val = (val << 6) + static_cast<std::uint32_t>(pos);
         bits += 6;
         if (bits >= 0) {
             out.push_back(static_cast<char>((val >> bits) & 0xFF));

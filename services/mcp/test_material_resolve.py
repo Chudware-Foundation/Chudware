@@ -95,6 +95,14 @@ def test_alias_matches_its_target_material_exactly(alias, canonical):
     ("2024-T3", "2024", 345),
     ("titanium grade 2", "Grade 2", 275),
     ("cast iron", "Cast Iron", 130),
+    ("316", "316", 205),
+    ("316 stainless steel", "316", 205),
+    ("5052-H32", "5052", 193),
+    ("5083-H111", "5083", 125),
+    ("3003-H14", "3003", 115),
+    ("cold rolled steel", "1008", 172),
+    ("galvanized steel", "A653", 228),
+    ("C260", "C26000", 205),
 ])
 def test_registry_alloys_resolve_to_their_own_properties(designation, name_frag, yield_mpa):
     """Alloys outside the 7 fea_canonical rows are answered from the FULL registry, with
@@ -113,8 +121,6 @@ def test_7075_is_not_silently_generic_aluminum():
 
 
 @pytest.mark.parametrize("designation,label,nearest", [
-    ("316", "Stainless 316", "stainless"),
-    ("316 stainless steel", "Stainless 316", "stainless"),
     ("stainless 316L", "Stainless 316L", "stainless"),
     ("A572 Gr 50", "A572", "steel"),
     ("6063-T6", "6063", "aluminum"),

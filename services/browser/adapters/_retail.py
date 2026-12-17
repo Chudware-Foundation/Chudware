@@ -13,6 +13,7 @@ Bot-challenge pages are reported as captcha or blocked, never solved or bypassed
 """
 from __future__ import annotations
 
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -177,6 +178,40 @@ def _price(value: Any) -> float | None:
         return None
     price = float(text.lstrip("$€£").strip().replace(",", ""))
     return price if math.isfinite(price) else None
+
+
+_COUNT = r"(\d{1,3}(?:,\d{3})+|\d+)"
+_PACK_BASIS_RE = re.compile(
+    r"^(?:/|per)\s*(?:pack(?:age)?|pkg\.?|box|bag|carton|case)\s+of\s+" + _COUNT + r"\b", re.I)
+_PACK_TITLE_RE = re.compile(r"\b" + _COUNT + r"\s*pk\b|\b(?:pk\.?|pack of)\s*" + _COUNT + r"\b", re.I)
+_EACH_BASIS_RE = re.compile(r"^(?:/|per)?\s*(?:each|ea\b\.?|piece\b|pc\b)", re.I)
+
+
+def pack_qty(text: str) -> int | None:
+    """Pack size a product title names ("100 PK", "Pk100", "Pack of 25"), else None."""
+    match = _PACK_TITLE_RE.search(text or "")
+    return int((match.group(1) or match.group(2)).replace(",", "")) if match else None
+
+
+def priced(value: Any, basis: str) -> dict:
+    """Hit price fields for a listed figure and the page text right after it.
+
+    ``price`` is per piece only when the page says what the figure buys: a pack price is
+    divided by the pack size and kept with it, and a figure with no stated basis stays
+    ``listed_price`` only, so it is never multiplied as a unit price.
+    """
+    listed = _price(value)
+    if listed is None:
+        return {"price": None}
+    text = " ".join(unescape(_TAG_RE.sub(" ", basis or "")).split())
+    pack = _PACK_BASIS_RE.match(text)
+    count = int(pack.group(1).replace(",", "")) if pack else None
+    if count and count > 1:
+        return {"price": float(Decimal(str(listed)) / count), "price_basis": "pack",
+                "pack_qty": count, "pack_price": listed, "listed_price": listed}
+    if count == 1 or _EACH_BASIS_RE.match(text):
+        return {"price": listed, "price_basis": "unit", "listed_price": listed}
+    return {"price": None, "price_basis": "unknown", "listed_price": listed}
 
 
 def _stock(value: Any) -> int | None:
@@ -484,6 +519,9 @@ class RetailAdapter:
     challenge_markers: tuple[str, ...] = ()
     no_results_markers: tuple[str, ...] = ()
     currency: str | None = None
+    #: Sells in packs as well as singly: a price counts as per piece only when the page
+    #: says so (:func:`priced`), and a pack price is divided by its stated size.
+    pack_prices: bool = False
 
     # --- search -------------------------------------------------------------
 
@@ -545,6 +583,8 @@ class RetailAdapter:
         fields = {"site", "title", "url", "kind", "sku", "mpn", "manufacturer", "brand",
                   "price", "currency", "stock", "material", "thumbnail", "image", "model",
                   "model_formats", "model_available", "license"}
+        if self.pack_prices and "price_basis" not in hit:
+            hit = {**hit, **self._unstated_basis(hit.get("price"), str(hit.get("title") or ""))}
         return make_hit(
             self.key, title=_strip_tags(str(hit.get("title") or "")), url=url, kind=kind,
             sku=hit.get("sku"), mpn=hit.get("mpn"), manufacturer=hit.get("manufacturer") or hit.get("brand"),
@@ -554,6 +594,29 @@ class RetailAdapter:
             model_formats=hit.get("model_formats") or model.get("formats"),
             model_available=hit.get("model_available", model.get("available")),
             license=hit.get("license"), extra={key: value for key, value in hit.items() if key not in fields})
+
+    @staticmethod
+    def _unstated_basis(value: Any, title: str) -> dict:
+        """A price shown without "/ each" or a pack size: per pack only if the title names one."""
+        count = pack_qty(title)
+        return priced(value, f"per pack of {count}" if count else "")
+
+    _PACK_SPEC_KEYS = ("package_quantity", "package_qty", "pkg_qty", "pack_quantity",
+                       "pack_qty", "quantity_per_package", "pack_size", "package_size")
+
+    def _acquired_offer(self, result: dict, product: dict, spec: dict) -> dict:
+        """Price fields for an acquired product page of a :attr:`pack_prices` site."""
+        fields = ("price", "price_basis", "pack_qty", "pack_price", "listed_price")
+        listed = _price(product.get("price"))
+        if listed is None:
+            return {key: result[key] for key in fields if key in result}
+        for key in self._PACK_SPEC_KEYS:
+            count = _stock(spec.get(key))
+            if count:
+                return priced(listed, f"per pack of {count}")
+        if result.get("price_basis") in ("unit", "pack") and _price(result.get("listed_price")) == listed:
+            return {key: result[key] for key in fields if key in result}
+        return self._unstated_basis(listed, str(product.get("title") or result.get("title") or ""))
 
     # --- acquire ------------------------------------------------------------
 
@@ -623,6 +686,7 @@ class RetailAdapter:
 
         return provenance_envelope(
             source_url=url,
+            fetched_ts=page.get("fetched_ts"),
             session_profile_used=page.get("session_profile_used", self.key),
             license_note=self.license_note,
             artifact_path=datasheet_path,
@@ -630,7 +694,8 @@ class RetailAdapter:
             format="pdf",
             title=result.get("title") or product.get("title"),
             sku=product.get("sku") or result.get("sku"),
-            price=product.get("price") or result.get("price"),
+            **(self._acquired_offer(result, product, spec) if self.pack_prices else
+               {"price": product.get("price") or result.get("price")}),
             currency=product.get("currency") or result.get("currency"),
             availability=product.get("availability"),
             brand=product.get("brand"),
