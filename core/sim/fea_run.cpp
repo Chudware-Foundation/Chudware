@@ -4404,7 +4404,6 @@ static nlohmann::json fea_run_static_impl(
             std::string iterative_why;
             if (!chudware::governor::admit(iterative_peak, "static FEA solve (ICCG)",
                                            iterative_why)) {
-                // Storage scales with the node count, which goes as size^-3.
                 const double budget =
                     static_cast<double>(chudware::governor::budget_bytes());
                 const double room = budget - static_cast<double>(resident);
@@ -4414,15 +4413,16 @@ static nlohmann::json fea_run_static_impl(
                 if (room > 0.0 && size_mm > 0.0) {
                     // The finer of the two sizes that fit: ICCG's storage goes with
                     // the node count, the direct factor with the calibrated element
-                    // limit. Element and node counts both go as size^-3.
+                    // limit. Counts go as size^-3 on solids but only size^-2 on thin
+                    // walls, whose thickness keeps its layers; size^-2 fits both.
                     double coarser =
-                        1.1 * size_mm * std::cbrt(static_cast<double>(storage) / room);
+                        1.1 * size_mm * std::sqrt(static_cast<double>(storage) / room);
                     const uint64_t direct_limit = chudware::governor::fea_element_limit(
                         chudware::governor::budget_bytes(), nodes_per_elem, 3);
                     if (direct_limit > 0)
                         coarser = std::min(
                             coarser, 1.1 * size_mm *
-                                         std::cbrt(static_cast<double>(n_elems_est) /
+                                         std::sqrt(static_cast<double>(n_elems_est) /
                                                    static_cast<double>(direct_limit)));
                     char buf[160];
                     std::snprintf(buf, sizeof buf,
@@ -4438,7 +4438,8 @@ static nlohmann::json fea_run_static_impl(
             mesh_quality.governor["solver_fallback"] = "iccg";
             {
                 // ICCG cannot promise convergence; if it fails, say why it was used
-                // and which mesh the direct solver would take instead.
+                // and which mesh the direct solver would take instead (counts taken
+                // as size^-2, which also holds for thin walls).
                 fallback_failure_advice =
                     " ICCG was used because the direct factorization needs more memory "
                     "than the budget allows.";
@@ -4448,7 +4449,7 @@ static nlohmann::json fea_run_static_impl(
                     chudware::governor::budget_bytes(), nodes_per_elem, 3);
                 if (direct_limit > 0 && size_mm > 0.0) {
                     const double coarser =
-                        1.1 * size_mm * std::cbrt(static_cast<double>(n_elems_est) /
+                        1.1 * size_mm * std::sqrt(static_cast<double>(n_elems_est) /
                                                   static_cast<double>(direct_limit));
                     char buf[160];
                     std::snprintf(buf, sizeof buf,

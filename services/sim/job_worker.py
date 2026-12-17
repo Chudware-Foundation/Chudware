@@ -189,7 +189,19 @@ class _Progress:
                 self.emit({})
 
 
+def _make_disposable() -> None:
+    """Offer this solver to the OOM killer first. A solve that outgrows the memory limit
+    then costs the job, which the registry reports as such, never the worker running the
+    agent's turn. Raising one's own score needs no privilege."""
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
+            handle.write("1000")
+    except OSError:
+        pass  # not Linux, or /proc refuses: the solve still runs
+
+
 def main(argv: list) -> int:
+    _make_disposable()
     if len(argv) < 2:
         print("usage: python -m services.sim.job_worker <job_id>", file=sys.stderr)
         return 2
