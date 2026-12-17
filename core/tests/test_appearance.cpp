@@ -35,6 +35,7 @@
 #include "doc/assembly.h"
 #include "aicm_loader.h"  // host loader (host/src/render on the include path)
 #include "geom/aicm.h"
+#include "geom/dress.h"
 #include "environment_test_support.h"
 
 using json = nlohmann::json;
@@ -923,6 +924,31 @@ TEST_CASE("fillet correction is one undoable literal edit with matching saved ge
     CHECK(exact_doc_volume(reopened.at("doc_id").get<std::string>()) ==
           Approx(rounded_box_volume(24, effective)).epsilon(1e-4));
     REQUIRE(doc_close(reopened.at("doc_id")));
+}
+
+// A fillet search that the wall-clock safety stop interrupts must fail the feature. Before,
+// a busy machine returned a smaller radius that was written into the authored dimension and
+// the saved build, as if the request did not fit.
+TEST_CASE("a fillet correction stopped by its safety limit fails instead of rewriting the radius") {
+    using namespace chudware::doc;
+    const std::string id = make_box_doc();
+    const json before = doc_tree(id);
+    geom::set_fillet_safety_limit(std::chrono::milliseconds(1));
+    const json stopped = add_vertical_fillet(id, {{"value", 100.0}, {"expr", nullptr}});
+    geom::set_fillet_safety_limit(std::chrono::milliseconds(0));
+    INFO(stopped.dump());
+    REQUIRE(stopped.contains("rejected_tree"));
+    const auto& status = stopped.at("rebuild").at("feature_status").back();
+    CHECK_FALSE(status.at("ok").get<bool>());
+    CHECK(status.at("error").get<std::string>().find("fillet search stopped") != std::string::npos);
+    CHECK(doc_tree(id) == before);
+    CHECK(exact_doc_volume(id) == Approx(40.0 * 24.0 * 12.0));
+
+    // The same request on the default limit is the ordinary correction.
+    const json corrected = add_vertical_fillet(id, {{"value", 100.0}, {"expr", nullptr}});
+    REQUIRE_FALSE(corrected.contains("rejected_tree"));
+    const std::string fid = corrected.at("id_map").at("$0");
+    CHECK(fillet_status(corrected, fid).at("adjustment") == "upper");
 }
 
 TEST_CASE("fillet expression keeps its input while effective state follows geometry and equations") {

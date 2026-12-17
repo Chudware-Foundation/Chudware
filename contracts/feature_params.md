@@ -1117,3 +1117,24 @@ Amends "Explicit queries and selectors":
   be rounded selects the latter; `data.fillet.seams_left_out` counts the others. So "the vertical
   edges" of a drilled block are its corners, not the seams of its holes. A query that matches only
   seams, and a selector naming one, still fail.
+
+## `fillet` — deterministic search (append-only, 2026-12-16)
+
+Supersedes the elapsed-time rules of the fillet correction search above ("a 30-second elapsed
+budget", "limited to the smaller of five seconds and the remaining budget", and a run-off or
+swept build's quarter of the budget):
+
+- The search is bounded by work only: at most 72 probes, with the unchanged request, run-off
+  and swept builds tried first in a fixed order. The same body, selection and radii give the
+  same result, effective radius and probe count on any machine and under any load.
+- A wall-clock safety stop (120 s per search) remains for pathological input. When it stops a
+  search, or a probe or its validation does not finish in time, the fillet fails as
+  `timed_out` with no shape. It never returns an earlier candidate or a smaller radius, and a
+  run-off or swept build that runs out of time ends the search instead of letting the radius
+  correction continue. Reaching the probe limit after a verified candidate still returns that
+  candidate with a conservative `tolerance_mm`.
+- A run-off or swept build whose worker crashes, or could not start or answer, ends the search
+  with `isolation_failed`, as any other probe does. Such a crash can come from the machine
+  (memory, a killed process) rather than the geometry, so it is not read as "this way of
+  building the blend fails" and followed by a radius correction.
+- A best-effort chamfer whose build runs out of time fails instead of dropping edges.

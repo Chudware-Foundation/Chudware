@@ -530,3 +530,20 @@ assembly's folder with POSIX separators whenever the two share a folder
 save. Only a source on another drive, or one whose sole common ancestor is the filesystem
 root, is stored absolute. Rows written with an absolute path by an older engine do not
 match and the assembly display is rebuilt once.
+
+## 30. Deterministic fillet geometry cache epoch
+
+The native geometry key is `chudware-geomcache/34` plus the OCCT `major.minor` (§29); the
+container remains `aicad.step+/1`. Epoch numbers 23 to 33 are reserved for other geometry
+changes in flight and may be renumbered when they land; an epoch number orders nothing but
+the key's identity.
+
+Before this epoch the fillet correction search ran against wall-clock deadlines
+([feature_params.md](feature_params.md#fillet--deterministic-search-append-only-2026-12-16)):
+on a loaded or slower machine a run-off or swept build could run out of time, and the search
+then returned a smaller corrected radius as if the request did not fit. Such a build-state
+cache holds that degraded geometry and its compiler-authorized fillet correction, which a warm
+reopen restores into the source tree (§23). Older engine keys are therefore cache misses
+(`engine_key`), including display, B-rep, incremental checkpoints and component reuse, and
+rebuild from the authored document under §24. A literal radius that an explicit save already
+committed is authored input and is not changed by this epoch.

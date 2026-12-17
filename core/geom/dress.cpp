@@ -185,7 +185,7 @@ bool is_blendable_edge(const TopoDS_Edge& edge,
 }
 
 // An isolated legacy blend probe (chamfers and best-effort edge dropping) has at
-// most five seconds. Fillet probes are bounded by their search budget instead.
+// most five seconds. Fillet probes run until the fillet search's safety limit instead.
 constexpr std::chrono::seconds kBlendTimeout{5};
 
 // Unique blendable edges of `shape`, optionally filtered to those parallel to `dir`.
@@ -243,9 +243,13 @@ TopoDS_Shape blend_drop_failing(
     if (good.empty()) return TopoDS_Shape();
     const double source_tolerance = max_tolerance(shape);
 
+    // A build that ran out of time says nothing about its edges: rather than drop edges by
+    // how busy the machine is, the whole blend fails.
+    bool timed_out = false;
     // `prov` (non-null only for the build whose shape is RETURNED) receives the blend's face/
     // edge provenance for owner attribution; bisect probes skip it.
     auto build = [&](const std::vector<TopoDS_Edge>& edges, std::string* prov) -> TopoDS_Shape {
+        if (timed_out) return TopoDS_Shape();
         auto result = chudware::util::isolate_shape_build([&]() -> TopoDS_Shape {
             try {
                 Builder mk(shape);
@@ -263,6 +267,7 @@ TopoDS_Shape blend_drop_failing(
                 return {};
             }
         }, kBlendTimeout, prov);
+        if (result.failure == chudware::util::ShapeBuildFailure::timed_out) timed_out = true;
         return result.ok ? result.shape : TopoDS_Shape();
     };
     const bool recording = op_history_recording();
@@ -274,6 +279,7 @@ TopoDS_Shape blend_drop_failing(
 
     TopoDS_Shape all = build(good, recording ? &prov : nullptr);
     if (!all.IsNull()) return finish(all);
+    if (timed_out) return TopoDS_Shape();
 
     if (sweep_profile) {
         TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
@@ -323,6 +329,8 @@ TopoDS_Shape blend_drop_failing(
                 }
             }, kBlendTimeout, sidecar);
             if (result.ok && !result.shape.IsNull()) return finish(result.shape);
+            if (result.failure == chudware::util::ShapeBuildFailure::timed_out)
+                return TopoDS_Shape();
         }
     }
 
@@ -355,6 +363,7 @@ TopoDS_Shape blend_drop_failing(
         return merged;
     };
     std::vector<TopoDS_Edge> accepted = select(good);
+    if (timed_out) return TopoDS_Shape();
     if (n_dropped) *n_dropped = (int)(good.size() - accepted.size());
     return accepted.empty() ? TopoDS_Shape()
                             : finish(build(accepted, recording ? &prov : nullptr));
@@ -935,8 +944,12 @@ ContactJoin join_contact_edges(const TopoDS_Shape& shape, double r,
 
 // The public geometry API is also used without the document compiler's more
 // detailed validator. In that case perform the same essential solid checks here.
+// A check that did not finish by `deadline` is reported through `timed_out`: it says
+// nothing about the candidate, so it must not reject it as a radius bound.
 std::string fillet_solid_rejection(const TopoDS_Shape& shape,
-                                    std::chrono::steady_clock::time_point deadline) {
+                                    std::chrono::steady_clock::time_point deadline,
+                                    bool& timed_out) {
+    timed_out = false;
     if (shape.IsNull() || !is_watertight(shape) || !BRepCheck_Analyzer(shape).IsValid())
         return "fillet result is not a valid closed solid";
     TopTools_IndexedMapOfShape solids, faces;
@@ -951,8 +964,10 @@ std::string fillet_solid_rejection(const TopoDS_Shape& shape,
     }
     for (int i = 1; i <= solids.Extent(); ++i) {
         const SelfCheckResult check = check_self_intersection(solids(i), deadline);
-        if (check.status == SelfCheckStatus::incomplete)
-            return "fillet self-intersection validation timed out";
+        if (check.status == SelfCheckStatus::incomplete) {
+            timed_out = true;
+            return "fillet self-intersection validation did not finish within the safety limit";
+        }
         if (check.status == SelfCheckStatus::failed)
             return "fillet self-intersection validation failed: " + check.error;
         if (check.status == SelfCheckStatus::interfering)
@@ -1857,7 +1872,7 @@ FilletProbe fillet_probe(const TopoDS_Shape& shape,
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
         deadline - std::chrono::steady_clock::now());
     if (remaining.count() <= 0)
-        return {{}, FilletFailure::budget_exhausted, "fillet search time budget exhausted", {}};
+        return {{}, FilletFailure::timed_out, "fillet search reached its safety time limit", {}};
     const auto timeout = remaining;
     auto build = [&]() -> TopoDS_Shape {
         OpHistoryScope probe_history(recording);
@@ -2163,15 +2178,18 @@ FilletProbe fillet_probe(const TopoDS_Shape& shape,
             } else if (validate.policy == FilletValidationPolicy::document_solid) {
                 return fail(FilletFailure::isolation_failed, "document fillet validation is unavailable");
             } else {
-                validation.reason = fillet_solid_rejection(current, deadline);
-                if (!validation.reason.empty()) validation.status = FilletValidationStatus::rejected;
+                bool unfinished = false;
+                validation.reason = fillet_solid_rejection(current, deadline, unfinished);
+                if (!validation.reason.empty())
+                    validation.status = unfinished ? FilletValidationStatus::timed_out
+                                                   : FilletValidationStatus::rejected;
             }
-            if (validation.status == FilletValidationStatus::timed_out ||
-                std::chrono::steady_clock::now() >= deadline)
+            // A validation that finished is the answer however long it took; one that ran out
+            // of time is no answer at all.
+            if (validation.status == FilletValidationStatus::timed_out)
                 return fail(FilletFailure::timed_out,
-                            validation.status == FilletValidationStatus::timed_out &&
-                                    !validation.reason.empty()
-                                ? validation.reason : "fillet validation exceeded its time budget");
+                            validation.reason.empty() ? "fillet validation did not finish in time"
+                                                      : validation.reason);
             if (validation.status == FilletValidationStatus::rejected)
                 return fail(FilletFailure::invalid_geometry,
                             validation.reason.empty() ? "fillet result failed geometric validation"
@@ -2233,8 +2251,12 @@ FilletProbe fillet_probe(const TopoDS_Shape& shape,
     return {std::move(built.shape), FilletFailure::none, {}, sidecar.substr(2)};
 }
 
+// The search is bounded by its probe count. The wall-clock limit is only a safety stop for
+// pathological input, far above any ordinary search even on a loaded machine; when it
+// fires the fillet fails, so elapsed time never selects a radius.
 constexpr int kFilletMaxProbes = 72;
-constexpr std::chrono::seconds kFilletSearchBudget{30};
+constexpr std::chrono::milliseconds kFilletSafetyLimit{120000};
+std::atomic<long long> g_fillet_safety_ms{0};  // nonzero: a test's override
 // Largest lower bound on a downward radius correction (see clamp_floor).
 constexpr double kFilletMinCorrected = 0.05;
 
@@ -2252,7 +2274,8 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
         return result;
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + kFilletSearchBudget;
+    const auto safety_limit = fillet_safety_limit();
+    const auto deadline = std::chrono::steady_clock::now() + safety_limit;
     FilletSelection selection;
     try {
         result.failure = classify_fillet_selection(shape, edges, requested2.has_value(),
@@ -2340,37 +2363,39 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
     std::array<ObservedUpper, 2> upper;
     std::array<double, kFilletMaxProbes> constant_failures;
     int constant_failure_count = 0;
+    // The safety stop fails the whole search: what it interrupted says nothing about the
+    // geometry, and any result chosen after it would depend on how fast this machine is.
+    const auto stop_for_time = [&](const std::string& what) {
+        terminal = true;
+        result.failure = FilletFailure::timed_out;
+        result.reason = budget_reason(what);
+        return false;
+    };
+    const auto limit_ms = safety_limit.count();
+    const std::string limit_text = limit_ms % 1000 == 0 ? std::to_string(limit_ms / 1000) + " s"
+                                                        : std::to_string(limit_ms) + " ms";
     auto attempt = [&](double r1, double r2, int runoff = 0, int sweep = 0) {
-        if (result.probes >= kFilletMaxProbes || std::chrono::steady_clock::now() >= deadline) {
+        if (result.probes >= kFilletMaxProbes) {
             terminal = true;
             result.failure = FilletFailure::budget_exhausted;
-            result.reason = budget_reason(result.probes >= kFilletMaxProbes
-                ? "fillet search reached its probe limit"
-                : "fillet search used its " + std::to_string(kFilletSearchBudget.count()) +
-                      " s budget");
+            result.reason = budget_reason("fillet search reached its probe limit");
             return false;
         }
+        if (std::chrono::steady_clock::now() >= deadline)
+            return stop_for_time("fillet search stopped at its " + limit_text + " safety time limit");
         last_required = {0.0, 0.0};
         ++result.probes;
-        // A run-off or swept build is an extra attempt, not the search: it may use a quarter
-        // of the budget, so a slow one cannot starve the radius search that follows.
-        const auto limit = runoff || sweep
-            ? std::min(deadline, std::chrono::steady_clock::now() + kFilletSearchBudget / 4)
-            : deadline;
         FilletProbe probe;
         try {
             if (isolated) {
-                // A probe may use the whole remaining budget: one real build plus
-                // full-solid validation of a large spline body can take well over
-                // five seconds, and a per-probe cap made such features fail or
-                // succeed with machine load. An isolated probe is still killed at
-                // the search deadline.
-                const auto probe_deadline = limit;
+                // A probe may run until the safety stop: one real build plus full-solid
+                // validation of a large spline body can take well over five seconds, and a
+                // per-probe cap made such features fail or succeed with machine load.
                 if (!worker) worker.emplace(shape, worker_edges);
                 probe = fillet_probe(shape, edges, selection, r1,
                                      requested2 ? std::optional<double>(r2) : std::nullopt,
-                                     requested2 && requested != *requested2, validate, limit,
-                                     &*worker, probe_deadline, runoff, sweep);
+                                     requested2 && requested != *requested2, validate, deadline,
+                                     &*worker, deadline, runoff, sweep);
             } else {
                 // Unlike an expendable worker, an explicitly in-process build
                 // shares its input with the caller and later radius probes.
@@ -2393,8 +2418,8 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
                     throw std::runtime_error("invalid copied selection");
                 probe = fillet_probe(copied_shape, copied_edges, copied_selection, r1,
                                      requested2 ? std::optional<double>(r2) : std::nullopt,
-                                     requested2 && requested != *requested2, validate, limit,
-                                     nullptr, limit, runoff, sweep);
+                                     requested2 && requested != *requested2, validate, deadline,
+                                     nullptr, deadline, runoff, sweep);
             }
         } catch (...) {
             probe = {{}, FilletFailure::isolation_failed, "could not prepare fillet probe input", {}};
@@ -2406,20 +2431,16 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
             have_best = true;
             return true;
         }
-        if (probe.failure == FilletFailure::timed_out &&
-            std::chrono::steady_clock::now() >= deadline) {
-            // The search deadline stopped this probe; the build itself was not
-            // shown to hang.
-            probe.failure = FilletFailure::budget_exhausted;
-            probe.reason = budget_reason(
-                "fillet search used its " + std::to_string(kFilletSearchBudget.count()) +
-                " s budget while building " + mm(r1) + " mm");
-        }
-        if ((runoff || sweep) && !(probe.failure == FilletFailure::budget_exhausted &&
-                                   std::chrono::steady_clock::now() >= deadline)) {
+        if (probe.failure == FilletFailure::timed_out)
+            return stop_for_time("fillet search stopped because the build at " + mm(r1) +
+                                 " mm did not finish in time (" + probe.reason + ")");
+        if ((runoff || sweep) && probe.failure != FilletFailure::isolation_failed) {
             // A failed run-off or swept blend only says the blend could not be built that
             // way; the radius search that follows is unchanged, so no search state is
-            // touched. Even a crash or timeout of this extra build must not end the search.
+            // touched. A crash or a worker that could not run ends the search, as for any
+            // other probe: a crash can come from the machine (memory, a killed process)
+            // rather than the geometry, and correcting the radius after it would make the
+            // result depend on that.
             if (probe.failure != FilletFailure::unsupported_topology)
                 (runoff ? runoff_reason : sweep_reason) = std::move(probe.reason);
             return false;
@@ -2432,9 +2453,7 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
             last_failure == FilletFailure::unsupported_precision ||
             last_failure == FilletFailure::invalid_selection ||
             last_failure == FilletFailure::invalid_input ||
-            last_failure == FilletFailure::isolation_failed ||
-            last_failure == FilletFailure::timed_out ||
-            last_failure == FilletFailure::budget_exhausted) {
+            last_failure == FilletFailure::isolation_failed) {
             terminal = true;
             result.failure = last_failure;
             result.reason = last_reason;
@@ -2462,9 +2481,8 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
                 result.reason += "; at the requested " + mm(requested) + " mm: " + requested_reason;
             return result;
         }
-        if (terminal && (result.failure == FilletFailure::timed_out ||
-                         result.failure == FilletFailure::budget_exhausted)) {
-            // The interrupted probe is not a radius bound. Report a conservative
+        if (terminal && result.failure == FilletFailure::budget_exhausted) {
+            // The probe limit cut the refinement short. Report a conservative
             // resolution rather than implying the refinement reached its target.
             const auto distance = [](double a, double b) {
                 const double half = std::abs(a * 0.5 - b * 0.5);
@@ -2874,12 +2892,22 @@ FilletResult fillet_selected(const TopoDS_Shape& shape, double requested,
             if (!terminal && best1 != before_first) refine(true, *requested2);
         }
     }
-    if (terminal && (result.failure != FilletFailure::timed_out &&
-                     result.failure != FilletFailure::budget_exhausted)) return result;
+    // Only the probe limit, which every machine reaches at the same probe, may end the
+    // refinement with the best candidate so far; the safety stop fails the fillet.
+    if (terminal && result.failure != FilletFailure::budget_exhausted) return result;
     return finish();
 }
 
 }  // namespace
+
+std::chrono::milliseconds fillet_safety_limit() {
+    const long long ms = g_fillet_safety_ms.load(std::memory_order_relaxed);
+    return ms > 0 ? std::chrono::milliseconds(ms) : kFilletSafetyLimit;
+}
+
+void set_fillet_safety_limit(std::chrono::milliseconds limit) {
+    g_fillet_safety_ms.store(std::max<long long>(0, limit.count()), std::memory_order_relaxed);
+}
 
 int fillet_worker_main(int argc, char** argv, FilletValidationFn document_validate) {
     using chudware::util::FilletWorkerParameters;
