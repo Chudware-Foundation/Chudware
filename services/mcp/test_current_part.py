@@ -40,7 +40,14 @@ def open_docs(monkeypatch):
     monkeypatch.setitem(cad_common._CUR, "doc_id", None)
     monkeypatch.setattr(cad_common, "_PROCESS_DOCS", set())
     monkeypatch.setattr(cad_common, "_TOUCHED_DOCS", {})
-    return docs
+    # _doc() leaves the last lookup for the next write. Never let a fake GUI
+    # row override a later test's engine response for the same document id.
+    rows = cad_common.cb._DOC_RESOLUTION_ROWS
+    token = rows.set({})
+    try:
+        yield docs
+    finally:
+        rows.reset(token)
 
 
 def test_current_part_survives_other_clients_documents(open_docs):
