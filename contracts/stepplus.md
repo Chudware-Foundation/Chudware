@@ -564,3 +564,9 @@ The geometry key is `chudware-geomcache/26` with the OCCT version from §29.
 Earlier builds could cache a valid solid with a missing equation-driven
 cutout. An engine key mismatch rebuilds the original expressions and
 profile from the document. The saved sketch needs no schema migration.
+
+## 34. Loft section contours (additive)
+
+The geometry key is `chudware-geomcache/27` with the OCCT version from §29.
+Older caches can contain a loft through the first loop of each sketch with
+every bore filled. A cache miss rebuilds the saved sections under §17.
