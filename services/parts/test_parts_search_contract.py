@@ -591,6 +591,33 @@ def test_catalog_tier_floor_stock_currency_and_ambiguity():
     assert catalog_price(rec, 25)["price"] is None
 
 
+def test_pack_prices_and_price_age_reach_the_details_panel():
+    import time
+    from services.parts.pricing import PRICE_STALE_S, catalog_price
+    old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 86400))
+    pack = {"price": 0.1983, "currency": "USD", "price_basis": "pack", "pack_qty": 100,
+            "pack_price": 19.83, "listed_price": 19.83, "fetched_ts": old}
+    rec = {"part_id": "catalog:fastenal::https://www.fastenal.com/product/details/1",
+           "source": "live", "sourcing": [pack]}
+    offer = catalog_price(rec, 100)
+    assert (offer["ext_price"], offer["packs"], offer["price_stale"]) == (19.83, 1, True)
+    assert catalog_price(rec, 101)["ext_price"] == 39.66
+    item = gui_rpc._record_to_item(rec)
+    assert item["price"] == 0.1983 and item["unit"] == "ea"
+    assert "Sold in packs of 100: $19.83 per pack ($0.1983 each)." in item["description"]
+    assert "3 days ago. It may have changed." in item["description"]
+    # A recent price shows when it was read without the warning; vendor parts store epochs.
+    pack["fetched_ts"] = time.time() - 60
+    offer = catalog_price(rec)
+    assert offer["price_stale"] is False and offer["price_age_s"] < PRICE_STALE_S
+    assert "may have changed" not in gui_rpc._record_to_item(rec)["description"]
+    # A figure whose basis is unknown is shown, but has no unit price or total.
+    rec["sourcing"] = [{"price": None, "currency": "USD", "price_basis": "unknown", "listed_price": 4.1}]
+    assert catalog_price(rec, 5)["ext_price"] is None
+    item = gui_rpc._record_to_item(rec)
+    assert item["price"] == 0
+    assert item["description"].startswith("Listed at $4.10, not stated as per piece or per pack.")
+
 def test_stock_without_a_price_and_malformed_price_ladder():
     from services.parts.pricing import catalog_price
 
