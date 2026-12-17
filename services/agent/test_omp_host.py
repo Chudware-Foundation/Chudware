@@ -483,6 +483,27 @@ def test_byok_process_isolated_and_live_session_rejects_credential_switch(
     host.shutdown()
 
 
+def test_byok_child_env_keeps_the_os_essentials_and_no_inherited_config(tmp_path, monkeypatch):
+    """A BYOK child sees no inherited config, but keeps what the OS needs to start it:
+    omp (Bun) exits at startup on Windows without SYSTEMROOT and a profile folder."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "operator-secret")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "/operator/agent")
+    tempdir, _, env = omp_host_module._credential_client_scope(
+        {"byok_provider": "openai", "byok_tenant": "t", "byok_key": "sk-t"}, str(tmp_path), None)
+    try:
+        home = Path(tempdir.name)
+        assert env["OPENAI_API_KEY"] == "sk-t" and env["ANTHROPIC_API_KEY"] == ""
+        assert env["PI_CODING_AGENT_DIR"].startswith(str(home))
+        assert env.get("PATH") == os.environ.get("PATH")
+        if os.name == "nt":
+            for name in ("SYSTEMROOT", "WINDIR", "COMSPEC"):
+                assert env[name] == os.environ[name]
+            for name in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+                assert Path(env[name]).is_dir() and Path(env[name]).is_relative_to(home)
+    finally:
+        tempdir.cleanup()
+
+
 def test_reuses_one_live_client_per_session_and_isolates_other_sessions():
     factory = FakeFactory()
     host = OmpSessionHost(client_factory=factory)

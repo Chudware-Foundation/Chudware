@@ -58,6 +58,9 @@ h2 { font-size: 1.3rem; font-weight: 640; }
 .error { color: var(--danger); }
 .panel > .conflict { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
 .panel > .error { margin-top: .9rem; }
+.link-box { display: grid; gap: .5rem; width: 100%; color: var(--muted); font-size: .9rem; }
+.link-box .buttons { flex-wrap: nowrap; }
+.link-box input { flex: 1 1 auto; min-width: 0; padding: .6rem .75rem; border: 1px solid var(--line-hi); border-radius: var(--radius-sm); background: var(--bg-deep); color: var(--text); font: .85rem/1.4 var(--mono); }
 .load { margin-top: .9rem; color: var(--faint); font: .8rem/1.5 var(--mono); }
 .load:empty { display: none; }
 .buttons { display: flex; flex-wrap: wrap; gap: .6rem; }
