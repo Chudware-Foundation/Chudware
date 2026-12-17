@@ -13,6 +13,8 @@ WORKFLOW (schematic -> explicit handoff -> board -> fab):
   board_from_schematic(sch_doc_id)   pcb_engineer consumes the verified handoff
   ecad_autoroute() / ecad_fill_zones() / ecad_run_drc()  route, pour, rule check
   ecad_export('gerber') / ecad_to_3d()   fab outputs / STEP + boardphys sidecar (below)
+  render_part(doc_id=<board>)        SEE the board: top/bottom/3D-iso/copper image (no KiCad);
+                                     show it to the user instead of ASCII art
   BIAS: fix ERC errors before handoff; fix DRC errors before export.
 
 SIMULATION BACKENDS (ecad_simulate / ecad_tf, param backend=):
