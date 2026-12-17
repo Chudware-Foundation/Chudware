@@ -617,7 +617,7 @@ _HOSTD_READ_EXACT = frozenset({
     "config_list", "sim_study_list", "weld_cut_list", "sketch_health",
     "sketch3d_health", "sketch_probe", "drawing_get", "drawing_bom",
     "drawing_model_items", "drawing_render_png", "cam_describe", "cam_tree",
-    "cam_extract", "ecad_describe", "ecad_tree", "ecad_kicad_status",
+    "cam_extract", "cam_bend_plan", "ecad_describe", "ecad_tree", "ecad_kicad_status",
     "ecad_kicad_check", "ecad_footprints", "ecad_kicad_libraries", "ecad_symbols",
     "piping_route", "piping_edit", "piping_fitting_k",
     "harness_route", "harness_path_check",

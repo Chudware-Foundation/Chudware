@@ -903,6 +903,87 @@ def register_cam_tools(mcp: FastMCP) -> None:
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
+    # ------------------------------------------------------------------ sheet metal
+    @mcp.tool()
+    def cam_sheet_metal(process: str = "laser", etch_bends: bool = False, margin: float = 10.0,
+                        kerf: Optional[float] = None, new_job: bool = False,
+                        tolerance: float = 0.01, flat: Optional[dict] = None) -> str:
+        """Cut a SHEET-METAL part on a laser / plasma / waterjet (process=). Develops the
+        current part's flat pattern (its Flatten feature, or one developed from a copy of the
+        history; the part is not changed) into closed contours (outline CCW, holes CW, mm, flat
+        frame with the sheet on Z=0..thickness) plus bend lines with up/down, angle, inner
+        radius, allowance, deduction and k-factor, and adds a cutting setup to the current
+        CAM job (a new job when there is none or new_job=True): holes cut inside-compensated
+        first, then the outline outside-compensated, then an optional low-power bend-line etch
+        (etch_bends=True, needs a head with power control). `kerf` overrides the process
+        default. Pass `flat` (an aicad.sheet_flat/1 dict) instead of using the current part.
+        Then cam_generate -> cam_post. For the press brake call cam_bend_plan."""
+        try:
+            setup: dict = {"process": process, "margin": margin, "etch_bends": etch_bends}
+            if kerf is not None:
+                setup["kerf"] = kerf
+            if _CAM["doc_id"] and not new_job:
+                setup["cam_doc_id"] = _CAM["doc_id"]
+            if flat is not None:
+                r = {"flat": require_mapping(flat, "flat")}
+                r["setup"] = cb.call("cam_sheet_setup", {**setup, "flat": r["flat"]})
+            else:
+                doc = _CUR.get("doc_id")
+                if not doc:
+                    raise ValueError("No current part. Open or build a sheet-metal part, or pass flat=.")
+                r = cb.call("cam_sheet_metal_flat", {"doc_id": doc, "tolerance": tolerance,
+                                                     "setup": setup})
+                r = {"flat": r, "setup": r.pop("setup")}
+            out_setup = r["setup"]
+            _CAM["doc_id"] = out_setup.get("doc_id")
+            stats = _job_stats(out_setup.pop("tree", None))
+            if stats is not None:
+                out_setup["job_stats"] = stats
+            f = r["flat"]
+            r["changes"] = (f"{process} setup {out_setup.get('setup_id')} with "
+                            f"{len(out_setup.get('op_ids') or [])} cut operation(s) for a "
+                            f"{f.get('thickness')} mm blank with {len(f.get('holes') or [])} hole(s) "
+                            f"and {len(f.get('bends') or [])} bend line(s); CAM job "
+                            f"{out_setup.get('doc_id')}")
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_bend_plan(punch: Optional[dict] = None, die: Optional[dict] = None,
+                      press: Optional[dict] = None, uts_mpa: Optional[float] = None,
+                      min_flange_factor: Optional[float] = None,
+                      flat: Optional[dict] = None) -> str:
+        """Press-brake BEND PLAN for the current sheet-metal part (or an aicad.sheet_flat/1
+        `flat`): bend sequence (short flanges first, part flips minimized, each step checked
+        for flange collisions with the punch, punch holder, die and lower beam in 2D cross
+        section), per step the part orientation, back-gauge distance and direction, flange
+        lengths, air-bend force F = 1.33*UTS*L*T^2/V (kN and t), and `refused` bends with a
+        reason (flange shorter than min_flange_factor*V, acute angle beyond the tooling,
+        collision in every order, force above the press). punch={height, tip_angle_deg,
+        body_width, profile?}, die={v_opening, angle_deg, width, height, profile?} (V is
+        picked from 6..12 x thickness when omitted), press={max_force_kn, max_length,
+        backgauge_min, backgauge_max}. UTS comes from the part material; uts_mpa overrides."""
+        try:
+            params: dict = {}
+            for key, value in (("punch", punch), ("die", die), ("press", press)):
+                if value is not None:
+                    params[key] = require_mapping(value, key)
+            if uts_mpa is not None:
+                params["uts_mpa"] = uts_mpa
+            if min_flange_factor is not None:
+                params["min_flange_factor"] = min_flange_factor
+            if flat is not None:
+                params["flat"] = require_mapping(flat, "flat")
+            else:
+                doc = _CUR.get("doc_id")
+                if not doc:
+                    raise ValueError("No current part. Open or build a sheet-metal part, or pass flat=.")
+                params["doc_id"] = doc
+            return _dumps(cb.call("cam_bend_plan", params))
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
     # ------------------------------------------------------------------ generate / sim / post
     @mcp.tool()
     def cam_generate(setup_id: Optional[str] = None, op_id: Optional[str] = None) -> str:

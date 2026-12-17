@@ -9749,10 +9749,24 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         bls.push_back(json::array(
                             {json::array({seg[0].x(), seg[0].y(), seg[0].z()}),
                              json::array({seg[1].x(), seg[1].y(), seg[1].z()})}));
+                    // Per developed bend, the manufacturing data CAM needs (cam_sheet_metal_flat).
+                    json bends_out = json::array();
+                    for (std::size_t i = 0; i < fpat.bend_centres.size() && i < bends.size(); ++i) {
+                        const auto& c = fpat.bend_centres[i];
+                        const auto& b = bends[i];
+                        bends_out.push_back(
+                            {{"feature_id", b.feature_id}, {"angle_deg", b.angle},
+                             {"inner_radius", b.radius}, {"bend_allowance", std::abs(b.bend_allowance)},
+                             {"up", c.up},
+                             {"line", json::array({json::array({c.p0.x(), c.p0.y(), c.p0.z()}),
+                                                   json::array({c.p1.x(), c.p1.y(), c.p1.z()})})}});
+                    }
                     result.sheet_metal_flat[id] =
                         json{{"n_base", json::array({fpat.n_base.x(), fpat.n_base.y(),
                                                      fpat.n_base.z()})},
-                             {"bend_lines", bls}};
+                             {"bend_lines", bls},
+                             {"thickness", sheet->second.thickness},
+                             {"bends", bends_out}};
                 }
 
                 // A developed blank can be bent again, starting from its flat outline.

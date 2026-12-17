@@ -22,6 +22,9 @@
 #include <gp_Ax2.hxx>
 
 #include "cam/extract.h"
+#include "cam/operations.h"
+#include "cam/sheet_metal.h"
+#include "doc/session.h"
 
 using nlohmann::json;
 
@@ -159,4 +162,105 @@ TEST_CASE("cam extract: islands stay, steps and closed cavities are not pockets"
     CHECK(pockets[1]["z"].get<double>() == doctest::Approx(5));
     REQUIRE(pockets[1]["holes"].size() == 1);
     CHECK(extent(pockets[1]["holes"][0], 0) == doctest::Approx(12).epsilon(1e-2));
+}
+
+// ── sheet metal: a bent bracket to a cutting program and a bend plan ─────────
+namespace {
+
+double loop_area(const json& loop) {
+    double a = 0;
+    for (std::size_t i = 0, n = loop.size(); i < n; ++i)
+        a += loop[i][0].get<double>() * loop[(i + 1) % n][1].get<double>() -
+             loop[(i + 1) % n][0].get<double>() * loop[i][1].get<double>();
+    return a / 2;
+}
+
+json add(const char* type, json params, json refs = json::object()) {
+    return {{"op", "add_feature"},
+            {"feature", {{"type", type}, {"params", std::move(params)}, {"refs", std::move(refs)}}}};
+}
+
+}  // namespace
+
+TEST_CASE("cam sheet metal: a bent bracket develops to contours, bends and a bend plan") {
+    using namespace chudware;
+    const std::string id = doc::doc_new("part", "SheetBracket").at("doc_id");
+    json r = doc::doc_apply_ops(id, -1, json::array({
+        add("sketch", {{"entities", json::array({{{"type", "rectangle"}, {"center", {0, 0}},
+                                                  {"width", 60}, {"height", 40}}})}},
+            {{"plane", "plane.top"}}),
+        add("sm_base_flange", {{"thickness", 2.0}, {"default_bend_radius", 2.0}, {"k_factor", 0.45}},
+            {{"profile", "$0"}}),
+        add("cylinder", {{"radius", 3.0}, {"height", 10.0}, {"at", {0, 0, 1}}, {"mode", "cut"}})}),
+        false);
+    INFO(r["rebuild"]["feature_status"].dump());
+    for (const auto& st : r["rebuild"]["feature_status"]) REQUIRE(st["ok"].get<bool>());
+    r = doc::doc_apply_ops(id, -1, json::array({
+        add("sm_edge_flange", {{"length", 20.0}, {"angle", 90.0}},
+            {{"edge", {{"of", "edge"}, {"surf", "line"}, {"near", {0, 20, 2}}, {"count", 1}}}})}),
+        false);
+    INFO(r["rebuild"]["feature_status"].dump());
+    for (const auto& st : r["rebuild"]["feature_status"]) REQUIRE(st["ok"].get<bool>());
+
+    // No Flatten feature yet: the blank is developed from a copy of the history.
+    json flat = cam::cam_sheet_metal_flat_extract(id, json::object());
+    INFO(flat.dump().substr(0, 600));
+    REQUIRE_FALSE(flat.contains("error"));
+    CHECK(flat["auto_flattened"].get<bool>());
+    CHECK(flat["thickness"].get<double>() == doctest::Approx(2.0));
+    const double pi = std::acos(-1.0);
+    const double ba = pi / 2 * (2 + 0.45 * 2);
+    // 60 wide; 40 base - (R + T) setback + the allowance + 20 wall long. The flat frame's
+    // axes follow the base bend, so either extent may be the long one.
+    const double ex = extent(flat["outer"], 0), ey = extent(flat["outer"], 1);
+    CHECK(std::min(ex, ey) == doctest::Approx(60).epsilon(1e-3));
+    CHECK(std::max(ex, ey) == doctest::Approx(40 + 16 + ba).epsilon(1e-3));
+    CHECK(loop_area(flat["outer"]) > 0);
+    REQUIRE(flat["holes"].size() == 1);
+    CHECK(loop_area(flat["holes"][0]) == doctest::Approx(-pi * 9).epsilon(1e-2));
+    REQUIRE(flat["bends"].size() == 1);
+    const json& b = flat["bends"][0];
+    CHECK(b["angle_deg"].get<double>() == doctest::Approx(90));
+    CHECK(b["inner_radius"].get<double>() == doctest::Approx(2));
+    CHECK(b["bend_allowance"].get<double>() == doctest::Approx(ba));
+    // The bend line spans the 60 mm width across the long axis, half the allowance past the
+    // 36 mm of flat base on one side and the 20 mm wall on the other.
+    const int across = ex > ey ? 0 : 1;
+    const double a0 = b["line"][0][across].get<double>(), a1 = b["line"][1][across].get<double>();
+    CHECK(a0 == doctest::Approx(a1));
+    CHECK(std::fabs(b["line"][0][1 - across].get<double>() - b["line"][1][1 - across].get<double>()) ==
+          doctest::Approx(60));
+    const double near_edge = std::min(a0, std::max(ex, ey) - a0);
+    CHECK(near_edge == doctest::Approx(20 + ba / 2).epsilon(1e-3));
+    // The flange rises toward world +Z, so "up" agrees with the frame's Z axis.
+    CHECK((b["direction"] == "up") == (flat["frame"]["z_dir"][2].get<double>() > 0));
+
+    const auto blank = cam::sheet::FlatBlank::from_json(flat);
+    const json plan = cam::sheet::bend_plan(blank, json::object());
+    INFO(plan.dump().substr(0, 600));
+    CHECK(plan["ok"].get<bool>());
+    REQUIRE(plan["sequence"].size() == 1);
+    const cam::sheet::CutSetup cut = cam::sheet::cut_setup(blank, {});
+    cam::OpContext ctx;
+    ctx.machine = cut.setup.machine;
+    ctx.stock = cut.setup.stock;
+    ctx.tool = cut.head;
+    for (const auto& op : cut.setup.operations) CHECK(cam::generate(op, ctx).ok);
+
+    // With a Flatten feature in the history its own result is used.
+    r = doc::doc_apply_ops(id, -1, json::array({add("sm_flat_pattern", json::object())}), false);
+    for (const auto& st : r["rebuild"]["feature_status"]) REQUIRE(st["ok"].get<bool>());
+    const json again = cam::cam_sheet_metal_flat_extract(id, json::object());
+    REQUIRE_FALSE(again.contains("error"));
+    CHECK_FALSE(again["auto_flattened"].get<bool>());
+    CHECK(loop_area(again["outer"]) == doctest::Approx(loop_area(flat["outer"])).epsilon(1e-6));
+
+    const std::string plain = doc::doc_new("part", "NotSheet").at("doc_id");
+    doc::doc_apply_ops(plain, -1, json::array({add("box", {{"length", 10.0}, {"width", 10.0},
+                                                            {"height", 10.0}})}), false);
+    const json refused = cam::cam_sheet_metal_flat_extract(plain, json::object());
+    REQUIRE(refused.contains("error"));
+    CHECK(refused["error"].get<std::string>().find("sheet metal") != std::string::npos);
+    doc::doc_close(id);
+    doc::doc_close(plain);
 }

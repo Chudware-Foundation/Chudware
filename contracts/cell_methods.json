@@ -314,6 +314,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "cam_bend_plan": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "cam_close": {
     "cell": "allow",
     "right": "write",
@@ -405,6 +410,16 @@
     "scope": "workspace"
   },
   "cam_setup_sheet": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_sheet_metal_flat": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_sheet_setup": {
     "cell": "allow",
     "right": "write",
     "scope": "workspace"

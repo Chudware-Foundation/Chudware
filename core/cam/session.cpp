@@ -19,6 +19,7 @@
 #include "cam/model.h"
 #include "cam/operations.h"
 #include "cam/post.h"
+#include "cam/sheet_metal.h"
 #include "cam/stock_sim.h"
 #include "cam/audit.h"
 #include "cam/heightfield.h"
@@ -917,6 +918,89 @@ json cam_open(const std::string& path) {
     result["doc_id"] = doc_id;
     g_store.emplace(doc_id, std::move(s));
     return result;
+}
+
+json cam_sheet_setup(const json& params) {
+    sheet::FlatBlank blank;
+    sheet::CutOptions options;
+    std::string doc_id, name, setup_name, post;
+    try {
+        doc_id = params.value("cam_doc_id", std::string());
+        name = params.value("name", std::string("Sheet metal CAM"));
+        setup_name = params.value("setup_name", std::string());
+        post = params.value("post", std::string());
+        if (!params.contains("flat")) throw std::invalid_argument("flat is required");
+        blank = sheet::FlatBlank::from_json(params["flat"]);
+        const std::string process = params.value("process", std::string("laser"));
+        if (process == "laser") options.process = MachineKind::Laser;
+        else if (process == "plasma") options.process = MachineKind::Plasma;
+        else if (process == "waterjet") options.process = MachineKind::Waterjet;
+        else throw std::invalid_argument("process must be laser, plasma or waterjet");
+        options.margin = params.value("margin", options.margin);
+        if (!(options.margin >= 0)) throw std::invalid_argument("margin must be >= 0");
+        options.etch_bends = params.value("etch_bends", false);
+        if (params.contains("kerf")) {
+            options.kerf = params["kerf"].get<double>();
+            if (!(options.kerf >= 0)) throw std::invalid_argument("kerf must be >= 0");
+        }
+    } catch (const std::invalid_argument& e) {
+        throw OpError("invalid_op", std::string("cam_sheet_setup: ") + e.what());
+    } catch (const json::exception& e) {
+        throw OpError("invalid_op", std::string("cam_sheet_setup: ") + e.what());
+    }
+    sheet::CutSetup cut = sheet::cut_setup(blank, options);
+
+    std::lock_guard<std::mutex> lk(g_mtx);
+    const bool created = doc_id.empty();
+    if (created) {
+        CamSession fresh;
+        fresh.job.id = new_id("cam");
+        fresh.job.name = name;
+        doc_id = fresh.job.id;
+        g_store[doc_id] = std::move(fresh);
+    }
+    CamSession& s = must(doc_id);
+    if (!created) snapshot(s);
+    // Reuse a head of the same type; otherwise take the next free tool number.
+    int number = 0, highest = 0;
+    for (const auto& t : s.job.tools.tools) {
+        highest = std::max(highest, t.number);
+        if (!number && t.type == cut.head.type) number = t.number;
+    }
+    if (!number) {
+        number = highest + 1;
+        cut.head.number = number;
+        s.job.tools.tools.push_back(cut.head);
+    }
+    cut.setup.id = new_id("setup");
+    if (!setup_name.empty()) cut.setup.name = setup_name;
+    json op_ids = json::array();
+    for (auto& op : cut.setup.operations) {
+        op.id = new_id("op");
+        op.tool_number = number;
+        op_ids.push_back(op.id);
+    }
+    s.job.setups.push_back(cut.setup);
+    if (!post.empty()) s.job.post = post;
+    s.dirty = true;
+    s.revision += 1;
+    s.stale = true;
+    s.cache.clear();
+    s.generation_warnings.clear();
+    return json{{"doc_id", doc_id}, {"created", created}, {"revision", s.revision},
+                {"setup_id", cut.setup.id}, {"op_ids", op_ids}, {"tool_number", number},
+                {"tree", tree_of(s.job)}};
+}
+
+json cam_bend_plan(const json& params) {
+    try {
+        if (!params.contains("flat")) throw std::invalid_argument("flat is required");
+        return sheet::bend_plan(sheet::FlatBlank::from_json(params["flat"]), params);
+    } catch (const std::invalid_argument& e) {
+        throw OpError("invalid_op", std::string("cam_bend_plan: ") + e.what());
+    } catch (const json::exception& e) {
+        throw OpError("invalid_op", std::string("cam_bend_plan: ") + e.what());
+    }
 }
 
 bool force_release_cam_lock() {

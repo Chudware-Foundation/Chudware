@@ -707,6 +707,14 @@ nlohmann::json doc_export_file(const std::string& doc_id, const std::string& pat
 void doc_flat_export_snapshot(const std::string& doc_id, TopoDS_Shape& shape,
                               nlohmann::json& metadata);
 
+// Locked snapshot of the part's developed blank for CAM: the latest flat pattern when it
+// carries bend data, else a flat pattern developed from a copy of the history (the part
+// is not changed). `metadata` is the sm_flat_pattern side channel (n_base, thickness,
+// bends). Returns {auto_flattened, feature_id, material}. Throws OpError when the part
+// cannot be flattened.
+nlohmann::json doc_sheet_metal_flat_snapshot(const std::string& doc_id, TopoDS_Shape& shape,
+                                             nlohmann::json& metadata);
+
 // Count the triangles/vertices a mesh export of this document would produce at the given
 // tessellation quality, without writing a file. Returns {triangles, vertices, bodies}.
 // Used by the GUI export dialog's live estimate.
