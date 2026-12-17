@@ -83,6 +83,12 @@ count for `gate.sh`, matching the existing pytest worker count. The gate
 still runs one suite at a time. CTest can overlap independent tests within
 each suite and respects `RUN_SERIAL`.
 
+The native Windows job builds all core targets for the full CTest run.
+The suites job configures the same preset and lets `test_lite.py` build the
+selected `tests-<suite>` targets, engine DLL, hostd and shape build worker.
+It runs the same CTest labels and Python files without rebuilding unrelated
+test executables from the native job.
+
 Both Windows core CTest runs allow two tests at a time. CTest still runs
 `RUN_SERIAL` tests alone. The suites job also installs the same pytest-xdist
 and execnet versions as Linux. `test_lite.py` uses the two-worker limit for

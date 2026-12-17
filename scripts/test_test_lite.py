@@ -180,7 +180,7 @@ def test_windows_suite_builds_preset_runtime_and_runs_selected_labels(tmp_path, 
 
     monkeypatch.setattr(lite, 'run_command', run)
     assert lite.main(['--suite', 'sketch,infra']) == 0
-    assert calls[0] == ['ninja', '-C', build, 'tests-sketch', 'tests-infra',
+    assert calls[0] == ['ninja', '-C', build, '-k', '0', 'tests-sketch', 'tests-infra',
                         'chudware', 'chudware-hostd', 'chudware-shape-build-worker']
     assert calls[1] == ['ctest', '--test-dir', f'{build}/core', '-L',
                         '^(sketch|infra)$', '--output-on-failure']

@@ -1,12 +1,12 @@
-# Set up a hosted Windows runner and build the windows-occt core (no LTO): the service
+# Set up a hosted Windows runner and configure the windows-occt core (no LTO): the service
 # runtime (.venv-mcp, CHUDWARE_PYTHON), the MSVC x64 developer environment, Ninja,
 # ccache with the gate's compiler cache restored, the source junctions and the pinned
 # ONNX Runtime archive. The jobs of windows-gate.yml share it; run it after checkout.
 #
 # Only restores the compiler cache. On master the native job saves it under
 # windows-gate-ccache-<run id>.
-name: Build the Windows core
-description: Provision a hosted Windows runner and build build/windows-occt without LTO.
+name: Configure the Windows core
+description: Provision a hosted Windows runner and configure build/windows-occt without LTO.
 
 runs:
   using: composite
@@ -75,12 +75,8 @@ runs:
       with:
         build-dir: build/windows-occt
 
-    # Ninja finishes independent targets after a compiler failure (-k 0), so one
-    # log reports them all; the build still fails.
-    - name: Configure and build core (windows-occt, no LTO)
+    - name: Configure core (windows-occt, no LTO)
       shell: pwsh
       run: |
         cmake --preset windows-occt -DCHUDWARE_LTO=OFF
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        cmake --build --preset windows-occt -- -k 0
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
