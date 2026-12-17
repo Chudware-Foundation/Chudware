@@ -28,8 +28,10 @@ stranger.
   In the last `WARN_SECONDS` before a sleep the app shows a "Still there?" strip with
   Keep working and Download your work; after the sleep it shows a "workspace asleep" panel
   (saying why, from `note`) with a link to resume. Sleeping never deletes files.
-* **Workspaces.** Each visitor's `/work` and `/data` are a persistent directory on disk
-  (`<state dir>/workspaces/<sid>/`), bind-mounted into their container. The same cookie
+* **Workspaces.** Each visitor's `/work`, `/data` and `/state/actors` are a persistent
+  directory on disk (`<state dir>/workspaces/<sid>/{work,data,actors}`), bind-mounted into
+  their container. `/state/actors` is the agent's per-actor state: the conversation
+  transcripts a resumed chat continues, and bug reports saved under the actor's home. The same cookie
   resumes the same workspace in a fresh container, across sleeps, restarts and upgrades.
   Per-workspace cap 1 GiB (over it the workspace is slept, not deleted) and a 20 GiB total
   cap on brand-new workspaces (returning ones always reopen); see `config.example.env`.
@@ -178,7 +180,7 @@ sets failed.
 | `--security-opt systempaths=unconfined` | The nested bubblewrap actor sandbox mounts a fresh `/proc`; podman masks parent `/proc` paths and refuses (`bwrap: Can't mount proc on /proc`). |
 | `--security-opt label=disable` | Needed on this SELinux host for the same nested mount. **Tradeoff:** SELinux confinement of the container is off. Remaining boundaries: default seccomp profile (deliberately *not* relaxed, `seccomp=unconfined` did not help), the user namespace (container root and uid 10001 are unprivileged subuids), no capabilities, read-only root, no-new-privileges, the nested bwrap sandbox that runs all untrusted worker code, and the dedicated host user with its egress firewall. |
 | `--cpus 2 --memory 3500m --memory-swap 3500m --pids-limit 512` | Per-session ceiling; no swap. `--shm-size 256m`, `nofile 8192`, `core 0` as in compose. |
-| `--volume <workspace>/<sid>/{work,data}:/{work,data}:rw,nosuid,nodev,U`; `--tmpfs` on `/state` 1g, `/run` 64m, `/tmp` 512m, each `rw,nosuid,nodev,U,mode=0700` (`/tmp` 1777) | The visitor's saved files persist on disk across containers; caches/state stay throwaway. Sleeping is `podman rm -f` (the binds are the host's, untouched). `U` chowns the bind to the container's mapped uid (the image refuses a `/data` `/work` `/state` not owned by uid 10001 with mode 0700). tmpfs is charged to the memory limit, so a session filling it to the brim OOMs only itself. Containers adopted from before persistent workspaces keep the old all-tmpfs layout for that one run. |
+| `--volume <workspace>/<sid>/{work,data,actors}:/{work,data,state/actors}:rw,nosuid,nodev,U`; `--tmpfs` on `/state` 1g, `/run` 64m, `/tmp` 512m, each `rw,nosuid,nodev,U,mode=0700` (`/tmp` 1777) | The visitor's saved files and the agent's per-actor state (chat transcripts, bug reports) persist on disk across containers and count toward the workspace cap; engine caches and the rest of `/state` stay throwaway. Sleeping is `podman rm -f` (the binds are the host's, untouched). `U` chowns the bind to the container's mapped uid (the image refuses a `/data` `/work` `/state` not owned by uid 10001 with mode 0700). tmpfs is charged to the memory limit, so a session filling it to the brim OOMs only itself. Containers adopted from before persistent workspaces keep the old all-tmpfs layout for that one run. |
 | `--volume <session dir>/run:/run/chudware-demo:rw,nosuid,nodev,noexec` | The only host path in the container: the provider socket directory. |
 | `--network pasta` | The rootless default. Measured: host loopback services are **not** reachable, the public internet is, the LAN **is** (hence the firewall). |
 | `--publish 127.0.0.1:<port>:8300/tcp` | The inner gateway, on a free port in `PORT_BASE..` (loopback only). |
