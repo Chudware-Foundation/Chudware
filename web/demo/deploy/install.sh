@@ -134,7 +134,7 @@ user_systemctl enable chudware-demo.service
 if [[ $pull -eq 1 ]]; then
     tag=$(sed -n 's/^CHUDWARE_DEMO_IMAGE_TAG=//p' "$ENV_FILE" | tail -n 1)
     repo=$(sed -n 's/^CHUDWARE_DEMO_IMAGE_REPO=//p' "$ENV_FILE" | tail -n 1)
-    image="${repo:-ghcr.io/hunter-124/chudware-web}:${tag:-edge}"
+    image="${repo:-ghcr.io/chudware-foundation/chudware-web}:${tag:-edge}"
     step "pulling $image as $DEMO_USER (sessions never pull)"
     as_demo podman pull "$image"
 fi
