@@ -1486,6 +1486,11 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
                     with constraint handles remapped. Missing construction defaults to false.
                     Creation AND edit_feature replacements use the same entity/constraint
                     dialect normalizer; omitted edit fields keep their current values.
+                    A params.entities or params.constraints list REPLACES the whole list, so
+                    an edit_feature list that omits existing ids is refused (sketch_list_drop,
+                    naming them): change one item with sketch_add_constraint / sketch_set_dim
+                    / sketch_delete_constraint (or the sketch_*_entity ops), send the complete
+                    list, or add "replace": true to the op to rewrite the list on purpose.
                     params.constraints defaults to [] on creation only. refs.plane accepts
                     XY/XZ/YZ/top/front/right -> plane.top/plane.front/plane.right.
                     NEW sketches and sketch_add_entity batches finish with sketch_fully_define

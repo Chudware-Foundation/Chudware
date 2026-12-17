@@ -1202,3 +1202,13 @@ renewed `_mate_source_state`) into that ref's stored selector. A same-SID face t
 fails the plane, axis, radius or area test is not remapped: the mate is
 `unresolved`, its row carries `needs_review: true`, and `reason` states the old and
 new measure. Edges, other surfaces, missing or shared SIDs keep the earlier rules.
+
+## 40. Sketch list edits through `edit_feature` (append-only, 2026-12-17)
+
+`edit_feature` still patches `params` key by key, and a list value replaces the whole
+list. On a `sketch` feature, a `params.entities` or `params.constraints` value (a list,
+or `null`) that omits an existing item id is refused with `invalid_op`,
+`detail.reason: "sketch_list_drop"`, and a message naming the dropped ids. The op key
+`replace` (boolean, default `false`) opts in to the rewrite: with `replace: true` the
+list replaces the old one as before. A list that keeps every existing id (adding items,
+or changing items in place) needs no flag. Other feature types are unchanged.
