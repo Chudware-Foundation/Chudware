@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Train the micro-evaluator MLP ranker on synthetic candidates.
 
-Does NOT require the live engine — reads directly from corpora/gsl_dataset.
+Does NOT require the live engine — reads directly from testdata/corpora/gsl_dataset.
 Generates synthetic positive/negative candidates from labeled face groups,
 trains a binary cross-entropy MLP, and exports weights to ranker_weights.json.
 
@@ -227,7 +227,7 @@ def det_prec_at_1(records: list) -> float:
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--data", default="corpora/gsl_dataset")
+    p.add_argument("--data", default="testdata/corpora/gsl_dataset")
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--hidden", type=int, default=64)
     p.add_argument("--seed", type=int, default=42)

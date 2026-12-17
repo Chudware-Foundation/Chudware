@@ -2,7 +2,7 @@
 """Round-trip benchmark: Parts Library research → RevEng build → Parts Library store.
 
 Benchmark category ``roundtrip``. Drives MCP seams with a fixture datasheet
-(``corpora/reveng/bearing_spec.pdf`` — ISO 6205 bearing). Honest degradation when
+(``testdata/corpora/reveng/bearing_spec.pdf`` — ISO 6205 bearing). Honest degradation when
 backends (pdfplumber, dense mesh, engine) are unprovisioned: stages SKIP rather than
 crash, exit 0 with a report when no hard FAIL.
 
@@ -39,7 +39,7 @@ REPO = _repo_root()
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-FIXTURE_PDF = REPO / "corpora" / "reveng" / "bearing_spec.pdf"
+FIXTURE_PDF = REPO / "testdata" / "corpora" / "reveng" / "bearing_spec.pdf"
 EXPECTED = {"od_mm": 52.0, "id_mm": 25.0, "width_mm": 15.0, "mpn": "6205-2RS"}
 
 

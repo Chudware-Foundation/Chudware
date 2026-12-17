@@ -379,8 +379,12 @@ void Autosave::autoRestoreOrphans() {
 
         json opened, saved, closed;
         std::string err;
+        // Bound to its original path: an assembly snapshot's component references are
+        // relative to that file's folder when the snapshot lives outside the workspace.
         if (!core::cpp_core().call("doc_open", json{{"path", filePath},
-                                                   {"detach_path", true}, {"recovered", true}}, opened, err)) {
+                                                   {"detach_path", true}, {"recovered", true},
+                                                   {"recovery_original_path", target},
+                                                   {"recovery_base_stamp", base}}, opened, err)) {
             log().line("recovery: automatic restore open failed for %s: %s", filePath.c_str(), err.c_str());
             continue;
         }

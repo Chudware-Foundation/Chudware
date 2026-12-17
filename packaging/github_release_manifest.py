@@ -44,7 +44,7 @@ except ImportError:  # direct execution from packaging/
     from ci_sign import artifact_preimage, file_sha256, load_signing_key  # type: ignore[no-redef]
     from sign_release import SigningError, sign_request_with_key  # type: ignore[no-redef]
 
-DEFAULT_REPO = "Hunter-124/Chudware"
+DEFAULT_REPO = "Chudware-Foundation/Chudware"
 DEFAULT_KEY_ID = "release-ci-v1"
 PLATFORMS = ("linux", "windows", "macos")
 ARCHES = ("x86_64", "arm64")

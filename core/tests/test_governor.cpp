@@ -315,11 +315,14 @@ TEST_CASE("cgroup budget term counts anon usage, not page cache") {
 
     // (d) Siblings really do own almost the whole limit: the subtraction is an
     // estimate of a moving target, so it may not push the budget under the
-    // small-job floor — but it may not lift it above the kill line either.
+    // small-job floor — but the floor may not hand one job more than 60% of the
+    // kill line, which the siblings live in.
     const FakeCgroup squeezed("squeezed");
     squeezed.put("memory.max", "4294967296\n");  // 4 GiB
     squeezed.put("memory.stat", "anon 4187593113\nfile 0\nshmem 0\n");
-    CHECK(squeezed.budget() == std::min(base, std::min(floor_b, 4 * kGiB)));
+    const uint64_t squeezed_rescue =
+        std::min(floor_b, static_cast<uint64_t>(4.0 * static_cast<double>(kGiB) * 0.6));
+    CHECK(squeezed.budget() == std::min(base, squeezed_rescue));
 
     // (e) A limit below the floor is the one case with no rescue: a 256 MiB
     // container gets a 256 MiB budget, because crossing it is a SIGKILL.
@@ -347,6 +350,43 @@ TEST_CASE("cgroup budget term counts anon usage, not page cache") {
     chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_FRAC", nullptr);
     chudware::test::setOrUnsetEnvironment("CHUDWARE_HEADROOM_GB", nullptr);
 #endif
+}
+
+// The hosted cell's sandbox cannot read its cgroup; the launcher hands the
+// container's limit down as CHUDWARE_MEMORY_LIMIT_BYTES. A 3.5 GB container must
+// budget a job 60% of it (the daemon, worker and agent runtime live in the rest),
+// never the 3 GB small-job floor of the 32 GB host it runs on.
+TEST_CASE("inherited memory limit binds the budget where the cgroup is unreadable") {
+    const auto previous_probe = set_host_memory_probe(
+        +[] { return HostMem{32 * kGiB, 24 * kGiB}; });
+    struct Restore {
+        HostMemoryProbe previous;
+        ~Restore() {
+            set_host_memory_probe(previous);
+            chudware::test::setOrUnsetEnvironment("CHUDWARE_MEMORY_LIMIT_BYTES", nullptr);
+        }
+    } restore{previous_probe};
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", nullptr);
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEM_CAP_GB", nullptr);
+    const FakeCgroup none("inherited_only");  // no control files: nothing readable
+    const uint64_t open_budget = none.budget();
+
+    const uint64_t limit = 3500ull * 1024 * 1024;
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEMORY_LIMIT_BYTES",
+                                          std::to_string(limit).c_str());
+    const uint64_t got = none.budget();
+    CHECK(got == static_cast<uint64_t>(static_cast<double>(limit) * 0.6));
+    CHECK(got < open_budget);
+
+    std::string why;
+    CHECK_FALSE(admit(limit, "container study", why));
+    CHECK(why.find("cgroup memory limit") != std::string::npos);
+
+    // Garbage and zero are ignored rather than collapsing the budget.
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEMORY_LIMIT_BYTES", "max");
+    CHECK(none.budget() == open_budget);
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_MEMORY_LIMIT_BYTES", "0");
+    CHECK(none.budget() == open_budget);
 }
 
 TEST_CASE("thin-slice count forecasts remeasure beyond one octave") {

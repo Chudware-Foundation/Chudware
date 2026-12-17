@@ -2641,6 +2641,11 @@ def _omp_models_list(params: dict, _emit: Callable) -> dict:
             ):
                 models.append(model)
     models.sort(key=lambda item: (item["provider"], item["name"].lower(), item["id"]))
+    if provider_id is None:
+        # The windows behind the per-model auto-compaction thresholds.
+        from services.agent import compaction_threshold
+
+        compaction_threshold.record_windows(models)
     return {"ok": True, "models": models, "refreshing": False}
 
 
@@ -2839,7 +2844,7 @@ def _omp_apply_compaction_policy(params: dict, _emit: Callable) -> dict:
     if in_cell() and raw_strategy is None:
         return {"ok": False, "reason": "strategy is required in a cell"}
     try:
-        from services.agent.config import online_compaction_settings
+        from services.agent.config import get_compaction_thresholds, online_compaction_settings
 
         if in_cell():
             cfg = {"agent": {"compaction_strategy": raw_strategy, "compaction": dict(nested)}}
@@ -2847,10 +2852,13 @@ def _omp_apply_compaction_policy(params: dict, _emit: Callable) -> dict:
         else:
             strategy, settings = online_compaction_settings()
             if raw_strategy is not None or nested:
+                threshold, overrides = get_compaction_thresholds()
                 cfg = {"agent": {"compaction_strategy": raw_strategy or strategy, "compaction": {
                     "supersede_reads": settings["supersedeReads"],
                     "drop_useless": settings["dropUseless"],
                     "keep_recent_tokens": settings["keepRecentTokens"],
+                    "threshold_tokens": threshold,
+                    "model_thresholds": overrides,
                     **dict(nested),
                 }}}
                 strategy, settings = online_compaction_settings(cfg)

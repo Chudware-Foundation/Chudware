@@ -130,6 +130,22 @@ def _isolated_subagent_registry(tmp_path_factory):
     finally:
         os.environ.pop("CHUDWARE_SUBAGENTS_DIR", None)
 
+
+@_pytest.fixture(autouse=True, scope="session")
+def _no_github_bug_reports():
+    """submit_bug_report files real GitHub issues when gh or a token is present
+    (CI has GITHUB_TOKEN). Tests never do; services/mcp/test_bugreport_tools.py
+    re-enables it per test with a fake backend."""
+    prior = os.environ.get("CHUDWARE_BUG_REPORTS_GITHUB")
+    os.environ["CHUDWARE_BUG_REPORTS_GITHUB"] = "0"
+    try:
+        yield
+    finally:
+        if prior is None:
+            os.environ.pop("CHUDWARE_BUG_REPORTS_GITHUB", None)
+        else:
+            os.environ["CHUDWARE_BUG_REPORTS_GITHUB"] = prior
+
 # ---------------------------------------------------------------------------
 # Generated-ECAD-part isolation. `ecad_make_part` writes symbols/footprints to
 # services/ecad/library/generate.py::library_dir() — by default the REAL user library

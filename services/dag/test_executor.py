@@ -198,6 +198,7 @@ class TestRunIdValidation:
         runs_dir = tmp_path / "runs"
         xdg_root = tmp_path / "xdg"
         monkeypatch.setenv("XDG_DATA_HOME", str(xdg_root))
+        monkeypatch.setenv("APPDATA", str(xdg_root))  # the Windows data root
 
         with pytest.raises(ValueError, match="run_id"):
             executor.run(
@@ -218,6 +219,7 @@ class TestRunIdValidation:
         runs_dir = tmp_path / "runs"
         xdg_root = tmp_path / "xdg"
         monkeypatch.setenv("XDG_DATA_HOME", str(xdg_root))
+        monkeypatch.setenv("APPDATA", str(xdg_root))  # the Windows data root
 
         with pytest.raises(ValueError, match="path separators"):
             executor.resume("../escaped", runs_dir=runs_dir)

@@ -7,7 +7,6 @@
 <meta name="theme-color" content="#111310">
 <title>Chudware live demo</title>
 <link rel="icon" href="/demo/static/logo.svg" type="image/svg+xml">
-<link rel="preload" href="/demo/static/Rubik-VF.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/demo/static/waiting.css">
 </head>
 <body>
@@ -32,12 +31,11 @@
       <p id="notice" class="notice" hidden></p>
       <button id="join" type="button" class="primary">Start the demo <span aria-hidden="true">&rarr;</span></button>
       <p class="muted small">Usually ready in under a minute.</p>
-      <p id="error" class="error" role="alert" hidden></p>
     </div>
     <div id="queue" hidden>
       <p class="position">You are number <strong id="position">-</strong> in line</p>
       <p id="eta" class="muted"></p>
-      <p id="capacity" class="muted" hidden>The server is busy right now. Your place is kept.</p>
+      <p id="capacity" class="muted" hidden></p>
       <p class="muted">Keep this page open. It continues automatically when it is your turn and
         you do not need to refresh. A tab that stops checking in loses its place after a minute.</p>
       <button id="leave" type="button" class="secondary">Leave the line</button>
@@ -51,10 +49,26 @@
       <p id="sleeping-detail" class="muted"></p>
       <div class="buttons">
         <button id="resume" type="button" class="primary">Resume my workspace</button>
+        <button id="make-link" type="button" class="secondary">Open in another browser</button>
         <button id="delete-workspace" type="button" class="secondary">Delete my saved files</button>
       </div>
-      <p id="sleeping-error" class="error" role="alert" hidden></p>
+      <div id="link-box" class="link-box" hidden>
+        <label for="link">Open this link in the other browser or device within 24 hours to
+          continue this workspace there. Anyone with the link can open your files.</label>
+        <div class="buttons">
+          <input id="link" type="text" readonly spellcheck="false">
+          <button id="copy-link" type="button" class="secondary">Copy</button>
+        </div>
+      </div>
     </div>
+    <div id="conflict" class="conflict" hidden>
+      <p><strong>You already have the demo open in another browser.</strong></p>
+      <p class="muted">Only one session per network runs at a time, so this browser cannot start
+        one while the other is open or waiting. Use the other browser, or close that session
+        and continue here. Its saved files stay with that browser.</p>
+      <button id="takeover" type="button" class="secondary">Close the other session and start here</button>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
     <p id="load" class="load"></p>
   </section>
 
@@ -62,10 +76,13 @@
     <h2 id="before">Before you start</h2>
     <ul>
       <li><strong>Your files persist</strong>
-        <span>Your workspace is saved on the server and the same browser reopens it next time.
-        There is no total time limit; after 15 minutes without activity the workspace goes to
-        sleep (its container stops) and resuming starts it again. Download a copy of anything
-        important anyway.</span></li>
+        <span>Your workspace is saved on the server and kept until you delete it; the same
+        browser reopens it next time, and <em>Open in another browser</em> moves it to another
+        one. There is no total time limit. After 15 minutes without activity the workspace goes
+        to sleep, but an AI assistant that is still working keeps it awake (for up to 4 hours
+        after your last input); you get a warning a few minutes before it sleeps. Resuming
+        starts it again with your files and chats. Download a copy of anything important
+        anyway.</span></li>
       <li><strong>Running limits</strong>
         <span>Up to <span id="max-sessions">3</span> people at a time, and each saved workspace is
         capped at 1 GiB. A workspace over the cap is put to sleep, not deleted.</span></li>
@@ -76,14 +93,17 @@
         <span id="ai" class="status"></span></li>
       <li><strong>Privacy</strong>
         <span>No account is needed. A cookie (kept for a year) identifies your workspace in this
-        browser only: clearing cookies or using another browser starts a new, empty one, and the
-        old one cannot be recovered. Your IP address, timestamps and per-session request counts
+        browser. To continue in another browser or device, use <em>Open in another browser</em>
+        on this page: it gives a private link, valid 24 hours, that moves the workspace there.
+        Without that link, clearing cookies or opening the demo in another browser starts a new,
+        empty workspace. Your IP address, timestamps and per-session request counts
         are logged for abuse prevention; your files and prompts are not logged. Use
         <em>Delete my saved files</em> above to erase your workspace.</span></li>
     </ul>
     <p class="caveat">Experimental software: results may be wrong. Do not upload confidential or personal data.</p>
   </section>
 </main>
+<script src="/demo/static/fonts.js"></script>
 <script src="/demo/static/waiting.js"></script>
 <noscript><p class="notice wrap">This page needs JavaScript to join the queue.</p></noscript>
 </body>

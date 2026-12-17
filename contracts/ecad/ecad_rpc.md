@@ -206,3 +206,12 @@ Save As to a different target is permitted. PCB recovery metadata also retains
 and optional `doc_id` for project library context; a matching hit includes its
 definition. Inline `ecad_update_from_sch` accepts `board_doc_id` for project library
 context. Recovery metadata's optional `recovery_dir` is described above.
+
+`ecad_autoroute` routes a copy of the board outside the ECAD lock, so other
+documents stay editable meanwhile. A second call on a board that is still being
+routed fails with `busy`; a board edited during the route fails with
+`stale_revision`. `opts.time_budget_s` (default 60) bounds the run, and
+`opts.power_width` (default 0.4 mm) widens power nets where the track fits. The
+report adds `failed_detail` (`[{net, airwires, code, reason}]`, code one of
+`pad_unreachable`, `blocked`, `congested`, `placement`, `time_budget`),
+`pour_stitches`, `power_nets`, `elapsed_s` and `timed_out`.

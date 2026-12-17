@@ -26,7 +26,7 @@ DEFAULT_MODELS = (
     "google/gemma-4-31b-it:free",
     "cohere/north-mini-code:free",
 )
-DEFAULT_IMAGE_REPO = "ghcr.io/hunter-124/chudware-web"
+DEFAULT_IMAGE_REPO = "ghcr.io/chudware-foundation/chudware-web"
 DEFAULT_PUBLIC_HOSTS = ("app.chudware.com", "localhost", "127.0.0.1")
 # Plain ``--network pasta``: measured on the target host, host loopback is unreachable
 # from the container; LAN egress is blocked by deploy/egress.nft, not by pasta.
@@ -151,6 +151,10 @@ class DemoConfig:
     # Sleeping stops the container and frees the slot; the workspace stays on disk.
     idle_seconds: int = 15 * 60
     warn_seconds: int = 5 * 60
+    # The in-app agent's model calls keep a session awake for at most this long after the
+    # visitor's own last activity, so an agent turn is not cut off by the idle sleep while
+    # an unattended session still ends.
+    agent_keepalive_seconds: int = 4 * 3600
     queue_poll_timeout: int = 60
     start_timeout: int = 90
     join_limit: int = 6
@@ -250,6 +254,7 @@ class DemoConfig:
             if not getattr(self, name) > 0:
                 raise ConfigError(f"{name} must be a positive amount")
         for name in ("max_active", "max_queue", "idle_seconds", "warn_seconds",
+                     "agent_keepalive_seconds",
                      "queue_poll_timeout", "start_timeout", "join_limit", "join_window",
                      "ai_max_output_tokens",
                      "claude_max_output_tokens",
@@ -353,6 +358,7 @@ class DemoConfig:
             max_queue=num("MAX_QUEUE", 30),
             idle_seconds=num("IDLE_SECONDS", 15 * 60),
             warn_seconds=num("WARN_SECONDS", 5 * 60),
+            agent_keepalive_seconds=num("AGENT_KEEPALIVE_SECONDS", 4 * 3600),
             workspace_root=(Path(get("WORKSPACE_ROOT")) if get("WORKSPACE_ROOT")
                             else state_dir / "workspaces"),
             workspace_quota_bytes=num("WORKSPACE_QUOTA_MIB", 1024) * MIB,

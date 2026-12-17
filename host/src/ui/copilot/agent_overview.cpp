@@ -349,6 +349,15 @@ void drawAgents(AppState& st, const std::string& convId, ConvUi& cu, const ui::F
 
 }  // namespace
 
+bool gChatLogHasTaskDock = false;
+
+bool agentOverviewShowsTodos(const AppState& st, const PlanState& plan) {
+    Todo t;
+    findTodo(st, t);
+    if (t.plan != &plan) return false;
+    return st.convRunning(st.activeConvId()) || t.done < (int)t.items.size();
+}
+
 void drawAgentOverview(AppState& st, float width) {
     const std::string convId = st.activeConvId();
     if (convId.empty() || width <= 0.0f) return;

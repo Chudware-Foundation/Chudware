@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
@@ -311,6 +312,11 @@ bool WorkerBridge::isAgentMethod(const std::string& method) {
     };
     for (const char* name : generalSubagentMethods)
         if (method == name) return false;
+    // A cell's opaque run/session handles live in the actor's on-disk registry
+    // (services/agent/request_context.py, handles.sqlite), with no agent-lane state. Minting
+    // them on the agent lane refused every new turn with worker_lane_busy for as long as any
+    // turn, including an abandoned one still being stopped, held the actor's agent worker.
+    if (method == "agent_handles_new") return false;
     for (const char* prefix : agentPrefixes)
         if (method.compare(0, std::strlen(prefix), prefix) == 0)
             return true;
@@ -1075,6 +1081,39 @@ bool sendControlRequest(const std::string& transport, const std::string& endpoin
     }
     result = *it;
     return true;
+}
+
+// The kernel's OOM-kill count for this daemon's cgroup and everything under it (cgroup
+// v2 memory.events is hierarchical), or -1 when it cannot be read. A worker that vanishes
+// while this rose was killed for memory, which the turn's error then says.
+long long cgroupOomKills() {
+#ifdef __linux__
+    std::string relative = "/";
+    if (std::FILE* f = std::fopen("/proc/self/cgroup", "r")) {
+        char line[4096];
+        while (std::fgets(line, sizeof(line), f)) {
+            if (std::strncmp(line, "0::", 3) != 0) continue;
+            relative.assign(line + 3);
+            while (!relative.empty() && (relative.back() == '\n' || relative.back() == '\r'))
+                relative.pop_back();
+            break;
+        }
+        std::fclose(f);
+    }
+    if (relative.empty() || relative.find("..") != std::string::npos) relative = "/";
+    for (const std::string& dir : {"/sys/fs/cgroup" + relative, std::string("/sys/fs/cgroup")}) {
+        std::FILE* f = std::fopen((dir + "/memory.events").c_str(), "r");
+        if (!f) continue;
+        char key[64];
+        long long value = 0;
+        long long kills = -1;
+        while (std::fscanf(f, "%63s %lld", key, &value) == 2)
+            if (std::strcmp(key, "oom_kill") == 0) kills = value;
+        std::fclose(f);
+        if (kills >= 0) return kills;
+    }
+#endif
+    return -1;
 }
 }  // namespace
 
@@ -2506,6 +2545,7 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
             clearActiveRun();
             return true;
         }
+        const long long oomKillsBefore = longAgentTurn ? cgroupOomKills() : -1;
         const bool ok =
             callOnce(method, params, result, attemptErr, timeoutMs, onEvent, ctx);
         clearActiveRun();
@@ -2526,11 +2566,24 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
                                : attempt == 0 ? "respawning once" : "giving up");
         reap();
         if (!replayable) {
-            err = "worker lost during agent turn";
-            result = json{{"code", "worker_lost_mid_turn"},
+            const long long oomKillsAfter = oomKillsBefore >= 0 ? cgroupOomKills() : -1;
+            const bool outOfMemory = oomKillsAfter > oomKillsBefore;
+            if (outOfMemory)
+                log().line("worker_bridge: the system's OOM killer ran during %s (%lld kill%s)",
+                           method.c_str(), oomKillsAfter - oomKillsBefore,
+                           oomKillsAfter - oomKillsBefore == 1 ? "" : "s");
+            err = outOfMemory ? "worker killed for memory during agent turn"
+                              : "worker lost during agent turn";
+            result = json{{"code", outOfMemory ? "worker_out_of_memory" : "worker_lost_mid_turn"},
                           {"message",
-                           "The agent worker stopped mid-turn; the turn was not restarted. "
-                           "Send \"continue\" to resume the conversation."}};
+                           outOfMemory
+                               ? "The agent worker was killed by the system for running out "
+                                 "of memory mid-turn, most likely by a mesh or solve too large "
+                                 "for this machine. The turn was not restarted. Send "
+                                 "\"continue\" to resume the conversation, and use a coarser "
+                                 "mesh (a larger element size)."
+                               : "The agent worker stopped mid-turn; the turn was not "
+                                 "restarted. Send \"continue\" to resume the conversation."}};
             return false;
         }
         err = std::move(attemptErr);

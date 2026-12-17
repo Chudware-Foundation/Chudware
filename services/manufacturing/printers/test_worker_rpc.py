@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from fixtures.mfg.printers import VirtualPrinter
+from testdata.fixtures.mfg.printers import VirtualPrinter
 from services.manufacturing.printers.worker_rpc import WORKER_METHODS
 
 _QUERY_PATH = "/printer/objects/query"

@@ -42,6 +42,32 @@ EXACT_PATHS = frozenset({"/app", "/healthz", "/engine"})
 PREFIXES = ("/app/", "/workspace/", "/files/", "/reveng/")
 _BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\]")
 _NO_BODY_METHODS = frozenset({"GET", "HEAD"})
+PASSIVE_TARGETS = ("/healthz", "/workspace/list")
+# Cloudflare Web Analytics: the edge injects <script src=".../beacon.min.js/v<hash>"> into
+# every HTML response and the beacon reports to cloudflareinsights.com. The trailing slash
+# makes the script source a path prefix, so exactly that script (any version) is allowed.
+CF_BEACON_SCRIPT = "https://static.cloudflareinsights.com/beacon.min.js/"
+CF_BEACON_CONNECT = "https://cloudflareinsights.com"
+
+
+def allow_cf_beacon(csp: str) -> str:
+    """*csp* with the Cloudflare beacon added to its script-src(-elem) and connect-src.
+
+    Only directives that already exist and are not ``'none'`` are widened, so a policy
+    that forbids scripts or connections outright stays that way.
+    """
+    out = []
+    for directive in csp.split(";"):
+        tokens = directive.split()
+        if not tokens:
+            continue
+        name = tokens[0].lower()
+        extra = (CF_BEACON_SCRIPT if name in ("script-src", "script-src-elem")
+                 else CF_BEACON_CONNECT if name == "connect-src" else None)
+        if extra is not None and "'none'" not in tokens[1:] and extra not in tokens[1:]:
+            tokens.append(extra)
+        out.append(" ".join(tokens))
+    return "; ".join(out)
 
 
 class _TooLarge(Exception):
@@ -117,7 +143,10 @@ class Proxy:
         declared = request.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > self.cfg.max_request_bytes:
             return Response("request body too large", status_code=413)
-        if not target.startswith("/healthz"):
+        # Health probes and the app's file-explorer refresh (it re-lists every expanded
+        # folder every few seconds on its own) are not a visitor doing anything: counting
+        # them would keep a tab that was merely left open from ever going idle.
+        if not target.startswith(PASSIVE_TARGETS):
             self.manager.touch(sid)
 
         has_body = (request.method not in _NO_BODY_METHODS
@@ -142,6 +171,8 @@ class Proxy:
                 continue
             if lowered == "location" and value.startswith(prefix):
                 value = value[len(prefix):] or "/"
+            elif lowered == "content-security-policy":
+                value = allow_cf_beacon(value)
             headers.append((lowered.encode("latin-1"), value.encode("latin-1")))
 
         async def chunks() -> AsyncIterator[bytes]:

@@ -170,7 +170,10 @@ function toolLoadNames(value: unknown): string[] {
       value.some(name => typeof name !== "string" || !name || name.length > 256)) invalid();
   return [...new Set(value as string[])];
 }
-const COMPACTION_KEYS = ["enabled", "methodOrder", "supersedeReads", "dropUseless", "keepRecentTokens"] as const;
+const COMPACTION_KEYS = ["enabled", "methodOrder", "supersedeReads", "dropUseless", "keepRecentTokens",
+  "thresholdTokens", "modelThresholds", "modelThresholdsEnabled"] as const;
+/** The auto-compaction thresholds: absent from an OMP without them, refused there when asked for. */
+const OPTIONAL_COMPACTION_KEYS: ReadonlySet<string> = new Set(["thresholdTokens", "modelThresholds", "modelThresholdsEnabled"]);
 
 type ConfigOption = { value: string; label: string; description?: string };
 
@@ -521,16 +524,20 @@ async function control(pi: ExtensionAPI, ctx: ExtensionContext, settings: Extens
     case "settings_get":
     case "settings_set": {
       keysOnly(args, operation === "settings_set" ? ["compaction"] : []);
-      const handles = COMPACTION_KEYS.map(key => {
+      const handles = COMPACTION_KEYS.flatMap(key => {
         const handle = lookup(`compaction.${key}`);
-        if (!handle) unsupported();
-        return [key, handle] as const;
+        if (!handle) {
+          if (OPTIONAL_COMPACTION_KEYS.has(key)) return [];
+          unsupported();
+        }
+        return [[key, handle!] as const];
       });
       if (operation === "settings_set") {
         const value = args.compaction;
         if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
         const policy = value as Record<string, unknown>;
         keysOnly(policy, [...COMPACTION_KEYS]);
+        if (Object.keys(policy).some(key => !handles.some(([known]) => known === key))) unsupported();
         if (policy.methodOrder !== undefined &&
             (!Array.isArray(policy.methodOrder) || policy.methodOrder.length !== 1 ||
              !["snapcompact", "shake", "soft", "remote", "handoff"].includes(policy.methodOrder[0]))) invalid();
@@ -720,10 +727,21 @@ export default async function cadExtension(pi: ExtensionAPI) {
       ? [...text.matchAll(/(?:^|\n)(?:[^\n:]*: )?(?:line \d+: )?([A-Za-z_][\w-]*): command not found/g)].map(match => match[1])
       : [...text.matchAll(/(?:registered but not available in this session|Unknown tool from js runtime): ([A-Za-z_][\w-]*)/g)].map(match => match[1]);
     const names = [...new Set(missing)];
-    if (!names.length) return;
+    // Eval's tool.<name>(...) is async (OMP's bridge; there is no sync facade to
+    // install from here). An un-awaited call hands the cell a coroutine/Promise, and
+    // the next line fails on it with a TypeError that never names the cause (live
+    // demo: "argument of type 'coroutine' is not iterable" after `r = tool.x(...)`).
+    // A Python coroutine never ran; a JS Promise may have, so the note says which.
+    const unawaited = event.toolName === "eval" &&
+      /'coroutine' object|type 'coroutine'|coroutine '[^']*' was never awaited|\[object Promise\]|Promise \{/.test(text);
+    if (!names.length && !unawaited) return;
+    const notes: string[] = unawaited
+      ? ["CAD helpers in Eval are async: tool.<name>(args) returns a coroutine (Python; that call did not " +
+         "run) or a Promise (JS; it may have run, so check before repeating an edit). " +
+         "Write `r = await tool.<name>({...})`."]
+      : [];
     const session = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session;
-    if (!session || session.sessionManager !== ctx.sessionManager) return;
-    const notes: string[] = [];
+    if (names.length && (!session || session.sessionManager !== ctx.sessionManager)) return;
     for (const name of names) {
       const note = await enableMissing(session, name, `${event.toolCallId}-${name}`);
       if (note) notes.push(note);
@@ -789,6 +807,34 @@ export default async function cadExtension(pi: ExtensionAPI) {
   // when Eval's schema and the system prompt are unchanged. Keep the provider
   // description independent of that changing roster; enabled tools announce
   // their names and `<name> --help` usage in the enable_tools result instead.
+  // A resumed conversation can reference an image whose file is gone (deleted, or
+  // lost with a runtime before scoped stores were persistent). OMP then leaves its
+  // `blob:sha256:` reference in place of the base64 data, which a provider rejects and
+  // which would end the conversation. Send the model a note in that image's place.
+  pi.on("context", event => {
+    let changed = false;
+    const replace = (content: unknown): unknown => {
+      if (!Array.isArray(content)) return content;
+      let local = false;
+      const next = content.map(part => {
+        if (!part || typeof part !== "object") return part;
+        const item = part as Record<string, unknown>;
+        if (item.type !== "image" || typeof item.data !== "string" || !item.data.startsWith(IMAGE_BLOB_PREFIX))
+          return part;
+        local = true;
+        return { type: "text", text: "[An image was here; it is no longer available.]" };
+      });
+      if (!local) return content;
+      changed = true;
+      return next;
+    };
+    const messages = event.messages.map(message => {
+      const content = (message as { content?: unknown }).content;
+      const next = replace(content);
+      return next === content ? message : { ...message, content: next } as typeof message;
+    });
+    return changed ? { messages } : undefined;
+  });
   pi.on("before_provider_request", event => {
     const payload = event.payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;

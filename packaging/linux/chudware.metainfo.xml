@@ -42,9 +42,9 @@
   </keywords>
   <url type="homepage">https://chudware.com/</url>
   <url type="help">https://chudware.com/docs/</url>
-  <url type="bugtracker">https://github.com/Hunter-124/Chudware/issues</url>
+  <url type="bugtracker">https://github.com/Chudware-Foundation/Chudware/issues</url>
   <url type="contact">https://chudware.com/contact/</url>
-  <url type="vcs-browser">https://github.com/Hunter-124/Chudware</url>
+  <url type="vcs-browser">https://github.com/Chudware-Foundation/Chudware</url>
   <branding>
     <color type="primary" scheme_preference="light">#c9f2ea</color>
     <color type="primary" scheme_preference="dark">#10443f</color>
@@ -74,7 +74,7 @@
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="@VERSION@" date="@DATE@" type="@TYPE@">
-      <url type="details">https://github.com/Hunter-124/Chudware/releases/tag/v@RAW_VERSION@</url>
+      <url type="details">https://github.com/Chudware-Foundation/Chudware/releases/tag/v@RAW_VERSION@</url>
     </release>
   </releases>
 </component>

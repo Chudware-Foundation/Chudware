@@ -16,7 +16,7 @@ from .machine_tools import (
     map_machine_tools,
 )
 
-MT_FIXTURES = Path(__file__).resolve().parents[4] / "fixtures" / "mfg" / "monitor" / "mtconnect"
+MT_FIXTURES = Path(__file__).resolve().parents[4] / "testdata" / "fixtures" / "mfg" / "monitor" / "mtconnect"
 STAMP = datetime(2026, 8, 8, 12, 0, 0, 200000, tzinfo=timezone.utc)
 REMOTE = EndpointContext(
     endpoint="opc.tcp://machine.example.test:4840",

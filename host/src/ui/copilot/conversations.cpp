@@ -17,6 +17,7 @@
 #include "ui/omp_session_actions.h"  // per-conversation Omp session link (GL-free TU)
 #include "core/jobs.h"
 #include "core/fs_backend.h"
+#include "core/startup_trace.h"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -964,6 +965,9 @@ static nlohmann::json rawMessageToJson(const ChatMsg& m) {
     };
 }
 
+// Immutable message fragments are encoded once by the ordered writer, then concatenated.
+static std::map<std::string, chat_persistence::SessionSnapshot> s_sessionSnapshots;
+
 static std::unordered_map<const ChatMsg*, std::pair<std::string, size_t>> s_chatRawOwners;
 // Every s_chatRawOwners key a conversation may hold, so rebinding one never scans them all.
 static std::unordered_map<std::string, std::vector<const ChatMsg*>> s_chatRawBound;
@@ -1241,10 +1245,18 @@ static void seedChatRawSnapshots(const std::string& conversationId,
         snapshots.clear();
         auto& rowCache = s_chatRawRows[conversationId];
         rowCache.clear();
+        // One immutable copy per restored message serves both the archive's change detection
+        // and the session file's snapshot, so the first save compares against it instead of
+        // taking a second full copy of every loaded transcript.
+        auto& session = s_sessionSnapshots[conversationId];
+        session = {};
+        session.messages.reserve(messages.size());
         const double now = chatNowEpoch();
         for (size_t i = 0; i < messages.size(); ++i) {
             const auto& message = messages[i];
-            snapshots.push_back(std::make_shared<const ChatMsg>(message));
+            auto snapshot = std::make_shared<chat_persistence::MessageSnapshot>(message);
+            session.messages.push_back(snapshot);
+            snapshots.emplace_back(snapshot, &snapshot->source);
             // The timeline rows came from disk too: without their stamps the first persist
             // appended every row of every chat to the archive again, on every launch.
             auto& rows = rowCache[{message.ts, i}];
@@ -1450,8 +1462,6 @@ static nlohmann::json serializeChatMessage(const ChatMsg& m) {
 // Defined near the lifecycle functions below.
 static bool conversationIsFresh(const AppState& st, int idx);
 
-// Immutable message fragments are encoded once by the ordered writer, then concatenated.
-static std::map<std::string, chat_persistence::SessionSnapshot> s_sessionSnapshots;
 // Bumped by each dirty save; a conversation is settled once fully compared at this generation.
 static uint64_t s_chatDirtyGen = 1;
 // The last partial save left conversations uncompared; later ticks finish them.
@@ -2223,6 +2233,10 @@ void loadChatHistory(AppState& st) {
     // files are left untouched on disk (never prunable — see above).
     {
         namespace fs = std::filesystem;
+        // The index pass already read (or rejected) each listed session's own <stem>.json;
+        // parsing that file again only to find its id in `seen` doubled the startup cost.
+        std::set<std::string> indexedStems;
+        for (const std::string& id : seen) indexedStems.insert(chatSessionFileStem(id) + ".json");
         std::error_code ec;
         for (const auto& de : fs::directory_iterator(chatSessionsDir(), ec)) {
             if (!de.is_regular_file(ec)) continue;
@@ -2230,6 +2244,7 @@ void loadChatHistory(AppState& st) {
             if (name == "index.json" || name.size() < 6 ||
                 name.compare(name.size() - 5, 5, ".json") != 0)
                 continue;
+            if (indexedStems.count(name)) continue;
             nlohmann::json js;
             {
                 std::ifstream sf(de.path());
@@ -2626,6 +2641,7 @@ void syncChatToDoc(AppState& st) {
     if (!s_historyLoaded) {
         s_historyLoaded = true;
         loadChatHistory(st);
+        startup_trace::mark("chat history loaded");
     }
     relinkSavedDocSessions(st);
     st.chatDocKey = convDocKey(st);

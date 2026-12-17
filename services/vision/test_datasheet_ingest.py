@@ -2,7 +2,7 @@
 
 Two scenarios:
 1. **Fixture PDF** — a tiny bearing-spec PDF generated at test time with reportlab
-   (if present) or a pre-committed one in corpora/reveng/.  Asserts that OD/ID/width
+   (if present) or a pre-committed one in testdata/corpora/reveng/.  Asserts that OD/ID/width
    values appear in an extracted dimension table.
 
 2. **No-backend envelope** — monkeypatches both ``docling`` and ``pdfplumber`` out of
@@ -24,7 +24,7 @@ import pytest
 # Fixture: tiny bearing-spec PDF
 # ---------------------------------------------------------------------------
 
-FIXTURE_PDF = Path(__file__).parent.parent.parent / "corpora" / "reveng" / "bearing_spec.pdf"
+FIXTURE_PDF = Path(__file__).parent.parent.parent / "testdata" / "corpora" / "reveng" / "bearing_spec.pdf"
 
 # Table values baked into the generated/committed fixture
 BEARING_OD_MM = 52.0

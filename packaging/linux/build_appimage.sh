@@ -89,7 +89,7 @@ else
 fi
 case "$RELEASE_PYTHON" in /*) ;; *) echo "error: CHUDWARE_RELEASE_PYTHON must identify the release compiler runtime (absolute path)" >&2; exit 1 ;; esac
 # With a reviewed offline wheelhouse, authenticate the compiler runtime against
-# vendor/python/RUNTIME_WHEELS.lock from a separate base interpreter first.
+# extern/python/RUNTIME_WHEELS.lock from a separate base interpreter first.
 if [ -n "${CHUDWARE_WHEELHOUSE:-}" ]; then
     case "$TRUSTED_BASE" in /*) ;; *) echo "error: CHUDWARE_BASE_PYTHON must identify a separately authenticated absolute base Python" >&2; exit 1 ;; esac
     COMPILER_VENV="$(dirname "$(dirname "$RELEASE_PYTHON")")"
@@ -628,8 +628,8 @@ build_python_sidecar mcp.server "$APPDIR/usr/bin/chudware-mcp"
 cp "$REPO/services/agent/omp_extension.ts" "$APPDIR/usr/bin/omp_extension.ts"
 # Native SolidWorks/Parasolid reader, run by omp as Bun (core/doc/sldprt_native.cpp).
 mkdir -p "$APPDIR/usr/bin/sldprt"
-cp -R "$REPO/vendor/sldprt/src" "$REPO/vendor/sldprt/chudware_driver.js" "$REPO/vendor/sldprt/chudware_provenance.js" "$REPO/vendor/sldprt/LICENSE" \
-    "$REPO/vendor/sldprt/NOTICE" "$REPO/vendor/sldprt/SLDPRT_ARTIFACT.lock" "$APPDIR/usr/bin/sldprt/"
+cp -R "$REPO/extern/sldprt/src" "$REPO/extern/sldprt/chudware_driver.js" "$REPO/extern/sldprt/chudware_provenance.js" "$REPO/extern/sldprt/LICENSE" \
+    "$REPO/extern/sldprt/NOTICE" "$REPO/extern/sldprt/SLDPRT_ARTIFACT.lock" "$APPDIR/usr/bin/sldprt/"
 cp "$REPO/services/agent/prompts/omp_cad_system.md" "$APPDIR/usr/bin/omp_cad_system.md"
 
 
@@ -651,7 +651,7 @@ runtime is not bundled: Chudware uses (and, when missing, installs) the official
 omp release. Release payload ownership and integrity are recorded by the top-level
 payload-manifest.v1.json and payload-manifest.v1.sig files.
 
-Source code: https://github.com/Hunter-124/Chudware
+Source code: https://github.com/Chudware-Foundation/Chudware
 EOF
 
 echo "==> writing AppRun + desktop entry + icon"

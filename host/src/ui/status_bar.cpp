@@ -13,7 +13,7 @@
 #include "model_registry.h"
 #include "status_bar.h"
 #include "anim.h"
-#include "copilot/copilot.h"  // bridgeModelMetaForCad — the model's display name
+#include "copilot/copilot.h"  // chatModelSummary — the provider/model the next turn uses
 
 #include "../core/app_state.h"
 #include "sketch_mode.h"   // C18
@@ -310,6 +310,12 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
         // Live-phase progress chip on a frosted-glass pill so the running-job readout matches the
         // app-wide glass family (the dim text stays legible on glassBg in both themes).
         std::string phase = std::string("|  ") + st.livePhase;
+        // A long phase is elided to leave the right cluster room for at least its units token;
+        // unbounded it ran off the window and pushed the whole cluster out of view.
+        const float reserve = ImGui::CalcTextSize("MMGS").x + 48.0f * dpiS;
+        const float room = ImGui::GetWindowWidth() - ImGui::GetCursorPosX() - reserve;
+        if (ImGui::CalcTextSize(phase.c_str()).x > room)
+            phase = sbEllipsize(phase, std::max(1.0f, room));
         ImVec2 tsz = ImGui::CalcTextSize(phase.c_str());
         ImVec2 cp  = ImGui::GetCursorScreenPos();
         const float px = 8.0f * dpiS, py = 2.5f * dpiS;
@@ -321,6 +327,8 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
             ImVec4(pal.consoleDim[0], pal.consoleDim[1], pal.consoleDim[2], 1));
         ImGui::TextUnformatted(phase.c_str());
         ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered() && phase.size() < st.livePhase.size() + 3)
+            ImGui::SetTooltip("%s", st.livePhase.c_str());
     }
     // ---- Simulation progress chip (BOTTOM-LEFT, visible while a FEA/CFD solve runs) --------
     // Shows: animated spinner | human stage label (shared simStageLabel: the same text as the
@@ -425,16 +433,10 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
                      it->get<std::string>() == "aicad.asm/1");
         }
     }
-    // Provider name from the shared registry (covers every ProviderIndex incl. bridge
-    // providers like ZenMux); the old hardcoded 0-6 chain mislabeled newer slots "Local".
-    // Endpoint-refined so the shared cloud slot names the ACTUAL service (Moonshot / DeepSeek /
-    // DashScope) instead of reading "OpenRouter / Cloud API" for all of them.
-    // An online model is identified by its OMP provider; the slot only describes offline ones.
-    std::string provName = st.settings.ompProvider;
-    if (provName.empty())
-        provName = ui::providerLabelForEndpoint(st.settings.provider, st.settings.baseUrl);
-    else if (const std::string label = ui::categoryLabel(provName); label != "Cloud API")
-        provName = label;
+    // Provider + model exactly as the composer's model chip resolves them (ui::chatModelSummary):
+    // when the composer follows the model assignments, the fixed chat assignment is what runs, so
+    // naming the picked model here would contradict the chip.
+    const ui::ChatModelSummary chatModel = ui::chatModelSummary(st);
     // A plan indicator appears ONLY when planning actually constrains the agent: the composer is
     // in Plan mode (read-only drafting, nothing changes) or Autonomy requires a plan before any
     // action. Advisory preferences gate nothing and are not status.
@@ -443,24 +445,9 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
         planTxt = "   \xc2\xb7  Plan mode";
     else if (st.settings.planPreference == 3)
         planTxt = "   \xc2\xb7  Plans before acting";
-    // The model's display name, resolved like the composer chip (catalog row, then the
-    // built-in table, then the raw id) so both read the same name.
-    std::string modelName = st.settings.model[0] ? st.settings.model : "default";
-    if (st.settings.model[0]) {
-        if (const BridgeModelMeta* bm = bridgeModelMetaForCad(
-                st.settings.provider, st.settings.model, st.settings.baseUrl);
-            bm && !bm->name.empty()) {
-            modelName = bm->name;
-        } else {
-            for (const ModelInfo& mi : builtinModels())
-                if (mi.provider == st.settings.provider && mi.id == st.settings.model &&
-                    !mi.label.empty()) {
-                    modelName = mi.label;
-                    break;
-                }
-        }
-    }
-    std::string ptxt = provName + "  /  " + modelName + planTxt;
+    const std::string& provName = chatModel.provider;
+    const std::string& modelName = chatModel.model;
+    std::string ptxt = (provName.empty() ? modelName : provName + "  /  " + modelName) + planTxt;
     // C24: the unit-system cluster mirrors SolidWorks — it shows MMGS / IPS and clicking it
     // toggles the active document unit system, reformatting every dimension display app-wide.
     const char* unitsTxt = st.ips() ? "IPS" : "MMGS";
@@ -527,7 +514,7 @@ void drawStatusBar(AppState& st, ImGuiViewport* vp, float statusH, bool busy,
     bool showWs = !wsTok.empty(), showVs = vsTxt[0] != 0, showUnits = true,
          showEdit = !editStr.empty(), showProv = true, showModel = true;
     // Provider without the model id: the shortest form that still names where completions go.
-    const std::string provShort = std::string(provName) + planTxt;
+    const std::string provShort = (provName.empty() ? modelName : provName) + planTxt;
     auto rebuild = [&]() {
         toks.clear();
         if (showWs)    toks.push_back({RTokKind::Ws,    wsTok,    wsTok});

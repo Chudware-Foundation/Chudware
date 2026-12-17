@@ -20,11 +20,13 @@ flag to the user when a real cert/datasheet matters (aerospace, pressure, safety
 
 ## 2. Notes on use
 
-- **FEA material entry**: plug ρ/E/σy directly into `run_fea_static`'s material fields for a
-  first-pass stress/deflection check; treat results as directional until a real material cert is
-  supplied for a load-bearing or safety-critical part.
-- **Mass estimates**: density × solid volume from `measure_part` gives a fast weight check before
-  committing to a process (e.g. is this small enough to print, light enough to ship).
+- **FEA material entry**: `set_material` on the part, then run `run_fea_*` without `material=`
+  so the solve uses it; pass a name or property dict only to compare an alternative. Treat
+  results as directional until a real material cert is supplied for a load-bearing or
+  safety-critical part.
+- **Mass estimates**: `measure_part` weighs each body with its applied material, a fast weight
+  check before committing to a process (e.g. is this small enough to print, light enough to
+  ship). A part with no material chosen is weighed as placeholder 6061 and flagged.
 - **Printed-material anisotropy**: PLA/ABS/PETG/nylon values above are for well-bonded, standard
   print orientation loaded in-plane; interlayer (Z-axis) strength is typically 50–70% of the
   in-plane values above — orient load-bearing prints so the primary stress runs in-plane, not

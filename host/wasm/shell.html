@@ -229,7 +229,7 @@
     #mobile-hud [hidden] { display: none; }
     #mobile-hud.text-input .camera-controls,
     #mobile-hud.text-input [data-cmd="undo"] { display: none; }
-    #mobile-input {
+    #text-input {
       position: absolute;
       z-index: 19;
       width: 2px;
@@ -251,8 +251,8 @@
 </head>
 <body>
   <div id="app-surface">
-    <canvas id="canvas" tabindex="0" aria-label="Chudware modeling workspace" oncontextmenu="event.preventDefault()"></canvas>
-    <textarea id="mobile-input" aria-label="Keyboard input for the selected Chudware field"
+    <canvas id="canvas" tabindex="0" aria-label="Chudware modeling workspace"></canvas>
+    <textarea id="text-input" aria-label="Keyboard input for the selected Chudware field"
               tabindex="-1" autocomplete="off" autocorrect="off" autocapitalize="off"
               spellcheck="false" enterkeyhint="enter"></textarea>
     <div id="status">Loading Chudware…</div>
@@ -279,6 +279,7 @@
        hidden unless GET /healthz answered {"demo": true}. Built/updated via textContent. -->
   <div id="demo-banner" role="status"><span class="msg" id="demo-banner-msg"></span><span
        class="msg" id="demo-banner-ai"></span><button
+       type="button" id="demo-keep">Keep working</button><button
        type="button" id="demo-download">Download your work</button></div>
   <div id="demo-ended" role="alert" aria-live="assertive"><div class="wrap"
        id="demo-ended-body"></div></div>
@@ -291,6 +292,79 @@
       } catch (e) {}
       if (kind === 'err') console.error(text); else console.log(text);
     }
+    // ---- Frame pacing ----------------------------------------------------------------
+    // The app renders on demand (wasmFrameWait in app.cpp): it waits here between frames
+    // until something can change what it shows. Busy frames follow animation frames;
+    // idle waits end early on input, on network activity, or on a wake from C++
+    // (anim::wakeLoop, including worker threads). Without this the main thread rendered
+    // back to back and input queued behind it.
+    (function framePacing() {
+      var waiter = null, timer = 0, raf = 0, pending = false;
+      function fire() {
+        var resolve = waiter;
+        waiter = null;
+        clearTimeout(timer);
+        timer = 0;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        if (resolve) resolve();
+      }
+      function nextFrame() {
+        if (!raf) raf = requestAnimationFrame(function() { raf = 0; fire(); });
+        clearTimeout(timer);
+        timer = setTimeout(fire, 100); // hidden tabs pause animation frames
+      }
+      function wake() {
+        if (waiter) nextFrame();
+        else pending = true; // mid-frame: the next wait returns at once
+      }
+      window.chudwareWake = wake;
+      window.chudwareFrameWait = function(ms) {
+        return new Promise(function(resolve) {
+          waiter = resolve;
+          if (pending || !(ms > 0)) {
+            pending = false;
+            nextFrame();
+          } else {
+            timer = setTimeout(fire, ms);
+          }
+        });
+      };
+      ['keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove', 'wheel', 'pointerdown',
+       'pointerup', 'pointermove', 'pointercancel', 'touchstart', 'touchmove', 'touchend',
+       'touchcancel', 'input', 'compositionstart', 'compositionupdate', 'compositionend',
+       'paste', 'copy', 'cut', 'focus', 'blur', 'resize', 'contextmenu', 'dragenter',
+       'dragover', 'dragleave', 'drop'].forEach(function(type) {
+        window.addEventListener(type, wake, { capture: true, passive: true });
+      });
+      document.addEventListener('visibilitychange', wake);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', wake);
+      // Engine socket, gateway fetches (emscripten_fetch uses XHR) and fetch().
+      var NativeWebSocket = window.WebSocket;
+      if (NativeWebSocket) {
+        window.WebSocket = class extends NativeWebSocket {
+          constructor(url, protocols) {
+            super(url, protocols);
+            ['open', 'message', 'error', 'close'].forEach(function(type) {
+              this.addEventListener(type, wake);
+            }, this);
+          }
+        };
+      }
+      var xhrSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function() {
+        this.addEventListener('loadend', wake);
+        return xhrSend.apply(this, arguments);
+      };
+      if (window.fetch) {
+        var fetchFn = window.fetch;
+        window.fetch = function() {
+          var p = fetchFn.apply(window, arguments);
+          p.then(wake, wake);
+          return p;
+        };
+      }
+    })();
+
     var statusEl = document.getElementById('status');
     function setStatus(text, isError) {
       if (!statusEl) return;
@@ -541,60 +615,122 @@
       });
     })();
 
-    // ---- Mobile HUD → WASM ccall -------------------------------------------------
-    function callChudware(name, sig, args) {
+    // ---- Press position → GLFW -------------------------------------------------------
+    // contrib GLFW reports the cursor to ImGui only from mousemove. A press at a point no
+    // mousemove reported (the first click after focus returns to the page, a tap or click
+    // delivered without motion) used to land at the stale position: the first click missed
+    // its button and only a second one worked. Report the press position first. Installed
+    // after the touch bridge, whose capture listener drops touch-compatibility mouse events.
+    (function installPressPositionSync() {
+      var canvas = document.getElementById('canvas');
+      var lastX = NaN, lastY = NaN;
+      window.addEventListener('mousemove', function(ev) {
+        if (ev.target === canvas) { lastX = ev.clientX; lastY = ev.clientY; }
+      }, true);
+      window.addEventListener('mousedown', function(ev) {
+        if (ev.target !== canvas || !ev.isTrusted) return;
+        if (ev.clientX === lastX && ev.clientY === lastY) return;
+        canvas.dispatchEvent(new MouseEvent('mousemove', {
+          bubbles: true, cancelable: true, view: window,
+          clientX: ev.clientX, clientY: ev.clientY, button: 0,
+          buttons: ev.buttons & ~([1, 4, 2][ev.button] || 0)   // not yet the pressed one
+        }));
+      }, true);
+    })();
+
+    // ---- Mobile HUD / text input → WASM ccall --------------------------------------
+    function callChudware(name, sig, args, ret) {
       if (!runtimeReady || window.__chudwareUnsupported) return null;
       try {
         if (typeof Module !== 'undefined' && typeof Module.ccall === 'function') {
-          return Module.ccall(name, null, sig || [], args || []);
+          return Module.ccall(name, ret || null, sig || [], args || []);
         }
         // Numeric KEEPALIVE calls may use direct exports; UTF-8 strings require ccall.
         var fn = (typeof Module !== 'undefined') ? Module['_' + name] : null;
-        if (typeof fn === 'function' && (!sig || sig.indexOf('string') < 0))
+        if (typeof fn === 'function' && !ret && (!sig || sig.indexOf('string') < 0))
           return fn.apply(null, args || []);
       } catch (e) {
         chudwareLog('err', 'hud call ' + name + ': ' + e);
       }
       return null;
     }
-    // The textarea is a transient IME/clipboard buffer, not a second document.
-    // A sentinel gives software keyboards something to delete even between commits.
-    var textInput = document.getElementById('mobile-input');
+    // ---- Text input -------------------------------------------------------------------
+    // One path for every text source. While an ImGui text field is active, focus sits on
+    // this textarea at the field's caret, so the browser's own editing delivers typed
+    // text, IME commits, paste, autofill, dictation and automation insertText as input
+    // events. keydown forwards only what the field needs as keys (navigation, editing,
+    // shortcuts) and never printable text, so nothing is typed twice. Clipboard shortcuts
+    // stay with the browser, which fires copy/cut/paste on the textarea.
+    // The textarea is a transient buffer, not a second document. A sentinel gives
+    // software keyboards something to delete even between commits.
+    var textInput = document.getElementById('text-input');
+    var appCanvas = document.getElementById('canvas');
+    var keyboardButton = hud.querySelector('[data-cmd="keyboard"]');
     var textInputWanted = false;
     var composing = false;
     var compositionCommit = null;
     var compositionResetTimer = 0;
-    var inputSentinel = '\u200b';
+    var clipboardKey = '';
+    var pasteSeen = false;
+    var inputSentinel = '​';
+    var applePlatform = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+    var finePointer = window.matchMedia('(pointer: fine)');
+    var editingKeys = /^(Backspace|Delete|Enter|NumpadEnter|Escape|Tab|Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown|Insert|F([1-9]|1[0-2]))$/;
     function resetTextInput() {
       textInput.value = inputSentinel;
       textInput.setSelectionRange(1, 1);
     }
-    function sendInputKey(key) {
+    function keyMods(ev) {
+      return (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
+    }
+    // DOM code, falling back to the key for synthetic events that carry none.
+    function domCode(ev) {
+      if (ev.code) return ev.code;
+      var key = ev.key || '';
+      if (/^[a-z]$/i.test(key)) return 'Key' + key.toUpperCase();
+      if (/^[0-9]$/.test(key)) return 'Digit' + key;
+      return key === ' ' ? 'Space' : key;
+    }
+    function sendInputKey(code, mods) {
       if (textInputWanted)
-        callChudware('chudware_mobile_key', ['number'], [key]);
+        callChudware('chudware_text_key', ['string', 'number'], [code, mods || 0]);
     }
     function sendInputText(text) {
       if (!textInputWanted || !text) return;
       // A pasted newline is text, not the Enter shortcut that submits a composer.
-      callChudware('chudware_mobile_text', ['string'], [text.replace(/\r\n?/g, '\n')]);
+      callChudware('chudware_text_insert', ['string'], [text.replace(/\r\n?/g, '\n')]);
     }
     resetTextInput();
     window.chudwareTextInput = function(visible, x, y, lineHeight) {
-      var wanted = !!visible && runtimeReady && mobileSurface();
+      var wanted = !!visible && runtimeReady && !window.__chudwareUnsupported;
+      var mobile = wanted && mobileSurface();
       textInputWanted = wanted;
-      hud.classList.toggle('text-input', wanted);
-      hud.querySelector('[data-cmd="keyboard"]').hidden = !wanted;
+      hud.classList.toggle('text-input', mobile);
+      keyboardButton.hidden = !mobile;
+      var active = document.activeElement;
       if (!wanted) {
-        if (document.activeElement === textInput) textInput.blur();
+        // Keys go back to the canvas (GLFW) once the field is done.
+        if (active === textInput) {
+          textInput.blur();
+          appCanvas.focus({ preventScroll: true });
+        }
         return;
       }
       // Keep the real focus target at the ImGui caret, inside the visible editor
       // above the reserved HUD strip. 16px font avoids Safari's focus zoom.
       var height = Math.max(16, Math.min(Number(lineHeight) || 16, 48));
+      var bottomReserve = mobile ? 56 : 0;
       textInput.style.left = Math.max(0, Math.min(Number(x) || 0, surface.clientWidth - 2)) + 'px';
-      textInput.style.top = Math.max(0, Math.min(Number(y) || 0, surface.clientHeight - 56 - height)) + 'px';
+      textInput.style.top = Math.max(0, Math.min(Number(y) || 0, surface.clientHeight - bottomReserve - height)) + 'px';
       textInput.style.height = height + 'px';
-      // Do not focus here: this callback runs outside a trusted user gesture.
+      // With a fine pointer the field's activation moves focus here. Touch devices wait
+      // for the Keyboard button: this runs outside a trusted gesture, which iOS needs to
+      // open the software keyboard, and focusing anyway would pop it up uninvited.
+      if (finePointer.matches && document.hasFocus() &&
+          (active === appCanvas || active === document.body || !active)) {
+        resetTextInput();
+        textInput.focus({ preventScroll: true });
+      }
     };
     ['keydown', 'keyup', 'keypress'].forEach(function(type) {
       window.addEventListener(type, function(ev) {
@@ -602,15 +738,34 @@
           ev.stopImmediatePropagation();
           return;
         }
-        if (ev.target !== textInput) return;
-        ev.stopImmediatePropagation();
-        if (type !== 'keydown' || composing || ev.isComposing || ev.keyCode === 229) return;
-        var key = ev.key === 'Backspace' ? 0 : ev.key === 'Enter' ? 1 : ev.key === 'Escape' ? 2 : -1;
-        if (key >= 0) {
+        // keyup still reaches GLFW: it releases keys (and modifiers) it saw go down
+        // before focus moved here, so none stays stuck.
+        if (ev.target !== textInput || type !== 'keydown') return;
+        ev.stopPropagation(); // GLFW listens on document; window listeners still see it
+        if (composing || ev.isComposing || ev.keyCode === 229) return;
+        var code = domCode(ev);
+        // Ctrl+Alt is AltGr on Windows layouts: it types text.
+        var command = (ev.ctrlKey || ev.metaKey) && !(ev.ctrlKey && ev.altKey);
+        if (command && (code === 'KeyC' || code === 'KeyX' || code === 'KeyV')) {
+          // The browser follows with copy/cut/paste on this element. An automated
+          // Ctrl+V can arrive without one; read the clipboard instead.
+          clipboardKey = code;
+          if (code === 'KeyV') pasteSeen = false;
+          setTimeout(function() {
+            if (code === 'KeyV' && !pasteSeen && textInputWanted &&
+                navigator.clipboard && navigator.clipboard.readText) {
+              navigator.clipboard.readText().then(sendInputText, function() {});
+            }
+            clipboardKey = '';
+          }, 0);
+          return;
+        }
+        var printable = Array.from(ev.key || '').length === 1;
+        if (printable && !command) return; // arrives as an input event
+        if (command || editingKeys.test(code)) {
           ev.preventDefault();
-          sendInputKey(key);
+          sendInputKey(code, keyMods(ev));
           resetTextInput();
-          if (key === 2) textInput.blur();
         }
       }, true);
     });
@@ -618,9 +773,14 @@
       ev.stopPropagation();
       if (composing || ev.isComposing || !ev.cancelable) return;
       var type = ev.inputType || '';
+      if (clipboardKey && type === 'insertText') {
+        ev.preventDefault(); // the shortcut's own letter, never text
+        return;
+      }
       if (type.indexOf('delete') === 0 || type === 'insertParagraph' || type === 'insertLineBreak') {
         ev.preventDefault();
-        sendInputKey(type.indexOf('delete') === 0 ? 0 : 1);
+        sendInputKey(type === 'deleteContentForward' ? 'Delete' :
+                     type.indexOf('delete') === 0 ? 'Backspace' : 'Enter');
         resetTextInput();
       }
     });
@@ -635,8 +795,9 @@
         resetTextInput();
         return;
       }
-      if (type.indexOf('delete') === 0) sendInputKey(0);
-      else if (type === 'insertParagraph' || type === 'insertLineBreak') sendInputKey(1);
+      if (type === 'deleteContentForward') sendInputKey('Delete');
+      else if (type.indexOf('delete') === 0) sendInputKey('Backspace');
+      else if (type === 'insertParagraph' || type === 'insertLineBreak') sendInputKey('Enter');
       else {
         var value = textInput.value;
         sendInputText(value.charAt(0) === inputSentinel ? value.slice(1) : value);
@@ -660,19 +821,45 @@
         if (!composing) resetTextInput();
       }, 0);
     });
-    textInput.addEventListener('paste', function(ev) {
-      ev.stopPropagation();
+    // Copy/cut read the field's selection synchronously, so the clipboard write happens
+    // inside the user's gesture (no async Clipboard API permission involved).
+    ['copy', 'cut'].forEach(function(type) {
+      textInput.addEventListener(type, function(ev) {
+        ev.stopPropagation();
+        if (composing || !ev.clipboardData) return;
+        ev.preventDefault(); // never the sentinel
+        var text = callChudware('chudware_text_selection', [], [], 'string');
+        if (!text) return;
+        ev.clipboardData.setData('text/plain', text);
+        if (type === 'cut') sendInputKey('KeyX', applePlatform ? 8 : 2); // ImGui deletes it
+      });
+    });
+    function pasteText(ev) {
+      pasteSeen = true;
       if (!ev.clipboardData || composing) return;
       ev.preventDefault();
       sendInputText(ev.clipboardData.getData('text/plain'));
       resetTextInput();
+    }
+    textInput.addEventListener('paste', function(ev) {
+      ev.stopPropagation();
+      pasteText(ev);
     });
+    // A paste aimed at the page rather than the textarea (focus still on the canvas, or a
+    // scripted ClipboardEvent) goes into the active field too, before GLFW's document
+    // listener would only cache it for a Ctrl+V that never comes.
+    window.addEventListener('paste', function(ev) {
+      if (ev.target === textInput || !textInputWanted) return;
+      if (ev.target !== appCanvas && ev.target !== document.body && ev.target !== document &&
+          ev.target !== document.documentElement) return;
+      ev.stopImmediatePropagation();
+      pasteText(ev);
+    }, true);
     ['focus', 'blur'].forEach(function(type) {
       textInput.addEventListener(type, function() {
         var focused = document.activeElement === textInput;
-        var button = hud.querySelector('[data-cmd="keyboard"]');
-        button.textContent = focused ? 'Hide keyboard' : 'Keyboard';
-        button.setAttribute('aria-pressed', String(focused));
+        keyboardButton.textContent = focused ? 'Hide keyboard' : 'Keyboard';
+        keyboardButton.setAttribute('aria-pressed', String(focused));
       });
     });
 
@@ -760,6 +947,7 @@
       var msgEl = document.getElementById('demo-banner-msg');
       var aiEl = document.getElementById('demo-banner-ai');
       var dlBtn = document.getElementById('demo-download');
+      var keepBtn = document.getElementById('demo-keep');
       var endedPanel = document.getElementById('demo-ended');
       var endedBody = document.getElementById('demo-ended-body');
       var state = null;            // last parsed /demo/status
@@ -774,21 +962,36 @@
       var downloadNoteTimer = 0;
       var pollTimer = 0, tickTimer = 0;
 
-      // ---- probe: short timeout, any failure => not demo ----
-      var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
-      var abortTimer = ctl ? setTimeout(function() { ctl.abort(); }, 3000) : 0;
-      setTimeout(function() { if (!window.chudwareDemoKnown) setDemo(false); }, 3500);
-      nativeFetch('/healthz', { cache: 'no-store', credentials: 'same-origin',
-                                signal: ctl ? ctl.signal : undefined })
-        .then(function(r) { return r.ok ? r.json() : null; })
-        .then(function(j) { return !!(j && j.demo === true); })
-        .catch(function() { return false; })
-        .then(function(isDemo) {
-          clearTimeout(abortTimer);
-          if (window.chudwareDemoKnown) return;   // the 3.5 s guard already answered
-          setDemo(isDemo);
-          if (isDemo) start();
-        });
+      // ---- probe: only a JSON answer settles it; anything else is retried, then => not demo ----
+      // No page-clock deadline races the answer: while the wasm compiles, the main thread can
+      // stall for seconds, and a timer that fired first used to settle a demo session as "not
+      // demo" for the page's lifetime (empty model picker, desktop sign-in copy). Until the probe
+      // settles, ui::webDemo() answers false without caching.
+      var PROBE_DELAYS = [1000, 2000, 4000, 8000];
+      function probe(attempt) {
+        var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+        var abortTimer = ctl ? setTimeout(function() { ctl.abort(); }, 10000) : 0;
+        nativeFetch('/healthz', { cache: 'no-store', credentials: 'same-origin',
+                                  signal: ctl ? ctl.signal : undefined })
+          .then(function(r) { return r.ok ? r.json() : null; })
+          .catch(function() { return null; })
+          .then(function(j) {
+            clearTimeout(abortTimer);
+            if (window.chudwareDemoKnown) return;
+            if (!j || typeof j !== 'object') {
+              if (attempt < PROBE_DELAYS.length) {
+                setTimeout(function() { probe(attempt + 1); }, PROBE_DELAYS[attempt]);
+                return;
+              }
+              setDemo(false);
+              return;
+            }
+            var isDemo = j.demo === true;
+            setDemo(isDemo);
+            if (isDemo) start();
+          });
+      }
+      probe(0);
 
       function start() {
         // Keep the banner's own controls away from GLFW's window/document listeners (same
@@ -810,6 +1013,13 @@
         dlBtn.addEventListener('click', function(ev) {
           ev.preventDefault();
           if (!downloading && !finished) downloadWorkspace();
+        });
+        keepBtn.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          touch(true);
+        });
+        ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function(type) {
+          window.addEventListener(type, function() { touch(false); }, { capture: true, passive: true });
         });
         document.addEventListener('visibilitychange', function() {
           if (!document.hidden) poll();
@@ -837,7 +1047,7 @@
               sawSuccess = true;
               netFailures = 0;
               if (j.state !== 'active' && j.state !== 'queued' && j.state !== 'starting') {
-                end('state ' + j.state);   // expired, none (no valid cookie) or unknown
+                end('state ' + j.state, j.note);   // sleeping, expired, none or unknown
                 return;
               }
               state = j;      // queued/starting: keep polling quietly, banner stays hidden
@@ -885,17 +1095,48 @@
         };
       }
 
-      // ---- banner: deliberately never shown ----
-      // Idle sleep is standard behaviour, not something to warn about: there is
-      // no countdown strip looming over the workspace. The banner element stays
-      // hidden for the whole session; the only demo UI a visitor ever sees is
-      // the "workspace asleep" overlay in end(), after the container has
-      // actually stopped. (The Download button inside the hidden strip is
-      // reachable the same way as before a sleep, from the landing page.)
+      // ---- banner: only in the last minutes before an idle sleep ----
+      // The front door sets warn when the idle deadline is close (no input from the
+      // visitor and no running agent turn). The strip asks "still there?" with a
+      // Keep-working button and the workspace download; any input dismisses it too.
+      // Otherwise it stays hidden: there is no countdown over normal work.
       function render() {
         if (finished) return;
-        document.documentElement.style.setProperty('--demo-banner-h', '0px');
-        banner.classList.remove('visible', 'warn', 'critical');
+        var show = !!(state && state.state === 'active' && state.warn && state.idle_expires_at);
+        if (!show && !downloading && !downloadNote) {
+          document.documentElement.style.setProperty('--demo-banner-h', '0px');
+          banner.classList.remove('visible', 'warn', 'critical');
+          return;
+        }
+        if (show) {
+          var left = state.idle_expires_at - (Date.now() / 1000 + clockOffset);
+          var minutes = Math.max(1, Math.ceil(left / 60));
+          msgEl.textContent = downloadNote || ('Still there? This workspace goes to sleep in '
+            + (left < 60 ? 'under a minute' : minutes + ' min') + ' without activity. Your files are kept.');
+          banner.classList.toggle('critical', left < 60);
+        } else {
+          msgEl.textContent = downloadNote;
+        }
+        aiEl.textContent = '';
+        keepBtn.style.display = show ? '' : 'none';
+        banner.classList.add('visible', 'warn');
+        document.documentElement.style.setProperty('--demo-banner-h', BANNER_H);
+      }
+
+      // Input that makes no request of its own (orbiting the view, reading, typing a
+      // prompt) still means the visitor is there: report it, at most once a minute, or
+      // at once while the warning is up.
+      var lastTouchAt = 0;
+      function touch(force) {
+        if (finished || !state || state.state !== 'active') return;
+        var now = Date.now();
+        if (!force && now - lastTouchAt < 60000 && !state.warn) return;
+        if (now - lastTouchAt < 2000) return;
+        lastTouchAt = now;
+        nativeFetch('/demo/touch', { method: 'POST', cache: 'no-store', credentials: 'same-origin' })
+          .then(function(r) { return r.ok ? r.json() : null; })
+          .then(function(j) { if (j && typeof j.state === 'string') { state = j; render(); } })
+          .catch(function() {});
       }
       function noteDownload(text, ms) {
         downloadNote = text;
@@ -905,7 +1146,26 @@
       }
 
       // ---- session ended: blocking panel ----
-      function end(reason) {
+      // Why the workspace stopped, from /demo/status's note. Anything else (idle, a lost
+      // status poll) gets the generic text.
+      var ENDED_TEXT = {
+        taken_over: ['This session moved to another browser',
+          'The demo was started in another browser on your network, and only one session per '
+          + 'network runs at a time. Files you saved here are kept with this browser.',
+          'Use the demo here instead'],
+        quota_exceeded: ['Workspace asleep \u2014 over its 1 GiB storage cap',
+          'Your saved files are kept. Resume it to delete or download files and get back under the cap.',
+          'Resume my workspace'],
+        admin_ended: ['Workspace asleep \u2014 your saved files are kept',
+          'The operator put this workspace to sleep. Resume it to keep working.', 'Resume my workspace'],
+        container_exited: ['Workspace stopped unexpectedly \u2014 your saved files are kept',
+          'Resume it to start a fresh copy of the app on your files. Unsaved changes in the open '
+          + 'document may be lost.', 'Resume my workspace'],
+        shutdown: ['The demo restarted \u2014 your saved files are kept',
+          'Resume to reopen them. Unsaved changes in the open document may be lost.',
+          'Resume my workspace'],
+      };
+      function end(reason, note) {
         if (finished) return;
         finished = true;
         clearInterval(pollTimer);
@@ -914,17 +1174,20 @@
         banner.classList.remove('visible');
         document.documentElement.style.setProperty('--demo-banner-h', '0px');
         endedBody.textContent = '';
+        var text = ENDED_TEXT[note] || ['Workspace asleep \u2014 your saved files are kept',
+          'This workspace stopped after a while without activity, or the server restarted. '
+          + 'Files you saved are still on the server under this browser\u2019s cookie; '
+          + 'resume to reopen them. Unsaved changes in the open document may be lost.',
+          'Resume my workspace'];
         var h = document.createElement('h1');
-        h.textContent = 'Workspace asleep \u2014 your saved files are kept';
+        h.textContent = text[0];
         var p = document.createElement('p');
         p.className = 'dim';
-        p.textContent = 'This workspace stopped (idle timeout or server restart). '
-          + 'Files you saved are still on the server under this browser\u2019s cookie; '
-          + 'resume to reopen them. Unsaved changes in the open document may be lost.';
+        p.textContent = text[1];
         var a = document.createElement('a');
         a.className = 'rejoin';
         a.href = '/';
-        a.textContent = 'Resume my workspace';
+        a.textContent = text[2];
         endedBody.appendChild(h);
         endedBody.appendChild(p);
         endedBody.appendChild(a);
@@ -1083,6 +1346,9 @@
           : undefined,
       canvas: (function() {
         var c = document.getElementById('canvas');
+        // Right-click is the app's own context menu, never the browser's. (A listener, not
+        // an inline oncontextmenu attribute: the gateway's CSP blocks inline handlers.)
+        c.addEventListener('contextmenu', function(ev) { ev.preventDefault(); });
         // Bootstrap at CSS size only; GLFW owns DPR and the backing store.
         c.width = Math.max(1, surface.clientWidth);
         c.height = Math.max(1, surface.clientHeight);

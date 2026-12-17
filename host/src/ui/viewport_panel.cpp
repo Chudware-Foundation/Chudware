@@ -423,9 +423,21 @@ static bool newDocTile(const char* id, const char* title, const char* desc,
 // (agent_admin_turn) is driving the document, so the user SEES that the AI — not they — is making the
 // edits that land live in the viewport. Driven off the same run lifecycle (agentV2Running /
 // agentV2Status) that feeds the Activity panel, so panel and viewport tell one story. Uses the
-// shared viewport-pill palette so it reads like the other 3D-view overlays. Top-center, gentle
-// pulse, single short line — the Activity panel carries the full per-stage detail.
-static void drawAiActivityBadge(ImVec2 vr0, ImVec2 vr1, const std::string& status) {
+// shared viewport-pill palette so it reads like the other 3D-view overlays. It sits in the HUD
+// status lane (see HudLane) with the engine's busy pill, never over it or the view toolbar; the
+// label is elided to the room the lane has. Returns the badge's width.
+static float aiActivityBadgeWidth(const std::string& label) {
+    const float S = ui::uiScale;
+    return 10.0f * S * 2.0f + 4.0f * S * 2.0f + 6.0f * S + ImGui::CalcTextSize(label.c_str()).x;
+}
+
+static std::string aiActivityBadgeLabel(const std::string& status) {
+    std::string label = "AI editing";
+    if (!status.empty()) label += "  \xC2\xB7  " + status;  // middle dot
+    return label;
+}
+
+static void drawAiActivityBadge(ImVec2 p0, float maxW, const std::string& fullLabel) {
     const auto& pal = ui::palette;
     const float S = ui::uiScale;
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -433,20 +445,12 @@ static void drawAiActivityBadge(ImVec2 vr0, ImVec2 vr1, const std::string& statu
     // Pulse reads as "live/working" without flashing (0.55..1.0).
     float pulse = 0.55f + 0.45f * (0.5f + 0.5f * std::sin((float)ImGui::GetTime() * 3.0f));
 
-    std::string label = "AI editing";
-    if (!status.empty()) {
-        std::string s = status;
-        const size_t kMax = 40;
-        if (s.size() > kMax) s = s.substr(0, kMax - 1) + "\xE2\x80\xA6";  // ellipsis
-        label += "  \xC2\xB7  " + s;  // middle dot
-    }
-
-    ImVec2 ts = ImGui::CalcTextSize(label.c_str());
     const float padX = 10.0f * S, padY = 4.0f * S, dotR = 4.0f * S, gap = 6.0f * S;
-    float w = padX + dotR * 2.0f + gap + ts.x + padX;
+    const float chrome = padX * 2.0f + dotR * 2.0f + gap;
+    const std::string label = ui::kit::elide(fullLabel.c_str(), std::max(0.0f, maxW - chrome));
+    ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+    float w = chrome + ts.x;
     float h = ts.y + padY * 2.0f;
-    float cx = (vr0.x + vr1.x) * 0.5f;
-    ImVec2 p0(cx - w * 0.5f, vr0.y + 10.0f * S);
     ImVec2 p1(p0.x + w, p0.y + h);
 
     // Liquid-glass v2 (H6a): adaptive UltraThin surface instead of the fixed glassBackground fill
@@ -460,6 +464,8 @@ static void drawAiActivityBadge(ImVec2 vr0, ImVec2 vr1, const std::string& statu
     dl->AddCircleFilled(dotc, dotR, withAlpha(pal.accent, pulse));
     ui::glassText(dl, nullptr, ImGui::GetFontSize(),
                  ImVec2(dotc.x + dotR + gap, p0.y + padY), surf, label.c_str());
+    if (label != fullLabel && ImGui::IsMouseHoveringRect(p0, p1, false))
+        ImGui::SetTooltip("%s", fullLabel.c_str());
 }
 
 // ---- Tab-switch loading state ------------------------------------------------------
@@ -2692,6 +2698,9 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         const float huWidth = huCols * huBtn + (huCols - 1) * huGap + 2.0f * huPadX;
         const float huLeft = std::max(hudLeft, hudRight - huWidth - huMargin);
         const float huHeight = huRows * huBtn + (huRows - 1) * huGap + 2.0f * huPadY;
+        // In a window so narrow that the side columns meet, there is no strip to hold the
+        // toolbar or the status pills: drawn anyway they land on top of a column.
+        const bool hudStripUsable = huRoom >= huBtn;
         const float huTop = std::max(cr0.y, ui::docTabBandBottom()) + ui::metrics::px(6.0f);
         const bool toolsOverCenter = !inSketch && huLeft <= clrC.x &&
                                      st.activeWorkspace == AppState::Workspace::Model;
@@ -3812,11 +3821,6 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // centre the home card; it supersedes the starter's own loading veil.
         if (ui::workspaceHomeBlend(st) > 0.01f) ui::drawWorkspaceHomeOverlay(st, vr0, vr1, cr0, cr1);
         else if (tabModelLoading(st)) drawTabLoadingOverlay(st, vr0, vr1, cr0, cr1);
-        // Task 02: while the in-app copilot is driving the doc, paint an "AI editing" badge over the
-        // view so the live edits are clearly attributed to the AI (not the user). Same run-lifecycle
-        // signal as the Activity panel; non-intrusive top-center pill.
-        if (st.agentV2Running && st.anyEditingRunActive())
-            drawAiActivityBadge(cr0, cr1, st.agentV2Status);
         // Subtle quality readout while the adaptive ladder is holding a reduced step
         // (hidden at FULL or when adaptive is off — native default). Bottom-right, dim text.
         if (renderer.adaptiveQuality() && renderer.qualityStep() != Renderer::QualityStep::Full) {
@@ -5284,7 +5288,7 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
         // Top-right row-only glass pills; fades when idle so the central workspace stays clear.
         // Groups: [zoom-fit | zoom-area | pan | rotate] [view-orientation ▾] [display-style ▾]
         //         [hide/show ▾] [section]
-        if (!inSketch) {
+        if (!inSketch && hudStripUsable) {
             const auto& hpal = ui::palette;
             ImDrawList* hdl = ImGui::GetWindowDrawList();
             const float s   = ui::uiScale;
@@ -5589,29 +5593,49 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             // legacy overlayBg/overlayText ImU32 cache is gone with its last consumers).
             const auto& vpal = ui::palette;
 
-        if (busy) {
+        // HUD status lane: the engine's busy pill and the "AI editing" badge share one row at the
+        // top-left of the visible strip (right of the FeatureManager column, under the doc-tab
+        // strip), on the view toolbar's row and LEFT of it. A pill that does not fit beside the
+        // one before it wraps under it; when the toolbar leaves no usable room on its row the lane
+        // starts below the toolbar. Each label elides to the lane's width, so at narrow windows
+        // the two pills never overlap each other or the toolbar.
+        {
+            const float laneGap = ui::metrics::px(6.0f);
+            const float laneLeft = hudLeft;
+            const float fullRight = hudRight - huMargin;
+            float laneRight = inSketch ? fullRight : huLeft - laneGap;
+            float laneY = huTop;
+            if (laneRight - laneLeft < ui::metrics::px(120.0f)) {
+                laneRight = fullRight;
+                if (!inSketch) laneY = huTop + huHeight + laneGap;
+            }
+            float laneX = laneLeft, rowBottom = laneY;
+            const float pillH = ImGui::GetTextLineHeight() + 8.0f * ui::uiScale;
+            // Next slot for a pill that wants `want` px; returns the slot's left-top and width.
+            auto place = [&](float want, ImVec2& at, float& room) {
+                if (laneX > laneLeft && laneX + want > laneRight) {
+                    laneX = laneLeft;
+                    laneY = rowBottom + laneGap;
+                }
+                at = ImVec2(laneX, laneY);
+                room = std::max(0.0f, laneRight - laneX);
+            };
+            auto advance = [&](float w) {
+                laneX += w + laneGap;
+                rowBottom = std::max(rowBottom, laneY + pillH);
+            };
+
+        if (busy && hudStripUsable) {
             // live progress pill: pulsing dot + the agent's current phase
-            std::string lt = st.livePhase.empty() ? std::string("Working...") : st.livePhase;
+            const std::string full = st.livePhase.empty() ? std::string("Working\xe2\x80\xa6")
+                                                          : st.livePhase;
+            const float chrome = 28.0f * ui::uiScale;
+            ImVec2 p0;
+            float room = 0.0f;
+            place(ImGui::CalcTextSize(full.c_str()).x + chrome, p0, room);
+            const std::string lt = ui::kit::elide(full.c_str(), std::max(0.0f, room - chrome));
             ImVec2 ts = ImGui::CalcTextSize(lt.c_str());
-            float maxW = (cr1.x - cr0.x) - 58.0f;
-            // Anchor the pill's left edge just RIGHT of the FeatureManager column (like the
-            // doc-tab strip: fmEdge + margin) so "Working..." lands under the active file tabs
-            // instead of ghosting behind the FM toolbar buttons at the viewport's left edge.
-            float busyLeft = cr0.x + 8 * ui::uiScale;
-            {
-                const float fe = ui::overlayColumnEdge(0);
-                if (fe > cr0.x) busyLeft = fe + 12.0f * ui::uiScale;
-            }
-            // Drop below the doc-tab file strip so the pill sits UNDER the active file display,
-            // not on the same row as the tabs (mirrors the heads-up toolbar's docTabBandBottom
-            // dodge). docTabBandBottom() is the strip's live bottom edge (-1 when no strip).
-            float busyTop = cr0.y + 8 * ui::uiScale;
-            {
-                const float dtb = ui::docTabBandBottom();
-                if (dtb > busyTop) busyTop = dtb + 6.0f * ui::uiScale;
-            }
-            ImVec2 p0(busyLeft, busyTop);
-            ImVec2 p1(p0.x + (ts.x > maxW ? maxW : ts.x) + 28.0f * ui::uiScale, p0.y + ts.y + 8.0f * ui::uiScale);
+            ImVec2 p1(p0.x + ts.x + chrome, p0.y + ts.y + 8.0f * ui::uiScale);
             const ui::AdaptiveSurface& busySurf =
                 ui::adaptivePanel(ui::panelId("vp_busy"), ImRect(p0, p1), ui::GlassGroup::Hud);
             ui::glassPanel(vdl, ImRect(p0, p1), ui::GlassLevel::UltraThin,
@@ -5621,10 +5645,25 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                                  ImGui::ColorConvertFloat4ToU32(
                                      ImVec4(vpal.accent[0], vpal.accent[1],
                                             vpal.accent[2], pulse)));
-            vdl->PushClipRect(p0, ImVec2(p1.x - 6 * ui::uiScale, p1.y), true);
             ui::glassText(vdl, nullptr, ImGui::GetFontSize(),
                          ImVec2(p0.x + 19 * ui::uiScale, p0.y + 4 * ui::uiScale), busySurf, lt.c_str());
-            vdl->PopClipRect();
+            if (lt != full && ImGui::IsMouseHoveringRect(p0, p1, false))
+                ImGui::SetTooltip("%s", full.c_str());
+            advance(p1.x - p0.x);
+        }
+        // Task 02: while the in-app copilot is driving the doc, the "AI editing" badge attributes
+        // the live edits to the AI (not the user). Same run-lifecycle signal as the Activity panel.
+        if (hudStripUsable && st.agentV2Running && st.anyEditingRunActive()) {
+            // The busy pill already says what is running: never print the same phase twice.
+            const bool samePhase = busy && !st.livePhase.empty() && st.agentV2Status == st.livePhase;
+            const std::string label = aiActivityBadgeLabel(samePhase ? std::string()
+                                                                     : st.agentV2Status);
+            ImVec2 p0;
+            float room = 0.0f;
+            place(aiActivityBadgeWidth(label), p0, room);
+            drawAiActivityBadge(p0, room, label);
+            advance(std::min(room, aiActivityBadgeWidth(label)));
+        }
         }
         if (st.hasDocMesh && !st.pickStatus.empty()) {
             // pick readout, top-right ("Face 12 of Body1") — anchored LEFT of the pinned Copilot

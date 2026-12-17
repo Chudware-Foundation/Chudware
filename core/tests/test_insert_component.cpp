@@ -13,13 +13,18 @@
 #include <thread>
 #include <vector>
 
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <TopoDS_Shape.hxx>
 #include <Standard_Version.hxx>
+#include <gp.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
 
 #include "doc/assembly.h"
+#include "doc/document.h"
 #include "doc/formats.h"
 #include "doc/session.h"
 #include "doc/selectors.h"
@@ -1235,4 +1240,170 @@ TEST_CASE("a change to a component file shared by several instances is still det
     REQUIRE_MESSAGE(!r.contains("code"), r.dump());
     CHECK(doc::doc_asm_source_status(did).at("status") == "current");
     CHECK(doc::doc_bbox(did).at("max").at(0).get<double>() == doctest::Approx(350.0));
+}
+
+TEST_CASE("a concentric mate without align keeps a boss seated in a hole upright") {
+    // The plate's hole and the motor's boss are modelled with opposite cylinder axis
+    // senses (+Z and -Z), as an imported or independently modelled pair often is.
+    const fs::path plate_path = tmp("concentric_plate.step");
+    const fs::path motor_path = tmp("concentric_motor.step");
+    const TopoDS_Shape plate = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40.0, 40.0, 5.0).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20, 20, -1), gp::DZ()), 3.0, 7.0).Shape()).Shape();
+    const TopoDS_Shape motor = BRepAlgoAPI_Fuse(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 10), 20.0, 20.0, 10.0).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10, 10, 10), -gp::DZ()), 3.0, 5.0).Shape()).Shape();
+    doc::export_bodies({plate}, plate_path.string(), "step");
+    doc::export_bodies({motor}, motor_path.string(), "step");
+    const std::string did =
+        doc::doc_new("assembly", "concentric_align").at("doc_id").get<std::string>();
+    struct Cleanup {
+        std::string id;
+        fs::path a, b;
+        ~Cleanup() {
+            close_session_when_idle(id);
+            std::error_code ec;
+            fs::remove(a, ec);
+            fs::remove(b, ec);
+        }
+    } cleanup{did, plate_path, motor_path};
+    const json inserted = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", plate_path.string()}}}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", motor_path.string()}}}},
+    }), false);
+    REQUIRE_MESSAGE(!inserted.contains("code"), inserted.dump());
+    const std::string cid_plate = inserted.at("id_map").at("$0").get<std::string>();
+    const std::string cid_motor = inserted.at("id_map").at("$1").get<std::string>();
+    const json refs = json::array({
+        {{"component", cid_plate}, {"selector", {{"kind", "face"}, {"surf", "cylinder"},
+                                                 {"centroid", {20.0, 20.0, 2.5}}}}},
+        {{"component", cid_motor}, {"selector", {{"kind", "face"}, {"surf", "cylinder"},
+                                                 {"centroid", {10.0, 10.0, 7.5}}}}},
+    });
+    const json added = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_add_mate"}, {"mate", {{"type", "concentric"}, {"refs", refs}}}}
+    }), false);
+    REQUIRE_MESSAGE(!added.contains("code"), added.dump());
+    const std::string mid = added.at("id_map").at("$0").get<std::string>();
+    const std::string chosen = added.at("tree").at("mates").at(0).at("align").get<std::string>();
+    doc::doc_solve_mates(did, json(), -1);
+    std::vector<double> pose = comp_transform(did, cid_motor);
+    CHECK_MESSAGE(pose[10] == doctest::Approx(1.0), "align=", chosen, " flipped the motor");
+    CHECK(pose[3] == doctest::Approx(10.0));
+    CHECK(pose[7] == doctest::Approx(10.0));
+
+    // The other branch is the one that turns the motor over, so the choice mattered.
+    const std::string other = chosen == "aligned" ? "anti" : "aligned";
+    const json flipped = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_edit_mate"}, {"id", mid}, {"align", other}}
+    }), false);
+    REQUIRE_MESSAGE(!flipped.contains("code"), flipped.dump());
+    doc::doc_solve_mates(did, json(), -1);
+    pose = comp_transform(did, cid_motor);
+    CHECK(pose[10] == doctest::Approx(-1.0));
+
+    // An explicit align is kept as given.
+    const json explicit_mate = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_add_mate"}, {"mate", {{"type", "concentric"}, {"align", other},
+                                           {"suppressed", true}, {"refs", refs}}}}
+    }), false);
+    CHECK(explicit_mate.at("tree").at("mates").at(1).at("align") == other);
+}
+
+TEST_CASE("doc_solve_mates stores the fingerprint of a mate face accepted on drift") {
+    // A plate's top face carries a coincident mate; a centred hole drilled later trims
+    // it without moving its plane or SID. The solve accepts the drift, reports it and
+    // writes the face's current fingerprint back into the mate.
+    auto plate_doc = [](double hole_radius) {
+        json features = json::array({
+            {{"id", "f1"}, {"name", "Box"}, {"type", "box"}, {"suppressed", false},
+             {"params", {{"length", 40.0}, {"width", 40.0}, {"height", 5.0},
+                         {"centered", false}, {"mode", "new"}}},
+             {"refs", json::object()}}});
+        if (hole_radius > 0)
+            features.push_back(
+                {{"id", "f2"}, {"name", "Hole"}, {"type", "cylinder"}, {"suppressed", false},
+                 {"params", {{"radius", hole_radius}, {"height", 10.0}, {"centered", false},
+                             {"at", {20.0, 20.0, -2.0}}, {"mode", "cut"}}},
+                 {"refs", json::object()}});
+        return json{{"schema", "aicad.part/1"}, {"id", "plate"}, {"name", "Plate"},
+                    {"units", {{"system", "MMGS"}}}, {"features", features}};
+    };
+    const fs::path base_path = tmp("drift_base.step+");
+    const fs::path lid_path = tmp("drift_lid.step+");
+    doc::stepplus_save(plate_doc(0), base_path.string(), {});
+    doc::stepplus_save(plate_doc(0), lid_path.string(), {});
+    const auto plate = doc::compile_document(plate_doc(0), json::object());
+    REQUIRE(plate.ok);
+    json top, bottom;
+    for (const auto& face : doc::describe_faces(plate.shapes[0]))
+        if (face.surf == "plane" && face.rep_dir) {
+            if (face.rep_dir->z() > 0.5) top = doc::make_selector(face);
+            if (face.rep_dir->z() < -0.5) bottom = doc::make_selector(face);
+        }
+    REQUIRE(top.is_object());
+    REQUIRE(bottom.is_object());
+    const std::string did = doc::doc_new("assembly", "drift_refresh").at("doc_id").get<std::string>();
+    struct Cleanup {
+        std::string id;
+        fs::path a, b;
+        ~Cleanup() {
+            close_session_when_idle(id);
+            std::error_code ec;
+            fs::remove(a, ec);
+            fs::remove(b, ec);
+        }
+    } cleanup{did, base_path, lid_path};
+    const json inserted = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", {{"path", base_path.string()}}}},
+        {{"op", "asm_insert_component"}, {"source", {{"path", lid_path.string()}}},
+         {"transform", json::array({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 9, 0, 0, 0, 1})}},
+    }), false);
+    REQUIRE_MESSAGE(!inserted.contains("code"), inserted.dump());
+    const std::string cid_base = inserted.at("id_map").at("$0").get<std::string>();
+    const std::string cid_lid = inserted.at("id_map").at("$1").get<std::string>();
+    const json added = doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_add_mate"}, {"mate", {{"type", "coincident"}, {"refs", json::array({
+            {{"component", cid_base}, {"selector", top}},
+            {{"component", cid_lid}, {"selector", bottom}}})}}}}
+    }), false);
+    REQUIRE_MESSAGE(!added.contains("code"), added.dump());
+    doc::doc_solve_mates(did, json(), -1);
+
+    const auto stamp = fs::last_write_time(base_path);
+    doc::stepplus_save(plate_doc(2.0), base_path.string(), {});
+    fs::last_write_time(base_path, stamp + std::chrono::seconds(2));
+    const json solved = doc::doc_solve_mates(did, json(), -1);
+    const json& row = solved.at("rebuild").at("mates").at(0);
+    CHECK_MESSAGE(row.at("status") == "ok", row.dump());
+    REQUIRE_MESSAGE(row.contains("reference_drift"), row.dump());
+    CHECK(row.at("reference_drift").at(0).at("component") == cid_base);
+    const json stored = doc::doc_tree(did).at("tree").at("mates").at(0).at("refs").at(0).at("selector");
+    CHECK(stored.at("sid") == top.at("sid"));
+    CHECK(stored.at("area_or_len").get<double>() ==
+          doctest::Approx(1600.0 - M_PI * 4.0).epsilon(1e-4));
+    CHECK(comp_transform(did, cid_lid)[11] == doctest::Approx(5.0));
+
+    // The stored fingerprint now matches exactly: the next solve reports no drift.
+    const json again = doc::doc_solve_mates(did, json(), -1);
+    CHECK_FALSE(again.at("rebuild").at("mates").at(0).contains("reference_drift"));
+}
+
+// The daemon trims idle caches on a timer, whatever the documents are doing. Trimming
+// while an assembly is open must leave it intact, and a later rebuild must still
+// resolve its components (from the cache or by reloading them).
+TEST_CASE("trimming idle caches keeps an open assembly whole and rebuildable") {
+    const fs::path a = tmp("trim_a.step"), b = tmp("trim_b.step");
+    const TwoComp assembly = two_component_assembly(a, b, "trim_idle_caches");
+    doc::trim_idle_caches();
+    json rebuilt = doc::doc_rebuild(assembly.doc_id);
+    CHECK_FALSE(rebuilt.contains("code"));
+    json tree = doc::doc_tree(assembly.doc_id);
+    const json& body = tree.contains("tree") ? tree["tree"] : tree;
+    REQUIRE(body["components"].size() == 2);
+    CHECK(comp_transform(assembly.doc_id, assembly.cid_b).size() == 16);
+    close_session_when_idle(assembly.doc_id);
+    doc::trim_idle_caches();  // nothing open: every idle entry may go
+    fs::remove(a);
+    fs::remove(b);
 }

@@ -872,3 +872,35 @@ def test_flat_export_does_not_mark_editable_document_saved(engine, monkeypatch, 
     assert closed["ok"] is False
     assert closed["code"] == "unsaved_changes"
     assert closed["persist_error"]["message"] == "disk full"
+
+
+def test_scratch_copy_never_lands_in_the_workspace(engine, monkeypatch, tmp_path):
+    """Live 2026-12-17 (web demo): detached copies made to try FEA variants each left a
+    stray .step+ in /work, and close_part would not let them go."""
+    monkeypatch.delenv("CHUDWARE_PROJECT_SAVE_DIR", raising=False)
+    _new_part("variant")  # stands in for import_part(copy=True): open, no file behind it
+    C.mark_scratch_doc(_DOC)
+    monkeypatch.setenv("CHUDWARE_PROJECT_SAVE_DIR", str(tmp_path))
+    try:
+        engine.saves.clear()
+        r = json.loads(_tool("add_features")(doc_id=_DOC, ops=[
+            {"op": "add_feature", "feature": {"type": "box", "name": "Block",
+                                              "params": {"length": 40, "width": 30,
+                                                         "height": 20}}}]))
+        assert r["ok"] is True, r
+        assert r["persisted"] is False and r["scratch"] is True and "persist_error" not in r
+        assert engine.saves == [] and not list(tmp_path.glob("*.step+"))
+        flushed = C.save_touched_docs()
+        assert engine.saves == []
+        assert not flushed["errors"] and not flushed["saved"], flushed
+        # Kept on purpose: an explicit save binds a path, and later edits refresh it.
+        kept = tmp_path / "keep" / "variant.step+"
+        kept.parent.mkdir()
+        engine.paths[_DOC] = str(kept)
+        r = json.loads(_tool("add_features")(doc_id=_DOC, ops=[
+            {"op": "add_feature", "feature": {"type": "box", "name": "Block2",
+                                              "params": {"length": 4, "width": 3,
+                                                         "height": 2}}}]))
+        assert r["persisted"] is True and r["saved_path"] == str(kept)
+    finally:
+        C.forget_scratch_doc(_DOC)

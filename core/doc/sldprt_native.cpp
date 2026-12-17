@@ -102,14 +102,14 @@ std::optional<JsRuntime> find_runtime() {
 }
 
 // The converter driver: CHUDWARE_SLDPRT_ROOT, the payload's sldprt/ beside the executable, or the
-// developer checkout's vendor/sldprt.
+// developer checkout's extern/sldprt.
 fs::path find_driver() {
     std::vector<fs::path> roots;
     if (const std::string v = env_or_empty("CHUDWARE_SLDPRT_ROOT"); !v.empty())
         roots.push_back(fs::u8path(v));
     if (const fs::path dir = exe_dir(); !dir.empty()) roots.push_back(dir / "sldprt");
     if (const fs::path src = platform::developerSourceRoot(); !src.empty())
-        roots.push_back(src / "vendor" / "sldprt");
+        roots.push_back(src / "extern" / "sldprt");
     for (const fs::path& r : roots)
         if (is_file(r / "chudware_driver.js")) return r / "chudware_driver.js";
     return {};

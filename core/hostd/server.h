@@ -26,6 +26,7 @@
 #include "child_supervisor.h"
 #include "conn_outbox.h"
 #include "doc_registry.h"
+#include "turn_streams.h"
 #include "worker_bridge.h"
 #include "engine_watchdog.h"
 
@@ -43,6 +44,7 @@ struct ClientConn {
     // OS-authenticated PID of a desktop `gui` hello (IpcConn::peerPid), else -1. A soft
     // stale-binary drain admits further `gui` connections from that live process.
     std::atomic<long> guiPeerPid{-1};
+    std::atomic<bool> oversizedEventLogged{false};
     bool gateway = false;
     bool helloDone = false;
     std::atomic<bool> controlOnly{false};
@@ -237,17 +239,16 @@ private:
                       const std::string& actor = {}, bool operatorListener = false);
     void rememberCellHandles(const ClientConn& c, const nlohmann::json& params,
                              const nlohmann::json& result);
-    // Desktop agent_admin_turn calls in flight, by run_id. A turn streams only to its
-    // requester; supersedeOrphanedTurns stops a conversation's turns whose requester is gone.
-    // `requester` stays valid while its entry exists: the entry is erased on the requester's
-    // own dispatch thread before that call returns.
-    struct LiveTurn {
-        std::string sessionId;
-        ClientConn* requester = nullptr;
-        nlohmann::json credentials;  // byok_* fields the worker's cancel matches against
-    };
-    std::mutex liveTurnsMtx_;
-    std::map<std::string, LiveTurn> liveTurns_;
+    // Online agent turns in flight (and briefly after), by run_id. A turn belongs to hostd, not
+    // to the connection that started it: its events are buffered so another connection can
+    // re-attach (agent_turn_attach) and get the rest and the final reply; a turn nobody is
+    // attached to for the grace period is stopped (sweepTurnStreams). supersedeOrphanedTurns
+    // stops a conversation's detached turns at once when its next turn starts.
+    TurnStreams turnStreams_{TurnStreams::limitsFromEnv()};
+    long long lastTurnSweepMs_ = 0;  // accept loop only
+    bool clientAlive(int clientId);
+    void sweepTurnStreams();
+    nlohmann::json attachTurn(ClientConn& c, const nlohmann::json& params, bool& isError);
     void supersedeOrphanedTurns(const std::string& sessionId);
 
     chudware_ipc::IpcListener listener_;
@@ -298,6 +299,11 @@ private:
     mutable std::mutex inflightMtx_;
     std::map<int, InflightCall> inflight_;   // clientId -> current engine call (absent = idle)
     std::thread watchdog_;
+    // Applies the engine's idle-cache budget every kCacheTrimPeriodMs. Inserts and
+    // document closes already do, but memory pressure (another process's solve) can
+    // arrive while the daemon sits idle with caches full.
+    std::thread cacheJanitor_;
+    void cacheJanitorLoop();
     // 90s for bounded non-modeling calls (engine_watchdog.h). Modeling/rebuild calls use
     // the separate long ceiling because their cost scales with document size.
     // 0 = disabled. Env override: CHUDWARE_HOSTD_ENGINE_WATCHDOG_S.

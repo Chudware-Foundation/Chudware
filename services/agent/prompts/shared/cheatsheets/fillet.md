@@ -58,10 +58,10 @@ tried unchanged first. A bounded search can correct construction or completed va
 failures and finite nonpositive or unresolvable inputs, accepting only a valid solid
 covering EVERY selected edge. A downward correction of a constant radius stops at min(0.05 mm,
 0.1% of the body's thinnest extent, a tenth of the request): if only a smaller radius builds, the fillet fails instead
-of producing a micro-blend. Incomplete validation stops the search, not evidence
-for reducing a radius; a previously fully validated all-edge candidate is retained
-when the 30 s search budget runs out. One probe may use the whole budget, so a slow
-but sound build of a large spline body is not cut short. Variable endpoints are refined
+of producing a micro-blend. The search is bounded by probes, not time, so a rebuild
+gives the same radius on any machine. A search stopped by its 600 s safety limit (or a
+validation that did not finish) fails as `timed_out`: never read that as "radius too
+large"; retry or simplify the body instead of lowering the radius. Variable endpoints are refined
 in deterministic order with the other endpoint held fixed; this is not a global
 optimum or a guarantee of success.
 RUN-OFF: an inside-corner constant fillet wider than the planar face it rolls on (a boss or

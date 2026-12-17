@@ -33,13 +33,13 @@ Read [ARCHITECTURE.md](docs/ARCHITECTURE.md) for components and data flow,
 | `host/` | GUI (native + WASM): ribbon, feature tree, property panels, sketcher, copilot chat (`host/src/ui/`), OpenGL renderer (`host/src/render/`) |
 | `services/` | C++ routing/IPC seam (`worker/`, `ipc/`, compiled into `host/`); Python: `worker_main.py`, `agent/` (OMP session host, host tools, roles/missions), `mcp/` (MCP server), `installer/`, domain helpers (`ecad/`, `sim/`, `structural/`, `piping/`, `formats/`, `plm/`, …). Imports use `services.*` names |
 | `contracts/` | Frozen, append-only interface contracts |
-| `corpora/`, `fixtures/`, `samples/` | Test fixtures (canonical `corpora/...` paths) and sample parts |
+| `testdata/` | Test inputs: `corpora/` (canonical `testdata/corpora/...` paths), `fixtures/` (manufacturing fixtures), `samples/` (sample parts) |
 | `docs/` | Design docs, references, developer notes, generated manual (`docs/README.md` indexes it) |
 | `scripts/`, `tools/` | Gates and audits (`check.py`, `gate.sh`), build and packaging helpers, dev tools |
 | `packaging/` | Installers and release packaging |
 | `web/` | Experimental self-hosted browser app (gateway, deployment) |
 | `website/` | chudware.com promotional site (Astro) |
-| `assets/`, `vendor/`, `extern/` | Icons and fonts, pinned vendored artifacts, vendored third-party code |
+| `assets/`, `extern/` | Icons and fonts; vendored third-party code and pinned artifacts (`extern/sldprt`) |
 | `benchmarks/` | Performance and validity benchmarks |
 
 Subsystem `AGENTS.md` files exist under `services/agent/`, `services/mcp/`,
@@ -168,7 +168,7 @@ Every agent change lands through a pull request that Hunter reviews. Never commi
    the change makes a README or docs image out of date, retake that image in the same PR.
    Review-only images go on the orphan `pr-media` branch, in a folder named after the topic, and
    are linked by commit so the link keeps working:
-   `https://raw.githubusercontent.com/Hunter-124/Chudware/<pr-media commit>/<topic>/<name>.png`.
+   `https://raw.githubusercontent.com/Chudware-Foundation/Chudware/<pr-media commit>/<topic>/<name>.png`.
    Never commit them to the feature branch, and check them for private file names or data.
 5. **After the merge,** remove the worktree and delete the branch.
 

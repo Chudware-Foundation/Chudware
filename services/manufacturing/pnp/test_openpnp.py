@@ -13,7 +13,7 @@ from .openpnp import (
     import_openpnp_job,
 )
 
-FIXTURES = Path(__file__).parents[3] / "fixtures" / "mfg" / "pnp"
+FIXTURES = Path(__file__).parents[3] / "testdata" / "fixtures" / "mfg" / "pnp"
 
 
 def test_imports_real_openpnp_shaped_job_fixture() -> None:

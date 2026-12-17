@@ -12,6 +12,7 @@ from services.agent.request_context import root_value
 
 from .cad_common import (
     CoreError,
+    mark_scratch_doc,
     open_drawings,
     _CUR,
     _autosave,
@@ -773,7 +774,9 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         directory. Without a configured workspace, supply an absolute path.
 
         Native files attach to the live document bound to that path, or open it bound
-        if none exists. Use `copy=True` for an independent, detached document.
+        if none exists. Use `copy=True` for an independent scratch copy (to try a variant or a
+        study setup): it is never saved into the workspace automatically, save_part(path=...)
+        keeps it, and close_part discards it.
         `resume` remains accepted for existing callers and has no effect.
         `into=<doc_id>` adds geometry to that document instead of opening one.
         Agent edits persist automatically unless human edits are pending; never ask the
@@ -937,6 +940,8 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                                          "reuse_open": not copy})
                 new_id = r.get("doc_id")
                 if new_id:
+                    if copy:
+                        mark_scratch_doc(new_id)
                     _CUR["doc_id"] = new_id
                     _publish_current(new_id)
                 # Drawings saved inside the .step+ open as their own dwg-cpp… sessions

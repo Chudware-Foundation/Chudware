@@ -82,6 +82,13 @@ def _legacy_home(monkeypatch, tmp_path):
     return root, staging
 
 
+def _only_unavailable(result: dict, image: bytes, reason: str) -> None:
+    """A context image that cannot be restored is reported, not fatal: OMP sends a note in its place."""
+    [item] = result["context_unavailable"]
+    assert item["reference"] == _ref(image)
+    assert reason in item["reason"]
+
+
 def _symlink_or_skip(link: Path, target: Path, *, directory: bool = False):
     try:
         link.symlink_to(target, target_is_directory=directory)
@@ -105,7 +112,7 @@ def test_imports_exact_deduplicated_image_without_touching_present_or_opaque(mon
             {"type": "text", "text": "blob:sha256:not-an-image"}]}})
     bridge = AssetBridge(staging, {_digest(existing): existing})
     result = omp_host.recover_session_image_assets(_client(staging, bridge, journal), journal)
-    assert result == {"referenced": 2, "present": 1, "imported": 1,
+    assert result == {"referenced": 2, "present": 1, "imported": 1, "context_unavailable": [],
                       "historical_unavailable": [], "historical_malformed": 0,
                       "frame_unavailable": [], "frame_malformed": 0}
     assert bridge.blobs == {_digest(existing): existing, _digest(restored): restored}
@@ -124,7 +131,7 @@ def test_journaled_tool_schemas_do_not_break_the_image_scan(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["missing", "corrupt", "symlink", "directory", "oversized"])
-def test_missing_or_unsafe_legacy_asset_is_explicit_and_never_imported(monkeypatch, tmp_path, kind):
+def test_missing_or_unsafe_legacy_asset_is_reported_and_never_imported(monkeypatch, tmp_path, kind):
     legacy, staging = _legacy_home(monkeypatch, tmp_path)
     image = b"expected exact asset"
     candidate = legacy / _digest(image)
@@ -142,9 +149,8 @@ def test_missing_or_unsafe_legacy_asset_is_explicit_and_never_imported(monkeypat
     journal = tmp_path / "history.jsonl"
     prefix = _journal(journal, _image_entry(_ref(image)))
     bridge = AssetBridge(staging)
-    with pytest.raises(omp_host.SessionAssetError, match="session_asset_error.*recoverable") as error:
-        omp_host.recover_session_image_assets(_client(staging, bridge, journal), journal)
-    assert _ref(image) in str(error.value)
+    result = omp_host.recover_session_image_assets(_client(staging, bridge, journal), journal)
+    _only_unavailable(result, image, "session_asset_error")
     assert not bridge.blobs
     assert not any(operation == "cad_image_blob_import" for operation, _ in bridge.operations)
     assert list(staging.iterdir()) == []
@@ -162,8 +168,8 @@ def test_symlinked_legacy_ancestor_is_rejected(monkeypatch, tmp_path):
     journal = tmp_path / "history.jsonl"
     _journal(journal, _image_entry(_ref(image)))
     bridge = AssetBridge(staging)
-    with pytest.raises(omp_host.SessionAssetError, match="unsafe"):
-        omp_host.recover_session_image_assets(_client(staging, bridge, journal), journal)
+    result = omp_host.recover_session_image_assets(_client(staging, bridge, journal), journal)
+    _only_unavailable(result, image, "unsafe")
     assert not bridge.blobs
 
 
@@ -193,8 +199,9 @@ def test_import_response_must_match_verified_reference(monkeypatch, tmp_path):
                 result["ref"] = "blob:sha256:" + "0" * 64
             return result
 
-    with pytest.raises(omp_host.SessionAssetError, match="image import failed"):
-        omp_host.recover_session_image_assets(_client(staging, WrongReference(staging), journal), journal)
+    result = omp_host.recover_session_image_assets(
+        _client(staging, WrongReference(staging), journal), journal)
+    _only_unavailable(result, image, "image import failed")
     assert list(staging.iterdir()) == []
     assert journal.read_bytes() == prefix
 
@@ -207,8 +214,8 @@ def test_scoped_and_already_open_clients_never_read_desktop_legacy(monkeypatch, 
     _journal(journal, _image_entry(_ref(image)))
     bridge = AssetBridge(staging)
     scoped = _client(None, bridge, journal)
-    with pytest.raises(omp_host.SessionAssetError, match="credential or tenant scope"):
-        omp_host.recover_session_image_assets(scoped, journal)
+    result = omp_host.recover_session_image_assets(scoped, journal)
+    _only_unavailable(result, image, "credential or tenant scope")
     assert len(bridge.operations) == 2 and not bridge.blobs
     opened = _client(staging, bridge, journal)
     opened._omp_asset_recovery_available = False
@@ -272,16 +279,16 @@ def test_retained_tail_remains_required_even_when_also_historical(monkeypatch, t
         _branch_image("keep", "old", _ref(missing)),
         {"type": "compaction", "id": "compact", "parentId": "keep", "firstKeptEntryId": "keep"})
     bridge = AssetBridge(staging)
-    with pytest.raises(omp_host.SessionAssetError, match="missing legacy asset"):
-        omp_host.recover_session_image_assets(_client(staging, bridge, journal), journal)
+    result = omp_host.recover_session_image_assets(_client(staging, bridge, journal), journal)
+    _only_unavailable(result, missing, "missing legacy asset")
 
 
 
 
-def test_cold_resume_recovers_before_switch_and_failed_resume_is_retryable(monkeypatch, tmp_path):
+def test_cold_resume_recovers_before_switch_and_a_lost_image_does_not_end_the_chat(monkeypatch, tmp_path):
     from services.agent.test_omp_host import FakeBridge, FakeClient, FakeFactory, run
 
-    legacy, _ = _legacy_home(monkeypatch, tmp_path)
+    _legacy_home(monkeypatch, tmp_path)
     image, old = b"cold resume image", b"unavailable compacted image"
     journal = tmp_path / "history.jsonl"
     prefix = _journal(journal, _branch_image("old", None, _ref(old)),
@@ -306,7 +313,6 @@ def test_cold_resume_recovers_before_switch_and_failed_resume_is_retryable(monke
 
     class RuntimeClient(FakeClient):
         def switch_session(self, *, session_path):
-            assert blobs[_digest(image)] == image
             order.append("switch_session")
             return super().switch_session(session_path=session_path)
 
@@ -321,17 +327,15 @@ def test_cold_resume_recovers_before_switch_and_failed_resume_is_retryable(monke
 
     host = omp_host.OmpSessionHost(client_factory=make_client)
     try:
-        failed, frames = run(host, "asset-session", "first", omp_session_file=str(journal))
-        assert failed["ok"] is False and failed["code"] == "session_asset_error"
-        assert failed["recoverable"] is True and _ref(image) in failed["reason"]
-        assert any(frame.get("type") == "run_end" and "session_asset_error" in frame["reason"] for frame in frames)
-        assert factory.clients[0].stop_count == 1
-        assert "switch_session" not in order
-        (legacy / _digest(image)).write_bytes(image)
-        result, frames = run(host, "asset-session", "retry", omp_session_file=str(journal))
+        # 2026-12-17 demo: after a worker restart a chat whose image file was gone was
+        # refused for good ("start a new chat"). It now resumes; OMP sends a note instead.
+        result, frames = run(host, "asset-session", "first", omp_session_file=str(journal))
         assert result["ok"] is True
+        assert result["session_assets"]["context_unavailable"][0]["reference"] == _ref(image)
         assert result["session_assets"]["historical_unavailable"][0]["reference"] == _ref(old)
-        assert any(frame.get("type") == "notice" and "older conversation image" in frame["text"] for frame in frames)
+        notices = [frame["text"] for frame in frames if frame.get("type") == "notice"]
+        assert any("no longer available" in text and "older conversation image" in text
+                   for text in notices)
         assert order[-2:] == ["cad_image_context_refs", "switch_session"]
         assert journal.read_bytes() == prefix
     finally:
@@ -421,7 +425,7 @@ def test_official_runtime_cold_resume_hydrates_exact_image(tmp_path):
                 "OMP_ASSET_MISSING_HASH": _digest(missing),
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
     completed = subprocess.run([sys.executable, "-c", _RUNTIME_RUNNER], cwd=tmp_path,
-                               env=env, capture_output=True, text=True, check=False, timeout=150)
+                               env=env, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     report = json.loads(completed.stdout)
     images = [block for message in report["messages"] for block in message.get("content", [])
@@ -534,7 +538,7 @@ def test_official_import_rejects_same_length_destination_race(tmp_path, historic
                 "ANTHROPIC_API_KEY": "placeholder",
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
     completed = subprocess.run([sys.executable, "-c", _RACE_RUNNER], cwd=tmp_path,
-                               env=env, capture_output=True, text=True, check=False, timeout=150)
+                               env=env, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     assert "session_asset_error" in json.loads(completed.stdout)["error"]
     installed = (agent / "blobs" / _digest(image)).read_bytes()
@@ -710,7 +714,7 @@ def test_official_projection_uses_branch_compaction_reset_native_and_frame_budge
                 "ANTHROPIC_API_KEY": "placeholder",
                 "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
     completed = subprocess.run([sys.executable, "-c", _PROJECTION_RUNNER], cwd=tmp_path,
-                               env=env, capture_output=True, text=True, check=False, timeout=150)
+                               env=env, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     report = json.loads(completed.stdout)
     rows = report["cases"]
@@ -721,7 +725,9 @@ def test_official_projection_uses_branch_compaction_reset_native_and_frame_budge
     assert set(rows["remote"]["projection"]["required"]) == {_digest(kept), _digest(remote)}
     assert set(rows["anthropic"]["projection"]["required"]) == {_digest(kept)}
     assert set(rows["migration"]["projection"]["required"]) == {_digest(kept)}
-    assert "session_asset_error" in rows["branch"]["recovery"]["error"]
+    # A required image that is gone is reported and replaced by a note, not fatal.
+    assert {item["reference"] for item in rows["branch"]["recovery"]["context_unavailable"]} == {
+        _ref(kept), _ref(post)}
     assert rows["malformed"]["projection"]["malformedRequired"] is True
     assert "invalid image reference" in rows["malformed"]["recovery"]["error"]
     archive_projection = rows["archive"]["projection"]
@@ -733,7 +739,8 @@ def test_official_projection_uses_branch_compaction_reset_native_and_frame_budge
     assert frame_status["historical_unavailable"] == []
     for name in ("native_screenshot", "remote_screenshot"):
         assert rows[name]["projection"]["required"] == [_digest(screenshot)]
-        assert _ref(screenshot) in rows[name]["recovery"]["error"]
+        assert [item["reference"] for item in rows[name]["recovery"]["context_unavailable"]] == [
+            _ref(screenshot)]
     for name in ("unsafe_historical", "unsafe_custom", "corrupt_selected", "unsafe_frame"):
         assert "session_asset_error" in rows[name]["recovery"]["error"]
     assert (official / _digest(unsafe)).is_dir()
@@ -743,3 +750,179 @@ def test_official_projection_uses_branch_compaction_reset_native_and_frame_budge
     assert rows["corrupt_omitted"]["projection"]["framesSelected"] == [_digest(small_frame)]
     assert rows["corrupt_omitted"]["recovery"]["frame_unavailable"] == [{
         "reference": _ref(corrupt_large), "reason": "corrupt or unsafe current asset"}]
+
+
+def test_a_scoped_runtime_keeps_conversation_images_across_a_restart(monkeypatch, tmp_path):
+    """2026-12-17 demo: the cell's agent worker was OOM-killed and respawned mid-chat.
+
+    OMP kept the chat's images in the runtime's temporary agent dir, so the new runtime
+    found none and refused the chat for good. A scope's images now live beside its journals.
+    """
+    from services.agent import demo_lane
+
+    state = tmp_path / "actor"
+    state.mkdir()
+    monkeypatch.setattr(omp_host.tenancy, "actor_state_root", lambda: state)
+
+    def no_lane():
+        raise demo_lane.LaneError("offline in this test")
+
+    monkeypatch.setattr(demo_lane, "models", no_lane)
+    image = b"picture the chat needs"
+    first, scoped, env = omp_host._demo_client_scope("actor-1", None)
+    blobs = Path(env["PI_CODING_AGENT_DIR"]) / "blobs"
+    (blobs / _digest(image)).write_bytes(image)  # as OMP's putBlob stores it
+    first.cleanup()  # the worker dies; its runtime dir goes with it
+    assert (Path(scoped) / ".blobs" / _digest(image)).read_bytes() == image
+    second, again, env = omp_host._demo_client_scope("actor-1", None)
+    try:
+        assert again == scoped
+        assert (Path(env["PI_CODING_AGENT_DIR"]) / "blobs" / _digest(image)).read_bytes() == image
+    finally:
+        second.cleanup()
+    other, _, env = omp_host._demo_client_scope("actor-2", None)
+    try:
+        assert not (Path(env["PI_CODING_AGENT_DIR"]) / "blobs" / _digest(image)).exists()
+    finally:
+        other.cleanup()
+
+
+def test_byok_scope_keeps_conversation_images_across_a_restart(monkeypatch, tmp_path):
+    monkeypatch.setattr(omp_host.tenancy, "in_cell", lambda: False)
+    params = {"byok_key": "sk-test", "byok_provider": "anthropic"}
+    image = b"byok picture"
+    first, scoped, env = omp_host._credential_client_scope(params, str(tmp_path / "Sessions"), None)
+    (Path(env["PI_CODING_AGENT_DIR"]) / "blobs" / _digest(image)).write_bytes(image)
+    first.cleanup()
+    second, again, env = omp_host._credential_client_scope(params, str(tmp_path / "Sessions"), None)
+    try:
+        assert again == scoped
+        assert (Path(env["PI_CODING_AGENT_DIR"]) / "blobs" / _digest(image)).read_bytes() == image
+    finally:
+        second.cleanup()
+
+
+def test_a_cell_chat_whose_context_image_is_gone_resumes_with_a_notice(monkeypatch, tmp_path):
+    monkeypatch.setattr(omp_host.tenancy, "in_cell", lambda: True)
+    image = b"lost with the old runtime"
+    journal = tmp_path / "history.jsonl"
+    prefix = _journal(journal, _image_entry(_ref(image)))
+    bridge = AssetBridge(tmp_path / "unused")
+    client = _client(None, bridge, journal)
+    client._chudware_activity_sandboxed = True
+    result = omp_host.recover_session_image_assets(client, journal)
+    _only_unavailable(result, image, "legacy recovery refused")
+    client._omp_image_recovery = result
+    assert "no longer available" in omp_host._session_image_notice(client)["text"]
+    assert journal.read_bytes() == prefix
+
+
+_LOST_IMAGE_RUNNER = r'''
+import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from services.agent.omp_host import OmpSessionHost
+
+root = Path(os.environ["OMP_ASSET_TEST_ROOT"])
+bodies = []
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        bodies.append(self.rfile.read(int(self.headers.get("content-length", "0"))).decode())
+        events = [
+            ("message_start", {"type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-test",
+                "content": [], "stop_reason": None, "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 0}}}),
+            ("content_block_start", {"type": "content_block_start", "index": 0,
+                                     "content_block": {"type": "text", "text": ""}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                     "delta": {"type": "text_delta", "text": "noted"}}),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn",
+                               "stop_sequence": None}, "usage": {"output_tokens": 1}}),
+            ("message_stop", {"type": "message_stop"}),
+        ]
+        payload = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events).encode()
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+agent = Path(os.environ["PI_CODING_AGENT_DIR"])
+cost = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+(agent / "models.yml").write_text(json.dumps({"providers": {"anthropic": {
+    "baseUrl": f"http://127.0.0.1:{server.server_address[1]}", "apiKey": "placeholder",
+    "api": "anthropic-messages", "auth": "apiKey",
+    "models": [{"id": "claude-test", "name": "Test", "contextWindow": 200000, "maxTokens": 1000,
+                "input": ["text", "image"], "cost": cost}]}}}), encoding="utf-8")
+host = OmpSessionHost(binary=os.environ["CHUDWARE_OMP_BIN"])
+session = None
+try:
+    session = host._get_or_create_session("synthetic", {"workspace_dir": str(root)},
+                                          str(root / "sessions" / "history.jsonl"))
+    session.client.set_model("anthropic", "claude-test")
+    session.client.prompt("What was in the picture?")
+    session.client.wait_for_idle(timeout=120)
+    print(json.dumps({"bodies": bodies, "recovery": session.client._omp_image_recovery}))
+finally:
+    if session is not None:
+        host._release_live_session(session)
+    host.shutdown()
+    server.shutdown()
+'''
+
+
+def test_official_runtime_sends_a_note_for_a_context_image_that_is_gone(tmp_path):
+    configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
+    if not configured:
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official omp executable")
+    pytest.importorskip("omp_rpc")
+    binary = Path(configured).expanduser().resolve(strict=True)
+    repo = Path(__file__).resolve().parents[2]
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    agent = tmp_path / "isolated-agent"
+    (agent / "blobs").mkdir(parents=True)
+    kept = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmQsAAAAASUVORK5CYII=")
+    (agent / "blobs" / _digest(kept)).write_bytes(kept)
+    gone = b"an image whose file no longer exists"
+    journal = sessions / "history.jsonl"
+    prefix = _journal(journal,
+        {"type": "session", "version": 3, "id": "lost-image", "timestamp": "2026-01-01T00:00:00.000Z",
+         "cwd": str(tmp_path)},
+        {"type": "message", "id": "msg", "parentId": None, "timestamp": "2026-01-01T00:00:00.000Z",
+         "message": {"role": "user", "timestamp": 1767225600000, "content": [
+             {"type": "text", "text": "Here are two pictures."},
+             {"type": "image", "mimeType": "image/png", "data": _ref(gone)},
+             {"type": "image", "mimeType": "image/png", "data": _ref(kept)}]}})
+    env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT",
+                                            "TEMP", "TMP", "LANG", "LC_ALL") if key in os.environ}
+    env.update({"HOME": str(home), "USERPROFILE": str(home), "PI_CODING_AGENT_DIR": str(agent),
+                "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
+                "XDG_CACHE_HOME": str(tmp_path / "cache"), "PYTHONPATH": str(repo),
+                "CHUDWARE_OMP_BIN": str(binary), "OMP_ASSET_TEST_ROOT": str(tmp_path),
+                "ANTHROPIC_API_KEY": "placeholder", "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
+                "CHUDWARE_PROJECT_DIR": str(tmp_path), "CHUDWARE_PROJECT_SAVE_DIR": str(tmp_path)})
+    completed = subprocess.run([sys.executable, "-c", _LOST_IMAGE_RUNNER], cwd=tmp_path, env=env,
+                               capture_output=True, encoding="utf-8", errors="replace", check=False,
+                               timeout=240)
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert report["recovery"]["context_unavailable"][0]["reference"] == _ref(gone)
+    assert report["bodies"], "the turn never reached the provider"
+    [sent] = [body for body in report["bodies"] if "What was in the picture?" in body]
+    assert "blob:sha256:" not in sent  # nothing unresolved reaches the provider
+    assert "it is no longer available" in sent
+    assert base64.b64encode(kept).decode() in sent  # the image that exists is still sent
+    assert journal.read_bytes().startswith(prefix)
