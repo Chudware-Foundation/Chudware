@@ -89,7 +89,7 @@ def main() -> int:
     ap.add_argument("--libchudware", help="engine DLL/.so for the in-process backend")
     ap.add_argument("--hostd", help="chudware-hostd for --engine-daemon 1 (started privately "
                                     "under the run's own instance key and stopped afterwards)")
-    ap.add_argument("--root", help="scratch root (default: a new temp dir, removed unless --keep)")
+    ap.add_argument("--root", help="scratch root (uses a fresh subdirectory if a report already exists)")
     ap.add_argument("--keep", action="store_true", help="keep the scratch root")
     ap.add_argument("--timeout", type=float, default=1800)
     ap.add_argument("--max-slope", type=float,
@@ -99,6 +99,10 @@ def main() -> int:
 
     root = Path(args.root) if args.root else Path(tempfile.mkdtemp(prefix="cw-memsoak-"))
     root.mkdir(parents=True, exist_ok=True)
+    # A reused --root can still contain a successful report from a prior run.
+    # Keep it intact and isolate the new session, including its screenshots.
+    if (root / "out" / "report.json").exists():
+        root = Path(tempfile.mkdtemp(prefix="cw-memsoak-", dir=root))
     env = isolated_env(root, args)
     if args.seed_sessions:
         shutil.copytree(args.seed_sessions, env["CHUDWARE_SESSIONS_DIR"], dirs_exist_ok=True)
@@ -113,13 +117,21 @@ def main() -> int:
                                   stdout=log, stderr=subprocess.STDOUT)
         report_path = out / "report.json"
         if not report_path.exists():
-            print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:])
+            # A long session can leave a large log. Read only its tail on failure.
+            with log_path.open("rb") as log:
+                log.seek(max(0, log_path.stat().st_size - 4000))
+                print(log.read(4000).decode("utf-8", errors="replace"))
             print(f"memsoak: no report (exit {proc.returncode}); log: {log_path}")
             return 2
         report = json.loads(report_path.read_text(encoding="utf-8"))
         print(json.dumps(report, indent=2) if args.json else summarize(report))
         if not report.get("ok"):
             print("memsoak: scenario failed: %s" % report.get("error"))
+            return 1
+        # The GUI writes its report before teardown, which can still crash.
+        if proc.returncode != 0:
+            print(f"memsoak: GUI exited with status {proc.returncode} after writing its report",
+                  file=sys.stderr)
             return 1
         slope = report.get("slope_private_mb_per_iter_second_half", 0.0)
         if args.max_slope is not None and slope > args.max_slope:
