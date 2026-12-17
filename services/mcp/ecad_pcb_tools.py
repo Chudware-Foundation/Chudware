@@ -383,7 +383,8 @@ def register_ecad_pcb_tools(mcp: FastMCP) -> None:
             next_actions.append("Address the worst DRC offenders above (widen tracks / increase "
                                 "spacing / move parts), then re-run ecad_run_drc().")
         else:
-            next_actions.append("ecad_export('gerber')  # board passes DRC — generate fab outputs")
+            next_actions.append("ecad_to_3d()  # board passes DRC; Gerbers need KiCad, or open "
+                                "the saved .kicad_pcb in KiCad or a fab importer")
         return _dumps({
             "ok": True, "doc_id": session.doc_id, "revision": session.revision,
             "source": "native",
