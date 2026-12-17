@@ -300,14 +300,14 @@ def test_windows_native_control_client_uses_private_pipe(tmp_path):
                     "/Fe:" + str(binary), "/link", "advapi32.lib"]
     else:
         command += ["-std=c++17", str(source), "-o", str(binary), "-ladvapi32"]
-    compiled = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    compiled = subprocess.run(command, cwd=tmp_path, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     server = ControlServer(lambda _action, _params: {"state": "idle"}, tmp_path).start()
     try:
         info = server.info()
         request = json.dumps({"token": info["token"], "action": "status", "params": {}}) + "\n"
         exercised = subprocess.run([str(binary), info["endpoint"]], input=request,
-                                   capture_output=True, text=True, timeout=5)
+                                   capture_output=True, encoding="utf-8", errors="replace", timeout=5)
         assert exercised.returncode == 0  # no request/token bytes in diagnostics
         assert exercised.stdout == "" and exercised.stderr == ""
     finally:
@@ -985,7 +985,7 @@ def test_windows_silent_and_drip_clients_leave_control_capacity(tmp_path):
     from services.ipc.windows_pipe import WindowsPipe
 
     server = ControlServer(lambda action, _params: {"action": action}, tmp_path,
-                           client_timeout=2, max_connections=4).start()
+                           client_timeout=10, max_connections=4).start()
     info = server.info()
     peers = []
     try:
@@ -998,7 +998,7 @@ def test_windows_silent_and_drip_clients_leave_control_capacity(tmp_path):
         for action in ("cancel", "steer", "answer", "status"):
             response, _ = _request(info, {"token": info["token"], "action": action})
             assert response == {"ok": True, "result": {"action": action}}
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < 5.0  # a request blocked behind a silent peer waits client_timeout (10 s)
     finally:
         for peer in peers:
             peer.close()

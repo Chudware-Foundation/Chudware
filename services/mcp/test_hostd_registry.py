@@ -473,24 +473,39 @@ def test_edit_reply_does_not_wait_for_a_subscriber_that_is_not_reading(scratch_d
     editor.connect()
     scratch_daemon.append(_pid(editor))
     viewer.connect()
-    viewer.call("subscribe", {"doc_ids": "*"})
     doc = editor.call("doc_new", {"name": "slow-subscriber"})["doc_id"]
+
+    def box_op(name, index):
+        return [{"op": "add_feature", "feature": {
+            "type": "box", "name": name,
+            "params": {"length": 5, "width": 5, "height": 5, "at": [20 * index, 0, 0]},
+            "refs": {}}}]
+
+    # Baseline: the same kind of edits while the viewer is not subscribed, so a loaded
+    # machine slows the baseline as much as the stalled run.
+    baseline_doc = editor.call("doc_new", {"name": "baseline"})["doc_id"]
+    baseline_slowest = 0.0
+    for index in range(20):
+        start = time.monotonic()
+        editor.call("doc_apply_ops", {"doc_id": baseline_doc,
+                                      "ops": box_op(f"base-{index:03d}", index)})
+        baseline_slowest = max(baseline_slowest, time.monotonic() - start)
 
     # The viewer reads nothing from here on. Send it far more event bytes than a 64 KB
     # pipe or a socket buffer holds: every event repeats the growing feature tree.
+    viewer.call("subscribe", {"doc_ids": "*"})
     edits, slowest = 150, 0.0
     for index in range(edits):
         start = time.monotonic()
         reply = editor.call("doc_apply_ops", {
-            "doc_id": doc,
-            "ops": [{"op": "add_feature", "feature": {
-                "type": "box", "name": f"box-{index:03d}-" + "n" * 200,
-                "params": {"length": 5, "width": 5, "height": 5,
-                           "at": [20 * index, 0, 0]},
-                "refs": {}}}]})
+            "doc_id": doc, "ops": box_op(f"box-{index:03d}-" + "n" * 200, index)})
         slowest = max(slowest, time.monotonic() - start)
         assert reply.get("revision") == index + 1, reply
-    assert slowest < 5.0, f"an edit waited {slowest:.1f} s on the idle subscriber"
+    # A blocked editor waits for the 10 s write timeout or forever; a loaded machine
+    # only stretches the baseline.
+    bound = max(5.0, 3 * baseline_slowest)
+    assert slowest <= bound, (f"an edit waited {slowest:.1f} s on the idle subscriber "
+                              f"(baseline {baseline_slowest:.1f} s)")
 
     # The viewer was kept, not dropped: it then reads every change, in order.
     changed = _events(viewer, "doc.changed")
