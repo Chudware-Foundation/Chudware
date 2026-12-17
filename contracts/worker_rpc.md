@@ -3943,3 +3943,16 @@ The wire format, event payloads and per-connection order are unchanged.
   disconnects that client, which reconnects, re-subscribes and re-lists.
 - On a daemon exit or an actor revocation hostd waits up to 2 s for a client to take its
   queued events (`daemon.exiting`, `run_stopped`) before closing the connection.
+
+## Hosted cells: actor scratch paths and named path refusals (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.11. The wire protocol major remains 2. Additive changes.
+
+- An actor sandbox's `TMPDIR` is `/actor/tmp` (created by the launcher), not its private `/tmp`,
+  which hostd cannot see: the STEP a study exports and render tiles are files both sides share.
+- A path field nested in a request (a study's `step_path`) may name the actor's own directory as
+  `/actor/...`, from an actor connection only. hostd confines and rewrites it like a top-level
+  argument, so it never resolves outside that actor's directory. Gateway (browser) clients and
+  document content (`doc_apply_ops`) still get every nested absolute path refused.
+- A `cell_refused` path error names the field: `error.field` is its dotted location (for example
+  `study.step_path`, `ops[0].source.path`) and the message gives the value and the reason.

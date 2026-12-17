@@ -24,7 +24,7 @@ def actor_argv(actor, access, command):
     args += ["--bind" if access == "rw" else "--ro-bind", pinned("/work", pins), "/work",
              "--bind", pinned(source, pins), "/actor"]
     actor_fd = pins[-1]
-    for name in ("home", "data", "config", "cache", "run"):
+    for name in ("home", "data", "config", "cache", "run", "tmp"):
         try:
             os.mkdir(name, 0o700, dir_fd=actor_fd)
         except FileExistsError:
@@ -48,6 +48,10 @@ def actor_argv(actor, access, command):
            "CHUDWARE_WORKER_PYTHON": "/opt/chudware/venv/bin/python3",
            "HOME": "/actor/home", "XDG_DATA_HOME": "/actor/data", "XDG_CONFIG_HOME": "/actor/config",
            "XDG_CACHE_HOME": "/actor/cache", "XDG_RUNTIME_DIR": "/actor/run",
+           # Temporary files the daemon writes or reads (a STEP exported for a study, a
+           # render tile) must be in the actor's directory, which the daemon confines and
+           # maps; the sandbox's private /tmp is invisible to it, so it is refused.
+           "TMPDIR": "/actor/tmp",
            "CHUDWARE_HOSTD_SOCKET": "/actor/run/hostd.sock"}
     if demo:
         env["CHUDWARE_WEB_DEMO"] = "1"
