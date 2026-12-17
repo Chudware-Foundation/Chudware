@@ -46,7 +46,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-REPO = "Hunter-124/Chudware"
+REPO = "Chudware-Foundation/Chudware"
 LABEL = "agent-report"
 MAX_PER_SESSION = 5
 TIMEOUT_S = 10.0     # per GitHub API request

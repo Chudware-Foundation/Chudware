@@ -33,12 +33,13 @@ _PUBLISHERS = (
 
 
 def _linked(path: Path) -> bool:
-    """A symlink or a Windows junction. Path.is_junction needs Python 3.12."""
+    """A symlink or a Windows junction. Path.is_junction needs Python 3.12, and the
+    stat module only defines the reparse tags on Windows."""
     try:
         tag = getattr(os.lstat(path), "st_reparse_tag", 0)
     except OSError:
         return False
-    return path.is_symlink() or tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    return path.is_symlink() or (os.name == "nt" and tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
 
 
 def _record(category, identifier, title, source, *, local=False):

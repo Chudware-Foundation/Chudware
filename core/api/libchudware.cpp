@@ -3036,7 +3036,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                     ? params["body"].get<int>() : 0,
                                 params.contains("density_g_cm3") && params["density_g_cm3"].is_number()
                                     ? std::optional<double>(params["density_g_cm3"].get<double>())
-                                    : std::nullopt),
+                                    : std::nullopt,
+                                !(params.contains("unknown_density") &&
+                                  params["unknown_density"] == "exclude")),
                             out_json, 0);
             if (m == "eval_fit_cylinder") {
                 // Least-squares cylinder axis of the body's surface near a world point —

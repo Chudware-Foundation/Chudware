@@ -9,8 +9,9 @@
     idle: 'Your workspace went to sleep after 15 minutes without activity. Your files are saved.',
     ended: 'Your workspace was put to sleep. Your files are saved.',
     admin_ended: 'The operator put your workspace to sleep. Your files are saved.',
-    quota_exceeded: 'Your workspace is over its 1 GiB storage cap, so it was put to sleep. '
-      + 'Resume it and delete or download files, or delete the saved workspace below.',
+    quota_exceeded: 'Your workspace kept growing far past its storage cap, so it was put to sleep. '
+      + 'Your files are saved. Resume it: it stays open so you can download or delete files '
+      + 'and get back under the cap.',
     queue_timeout: 'You were removed from the line because this page stopped checking in.',
     start_failed: 'Your workspace could not be started. Please try again.',
     container_exited: 'Your workspace stopped unexpectedly. Your saved files are still there; resume below.',

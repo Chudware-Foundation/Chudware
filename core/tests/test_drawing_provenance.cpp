@@ -255,24 +255,277 @@ TEST_CASE("a section view's cut pieces keep the source edge they were cut from")
                                         "s1", json(false), json::object());
     const std::string sid_view = sec.at("view_id").get<std::string>();
 
-    std::set<std::string> edge_sids;
+    std::set<std::string> edge_sids, face_sids;
     const json edges = doc::doc_query(src, json{{"of", "edge"}});
     for (const json& m : edges.at("matches"))
         edge_sids.insert(m.at("sid").get<std::string>());
+    const json faces = doc::doc_query(src, json{{"of", "face"}});
+    for (const json& m : faces.at("matches"))
+        face_sids.insert(m.at("sid").get<std::string>());
 
     const json full = doc::drawing_get(did);
     const json* view = find_view(full, sid_view);
     REQUIRE(view != nullptr);
     const json& srcs = view->at("visible_src");
     REQUIRE(srcs.size() == view->at("visible").size());
-    int traced = 0;
+    int traced = 0, cut = 0;
     for (const json& s : srcs) {
-        if (s.is_null()) continue;  // an edge the cut generated on its plane
-        ++traced;
+        REQUIRE(s.is_object());
         CHECK(s.at("body") == 1);
+        if (s.at("kind") == "section") {  // an edge the cut generated on its plane
+            ++cut;
+            CHECK(face_sids.count(s.at("sid").get<std::string>()) == 1);
+            continue;
+        }
+        ++traced;
         CHECK(edge_sids.count(s.at("sid").get<std::string>()) == 1);
     }
     CHECK(traced > 0);
+    CHECK(cut > 0);
+
+    CHECK(doc::drawing_close(did));
+    CHECK(doc::doc_close(src));
+}
+
+// A detail view used to drop the parent's analytic circles, so a hole inside it was only
+// polyline pieces: diameter dimensions refused it as "seen edge-on" and nothing it carried
+// could follow the model (prop guard drawing, web demo 2026-12-17).
+TEST_CASE("a detail view keeps the circles it encloses and dimensions them associatively") {
+    const std::string src = make_cross_hole_plate();
+    const json tree = doc::doc_tree(src).at("tree");
+    const std::string hole = tree.at("features").at(1).at("id");
+    const std::string did = doc::drawing_new(json::object(), json::object(), "Detail", src)
+                                .at("doc_id");
+    const std::string vid = doc::drawing_add_view(
+        did, "base", "front", "s1", 1.0, json::array({150.0, 150.0}), nullptr).at("view_id");
+    // Hole 1 (model x = -36) projects at sheet (114, 150), radius 3; magnify it 2x.
+    const double dx = 300.0, dy = 80.0;
+    const std::string det = doc::drawing_add_detail(
+        did, vid, json::array({114.0, 150.0}), 6.0, json(2.0), json(nullptr),
+        json::array({dx, dy}), "s1", json(nullptr)).at("view_id");
+    auto detail_view = [&](const json& full) { return find_view(full, det); };
+    {
+        const json full = doc::drawing_get(did);
+        const json* view = detail_view(full);
+        REQUIRE(view != nullptr);
+        int rims = 0;
+        for (const json& arc : view->at("arcs")) {
+            CHECK(arc.at("src").is_object());
+            CHECK(std::hypot(arc.at("center")[0].get<double>() - dx,
+                             arc.at("center")[1].get<double>() - dy) < 1e-6);
+            CHECK(arc.at("radius").get<double>() == doctest::Approx(6.0));
+            ++rims;
+        }
+        CHECK(rims == 2);  // front + back rim of the through hole; the other holes lie outside
+    }
+    const std::string dim_id = doc::drawing_add_dim(
+        did, det, "diameter_dim", json::array({dx + 6.0, dy}), nullptr, nullptr, nullptr,
+        nullptr, nullptr).at("annotation").at("id");
+    const double c45 = std::sqrt(0.5);
+    const std::string note_id = doc::drawing_add_dim(
+        did, det, "note", json::array({dx + 6.0 * c45, dy + 6.0 * c45}), nullptr, nullptr,
+        nullptr, json::array({dx + 20.0, dy + 20.0}), json("PILOT")).at("annotation").at("id");
+    auto annotation = [&](const json& full, const std::string& id) -> json {
+        const json* view = detail_view(full);
+        if (!view) return nullptr;
+        for (const auto& ann : view->at("annotations"))
+            if (ann.value("id", std::string()) == id) return ann;
+        return nullptr;
+    };
+    json full = doc::drawing_get(did);
+    json dim = annotation(full, dim_id);
+    REQUIRE(dim.is_object());
+    CHECK_FALSE(dim.at("stale").get<bool>());
+    CHECK(dim.at("value").get<double>() == doctest::Approx(6.0));
+    json note = annotation(full, note_id);
+    REQUIRE(note.is_object());
+    CHECK(note.at("model_anchors").contains("leader"));
+
+    doc::doc_apply_ops(src, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", hole}, {"params", {{"radius", dimv(4)}}}}
+    }), false);
+    full = doc::drawing_get(did);
+    dim = annotation(full, dim_id);
+    REQUIRE(dim.is_object());
+    CHECK_FALSE(dim.at("stale").get<bool>());
+    CHECK(dim.at("value").get<double>() == doctest::Approx(8.0));
+    // The note's leader follows the ring outwards (sheet radius 4 x 2 = 8), its text with it.
+    note = annotation(full, note_id);
+    REQUIRE(note.is_object());
+    CHECK(std::hypot(note.at("a")[0].get<double>() - dx, note.at("a")[1].get<double>() - dy) ==
+          doctest::Approx(8.0));
+    CHECK(note.at("pos")[0].get<double>() == doctest::Approx(dx + 20.0 + 2.0 * c45));
+
+    CHECK(doc::drawing_close(did));
+    CHECK(doc::doc_close(src));
+}
+
+// The prop guard's clamp: a boss with a pilot hole through it, mirrored. The mirror owns both
+// rims of the copy, and they share one centre, so after the boss radius changed a diameter on
+// the copy could not tell its rim from the pilot's and went stale (web demo, 2026-12-17).
+TEST_CASE("a diameter on a mirrored boss follows its radius past the concentric pilot rim") {
+    const std::string src = make_cross_hole_plate();
+    const json tree = doc::doc_tree(src).at("tree");
+    const std::string plate = tree.at("features").at(0).at("id");
+    std::vector<std::string> holes;
+    for (std::size_t i = 1; i < tree.at("features").size(); ++i)
+        holes.push_back(tree.at("features").at(i).at("id"));
+    json ops = json::array();
+    for (const std::string& id : holes) ops.push_back(json{{"op", "delete_feature"}, {"id", id}});
+    ops.push_back(json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "Boss"},
+        {"params", {{"radius", dimv(5)}, {"height", dimv(4)}, {"at", json::array({30.0, -9.0, 0.0})},
+                    {"axis", json::array({0, 1, 0})}}}}}});
+    ops.push_back(json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "Pilot"},
+        {"params", {{"radius", dimv(1.5)}, {"height", dimv(30)}, {"at", json::array({30.0, -15.0, 0.0})},
+                    {"axis", json::array({0, 1, 0})}, {"mode", "cut"}}}}}});
+    doc::doc_apply_ops(src, -1, ops, false);
+    const json built = doc::doc_tree(src).at("tree").at("features");
+    REQUIRE(built.size() == 3);
+    const std::string boss = built.at(1).at("id"), pilot = built.at(2).at("id");
+    doc::doc_apply_ops(src, -1, json::array({json{{"op", "add_feature"}, {"feature", {
+        {"type", "mirror"}, {"name", "Copy"},
+        {"params", {{"plane_point", json::array({0, 0, 0})}, {"plane_normal", json::array({1, 0, 0})}}},
+        {"refs", {{"features", json::array({boss, pilot})}}}}}}}), false);
+    CHECK(plate == built.at(0).at("id"));
+
+    const std::string did = doc::drawing_new(json::object(), json::object(), "Mirror", src)
+                                .at("doc_id");
+    const std::string vid = doc::drawing_add_view(
+        did, "base", "front", "s1", 1.0, json::array({150.0, 150.0}), nullptr).at("view_id");
+    // The copy sits at model x = -30: its boss rim is the r5 circle about sheet (120, 150).
+    const std::string ann_id = doc::drawing_add_dim(
+        did, vid, "diameter_dim", json::array({125.0, 150.0}), nullptr, nullptr, nullptr,
+        nullptr, nullptr).at("annotation").at("id");
+    auto annotation = [&]() -> json {
+        const json full = doc::drawing_get(did);
+        const json* view = find_view(full, vid);
+        if (!view) return nullptr;
+        for (const auto& ann : view->at("annotations"))
+            if (ann.value("id", std::string()) == ann_id) return ann;
+        return nullptr;
+    };
+    json first = annotation();
+    REQUIRE(first.is_object());
+    CHECK_FALSE(first.at("stale").get<bool>());
+    CHECK(first.at("value").get<double>() == doctest::Approx(10.0));
+    CHECK(first.at("model_anchors").at("arc").at("selector").at("owner_feature") != boss);
+
+    doc::doc_apply_ops(src, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", boss}, {"params", {{"radius", dimv(4)}}}}
+    }), false);
+    json edited = annotation();
+    REQUIRE(edited.is_object());
+    CHECK_FALSE(edited.at("stale").get<bool>());
+    CHECK(edited.at("value").get<double>() == doctest::Approx(8.0));
+
+    CHECK(doc::drawing_close(did));
+    CHECK(doc::doc_close(src));
+}
+
+namespace {
+// A ⌀100.1 x 12 ring with a 1.6 mm wall about Z: the prop guard's duct.
+std::string make_ring() {
+    const std::string id = doc::doc_new("part", "Ring").at("doc_id").get<std::string>();
+    doc::doc_apply_ops(id, -1, json::array({
+        json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "Outer"},
+             {"params", {{"radius", dimv(50.05)}, {"height", dimv(12)},
+                         {"at", json::array({0.0, 0.0, 0.0})}, {"axis", json::array({0, 0, 1})}}}}}},
+        json{{"op", "add_feature"}, {"feature", {{"type", "cylinder"}, {"name", "Bore"},
+             {"params", {{"radius", dimv(48.45)}, {"height", dimv(40)},
+                         {"at", json::array({0.0, 0.0, -14.0})}, {"axis", json::array({0, 0, 1})},
+                         {"mode", "cut"}}}}}},
+    }), false);
+    return id;
+}
+
+json midpoint(const json& line) {
+    return json::array({(line[0][0].get<double>() + line[1][0].get<double>()) / 2.0,
+                        (line[0][1].get<double>() + line[1][1].get<double>()) / 2.0});
+}
+}  // namespace
+
+// A section's cut-plane lines carried no model identity, so a dimension between them was
+// stale the moment it was made and face-pair dimensions found no witness lines.
+TEST_CASE("section cut-plane lines name their source face and dimension associatively") {
+    const std::string src = make_ring();
+    const json tree = doc::doc_tree(src).at("tree");
+    const std::string outer = tree.at("features").at(0).at("id");
+    std::map<std::string, double> cylinder_radius;
+    std::vector<std::pair<double, std::string>> planes;  // (centroid z, sid)
+    std::set<std::string> face_sids;
+    const json faces = doc::doc_query(src, json{{"of", "face"}});
+    for (const json& m : faces.at("matches")) {
+        face_sids.insert(m.at("sid").get<std::string>());
+        if (m.value("surf", std::string()) == "cylinder")
+            cylinder_radius[m.at("sid").get<std::string>()] = m.at("radius").get<double>();
+        else if (m.value("surf", std::string()) == "plane")
+            planes.emplace_back(m.at("centroid")[2].get<double>(), m.at("sid").get<std::string>());
+    }
+    REQUIRE(planes.size() == 2);
+    std::sort(planes.begin(), planes.end());
+
+    const std::string did = doc::drawing_new(json::object(), json::object(), "Ring", src)
+                                .at("doc_id");
+    const std::string vid = doc::drawing_add_view(
+        did, "base", "front", "s1", 1.0, json::array({150.0, 150.0}), nullptr).at("view_id");
+    const std::string sec = doc::drawing_add_section(
+        did, vid, json(nullptr), json::array({json::array({150.0, 100.0}), json::array({150.0, 200.0})}),
+        json(nullptr), json(nullptr), json::array({300.0, 150.0}), "s1", json(false),
+        json::object()).at("view_id");
+
+    // Every cut-plane line names the face it was cut from; per wall: outer, bore, top, bottom.
+    json full = doc::drawing_get(did);
+    const json* view = find_view(full, sec);
+    REQUIRE(view != nullptr);
+    std::map<std::string, std::vector<json>> by_face;
+    const json& lines = view->at("visible");
+    const json& srcs = view->at("visible_src");
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (!srcs[i].is_object() || srcs[i].at("kind") != "section") continue;
+        CHECK(face_sids.count(srcs[i].at("sid").get<std::string>()) == 1);
+        if (lines[i].size() == 2) by_face[srcs[i].at("sid").get<std::string>()].push_back(lines[i]);
+    }
+    std::string outer_sid, bore_sid;
+    for (const auto& [sid, r] : cylinder_radius) (r > 49.0 ? outer_sid : bore_sid) = sid;
+    REQUIRE(by_face[outer_sid].size() == 2);
+    REQUIRE(by_face[bore_sid].size() == 2);
+    REQUIRE(by_face[planes.front().second].size() == 2);
+    REQUIRE(by_face[planes.back().second].size() == 2);
+    auto rightmost = [](const std::vector<json>& ls) {
+        return *std::max_element(ls.begin(), ls.end(), [](const json& a, const json& b) {
+            return midpoint(a)[0].get<double>() < midpoint(b)[0].get<double>();
+        });
+    };
+
+    // Wall thickness between the outer and bore cut lines of the right-hand wall.
+    const json wall = doc::drawing_add_dim(
+        did, sec, "linear_dim", midpoint(rightmost(by_face[outer_sid])),
+        midpoint(rightmost(by_face[bore_sid])), nullptr, nullptr, nullptr, nullptr)
+                          .at("annotation");
+    CHECK_FALSE(wall.at("stale").get<bool>());
+    CHECK(wall.at("value").get<double>() == doctest::Approx(1.6));
+    // The ring height between its two planar end faces, as add_dimension's face pair sends it.
+    const json height = doc::drawing_add_dim(
+        did, sec, "linear_dim", midpoint(rightmost(by_face[planes.front().second])),
+        midpoint(rightmost(by_face[planes.back().second])), nullptr, nullptr, nullptr, nullptr,
+        json{{"a", planes.front().second}, {"b", planes.back().second},
+             {"faces", json::array({planes.front().second, planes.back().second})}})
+                            .at("annotation");
+    CHECK_FALSE(height.at("stale").get<bool>());
+    CHECK(height.at("value").get<double>() == doctest::Approx(12.0));
+
+    doc::doc_apply_ops(src, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", outer}, {"params", {{"radius", dimv(51.05)}}}}
+    }), false);
+    full = doc::drawing_get(did);
+    view = find_view(full, sec);
+    REQUIRE(view != nullptr);
+    for (const json& ann : view->at("annotations")) {
+        CAPTURE(ann.dump());
+        CHECK_FALSE(ann.at("stale").get<bool>());
+        if (ann.at("id") == wall.at("id")) CHECK(ann.at("value").get<double>() == doctest::Approx(2.6));
+        if (ann.at("id") == height.at("id")) CHECK(ann.at("value").get<double>() == doctest::Approx(12.0));
+    }
 
     CHECK(doc::drawing_close(did));
     CHECK(doc::doc_close(src));

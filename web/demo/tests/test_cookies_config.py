@@ -119,7 +119,7 @@ def test_from_env_reads_prefixed_names(tmp_path):
         "XDG_RUNTIME_DIR": str(tmp_path), "HOME": str(tmp_path),
     })
     assert cfg.ai_enabled and cfg.cookie_key_persistent
-    assert cfg.image == "ghcr.io/hunter-124/chudware-web:sha-abc123"
+    assert cfg.image == "ghcr.io/chudware-foundation/chudware-web:sha-abc123"
     assert cfg.ai_models == ("a/b:free", "c/d:free")
     assert (cfg.nvidia_key, cfg.max_active) == ("nvapi-x", 2)
     assert cfg.nvidia_models == DemoConfig.nvidia_models    # unset: the defaults

@@ -6195,9 +6195,43 @@ void op_set_material(json& doc, const json& op) {
                           "set_material: '" + key + "' is not a material in the registry (use a "
                           "registry key or alias, e.g. alu_6061, steel_1018, steel_304_stainless, "
                           "ti_6al4v, brass_c360, abs, pla). For a designation the registry lacks, "
-                          "add identity_only:true to store the name without solve properties; mass "
-                          "then uses the 7.85 g/cm^3 steel default and says so.");
+                          "add identity_only:true to store the name without solve properties; it "
+                          "then has no density, so measure_part leaves its mass unweighed and says so.");
         material = json{{"key", key}};
+    }
+    if (doc.value("schema", std::string()) == "aicad.asm/1") {
+        // An assembly has no material of its own: one stored on the assembly document used to
+        // answer ok while mass, FEA and the look kept each component's source material (a
+        // plain-STEP stand-in stayed 7.85 g/cm^3 steel). A component material is the only
+        // assembly-level identity (doc_ops §40).
+        const std::string id = op.contains("id") && op["id"].is_string()
+                                   ? op["id"].get<std::string>() : std::string();
+        json* target = nullptr;
+        std::vector<std::string> ids;
+        if (doc.contains("components") && doc["components"].is_array())
+            for (json& c : doc["components"]) {
+                const std::string cid = c.value("id", std::string());
+                ids.push_back(cid);
+                if (!id.empty() && cid == id) target = &c;
+            }
+        std::string listed;
+        for (std::size_t i = 0; i < ids.size() && i < 12; ++i)
+            listed += (i ? ", " : "") + ids[i];
+        if (!target)
+            throw OpError("invalid_op",
+                          (id.empty() ? std::string("set_material on an assembly needs id:<component "
+                                                    "id>")
+                                      : "set_material: assembly has no component '" + id + "'") +
+                              ". An assembly has no material of its own; a component material "
+                              "overrides what its source part carries (a plain STEP or mesh "
+                              "carries none). Components: " +
+                              (listed.empty() ? std::string("(none)") : listed) +
+                              ". To change a part's own material, set it in the source part.",
+                          {{"reason", "assembly material needs a component"},
+                           {"components", ids}});
+        if (material.is_null()) target->erase("material");
+        else (*target)["material"] = material;
+        return;
     }
     if (op.contains("id") && !op["id"].is_null()) {
         if (doc.value("schema", std::string()) != "aicad.part/1")
@@ -17116,6 +17150,14 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     json points = json::array();
     for (const auto& p : pts) points.push_back({p[0], p[1], p[2]});
     json result = json{{"points", points}, {"tol_mm", tol_mm}};
+    // Exact BRep area of the face: a thermal study compares it with the mesh boundary
+    // its flux or film is integrated over (fea_run.cpp, loaded-area check).
+    {
+        GProp_GProps area_props;
+        BRepGProp::SurfaceProperties(face, area_props);
+        const double cad_area = area_props.Mass();
+        if (std::isfinite(cad_area) && cad_area > 0.0) result["cad_area_mm2"] = cad_area;
+    }
     if (!surface_desc.is_null()) {
         result["surface"] = surface_desc;
         // Same tight ON-face threshold as the planar path: the analytic distance replaces
@@ -17203,8 +17245,13 @@ json doc_bbox(const std::string& doc_id) {
 // document_material | component_material | default); mixed densities weight the combined
 // mass, centre of mass and inertia per body. An assembly body also names the component that
 // placed it (`component`: {id, name}), so callers can roll mass up per component.
+//
+// weigh_unknown=false (RPC unknown_density:"exclude") never invents that steel: such a body
+// gets `material.source: "none"`, `weighed: false` and a null mass/inertia; the totals cover
+// only weighed bodies (volume_mm3 still counts all), `mass_complete: false` and `unweighed`
+// lists each body (with its component). mass_g is null when no body could be weighed.
 json doc_eval_mass(const std::string& doc_id, int body_id,
-                   std::optional<double> density_g_cm3) {
+                   std::optional<double> density_g_cm3, bool weigh_unknown) {
     DocLock lk;
     Session& s = require_session(doc_id);
     constexpr double kDefaultDensity = 7.85;
@@ -17223,7 +17270,9 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
     std::map<std::string, std::optional<double>> registry_density;
     auto material_for = [&](const std::string& key, const char* assigned_source) -> json {
         if (density_g_cm3) return json{{"density_g_cm3", *density_g_cm3}, {"source", "explicit"}};
-        if (key.empty()) return json{{"density_g_cm3", kDefaultDensity}, {"source", "default"}};
+        if (key.empty())
+            return weigh_unknown ? json{{"density_g_cm3", kDefaultDensity}, {"source", "default"}}
+                                 : json{{"density_g_cm3", nullptr}, {"source", "none"}};
         auto it = registry_density.find(key);
         if (it == registry_density.end()) {
             const json d = ::chudware::materials::density(key);
@@ -17234,6 +17283,9 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         }
         if (it->second)
             return json{{"density_g_cm3", *it->second}, {"key", key}, {"source", assigned_source}};
+        if (!weigh_unknown)
+            return json{{"density_g_cm3", nullptr}, {"key", key}, {"source", "none"},
+                        {"unresolved_key", true}};
         return json{{"density_g_cm3", kDefaultDensity}, {"key", key}, {"source", "default"},
                     {"unresolved_key", true}};
     };
@@ -17286,7 +17338,12 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
                 for (std::size_t j = 0; j < parts.size(); ++j)
                     add_exploded(parts[j], material_for(keys[j], "component_material"), component);
             } else {
-                add_exploded(world, material_for(keys.size() == 1 ? keys.front() : std::string(),
+                // One shared key weighs the whole component; mixed keys that cannot be paired
+                // with its solids have no single material.
+                const bool shared = !keys.empty() &&
+                    std::all_of(keys.begin(), keys.end(),
+                                [&](const std::string& k) { return k == keys.front(); });
+                add_exploded(world, material_for(shared ? keys.front() : std::string(),
                                                  "component_material"),
                              component);
             }
@@ -17358,7 +17415,23 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         out["inertia_frame"] = "centre of mass (com), axes parallel to the world axes; 3x3 "
                                "row-major [Ixx,Ixy,Ixz,Iyx,Iyy,Iyz,Izx,Izy,Izz]";
     };
-    auto density_of = [](const MassSolid& m) { return m.material.at("density_g_cm3").get<double>(); };
+    // A body whose material has no density (weigh_unknown=false) is not weighed: its density
+    // reads 0 here so it adds volume but no mass, and its result rows carry null mass fields.
+    auto weighed = [](const MassSolid& m) { return m.material.at("density_g_cm3").is_number(); };
+    auto density_of = [&](const MassSolid& m) {
+        return weighed(m) ? m.material.at("density_g_cm3").get<double>() : 0.0;
+    };
+    auto unweigh = [](json& row) {
+        row["weighed"] = false;
+        for (const char* k : {"mass_g", "inertia", "principal_moments", "principal_axes"})
+            if (row.contains(k)) row[k] = nullptr;
+    };
+    auto unweighed_row = [](const MassSolid& m, int id, double volume) {
+        json row = {{"body_id", id}, {"volume_mm3", volume}};
+        if (m.material.contains("key")) row["key"] = m.material["key"];
+        if (!m.component.is_null()) row["component"] = m.component;
+        return row;
+    };
 
     // Single explicit body, OR a genuinely single-solid document: report that one body
     // (legacy shape). body_id and the per-body breakdown both index the EXPLODED solids,
@@ -17379,6 +17452,7 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         if (eval_is_surface_shape(shape, &props, &props_ok)) {
             json sp = eval_surface_props(shape, density_of(*one));
             sp["material"] = one->material;
+            if (!weighed(*one)) unweigh(sp);
             return sp;
         }
         if (!props_ok)
@@ -17388,6 +17462,13 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         stamp_units(out);
         out["material"] = one->material;
         if (!one->component.is_null()) out["component"] = one->component;
+        if (!weighed(*one)) {
+            // com stays: the unit-density centroid is the geometric centre, mass-free.
+            unweigh(out);
+            out["mass_complete"] = false;
+            out["unweighed"] = json::array(
+                {unweighed_row(*one, body_id >= 1 ? body_id : 1, props.Mass())});
+        }
         // Bug J4: VolumeProperties on a non-closed solid returns a meaningless CoM/inertia
         // (the integral over an unbounded volume). Don't report it as if trustworthy — flag it.
         if (!::geom::is_watertight(shape)) {
@@ -17404,8 +17485,10 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
     // `bodies[]` lists each solid. GProp_GProps::Add(props, density) weights each body by its own
     // density, so a mixed-material total gets the true mass-weighted COM + inertia.
     json bodies = json::array();
+    json unweighed = json::array();
     GProp_GProps total;
     double total_volume = 0.0;
+    double all_volume = 0.0;
     bool have_total = false;
     bool any_open = false;  // Bug J4: a non-closed solid taints its own + the assembly total
     bool uniform = true;
@@ -17421,6 +17504,7 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
             entry["surface"] = true;
             json sp = eval_surface_props(shape, rho);
             for (auto it = sp.begin(); it != sp.end(); ++it) entry[it.key()] = it.value();
+            if (!weighed(solids[i])) unweigh(entry);
         } else {
             if (!props_ok) BRepGProp::VolumeProperties(shape, props);
             json pj = props_json(props, rho * 1e-3, props.Mass());
@@ -17431,9 +17515,16 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
                                    "its volume, mass, centre of mass and inertia may be unreliable";
                 any_open = true;
             }
-            total.Add(props, rho * 1e-3);  // grams: mass-weighted COM + inertia
-            total_volume += props.Mass();
-            have_total = true;
+            all_volume += props.Mass();
+            if (weighed(solids[i])) {
+                total.Add(props, rho * 1e-3);  // grams: mass-weighted COM + inertia
+                total_volume += props.Mass();
+                have_total = true;
+            } else {
+                unweigh(entry);
+                unweighed.push_back(unweighed_row(solids[i], static_cast<int>(i + 1),
+                                                  props.Mass()));
+            }
         }
         entry["material"] = solids[i].material;
         if (!solids[i].component.is_null()) entry["component"] = solids[i].component;
@@ -17453,6 +17544,22 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
                                                                 : kDefaultDensity},
                            {"source", "per_body"},
                            {"mixed", true}};
+    }
+    if (!unweighed.empty()) {
+        // Totals cover the weighed bodies only; never a guessed density for the rest.
+        out["volume_mm3"] = all_volume;
+        out["weighed_volume_mm3"] = total_volume;
+        out["mass_complete"] = false;
+        out["unweighed"] = std::move(unweighed);
+        if (!have_total) {
+            out["mass_g"] = nullptr;
+            for (const char* k : {"com", "inertia", "principal_moments", "principal_axes"})
+                out.erase(k);
+        }
+        if (!uniform)
+            out["material"]["density_g_cm3"] =
+                have_total && total_volume > 0.0
+                    ? json(out.value("mass_g", 0.0) / total_volume * 1e3) : json();
     }
     if (any_open)
         out["warning"] = "one or more bodies are not closed solids — the combined total "
@@ -27452,12 +27559,40 @@ bool sketch_auto_coincident_enabled(const json& doc) {
 // Entity id of a handle ("L4.p2" -> "L4"; bare "P3" -> "P3").
 std::string handle_eid(const std::string& h) { return h.substr(0, h.find('.')); }
 
-// Existing point links, normalized to the handles used by entity_endpoints.
+// Existing point links, normalized to the handles used by entity_endpoints, grouped
+// transitively: two handles already joined through a chain (both arc centers coincident
+// to the origin, say) are linked. Pairwise-only checking re-added a redundant
+// center-to-center coincident on every edit of a concentric profile, and deleting it
+// only brought it back under a new id (live 2026-12-17, prop guard BridgeProfile).
 // Concentricity of bare round entities links their centers, not their arc ends.
-std::unordered_set<std::string> coincident_pair_set(const json& constraints,
-                                                     const json& solved_coords) {
-    std::unordered_set<std::string> linked;
-    if (!constraints.is_array()) return linked;
+struct CoincidentGroups {
+    std::unordered_map<std::string, std::string> parent;
+    std::string find(const std::string& h) {
+        auto it = parent.find(h);
+        if (it == parent.end()) return h;
+        std::string root = h;
+        while (true) {
+            auto next = parent.find(root);
+            if (next == parent.end() || next->second == root) break;
+            root = next->second;
+        }
+        for (std::string at = h; at != root;) {  // path compression
+            std::string next = parent[at];
+            parent[at] = root;
+            at = next;
+        }
+        return root;
+    }
+    void join(const std::string& a, const std::string& b) {
+        const std::string ra = find(a), rb = find(b);
+        if (ra != rb) parent[ra] = rb;
+    }
+    bool linked(const std::string& a, const std::string& b) { return find(a) == find(b); }
+};
+
+CoincidentGroups coincident_groups(const json& constraints, const json& solved_coords) {
+    CoincidentGroups groups;
+    if (!constraints.is_array()) return groups;
     auto handle = [&](const std::string& ref) {
         if (ref.find('.') != std::string::npos || !solved_coords.contains(ref)) return ref;
         const std::string type = solved_coords[ref].value("type", std::string());
@@ -27473,12 +27608,9 @@ std::unordered_set<std::string> coincident_pair_set(const json& constraints,
         std::vector<std::string> hs;
         for (const json& r : c["refs"])
             if (r.is_string()) hs.push_back(handle(r.get<std::string>()));
-        for (size_t a = 0; a < hs.size(); ++a)
-            for (size_t b = a + 1; b < hs.size(); ++b)
-                linked.insert(hs[a] < hs[b] ? hs[a] + '\x1f' + hs[b]
-                                            : hs[b] + '\x1f' + hs[a]);
+        for (size_t a = 1; a < hs.size(); ++a) groups.join(hs[0], hs[a]);
     }
-    return linked;
+    return groups;
 }
 
 // Proximity scan: pairs of coincidence-eligible endpoints within tol_mm that are NOT
@@ -27495,7 +27627,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
                           const std::unordered_set<std::string>& touched_eids = {}) {
     std::vector<chudware::sketch::Endpoint> eps =
         chudware::sketch::entity_endpoints(solved_coords);
-    const std::unordered_set<std::string> linked = coincident_pair_set(constraints, solved_coords);
+    CoincidentGroups linked = coincident_groups(constraints, solved_coords);
     const bool scope = !touched_eids.empty();
     struct Cand { int i, j; double gap; };
     std::vector<Cand> cands;
@@ -27510,7 +27642,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
             if (gap > tol_mm) continue;
             const std::string& ha = eps[i].handle;
             const std::string& hb = eps[j].handle;
-            if (linked.count(ha < hb ? ha + '\x1f' + hb : hb + '\x1f' + ha)) continue;
+            if (linked.linked(ha, hb)) continue;
             cands.push_back({(int)i, (int)j, gap});
         }
     std::sort(cands.begin(), cands.end(),
