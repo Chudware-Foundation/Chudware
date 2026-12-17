@@ -245,6 +245,12 @@ def test_the_orphan_watchdog_saves_before_its_hard_exit(monkeypatch, platform, l
         order.append(f"_exit({code})")
         raise SystemExit(code)
 
+    def fake_drain(seconds):
+        # The real drain closes this process's engine for good; every later
+        # engine test in the run would fail with "shutting down".
+        order.append("drain")
+        return True
+
     def capture_thread(*args, target=None, name=None, **kwargs):
         if name == "chudware-orphan-watchdog":
             captured["target"] = target
@@ -267,6 +273,8 @@ def test_the_orphan_watchdog_saves_before_its_hard_exit(monkeypatch, platform, l
 
     monkeypatch.setattr(C, "save_touched_docs", fake_sweep)
     monkeypatch.setattr(windows_process, "process_start", process_start)
+    from services.mcp import core_bridge
+    monkeypatch.setattr(core_bridge, "drain_in_process_tasks_within", fake_drain)
     # Patch server.py's own bindings, not the stdlib modules.
     monkeypatch.setattr(S, "os", SimpleNamespace(
         name=platform, environ={}, getppid=lambda: next(ppids), _exit=fake_exit))
@@ -282,7 +290,7 @@ def test_the_orphan_watchdog_saves_before_its_hard_exit(monkeypatch, platform, l
         captured["target"]()
 
     assert len(polls) == 3  # Neither a live parent nor access denied justifies an exit.
-    assert order == ["save", "_exit(0)"], order
+    assert order == ["save", "drain", "_exit(0)"], order
 
 
 # --------------------------------------------------------------------------- registry
