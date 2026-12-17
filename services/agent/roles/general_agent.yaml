@@ -4,7 +4,6 @@ goal: The main-chat agent. One OMP turn per user message with a compact toolbox 
 stage_scope: [deliver]
 tool_allowlist:
   # Bootstrap seats also apply to offline and nested role turns.
-  - tool: ask_user
   - tool: enable_tools
   - tool: list_tool_categories
   - tool: cad_skill
@@ -13,6 +12,8 @@ tool_allowlist:
   - tool: workspace_status
   - tool: describe_project
   - tool: list_parts
+  # Last: listed first, it read as the first step of a turn (empty asks at turn start).
+  - tool: ask_user
 context_recipe:
   ledger_tokens: 400
   describers: []

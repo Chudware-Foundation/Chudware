@@ -55,6 +55,12 @@ def _cheatsheet_names() -> list:
 _SIM_GUIDE = """\
 SIMULATION GUIDE — FEA + CFD on the live part.
 
+"Is it strong enough / will it hold / how far does it bend?" is answered by running FEA on
+the part with real fixtures, loads and material, not by a hand calculation alone: the hand
+calculation is the independent cross-check. If the user gives no load, state an assumed
+load case (what, where, how big) and run it; refine the mesh or use run_fea_adaptive
+before calling the result.
+
 Faces for fixtures and loads are named with the SAME plain-English geometry queries you
 build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","side":"bottom",
 "pick":"largest"}). Use query_geometry(...) first if unsure what faces a part has.
@@ -2615,6 +2621,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  Pass questions as a native array of objects. JSON-encoded arrays/objects\n"
             "  are also decoded; an ordinary string becomes one free-text question. Never\n"
             "  call it with an empty list or placeholder text: that is an error, not a form.\n"
+            "  Never call it without at least one concrete question; if there is nothing\n"
+            "  to ask, proceed.\n"
             "  blocking=false records the questions, returns their suggested defaults at\n"
             "  once and shows no form; mention the open questions in your final message.\n\n"
             "  DO NOT ask by default. Prefer a typed suggested default + required:false, or\n"
