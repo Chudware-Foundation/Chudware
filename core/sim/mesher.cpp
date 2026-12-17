@@ -222,7 +222,8 @@ struct LoadedModel {
 // tessellation is densest exactly where a wall is NOT representative — fillet
 // roots and small bosses — and a percentile rather than the minimum for the
 // same reason. 0 when the indicator yields nothing usable (open shell, rejected
-// surface); resolve_size_band then sizes off the bounding box as before.
+// surface) or when the walls are not most of the part (see below);
+// resolve_size_band then sizes off the bounding box as before.
 double thin_wall_thickness_mm(const pm::geom::TriSurface &surface) {
   std::vector<double> thickness;
   try {
@@ -253,14 +254,24 @@ double thin_wall_thickness_mm(const pm::geom::TriSurface &surface) {
   if (samples.empty() || !(total > 0.0))
     return 0.0;
   std::sort(samples.begin(), samples.end());
-  constexpr double kPercentile = 0.10;
-  double running = 0.0;
-  for (const auto &[value, area] : samples) {
-    running += area;
-    if (running >= kPercentile * total)
-      return value;
-  }
-  return samples.back().first;
+  const auto percentile = [&](double fraction) {
+    double running = 0.0;
+    for (const auto &[value, area] : samples) {
+      running += area;
+      if (running >= fraction * total)
+        return value;
+    }
+    return samples.back().first;
+  };
+  const double wall = percentile(0.10);
+  // A part made of thin walls has most of its surface on them, so the median
+  // is a wall too. On a solid part the low tail is the indicator's noise at
+  // bends, caps and seams instead: an L-swept 12 mm rod measured 0.71 mm here
+  // (median 12 mm) and would have been meshed at 0.9 mm instead of 3 mm.
+  constexpr double kWallOfMedian = 0.4;
+  if (wall < kWallOfMedian * percentile(0.50))
+    return 0.0;
+  return wall;
 }
 
 bool load_model(const std::string &step_path, const MeshOptions &options,
