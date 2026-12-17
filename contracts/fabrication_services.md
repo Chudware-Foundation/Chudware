@@ -255,8 +255,11 @@ API in earlier sections remain design work.
 
 The worker method `parts_quote_prepare` accepts a leaf `category_id` under
 `custom_fab`, positive integer `quantity`, and an active `doc_id` or an
-existing local `path`. Board requests accept `layers`, `width_mm` and
-`height_mm`. The process list comes from the taxonomy. Destination labels,
+existing local `path`. Board requests by `path` accept `layers`, `width_mm`
+and `height_mm`. With a board `doc_id` these are ignored: the worker reads
+them from the stackup and the Edge.Cuts outline, and refuses a board without
+a closed outline. The board result returns the `layers`, `width_mm` and
+`height_mm` used. The process list comes from the taxonomy. Destination labels,
 HTTPS links and acceptable formats for both interfaces live in
 `services/parts/fabrication.py`, superseding the location in §6.
 
@@ -268,7 +271,9 @@ board dimensions and layers, the optional `oshpark_prototype` field includes
 rate source, date, estimated USD subtotal and board count in sets of three.
 No price in this estimate is a supplier response. No automatic network
 submission, purchase, or acceptance of terms occurs. Shared cells refuse
-the method. File and export failures return `ok=false` and a reason.
+the method. File and export failures return `ok=false` and a reason. A DXF
+must be in millimeters: another or missing `$INSUNITS` is refused, except in
+Chudware's own R12 files, which have no unit field and are in millimeters.
 
 ## 8. Desktop instant prices
 

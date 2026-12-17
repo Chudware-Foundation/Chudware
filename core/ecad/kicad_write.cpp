@@ -145,16 +145,18 @@ std::string quote(const std::string& s) {
     return out + '"';
 }
 bool bare_argument(const std::string& tag, const std::string& parent, std::size_t index, const std::string& s) {
-    static const std::set<std::string> literal_tags{"property", "symbol", "footprint", "lib_id", "lib_name", "paper", "title", "date", "rev", "company", "comment", "name", "number", "uuid", "tstamp", "path", "project", "page", "sheetname", "sheetfile", "descr", "description", "tags", "model", "layer", "layers", "net", "net_name", "text", "text_box", "gr_text", "gr_text_box", "label", "global_label", "hierarchical_label", "bus_alias", "members", "reference", "value", "generator", "generator_version", "material", "color", "copper_finish", "outputdirectory", "font_name", "face", "url", "filename", "file", "data", "embedded_file", "exclude_from_sim"};
+    static const std::set<std::string> literal_tags{"property", "symbol", "footprint", "lib_id", "lib_name", "paper", "title", "date", "rev", "company", "comment", "name", "number", "uuid", "tstamp", "path", "project", "page", "sheetname", "sheetfile", "descr", "description", "tags", "model", "layer", "layers", "net", "net_name", "text", "text_box", "gr_text", "gr_text_box", "label", "global_label", "hierarchical_label", "bus_alias", "members", "reference", "value", "generator", "generator_version", "material", "color", "copper_finish", "outputdirectory", "font_name", "face", "url", "filename", "file", "data", "embedded_file", "exclude_from_sim", "initial_side"};
     if (tag == "pin") {
         static const std::set<std::string> pin_types{
             "input", "output", "bidirectional", "tri_state", "passive", "unspecified",
             "power_in", "power_out", "open_collector", "open_emitter", "no_connect", "free"};
         if (parent == "sheet") return index == 2;
-        return index == 2 || (index == 1 && pin_types.count(s));
+        return index == 2 || (index == 1 && pin_types.count(s)) || (index > 2 && s == "hide");
     }
     if (tag == "pad") return index == 2 || index == 3;
-    if (tag == "fp_text") return index == 1;
+    if (tag == "fp_text") return index == 1 || (index > 2 && s == "hide");
+    if (tag == "paper") return index > 1 && s == "portrait";
+    if (tag == "target") return true;
     if (tag == "type") return parent != "layer";
     if (tag == "layer" && index > 1 && (s == "knockout" || s == "addsublayer")) return true;
     if (tag == "data" && s.size() >= 2 && s.front() == '|' && s.back() == '|') return true;

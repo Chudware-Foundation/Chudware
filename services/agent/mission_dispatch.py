@@ -2469,7 +2469,15 @@ def role_prompt(
     allowed, system_prompt = _role_base_prompt(role, card=card, capability=capability)
     if role == "general_agent":
         from services.agent.tool_categories import render_tool_menu  # noqa: PLC0415
+        from services.mcp.modelling_notes import (  # noqa: PLC0415
+            CONVENTIONS, GEOMETRY_PITFALLS,
+        )
 
+        # The engine conventions an external MCP client reads in the server's
+        # instructions; this lane never sees those, so it gets the same text here.
+        system_prompt = "\n\n".join(
+            (system_prompt.rstrip(), GEOMETRY_PITFALLS.strip(), CONVENTIONS.strip())
+        )
         menu = render_tool_menu(allowed)
         if menu:
             system_prompt = system_prompt.rstrip() + "\n\n" + menu

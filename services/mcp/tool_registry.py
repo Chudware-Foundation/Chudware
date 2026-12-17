@@ -104,7 +104,7 @@ _READ_EXACT = {"hover", "cad_guide", "intake_status", "ecad_status", "cam_job_tr
               "mate_fit_check", "bom_consistency_check",
               "measure", "recommend_fit", "cam_audit", "piping_spec_check",
               "ecad_run_drc", "ecad_run_erc", "ecad_run_dfm", "ecad_run_sicheck",
-              "gear_check", "bearing_life", "find_stress_risers", "fea_probe",
+              "gear_check", "bearing_life", "composite_layup", "find_stress_risers", "fea_probe",
               "eval_curvature", "eval_geometry_analysis", "doc_face_edges",
               "harness_get", "harness_check", "harness_report",
               "harness_electrical_check", "harness_bus_check", "harness_cable_model",
