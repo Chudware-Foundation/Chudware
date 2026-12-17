@@ -157,7 +157,7 @@ def _local_field_min(fields: list, region: dict, padding_mm: float) -> tuple[Opt
     """Minimum finite field sample near the original region; no sample means unknown."""
     import numpy as np
     from services.aicm_handoff import read_handoff
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
     box = region.get("bbox") or {}
     lo, hi = np.asarray(box.get("min", []), dtype=float), np.asarray(box.get("max", []), dtype=float)
     if lo.shape != (3,) or hi.shape != (3,):
@@ -224,7 +224,7 @@ def _region_points(region, fields):
     """Surface sample positions in a thickness region's original bounding box."""
     import numpy as np
     from services.aicm_handoff import read_handoff
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     box = region.get("bbox") or {}
     lo, hi = np.asarray(box.get("min", []), dtype=float), np.asarray(box.get("max", []), dtype=float)

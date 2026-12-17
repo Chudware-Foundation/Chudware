@@ -6062,7 +6062,7 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
         return cached[1]
     try:
         from services.aicm_handoff import read_handoff  # noqa: PLC0415
-        from services.sim.tessellate import read_aicm  # noqa: PLC0415
+        from services.sim.aicm_read import read_aicm  # noqa: PLC0415
     except Exception:  # noqa: BLE001
         return None
     try:

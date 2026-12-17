@@ -295,7 +295,22 @@ def _warn_if_sim_missing(dll: ctypes.CDLL, lib_path: Path) -> None:
 
 
 def available() -> bool:
-    """True if the DLL can be located + loaded (for graceful degradation / test skips)."""
+    """True if the engine can serve calls (for graceful degradation / test skips).
+
+    In daemon mode the engine runs in hostd, so this only checks that a daemon or a
+    library exists. Loading the library here put a second, private engine in every
+    services worker (op_vocab's first lookup did it on the first add_features) and
+    locked the staged DLL."""
+    if active_daemon_mode():
+        from . import daemon_bridge  # noqa: PLC0415
+
+        if daemon_bridge.resolve_hostd_bin() is not None or daemon_bridge.daemon_socket_alive():
+            return True
+        try:  # a direct client may still fall back to the in-process engine
+            _resolve_lib()
+            return True
+        except Exception:
+            return False
     try:
         _load()
         return True
