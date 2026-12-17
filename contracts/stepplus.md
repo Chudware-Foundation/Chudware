@@ -539,3 +539,14 @@ Intersect replace every selected target when **Keep tool bodies** is enabled.
 An older display, B-rep or checkpoint can include extra copies of targets
 and overstate mass. Earlier epochs miss on `engine_key` and rebuild through §17.
 The document and cache container formats are unchanged.
+
+## 31. Per-sheet bend history (additive)
+
+The geometry key is `chudware-geomcache/24` plus the OCCT version from §29.
+Each checkpoint records the thickness, K-factor and default bend radius by
+base feature ID. Bend records in checkpoints and in the full result retain
+the feature ID and document-wide parent index used by `eval_sheet_metal_bends`.
+The compiler develops only bends belonging to the active sheet, including
+after restoring a checkpoint. A developed blank starts a fresh bend history.
+Older caches can contain bends from a different solid or omit their owners.
+They miss on `engine_key` and rebuild from the original document through §17.

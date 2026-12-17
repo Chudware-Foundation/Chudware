@@ -1852,13 +1852,15 @@ std::string stepplus_cache_engine_key() {
     // can hold a concentric pick's bore disc (a swept tube built as a solid rod).
     // /23 Combine and Intersect replace every selected target even when keeping
     // tools. Old snapshots may contain extra target bodies and double-count mass.
+    // /24 bends and sheet properties follow the input solid. Older checkpoints
+    // used a single sheet context and omitted bend feature IDs.
     // The new refine feature has no prior successful compiled topology to invalidate:
     // failed/unknown features cannot produce a solved display cache. Its safety inputs
     // are keyed at the refine checkpoint itself, leaving old documents' warm caches valid.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/23";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/24";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else
