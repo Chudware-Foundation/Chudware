@@ -582,3 +582,10 @@ plate from its original member faces and dimensions under §17.
 The geometry key is `chudware-geomcache/29` with the OCCT version from §29.
 Earlier keys can store incomplete planar or sewn sheets and lofts through
 the wrong region. A miss rebuilds the original selections under §17.
+
+## 37. Live sheet references (additive)
+
+The geometry key is `chudware-geomcache/30` with the OCCT version from §29.
+An earlier snapshot can store material made from a consumed, untrimmed
+surface alongside the surviving panel. A miss rebuilds the saved feature
+references under §17.
