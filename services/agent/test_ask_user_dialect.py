@@ -125,7 +125,7 @@ class TestAcceptedShapes:
             assert out["answers"]["notes"]["value"] == "Matte"
 
     @pytest.mark.parametrize("prompt", [
-        "[optional] Which finish?", '{"unfinished":', '"Which finish?"', "42", "null",
+        "[optional] Which finish?", '{"unfinished":', '"Which finish?"',
     ])
     def test_plain_text_is_not_reinterpreted_as_json(self, prompt):
         [question] = normalize_questions(prompt)
@@ -237,3 +237,45 @@ async def _call_mcp_ask_user(**kwargs):
             raise RuntimeError("no elicitation client in test")
 
     return await fn(ctx=_NoClientCtx(), **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# live 2026-12-17 (web demo): ask_user({"questions": []}) and
+# ask_user({"questions": "placeholder", "blocking": false}) in parallel left the
+# chat "Waiting for your answers" with nothing to answer.
+# ---------------------------------------------------------------------------
+
+class TestNoEmptyForm:
+    @pytest.mark.parametrize("raw", ["placeholder", ["TBD"], [{"prompt": "..."}], "42", "null",
+                                     {"id": "q1", "prompt": "Placeholder"}, "???"])
+    def test_placeholder_text_is_not_a_question(self, raw):
+        assert normalize_questions(raw) == []
+
+    @pytest.mark.parametrize("kwargs", [{"questions": []},
+                                        {"questions": "placeholder", "blocking": False}])
+    def test_the_live_calls_never_reach_the_form(self, md, kwargs):
+        shown = []
+        result = md.ask_user(**kwargs, ask_human=lambda batch: shown.append(batch))
+        assert shown == []
+        assert result == ask_user_bad_arguments_error()
+
+    @pytest.mark.parametrize("blocking", [False, "false"])
+    def test_a_non_blocking_batch_returns_defaults_without_waiting(self, md, blocking):
+        shown = []
+        result = md.ask_user(
+            questions=[{"id": "mat", "prompt": "Which material?", "suggested": "PLA"}],
+            blocking=blocking, ask_human=lambda batch: shown.append(batch))
+        assert shown == []
+        assert result["ok"] is True
+        assert result["answers"]["mat"]["value"] == "PLA"
+        assert result["answers"]["mat"]["source"] == "default"
+        assert "not shown as a form" in result["note"]
+
+    def test_the_tool_schema_names_the_question_shape(self):
+        from services.agent import omp_tools
+
+        schema = omp_tools._entry_schema({}, MissionDispatch.__new__(MissionDispatch).ask_user)
+        props = schema["properties"]
+        assert {"type": "array", "items": {"type": "object"}} in props["questions"]["anyOf"]
+        assert props["blocking"] == {"type": "boolean", "default": True}
+        assert "ask_human" not in props

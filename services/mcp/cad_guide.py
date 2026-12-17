@@ -2585,9 +2585,12 @@ def cad_guide_text(topic: str = "") -> str:
     if topic in ("interaction", "elicitation", "ask_user", "clarify", "questions"):
         return (
             "INTERACTION / ELICITATION — the single ask_user seam (contracts/interaction.md)\n\n"
-            "Tool: ask_user(questions, scope?)\n\n"
+            "Tool: ask_user(questions, scope?, blocking?)\n\n"
             "  Pass questions as a native array of objects. JSON-encoded arrays/objects\n"
-            "  are also decoded; an ordinary string becomes one free-text question.\n\n"
+            "  are also decoded; an ordinary string becomes one free-text question. Never\n"
+            "  call it with an empty list or placeholder text: that is an error, not a form.\n"
+            "  blocking=false records the questions, returns their suggested defaults at\n"
+            "  once and shows no form; mention the open questions in your final message.\n\n"
             "  DO NOT ask by default. Prefer a typed suggested default + required:false, or\n"
             "  skip the tool and record an assumption. Ask only when the answer changes the\n"
             "  build (fit-critical dim, process branch, design option, which feature to edit).\n\n"
