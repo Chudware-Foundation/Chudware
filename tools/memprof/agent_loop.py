@@ -17,8 +17,9 @@ Usage:
 
 Output: one line per iteration (resident and, on glibc, resident after malloc_trim), then a
 summary with the growth per iteration over the second half of the run. --json writes the
-samples and per-step failures. --max-growth-mib makes the run fail when the per-iteration
-growth over the second half exceeds the limit (for CI and regression checks).
+samples and per-step failures. A failed operation or a background task that fails to drain
+makes the run exit nonzero after writing the report. --max-growth-mib also fails the run
+when growth per iteration over the second half exceeds the limit.
 """
 from __future__ import annotations
 
@@ -200,6 +201,7 @@ class Session:
             if activity(ctypes.byref(counts)) == 0 and counts[0] == 0:
                 return
             time.sleep(0.2)
+        self._fail("drain", f"engine did not become idle within {timeout_s:g} seconds")
 
 
 # ---------------------------------------------------------------------- part templates
@@ -490,7 +492,7 @@ def main(argv=None) -> int:
     if args.max_growth_mib is not None and growth > args.max_growth_mib * 1048576.0:
         print(f"FAIL: growth exceeds {args.max_growth_mib} MiB per iteration")
         return 1
-    return 0
+    return 1 if session.failures else 0
 
 
 if __name__ == "__main__":
