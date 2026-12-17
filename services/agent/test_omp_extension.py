@@ -1063,7 +1063,7 @@ def fixture_tool(name):
 
 schema = {"type": "object", "properties": {"doc_id": {"type": "string"}}}
 entries = {name: _entry(fixture_tool(name), name, schema)
-           for name in ("measure_part", "add_features", "new_assembly")}
+           for name in ("asm_mate", "asm_add_component", "new_assembly")}
 
 def factory(**kwargs):
     kwargs["extra_args"] = ("--trusted-extension", str(root / "mount-probe.ts"), *kwargs.get("extra_args", ()))
@@ -1102,7 +1102,9 @@ try:
     resume = os.environ.get("OMP_MOUNT_JOURNAL") or None
     session = host._get_or_create_session("mount-conversation", params, resume)
     host._configure_turn(session, params)
-    names = ["measure_part", "add_features"]
+    # Tools the main chat loads on request: the bootstrap surface (MAIN_CHAT_MODELING_TOOLS)
+    # is active from the first message, so enabling it would add nothing.
+    names = ["asm_mate", "asm_add_component"]
     if resume is None:
         identity = probe("seed")
         enabled = probe("enable", names=names)
@@ -1136,7 +1138,7 @@ try:
         assert boundary["dropped"] == [], boundary
         assert set(names + ["new_assembly"]) <= set(boundary["captured"]["mounted"]), boundary
         assert not (set(names + ["new_assembly"]) & set(boundary["captured"]["provider"]))
-        result = json.dumps(probe("eval", name="add_features"))
+        result = json.dumps(probe("eval", name="asm_mate"))
         assert "not available" not in result and "resume-fixture" in result, result
         print(json.dumps({"restored": restored, "repaired": repaired, "refreshed": refreshed}))
 finally:
