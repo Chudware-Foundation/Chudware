@@ -570,3 +570,9 @@ profile from the document. The saved sketch needs no schema migration.
 The geometry key is `chudware-geomcache/27` with the OCCT version from §29.
 Older caches can contain a loft through the first loop of each sketch with
 every bore filled. A cache miss rebuilds the saved sections under §17.
+
+## 35. Weldment plates (additive)
+
+The geometry key is `chudware-geomcache/28` with the OCCT version from §29.
+Earlier keys can cache invalid polygonal gussets. A miss rebuilds the
+plate from its original member faces and dimensions under §17.

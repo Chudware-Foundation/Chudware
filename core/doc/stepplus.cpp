@@ -1863,10 +1863,12 @@ std::string stepplus_cache_engine_key() {
     // previously vanished from an otherwise buildable sketch.
     // /27 lofts use the selected region and preserve through holes. An older
     // snapshot can show a solid plug where the model specifies a hollow loft.
+    // /28 rebuilds polygonal gussets. Earlier plates can have overlapping
+    // edges and fail BRep validation despite a positive volume.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/27";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/28";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else

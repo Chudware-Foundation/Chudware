@@ -1143,3 +1143,10 @@ Amends “Sheet Metal” for parts containing more than one solid.
   holes separately if positions are ambiguous.
 - Inner boundaries follow the same `ruled` setting as the outside. A loft
   cut removes the wall of a hollow profile and leaves its core in place.
+
+## Weldment plate outlines (append-only, 2026-12-16)
+
+An omitted `params.type` selects the outer end cap or triangular gusset.
+The polygonal gusset spans both specified legs. Form the parallelogram
+on those legs and clip its opposite corner 70% of the way back along
+each side. The five remaining edges bound a single plate.
