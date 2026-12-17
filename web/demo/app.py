@@ -468,6 +468,7 @@ def create_app(config: DemoConfig | None = None, *, runtime: Any = None, broker:
     metrics = Metrics(cfg.state_dir / "metrics.json", clock=clock)
     manager.event_hook = metrics.event
     broker.activity_hook = manager.agent_touch
+    broker.storage_hook = manager.session_storage
     door = FrontDoor(cfg, manager, metrics)
     proxy = Proxy(cfg, manager, door.session_of, client=http_client)
     manager.add_end_hook(proxy.close_session)
