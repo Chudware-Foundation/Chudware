@@ -254,6 +254,17 @@ def test_a_claude_row_carries_its_api_family_and_per_million_token_cost():
     assert "api" not in free and free["cost"] == {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
 
 
+def test_a_claude_row_offers_the_adaptive_effort_ladder_to_the_picker():
+    from services.agent import worker_rpc
+
+    claude, free, _ = demo_lane.parse_models(MIXED_LISTING)
+    assert claude["thinking"]["efforts"] == ["low", "medium", "high", "xhigh", "max"]
+    assert "thinking" not in free
+    # omp_models_list sanitizes lane rows the same way as OMP catalog rows.
+    listed = worker_rpc._sanitize_model(claude)
+    assert listed is not None and listed["reasoningEfforts"] == ["low", "medium", "high", "xhigh", "max"]
+
+
 def test_omp_config_routes_claude_rows_through_the_anthropic_provider_and_free_rows_through_openrouter():
     config = demo_lane.models_config(demo_lane.parse_models(MIXED_LISTING))
     provider = config["providers"]["openrouter"]
