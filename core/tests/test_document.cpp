@@ -7863,6 +7863,61 @@ TEST_CASE("loft preserves the selected cross section, including inner contours")
     doc_close(doc);
 }
 
+// The demo propellers: one-loop sections off the origin, picked with the guide's
+// template centroid, lofted and patterned. Saved, reopened and force-rebuilt, every
+// feature must build again with the same volume.
+TEST_CASE("a lofted, patterned part rebuilds after save and reopen") {
+    using namespace chudware::doc;
+    const std::string doc = doc_new("part", "LoftReload").at("doc_id");
+    const auto path = std::filesystem::temp_directory_path() / (doc + "-loft.step+");
+    std::string reopened;
+    struct Cleanup {
+        std::filesystem::path path;
+        std::string& reopened;
+        ~Cleanup() {
+            try { if (!reopened.empty()) doc_close(reopened); } catch (...) {}
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } cleanup{path, reopened};
+    auto add = [&](const json& feature) {
+        const auto made = doc_apply_ops(doc, -1, json::array({
+            {{"op", "add_feature"}, {"feature", feature}}}), false);
+        const auto& status = made.at("rebuild").at("feature_status").back();
+        REQUIRE_MESSAGE(status.at("ok").get<bool>(), status.dump());
+        return made.at("id_map").at("$0").get<std::string>();
+    };
+    json sections = json::array();
+    for (double x : {5.0, 25.0, 45.0}) {
+        const std::string id = add({{"type", "sketch"}, {"name", "Section"},
+            {"params", {{"offset", x}, {"constraints", json::array()},
+                        {"entities", json::array({circle("e1", 3, -6, 1.5)})}}},
+            {"refs", {{"plane", "plane.right"}}}});
+        sections.push_back({{"kind", "region"}, {"sketch", id},
+                            {"centroid", {0, 0}}, {"hint_index", 0}});
+    }
+    const std::string blade = add({{"type", "loft"}, {"name", "Blade"},
+                                   {"params", {{"mode", "boss"}}},
+                                   {"refs", {{"sections", sections}}}});
+    add({{"type", "circular_pattern"}, {"name", "Blades"},
+         {"params", {{"angle", 360}, {"count", 3}, {"equal_spacing", true}}},
+         {"refs", {{"axis", {{"kind", "datum"}, {"feature", "axis.z"}}},
+                   {"features", json::array({blade})}}}});
+    const double volume = doc_eval_mass(doc, 0).at("volume_mm3").get<double>();
+    CHECK(volume > 40 * 2.25 * PI * (1 - 1e-6));
+    doc_save(doc, path.string());
+    REQUIRE(doc_close(doc));
+
+    reopened = doc_open(path.string()).at("doc_id").get<std::string>();
+    const json rebuilt = doc_rebuild(reopened);
+    const json& statuses = rebuilt.contains("rebuild") ? rebuilt.at("rebuild").at("feature_status")
+                                                       : rebuilt.at("feature_status");
+    for (const auto& status : statuses)
+        CHECK_MESSAGE(status.at("ok").get<bool>(), status.dump());
+    CHECK(doc_eval_mass(reopened, 0).at("volume_mm3").get<double>() ==
+          doctest::Approx(volume).epsilon(1e-9));
+}
+
 // A THIN-walled tube: its bore disc has a LARGER area than its wall, so "larger area" picked
 // the bore. Both the default centre pick and a pick on the wall must take the wall (HERC
 // BOM01a upper arm swept a 19 x 1.6 mm tube profile into a solid rod, 2026-11-15).
