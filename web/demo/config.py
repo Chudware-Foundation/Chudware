@@ -200,12 +200,24 @@ class DemoConfig:
     # One directory per cookie id under here: <sid>/work and <sid>/data are bind
     # mounts in the session container, <sid>/host is front-door-only metadata.
     # Nothing here is ever deleted by a timer; only the visitor (own cookie) or
-    # the admin can delete a workspace. The quotas are the bound on that promise:
-    # a workspace over its quota is slept (files kept), and brand-new workspaces
-    # stop being created when the total cap is reached (returning ones reopen).
-    # None resolves to ``state_dir / "workspaces"`` in __post_init__.
+    # the admin can delete a workspace. The quotas are the bound on that promise
+    # (web/demo/storage.py does the accounting):
+    #   * the visitor's own files count against workspace_quota_bytes: from 80% the
+    #     app and the agent are warned, at the quota new writes are refused (the
+    #     workspace stays awake so files can be downloaded or deleted), and past it by
+    #     workspace_overdraft_bytes the agent's model calls are refused too;
+    #   * Chudware's regenerable state (scratch, caches, agent runtime, sim spool) is
+    #     not the visitor's: it is pruned to workspace_internal_bytes, and only what
+    #     pruning cannot remove beyond that is charged;
+    #   * a workspace still growing past workspace_ceiling_bytes sleeps once no agent
+    #     turn is running (the host-disk backstop); resuming it is always allowed.
+    # Brand-new workspaces stop being created when the total cap is reached
+    # (returning ones reopen). None resolves to ``state_dir / "workspaces"``.
     workspace_root: Path | None = None
     workspace_quota_bytes: int = 1 * GIB
+    workspace_internal_bytes: int = 512 * MIB
+    workspace_overdraft_bytes: int = 256 * MIB
+    workspace_ceiling_bytes: int = 2 * GIB
     workspaces_total_bytes: int = 20 * GIB
     quota_check_seconds: int = 60
 
@@ -261,9 +273,13 @@ class DemoConfig:
                      "ai_models_cache_seconds",
                      "ai_max_body_bytes", "pids_limit", "port_count", "max_request_bytes",
                      "ws_max_message_bytes", "cookie_max_age", "workspace_quota_bytes",
+                     "workspace_internal_bytes", "workspace_overdraft_bytes",
+                     "workspace_ceiling_bytes",
                      "workspaces_total_bytes", "quota_check_seconds"):
             if getattr(self, name) < 1:
                 raise ConfigError(f"{name} must be at least 1")
+        if self.workspace_ceiling_bytes <= self.workspace_quota_bytes + self.workspace_overdraft_bytes:
+            raise ConfigError("the workspace ceiling must lie above the quota plus its overdraft")
         if self.warn_seconds >= self.idle_seconds:
             raise ConfigError("warning lead time must be shorter than the idle timeout")
         if bool(self.access_team_domain) != bool(self.access_aud):
@@ -362,6 +378,9 @@ class DemoConfig:
             workspace_root=(Path(get("WORKSPACE_ROOT")) if get("WORKSPACE_ROOT")
                             else state_dir / "workspaces"),
             workspace_quota_bytes=num("WORKSPACE_QUOTA_MIB", 1024) * MIB,
+            workspace_internal_bytes=num("WORKSPACE_INTERNAL_MIB", 512) * MIB,
+            workspace_overdraft_bytes=num("WORKSPACE_OVERDRAFT_MIB", 256) * MIB,
+            workspace_ceiling_bytes=num("WORKSPACE_CEILING_MIB", 2048) * MIB,
             workspaces_total_bytes=num("WORKSPACES_TOTAL_MIB", 20 * 1024) * MIB,
             queue_poll_timeout=num("QUEUE_POLL_TIMEOUT", 60),
             start_timeout=num("START_TIMEOUT", 90),
