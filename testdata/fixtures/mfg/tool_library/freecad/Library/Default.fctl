@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "tools": [
+    {"nr": 1, "path": "6mm_Endmill.fctb"},
+    {"nr": 2, "path": "5mm_Drill.fctb"},
+    {"nr": 3, "path": "quarter_inch_bullnose.fctb"},
+    {"nr": 4, "path": "odd_shape.fctb"},
+    {"nr": 5, "path": "missing_bit.fctb"}
+  ]
+}

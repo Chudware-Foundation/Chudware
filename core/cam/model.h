@@ -178,6 +178,12 @@ struct Tool {
     // optional per-tool cutting-data overrides, keyed by material group:
     //   {"aluminum": {"sfm": 800, "fz": 0.05, "stepover": 0.5, "stepdown": 1.0}, ...}
     json cutting_overrides = json::object();
+    // Cutting-edge detail a machining-library record carries over verbatim (contracts/cam.md
+    // §9): `insert` for turning tools (ISO designation, nose_radius_mm, insert_width_mm,
+    // orientation, …), `head` for laser/plasma/waterjet heads (kerf, consumables).
+    // Empty objects are omitted from to_json.
+    json insert = json::object();
+    json head = json::object();
 
     double effective_radius() const { return diameter * 0.5; }
     json to_json() const;

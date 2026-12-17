@@ -144,24 +144,30 @@ json CuttingDB::to_json() const {
     for (auto& m : mats_) a.push_back(m.to_json());
     return json{{"materials", a}};
 }
+// The %APPDATA%/Chudware (XDG on *nix) data root — mirrors core/agent/paths.cpp without linking
+// chudware_agent (cam stays dependency-light).
+std::filesystem::path cam_user_data_root() {
+    namespace fs = std::filesystem;
+#ifdef _WIN32
+    if (const char* base = std::getenv("APPDATA"); base && base[0]) return fs::path(base) / "Chudware";
+#else
+    if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0])
+        return fs::path(xdg) / "Chudware";
+    if (const char* home = std::getenv("HOME"); home && home[0])
+        return fs::path(home) / ".local" / "share" / "Chudware";
+#endif
+    return {};
+}
+
 // Resolve the engine materials registry.json location: env override first (tests + explicit
-// installs point at it), then the %APPDATA%/Chudware (XDG on *nix) data root — mirrors
-// core/agent/paths.cpp without linking chudware_agent (cam stays dependency-light). Empty path when
-// no root is discoverable -> the in-code table stands.
+// installs point at it), then the per-user data root. Empty path when no root is
+// discoverable -> the in-code table stands.
 namespace {
 std::filesystem::path resolve_registry_path() {
     namespace fs = std::filesystem;
     if (const char* env = std::getenv("CHUDWARE_MATERIALS_REGISTRY"); env && env[0])
         return fs::path(env);
-    fs::path root;
-#ifdef _WIN32
-    if (const char* base = std::getenv("APPDATA"); base && base[0]) root = fs::path(base) / "Chudware";
-#else
-    if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0])
-        root = fs::path(xdg) / "Chudware";
-    else if (const char* home = std::getenv("HOME"); home && home[0])
-        root = fs::path(home) / ".local" / "share" / "Chudware";
-#endif
+    const fs::path root = cam_user_data_root();
     if (!root.empty()) {
         const fs::path p = root / "materials" / "registry.json";
         if (fs::exists(p)) return p;
@@ -223,14 +229,29 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
     std::string cls = tool_class(tool.type);
     double dia = std::max(0.1, tool.diameter);
 
-    // per-tool override block for this material group, if any
-    double sfm_ov = 0, fz_ov = 0, so_ov = 0, sd_ov = 0;
-    if (tool.cutting_overrides.is_object() && tool.cutting_overrides.contains(material_id)) {
-        const json& o = tool.cutting_overrides[material_id];
+    // Per-tool override block (e.g. from a machining-library tool): keyed by the material id,
+    // else by its group ("steel", "nonferrous", ...), else "default". `vc` (m/min) is an
+    // alternative to `sfm`; `fpr` (mm/rev) sets drill/turning feed per rev; `feed` (mm/min)
+    // a 2D head's cut feed.
+    double sfm_ov = 0, fz_ov = 0, so_ov = 0, sd_ov = 0, fpr_ov = 0, feed_ov = 0;
+    const json* ov = nullptr;
+    std::string ov_key;
+    if (tool.cutting_overrides.is_object()) {
+        for (const std::string& key : {material_id, mat->group, std::string("default")}) {
+            auto it = tool.cutting_overrides.find(key);
+            if (it != tool.cutting_overrides.end()) { ov = &*it; ov_key = key; break; }
+        }
+    }
+    if (ov && ov->is_object()) {
+        const json& o = *ov;
         sfm_ov = num(o.value("sfm", json(0.0)), 0);
+        if (sfm_ov <= 0) sfm_ov = num(o.value("vc", json(0.0)), 0) / 0.3048;
         fz_ov = num(o.value("fz", json(0.0)), 0);
         so_ov = num(o.value("stepover", json(0.0)), 0);
         sd_ov = num(o.value("stepdown", json(0.0)), 0);
+        fpr_ov = num(o.value("fpr", json(0.0)), 0);
+        feed_ov = num(o.value("feed", json(0.0)), 0);
+        f.notes.push_back("tool cutting data for '" + ov_key + "'");
     }
 
     bool hss = (tool.tool_material == "hss" || tool.tool_material == "cobalt");
@@ -242,7 +263,8 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
         double base = mat->cut_feed_ref > 0 ? mat->cut_feed_ref : 2000.0;
         f.feed = base / thick;     // thicker -> slower
         f.rpm = 0;
-        f.notes.push_back("cut feed scaled by " + std::to_string(thick) + "mm thickness");
+        if (feed_ov > 0) f.feed = feed_ov;
+        else f.notes.push_back("cut feed scaled by " + std::to_string(thick) + "mm thickness");
         f.feed = clampd(f.feed, 50.0, mach.max_feed);
         f.lead_feed = f.feed;
         f.plunge = f.feed;
@@ -255,7 +277,7 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
         f.sfm = sfm;
         f.rpm = sfm_to_rpm(sfm, dia);
         // feed per rev ~ a fraction of diameter (0.01..0.04 D), conservative
-        double fpr = clampd(0.02 * dia, 0.02, 0.30);
+        double fpr = fpr_ov > 0 ? fpr_ov : clampd(0.02 * dia, 0.02, 0.30);
         f.feed = f.rpm * fpr;          // plunge feed for a drill IS the cut feed
         f.plunge = f.feed;
         f.fz = fpr;
@@ -275,7 +297,7 @@ Feeds compute_feeds(const Machine& mach, const Tool& tool, const Operation& op,
         // reference rpm at the part's start diameter if known, else a 50mm reference
         double ref_dia = op.geometry.contains("max_dia") ? num(op.geometry["max_dia"], 50.0) : 50.0;
         f.rpm = clampd(sfm_to_rpm(sfm, std::max(1.0, ref_dia)), mach.min_rpm, op.max_turn_rpm > 0 ? op.max_turn_rpm : mach.max_rpm);
-        double fpr = (op.type == OpType::TurnFinish) ? 0.12 : 0.25;  // mm/rev
+        double fpr = fpr_ov > 0 ? fpr_ov : (op.type == OpType::TurnFinish) ? 0.12 : 0.25;  // mm/rev
         // Keep the programmed mm/rev chipload when the operation overrides RPM.
         f.feed = (op.rpm > 0 ? op.rpm : f.rpm) * fpr;
         f.plunge = f.feed * 0.5;
@@ -372,7 +394,9 @@ std::vector<MachineRecord> builtin_machines() {
     };
 }
 
-MachineRecord record_from_json(const json& j) {
+}  // namespace
+
+MachineRecord machine_record_from_json(const json& j) {
     MachineRecord r;
     r.id = j.value("id", std::string());
     r.label = j.value("label", r.id);
@@ -397,6 +421,7 @@ MachineRecord record_from_json(const json& j) {
     return r;
 }
 
+namespace {
 std::filesystem::path resolve_machines_registry_path() {
     namespace fs = std::filesystem;
     if (const char* env = std::getenv("CHUDWARE_MACHINES_REGISTRY"); env && env[0])
@@ -429,7 +454,7 @@ void MachineDB::merge(const json& doc) {
     if (!doc.is_object() || !doc.contains("machines") || !doc["machines"].is_array()) return;
     for (const auto& j : doc["machines"]) {
         if (!j.is_object()) continue;
-        MachineRecord r = record_from_json(j);
+        MachineRecord r = machine_record_from_json(j);
         if (r.id.empty()) continue;
         bool replaced = false;
         for (auto& existing : machines_) {

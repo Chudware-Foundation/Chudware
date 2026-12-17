@@ -1473,6 +1473,12 @@ add_custom_command(TARGET Chudware POST_BUILD
           "${CMAKE_CURRENT_SOURCE_DIR}/../core/data/materials/registry.json"
           "$<TARGET_FILE_DIR:Chudware>/assets/materials/registry.json"
   COMMENT "Copying the materials registry next to chudware.exe")
+# The CAM starter machining library; chudware-hostd points the engine at this copy.
+add_custom_command(TARGET Chudware POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${CMAKE_CURRENT_SOURCE_DIR}/../core/data/cam/library.json"
+          "$<TARGET_FILE_DIR:Chudware>/assets/cam/library.json"
+  COMMENT "Copying the CAM starter library next to chudware.exe")
 # The pinned helper programs (core/util/managed_tools.cpp puts their folders on PATH).
 add_custom_command(TARGET Chudware POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different

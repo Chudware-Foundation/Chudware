@@ -279,14 +279,17 @@ Machine Machine::from_json(const json& j) {
 
 // ────────────────────────────────────────────────────────────────────── Tool ──
 json Tool::to_json() const {
-    return json{{"number", number}, {"name", name}, {"type", cam::to_string(type)},
-                {"diameter", diameter}, {"corner_radius", corner_radius}, {"tip_angle", tip_angle},
-                {"flutes", flutes}, {"flute_length", flute_length},
-                {"shoulder_length", shoulder_length}, {"overall_length", overall_length},
-                {"shank_diameter", shank_diameter}, {"taper_angle", taper_angle},
-                {"thread_pitch", thread_pitch}, {"holder_diameter", holder_diameter},
-                {"holder_length", holder_length}, {"pocket", pocket},
-                {"tool_material", tool_material}, {"cutting_overrides", cutting_overrides}};
+    json j{{"number", number}, {"name", name}, {"type", cam::to_string(type)},
+           {"diameter", diameter}, {"corner_radius", corner_radius}, {"tip_angle", tip_angle},
+           {"flutes", flutes}, {"flute_length", flute_length},
+           {"shoulder_length", shoulder_length}, {"overall_length", overall_length},
+           {"shank_diameter", shank_diameter}, {"taper_angle", taper_angle},
+           {"thread_pitch", thread_pitch}, {"holder_diameter", holder_diameter},
+           {"holder_length", holder_length}, {"pocket", pocket},
+           {"tool_material", tool_material}, {"cutting_overrides", cutting_overrides}};
+    if (!insert.empty()) j["insert"] = insert;
+    if (!head.empty()) j["head"] = head;
+    return j;
 }
 Tool Tool::from_json(const json& j) {
     Tool t;
@@ -309,6 +312,8 @@ Tool Tool::from_json(const json& j) {
     t.tool_material = j.value("tool_material", std::string("carbide"));
     if (j.contains("cutting_overrides") && j["cutting_overrides"].is_object())
         t.cutting_overrides = j["cutting_overrides"];
+    if (j.contains("insert") && j["insert"].is_object()) t.insert = j["insert"];
+    if (j.contains("head") && j["head"].is_object()) t.head = j["head"];
     return t;
 }
 

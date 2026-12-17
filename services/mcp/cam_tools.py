@@ -1243,3 +1243,160 @@ def register_cam_tools(mcp: FastMCP) -> None:
             return _dumps(cb.call("cam_op_types", {}))
         except Exception as e:  # noqa: BLE001
             return _err(e)
+
+    # ------------------------------------------------------------------ machining library
+    @mcp.tool()
+    def cam_library_search(query: str = "", kind: str = "", type: str = "",
+                           diameter: float = 0.0, diameter_min: float = 0.0,
+                           diameter_max: float = 0.0, material: str = "", origin: str = "",
+                           limit: int = 25) -> str:
+        """Find reusable tools, holders, operation templates and machines in the machining
+        library (the shipped starter library plus the user's own). All filters combine:
+        query = words that must all appear (name, tags, ISO insert code, ...); kind = tool |
+        holder | template | machine; type = a tool type or operation type; diameter (±0.01)
+        or diameter_min/max in mm; material = a cam_materials() id (entries with cutting data
+        for it or its group); origin = starter | user | builtin. No filters lists everything
+        (up to limit). Pick from here instead of inventing tool geometry, then
+        cam_library_apply."""
+        try:
+            params: dict = {"limit": int(limit)}
+            for key, value in (("query", query), ("kind", kind), ("material", material),
+                               ("origin", origin)):
+                if value:
+                    params[key] = value
+            if type:
+                try:
+                    params["type"] = _resolve_tool_type(type)
+                except ValueError:
+                    params["type"] = str(type).strip().lower()  # an operation type
+            for key, value in (("diameter", diameter), ("diameter_min", diameter_min),
+                               ("diameter_max", diameter_max)):
+                if value:
+                    params[key] = float(value)
+            return _dumps(cb.call("cam_library_search", params))
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_get(id: str, kind: str = "tool") -> str:
+        """Full record of one machining-library entry: a tool's geometry, insert/head detail
+        and per-material cutting data, a holder envelope, a template's operation preset, or
+        a machine profile. `origin` says whether it is a starter, user or builtin entry."""
+        try:
+            return _dumps(cb.call("cam_library_get", {"kind": kind, "id": id}))
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_save(entry: dict, kind: str = "tool", replace: bool = True) -> str:
+        """Save an entry to the user's machining library (aicad.cam_library/1). A tool entry
+        is {id?, name, tags?, holder_id?, tool:{type, diameter, flutes, corner_radius,
+        tip_angle, thread_pitch, flute_length, overall_length, shank_diameter, insert?,
+        head?}, cutting_data?:{<material id|group|"default">:{vc|sfm, fz, fpr, stepover,
+        stepdown, feed}}}; a holder {id?, name, interface, diameter, length}; a template
+        {id?, name, tool_id? | tool_type?, operation:{type, ...preset fields}, cutting_data?};
+        a machine an aicad.machines/1 record. The id defaults to a slug of the name. Saving
+        a starter id stores a user copy that overrides it. Invalid data is refused, never
+        silently substituted."""
+        try:
+            e = dict(require_mapping(entry, "entry", "a library entry dict, e.g. {'name':..., 'tool':{...}}"))
+            if str(kind).strip().lower() in ("tool", "tools") and isinstance(e.get("tool"), dict):
+                tool = dict(e["tool"])
+                tool["type"] = _resolve_tool_type(tool.get("type") or "")
+                e["tool"] = tool
+            r = cb.call("cam_library_save", {"kind": kind, "entry": e, "replace": bool(replace)})
+            r["changes"] = (f"{r.get('kind')} '{r.get('id')}' "
+                            f"{'updated' if r.get('replaced') else 'saved'} in {r.get('path')}")
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_delete(id: str, kind: str = "tool") -> str:
+        """Delete an entry from the user's machining library. Starter and builtin entries
+        are read-only (deleting a user copy that shadowed one makes the original visible
+        again)."""
+        try:
+            r = cb.call("cam_library_delete", {"kind": kind, "id": id})
+            r["changes"] = f"{r.get('kind')} '{id}' deleted from the user library"
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_import(path: str, format: str = "auto", units: str = "mm",
+                           save: bool = True, replace: bool = False,
+                           id_prefix: str = "") -> str:
+        """Import an existing tool library into the user's machining library. Formats:
+        fusion360 (Fusion 360 tool library .json or zipped .tools), linuxcnc (.tbl tool
+        table; units = mm | inch), freecad (.fctb toolbit or .fctl library, bits found next
+        to it or in ../Bit), chudware (aicad.cam_library/1 .json). format="auto" detects it.
+        save=False previews without writing. Fields without a Chudware equivalent are listed
+        in `warnings`, never guessed; clashing ids get a numeric suffix unless replace=True."""
+        try:
+            in_path = _sanitize_output_path(path)
+            r = cb.call("cam_library_import", {
+                "path": in_path, "format": format or "auto", "units": units or "mm",
+                "save": bool(save), "replace": bool(replace), "id_prefix": id_prefix or ""})
+            n = len(r.get("imported") or [])
+            r["changes"] = (f"{n} entr{'y' if n == 1 else 'ies'} imported from {in_path} "
+                            f"({r.get('format')})" + ("" if r.get("saved") else " — preview only, nothing saved"))
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_export(path: str, format: str = "", ids: Optional[list] = None,
+                           origin: str = "") -> str:
+        """Export machining-library tools to another program. format: chudware (default for
+        .json; tools + their holders + templates + machines), fusion360 (.json or .tools),
+        linuxcnc (.tbl), freecad (.fctl library + one .fctb per tool beside it, or a single
+        .fctb). The extension picks the format when it is omitted. ids limits the export;
+        origin = user exports only the user's own entries. Tools a format cannot represent
+        are listed in `warnings`."""
+        try:
+            out_path = _sanitize_output_path(path)
+            params: dict = {"path": out_path}
+            if format:
+                params["format"] = format
+            if ids:
+                params["ids"] = [str(i) for i in ids]
+            if origin:
+                params["origin"] = origin
+            r = cb.call("cam_library_export", params)
+            r["changes"] = f"{r.get('count')} entr{'y' if r.get('count') == 1 else 'ies'} written to {out_path}"
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_apply(id: str, kind: str = "tool", number: int = 0,
+                          setup_id: Optional[str] = None, replace: bool = False,
+                          consumable: str = "", operation: Optional[dict] = None) -> str:
+        """Copy a machining-library entry into the current CAM job. tool: adds it (holder
+        envelope and per-material cutting data included) as T`number`, or the library's own
+        number / the next free one; an identical tool already in the job is reused.
+        holder: sets the holder envelope on job tool `number`. machine: sets the setup's
+        machine (and the job post). template: adds the preset operation to the setup, adding
+        its library tool if needed (or pass `number` of a job tool), with feeds resolved for
+        the setup's material from the template's cutting data; `operation` merges extra
+        fields such as geometry/heights from cam_extract, `consumable` picks a
+        laser/plasma/waterjet consumable (kerf, pierce and cut heights)."""
+        try:
+            params: dict = {"doc_id": _job(), "kind": kind, "id": id, "number": int(number or 0),
+                            "replace": bool(replace)}
+            if setup_id:
+                params["setup_id"] = setup_id
+            if consumable:
+                params["consumable"] = consumable
+            if operation:
+                params["operation"] = dict(require_mapping(operation, "operation",
+                                                           "operation fields, e.g. {'geometry': {...}}"))
+            r = cb.call("cam_library_apply", params)
+            notes = list(r.get("notes") or [])
+            if r.get("op_id"):
+                notes.append(f"operation {r['op_id']} added on T{r.get('tool_number')}")
+            r["changes"] = "; ".join(notes) or f"{kind} '{id}' applied"
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)

@@ -47,6 +47,7 @@ json cam_redo(const std::string& doc_id);
 json cam_tree(const std::string& doc_id);     // {revision, tree, stats}
 bool cam_close(const std::string& doc_id);
 json cam_describe(const std::string& doc_id);
+json cam_job_json(const std::string& doc_id);  // the full Job::to_json (library apply reads it)
 
 // cam_generate {doc_id, setup_id?, op_id?} -> {toolpaths:[Toolpath...], warnings,
 // stats}. Resolves feeds, runs the generators. Generated paths are cached on the
@@ -77,7 +78,8 @@ json cam_op_types();              // op type enum + which platforms support each
 
 // Machine profile presets (aicad.machines/1) from MachineDB.
 json cam_machines();
-// cam_feeds {doc_id, setup_id?, tool_number, material?, operation?} -> Feeds::to_json
+// cam_feeds {doc_id, setup_id?, tool_number | library_tool, material?, operation?} -> Feeds::to_json.
+// `library_tool` (a machining-library tool id) computes feeds for that tool without adding it.
 json cam_feeds(const std::string& doc_id, const json& params);
 // cam_audit {doc_id, gcode?, dialect?, machine?, setup_id?} -> aicad.cam_audit/1
 json cam_audit(const std::string& doc_id, const json& params);
@@ -86,6 +88,12 @@ json cam_audit(const std::string& doc_id, const json& params);
 json cam_save(const std::string& doc_id, const std::string& path);
 // cam_open {path} -> {doc_id, revision, tree}.
 json cam_open(const std::string& path);
+
+// Bounded ZIP reader shared by cam_open (.cam+) and the tool-library import (Fusion .tools):
+// returns the bytes of `member`, refusing oversized, bomb-like or malformed archives with an
+// io_error OpError whose message starts with `what`.
+std::string read_zip_member(const std::string& path, const std::string& member,
+                            const std::string& what);
 
 // Crash recovery: drop an orphaned session-store lock held by THIS thread after a
 // Windows SEH unwound past a lock guard (mirrors force_release_ecad_lock).

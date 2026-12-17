@@ -51,6 +51,8 @@ _READ_EXACT = {"hover", "cad_guide", "intake_status", "ecad_status", "cam_job_tr
               # zero-risk knowledge class as cad_guide, no document is touched.
               "cad_skill",
               "cam_materials", "cam_op_types", "cam_tool_types", "cam_post_dialects",
+              # Machining-library lookups read the library files; nothing is written.
+              "cam_library_search", "cam_library_get",
               "list_parts", "list_configurations", "list_world_bodies",
               "list_standard_parts",
               # Design ledger: ledger_get reads the ledger; the name starts with
