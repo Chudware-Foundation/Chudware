@@ -35,7 +35,7 @@ from typing import Any
 from .broker import Usage
 from .config import DemoConfig
 from .cookies import SID_RE
-from .podman import NAME_PREFIX, ContainerInfo, PodmanError, SessionSpec
+from .podman import NAME_PREFIX, PERSISTENT_MOUNTS, ContainerInfo, PodmanError, SessionSpec
 
 log = logging.getLogger("chudware-demo.manager")
 
@@ -66,6 +66,7 @@ class Entry:
     run_dir: Path | None = None
     activated_at: float | None = None
     last_activity: float | None = None
+    last_agent_activity: float | None = None   # the session's AI lane was used
     end_reason: str | None = None
     end_requested: str | None = None
     usage: Usage = field(default_factory=Usage)
@@ -151,13 +152,13 @@ class DemoManager:
 
     def ensure_workspace(self, sid: str) -> Path:
         root = self.workspace_dir(sid)
-        for sub in ("work", "data", "host"):
+        for sub in ("work", "data", "actors", "host"):
             (root / sub).mkdir(parents=True, exist_ok=True)
         # The container runtime requires its mounts owned by the container uid
         # with mode 0700 (podman's :U does the chown at start; the mode is ours).
         # After the first start work/data belong to the mapped subuid, so chmod
         # there is best-effort only -- the mode set at creation already persists.
-        for sub in ("work", "data", "host"):
+        for sub in ("work", "data", "actors", "host"):
             with contextlib.suppress(OSError):
                 (root / sub).chmod(0o700)
         with contextlib.suppress(OSError):
@@ -179,9 +180,9 @@ class DemoManager:
         return self.workspace_bytes(sid)
 
     def workspace_bytes(self, sid: str) -> int:
-        """Bytes in the visitor-visible mounts (work+data); symlinks not followed."""
+        """Bytes in the persistent mounts (work, data, actors); symlinks not followed."""
         total = 0
-        for sub in ("work", "data"):
+        for sub in PERSISTENT_MOUNTS:
             for dirpath, _dirs, files in os.walk(self.workspace_dir(sid) / sub):
                 for name in files:
                     with contextlib.suppress(OSError):
@@ -330,10 +331,41 @@ class DemoManager:
         self._kick.set()
         return entry
 
+    async def take_over(self, sid: str, ip_tag: str, raw_ip: str = "") -> Entry:
+        """Join, first putting to sleep whatever other entry holds this client's slot.
+
+        The one-per-client rule means a visitor who opens the demo in a second browser
+        is refused with ``ip_limit``; this is their explicit "use it here instead". The
+        other browser's session sleeps (its workspace is kept) with note ``taken_over``.
+        The usual join rate limit still bounds how often a slot can change hands.
+        """
+        holder = self.ip_index.get(ip_tag)
+        if holder is not None and holder != sid and holder in self.entries:
+            log.info("take over sid=%s from sid=%s", sid[:8], holder[:8])
+            await self.end(holder, "taken_over")
+        return self.join(sid, ip_tag, raw_ip)
+
     def touch(self, sid: str) -> None:
         entry = self.entries.get(sid)
         if entry is not None and entry.state == ACTIVE:
             entry.last_activity = self.clock()
+
+    def agent_touch(self, sid: str) -> None:
+        """The session's AI lane served a request: an agent turn is running."""
+        entry = self.entries.get(sid)
+        if entry is not None and entry.state == ACTIVE:
+            entry.last_agent_activity = self.clock()
+
+    def idle_deadline(self, entry: Entry) -> float:
+        """When an active session sleeps: idle_seconds after the visitor's last activity,
+        extended by agent activity (an agent turn keeps calling its model) but never past
+        agent_keepalive_seconds after the visitor was last active."""
+        deadline = entry.last_activity + self.cfg.idle_seconds
+        if entry.last_agent_activity is not None:
+            agent = min(entry.last_agent_activity + self.cfg.idle_seconds,
+                        entry.last_activity + self.cfg.agent_keepalive_seconds)
+            deadline = max(deadline, agent)
+        return deadline
 
     def admitted(self, sid: str | None) -> Entry | None:
         """The entry for ``sid`` only while its container is up and serving."""
@@ -396,7 +428,7 @@ class DemoManager:
                 out["eta_seconds"] = self._eta(out["position"])
         elif entry.state == ACTIVE:
             # No hard expiry any more; hard_expires_at stays in the document as null.
-            idle_end = entry.last_activity + self.cfg.idle_seconds
+            idle_end = self.idle_deadline(entry)
             out["idle_expires_at"] = idle_end
             out["warn"] = idle_end - now <= self.cfg.warn_seconds
         return out
@@ -444,7 +476,7 @@ class DemoManager:
         free_at: list[float] = []
         for entry in self.entries.values():
             if entry.state == ACTIVE:
-                end = entry.last_activity + self.cfg.idle_seconds
+                end = self.idle_deadline(entry)
                 free_at.append(max(0.0, end - now))
             elif entry.state == STARTING:
                 free_at.append(self.cfg.start_timeout + typical)
@@ -483,7 +515,7 @@ class DemoManager:
         for entry in self.entries.values():
             if entry.state != ACTIVE:
                 continue
-            if now - entry.last_activity >= self.cfg.idle_seconds:
+            if now >= self.idle_deadline(entry):
                 due.append((entry, "idle"))
             elif now - entry.quota_checked_at >= self.cfg.quota_check_seconds:
                 entry.quota_checked_at = now
@@ -695,7 +727,7 @@ class DemoManager:
                 "sid": e.sid[:8], "state": e.state, "ip_tag": e.ip_tag[:8],
                 "joined_at": e.joined_at, "activated_at": e.activated_at,
                 "last_activity": e.last_activity,
-                "idle_in_seconds": (max(0, int(e.last_activity + self.cfg.idle_seconds - now))
+                "idle_in_seconds": (max(0, int(self.idle_deadline(e) - now))
                                     if e.state == ACTIVE and e.last_activity else None),
                 "workspace_bytes": e.workspace_bytes, "port": e.port,
                 "ai_requests": e.usage.requests, "ai_tokens": e.usage.tokens,

@@ -669,6 +669,58 @@ ThermalResult fea_thermal_solve(const std::vector<double>& points, const std::ve
                              convections, nodes_per_elem);
 }
 
+double thermal_boundary_area(const std::vector<double>& points, const std::vector<int>& tets,
+                             int nodes_per_elem, const std::vector<int>& nodes,
+                             const std::vector<std::size_t>& exterior_face_ids) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    if (nodes_per_elem != 4 && nodes_per_elem != 10) return nan;
+    const int stride = nodes_per_elem;
+    if (tets.empty() || tets.size() % static_cast<std::size_t>(stride) != 0) return nan;
+    const std::size_t n_nodes = points.size() / 3;
+    for (int nid : tets)
+        if (nid < 0 || static_cast<std::size_t>(nid) >= n_nodes) return nan;
+    const auto owners = face_owner_counts(tets, stride);
+    const std::unordered_set<int> node_set(nodes.begin(), nodes.end());
+    if (selected_exterior_faces(tets, stride, owners, node_set, exterior_face_ids) < 0)
+        return nan;
+    const bool tet10 = nodes_per_elem == 10;
+    auto node_pt = [&](int nid) {
+        return Vec3(points[nid * 3], points[nid * 3 + 1], points[nid * 3 + 2]);
+    };
+    double total = 0.0;
+    auto add_facet = [&](const int* el, const FaceTab& ft) {
+        std::array<Vec3, 6> fp{};
+        for (int i = 0; i < 3; ++i) fp[i] = node_pt(el[ft.corner[i]]);
+        if (tet10)
+            for (int i = 0; i < 3; ++i) fp[3 + i] = node_pt(el[ft.mid[i]]);
+        Eigen::Matrix<double, 6, 1> weights;
+        Eigen::Matrix<double, 6, 6> mass;
+        double area = 0.0;
+        if (!tri_surface_terms(fp, tet10, weights, mass, area)) return false;
+        total += area;
+        return true;
+    };
+    if (!exterior_face_ids.empty()) {
+        for (const std::size_t id : exterior_face_ids)
+            if (!add_facet(&tets[(id / 4) * static_cast<std::size_t>(stride)],
+                           kTetFaces[id % 4]))
+                return nan;
+        return total;
+    }
+    const std::size_t n_elems = tets.size() / static_cast<std::size_t>(stride);
+    for (std::size_t e = 0; e < n_elems; ++e) {
+        const int* el = &tets[e * static_cast<std::size_t>(stride)];
+        for (const FaceTab& ft : kTetFaces) {
+            const auto own = owners.find(tri_face_key(el, ft));
+            if (own == owners.end() || own->second != 1) continue;
+            bool all = true;
+            for (int i = 0; i < 3 && all; ++i) all = node_set.count(el[ft.corner[i]]) > 0;
+            if (all && !add_facet(el, ft)) return nan;
+        }
+    }
+    return total;
+}
+
 // ═════════════════════════════ Transient ═════════════════════════════════════════════════
 //
 // Conductivity and surface assembly intentionally mirror the steady solver so the same

@@ -14,7 +14,7 @@ Get the deployment configuration, then download and start the complete public im
 [AppArmor host setup](#ubuntu-2404-apparmor-setup) before the Compose command below.
 
 ```sh
-git clone --depth 1 https://github.com/Hunter-124/Chudware.git
+git clone --depth 1 https://github.com/Chudware-Foundation/Chudware.git
 cd Chudware
 docker compose -f web/compose.yaml up --pull always --no-build -d --wait
 ```
@@ -55,13 +55,13 @@ size; omit `--depth 1` for the repository's complete development history.
 
 ### Image channels and source builds
 
-The default image is `ghcr.io/hunter-124/chudware-web:edge`, the moving development
+The default image is `ghcr.io/chudware-foundation/chudware-web:edge`, the moving development
 channel. CI starts the complete image, exercises native CAD and a sandboxed Python
 worker, and verifies persistence across container recreation before publishing it.
 There is no `latest` or `stable` channel. For a repeatable installation, set
 `CHUDWARE_IMAGE` to a published `sha-<full-commit>` tag or registry digest and retain
 that selection for subsequent Compose commands. The
-[package page](https://github.com/users/Hunter-124/packages/container/package/chudware-web)
+[package page](https://github.com/orgs/Chudware-Foundation/packages/container/package/chudware-web)
 lists published versions. Record your running image with
 `docker compose -f web/compose.yaml images`.
 
@@ -150,9 +150,10 @@ refuses to start so a typo cannot run a demo as a trusted single-operator contai
 What the flag changes inside the container, and nothing else:
 
 - `GET /healthz` answers `{"ok": true, "demo": true}` (otherwise exactly `{"ok": true}`). The
-  app shell then polls the front door's `/demo/status` and shows an idle-countdown banner
-  with a *Download your work* action and, once the workspace has gone to sleep, a
-  resume overlay. Saved files persist per browser cookie on the front-door host (see
+  app shell then polls the front door's `/demo/status` and, once the workspace has gone to
+  sleep, shows a resume overlay saying why (idle, taken over by another browser, storage
+  cap, restart). Only in the last minutes before an idle sleep does a "Still there?" strip
+  appear (Keep working posts `/demo/touch`; any input dismisses it). Saved files persist per browser cookie on the front-door host (see
   `web/demo/README.md`); there is no total session time limit.
 - If the front door mounted its per-session socket at `/run/chudware-demo/provider.sock`, each
   actor sandbox also gets it at the same path plus a fixed loopback forwarder on

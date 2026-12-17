@@ -991,8 +991,12 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
         io_error(std::string("doc_open: bad document.json: ") + e.what());
     }
     if (owns_geometry_step && native_policy::rooted()) {
-        const std::string base =
+        // A file outside the workspace is the daemon's own recovery snapshot, whose
+        // references stay relative to the original file's folder: they must still be
+        // workspace-relative and stay inside the workspace.
+        const std::string folder =
             native_policy::path_utf8(std::filesystem::absolute(native_path).parent_path());
+        const std::string base = native_policy::inside_root(folder) ? folder : std::string();
         try {
             if (result.doc.contains("components") && result.doc["components"].is_array())
                 for (const auto& component : result.doc["components"])
@@ -1852,13 +1856,34 @@ std::string stepplus_cache_engine_key() {
     // can hold a concentric pick's bore disc (a swept tube built as a solid rod).
     // /23 Combine and Intersect replace every selected target even when keeping
     // tools. Old snapshots may contain extra target bodies and double-count mass.
+    // /24 bends and sheet properties follow the input solid. Older checkpoints
+    // used a single sheet context and omitted bend feature IDs.
     // The new refine feature has no prior successful compiled topology to invalidate:
     // failed/unknown features cannot produce a solved display cache. Its safety inputs
     // are keyed at the refine checkpoint itself, leaving old documents' warm caches valid.
+    // /25 builds fitted sketch curves and uses the same region boundaries for picks
+    // and solids. Older caches can silently fill elliptical and other curved holes.
+    // /26 interpolates equation-driven sketch curves, including holes that
+    // previously vanished from an otherwise buildable sketch.
+    // /27 lofts use the selected region and preserve through holes. An older
+    // snapshot can show a solid plug where the model specifies a hollow loft.
+    // /28 rebuilds polygonal gussets. Earlier plates can have overlapping
+    // edges and fail BRep validation despite a positive volume.
+    // /29 restores omitted surface panels, selected loft walls and all sewn shells.
+    // /30 follows inherited surface picks through trims, face deletions and moves.
+    // /31 sweeps with a parallel straight guide on the profile rim translate
+    // the section. Older snapshots can contain a distorted, variable-radius pipe.
+    // /32 surface rails follow the picked body and pair open ends before ruling.
+    // Earlier sheets could be twisted or taken from an unrelated solid.
+    // /33 builds exact planar patches and checks the selected boundary before
+    // fitting. Older caches can include invented edges or a partial patch.
+    // /34 the fillet search is bounded by probes, not elapsed time: an older snapshot built on
+    // a loaded machine can hold a smaller radius chosen because a run-off build ran out of
+    // time, and its fillet correction.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/23";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/34";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else

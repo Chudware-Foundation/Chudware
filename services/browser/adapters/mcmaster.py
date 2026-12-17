@@ -56,7 +56,7 @@ from ..cad_validate import validate_cad
 from . import (abs_url, download_path, fail, is_login_wall, login_required, make_hit,
                provenance_envelope, quote_query, register, source_failure,
                terms_confirmation_required)
-from ._retail import _price, card_image
+from ._retail import card_image, priced
 
 SITE = "mcmaster"
 BASE_URL = "https://www.mcmaster.com"
@@ -137,6 +137,14 @@ _SENTINEL_RE = re.compile(
 
 def _strip_tags(text: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+
+
+def _offer(content: str, match: re.Match | None) -> dict:
+    """Price fields for a matched price: McMaster sells many parts only in packs
+    ("$9.62 per pack of 100"), so a figure without its basis is never a unit price."""
+    if not match:
+        return {"price": None}
+    return priced(match.group("price"), content[match.end():match.end() + 200])
 
 
 def _part_number_from_url(url: str) -> str:
@@ -224,12 +232,12 @@ class McMasterAdapter:
             product_url = abs_url(BASE_URL, m.group("href"))
             if not product_url:
                 continue
-            price = _price(price_match.group("price")) if price_match else None
+            offer = _offer(card, price_match)
             hits.append(make_hit(
                 SITE, title=_strip_tags(card), url=product_url,
                 sku=sku_match.group("sku").strip() if sku_match else _part_number_from_url(product_url) or None,
-                price=price, currency="USD" if price is not None else None,
-                thumbnail=card_image(card, product_url)))
+                price=offer.pop("price"), currency="USD" if offer else None,
+                thumbnail=card_image(card, product_url), extra=offer))
         if hits:
             return hits
 
@@ -339,15 +347,14 @@ class McMasterAdapter:
             return fail(SITE, "acquire", "parse_failed",
                         f"Downloaded CAD is invalid: {validation.get('reason', '')}", url=download_url)
 
-        price_match = _PRICE_RE.search(html_dom)
-        price = _price(price_match.group("price")) if price_match else None
+        offer = _offer(html_dom, _PRICE_RE.search(html_dom))
         return provenance_envelope(
             source_url=part_url,
             session_profile_used=outcome.get("session_profile_used", SITE),
             license_note=LICENSE_NOTE, artifact_path=str(artifact_path),
             artifact_kind="cad", format=validation["format"],
             title=result.get("title", "") or dest.name, sku=part_number,
-            price=price, currency="USD" if price is not None else None)
+            currency="USD" if offer.get("listed_price") is not None else None, **offer)
 
 
 ADAPTER = register(McMasterAdapter())

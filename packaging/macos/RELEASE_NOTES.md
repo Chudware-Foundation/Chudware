@@ -15,4 +15,4 @@ Troubleshooting and current vendor-access guidance: <https://chudware.com/docs/t
 
 ## Gatekeeper notice
 
-Current macOS builds are unsigned until Developer ID and notarization credentials are configured. Gatekeeper will warn or block first launch. Download only from the project's GitHub Releases page (<https://github.com/Hunter-124/Chudware/releases>) and verify the published SHA-256 and Ed25519 signature. The packaging pipeline already supports signing and notarization; once credentials are configured this notice will be updated.
+Current macOS builds are unsigned until Developer ID and notarization credentials are configured. Gatekeeper will warn or block first launch. Download only from the project's GitHub Releases page (<https://github.com/Chudware-Foundation/Chudware/releases>) and verify the published SHA-256 and Ed25519 signature. The packaging pipeline already supports signing and notarization; once credentials are configured this notice will be updated.

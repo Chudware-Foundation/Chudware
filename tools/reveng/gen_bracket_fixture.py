@@ -10,7 +10,7 @@ sparse model can be synthesised directly from the recorded intrinsics + poses �
 
 Writes:
 
-  corpora/reveng/bracket_fixture/
+  testdata/corpora/reveng/bracket_fixture/
     render_000.png .. render_NNN.png   — synthetic perspective views (800x600 px)
     aruco_mat.png                      — the standalone real ArUco marker (with quiet zone)
     ground_truth.json                  — see OUTPUT FORMAT below
@@ -384,8 +384,8 @@ def build_fixture(out_dir: Path, n_views: Optional[int] = None) -> dict:
 def _main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", default="corpora/reveng/bracket_fixture",
-                    help="Output directory (default: corpora/reveng/bracket_fixture)")
+    ap.add_argument("--out", default="testdata/corpora/reveng/bracket_fixture",
+                    help="Output directory (default: testdata/corpora/reveng/bracket_fixture)")
     ap.add_argument("--views", type=int, default=None,
                     help="Number of views to render (default: all)")
     args = ap.parse_args()

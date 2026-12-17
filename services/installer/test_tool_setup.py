@@ -28,6 +28,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(tool_setup.time, "sleep", lambda _seconds: None)
     tools: list[dict] = []
     monkeypatch.setattr(tool_setup, "catalogue", lambda: tools)
+    monkeypatch.setattr(tool_setup, "_owner", None)
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         requests: list[str | None] = []
@@ -65,6 +66,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(tool_setup, "_run", lambda command, **options: real([sys.executable, *command], **options))
     yield type("World", (), {"add": staticmethod(add), "site": site, "requests": Handler.requests})
     server.shutdown()
+    if tool_setup._owner is not None:
+        tool_setup._owner.close()
 
 
 def test_every_missing_tool_is_installed_unattended(world):
@@ -286,6 +289,37 @@ def test_the_app_sets_everything_up_by_itself(world, prepared):
     _background()
     assert prepared == [True] and tool_setup.installed(tool)
     assert tool_setup.status()["state"] == "ready"
+
+
+@pytest.mark.parametrize("second", ["ready", "failed"])
+def test_setup_is_not_ready_while_the_copilot_is_missing(world, monkeypatch, second):
+    """A copilot install that fails beside the tools is tried again after them, and setup
+    says what is missing instead of ready."""
+    from services.agent import omp_runtime
+
+    tool = world.add("alpha")
+    answers = [{"state": "failed", "error": "it did not start"}, {"state": second, "error": "still not"}]
+    monkeypatch.delenv("CHUDWARE_NO_AUTO_SETUP", raising=False)
+    monkeypatch.setattr(omp_runtime, "prepare", lambda: answers.pop(0))
+    _background()
+    assert not answers and tool_setup.installed(tool)
+    if second == "ready":
+        assert tool_setup.status()["state"] == "ready"
+    else:
+        assert tool_setup.status()["state"] == "incomplete"
+        assert tool_setup.status()["failed"] == {tool_setup.COPILOT_TITLE: "still not"}
+
+
+def test_only_one_worker_does_the_setup(world, prepared):
+    world.add("alpha")
+    root = tool_setup.tools_root()
+    root.mkdir(parents=True)
+    with open(root / ".setup-owner.lock", "a+b") as other:
+        assert tool_setup._lock(other)  # another worker of this app claimed it
+        assert tool_setup.start_background() is None
+    assert not prepared and tool_setup.status()["state"] == "idle"
+    _background()  # that worker is gone: the next one claims setup
+    assert prepared == [True] and tool_setup.status()["state"] == "ready"
 
 
 def test_a_paused_setup_waits_and_goes_on(world, prepared, monkeypatch):

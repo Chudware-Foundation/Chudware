@@ -670,7 +670,13 @@ bool EngineClient::reconnectLocked(std::string& err, const std::atomic<bool>* ca
     closeConnection();
     std::string cerr;
     if (!tryConnect(cerr, cancelled)) {
+#ifdef __EMSCRIPTEN__
+        // The browser transport already words this as the retry it is ("Reconnecting to the
+        // engine…"); wrapping it in "reconnect failed" read as a fatal error mid-retry.
+        err = cerr;
+#else
         err = "not connected to hostd (reconnect failed: " + cerr + ")";
+#endif
         return false;
     }
     if (cancelled && cancelled->load(std::memory_order_acquire)) {

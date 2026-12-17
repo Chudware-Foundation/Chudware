@@ -89,7 +89,7 @@ jobs:
 
       - name: Export tested image for trusted publication
         if: >-
-          github.repository == 'Hunter-124/Chudware' &&
+          github.repository == 'Chudware-Foundation/Chudware' &&
           github.event_name != 'pull_request' &&
           (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
         shell: bash
@@ -99,7 +99,7 @@ jobs:
 
       - name: Transfer tested image, not a privileged rebuild
         if: >-
-          github.repository == 'Hunter-124/Chudware' &&
+          github.repository == 'Chudware-Foundation/Chudware' &&
           github.event_name != 'pull_request' &&
           (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -122,7 +122,7 @@ jobs:
     name: Publish already-smoked image to GHCR
     needs: build
     if: >-
-      github.repository == 'Hunter-124/Chudware' &&
+      github.repository == 'Chudware-Foundation/Chudware' &&
       github.event_name != 'pull_request' &&
       (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04
@@ -137,7 +137,7 @@ jobs:
       SOURCE_COMMIT: ${{ needs.build.outputs.commit }}
       TESTED_IMAGE_ID: ${{ needs.build.outputs.image_id }}
       LOCAL_IMAGE: chudware-selfhost:${{ github.sha }}
-      IMAGE: ghcr.io/hunter-124/chudware-web
+      IMAGE: ghcr.io/chudware-foundation/chudware-web
     steps:
       - name: Download this run's tested image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

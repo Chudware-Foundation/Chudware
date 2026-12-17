@@ -237,6 +237,53 @@ def test_get_no_cad_vendor_has_null_geometry_and_price_in_params(provider_mods):
     assert rec["params"]["asin"] == "B00ABCDE12"
 
 
+def _serve_cached_page(monkeypatch):
+    from services.browser import page_cache
+    monkeypatch.setattr(page_cache, "get", lambda url, site, **kw: {
+        "ok": True, "url": url, "final_url": url, "content": "<html></html>",
+        "fetched_ts": "2026-01-01T00:00:00Z", "cached": True, "age_s": 1.0})
+
+
+def test_cached_pages_date_pack_prices(provider_mods, monkeypatch):
+    """A price read from a cached page carries that page's time, and a pack price is
+    totalled in whole packs, never multiplied as a unit price."""
+    from services.browser import session
+    from services.parts.pricing import catalog_price
+    _profiles, parts_provider = provider_mods
+    _serve_cached_page(monkeypatch)
+    src = _FakeSourceAdapter()
+    pack = {"title": "Washer", "url": "https://fakesite.example/w", "currency": "USD", "price": 0.1983,
+            "price_basis": "pack", "pack_qty": 100, "pack_price": 19.83, "listed_price": 19.83}
+    unknown = {"title": "Nut", "url": "https://fakesite.example/n", "currency": "USD", "price": None,
+               "price_basis": "unknown", "listed_price": 4.10}
+
+    def search(query):
+        session.browser_fetch("https://fakesite.example/search", "fakesite")
+        return [pack, unknown]
+
+    src.search = search
+    provider = parts_provider.BrowserCatalogAdapter(src)
+    washer, nut = provider.search("washer")
+    assert washer["sourcing"][0]["fetched_ts"] == "2026-01-01T00:00:00Z"
+    offer = catalog_price(washer, 150)
+    assert (offer["price"], offer["pack_qty"], offer["packs"], offer["ext_price"]) == (0.1983, 100, 2, 39.66)
+    assert offer["price_stale"] is True and offer["price_age_s"] > 86400
+    offer = catalog_price(nut, 10)
+    assert (offer["price"], offer["ext_price"], offer["listed_price"]) == (None, None, 4.10)
+    assert offer["price_basis"] == "unknown"
+
+    def acquire(result):
+        session.browser_fetch(result["url"], "fakesite")
+        return {"ok": True, "source_url": result["url"], "fetched_ts": "2026-12-01T00:00:00Z",
+                "session_profile_used": "fakesite", "license_note": "n", "price": 2.5,
+                "price_basis": "unit", "listed_price": 2.5}
+
+    src.acquire = acquire
+    rec = provider.get(washer["part_id"])
+    row = rec["sourcing"][0]
+    assert (row["price"], row["price_basis"], row["fetched_ts"]) == (2.5, "unit", "2026-01-01T00:00:00Z")
+    assert catalog_price(rec, 3)["ext_price"] == 7.5
+
 def test_count_and_iter_records_raise_not_implemented(provider_mods):
     _profiles, parts_provider = provider_mods
     provider = parts_provider.BrowserCatalogAdapter(_FakeSourceAdapter())

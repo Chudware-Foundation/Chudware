@@ -374,7 +374,7 @@ def test_assembly_export_writes_part_and_assembly_macros(tmp_path):
 
 
 # --------------------------------------------------------------------------- live round trip
-_FIXTURES = os.path.join(os.path.dirname(__file__), "..", "..", "corpora", "sw_fixtures")
+_FIXTURES = os.path.join(os.path.dirname(__file__), "..", "..", "testdata", "corpora", "sw_fixtures")
 
 
 def _live():

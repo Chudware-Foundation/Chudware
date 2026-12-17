@@ -124,7 +124,8 @@ std::string b64url_encode(const std::string& in) {
     static const char* alpha =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     std::string out;
-    int val = 0, bits = -6;
+    unsigned val = 0;  // only the low bits are read; unsigned wraps instead of overflowing
+    int bits = -6;
     for (unsigned char c : in) {
         val = (val << 8) + c;
         bits += 8;

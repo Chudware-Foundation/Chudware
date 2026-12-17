@@ -136,7 +136,7 @@ void setEnv(const char* name, const char* value) {
 void manifestUrlTests() {
     using chudware::update::manifestUrl;
     using chudware::update::releaseManifestUrl;
-    const std::string base = "https://github.com/Hunter-124/Chudware/releases/latest/download/";
+    const std::string base = "https://github.com/Chudware-Foundation/Chudware/releases/latest/download/";
     require(releaseManifestUrl("linux", "x86_64") == base + "update-linux-x86_64.json",
             "linux x86_64 manifest URL");
     require(releaseManifestUrl("macos", "arm64") == base + "update-macos-arm64.json",

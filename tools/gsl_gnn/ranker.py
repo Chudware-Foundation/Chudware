@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 from typing import Optional
 
-# --- feature vocabularies (match the corpus labels in corpora/gsl_dataset) --
+# --- feature vocabularies (match the corpus labels in testdata/corpora/gsl_dataset) --
 
 SURF_KINDS = ["plane", "cylinder", "cone", "sphere", "torus", "bspline", "other"]
 CONCAVITY_KINDS = ["bore", "boss", "none"]

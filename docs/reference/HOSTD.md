@@ -167,10 +167,12 @@ user/SYSTEM ACL, including elevated launches.
 | `CHUDWARE_HOSTD_GUI_EXIT_GRACE_S` | Idle grace after the last GUI detaches, default 10 s. |
 | `CHUDWARE_HOSTD_AGENT_PAUSE_GRACE_S` | How long an MCP/agent client's last call keeps the daemon up while non-internal docs are open, default 300 s. |
 | `CHUDWARE_HOSTD_DRAIN_GRACE_S` | Explicit drain deadline, default 20 s, minimum 1 s. |
-| `CHUDWARE_HOSTD_EVENT_BACKLOG_MB` | Unwritten events one client may have queued before hostd disconnects it to re-sync, default 256, minimum 1. Events are queued per connection, so a slow reader delays only itself. |
+| `CHUDWARE_HOSTD_EVENT_BACKLOG_MB` | Unwritten events one client may have queued before hostd disconnects it to re-sync, default 256, minimum 1. Events are queued per connection, so a slow reader delays only itself. Simulation progress (`sim.progress`) is superseded by later progress, so a full backlog discards its unwritten progress events first and the client is disconnected only when other events do not fit. |
+| `CHUDWARE_HOSTD_GATEWAY_FRAME_BYTES` | Cell only: the longest line hostd sends a web gateway connection, default 4 MiB, matching the gateway's `CHUDWARE_WEB_WS_MAX_MESSAGE_BYTES` (the gateway drops the browser's connection on a longer one). A longer event is replaced by a summary of its small fields with `truncated: true`; a longer reply by the error `reply_too_large`. |
+| `CHUDWARE_HOSTD_TURN_ORPHAN_GRACE_S` | How long an online agent turn may run with no connection attached (its requester gone, nobody re-attached with `agent_turn_attach`) before hostd cancels it in its worker, default 120 s, minimum 1 s. |
 | `CHUDWARE_HOSTD_CONNECT_BUDGET_S` | MCP bridge connect/spawn budget, default 15 s. |
 | `CHUDWARE_ENGINE_DAEMON_RETRY_MS` | GUI outer retry-wait budget, default 2850 ms; separate from the underlying IPC spawn budget. |
-| `CHUDWARE_STARTUP_TRACE` | Exact `1` enables desktop stderr startup milestones in milliseconds from main entry, through first presentation, daemon readiness and starter visibility. Unset by default. |
+| `CHUDWARE_STARTUP_TRACE` | Exact `1` enables desktop stderr startup milestones in milliseconds from main entry, through first presentation, daemon readiness and starter visibility. Any other non-empty value is a file the milestones are appended to, for launches with no stderr (a Store package started from the shell). Unset by default. |
 | `CHUDWARE_PING_BENCH` | Exact `1` enables the desktop daemon-connect diagnostic of 200 synchronous pings and logs mean round-trip latency. Disabled during normal startup. |
 | `CHUDWARE_DOC_GC_GRACE_S` | Base unattached-document grace, default 90 s. |
 | `CHUDWARE_DOC_GC_AGENT_GRACE_S` | Agent/MCP-origin grace floor, default 1800 s. |

@@ -30,6 +30,7 @@ from typing import Any
 
 from dulwich.objects import Blob
 
+from services import file_lock
 from services.plm import assist, doctypes, generic_snapshot, gitbind, manifest, snapshot
 from services.plm import history as hist  # aliased: Vault.history() method shadows the name
 from services.plm import items as items_mod
@@ -1365,7 +1366,8 @@ class Vault:
                     cached["doc"] = doc
             else:
                 try:
-                    raw = path.read_bytes()
+                    with file_lock.open_shared(path) as stream:
+                        raw = stream.read()
                 except FileNotFoundError:
                     _explode_cache_drop(cache_key)
                     continue  # an actually missing tracked path is an intentional deletion
@@ -1485,7 +1487,7 @@ class Vault:
         if not path.is_file():
             return None
         try:
-            return snapshot.explode_container(path.read_bytes())
+            return snapshot.explode_container(path)
         except Exception:
             return None
 

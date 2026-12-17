@@ -90,7 +90,7 @@ if __name__ == "__main__":
 
 from mcp.server.fastmcp import FastMCP
 
-from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS
+from services.mcp.modelling_notes import CONVENTIONS, GEOMETRY_PITFALLS, MATERIALS
 
 # Profile selects how much scaffolding the server exposes + how prescriptive its instructions
 # are. `full` (default) is the supervised experience tuned for small local models: the long
@@ -216,6 +216,11 @@ _TOOL_CALL_GUIDANCE = (
     "cosmetic is an explicit no-geometry choice and preview is provisional, not a "
     "finished thread. See cad_guide('thread'). "
     "For surface extrusion, depth is required for blind/mid_plane, not through_all. "
+    "For ruled, fill and boundary surfaces, preserve each picked edge's owner_feature "
+    "and select one edge per query. "
+    "For surf_fill and surf_boundary, select one closed loop without gaps or crossings. "
+    "A closed circular edge works alone. Use surf_ruled for two open rails. "
+    "Use g0 for sketches or shared solid edges. G1 needs one supporting face per free edge. "
     "Native surface sweep/loft do not support guide/centerline refs; see cad_guide('surfacing'). "
     "render_views accepts render_part's world-point target with radius; points are "
     "crosshairs, not face queries (cad_guide('gsl')). "
@@ -259,7 +264,13 @@ _LITE_INSTRUCTIONS = (
     "ecad_find_footprint(query='', limit=30). KiCad CLI supplies ERC/DRC and "
     "fabrication/STEP outputs; Chudware supplies simulation, bus simulation, placement, "
     "autorouting and AI design. Respect file locks and external changes "
-    "(cad_guide('ecad')).\n"
+    "(cad_guide('ecad')). ecad_autoroute: add pours (ecad_add_zone) first; pour nets "
+    "such as GND are stitched to their pour, not routed as traces. One autoroute per board "
+    "at a time: a second call is refused as busy; poll get_job instead of launching "
+    "parallel variants. time_budget_s bounds a run; failed_detail gives the reason per "
+    "failed net.\n"
+    "SEE a board with render_part(doc_id=<board>): top/bottom/3D-iso/copper views, "
+    "no KiCad needed.\n"
     "A long ECAD call can return status='running' during recovery writes. "
     "Poll get_job(job_id) before submitting another edit.\n"
     "ecad_simulate(netlist_source='kicad') uses KiCad-exported SPICE models "
@@ -271,11 +282,20 @@ _LITE_INSTRUCTIONS = (
     "resend add_features with expect_revision=<revision read before the first try> (a landed "
     "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
     "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
+    "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
+    "submit_bug_report, after your other work; never ask the user about filing first (where "
+    "GitHub filing is unavailable or decided it just saves locally - say so). It files a public "
+    "GitHub issue only with the user's OK - on "
+    "github.reason needs_consent ask the user, then call again with github=always|once|never; "
+    "give the user github.url (cad_guide('bug_reports')). "
     "After an engine restart a doc_id can name a different part; writes to it are refused "
     "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
     "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
     "FEA mesh refusals name mesh_size_mm (mm); in long solves read progress.summary (a fill's "
-    "sub_phase complete is not the job) and cancel only when progress.stalled.\n"
+    "sub_phase complete is not the job) and cancel only when progress.stalled. "
+    "Asked whether a part is strong enough or will hold: run FEA with real fixtures, loads and "
+    "material (assume and state a load case if none is given); a hand calculation is the "
+    "cross-check, not the answer (cad_guide('simulation')).\n"
     "SCAN REFERENCES: cad_guide('scan_reference') covers embedded non-solid scans, "
     "placement, visibility and sampled deviation against the editable part.\n"
     + CONVENTIONS
@@ -307,7 +327,7 @@ _LITE_INSTRUCTIONS = (
     "User-opened documents receive live edits and refresh after external file rewrites "
     "unless pending human edits require conflict resolution.\n"
     "SOURCING: part_search with vendors and quantity for catalog prices, category_id=references "
-    "for standards and prints. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
+    "for standards and prints. Offer price is per piece; pack offers carry pack_qty, an unknown basis only listed_price, and price_stale flags old prices. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
     "confirms supplier terms. Never infer a quote or an order from a handoff.\n"
     "REFERENCE ACQUISITION ORDER: (1) part_search / make_standard_part for catalog and "
     "standard parts (servos, steppers, bearings, fasteners, extrusions); part_get confirms "
@@ -380,6 +400,10 @@ _FULL_INSTRUCTIONS = (
         "resend add_features with expect_revision=<revision read before the first try> (a landed "
         "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
         "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
+        "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
+        "submit_bug_report; it files a public GitHub issue only with the user's OK - on "
+        "github.reason needs_consent ask the user, then call again with github=always|once|never; "
+        "give the user github.url (cad_guide('bug_reports')). "
         "After an engine restart a doc_id can name a different part; writes to it are refused "
         "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
         "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -393,7 +417,8 @@ _FULL_INSTRUCTIONS = (
         "apply=False, refine=False) previews conservative cleanup, and explicit apply=True "
         "commits it. Refine is opt-in, editable and never flattens history "
         "(cad_guide('model_history')).\n"
-        "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
+        + MATERIALS
+        + "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
         "Explicit delegation settings govern the depth cap; absent a setting, an explicit "
         "request to use subagents can enable delegation for the turn. "
         "Pass the doc_id returned by new_part/new_assembly/import explicitly for "
@@ -467,7 +492,9 @@ _FULL_INSTRUCTIONS = (
         "or end. Signed and offset axes use explicit refs {axis:[x,y,z],point:[x,y,z]}. "
         "Booleans combine two operands; chain additional operands. Inspect add_features "
         "assumptions and use cad_guide('ops') for the engine's live per-feature parameter keys.\n"
-        "ASSEMBLIES: new_assembly(name) creates an assembly doc; asm_add_component(path) places "
+        "ASSEMBLIES: new_assembly(name) creates an assembly doc (an open assembly of exactly "
+        "that name is resumed; any other name, a '_v2' included, is a new document and the "
+        "reply's earlier_version names the open original); asm_add_component(path) places "
         "saved .step+ parts; asm_mate(type, a, b) constrains them with plain-word face/edge "
         "queries per component (concentric+coincident = the bolt-in-hole seat) — then "
         "describe_assembly()/check_interference()/interface_check validate the fit. "
@@ -500,7 +527,7 @@ _FULL_INSTRUCTIONS = (
         "Print artifacts reject symlink/hardlink aliases; temporary exports use .part, never "
         "firmware filenames. Root firmware checks include FAT trailing-dot/space aliases.\n"
         "SOURCING: part_search with vendors and quantity for catalog prices, category_id=references "
-        "for standards and prints. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
+        "for standards and prints. Offer price is per piece; pack offers carry pack_qty, an unknown basis only listed_price, and price_stale flags old prices. For Amazon use an ASIN or product URL. Verify dispatch and arrival at checkout. request_quote prepares a browser handoff for board fabrication, CNC, metal printing or cutting. The user uploads and "
         "confirms supplier terms. Never infer a quote or an order from a handoff.\n"
         "REFERENCE ACQUISITION ORDER: (1) part_search / make_standard_part for catalog "
         "and standard parts (servos, steppers, bearings, fasteners, extrusions); "
@@ -538,7 +565,10 @@ _FULL_INSTRUCTIONS = (
         "Use before executing multi-feature parts to catch missing prerequisites.\n"
         "UNKNOWNS: batch all user questions into ONE ask_user([{id, prompt, type, default}, ...]) "
         "call with defaults for every field (cad_guide('interaction')). Prefer a native questions "
-        "array; JSON-encoded arrays/objects are decoded, while ordinary text is one text question.\n"
+        "array; JSON-encoded arrays/objects are decoded, while ordinary text is one text question. "
+        "Never call it without at least one concrete question (no empty list or placeholder "
+        "text); if there is nothing to ask, proceed. blocking=false records the "
+        "questions and continues on their defaults without showing a form.\n"
         "BOM + COST: after placing parts, bom_rollup() → bom_price() for a costed BOM; "
         "cam_cost_estimate() for made-part cost seeds (cad_guide('sourcing'), cad_guide('cost')).\n"
         "CAM FEEDS & SPEEDS: feeds_speeds(material, tool_type, tool_dia, operation, machine=?) returns a "
@@ -568,7 +598,9 @@ _FULL_INSTRUCTIONS = (
         "3D SKETCH + SKETCH PREVIEW: sketch3d_path_from_points (one-call routing path) -> "
         "sketch3d_add_constraints -> check_sketch3d (narrated dof/health) -> sketch3d_pipe "
         "(one-call tube along the path) — real engine `sketch3d` doc features (persist with "
-        "the part) that sweeps consume as path/guide; render_sketch/sketch_preview_text "
+        "the part) that sweeps consume as path/guide. Both sweep and surf_sweep also "
+        "accept a single picked edge or curve as path. See cad_guide('sweep'). "
+        "Use render_sketch/sketch_preview_text "
         "to SEE or TEXT-read a 2D sketch before extruding; doc_sketch_contact_sheet for a "
         "multi-view part image + per-sketch health table in one call. "
         "See cad_guide('sketch3d') for the full workflow.\n"
@@ -618,7 +650,8 @@ _FULL_INSTRUCTIONS = (
         "(cad_guide('plm')).\n"
         "DELIVERABLES: make_report/make_presentation/make_workbook build real office files "
         "(cad_guide('deliverables')). RESEARCH: research_web_search/research_fetch_page "
-        "for missing specs/datasheets, never recall a load-bearing number from memory.\n"
+        "for missing specs/datasheets/prices (tier='pricing' for a vendor page), never "
+        "recall a load-bearing number or a price from memory.\n"
         "DESIGN LEDGER: ledger_get(run_id, budget_tokens) / ledger_note(run_id, kind, "
         "payload) persist mission state (brief, decisions, dimensions, requirements, questions, "
         "stage_log, artifacts) across role handoffs — the anti-context-loss mechanism for "
@@ -641,12 +674,18 @@ _FULL_INSTRUCTIONS = (
         "BOM's MPN column before ordering. A board alone yields a position list. "
         "Chudware retains "
         "simulation, bus simulation, autorouting, placement, AI design and analyses "
-        "(cad_guide('ecad')). Respect locks and external changes. Enter the board "
+        "(cad_guide('ecad')). Respect locks and external changes. ecad_autoroute: add "
+        "pours (ecad_add_zone) first; pour nets such as GND are stitched to their pour, not "
+        "routed as traces. One autoroute per board at a time: a second call is refused as "
+        "busy; poll get_job instead of launching parallel variants. time_budget_s bounds a "
+        "run; failed_detail gives the reason per failed net. Enter the board "
         "house and material figures with ecad_set_board_specs before routing. Pre-fab checks: "
         "ecad_run_drc / ecad_run_dfm / ecad_run_sicheck / ecad_check_impedance / "
         "ecad_run_hostcheck / ecad_fpga_check / ecad_run_pdn; `unchecked` entries are gaps, not "
         "passes, and ecad_export refuses fabrication files while DRC or DFM has errors; "
         "cross-sim handoffs via cad_guide('simulation').\n"
+        "SEE a board with render_part(doc_id=<board>): a 2x2 grid of top, bottom, 3D iso "
+        "and all-copper views (view='top'|'bottom'|'iso'|'copper' for one); no KiCad needed.\n"
         "SENSOR-NODE DEMO: scripts/demo_sensor_node.py is the end-to-end worked "
         "example (sensor-node board → verify ladder → firmware → thermal → heatsink → budget → "
         "make_report); see docs/reference/SENSOR_NODE_DEMO.md and "
@@ -658,14 +697,14 @@ _FULL_INSTRUCTIONS = (
 mcp = FastMCP(
     "Chudware",
     instructions=(_LITE_INSTRUCTIONS if _LITE else _FULL_INSTRUCTIONS) + (
-        "\nTOOL CALLS: await embedded eval calls and check ok:false before indexing results. "
+        "\nTOOL CALLS: await embedded eval calls (tool.<name>(...) is async; un-awaited it is a coroutine that never ran) and check ok:false before indexing results. "
         "Python forwarding helpers must use a positional-only tool selector, "
         "e.g. async def cad(tool_name, /, **args), so name= remains a CAD argument. "
         "Read each tool's actual reply shape instead of assuming shared success keys. "
         "Embedded Eval's tool.<name>(args) returns {text, details}; details is already decoded, "
         "so do not JSON-decode returned strings. cad_guide and cad_skill return plain text through the same checked helper. "
         "For existing native parts, see cad_guide('edit_part'): import_part(path) "
-        "attaches to the live document; copy=True opens an independent copy. get_part features are in tree.features; "
+        "attaches to the live document; copy=True opens an independent scratch copy (never auto-saved into the workspace; save_part(path) keeps it, close_part discards it). get_part features are in tree.features; "
         "feature_ids selects complete records without dumping the whole tree. "
         "cad_guide('feature_history') covers insertion, reorder and rollback. "
         "Compact reads retain tree.rollback_after; mutation features[].rolled_back marks "
@@ -716,15 +755,20 @@ mcp = FastMCP(
         "Planar coincident aligned uses opposite outward normals; parallel aligned uses "
         "the same direction. Planar distance satisfies normal · (point_b − point_a) = "
         "sign × value (aligned +1, anti −1); normal is the first planar reference's, "
-        "else the second's. Source-frame candidates are suggestions, never remaps. "
+        "else the second's. A concentric mate created without align takes the branch "
+        "nearest the current poses (reply align/align_chosen; asm_edit_mate align flips it). "
+        "A mate face whose SID still names one face on the same plane or axis is accepted "
+        "when a nearby blend changed its area by up to 10% (reported as reference_drift and "
+        "refreshed by the solve); a larger change is unresolved with needs_review. "
+        "Source-frame candidates are suggestions, never remaps. "
         "A standard SHCS has an editable nominal-key-width socket to minimum full-hex "
         "depth, not modeled threads/broach point/corner radii or certified properties; "
         "inspect part_place.detail.geometry_quality and omissions. Catalog-backed assembly "
         "BOM components are bought with saved catalog part_id as part_ref; vendor, MPN "
         "and price remain unknown unless separately available. "
         "For flat sheet metal add sm_flat_pattern before export_flat_dxf (DXF/DWG layers "
-        "OUTLINE, BEND, CUTS), then suppress it to leave the part folded. For static/contact FEA fill-guard failures use smaller "
-        "mesh_size_mm and, if needed, min_size_mm, then check mesh quality/convergence; "
+        "OUTLINE, BEND, CUTS), then suppress it to leave the part folded. For static/contact/thermal FEA fill-guard failures use "
+        "smaller mesh_size_mm and, if needed, min_size_mm, then check mesh quality/convergence; "
         "CLI -h is metres, MCP sizes are millimetres. "
         "STRENGTH: use find_stress_risers and wall_thickness to inspect load paths, "
         "reinforce thin regions and smooth re-entrant corners when feasible. A dry-run "
@@ -744,6 +788,8 @@ mcp = FastMCP(
         "For angular_dim supply a,b,c,d sheet points or two straight edge SIDs in a,b. "
         "Linear/aligned dimensions accept one line edge SID or two parallel planar face SIDs "
         "in a view that exposes their true separation. "
+        "set_view x/y are a view's geometry centre for base, section and detail views alike; "
+        "make_drawing(model_items=false) also omits automatic hole notes. "
         "Check make_drawing auto_dimensions_added, sections_added and warnings; model "
         "dimensions whose anchors cannot resolve are stale. A lost model reference blocks "
         "export of that sheet. Restore the reference or recreate the annotation, then "
@@ -1155,9 +1201,13 @@ def design_recipe(query: str = "", max_results: int = 3) -> dict:
     return _design_recipe_fn(query=query, max_results=max_results)
 
 # Bug reports (Settings → AI → Tools "Send bug reports"): submit_bug_report lets the
-# agent file a local markdown report (Documents/Chudware/Bug-Reports/) when it hits a
-# tool error that looks like our bug. Self-gates on agent.bug_reports at call time;
-# failure context is auto-captured by agent_turn via services.agent.bugreport_context.
+# agent file a markdown report (Documents/Chudware/Bug-Reports/) when it hits a tool
+# error that looks like our bug, and — given a gh login or token and the user's consent
+# (agent.bug_reports_github: unset asks once, true/false remember the answer), outside
+# offline / compliance modes and the web demo — the same report as a GitHub issue (or a
+# comment on the open issue with the same fingerprint), services.agent.bugreport_github.
+# Self-gates on agent.bug_reports at call time; failure context is auto-captured by
+# agent_turn via services.agent.bugreport_context.
 from services.mcp.bugreport_tools import register_bugreport_tools
 register_bugreport_tools(_reg.view(mcp, "workspace"))
 # task_list (contracts/agent_events.md §plan_state) — the LIVE plan the copilot's Task

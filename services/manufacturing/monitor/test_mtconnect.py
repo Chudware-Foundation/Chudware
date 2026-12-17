@@ -16,7 +16,7 @@ from services.manufacturing.monitor.mtconnect import (
 )
 from services.manufacturing.monitor.normalize import EndpointContext
 
-FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "mfg" / "monitor" / "mtconnect"
+FIXTURES = Path(__file__).resolve().parents[3] / "testdata" / "fixtures" / "mfg" / "monitor" / "mtconnect"
 CONTEXT = EndpointContext(
     endpoint="https://machine.example.test:5000",
     configured_label="mill-one",
