@@ -3887,6 +3887,82 @@ def _material_registry_density(key: Optional[str]) -> Optional[float]:
     return float(density)
 
 
+# Physical fields a set_material dict may carry to define a custom (user-supplied) material.
+_CUSTOM_MATERIAL_FIELDS = {
+    "density_g_cm3": "rho", "mass_g": "mass_g", "E_mpa": "E", "nu": "nu",
+    "yield_mpa": "yield", "ultimate_mpa": "uts",
+}
+_CUSTOM_MASS_ALIASES = ("mass_g", "mass", "catalog_mass_g", "weight_g")
+_APPEARANCE_FIELDS = ("color", "rgb", "metallic", "roughness")
+
+
+def _custom_material_spec(material: object) -> Optional[dict]:
+    """Parse a set_material dict that defines a CUSTOM material, else None (appearance only).
+
+    {"name": "LiPo 4S 850", "mass_g": 107 | "density_g_cm3": 1.95, "E_mpa"?, "nu"?,
+     "yield_mpa"?, "ultimate_mpa"?, "color"?, "metallic"?, "roughness"?}.
+    Raises ValueError for an unusable spec; never invents a property."""
+    if not isinstance(material, dict):
+        return None
+    raw = dict(material)
+    mass = None
+    for alias in _CUSTOM_MASS_ALIASES:
+        if alias in raw:
+            if mass is not None:
+                raise ValueError("set_material: give the catalog mass once, as mass_g")
+            mass = raw.pop(alias)
+    label = raw.pop("name", None)
+    if label is None:
+        label = raw.pop("label", None)
+    look = {k: raw.pop(k) for k in _APPEARANCE_FIELDS if k in raw}
+    props = _canonical_material_keys(raw)
+    unknown = [k for k in props if k not in _CUSTOM_MATERIAL_FIELDS]
+    physical = [k for k in props if k in _CUSTOM_MATERIAL_FIELDS]
+    if not physical and mass is None:
+        return None  # an appearance dict (extra keys stay ignored, as they always were)
+    if unknown:
+        raise ValueError(f"set_material: unknown custom-material field(s) {sorted(unknown)}; "
+                         f"use name, density_g_cm3 or mass_g, E_mpa, nu, yield_mpa, "
+                         f"ultimate_mpa and color/metallic/roughness")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("set_material: a custom material needs a name, e.g. "
+                         "{'name': 'LiPo 4S 850mAh', 'mass_g': 107}")
+    clean = " ".join(re.sub(r"[;=:]", " ", label).split())[:64].strip()
+    if not clean:
+        raise ValueError("set_material: the custom material name is empty")
+    spec: dict = {"label": clean}
+    if mass is not None:
+        if "density_g_cm3" in props:
+            raise ValueError("set_material: give mass_g (catalog mass) or density_g_cm3, not "
+                             "both; the density follows from the mass and the modelled volume")
+        props["mass_g"] = mass
+    for field, value in props.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise ValueError(f"set_material: {field} must be a finite number, got {value!r}")
+        spec[field] = float(value)
+    stiff = [f for f in ("E_mpa", "nu", "yield_mpa") if f in spec]
+    if stiff and len(stiff) != 3:
+        raise ValueError("set_material: E_mpa, nu and yield_mpa go together (an isotropic solve "
+                         f"needs all three); got only {stiff}")
+    if "ultimate_mpa" in spec and not stiff:
+        raise ValueError("set_material: ultimate_mpa needs E_mpa, nu and yield_mpa")
+    spec["appearance"] = _resolve_appearance(look) if "color" in look or "rgb" in look else None
+    if look and spec["appearance"] is None:
+        raise ValueError("set_material: an appearance needs 'color': [r, g, b] (0..1)")
+    return spec
+
+
+def _custom_material_key(spec: dict, density: float) -> str:
+    """The self-describing custom key the engine resolves (core/materials/materials.cpp)."""
+    key = f"custom:{spec['label']};rho={density:.6g}"
+    for field, short in (("mass_g", "mass_g"), ("E_mpa", "E"), ("nu", "nu"),
+                         ("yield_mpa", "yield"), ("ultimate_mpa", "uts")):
+        if field in spec:
+            key += f";{short}={spec[field]:.6g}"
+    return key
+
+
 def _tree_material_placeholder(tree: object) -> bool:
     """True when a PART tree still carries only the template material every new part starts
     with (core/doc/session.cpp template_material: alu_6061 marked default) and no body
@@ -4157,7 +4233,10 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
         raise ValueError(
             f"Material {material!r} has constitutive_model={model!r}, not a qualified "
             "isotropic FEA model. Its density may be used for mass, but missing or "
-            "directional stiffness/strength must not be replaced with isotropic defaults.")
+            "directional stiffness/strength must not be replaced with isotropic defaults. "
+            "Pass material={'E_mpa':..., 'nu':..., 'yield_mpa':..., 'density_g_cm3':...} you "
+            "chose for this part (material_get/research_material_lookup show the record's "
+            "property_basis), or use composite_layup for a laminate.")
     # F4: validate that the resolved dict has physically plausible mechanical properties.
     # A zero or missing E_mpa means the C++ will reject the study with a cryptic error;
     # catch it here with a useful message that names the offending material.
@@ -4310,7 +4389,7 @@ def _resolve_appearance(material: Union[str, dict, list, tuple]) -> dict:
 # tungsten, PEEK, concrete, ...). Illustrative only; the engineering identity is the row.
 _REGISTRY_CATEGORY_LOOKS = {
     "metal": "steel", "plastic": "plastic", "composite": "black", "ceramic": "plastic",
-    "elastomer": "rubber", "adhesive": "plastic",
+    "elastomer": "rubber", "adhesive": "plastic", "custom": "plastic",
 }
 
 

@@ -27,6 +27,10 @@ bool available();
 
 // Every material record keyed by canonical id (a copy; mutate freely). {} when absent.
 json all_materials();
+// A "custom:<label>;rho=<g/cm3>[;mass_g=<g>][;E=<MPa>;nu=<->;yield=<MPa>[;uts=<MPa>]]" key
+// is a self-describing user material: resolve_key returns its canonical spelling and get /
+// density synthesize its record (provenance source_type "user"; constitutive_model
+// "custom_density_only" unless E, nu and yield are all given).
 // Canonical registry key for a name/alias (case-insensitive), or "" if unknown.
 std::string resolve_key(const std::string& name);
 // Full record (mechanical + provenance + "key") for a name/alias, or null json.
