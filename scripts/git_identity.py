@@ -247,7 +247,8 @@ def cmd_setup() -> None:
         host = platform.node() or "machine"
         run("gh", "ssh-key", "add", str(pub), "--type", "signing", "--title", f"git signing ({host})")
 
-    allowed = ROOT / ".git" / "allowed_signers"
+    # Linked worktrees have a .git file and share the clone's local configuration.
+    allowed = ROOT / run("git", "rev-parse", "--git-common-dir") / "allowed_signers"
     allowed.write_text(f"{email} {key_body}\n", encoding="utf-8")
 
     for key, value in (
