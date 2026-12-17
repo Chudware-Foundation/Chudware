@@ -479,6 +479,11 @@
     "right": "write",
     "scope": "workspace"
   },
+  "engine_trim_idle_caches": {
+    "cell": "refuse",
+    "right": "write",
+    "scope": "workspace"
+  },
   "daemon_drain": {
     "cell": "refuse",
     "right": "write",

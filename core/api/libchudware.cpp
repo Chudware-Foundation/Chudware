@@ -19,6 +19,7 @@
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
+#include "util/resource_governor.h"
 #include "version_info.h"  // CMake-configured CHUDWARE_HOSTD_BUILD_ID (shared with chudware-hostd)
 
 #include <algorithm>
@@ -31,6 +32,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <deque>
 #include <exception>
 #include <regex>
@@ -65,6 +69,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "agent/providers.h"
 #include "agent/http.h"
 #include "sim/flow_run.h"
+#include "doc/assembly.h"
 #include "doc/document.h"
 #include "doc/export2d.h"
 #include "doc/drawing_session.h"
@@ -2854,6 +2859,16 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 if (r.value("ok", false) && r.contains("provenance"))
                     r["provenance"]["engine_build_id"] = CHUDWARE_HOSTD_BUILD_ID;
                 return emit(std::move(r), out_json, 0);
+            }
+            if (m == "engine_trim_idle_caches") {
+                // The daemon's timer: apply the idle-cache budget now, which is zero
+                // under memory pressure, then hand freed pages back to the system.
+                chudware::doc::trim_idle_caches();
+                const bool pressure = chudware::governor::low_memory_now();
+#if defined(__linux__) && defined(__GLIBC__)
+                malloc_trim(0);
+#endif
+                return emit(json{{"ok", true}, {"low_memory", pressure}}, out_json, 0);
             }
             if (m == "sim_cancel") {
                 // Cancel a registered sim job (core/sim/sim_cancel.cpp — idempotent,
