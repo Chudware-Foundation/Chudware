@@ -276,6 +276,9 @@ _LITE_INSTRUCTIONS = (
     "resend add_features with expect_revision=<revision read before the first try> (a landed "
     "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
     "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
+    "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
+    "submit_bug_report; it files a GitHub issue when credentials exist - give the user github.url "
+    "(cad_guide('bug_reports')). "
     "After an engine restart a doc_id can name a different part; writes to it are refused "
     "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
     "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -385,6 +388,9 @@ _FULL_INSTRUCTIONS = (
         "resend add_features with expect_revision=<revision read before the first try> (a landed "
         "batch then returns revision_mismatch), or read list_parts/get_part(summary=True) first. "
         "CAD calls failing with hostd_unavailable or daemon_draining: call restart_engine(), not the user. "
+        "A tool that fails on a schema-conformant call (our bug, not a call you can fix): "
+        "submit_bug_report; it files a GitHub issue when credentials exist - give the user github.url "
+        "(cad_guide('bug_reports')). "
         "After an engine restart a doc_id can name a different part; writes to it are refused "
         "(doc_id_reissued) - call list_parts() for your part's id. Replies over ~60 KB come back "
         "with _truncated and a note naming the paging param; ok/error/revision are always kept. "
@@ -1162,9 +1168,12 @@ def design_recipe(query: str = "", max_results: int = 3) -> dict:
     return _design_recipe_fn(query=query, max_results=max_results)
 
 # Bug reports (Settings → AI → Tools "Send bug reports"): submit_bug_report lets the
-# agent file a local markdown report (Documents/Chudware/Bug-Reports/) when it hits a
-# tool error that looks like our bug. Self-gates on agent.bug_reports at call time;
-# failure context is auto-captured by agent_turn via services.agent.bugreport_context.
+# agent file a markdown report (Documents/Chudware/Bug-Reports/) when it hits a tool
+# error that looks like our bug, and — given a gh login or token, outside offline /
+# compliance modes and the web demo — the same report as a GitHub issue (or a comment
+# on the open issue with the same fingerprint), services.agent.bugreport_github.
+# Self-gates on agent.bug_reports at call time; failure context is auto-captured by
+# agent_turn via services.agent.bugreport_context.
 from services.mcp.bugreport_tools import register_bugreport_tools
 register_bugreport_tools(_reg.view(mcp, "workspace"))
 # task_list (contracts/agent_events.md §plan_state) — the LIVE plan the copilot's Task

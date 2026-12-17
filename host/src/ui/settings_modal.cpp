@@ -8838,8 +8838,11 @@ static void drawToolsSections(AppState& st, float sc) {
     settingsGlassSectionBegin("##ai_bugreports", "Bug reports");
     dimText("Give the agent a submit_bug_report tool so it can file a "
             "report when it hits tool errors or broken behavior. Reports "
-            "are markdown files in Documents/Chudware/Bug-Reports/ \xe2\x80\x94 "
-            "nothing leaves this machine.");
+            "are markdown files in Documents/Chudware/Bug-Reports/; when this "
+            "PC has a gh login or GitHub token they are also filed as issues "
+            "on the Chudware GitHub (not in offline or compliance modes; "
+            "CHUDWARE_BUG_REPORTS_GITHUB=0 or agent.bug_reports_github=false "
+            "keeps them local).");
     {
         static bool s_bugReports = loadAgentConfigBool("bug_reports", true);
         if (ui::kit::checkbox("bug_reports", "Send bug reports", &s_bugReports))

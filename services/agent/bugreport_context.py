@@ -8,8 +8,11 @@ so the report says WHICH tool broke, with WHAT arguments, and the exact
 error — the model only has to add a title and summary.
 
 Reports are plain markdown under ``~/Documents/Chudware/Bug-Reports/``
-(override: ``CHUDWARE_BUG_REPORTS_DIR``) — local files for the user to
-triage; nothing leaves the machine.
+(override: ``CHUDWARE_BUG_REPORTS_DIR``) — the local record, always written.
+When the machine has GitHub credentials the same report is also filed (or
+added as a comment to the matching open issue) on the project's issue tracker
+by :mod:`services.agent.bugreport_github`; the tool result carries that
+outcome under ``github``.
 
 This module lives under ``services.agent`` ONLY and is imported by both
 ``agent_turn`` (recorder) and ``services.mcp.bugreport_tools`` (tool wrapper)
@@ -90,10 +93,12 @@ def recent_failures() -> list[dict]:
 
 
 def clear() -> None:
-    """Drop ring + dedupe state (tests)."""
+    """Drop ring + dedupe state, GitHub rate limit included (tests)."""
+    from services.agent import bugreport_github  # noqa: PLC0415
     with _LOCK:
         _FAILURES.clear()
         _FILED.clear()
+    bugreport_github.clear()
 
 
 def _slug(text: str, limit: int = 48) -> str:
@@ -175,8 +180,7 @@ def file_report(title: str, summary: str, *, context: str = "",
         lines += ["## Recent tool failures", "",
                   "(none captured this session)", ""]
     lines += ["---",
-              "Filed by the Chudware agent (submit_bug_report). "
-              "Reports stay on this machine.",
+              "Filed by the Chudware agent (submit_bug_report).",
               ""]
 
     try:
@@ -185,7 +189,17 @@ def file_report(title: str, summary: str, *, context: str = "",
         return {"ok": False, "reason": f"write_failed: {exc}"}
     with _LOCK:
         _FILED[key] = str(path)
+    from services.agent.bugreport_github import publish  # noqa: PLC0415
+    github = publish(title, "\n".join(lines), failures)
+    if github.get("ok"):
+        note = (f"Bug report filed locally and on GitHub ({github['url']}); tell "
+                "the user the issue link. Keep working around the issue where "
+                "possible.")
+    else:
+        note = ("Bug report filed locally (not sent to GitHub: "
+                f"{github.get('reason')}). The user reviews these reports; keep "
+                "working around the issue where possible.")
     return {"ok": True, "path": str(path),
             "failures_included": len(failures),
-            "note": "Bug report filed. The user reviews these reports; keep "
-                    "working around the issue where possible."}
+            "github": github,
+            "note": note}

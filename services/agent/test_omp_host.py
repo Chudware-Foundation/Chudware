@@ -3885,10 +3885,17 @@ def test_scoped_online_tool_helper_inherits_exact_model_credentials_and_policy(t
             return None
 
     records = []
+    seen_model = []
+
+    def handler():
+        from services.agent.online_turn import current_helper_runtime
+        seen_model.append(current_helper_runtime().model_id)  # bug reports record it
+        return {"ok": True, "repair": helper_provider("fixer").complete("", [
+            {"role": "user", "content": "repair the selector"}])}
+
     binding = HostToolBinding(
         "repair", "repair", {"type": "object", "properties": {}},
-        handler=lambda: {"ok": True, "repair": helper_provider("fixer").complete("", [
-            {"role": "user", "content": "repair the selector"}])},
+        handler=handler,
         context={"policy_registry": Policy(), "tool_calls": records})
     factory = FakeFactory()
     factory.reply = "repaired"
@@ -3916,6 +3923,7 @@ def test_scoped_online_tool_helper_inherits_exact_model_credentials_and_policy(t
             settings={"compaction_settings": {"methodOrder": ["soft"]},
                       "thinking": "low", "auto_retry": False})
         assert result["ok"]
+        assert seen_model == ["openai/selected-model"]
         helper = factory.clients[1]
         helper_key = helper.kwargs["provider_session_id"]
         assert helper_key.startswith("byok-helper-helper-") and helper_key != "byok-helper"

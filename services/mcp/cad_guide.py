@@ -2548,6 +2548,22 @@ def cad_guide_text(topic: str = "") -> str:
             "  A WARN is a judgment call — narrate it; don't silently ignore it.\n"
             "  Use req_verify_by_id for requirement-specific fulfilment checks."
         )
+    if topic in ("bug_reports", "bug_report", "submit_bug_report"):
+        return (
+            "BUG REPORTS — submit_bug_report(title, summary, context?, severity?)\n\n"
+            "Only for OUR bugs: a schema-conformant call still fails, a crash, an unknown\n"
+            "method, a result that contradicts the model. Never for ordinary errors you fix by\n"
+            "correcting the call. Title: the broken thing ('add_features loft rejects closed\n"
+            "profiles'). Summary: what you called, what happened (exact error), what you expected.\n"
+            "Recent failed tool calls are attached automatically; do not paste payloads.\n\n"
+            "The report is saved locally (path) and, when this machine has a gh login or a\n"
+            "GitHub token, filed on the Chudware issue tracker: github.url is the issue (a\n"
+            "matching open issue gets a comment, action='commented'). Tell the user the link.\n"
+            "github.ok:false with reason no_credentials, disabled, offline_mode, web_demo or\n"
+            "rate_limited (5 per session) means the report stayed local; that is fine, carry on.\n"
+            "Same title twice in a session returns duplicate:true without filing again.\n"
+            "After reporting, work around the problem; do not wait for a fix."
+        )
     if topic in ("interaction", "elicitation", "ask_user", "clarify", "questions"):
         return (
             "INTERACTION / ELICITATION — the single ask_user seam (contracts/interaction.md)\n\n"
