@@ -26,7 +26,7 @@ DEFAULT_MODELS = (
     "google/gemma-4-31b-it:free",
     "cohere/north-mini-code:free",
 )
-DEFAULT_IMAGE_REPO = "ghcr.io/hunter-124/chudware-web"
+DEFAULT_IMAGE_REPO = "ghcr.io/chudware-foundation/chudware-web"
 DEFAULT_PUBLIC_HOSTS = ("app.chudware.com", "localhost", "127.0.0.1")
 # Plain ``--network pasta``: measured on the target host, host loopback is unreachable
 # from the container; LAN egress is blocked by deploy/egress.nft, not by pasta.

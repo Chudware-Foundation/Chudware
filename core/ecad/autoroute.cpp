@@ -116,12 +116,6 @@ double seg_seg_dist(const Point& a, const Point& b, const Point& c, const Point&
                     std::min(point_seg_dist(c, a, b), point_seg_dist(d, a, b)));
 }
 
-double point_box_dist(const Point& p, double cx, double cy, double hx, double hy) {
-    double dx = std::max(std::abs(p.first - cx) - hx, 0.0);
-    double dy = std::max(std::abs(p.second - cy) - hy, 0.0);
-    return std::hypot(dx, dy);
-}
-
 int n_cu_of(const json& board) {
     int n = 2;
     if (board.contains("stackup") && board["stackup"].is_object() &&
@@ -171,14 +165,14 @@ std::pair<double, double> via_dims(const json& board, const json& net) {
     return {dia, drill};
 }
 
+// The net class's clearance over the board's, which is a floor under every class as in KiCad.
 double clearance_of(const json& board, const json& net) {
     json nc = net_class(board, net);
-    double base = 0.2;
-    if (nc.contains("clearance"))
-        base = getf(nc["clearance"]);
-    else if (board.contains("rules") && board["rules"].is_object() &&
-             board["rules"].contains("clearance"))
-        base = getf(board["rules"]["clearance"], 0.2);
+    const bool board_rule = board.contains("rules") && board["rules"].is_object() &&
+                            board["rules"].contains("clearance");
+    const double board_clearance = board_rule ? getf(board["rules"]["clearance"], 0.2) : 0.0;
+    double base = board_rule ? board_clearance : 0.2;
+    if (nc.contains("clearance")) base = std::max(getf(nc["clearance"]), board_clearance);
     return std::max(base, g_clearance_floor);
 }
 
@@ -266,9 +260,8 @@ double shape_dist(const Shape& sh, const Point& p) {
             return std::max(dist(sh.center, p) - sh.margin, 0.0);
         case 's':
             return std::max(point_seg_dist(p, sh.p1, sh.p2) - sh.margin, 0.0);
-        default:  // a pad box: its axis-aligned extent
-            return point_box_dist(p, sh.center.first, sh.center.second, sh.half.first,
-                                  sh.half.second);
+        default:  // a pad polygon
+            return point_shape_distance(sh, p);
     }
 }
 
@@ -299,16 +292,14 @@ double segment_shape_dist(const Shape& sh, const Point& a, const Point& b) {
             return std::max(point_seg_dist(sh.center, a, b) - sh.margin, 0.0);
         case 's':
             return std::max(seg_seg_dist(a, b, sh.p1, sh.p2) - sh.margin, 0.0);
-        default: {
-            const double cx = sh.center.first, cy = sh.center.second;
-            const double hx = sh.half.first, hy = sh.half.second;
-            const Point c[4] = {{cx - hx, cy - hy}, {cx + hx, cy - hy}, {cx + hx, cy + hy},
-                                {cx - hx, cy + hy}};
-            double d = std::min(point_box_dist(a, cx, cy, hx, hy), point_box_dist(b, cx, cy, hx, hy));
+        default: {  // a convex pad polygon grown by its margin
+            double d = std::min(point_shape_distance(sh, a), point_shape_distance(sh, b));
             if (d <= 0.0) return 0.0;
-            for (int i = 0; i < 4; ++i) {
-                if (segs_intersect(a, b, c[i], c[(i + 1) % 4])) return 0.0;
-                d = std::min(d, point_seg_dist(c[i], a, b));
+            const size_t n = sh.poly.size();
+            for (size_t i = 0; i < n; ++i) {
+                const Point& c = sh.poly[i];
+                if (n > 1 && segs_intersect(a, b, c, sh.poly[(i + 1) % n])) return 0.0;
+                d = std::min(d, std::max(point_seg_dist(c, a, b) - sh.margin, 0.0));
             }
             return d;
         }
@@ -417,11 +408,13 @@ struct Grid {
     std::vector<std::vector<Shape>> static_by_layer;
     std::vector<char> outline_mask;  // inside the outline, edge clearance kept
     std::vector<float> edge_dist;     // distance of each cell from the board edge
+    std::vector<Keepout> keepouts;    // KiCad rule areas
     // board copper coverage counts per (halo, net clearance), see build_blocked()
     mutable std::map<std::pair<long, long>, std::vector<std::vector<uint16_t>>> static_counts;
 
     Grid(const json& b, Rules& r, double p) : board(b), rules(r), pitch(p) {
         layers = copper_layer_ids(board);
+        keepouts = keepout_areas(board);
         auto [a, c, e, f] = board_bbox(board);
         minx = a;
         miny = c;
@@ -570,7 +563,7 @@ struct Grid {
     // clearance + `halo`), plus the outline. The board copper does not change during a run,
     // so how many shapes cover each cell is counted once per halo and net clearance; a net
     // then only takes its own pads back out.
-    Layers build_blocked(const json& net, double halo) const {
+    Layers build_blocked(const json& net, double halo, bool via) const {
         const std::pair<long, long> key{std::lround(halo * 1e6),
                                         std::lround(clearance_of_net(net) * 1e6)};
         auto it = static_counts.find(key);
@@ -600,7 +593,46 @@ struct Grid {
                          base[i] > (own.empty() ? 0 : own[i]);
             blocked.push_back(std::move(row));
         }
+        mark_keepouts(blocked, std::max(0.0, halo - clearance_of_net(net)), via);
         return blocked;
+    }
+
+    // Block the cells where copper of this radius would reach into a rule area that does not
+    // allow tracks (or vias).
+    void mark_keepouts(Layers& blocked, double radius, bool via) const {
+        for (const Keepout& area : keepouts) {
+            if (!(via ? area.vias : area.tracks) || area.polygon.empty()) continue;
+            double x0 = std::numeric_limits<double>::infinity(), y0 = x0, x1 = -x0, y1 = -x0;
+            for (const auto& [x, y] : area.polygon) {
+                x0 = std::min(x0, x);
+                y0 = std::min(y0, y);
+                x1 = std::max(x1, x);
+                y1 = std::max(y1, y);
+            }
+            const int ix0 = std::max(0, (int)std::floor((x0 - radius - minx) / pitch));
+            const int ix1 = std::min(nx - 1, (int)std::ceil((x1 + radius - minx) / pitch));
+            const int iy0 = std::max(0, (int)std::floor((y0 - radius - miny) / pitch));
+            const int iy1 = std::min(ny - 1, (int)std::ceil((y1 + radius - miny) / pitch));
+            for (size_t li = 0; li < layers.size(); ++li) {
+                if (!area.layers.count(layers[li])) continue;
+                for (int iy = iy0; iy <= iy1; ++iy)
+                    for (int ix = ix0; ix <= ix1; ++ix) {
+                        char& cell = blocked[li][idx(ix, iy)];
+                        if (!cell && point_keepout_distance(cell_xy(ix, iy), area) <= radius)
+                            cell = 1;
+                    }
+            }
+        }
+    }
+
+    // Whether a track of this half-width at `p` on `layer` stays out of every rule area that
+    // does not allow tracks.
+    bool clear_of_keepouts(const Point& p, const std::string& layer, double radius) const {
+        for (const Keepout& area : keepouts)
+            if (area.tracks && area.layers.count(layer) &&
+                point_keepout_distance(p, area) <= radius)
+                return false;
+        return true;
     }
 };
 
@@ -1118,9 +1150,10 @@ struct Ctx {
 
     // Blocked maps for `net`: board copper always; routed copper of other nets unless
     // `soft_routed`, in which case it is priced by soft_costs() instead.
-    void blocked_for(const std::string& net, double halo_v, bool soft_routed, Layers& out) {
+    void blocked_for(const std::string& net, double halo_v, bool soft_routed, Layers& out,
+                     bool via = false) {
         const json jn(net);
-        out = grid.build_blocked(jn, halo_v);
+        out = grid.build_blocked(jn, halo_v, via);
         if (soft_routed) return;
         for (const auto& [other, c] : reg.nets) {
             if (other == net) continue;
@@ -1261,7 +1294,7 @@ NetMaps net_maps(Ctx& ctx, const std::string& net, const RouteOpts& ro) {
     m.halo = rule.clearance + ro.width / 2.0;
     const double via_halo = rule.clearance + rule.via_dia / 2.0;
     ctx.blocked_for(net, m.halo, ro.soft, m.blocked);
-    ctx.blocked_for(net, via_halo, ro.soft, m.via_blocked);
+    ctx.blocked_for(net, via_halo, ro.soft, m.via_blocked, true);
     ctx.mark_own_holes(net, m.via_blocked);
     if (ro.soft) {
         m.soft = ctx.soft_costs(net, m.halo, ro.pres);
@@ -1619,6 +1652,7 @@ bool poly_clear_of_others(Ctx& ctx, const std::vector<Point>& poly, const std::s
         samples.push_back({(poly[i].first + poly[i + 1].first) / 2.0,
                            (poly[i].second + poly[i + 1].second) / 2.0});
     for (const auto& p : samples) {
+        if (!grid.clear_of_keepouts(p, layer, halo - grid.clearance_of_net(jn))) return false;
         auto [ix, iy] = grid.nearest_cell(p);
         if (!grid.outline_mask[grid.idx(ix, iy)]) {
             if (!poly.empty() && p != poly.front() && p != poly.back()) return false;
@@ -2093,12 +2127,14 @@ double static_gap(const Shape& a, const Shape& b) {
     if (a.kind == "circle" && b.kind == "circle") return std::max(0.0, copper_gap(a, b));
     if (a.kind == "circle") return std::max(0.0, shape_dist(b, a.center) - a.margin);
     if (b.kind == "circle") return std::max(0.0, shape_dist(a, b.center) - b.margin);
-    double ax0, ay0, ax1, ay1, bx0, by0, bx1, by1;
-    shape_bbox(a, ax0, ay0, ax1, ay1);
-    shape_bbox(b, bx0, by0, bx1, by1);
-    const double dx = std::max({0.0, bx0 - ax1, ax0 - bx1});
-    const double dy = std::max({0.0, by0 - ay1, ay0 - by1});
-    return std::hypot(dx, dy);
+    if (a.poly.empty() || b.poly.empty()) return 0.0;
+    // two convex pad polygons: one inside the other, or the nearest edge of b
+    if (shape_dist(a, b.poly.front()) <= 0.0 || shape_dist(b, a.poly.front()) <= 0.0) return 0.0;
+    double d = std::numeric_limits<double>::infinity();
+    const size_t n = b.poly.size();
+    for (size_t i = 0; i < n; ++i)
+        d = std::min(d, segment_shape_dist(a, b.poly[i], b.poly[(i + 1) % n]) - b.margin);
+    return std::max(0.0, d);
 }
 
 // Nets with a pad closer to another net's copper than their clearance allows, with a reason

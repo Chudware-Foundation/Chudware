@@ -47,8 +47,8 @@ def test_manifest_download_metadata_and_signature(tmp_path, signer, platform, ar
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     assert manifest["sha256"] == digest
     assert manifest["size"] == artifact.stat().st_size
-    assert manifest["url"] == f"https://github.com/Hunter-124/Chudware/releases/download/v0.2.0/{name}"
-    assert manifest["notes_url"] == "https://github.com/Hunter-124/Chudware/releases/tag/v0.2.0"
+    assert manifest["url"] == f"https://github.com/Chudware-Foundation/Chudware/releases/download/v0.2.0/{name}"
+    assert manifest["notes_url"] == "https://github.com/Chudware-Foundation/Chudware/releases/tag/v0.2.0"
     preimage = b"\0".join(value.encode("ascii") for value in (
         "chudware-artifact-v1", "release-ci-v1", "0.2.0", platform, arch, digest))
     Ed25519PublicKey.from_public_bytes(signer).verify(base64.b64decode(manifest["signature"]), preimage)

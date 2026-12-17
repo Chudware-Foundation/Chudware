@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 from services.agent.redaction import RedactionMap, scrub_text  # noqa: E402
 
-REPOSITORY = "Hunter-124/Chudware"
+REPOSITORY = "Chudware-Foundation/Chudware"
 DRAFTS = Path.home() / ".chudware-support"
 # Order matters: whole secrets and paths go before the shorter patterns inside them.
 PRIVATE = [

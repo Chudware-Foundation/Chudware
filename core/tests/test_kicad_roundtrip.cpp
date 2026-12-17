@@ -736,6 +736,26 @@ TEST_CASE("a KiCad zone on several layers is read on all of them and saved as on
     }
 }
 
+TEST_CASE("a KiCad rule area is read as a keepout and kept through a save") {
+    json board = ki::import_kicad_pcb(layered_board(R"("F.Cu")"));
+    const auto check = [](const json& doc) {
+        const auto areas = chudware::ecad::keepout_areas(doc);
+        REQUIRE(areas.size() == 1);
+        CHECK(areas[0].uuid == "aaaaaaaa-0000-4000-8000-000000000002");
+        CHECK(areas[0].layers == std::set<std::string>{"F.Cu", "B.Cu"});
+        CHECK(areas[0].vias);
+        CHECK(areas[0].pour);
+        CHECK_FALSE(areas[0].tracks);
+        CHECK_FALSE(areas[0].pads);
+        CHECK_FALSE(areas[0].footprints);
+        // In the document's +y-up frame.
+        CHECK(areas[0].polygon == std::vector<std::pair<double, double>>{{2, -2}, {3, -2}, {3, -3}});
+    };
+    check(board);
+    ki::assign_uuids(board);
+    check(ki::import_kicad_pcb(ki::write_kicad_pcb(board)));
+}
+
 TEST_CASE("editing one layer of a KiCad zone leaves the copper of the others") {
     json board = ki::import_kicad_pcb(layered_board(R"("*.Cu" "User.1")"));
     board["nets"].push_back({{"name", "VCC"}, {"class", "default"}});
