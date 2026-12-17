@@ -5296,6 +5296,7 @@ def test_demo_quota_refusal_cancels_omp_retry_and_reports_the_lanes_message():
         assert result["ok"] is False
         assert result["stop_reason"] == "provider_error"
         assert result["reason"] == _QUOTA_TEXT
+        assert result["error_type"] == "demo_quota_exhausted"
     finally:
         host.shutdown()
 
@@ -5330,6 +5331,7 @@ def test_other_provider_failures_keep_omp_retry_and_their_own_error(message):
         assert not factory.aborted.wait(0.3)
         assert result["stop_reason"] == "provider_error"
         assert result["reason"] == f"provider retry exhausted: {message}"
+        assert "error_type" not in result
     finally:
         host.shutdown()
 

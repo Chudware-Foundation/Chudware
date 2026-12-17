@@ -454,3 +454,16 @@ def test_a_claude_shaped_refusal_without_a_message_still_reads_as_a_sentence(cod
 @pytest.mark.parametrize("code", ["demo_ai_rate_limited", "ai_unavailable", "model_not_allowed"])
 def test_other_claude_refusals_are_not_quota_refusals(code):
     assert demo_lane.quota_message(_claude_error(code)) is None
+
+
+def test_quota_code_names_the_front_doors_refusal():
+    assert demo_lane.quota_code(_claude_error("demo_quota_exhausted")) == "demo_quota_exhausted"
+    assert demo_lane.quota_code("429 rate limited") is None
+    assert demo_lane.quota_code(None) is None
+
+
+def test_a_sub_agents_spent_allowance_also_stops_the_retry():
+    inner = {"type": "auto_retry_start", "errorMessage": _claude_error("demo_quota_exhausted", "Done.")}
+    frame = {"type": "subagent_event", "payload": {"id": "child-1", "event": inner}}
+    assert demo_lane.frame_quota_message(frame) == "Done."
+    assert demo_lane.frame_quota_message({"type": "subagent_event", "payload": "x"}) is None

@@ -19085,8 +19085,99 @@ void copilotShowcaseTick(AppState& st) {
         st.agentV2Running = false;
         st.livePhase.clear();
         st.agentV2Status.clear();
+        next(63, 4, 0.3);
+        break;
+    case 63: {
+        // A spent provider allowance as the public demo reported it (2026-12-17): the stream's
+        // error status carries the raw 429 body with no stop_reason, the harness stops OMP's
+        // retry, and the turn result carries the same body.
+        P.waiting = "provider refusal card";
+        st.showSessionsPicker = false;
+        const double now = chatNowEpoch();
+        const std::string raw =
+            "429 {\"type\":\"error\",\"error\":{\"type\":\"demo_quota_exhausted\",\"message\":"
+            "\"This demo session's Claude allowance is used up; pick a free model to keep going.\"}}";
+        ChatMsg user;
+        user.fromUser = true;
+        user.ts = now - 8.0;
+        user.text = "Add a 2 mm chamfer to the top edges.";
+        st.chat.push_back(std::move(user));
+        ChatMsg live;
+        live.running = true;
+        live.ts = now - 6.0;
+        live.model = "claude-sonnet-5-5";
+        st.chat.push_back(std::move(live));
+        auto run = st.activeRun();
+        run->kind = JOB_CHAT;
+        run->isCompaction = false;
+        run->convId = st.activeConvId();
+        run->docKey = st.chatDocKey;
+        run->stopRequested = false;
+        run->stopReason.clear();
+        run->converged = false;
+        run->errorIsCad = false;
+        run->error = raw;
+        run->errorDetail = raw;
+        run->errorHuman.clear();
+        {
+            std::lock_guard<std::mutex> lk(run->evMtx);
+            run->events.push_back({"orch_sub_run", "", std::make_shared<const nlohmann::json>(
+                nlohmann::json{{"id", "retry-1"}, {"purpose", "Retry stopped"}, {"status", "done"}})});
+            run->events.push_back({"orch_status", "", std::make_shared<const nlohmann::json>(
+                nlohmann::json{{"phase", "error"}, {"error", raw}})});
+        }
+        st.agentV2Running = true;
+        run->running = false;
+        run->ready = true;
+        ui::chatLogJumpToBottom("copilot.panel");
+        next(64, 12, 1.0);
+        break;
+    }
+    case 64: {
+        P.waiting = "provider refusal settled";
+        const ChatMsg& m = st.chat.back();
+        if (m.running) return;
+        const std::string sentence =
+            "This demo session's Claude allowance is used up. Pick a free model to keep going.";
+        if (!cscCheck("provider_refusal_reads_as_its_sentence",
+                      m.errorHuman == sentence && m.errKind == ERR_SYSTEM &&
+                      m.text.find("error in the app") == std::string::npos,
+                      {{"human", m.errorHuman}, {"text", m.text}, {"kind", m.errKind}}))
+            return;
+        if (!cscCheck("provider_refusal_is_a_warning_not_a_system_error",
+                      st.statusKind == 1 && st.status == "AI allowance used up",
+                      {{"status", st.status}, {"kind", st.statusKind}}))
+            return;
+        // The raw body lives behind "Error details" only (the card itself is checked in the shot).
+        if (!cscCheck("provider_refusal_keeps_the_raw_body_for_details",
+                      m.errorFull.find("demo_quota_exhausted") != std::string::npos,
+                      {{"full", m.errorFull}}))
+            return;
+        cscAudit("17_provider_refusal");
+        next(65);
+        break;
+    }
+    case 65:
+        P.waiting = "Pick a model opens the picker";
+        if (cscClick("Pick a model")) next(66, 8, 1.0);
+        break;
+    case 66: {
+        // No other popup is open at this point of the tour; the shot shows it is the picker.
+        const bool open = ImGui::GetCurrentContext()->OpenPopupStack.Size > 0;
+        if (!cscCheck("pick_a_model_opens_the_model_picker", open)) return;
+        cscAudit("17b_model_picker");
+        next(67);
+        break;
+    }
+    case 67: {
+        ImGui::ClosePopupsExceptModals();
+        st.chat.pop_back();
+        st.chat.pop_back();
+        st.status = "Ready.";
+        st.statusKind = 0;
         next(28, 4, 0.3);
         break;
+    }
     case 28:
         P.waiting = "default column width restored";
         ui::resetOverlayColumns();

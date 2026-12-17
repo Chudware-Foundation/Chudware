@@ -469,8 +469,9 @@ static void helpMarker(const char* desc) {
         dl->AddCircleFilled(c, r, ui::Palette::toU32(fill), 20);
     }
     dl->AddCircle(c, r, ui::Palette::toU32(ring), 20, 1.2f * sc);
-    const ImVec2 ts = ImGui::CalcTextSize("?");
-    dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), ui::Palette::toU32(glyph), "?");
+    // Ink-centred: the line box left the "?" low in its ring.
+    ui::kit::inkCenteredText(dl, ImGui::GetFont(), ImGui::GetFontSize(), c,
+                             ui::Palette::toU32(glyph), "?");
     ImGui::PopID();
     if (hov) {
         ImGui::BeginTooltip();
@@ -3199,13 +3200,13 @@ static void drawRoleBadge(int roleIdx, float sc) {
     dl->AddCircleFilled(ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f), sz * 0.48f, fill, 16);
     dl->AddCircle(ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f), sz * 0.48f, border, 16, 1.2f * sc);
     const char* glyph = kRoleIcons[roleIdx];
-    const ImVec2 ts = ImGui::CalcTextSize(glyph);
     // Letter ink picked against the badge's own hue: every kRoleColors entry is a pastel above the
     // 0.5 luminance split, so white was the low-contrast choice on all fifteen.
     ImVec4 ink = ui::maxContrastTextOn(col);
     ink.w = 240.0f / 255.0f;
-    dl->AddText(ImVec2(p.x + (sz - ts.x) * 0.5f, p.y + (sz - ts.y) * 0.5f),
-                ImGui::ColorConvertFloat4ToU32(ink), glyph);
+    ui::kit::inkCenteredText(dl, ImGui::GetFont(), std::min(ImGui::GetFontSize(), sz * 0.72f),
+                             ImVec2(p.x + sz * 0.5f, p.y + sz * 0.5f),
+                             ImGui::ColorConvertFloat4ToU32(ink), glyph);
     ImGui::Dummy(ImVec2(sz + 4.0f * sc, sz));
 }
 

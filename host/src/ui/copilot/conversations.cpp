@@ -2122,6 +2122,42 @@ static bool adoptOmpSessionJsonl(AppState& st, const std::filesystem::path& file
 // into the live st.chat view. Forward-declared here for loadChatHistory's restore path.
 static void restoreActiveConversation(AppState& st);
 
+// Newest message time in a session (0 when none carries one).
+static double sessionLastActivity(const std::vector<ChatMsg>& msgs) {
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it)
+        if (it->ts > 0) return it->ts;
+    return 0.0;
+}
+
+// The non-archived session with the newest activity, preferring those stored under
+// *projectKey*; 0 when nothing qualifies.
+static int mostRecentConversation(const AppState& st, const std::string& projectKey) {
+    int best = -1, bestInProject = -1;
+    double bestTs = -1.0, bestInProjectTs = -1.0;
+    for (int i = 0; i < (int)st.conversations.size(); ++i) {
+        const Conversation& c = st.conversations[i];
+        if (c.archived) continue;
+        const double ts = sessionLastActivity(c.msgs);
+        if (ts >= bestTs) { best = i; bestTs = ts; }
+        if (!projectKey.empty() && convProjectKey(c) == projectKey && ts >= bestInProjectTs) {
+            bestInProject = i;
+            bestInProjectTs = ts;
+        }
+    }
+    if (bestInProject >= 0) return bestInProject;
+    return best >= 0 ? best : 0;
+}
+
+// True when the transcript's last turn ended on an app/runtime failure at least half an hour
+// ago. A fresh failure stays open so the user can read it and resend.
+static bool endedInStaleAppError(const std::vector<ChatMsg>& chat) {
+    if (chat.empty()) return false;
+    const ChatMsg& last = chat.back();
+    if (last.fromUser || last.running || last.errKind != ERR_SYSTEM) return false;
+    const double ts = sessionLastActivity(chat);
+    return ts <= 0.0 || chatNowEpoch() - ts >= 30.0 * 60.0;
+}
+
 
 // Load the WHOLE session store once (startup / first copilot frame). Transcripts live as
 // one file per session under <Documents>/Chudware/Sessions (index.json = envelope). On first
@@ -2328,11 +2364,18 @@ void loadChatHistory(AppState& st) {
     if (st.conversations.empty()) {
         ensureConversations(st);  // seeds a numbered session linked to the current document
     } else {
-        st.activeConv = 0;
+        st.activeConv = -1;
         if (!activeId.empty())
             for (int i = 0; i < (int)st.conversations.size(); ++i)
                 if (st.conversations[i].id == activeId) { st.activeConv = i; break; }
+        // No remembered session (a resumed web workspace starts from the shared store with no
+        // pointer): open the most recently active one, never simply the first in the order —
+        // that was the workspace's oldest chat, so every resume reopened a stale failure.
+        if (st.activeConv < 0) st.activeConv = mostRecentConversation(st, projectKey);
         restoreActiveConversation(st);
+        // A session whose last turn failed in the app some time ago is history, not work in
+        // progress: start on a fresh chat (the failed one stays in Sessions).
+        if (endedInStaleAppError(st.chat)) newConversation(st);
     }
     // The restored selection was on screen under whatever root was current LAST time; the next
     // followProjectActiveConversation reconciles it against the root selected now (and again
@@ -2497,6 +2540,9 @@ static void wasmApplySharedChatPending(AppState& st) {
             order.push_back(id);
             if (!atomicWriteFileDurable(chatSessionFilePath(id), ls.dump(1))) return;
         }
+        // A resumed workspace's local store is empty: the shared store's pointer is the only
+        // record of which session was open.
+        if (localActive.empty()) localActive = server.value("active", std::string());
         nlohmann::json index = {{"version", 2}, {"active", localActive}, {"order", order}};
         if (localSeq > 0) index["session_seq"] = localSeq;
         if (!atomicWriteFileDurable(chatSessionsIndexPath(), index.dump(1))) return;
