@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path
 
 import pytest
 
 from demo.cookies import COOKIE_NAME
 from demo.podman import NAME_PREFIX
 
-from .support import LOW, PLENTY, front_door
+from .support import LOW, ORIGIN, PLENTY, front_door
 
 
 def test_waiting_page_is_static_strict_and_self_contained(tmp_path):
@@ -19,6 +20,9 @@ def test_waiting_page_is_static_strict_and_self_contained(tmp_path):
         assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
         csp = page.headers["content-security-policy"]
         assert "default-src 'none'" in csp and "script-src 'self'" in csp and "unsafe-inline" not in csp
+        # Cloudflare's injected Web Analytics beacon, exactly that script and its endpoint.
+        assert "script-src 'self' https://static.cloudflareinsights.com/beacon.min.js/;" in csp
+        assert "connect-src 'self' https://cloudflareinsights.com;" in csp
         assert "unsafe-eval" not in csp and "frame-ancestors 'none'" in csp
         assert page.headers["x-frame-options"] == "DENY" and page.headers["x-content-type-options"] == "nosniff"
         assert page.headers["cache-control"] == "no-store"
@@ -37,6 +41,52 @@ def test_waiting_page_is_static_strict_and_self_contained(tmp_path):
             assert not re.search(r"https?://", asset) and "eval(" not in asset and "innerHTML" not in asset
         assert fd.client.get("/demo/static/secret.txt").status_code == 404
         assert fd.client.get("/demo/static/..%2fapp.py").status_code == 404
+
+
+def test_waiting_page_states_the_configured_session_count_without_script(tmp_path):
+    with front_door(tmp_path, max_active=5) as fd:
+        assert 'Up to <span id="max-sessions">5</span> people at a time' in fd.client.get("/").text
+
+
+def test_admin_page_assets_are_same_origin_under_admin_static(tmp_path):
+    html = (Path(__file__).resolve().parents[1] / "static" / "admin.html").read_text()
+    refs = re.findall(r'(?:<link[^>]*href|<script[^>]*src)="([^"]+)"', html)
+    assert refs and all(ref.startswith("/admin/") for ref in refs), refs
+    with front_door(tmp_path) as fd:
+        for name in ("waiting.css", "admin.css", "admin.js", "fonts.js", "Rubik-VF.woff2"):
+            assert fd.client.get("/admin/static/" + name).status_code == 200, name
+        assert fd.client.get("/admin/static/admin.html").status_code == 404
+
+
+def test_web_fonts_never_hold_the_load_event(tmp_path):
+    # CSS-referenced or preloaded fonts keep a hidden/occluded tab "loading" until it
+    # renders a frame; fonts.js adds them only after the load event, from its own folder.
+    static = Path(__file__).resolve().parents[1] / "static"
+    for page in ("index.html", "admin.html"):
+        html = (static / page).read_text()
+        assert "preload" not in html and "fonts.js" in html, page
+    assert "@font-face" not in (static / "waiting.css").read_text()
+    js = (static / "fonts.js").read_text()
+    assert "addEventListener('load'" in js and "document.currentScript.src" in js
+
+
+def test_a_second_browser_on_the_network_can_take_over_the_slot(tmp_path):
+    with front_door(tmp_path) as fd:
+        first, second = fd.visitor("203.0.113.5"), fd.visitor("203.0.113.5")
+        assert first.join().status_code == 200
+        first.wait_for("active")
+        assert second.join().json()["error"]["code"] == "ip_limit"
+        took = second.post("/demo/join?takeover=1", headers={"origin": ORIGIN})
+        assert took.status_code == 200 and took.json()["state"] in ("queued", "starting", "active")
+        second.wait_for("active")
+        gone = first.get("/demo/status").json()
+        assert gone["state"] == "sleeping" and gone["note"] == "taken_over"
+        # Taking over never reaches another network's session, and needs the same origin.
+        other = fd.visitor("203.0.113.6")
+        assert other.post("/demo/join?takeover=1", headers={"origin": ORIGIN}).status_code == 200
+        assert second.state() == "active"
+        assert fd.visitor("203.0.113.7").post(
+            "/demo/join?takeover=1", headers={"origin": "https://evil.example"}).status_code == 403
 
 
 def test_join_sets_a_hardened_cookie_reaches_active_and_root_redirects_to_the_app(tmp_path):

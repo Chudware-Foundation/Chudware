@@ -456,10 +456,16 @@ static int composerEffortLadder(const Settings& s, const char** outLabels,
     if (s.ompProvider.empty()) return 0;
     const ui::BridgeModelMeta* model = ui::bridgeModelMeta(s.ompProvider, s.model);
     if (!model || !model->reasoningEffortsKnown) return 0;
+    // Catalog values are wire ids ("xhigh"); the control shows words. Unknown ids show as sent.
+    static const std::pair<const char*, const char*> kLabels[] = {
+        {"off", "Off"}, {"none", "None"}, {"minimal", "Minimal"}, {"low", "Low"},
+        {"medium", "Medium"}, {"high", "High"}, {"xhigh", "Extra high"}, {"max", "Max"}};
     int n = 0;
     for (const auto& effort : model->reasoningEfforts) {
         if (n >= maxN) break;
         outLabels[n] = effort.c_str();
+        for (const auto& [id, label] : kLabels)
+            if (effort == id) { outLabels[n] = label; break; }
         outValues[n++] = effort.c_str();
     }
     return n;
@@ -1103,6 +1109,10 @@ void launchAgentTurn(AppState& st, const std::string& request, nlohmann::json ex
         st.statusKind = 0;
         st.livePhase = "Compacting context\xe2\x80\xa6";
     }
+    // The cell may have lost this chat's session (a restarted container): the transcript
+    // seeds the replacement session jobs.cpp then mints (issueCellAgentHandles).
+    if (kBrowserCellClient && !compaction && !cellAgentSessionHandle(st.activeConvId()).empty())
+        payload["resume_seed"] = cellResumeSeed(st.chat);
     // Single agent entry: jobs.cpp flattens this payload into `agent_admin_turn`.
     st.addLog("[..] agent turn (" + modeName + "): " + request);
     st.agentV2Running = true;
@@ -3281,6 +3291,7 @@ static void drawComposerPrelude(AppState& st, bool busy) {
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0, 0, 0, 0));
     if (ImGui::BeginPopup("##aimodemenu",
                           ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
         for (int i = 0; i < kCopilotModeCount; ++i) {
             if (modeMenuRow(modeIcons[i], modes[i], mode == i, i)) {
                 st.aiInteraction = i;
@@ -3528,18 +3539,31 @@ static void drawComposerToolbar(AppState& st, bool busy, bool embedded = false) 
     if (ImGui::Button(followsRoles ? "Assigned" : effBtn, ImVec2(thinkW, segH)))
         ImGui::OpenPopup("##cmpeffort");
     if (followsRoles) ImGui::EndDisabled();
-    divX[nDiv++] = ImGui::GetItemRectMax().x;
+    const ImVec2 effBtnMin = ImGui::GetItemRectMin();
+    const ImVec2 effBtnMax = ImGui::GetItemRectMax();
+    divX[nDiv++] = effBtnMax.x;
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(followsRoles ? "Thinking follows the configured chat assignment."
                           : nEff > 0 ? "Thinking effort for the selected model."
                                      : "Thinking options unavailable for this model.");
     ui::pushContextMenuStyle();
-    if (ImGui::BeginPopup("##cmpeffort")) {
-        if (ImGui::Selectable("Use runtime default", !s.reasoningEffort[0])) {
+    // Drop-UP like the model picker, right-aligned to the control and kept inside the panel:
+    // anchored below it the menu covered the toolbar and ran past the window's right edge.
+    {
+        const ImVec2 winMin = ImGui::GetWindowPos();
+        const float winMaxX = winMin.x + ImGui::GetWindowWidth();
+        const float right = std::min(winMaxX - ui::metrics::px(4), std::max(effBtnMax.x, winMin.x));
+        ImGui::SetNextWindowPos(ImVec2(right, effBtnMin.y - 4.0f * sc), ImGuiCond_Always,
+                                ImVec2(1.0f, 1.0f));
+    }
+    if (ImGui::BeginPopup("##cmpeffort", ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        if (ImGui::Selectable("Default", !s.reasoningEffort[0])) {
             s.reasoningEffort[0] = '\0';
             saveSettings(st.settings);
         }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use the model's default thinking effort.");
         for (int i = 0; i < nEff; ++i) {
             if (ImGui::Selectable(effLabels[i], effIdx == i)) {
                 std::strncpy(s.reasoningEffort, effValues[i], sizeof(s.reasoningEffort) - 1);

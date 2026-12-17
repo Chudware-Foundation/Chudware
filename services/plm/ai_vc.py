@@ -45,6 +45,8 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from services import file_lock
+
 # ---------------------------------------------------------------------------
 # compression (zstd preferred; zlib always available)
 # ---------------------------------------------------------------------------
@@ -204,7 +206,7 @@ def _authored_container_hash(path: Path) -> str | None:
     from services.plm.snapshot import is_derived_entry  # noqa: PLC0415 (light module)
 
     try:
-        with zipfile.ZipFile(path) as zf:
+        with file_lock.open_shared(path) as stream, zipfile.ZipFile(stream) as zf:
             h = hashlib.sha256()
             for name in sorted(zf.namelist()):
                 if is_derived_entry(name):
@@ -239,7 +241,7 @@ def file_fingerprint(path: str | os.PathLike | None) -> dict[str, Any] | None:
             return None
         st = p.stat()
         h = hashlib.sha256()
-        with p.open("rb") as f:
+        with file_lock.open_shared(p) as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
                 h.update(chunk)
         rec: dict[str, Any] = {"path": str(p), "sha256": h.hexdigest(),

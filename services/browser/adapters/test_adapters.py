@@ -526,8 +526,10 @@ def test_mcmaster_acquire_downloads_and_returns_provenance_with_sku(adapter_mods
     assert result["sku"] == "91290A115"
     # The settled DOM the capture already returned carries the price — the envelope
     # must not throw that commercial identity away (siblings jlcpcb/pcbway/lcsc all
-    # populate it, and parts_provider surfaces it downstream).
-    assert (result["price"], result["currency"]) == (8.32, "USD")
+    # populate it, and parts_provider surfaces it downstream). The DOM does not say
+    # whether $8.32 buys one screw or a pack, so it is kept only as the listed figure.
+    assert (result["price"], result["listed_price"], result["currency"]) == (None, 8.32, "USD")
+    assert result["price_basis"] == "unknown"
     assert (result["artifact_kind"], result["format"]) == ("cad", "step")
 
 

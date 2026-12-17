@@ -9,6 +9,7 @@ require an opened document except explicit workspace-visible presentation reques
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -35,7 +36,10 @@ WEB_RPC_VERSION = 2
 _MAX_PENDING_REQUESTS = 32
 _INTERNAL_HELLO = -(2**31)
 _bridge_lock = threading.Lock()
-_active_bridges = 0
+_bridges: dict[int, "_Bridge"] = {}
+# How long a new connection waits for an evicted bridge to let go of its slot.
+_EVICT_WAIT_SECONDS = 5.0
+_EVICTED_CODE = 4000
 _MESH_GRANT_TTL = 24 * 60 * 60
 _MESH_GRANT_LIMIT = 8192
 _mesh_grants_lock = threading.Lock()
@@ -232,24 +236,62 @@ def _publish_mesh(principal, value, docs, inherited_doc=""):
             _publish_mesh(principal, item, docs, inherited_doc)
 
 
+class _Bridge:
+    """One admitted /engine connection: its slot, last browser activity, requests in flight and eviction flag."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.evicted = asyncio.Event()
+        self.last_active = time.monotonic()
+        self.evicting = False
+        # Requests forwarded to the cell and not yet answered. An agent turn keeps one in
+        # flight for its whole run while the browser sends nothing on that socket.
+        self.in_flight = 0
+
+    def touch(self) -> None:
+        self.last_active = time.monotonic()
+
+
 def active_bridge_count():
     with _bridge_lock:
-        return _active_bridges
+        return len(_bridges)
 
 
-def _reserve_bridge():
-    global _active_bridges
+async def _reserve_bridge() -> _Bridge | None:
+    """A slot for a new connection; when all are taken, evict the least active idle one.
+
+    Every bridge belongs to the same operator, and the client keeps one open per tab and
+    reconnects when it drops. A reconnect can arrive while its predecessor (or a tab that
+    went away without a clean close) still holds a slot, so a newcomer wins over the idle
+    bridge that heard from its browser least recently. That bridge is closed with 4000 and
+    its client reconnects if it is still alive.
+
+    A bridge with a request in flight is never evicted. An agent turn holds one request
+    open for its whole run and the browser sends nothing else on that socket, so it always
+    looked least active: evicting it failed the turn in the browser ("daemon connection
+    closed") while the turn kept running in the cell. When every slot is busy the
+    newcomer is refused with 4429 and retries.
+    """
+    deadline = time.monotonic() + _EVICT_WAIT_SECONDS
+    while True:
+        with _bridge_lock:
+            if len(_bridges) < settings.max_engine_bridges:
+                bridge = _Bridge()
+                _bridges[id(bridge)] = bridge
+                return bridge
+            victim = min((b for b in _bridges.values() if not b.evicting and not b.in_flight),
+                         key=lambda b: b.last_active, default=None)
+            if victim is not None:
+                victim.evicting = True
+                victim.loop.call_soon_threadsafe(victim.evicted.set)
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(0.05)
+
+
+def _release_bridge(bridge: _Bridge) -> None:
     with _bridge_lock:
-        if _active_bridges >= settings.max_engine_bridges:
-            return False
-        _active_bridges += 1
-        return True
-
-
-def _release_bridge():
-    global _active_bridges
-    with _bridge_lock:
-        _active_bridges -= 1
+        _bridges.pop(id(bridge), None)
 
 
 def _error(request_id, code, message):
@@ -263,7 +305,8 @@ async def engine_ws(ws: WebSocket):
     except HTTPException:
         await ws.close(code=4403, reason="workspace unavailable")
         return
-    if not _reserve_bridge():
+    bridge = await _reserve_bridge()
+    if bridge is None:
         await ws.close(code=4429, reason="too many engine connections")
         return
     writer = None
@@ -289,6 +332,7 @@ async def engine_ws(ws: WebSocket):
         async def inbound():
             while True:
                 frame = await ws.receive_text()
+                bridge.touch()
                 try:
                     frame_size = len(frame.encode("utf-8"))
                 except UnicodeError:
@@ -306,6 +350,7 @@ async def engine_ws(ws: WebSocket):
                         await ws.close(code=4429, reason="too many or duplicate pending requests")
                         return
                     pending[ident] = request
+                    bridge.in_flight = len(pending)
                     writer.write(json.dumps(request, separators=(",", ":"), allow_nan=False).encode() + b"\n")
                     await writer.drain()
                 except InvalidRequest as exc:
@@ -340,6 +385,7 @@ async def engine_ws(ws: WebSocket):
                         continue
                 else:
                     request = pending.pop(reply["id"], None)
+                    bridge.in_flight = len(pending)
                     if not request:
                         continue
                     inherited_doc = request["params"].get("doc_id", "")
@@ -360,9 +406,15 @@ async def engine_ws(ws: WebSocket):
                 _publish_mesh(principal, reply, docs, inherited_doc)
                 await ws.send_text(json.dumps(reply, separators=(",", ":"), allow_nan=False))
 
-        tasks = [asyncio.create_task(inbound()), asyncio.create_task(outbound())]
+        tasks = [asyncio.create_task(inbound()), asyncio.create_task(outbound()),
+                 asyncio.create_task(bridge.evicted.wait())]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
+            if task is tasks[2]:
+                log.info("engine bridge for cell %s replaced by a newer connection", principal.cell_id)
+                with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+                    await ws.close(code=_EVICTED_CODE, reason="replaced by a newer connection")
+                continue
             if task.cancelled():
                 continue
             error = task.exception()
@@ -376,7 +428,7 @@ async def engine_ws(ws: WebSocket):
         # Reclaim admission state synchronously even if ASGI cancels shutdown.
         if writer:
             writer.close()
-        _release_bridge()
+        _release_bridge(bridge)
         for task in tasks:
             task.cancel()
         # AnyIO's disconnect scope otherwise repeatedly cancels cleanup awaits,
@@ -385,7 +437,10 @@ async def engine_ws(ws: WebSocket):
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
             if writer:
-                await writer.wait_closed()
+                # A wedged cell that never drains its socket must not pin this
+                # handler (and its uvicorn connection) forever.
+                with anyio.move_on_after(5), contextlib.suppress(OSError):
+                    await writer.wait_closed()
             try:
                 await ws.close()
             except (RuntimeError, WebSocketDisconnect):

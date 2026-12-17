@@ -40,6 +40,7 @@ def tools():
 
 def test_same_handle_actor_owned_checkpoints_and_controls(tmp_path, monkeypatch, tools):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "private"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "private"))  # the Windows data root
     caller_root = tmp_path / "caller-controlled"
     from services.dag import node_runner
     monkeypatch.setattr(node_runner, "run", lambda *args, **kwargs: (
@@ -106,6 +107,7 @@ def test_same_handle_actor_owned_checkpoints_and_controls(tmp_path, monkeypatch,
 def test_resume_preserves_stored_autonomy_floor(tmp_path, monkeypatch):
     from services.dag import node_runner
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))  # the Windows data root
     monkeypatch.setattr(node_runner, "run", lambda *args, **kwargs: (
         "done", {"status": "done", "summary": "fixture", "data": {}}))
     graph = _graph()
@@ -127,6 +129,7 @@ def test_resume_preserves_stored_autonomy_floor(tmp_path, monkeypatch):
 
 def test_node_threads_explicitly_inherit_identity_and_roots(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))  # the Windows data root
     observed = []
 
     class Done:
@@ -152,6 +155,7 @@ def test_node_threads_explicitly_inherit_identity_and_roots(tmp_path, monkeypatc
 def test_cell_without_trusted_envelope_fails_closed(tmp_path, monkeypatch):
     monkeypatch.setenv("CHUDWARE_CELL", "1")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))  # the Windows data root
     with pytest.raises(ValueError, match="cell_refused"):
         executor.run(_graph(), runs_dir=tmp_path / "caller")
     assert not (tmp_path / "caller").exists()
@@ -163,6 +167,7 @@ def test_malformed_dag_handles_match_absent_and_foreign_before_control(
     handle, tmp_path, monkeypatch, tools,
 ):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "private"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "private"))  # the Windows data root
     with bind_context(_actor("alice")):
         record = storage.create_run("alice-only")
         record.db.touch()

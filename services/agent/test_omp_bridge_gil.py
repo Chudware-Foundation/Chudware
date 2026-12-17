@@ -117,7 +117,7 @@ def _execute(tmp_path: Path, bridge: ExtensionBridge, tool: str, **extra: str) -
            "OMP_CAD_BRIDGE_TOKEN": info["token"], "OMP_CAD_BRIDGE_TRANSPORT": info["transport"],
            "EXT_PATH": str(_EXTENSION), "TOOL_NAME": tool, **extra}
     done = subprocess.run([shutil.which("bun"), "run", str(runner)], env=env, cwd=tmp_path,
-                          capture_output=True, text=True, timeout=120, check=False)
+                          capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
 

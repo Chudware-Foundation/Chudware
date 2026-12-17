@@ -41,7 +41,7 @@ from .manager import DemoManager, JoinRefused
 from .metrics import Metrics
 from .site_metrics import SiteMetrics
 from .podman import PodmanRuntime
-from .proxy import Proxy, same_origin
+from .proxy import Proxy, allow_cf_beacon, same_origin
 
 log = logging.getLogger("chudware-demo")
 
@@ -51,15 +51,19 @@ STATIC_TYPES = {
     "waiting.css": "text/css; charset=utf-8",
     "admin.js": "application/javascript; charset=utf-8",
     "admin.css": "text/css; charset=utf-8",
+    "fonts.js": "application/javascript; charset=utf-8",
     "logo.svg": "image/svg+xml",
     "Rubik-VF.woff2": "font/woff2",
     "JetBrainsMono-Regular.woff2": "font/woff2",
 }
-# The front door's own pages carry no inline script/style and load nothing off-origin.
-PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
-            "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+# The front door's own pages carry no inline script/style and load nothing off-origin
+# except Cloudflare's Web Analytics beacon, which the edge injects into every HTML page.
+PAGE_CSP = allow_cf_beacon(
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
+    "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 REFUSAL_STATUS_TEXT = {
-    "queue_full": "The queue is full.", "ip_limit": "Another session from this network is active or queued.",
+    "queue_full": "The queue is full.",
+    "ip_limit": "Another session from this network is active or queued; POST /demo/join?takeover=1 ends it.",
     "rate_limited": "Too many join attempts.", "session_ending": "Your previous session is still closing.",
 }
 PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
@@ -160,7 +164,10 @@ class FrontDoor:
         self.metrics = metrics or Metrics()
         self.access = access or AccessAuth(cfg.access_team_domain, cfg.access_aud, cfg.admin_email)
         self.site = site or SiteMetrics(cfg.site_cf_account_id, cfg.site_cf_token)
-        self.index_html = (STATIC_DIR / "index.html").read_bytes()
+        # The session count is in the markup itself, so it is right before (and without)
+        # any script; waiting.js only refreshes it from /demo/status.
+        self.index_html = (STATIC_DIR / "index.html").read_bytes().replace(
+            b'<span id="max-sessions">3</span>', b'<span id="max-sessions">%d</span>' % cfg.max_active)
         admin_path = STATIC_DIR / "admin.html"
         self.admin_html = admin_path.read_bytes() if admin_path.exists() else b""
         self.static = {name: (STATIC_DIR / name).read_bytes() for name in STATIC_TYPES
@@ -213,7 +220,10 @@ class FrontDoor:
             sid = cookies.new_sid()
         address = client_address(request)
         try:
-            self.manager.join(sid, ip_tag(address), address)
+            if request.query_params.get("takeover") == "1":
+                await self.manager.take_over(sid, ip_tag(address), address)
+            else:
+                self.manager.join(sid, ip_tag(address), address)
         except JoinRefused as refused:
             self.metrics.event(f"join_refused:{refused.code}")
             headers = {"Retry-After": str(refused.retry_after)} if refused.retry_after else None
@@ -405,6 +415,9 @@ def create_app(config: DemoConfig | None = None, *, runtime: Any = None, broker:
     routes = [
         Route("/", door.index, methods=["GET", "HEAD"]),
         Route("/demo/static/{name}", door.static_file, methods=["GET", "HEAD"]),
+        # The same files for the admin page, which is served on chudware.com through a
+        # Pages proxy of /admin*: there only /admin/... paths reach this front door.
+        Route("/admin/static/{name}", door.static_file, methods=["GET", "HEAD"]),
         Route("/demo/status", door.status, methods=["GET"]),
         Route("/demo/join", door.join, methods=["POST"]),
         Route("/demo/end", door.end, methods=["POST"]),

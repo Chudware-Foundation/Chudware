@@ -856,6 +856,8 @@ def test_cache_fingerprint_includes_capped_files_and_unreadable_containers(tmp_p
     assert changed["files_truncated"] == 3
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows chmod only toggles the read-only "
+                    "attribute; it cannot take away read permission")
 def test_restoring_container_permission_invalidates_cache_and_change_probe(tmp_path, monkeypatch):
     _write(tmp_path, "Part.step+", {
         "schema": "aicad.part/1", "id": "permission-part", "name": "Part",
