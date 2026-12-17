@@ -259,9 +259,10 @@ GenResult gen_contour3d(const Operation& opIn, const OpContext& ctx) {
             auto offs = geo::offset_region(reg, tool_r + op.stock_to_leave);
             for (auto& o : offs) {
                 if (o.outer.size() < 3) continue;
-                pb.cut_loop(o.outer, z,
-                            op.lead_in, op.lead_out,
-                            op.comp_side, climb,
+                // The material silhouette lies inside the grown loop.
+                Path2 oriented = geo::orient_for_cut(o.outer, true, climb, op.spindle_dir);
+                pb.cut_loop(oriented, z, op.lead_in, op.lead_out,
+                            geo::away_is_left(oriented, true),
                             0, 0.0, 0.0, op.heights.top);
             }
         }

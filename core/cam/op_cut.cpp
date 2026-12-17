@@ -110,6 +110,11 @@ GenResult gen_cut2d(const Operation& opIn, const OpContext& ctx) {
         }
         if (cut_path.size() < 2) continue;
 
+        // Leads go on the scrap side: outside an outside cut, inside a hole. A centred
+        // cut keeps the historical side (left of travel for climb).
+        const bool away_left = op.comp_side == CompSide::On
+                                   ? climb
+                                   : geo::away_is_left(cut_path, op.comp_side == CompSide::Left);
         const size_t n          = cut_path.size();
         const int    pass_count = std::max(1, op.passes);
 
@@ -126,7 +131,7 @@ GenResult gen_cut2d(const Operation& opIn, const OpContext& ctx) {
                 // off the finished part edge.
                 Path2 lin;
                 if (op.lead_in.type != LeadType::None)
-                    lin = geo::lead_in_path(p0, dir, op.lead_in, op.comp_side, climb);
+                    lin = geo::lead_in_path(p0, dir, op.lead_in, away_left);
 
                 const Vec2 pierce_pt = lin.empty() ? p0 : lin.front();
 
@@ -155,8 +160,7 @@ GenResult gen_cut2d(const Operation& opIn, const OpContext& ctx) {
                 if (op.lead_out.type != LeadType::None) {
                     const Vec2& prev = cut_path[n - 1];
                     const Vec2  dout = unit2(p0.x - prev.x, p0.y - prev.y);
-                    Path2 lout = geo::lead_out_path(
-                        p0, dout, op.lead_out, op.comp_side, climb);
+                    Path2 lout = geo::lead_out_path(p0, dout, op.lead_out, away_left);
                     if (!lout.empty()) pb.lead(lout, cut_z, lf);
                 }
 

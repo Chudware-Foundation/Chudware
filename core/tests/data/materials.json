@@ -365,9 +365,9 @@
         },
         "carbon_fiber_ud": {
           "cut_feed_ref": 0.0,
-          "fz_ref": 0.03,
+          "fz_ref": 0.05,
           "fz_ref_dia": 6.0,
-          "hss_factor": 0.35,
+          "hss_factor": 0.2,
           "id": "carbon_fiber",
           "plunge_frac": 0.3,
           "provenance": {
@@ -376,10 +376,10 @@
             "source_type": "first_party",
             "url": null
           },
-          "sfm_drill": 120.0,
-          "sfm_mill": 300.0,
-          "sfm_turn": 300.0,
-          "stepdown_frac": 0.4,
+          "sfm_drill": 250.0,
+          "sfm_mill": 600.0,
+          "sfm_turn": 400.0,
+          "stepdown_frac": 0.5,
           "stepover_frac": 0.3
         },
         "cast_iron_gray": {
@@ -401,6 +401,25 @@
           "stepdown_frac": 0.6,
           "stepover_frac": 0.4
         },
+        "cfrp_plate_quasi_iso_dragonplate": {
+          "cut_feed_ref": 0.0,
+          "fz_ref": 0.05,
+          "fz_ref_dia": 6.0,
+          "hss_factor": 0.2,
+          "id": "carbon_fiber",
+          "plunge_frac": 0.3,
+          "provenance": {
+            "license": "first-party compilation",
+            "source": "Chudware CuttingDB builtin — clean-room from public machining-handbook ranges (Machinery's Handbook / tool-maker speed & feed charts; dimensional facts)",
+            "source_type": "first_party",
+            "url": null
+          },
+          "sfm_drill": 250.0,
+          "sfm_mill": 600.0,
+          "sfm_turn": 400.0,
+          "stepdown_frac": 0.5,
+          "stepover_frac": 0.3
+        },
         "copper_c110": {
           "cut_feed_ref": 0.0,
           "fz_ref": 0.05,
@@ -419,6 +438,25 @@
           "sfm_turn": 450.0,
           "stepdown_frac": 1.0,
           "stepover_frac": 0.4
+        },
+        "fr4_bgm301_laminate": {
+          "cut_feed_ref": 0.0,
+          "fz_ref": 0.04,
+          "fz_ref_dia": 6.0,
+          "hss_factor": 0.2,
+          "id": "g10",
+          "plunge_frac": 0.3,
+          "provenance": {
+            "license": "first-party compilation",
+            "source": "Chudware CuttingDB builtin — clean-room from public machining-handbook ranges (Machinery's Handbook / tool-maker speed & feed charts; dimensional facts)",
+            "source_type": "first_party",
+            "url": null
+          },
+          "sfm_drill": 200.0,
+          "sfm_mill": 500.0,
+          "sfm_turn": 350.0,
+          "stepdown_frac": 0.5,
+          "stepover_frac": 0.3
         },
         "inconel_718": {
           "cut_feed_ref": 0.0,

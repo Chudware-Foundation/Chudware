@@ -19,7 +19,10 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
 #include <Bnd_Box.hxx>
+#include <GCPnts_QuasiUniformDeflection.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
 #include <GCPnts_UniformDeflection.hxx>
+#include <string>
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -71,16 +74,53 @@ void bbox_of(const std::vector<TopoDS_Shape>& shapes, double& xmin, double& ymin
     box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
 }
 
-// discretize an edge to a polyline
+// Discretize an edge to a polyline that always spans the whole edge. Uniform deflection
+// can give up on approximated section curves at a fine deflection; an edge dropped here
+// broke the outline chain and truncated the section, so fall back to quasi-uniform, then
+// tangential deflection, then plain parameter sampling, and pin the exact end points.
 std::vector<std::array<double, 3>> edge_points(const TopoDS_Edge& e, double defl) {
     std::vector<std::array<double, 3>> pts;
     BRepAdaptor_Curve c(e);
-    GCPnts_UniformDeflection d(c, defl);
-    if (d.IsDone())
+    const double f = c.FirstParameter(), l = c.LastParameter();
+    defl = std::max(defl, 1e-4);
+    auto take = [&](auto& d) {
+        if (!d.IsDone() || d.NbPoints() < 2) return false;
         for (int i = 1; i <= d.NbPoints(); ++i) {
-            gp_Pnt p = d.Value(i);
+            const gp_Pnt p = d.Value(i);
             pts.push_back({p.X(), p.Y(), p.Z()});
         }
+        return true;
+    };
+    bool ok = false;
+    try {
+        GCPnts_UniformDeflection d(c, defl, f, l);
+        ok = take(d);
+    } catch (const Standard_Failure&) {}
+    if (!ok) {
+        pts.clear();
+        try {
+            GCPnts_QuasiUniformDeflection d(c, defl, f, l);
+            ok = take(d);
+        } catch (const Standard_Failure&) {}
+    }
+    if (!ok) {
+        pts.clear();
+        try {
+            GCPnts_TangentialDeflection d(c, f, l, 0.05, defl);
+            ok = take(d);
+        } catch (const Standard_Failure&) {}
+    }
+    if (!ok) {
+        pts.clear();
+        const int n = 256;
+        for (int i = 0; i <= n; ++i) {
+            const gp_Pnt p = c.Value(f + (l - f) * i / n);
+            pts.push_back({p.X(), p.Y(), p.Z()});
+        }
+    }
+    const gp_Pnt a = c.Value(f), b = c.Value(l);
+    pts.front() = {a.X(), a.Y(), a.Z()};
+    pts.back() = {b.X(), b.Y(), b.Z()};
     return pts;
 }
 
@@ -94,8 +134,11 @@ bool point_in_loop(double px, double py, const json& o) {
     return in;
 }
 
-// chain section edges (at constant Z) into closed XY loops, each {outer, holes:[]}
-json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double defl) {
+// chain section edges (at constant Z) into closed XY loops, each {outer, holes:[]}.
+// A chain that does not close is never returned as a loop: it is counted in *open_chains
+// so the caller can say the section is incomplete instead of handing back a cut-off outline.
+json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double defl,
+                   int* open_chains = nullptr) {
     json loops = json::array();
     gp_Pln plane(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1));
     std::vector<std::vector<std::array<double, 2>>> segs;
@@ -114,40 +157,54 @@ json section_loops(const std::vector<TopoDS_Shape>& shapes, double z, double def
             segs.push_back(std::move(poly));
         }
     }
-    // greedy chain segments end-to-end into closed loops
-    const double tol = 1e-3;
+    // Chain segments end-to-end (at either end of the growing chain) into closed loops.
+    // Section edges share exact vertices; the tolerance only absorbs approximation noise.
+    const double tol = std::max(1e-3, 0.5 * defl);
     auto dist = [](const std::array<double, 2>& a, const std::array<double, 2>& b) {
         return std::hypot(a[0] - b[0], a[1] - b[1]);
     };
     std::vector<bool> used(segs.size(), false);
+    int open = 0;
     for (size_t i = 0; i < segs.size(); ++i) {
         if (used[i] || segs[i].size() < 2) continue;
         used[i] = true;
         std::vector<std::array<double, 2>> chain = segs[i];
         bool extended = true;
-        while (extended) {
+        while (extended && dist(chain.front(), chain.back()) >= tol) {
             extended = false;
             for (size_t j = 0; j < segs.size(); ++j) {
                 if (used[j]) continue;
-                if (dist(chain.back(), segs[j].front()) < tol) {
-                    for (size_t k = 1; k < segs[j].size(); ++k) chain.push_back(segs[j][k]);
-                    used[j] = true; extended = true;
-                } else if (dist(chain.back(), segs[j].back()) < tol) {
-                    for (size_t k = segs[j].size(); k-- > 1;) chain.push_back(segs[j][k - 1]);
-                    used[j] = true; extended = true;
+                const auto& sg = segs[j];
+                if (dist(chain.back(), sg.front()) < tol) {
+                    chain.insert(chain.end(), sg.begin() + 1, sg.end());
+                } else if (dist(chain.back(), sg.back()) < tol) {
+                    chain.insert(chain.end(), sg.rbegin() + 1, sg.rend());
+                } else if (dist(chain.front(), sg.back()) < tol) {
+                    chain.insert(chain.begin(), sg.begin(), sg.end() - 1);
+                } else if (dist(chain.front(), sg.front()) < tol) {
+                    chain.insert(chain.begin(), sg.rbegin(), sg.rend() - 1);
+                } else {
+                    continue;
                 }
+                used[j] = true;
+                extended = true;
+                if (dist(chain.front(), chain.back()) < tol) break;
             }
         }
+        if (dist(chain.front(), chain.back()) >= tol) { ++open; continue; }
+        chain.pop_back();  // closing point repeats the first
         if (chain.size() < 3) continue;
         json outer = json::array();
         for (auto& p : chain) outer.push_back(json::array({p[0], p[1]}));
         loops.push_back(json{{"outer", outer}, {"holes", json::array()}});
     }
+    if (open_chains) *open_chains += open;
     return loops;
 }
 
-json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double defl) {
-    json loops = section_loops(shapes, z, defl);
+json section_regions(const std::vector<TopoDS_Shape>& shapes, double z, double defl,
+                     int* open_chains = nullptr) {
+    json loops = section_loops(shapes, z, defl, open_chains);
     // nest holes: a loop fully inside another is that one's hole (simple area sort)
     auto area = [](const json& loop) {
         const json& o = loop["outer"];
@@ -484,7 +541,13 @@ json cam_extract(const json& params) {
         else if (kind == "section") {
             double z = params.value("z", zmax);
             if (params.contains("z_rel")) z = zmin + params["z_rel"].get<double>() * (zmax - zmin);
-            out["regions"] = section_regions(L.shapes, z, defl);
+            int open = 0;
+            out["regions"] = section_regions(L.shapes, z, defl, &open);
+            if (open > 0)
+                return json{{"error", "cam_extract: the section at z=" + std::to_string(z) + " has " +
+                                          std::to_string(open) +
+                                          " boundary chain(s) that do not close; the outline would be "
+                                          "incomplete (is z on a face, or the solid open?)"}};
         } else if (kind == "pockets") {
             out["pockets"] = pockets_json(L.shapes, zmax, defl);
         } else if (kind == "sections") {
@@ -492,7 +555,12 @@ json cam_extract(const json& params) {
             if (params.contains("z_levels"))
                 for (auto& zj : params["z_levels"]) {
                     double z = zj.get<double>();
-                    levels.push_back(json{{"z", z}, {"regions", section_regions(L.shapes, z, defl)}});
+                    int open = 0;
+                    levels.push_back(json{{"z", z}, {"regions", section_regions(L.shapes, z, defl, &open)}});
+                    if (open > 0)
+                        return json{{"error", "cam_extract: the section at z=" + std::to_string(z) +
+                                                  " has " + std::to_string(open) +
+                                                  " boundary chain(s) that do not close"}};
                 }
             out["levels"] = levels;
         } else if (kind == "holes") {

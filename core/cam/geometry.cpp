@@ -332,20 +332,19 @@ static Vec2 normd(const Vec2& v) {
     double n = std::hypot(v.x, v.y);
     return n > 1e-12 ? Vec2{v.x / n, v.y / n} : Vec2{1, 0};
 }
-Path2 lead_in_path(const Vec2& p0, const Vec2& dir, const Lead& l, CompSide side, bool climb) {
+Path2 lead_in_path(const Vec2& p0, const Vec2& dir, const Lead& l, bool away_left) {
     Path2 out;
     if (l.type == LeadType::None) return out;
     Vec2 d = normd(dir);
-    // side normal: for climb on outside, lead approaches from the offset side
-    int sgn = (side == CompSide::Right) ? -1 : 1;
-    if (!climb) sgn = -sgn;
-    Vec2 nrm{-d.y * sgn, d.x * sgn};
     if (l.type == LeadType::Line || l.type == LeadType::Tangent) {
         Vec2 start{p0.x - d.x * l.length, p0.y - d.y * l.length};
         out.push_back(start);
         return out;
     }
-    // arc lead: centre offset along normal by radius; sweep `angle` ending tangent at p0
+    // Arc lead: the centre sits on the off-material side, so the whole arc stays
+    // there and arrives tangent at p0 heading +d.
+    const double sgn = away_left ? 1.0 : -1.0;
+    Vec2 nrm{-d.y * sgn, d.x * sgn};
     double R = l.radius > 0 ? l.radius : 2.0;
     Vec2 center{p0.x + nrm.x * R, p0.y + nrm.y * R};
     double a_end = std::atan2(p0.y - center.y, p0.x - center.x);
@@ -360,11 +359,38 @@ Path2 lead_in_path(const Vec2& p0, const Vec2& dir, const Lead& l, CompSide side
     if (!out.empty()) out.pop_back();  // exclude p0 itself
     return out;
 }
-Path2 lead_out_path(const Vec2& p1, const Vec2& dir, const Lead& l, CompSide side, bool climb) {
-    // mirror of lead_in, departing tangent from p1 heading +dir
-    Path2 in = lead_in_path(p1, {-dir.x, -dir.y}, l, side, climb);
+Path2 lead_out_path(const Vec2& p1, const Vec2& dir, const Lead& l, bool away_left) {
+    // mirror of lead_in, departing tangent from p1 heading +dir; reversing the travel
+    // direction swaps left and right.
+    Path2 in = lead_in_path(p1, {-dir.x, -dir.y}, l, !away_left);
     std::reverse(in.begin(), in.end());
     return in;
+}
+bool away_is_left(const Path2& loop, bool material_inside) {
+    // Left of travel is the inside of a CCW loop and the outside of a CW one.
+    return is_ccw(loop) ? !material_inside : material_inside;
+}
+Lead fit_lead(const Lead& l, const Path2& loop, bool material_inside) {
+    if (l.type == LeadType::None || material_inside || loop.size() < 3) return l;
+    // Inside a void the lead must fit in it: keep the arc (or line) within a fraction of
+    // the loop's narrowest extent, and drop it when even that leaves no room.
+    Vec2 lo, hi;
+    bbox(loop, lo, hi);
+    const double room = 0.45 * std::min(hi.x - lo.x, hi.y - lo.y);
+    Lead out = l;
+    if (room < 0.05) { out.type = LeadType::None; return out; }
+    if (out.type == LeadType::Arc) out.radius = std::min(out.radius > 0 ? out.radius : 2.0, room);
+    else out.length = std::min(out.length, room);
+    return out;
+}
+Path2 orient_for_cut(const Path2& loop, bool material_inside, bool climb, int spindle_dir) {
+    // A right-hand cutter turning M3 climbs when the material is on the right of travel:
+    // clockwise round material inside the loop, counter-clockwise round a void.
+    bool want_ccw = !material_inside;
+    if (!climb) want_ccw = !want_ccw;
+    if (spindle_dir < 0) want_ccw = !want_ccw;
+    if (is_ccw(loop) != want_ccw) return Path2(loop.rbegin(), loop.rend());
+    return loop;
 }
 
 // ── arc fitting (conservative: emit lines) ───────────────────────────────────

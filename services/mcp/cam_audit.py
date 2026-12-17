@@ -18,6 +18,7 @@ from mcp.server.fastmcp import FastMCP
 
 from . import core_bridge as cb
 from .cam_tools import _CAM, _dumps, _err, _job
+from .tool_registry import model_selectors
 
 
 def _load_cam_plus(path: str) -> dict:
@@ -257,6 +258,7 @@ def register_cam_audit_tools(mcp: FastMCP) -> None:
     """Attach cam_audit + cam_job_diff to the FastMCP server."""
 
     @mcp.tool()
+    @model_selectors("doc_id")
     def cam_audit(
         doc_id: str = "",
         gcode: str = "",
@@ -276,8 +278,10 @@ def register_cam_audit_tools(mcp: FastMCP) -> None:
           6. Round-trip — parsed cut extents vs toolpath bbox (+ tool radius).
           7. Rapids below clearance — G0 under WCS top inside stock XY → warning.
 
-        When ``gcode`` is empty the core posts the job/setup in-memory (same path
-        as cam_post). ``machine`` selects a MachineDB profile (default benchtop).
+        ``doc_id`` is a CAM job id and defaults to the current CAM job (never the
+        current part). When ``gcode`` is empty the core posts the job/setup in-memory
+        (same path as cam_post) and ``stats.est_time_s`` is cam_post's estimate.
+        ``machine`` selects a MachineDB profile (default: the setup's machine).
         Returns ``{schema, ok, errors, warnings, stats, provenance}``;
         ``ok=false`` iff ``errors`` is non-empty.
         """
@@ -292,7 +296,13 @@ def register_cam_audit_tools(mcp: FastMCP) -> None:
                 params["machine"] = machine
             if setup_id:
                 params["setup_id"] = setup_id
-            return _dumps(cb.call("cam_audit", params))
+            try:
+                return _dumps(cb.call("cam_audit", params))
+            except cb.CoreError as e:
+                if e.code != "unknown_doc":
+                    raise
+                raise ValueError(f"doc_id '{jid}' is not an open CAM job (a part id?); omit doc_id "
+                                 "to audit the current CAM job") from e
         except Exception as e:  # noqa: BLE001
             return _err(e)
 

@@ -334,6 +334,25 @@
         "source": "BGM International G10/FR4 Data Sheet, catalog BGM301 (typical physical properties)",
         "source_type": "manufacturer",
         "url": "https://www.curbellplastics.com/wp-content/uploads/2024/04/BGM-International-FR4-Data-Sheet.pdf"
+      },
+      "cam": {
+        "id": "g10",
+        "sfm_mill": 500.0,
+        "sfm_drill": 200.0,
+        "sfm_turn": 350.0,
+        "hss_factor": 0.2,
+        "fz_ref": 0.04,
+        "fz_ref_dia": 6.0,
+        "stepover_frac": 0.3,
+        "stepdown_frac": 0.5,
+        "plunge_frac": 0.3,
+        "cut_feed_ref": 0.0,
+        "provenance": {
+          "source": "Chudware CuttingDB builtin — clean-room from public machining-handbook ranges (Machinery's Handbook / tool-maker speed & feed charts; dimensional facts)",
+          "source_type": "first_party",
+          "license": "first-party compilation",
+          "url": null
+        }
       }
     },
     "cfrp_plate_quasi_iso_dragonplate": {
@@ -383,6 +402,25 @@
         "source": "DragonPlate quasi-isotropic carbon fiber twill/uni sheet product specifications",
         "source_type": "manufacturer",
         "url": "https://dragonplate.com/quasi-isotropic-carbon-fiber-twill_uni-sheet-1_8-x-12-x-24"
+      },
+      "cam": {
+        "id": "carbon_fiber",
+        "sfm_mill": 600.0,
+        "sfm_drill": 250.0,
+        "sfm_turn": 400.0,
+        "hss_factor": 0.2,
+        "fz_ref": 0.05,
+        "fz_ref_dia": 6.0,
+        "stepover_frac": 0.3,
+        "stepdown_frac": 0.5,
+        "plunge_frac": 0.3,
+        "cut_feed_ref": 0.0,
+        "provenance": {
+          "source": "Chudware CuttingDB builtin — clean-room from public machining-handbook ranges (Machinery's Handbook / tool-maker speed & feed charts; dimensional facts)",
+          "source_type": "first_party",
+          "license": "first-party compilation",
+          "url": null
+        }
       }
     },
     "petg_cf_bambu": {
@@ -3138,14 +3176,14 @@
       },
       "cam": {
         "id": "carbon_fiber",
-        "sfm_mill": 300.0,
-        "sfm_drill": 120.0,
-        "sfm_turn": 300.0,
-        "hss_factor": 0.35,
-        "fz_ref": 0.03,
+        "sfm_mill": 600.0,
+        "sfm_drill": 250.0,
+        "sfm_turn": 400.0,
+        "hss_factor": 0.2,
+        "fz_ref": 0.05,
         "fz_ref_dia": 6.0,
         "stepover_frac": 0.3,
-        "stepdown_frac": 0.4,
+        "stepdown_frac": 0.5,
         "plunge_frac": 0.3,
         "cut_feed_ref": 0.0,
         "provenance": {
