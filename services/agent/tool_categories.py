@@ -960,8 +960,8 @@ def resolve_categories(
     return set(kept_explicit) | set(kept_family)
 
 
-# Put the exact measurements and the native camera planner one call away.
-# Specialized inspection tools remain available through discovery.
+# Main chat starts with orientation and coordination, not the CAD catalog.
+# Domain schemas and their guidance arrive only when explicitly enabled.
 MAIN_CHAT_CORE_TOOLS: tuple[str, ...] = (
     "ask_user",
     "task_list",
@@ -979,8 +979,6 @@ MAIN_CHAT_CORE_TOOLS: tuple[str, ...] = (
     "fs_edit",
     "get_part",
     "describe_part",
-    "measure_part",
-    "render_part",
     "describe_project",
     "workspace_status",
     "list_parts",

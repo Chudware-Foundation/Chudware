@@ -139,12 +139,14 @@ class HostToolDefinitionTests(unittest.TestCase):
     def test_visual_review_bootstrap_and_legacy_tool_visibility(self):
         from services.agent.tool_categories import (
             ASCII_VIEW_TOOLS, LEGACY_ASCII_VIEWS, MAIN_CHAT_CORE_TOOLS,
+            MAIN_CHAT_MODELING_TOOLS,
         )
 
         entries = {name: _entry(_alpha, "View") for name in
                    ("measure_part", "render_part", "render_sketch", *sorted(ASCII_VIEW_TOOLS))}
         # Even a persisted exact-name selection must respect the current catalog.
-        for allowed in (None, list(MAIN_CHAT_CORE_TOOLS), list(entries)):
+        main_chat = [*MAIN_CHAT_CORE_TOOLS, *MAIN_CHAT_MODELING_TOOLS]
+        for allowed in (None, main_chat, list(entries)):
             bindings = {b.name: b for b in build_host_tools(
                 _context(entries, allowed_tools=allowed, mode="agent", categories=[]))}
             self.assertTrue(bindings["measure_part"].active)
