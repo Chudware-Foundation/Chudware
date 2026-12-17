@@ -12,7 +12,7 @@ personal attacks, and publishing others' private information are not tolerated.
 ## Reporting
 
 Report conduct concerns privately to the maintainers through GitHub: use
-[private vulnerability reporting](https://github.com/Hunter-124/Chudware/security/advisories/new)
+[private vulnerability reporting](https://github.com/Chudware-Foundation/Chudware/security/advisories/new)
 for anything sensitive, or contact the maintainer through their
 [GitHub profile](https://github.com/Hunter-124). Reports are handled confidentially.
 

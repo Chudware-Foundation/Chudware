@@ -651,7 +651,7 @@ runtime is not bundled: Chudware uses (and, when missing, installs) the official
 omp release. Release payload ownership and integrity are recorded by the top-level
 payload-manifest.v1.json and payload-manifest.v1.sig files.
 
-Source code: https://github.com/Hunter-124/Chudware
+Source code: https://github.com/Chudware-Foundation/Chudware
 EOF
 
 echo "==> writing AppRun + desktop entry + icon"

@@ -17,7 +17,7 @@
  * fall back to the release page.
  */
 
-const REPO = 'Hunter-124/Chudware';
+const REPO = 'Chudware-Foundation/Chudware';
 const RELEASE_PAGE = `https://github.com/${REPO}/releases/latest`;
 const API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const CACHE_SECONDS = 600;
