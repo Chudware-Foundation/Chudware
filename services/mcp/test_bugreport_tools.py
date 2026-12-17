@@ -244,15 +244,25 @@ class _FakeBackend:
     def ensure_label(self):
         self.label_made = True
 
+    def login(self):
+        return "octo"
+
 
 @pytest.fixture()
-def gh(env, monkeypatch):
-    """GitHub filing switched on with a fake backend; yields it."""
+def gh_unset(env, monkeypatch):
+    """Fake GitHub backend, agent.bug_reports_github unset (ask); yields it."""
     monkeypatch.delenv("CHUDWARE_BUG_REPORTS_GITHUB", raising=False)
     monkeypatch.delenv("CHUDWARE_WEB_DEMO", raising=False)
     fake = _FakeBackend()
     monkeypatch.setattr(bgh, "resolve_backend", lambda: fake)
     yield fake
+
+
+@pytest.fixture()
+def gh(gh_unset, env):
+    """GitHub filing switched on (the user chose Always) with a fake backend."""
+    _cfg(env[0], {"agent": {"bug_reports_github": True}})
+    yield gh_unset
 
 
 def _fail(tool="add_features", error="engine error: revolve 17 failed (a1b2c3d4)"):
@@ -450,3 +460,172 @@ def test_rest_backend_requests(monkeypatch):
     assert be.search("cwfpabc in:body") == [{"number": 3, "title": "t", "url": "u"}]
     assert "is%3Aopen" in sent[-1][1] and "repo%3AHunter-124/Chudware" in sent[-1][1]
     assert be.comment(3, "again").endswith("#issuecomment-9")
+
+
+# --------------------------------------------------------------------------- consent
+
+from services.agent.omp_questions import Resolution  # noqa: E402
+
+
+class _Asker:
+    """Stands in for the in-app question card (the host-injected ask_human)."""
+
+    def __init__(self, *resolutions):
+        self.resolutions = list(resolutions)
+        self.batches = []
+
+    def __call__(self, batch):
+        self.batches.append(batch)
+        return self.resolutions.pop(0)
+
+
+def _choice(value):
+    return Resolution(source="user", answers={"bug_report_github": value})
+
+
+def _saved(cfg_path):
+    if not cfg_path.exists():
+        return "unset"
+    return json.loads(cfg_path.read_text(encoding="utf-8")).get(
+        "agent", {}).get("bug_reports_github", "unset")
+
+
+def test_unset_asks_naming_repo_and_account(gh_unset, env):
+    ask = _Asker(_choice("always"))
+    out = _tool()(title="asked first", summary="s", ask_human=ask)
+    assert len(ask.batches) == 1
+    q = ask.batches[0]["questions"][0]
+    assert q["kind"] == "choice" and q["id"] == "bug_report_github"
+    assert f"github.com/{bgh.REPO}" in q["prompt"] and "@octo" in q["prompt"]
+    assert [o["value"] for o in q["options"]] == ["always", "not_now", "never"]
+    assert out["ok"] is True and out["path"]
+    assert out["github"]["ok"] is True and out["github"]["action"] == "created"
+
+
+def test_always_persists_and_stops_asking(gh_unset, env):
+    tool = _tool()
+    ask = _Asker(_choice("always"))
+    tool(title="first bug", summary="s", ask_human=ask)
+    assert _saved(env[0]) is True
+    second = tool(title="second bug", summary="s", ask_human=ask)
+    assert len(ask.batches) == 1  # not asked again
+    assert second["github"]["ok"] is True
+    assert len(gh_unset.created) == 2
+
+
+def test_never_persists_and_stays_local(gh_unset, env):
+    tool = _tool()
+    ask = _Asker(_choice("never"))
+    out = tool(title="keep local", summary="s", ask_human=ask)
+    assert out["ok"] is True and bgh.Path(out["path"]).exists()
+    assert out["github"]["ok"] is False and out["github"]["reason"] == "declined"
+    assert _saved(env[0]) is False
+    again = tool(title="still local", summary="s", ask_human=ask)
+    assert again["github"] == {"ok": False, "reason": "disabled"}
+    assert len(ask.batches) == 1
+    assert not gh_unset.created and not gh_unset.queries
+
+
+def test_not_now_stays_local_this_session_without_saving(gh_unset, env):
+    tool = _tool()
+    ask = _Asker(_choice("not_now"))
+    out = tool(title="not now", summary="s", ask_human=ask)
+    assert out["ok"] is True and out["path"]
+    assert out["github"] == {"ok": False, "reason": "not_now"}
+    assert _saved(env[0]) == "unset"
+    again = tool(title="later bug", summary="s", ask_human=ask)
+    assert again["github"] == {"ok": False, "reason": "not_now"}
+    assert len(ask.batches) == 1  # no nagging within the session
+    assert not gh_unset.created
+    bgh.clear()  # a new session asks again
+    fresh = _Asker(_choice("not_now"))
+    tool(title="next session", summary="s", ask_human=fresh)
+    assert len(fresh.batches) == 1
+
+
+@pytest.mark.parametrize("resolution,reason,saved", [
+    (Resolution(source="declined"), "not_now", "unset"),
+    (Resolution(source="cancelled"), "not_now", "unset"),
+    (Resolution(source="reply", reply="please never post these"), "declined", False),
+    (Resolution(source="reply", reply="hmm, what is that?"), "not_now", "unset"),
+])
+def test_dismissed_or_typed_reply(gh_unset, env, resolution, reason, saved):
+    out = _tool()(title="card closed", summary="s", ask_human=_Asker(resolution))
+    assert out["github"]["reason"] == reason
+    assert _saved(env[0]) == saved
+    if resolution.reply:
+        assert out["github"]["user_reply"] == resolution.reply
+    assert not gh_unset.created
+
+
+def test_mcp_client_gets_needs_consent_then_files_once(gh_unset, env):
+    tool = _tool()
+    out = tool(title="mcp bug", summary="s")
+    assert out["ok"] is True and bgh.Path(out["path"]).exists()
+    g = out["github"]
+    assert g["ok"] is False and g["reason"] == "needs_consent"
+    assert g["account"] == "octo" and g["repo"] == bgh.REPO
+    assert 'github="always"' in g["ask_user"] and "needs the user's OK" in out["note"]
+    assert not gh_unset.created and not gh_unset.queries
+    # The user said "just this one": same title, same local record, filed once.
+    again = tool(title="mcp bug", summary="s", github="once")
+    assert again["path"] == out["path"] and again.get("duplicate") is True
+    assert again["github"]["ok"] is True and len(gh_unset.created) == 1
+    assert _saved(env[0]) == "unset"
+    # Filed already: repeating the answer does not post again.
+    third = tool(title="mcp bug", summary="s", github="once")
+    assert "github" not in third and len(gh_unset.created) == 1
+    # Still unset, so the next report needs consent again.
+    assert tool(title="other mcp bug", summary="s")["github"]["reason"] == "needs_consent"
+
+
+@pytest.mark.parametrize("answer,saved,filed", [("always", True, 1), ("never", False, 0)])
+def test_mcp_answer_always_or_never_persists(gh_unset, env, answer, saved, filed):
+    out = _tool()(title="mcp persist", summary="s", github=answer)
+    assert out["github"]["ok"] is bool(filed)
+    assert _saved(env[0]) is saved
+    assert len(gh_unset.created) == filed
+
+
+def test_bad_github_argument_is_a_teaching_error(gh_unset, env):
+    out = _tool()(title="x", summary="y", github="yes please")
+    assert out["ok"] is False and out["reason"] == "bad_github_argument"
+
+
+def test_saved_never_ignores_the_github_argument(gh_unset, env):
+    _cfg(env[0], {"agent": {"bug_reports_github": False}})
+    out = _tool()(title="x", summary="y", github="once")
+    assert out["github"] == {"ok": False, "reason": "disabled"}
+    assert not gh_unset.created
+
+
+@pytest.mark.parametrize("env_value,config,expected", [
+    ("1", None, "created"),       # env always beats unset: no question
+    ("1", False, "created"),      # ... and beats a saved Never
+    ("0", True, "disabled"),      # env never beats a saved Always
+])
+def test_env_overrides_setting(gh_unset, env, monkeypatch, env_value, config, expected):
+    if config is not None:
+        _cfg(env[0], {"agent": {"bug_reports_github": config}})
+    monkeypatch.setenv("CHUDWARE_BUG_REPORTS_GITHUB", env_value)
+    ask = _Asker()
+    out = _tool()(title="env override", summary="s", ask_human=ask)
+    assert not ask.batches
+    g = out["github"]
+    assert (g.get("action") if g["ok"] else g["reason"]) == expected
+
+
+def test_config_mode_parsing(monkeypatch):
+    from services.agent.config import bug_reports_github_mode as mode
+    monkeypatch.delenv("CHUDWARE_BUG_REPORTS_GITHUB", raising=False)
+    assert mode({}) == "ask"
+    assert mode({"agent": {"bug_reports_github": "ask"}}) == "ask"
+    assert mode({"agent": {"bug_reports_github": True}}) == "always"
+    assert mode({"agent": {"bug_reports_github": False}}) == "never"
+
+
+def test_ask_human_is_not_a_model_argument():
+    """The in-app projection injects the question card; the model never supplies it."""
+    from services.agent.omp_tools import _HOST_INJECTED_PARAMS
+    from services.agent.tool_schemas import _SKIP_PARAMS
+    assert "ask_human" in _SKIP_PARAMS and "ask_human" in _HOST_INJECTED_PARAMS

@@ -22,6 +22,8 @@ import tempfile
 import time
 from typing import Any, Mapping
 
+from services import child_memory
+
 from .contract import (
     Artifact,
     ContractValidationError,
@@ -568,7 +570,7 @@ def invoke_sidecar(
         _atomic_write(work_dir / "cmd.txt", (shlex.join(argv) + "\n").encode("utf-8"))
 
         process = subprocess.Popen(
-            argv,
+            child_memory.disposable_argv(argv),
             cwd=work_dir,
             env=_scrubbed_environment(environ),
             stdout=subprocess.PIPE,

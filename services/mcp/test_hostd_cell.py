@@ -336,6 +336,60 @@ def test_presentation_is_workspace_visible_without_broadening_other_events(cell)
             other.stop()
 
 
+def test_actor_scratch_files_carry_a_static_study_and_a_render(cell, tmp_path):
+    """The requests run_fea_static and render_part make inside a hosted actor sandbox.
+
+    Their scratch files are /actor/tmp/... (the sandbox's TMPDIR): a STEP exported at the top
+    level, then named again NESTED in the study. Both used to be refused as "outside the
+    workspace", which made every FEA entry point and the render grid fail on the web demo.
+    """
+    actor = str(uuid.uuid4())
+    owner = cell.connect(actor, "owner")
+    doc = owner.call("doc_new", {"name": "study-plate"})["doc_id"]
+    owner.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
+    own_root = cell.state / "actors" / hashlib.sha256(actor.encode()).hexdigest()[:32]
+    (own_root / "tmp").mkdir(exist_ok=True)
+    internal = cell.internal(actor)
+    internal.call("hello", {"client": "agent", "proto": 1})
+
+    internal.call("doc_export_step", {"doc_id": doc, "path": "/actor/tmp/plate.step"})
+    assert (own_root / "tmp/plate.step").is_file()
+    tile = internal.call("doc_render_png", {"doc_id": doc, "out_path": "/actor/tmp/tile.png"})
+    assert tile["ok"], tile
+    assert (own_root / "tmp/tile.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    def face_points(side):
+        matches = internal.call("doc_query", {"doc_id": doc,
+                                              "query": {"of": "face", "side": side}})["matches"]
+        face = next(m for m in matches if m.get("kind") == "face")
+        return internal.call("doc_face_points", {"doc_id": doc, "selector": face})
+
+    study = {"step_path": "/actor/tmp/plate.step",
+             "material": {"E_mpa": 70000.0, "nu": 0.33, "density_g_cm3": 2.7, "yield_mpa": 95.0},
+             "fixtures": [face_points("left")],
+             "loads": [{"type": "force", "vector": [0.0, 0.0, -10.0],
+                        "faces": face_points("right")}],
+             "mesh_order": 1, "fineness": 0.3}
+    solved = internal.call("sim_run_static", {"study": study})
+    assert solved.get("ok"), solved
+    assert solved["summary"]["max_disp_mm"] > 0.0
+
+    # The nested /actor allowance is the actor's own directory only, never an escape, never
+    # for a gateway (browser) client, and never persisted into document content.
+    (own_root / "escape").symlink_to(tmp_path, target_is_directory=True)
+    for path in ("/actor/../outside.step", "/actor/escape/outside.step"):
+        refused = internal.rpc("sim_run_static", {"study": dict(study, step_path=path)})["error"]
+        assert refused["code"] == "cell_refused" and refused["field"] == "study.step_path"
+        assert path in refused["message"]
+    owner.denied("sim_run_static", {"study": study}, "cell_refused")
+    internal.denied("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "asm_insert_component", "source": {"path": "/actor/tmp/plate.step"}}]},
+        "cell_refused")
+    named = owner.rpc("doc_save", {"doc_id": doc, "path": str(tmp_path / "outside.step+")})
+    assert named["error"]["field"] == "path"
+    assert "outside the workspace" in named["error"]["message"]
+
+
 def test_paths_are_workspace_relative_and_symlinks_cannot_escape(cell, tmp_path):
     owner = cell.connect(str(uuid.uuid4()), "owner")
     doc = owner.call("doc_new", {"name": "paths"})["doc_id"]
