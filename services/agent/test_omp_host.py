@@ -5140,7 +5140,7 @@ def test_official_omp_restores_enabled_tools_in_fresh_worker(tmp_path, case):
         completed = subprocess.run(
             [sys.executable, "-c", _CAD_LOADS_RUNTIME_RUNNER], cwd=tmp_path,
             env={**environment, "OMP_CAD_LOADS_TEST_PHASE": name, **extra},
-            capture_output=True, text=True, check=False, timeout=150,
+            capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150,
         )
         assert completed.returncode == 0, completed.stderr + completed.stdout
         return json.loads(completed.stdout)
@@ -5655,7 +5655,7 @@ def test_official_omp_helper_completion_starts_with_no_tools(tmp_path):
         "CHUDWARE_OMP_BIN": str(binary), "ANTHROPIC_API_KEY": "placeholder",
     })
     completed = subprocess.run([sys.executable, "-c", _HELPER_RUNNER], cwd=tmp_path, env=environment,
-                               capture_output=True, text=True, check=False, timeout=150)
+                               capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     seen = json.loads(completed.stdout.strip().splitlines()[-1])
     assert "--no-tools" not in seen["argv"], seen["argv"]
