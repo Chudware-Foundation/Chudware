@@ -13579,6 +13579,33 @@ TEST_CASE("cut warnings: another body in the tool's path, explicit cut target, s
     }
 }
 
+TEST_CASE("a chain of cuts measures each body's exact volume once") {
+    constexpr int kCuts = 8;
+    json features = json::array(
+        {herc_feat("f0", "box", {{"length", 100}, {"width", 20}, {"height", 10}})});
+    for (int i = 0; i < kCuts; ++i)
+        features.push_back(herc_feat(("c" + std::to_string(i)).c_str(), "cylinder",
+                                     {{"radius", 2}, {"height", 30},
+                                      {"at", {-42 + 12 * i, 0, 0}}, {"mode", "cut"}}));
+    const auto integrals = [] {
+        return chudware::doc::compile_cache_stats()
+            .at("volume_integrals").get<long long>();
+    };
+    const long long before = integrals();
+    const CompileResult r = compile_document(herc_doc(features), json::object());
+    const long long measured = integrals() - before;
+    REQUIRE(r.ok);
+    MESSAGE("exact volume integrals for ", kCuts, " cuts: ", measured);
+    // The box, then each cut's tool and result. A cut's target is the previous result.
+    CHECK(measured == 1 + 2 * kCuts);
+
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(r.shapes.at(0), props);
+    CHECK(props.Mass() == doctest::Approx(100.0 * 20.0 * 10.0 - kCuts * M_PI * 4.0 * 10.0)
+                              .epsilon(1e-9));
+    for (const auto& st : r.statuses) CHECK(st.warning.empty());
+}
+
 TEST_CASE("a rejected batch names the edited feature that broke a downstream one") {
     OpvPart p("RejectedCause");
     // A hole near the +X end of the 40 mm stock...
