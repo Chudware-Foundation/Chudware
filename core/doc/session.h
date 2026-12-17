@@ -715,7 +715,8 @@ nlohmann::json doc_export_estimate(const std::string& doc_id, double lin_deflect
 // `body_select` may carry `keep_bodies` / `exclude_bodies` (arrays of 1-based body
 // ordinals or body-name strings); they are copied verbatim onto the import feature's
 // params, where the compiler's sub-selection filter reads them. Editing those params
-// later (edit_feature) re-filters on the next recompute.
+// later (edit_feature) re-filters on the next recompute. A `with_exact: false` key omits the
+// `exact` B-rep statistics from the reply, as on doc_apply_ops.
 nlohmann::json doc_import_file(const std::string& path, const std::string& into,
                                bool as_solid, const std::string& fmt,
                                const nlohmann::json& body_select = nlohmann::json::object());
@@ -768,12 +769,14 @@ nlohmann::json doc_save(const std::string& doc_id, const std::string& path,
 // `display_quality` ("draft"|"standard"|"fine"; empty = engine default) opens the session
 // at that display tier, so a cache saved at the caller's tier hits instead of being
 // re-tiered (a full re-solve) right after the open. The response echoes "display_quality".
+// `with_exact` false omits the `exact` B-rep statistics from the reply, as on doc_apply_ops.
 nlohmann::json doc_open(const std::string& path, bool as_solid = false,
                         bool detach_path = false, bool recovered = false,
                         bool reuse_open = false,
                         const std::string& recovery_original_path = {},
                         const nlohmann::json& recovery_base_stamp = nullptr,
-                        const std::string& display_quality = {});
+                        const std::string& display_quality = {},
+                        bool with_exact = true);
 // Replace the bound document in place from disk, advancing its revision. Optional
 // revision guards protect a snapshot followed by system-initiated reload.
 nlohmann::json doc_reload(const std::string& doc_id, long expected_revision = -1,

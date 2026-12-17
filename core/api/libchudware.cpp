@@ -2636,7 +2636,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                  params.value("reuse_open", false),
                                                  params.value("recovery_original_path", std::string()),
                                                  params.value("recovery_base_stamp", json(nullptr)),
-                                                 params.value("display_quality", std::string())),
+                                                 params.value("display_quality", std::string()),
+                                                 params.value("with_exact", true)),
                             out_json, 0);
             if (m == "doc_reload")
                 return emit(chudware::doc::doc_reload(

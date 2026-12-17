@@ -23954,6 +23954,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // them. Copied verbatim (arrays of 1-based ordinals or body-name strings) so a later
     // edit_feature on the same params re-filters on the next recompute — the filter lives
     // in the compiler, not here.
+    const bool with_exact = !body_select.is_object() || body_select.value("with_exact", true);
     auto apply_body_select = [&body_select](json& params) {
         if (!body_select.is_object()) return;
         for (const char* key : {"keep_bodies", "exclude_bodies"}) {
@@ -23966,7 +23967,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // extension save_part writes). Route BEFORE taking the lock (doc_open locks g_mtx).
     if (fmt.empty() && is_stepplus_path(path)) {
         if (into.empty())
-            return doc_open(path, as_solid);
+            return doc_open(path, as_solid, false, false, false, {}, nullptr, {}, with_exact);
         // Import a native .step+ INTO an existing doc for assembly (Issue 2). Native is the
         // recommended save format, yet it used to be the one format you couldn't assemble from
         // (the caller had to re-export every part to plain STEP/BREP first). We open the
@@ -24011,7 +24012,8 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
             {"op", "add_feature"},
             {"feature", {{"type", "import"}, {"name", fname}, {"params", params},
                          {"refs", json::object()}}}}});
-        json resp = apply_ops_locked(s, -1, ops, /*coalesce=*/false);
+        json resp = apply_ops_locked(s, -1, ops, /*coalesce=*/false, /*with_tess=*/true,
+                                     /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
         resp["doc_id"] = s.doc_id;
         return resp;
     }
@@ -24048,7 +24050,8 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         ops.push_back(json{{"op", "add_feature"},
             {"feature", {{"type", "scad"}, {"name", name}, {"params", std::move(params)},
                          {"refs", json::object()}}}});
-        json resp = apply_ops_locked(target, -1, ops, false);
+        json resp = apply_ops_locked(target, -1, ops, false, /*with_tess=*/true,
+                                     /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
         if (resp.contains("rejected_tree")) {
             std::string message = "SCAD import failed";
             const json rebuild = resp.value("rebuild", json::object());
@@ -24160,7 +24163,8 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         {"op", "add_feature"},
         {"feature", {{"type", "import"}, {"name", fname}, {"params", params}, {"refs", json::object()}}}}});
 
-    json resp = apply_ops_locked(*s, -1, ops, /*coalesce=*/false);
+    json resp = apply_ops_locked(*s, -1, ops, /*coalesce=*/false, /*with_tess=*/true,
+                                 /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
     resp["doc_id"] = s->doc_id;
     if (f == "step") {
         json stale = stale_step_export(import_path_);
@@ -24454,7 +24458,11 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                                             : stepplus_doc_hash(s.doc);
             std::size_t budget = 0;
             if (cr.ok && failed.empty() && !cr.aicm.empty()) {
-                json cached = ops_response(s, cr, json::object(), /*with_tess=*/true);
+                // The saved reply keeps `exact` only when this compile already has it: the
+                // integration is 0.5-1 s on a large part and a GUI build never asks for it.
+                // A warm open that wants it computes it from the hydrated session.
+                json cached = ops_response(s, cr, json::object(), /*with_tess=*/true, nullptr,
+                                           /*with_exact=*/!cr.exact_stats.is_null());
                 if (cached.contains("tess") && cached["tess"].is_object()) {
                     cached["tess"].erase("aicm_path");  // machine/temp-specific
                     cached["tess"].erase("mesh_error");
@@ -25339,7 +25347,8 @@ struct PartCacheOpen {
 };
 
 static PartCacheOpen open_part_from_caches(Session& s,
-                                           const std::map<std::string, std::string>& skipped) {
+                                           const std::map<std::string, std::string>& skipped,
+                                           bool with_exact) {
     PartCacheOpen out;
     auto entry = [&](const char* name) -> const std::string* {
         auto it = s.extra_entries.find(name);
@@ -25512,6 +25521,17 @@ static PartCacheOpen open_part_from_caches(Session& s,
                 out.diag["last_good_error"] = e.what();
             }
         }
+        // The saved reply carries `exact` only if the saving build computed it (see
+        // persist_build_state); a caller that wants it gets it from the hydrated bodies.
+        if (!with_exact) {
+            out.resp.erase("exact");
+        } else if (!out.resp.contains("exact") && s.compiled && s.compiled->ok) {
+            try {
+                out.resp["exact"] = exact_geometry_stats(*s.compiled);
+            } catch (const std::exception& e) {
+                out.diag["exact_error"] = e.what();
+            }
+        }
         out.diag["features_executed"] = 0;
     } else {
         out.miss_reason = miss;
@@ -25523,7 +25543,8 @@ static PartCacheOpen open_part_from_caches(Session& s,
                 auto c = hydrate_from_display_cache(s, header["response"], *cb,
                                                     ca ? *ca : std::string(),
                                                     /*retessellate=*/true);
-                out.resp = ops_response(s, *c, json::object(), /*with_tess=*/true);
+                out.resp = ops_response(s, *c, json::object(), /*with_tess=*/true, nullptr,
+                                        with_exact);
                 s.compiled = std::move(c);
                 s.compiled_rev = s.revision;
                 s.compiled_partial = true;
@@ -25573,7 +25594,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
             }
             const bool succeeded = r.ok;
             out.resp = warm_and_respond(s, std::move(r), json::object(),
-                                        /*with_tess=*/true, /*restoring_cache=*/true);
+                                        /*with_tess=*/true, /*restoring_cache=*/true, with_exact);
             out.warm = succeeded && executed == 0;
             out.diag["features_executed"] = executed;
         }
@@ -26095,14 +26116,15 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                           bool reuse_open, bool for_reload,
                           std::optional<::geom::DisplayQuality> display_quality = std::nullopt,
                           const std::string& recovery_original_path = {},
-                          const json& recovery_base_stamp = nullptr) {
+                          const json& recovery_base_stamp = nullptr,
+                          bool with_exact = true) {
     // Manual File>Open / File>Import of a NON-native file (.step/.stp/.iges/.brep/.stl/
     // .obj/.ply/.gltf/.glb/.3mf/.3dm/.sldprt/…) is NOT a .step+ container — importing it
     // as a fresh part doc is what the user expects (and is why "open a non-.step+ part"
     // previously did nothing: the zip reader rejected it and nothing fell back). Route it
     // through the import lane, which mints a new part doc with the file's geometry baked in.
     if (!path.empty() && !is_stepplus_path(path))
-        return doc_import_file(path, "", as_solid, "");
+        return doc_import_file(path, "", as_solid, "", json{{"with_exact", with_exact}});
     // Held for the whole open (rebuild + write-back included) but only against this file:
     // opening, closing or saving any other document proceeds in parallel.
     PathLocks paths({path, recovered && detach_path ? recovery_original_path : std::string()});
@@ -26318,7 +26340,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
         // the session its compile (checkpoints / solved bodies), so neither the open nor the
         // first activate/pick/measure/save runs the feature tree, and the first edit executes
         // only the edited tail (document.json stays authoritative: every entry is keyed).
-        PartCacheOpen po = open_part_from_caches(stored, loaded.skipped);
+        PartCacheOpen po = open_part_from_caches(stored, loaded.skipped, with_exact);
         resp = std::move(po.resp);
         cache_hit = po.hit;
         warm = po.warm;
@@ -26443,7 +26465,8 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
 
 json doc_open(const std::string& path, bool as_solid, bool detach_path, bool recovered,
               bool reuse_open, const std::string& recovery_original_path,
-              const json& recovery_base_stamp, const std::string& display_quality) {
+              const json& recovery_base_stamp, const std::string& display_quality,
+              bool with_exact) {
     std::optional<::geom::DisplayQuality> quality;
     if (!display_quality.empty()) {
         ::geom::DisplayQuality q = ::geom::DisplayQuality::Fine;
@@ -26455,7 +26478,7 @@ json doc_open(const std::string& path, bool as_solid, bool detach_path, bool rec
         quality = q;
     }
     return doc_open_impl(path, as_solid, detach_path, recovered, reuse_open, false,
-                         quality, recovery_original_path, recovery_base_stamp);
+                         quality, recovery_original_path, recovery_base_stamp, with_exact);
 }
 
 json doc_reload(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
