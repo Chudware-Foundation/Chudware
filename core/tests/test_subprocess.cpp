@@ -48,6 +48,11 @@ bool emit(int fd, const char* data, std::size_t size) {
 #endif
 }
 
+std::vector<std::string> self(std::vector<std::string> args) {
+    args.insert(args.begin(), {chudware::platform::executablePath(), "--child"});
+    return args;
+}
+
 int child(const std::vector<std::string>& args) {
 #ifdef _WIN32
     _setmode(1, _O_BINARY);
@@ -91,13 +96,11 @@ int child(const std::vector<std::string>& args) {
         const std::string pid = std::to_string(process.dwProcessId);
         return emit(1, pid.data(), pid.size()) ? 0 : 99;
     }
+    if (mode == "has-window") return GetConsoleWindow() ? 1 : 0;
+    if (mode == "capture") return run_capture(self({args.at(1)}), "", 60).returncode;
+    if (mode == "process") return run_process(self({args.at(1)})).exit_code;
 #endif
     return 97;
-}
-
-std::vector<std::string> self(std::vector<std::string> args) {
-    args.insert(args.begin(), {chudware::platform::executablePath(), "--child"});
-    return args;
 }
 
 void report(const char* what, int bytes, Clock::time_point start) {
@@ -206,6 +209,27 @@ TEST_CASE("a descendant holding the pipe neither delays the result nor outlives 
     const auto held = run_capture(self({"orphan"}), "", 5);
     CHECK(held.timed_out);
     CHECK(gone(held.stdout_text));
+}
+
+TEST_CASE("a parent without a console starts tools without opening a console window") {
+    wchar_t path[32768];
+    GetModuleFileNameW(nullptr, path, 32768);
+    for (const wchar_t* runner : {L"capture", L"process"}) {
+        CAPTURE(std::wstring(runner) == L"capture");
+        std::wstring command = L"\"" + std::wstring(path) + L"\" --child " + runner + L" has-window";
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        // DETACHED_PROCESS is how chudware-hostd itself is started.
+        REQUIRE(CreateProcessW(path, command.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS,
+                               nullptr, nullptr, &startup, &process));
+        WaitForSingleObject(process.hProcess, INFINITE);
+        DWORD code = 99;
+        GetExitCodeProcess(process.hProcess, &code);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        CHECK(code == 0);
+    }
 }
 #endif
 

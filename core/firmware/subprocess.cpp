@@ -280,7 +280,9 @@ RunResult run_capture(const std::vector<std::string>& argv, const std::string& c
         PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr) != FALSE;
     PROCESS_INFORMATION pi{};
     const bool created = handles_ready && CreateProcessW(program.c_str(), command.data(),
-        nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+        nullptr, nullptr, TRUE,
+        // The daemon has no console, so without CREATE_NO_WINDOW each tool opens one on screen.
+        CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
         minimal_env ? environment.data() : nullptr, directory.c_str(), &si.StartupInfo, &pi);
     DeleteProcThreadAttributeList(si.lpAttributeList);
     if (!created) return rr;
