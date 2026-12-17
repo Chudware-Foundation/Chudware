@@ -1777,9 +1777,16 @@ Give every part you build a material for its function as soon as it has a solid:
 part only carries a placeholder 6061, reported as material_unset by add_features, save_part
 and measure_part (on an assembly: components_without_material). The material also sets the
 matching look (aluminium grey, carbon fiber and TPU black, PETG/PLA light), so assemblies
-render true colours. A bought-part stand-in (motor, battery, PCB) gets its dominant material
-or an appearance {"color":[r,g,b]} (PCB green, battery wrap), and its catalog mass in weight
-roll-ups. measure_part weighs each body with its applied material; run_fea_* without
+render true colours. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
+FR-4 (PCB), carbon fiber plate (quasi-isotropic sheet), TPU and LiPo (effective pack density).
+A bought-part stand-in (motor, battery, board) takes a CUSTOM material with its catalog mass:
+  set_material({"name":"LiPo 4S 850mAh", "mass_g":107, "color":[0.1,0.1,0.11]})
+The density is derived from the modelled volume, the key is self-describing (it survives
+save, reopen and assemblies), and measure_part warns if the geometry later stops weighing
+that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
+density-only material is refused by FEA. measure_part's mass.mass_known is false whenever a
+density is a fallback (no material, placeholder, or a key with no density): do not report
+that mass as the part's. measure_part weighs each body with its applied material; run_fea_* without
 material= solve with it (the result's interpreted notes name it), so pass material= only to
 compare an alternative. The table below is typical values for early sizing, not a datasheet.
 """
