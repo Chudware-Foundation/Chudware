@@ -86,10 +86,15 @@ std::shared_ptr<const AssemblyLiveSources> AssemblySourceScope::current() {
 }
 
 std::size_t idle_component_cache_budget() {
+    // Three caches draw on this (component loads, parsed sources, assembly meshes),
+    // so together they keep at most 384 MiB of idle components: a sixteenth of the
+    // memory budget each, from 32 to 128 MiB. A share of the budget alone let them
+    // hold 2-3 GB on a 32 GB machine; under memory pressure they keep nothing idle.
     constexpr std::uint64_t kMiB = 1024 * 1024;
+    if (governor::low_memory_now()) return 0;
     const std::uint64_t host = governor::budget_bytes();
-    if (host == std::numeric_limits<std::uint64_t>::max()) return 256 * kMiB;
-    return static_cast<std::size_t>(std::max<std::uint64_t>(64 * kMiB, host / 16));
+    if (host == std::numeric_limits<std::uint64_t>::max()) return 128 * kMiB;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(host / 16, 32 * kMiB, 128 * kMiB));
 }
 
 static std::shared_ptr<const AssemblyLiveSource> current_assembly_source(const std::string& path) {

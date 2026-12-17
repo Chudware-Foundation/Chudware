@@ -24,6 +24,7 @@
 #include <limits>
 #include <list>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -4369,18 +4370,105 @@ static nlohmann::json fea_run_static_impl(
     // Governor admission: refuse a solve that would blow past the host's memory
     // budget with a clear, actionable error instead of OOM-crashing the process
     // (the GUI/MCP already render {"ok":false,"error"} gracefully).
-    // Direct modes retain the calibrated direct-factor RSS model unchanged.
+    // Direct modes retain the calibrated direct-factor RSS model unchanged. When the
+    // direct factorization does not fit, the study falls back to ICCG, whose storage
+    // grows linearly with the mesh rather than with its fill; it is refused only when
+    // even that bound is over budget, naming a mesh size that would fit.
     // ICCG is admitted inside the kernel, before pattern allocation and again on
     // measured free-DOF/nnz storage, not against a direct fill extrapolation.
+    std::optional<chudware::sim::FeaIterativeSolverScope> iterative_fallback;
+    std::string fallback_failure_advice;  // appended when the ICCG fallback fails
     {
         std::string why;
         const size_t n_elems_est = tets.size() / static_cast<size_t>(nodes_per_elem);
         if (!fea_static_uses_iccg() && !chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
                                            "static FEA solve", why)) {
-            if (mesh_quality.governor.is_object())
+            if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
+            auto refuse = [&](const std::string& error) {
                 mesh_quality.governor["reason"] = "memory_admission";
-            return json{{"ok", false}, {"error", why},
-                        {"provenance", {{"governor", mesh_quality.governor}}}};
+                return json{{"ok", false}, {"error", error},
+                            {"provenance", {{"governor", mesh_quality.governor}}}};
+            };
+            if (plastic_enabled)
+                return refuse(why + " The iterative solver that would fit cannot carry "
+                                    "plasticity, so this elastic-plastic study needs the "
+                                    "direct factorization.");
+            const uint64_t n_nodes_est = points.size() / 3;
+            const uint64_t storage =
+                fea_iccg_storage_bytes(n_nodes_est, n_elems_est, nodes_per_elem);
+            const uint64_t resident = chudware::governor::process_rss_bytes();
+            const uint64_t iterative_peak =
+                storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
+            mesh_quality.governor["iterative_estimate_gb"] =
+                static_cast<double>(iterative_peak) / 1073741824.0;
+            std::string iterative_why;
+            if (!chudware::governor::admit(iterative_peak, "static FEA solve (ICCG)",
+                                           iterative_why)) {
+                // Storage scales with the node count, which goes as size^-3.
+                const double budget =
+                    static_cast<double>(chudware::governor::budget_bytes());
+                const double room = budget - static_cast<double>(resident);
+                double size_mm = study.value("target_size_mm", 0.0);
+                if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
+                std::string advice;
+                if (room > 0.0 && size_mm > 0.0) {
+                    // The finer of the two sizes that fit: ICCG's storage goes with
+                    // the node count, the direct factor with the calibrated element
+                    // limit. Element and node counts both go as size^-3.
+                    double coarser =
+                        1.1 * size_mm * std::cbrt(static_cast<double>(storage) / room);
+                    const uint64_t direct_limit = chudware::governor::fea_element_limit(
+                        chudware::governor::budget_bytes(), nodes_per_elem, 3);
+                    if (direct_limit > 0)
+                        coarser = std::min(
+                            coarser, 1.1 * size_mm *
+                                         std::cbrt(static_cast<double>(n_elems_est) /
+                                                   static_cast<double>(direct_limit)));
+                    char buf[160];
+                    std::snprintf(buf, sizeof buf,
+                                  " A mesh size of about %.2g mm (now %.2g mm) should fit.",
+                                  coarser, size_mm);
+                    advice = buf;
+                    mesh_quality.governor["suggested_mesh_size_mm"] = coarser;
+                }
+                return refuse(why + " Neither does the iterative solver (ICCG): " +
+                              iterative_why + "." + advice);
+            }
+            iterative_fallback.emplace();
+            mesh_quality.governor["solver_fallback"] = "iccg";
+            {
+                // ICCG cannot promise convergence; if it fails, say why it was used
+                // and which mesh the direct solver would take instead.
+                fallback_failure_advice =
+                    " ICCG was used because the direct factorization needs more memory "
+                    "than the budget allows.";
+                double size_mm = study.value("target_size_mm", 0.0);
+                if (!(size_mm > 0.0)) size_mm = mesh_quality.edge_median_mm;
+                const uint64_t direct_limit = chudware::governor::fea_element_limit(
+                    chudware::governor::budget_bytes(), nodes_per_elem, 3);
+                if (direct_limit > 0 && size_mm > 0.0) {
+                    const double coarser =
+                        1.1 * size_mm * std::cbrt(static_cast<double>(n_elems_est) /
+                                                  static_cast<double>(direct_limit));
+                    char buf[160];
+                    std::snprintf(buf, sizeof buf,
+                                  " A mesh size of about %.2g mm (now %.2g mm) fits the "
+                                  "direct solver.", coarser, size_mm);
+                    fallback_failure_advice += buf;
+                }
+            }
+            notes.push_back("solver: ICCG instead of the direct factorization, which "
+                            "needs an estimated " +
+                            std::to_string(static_cast<long long>(std::llround(
+                                static_cast<double>(chudware::governor::fea_peak_bytes(
+                                    n_elems_est, nodes_per_elem, 3)) / 1048576.0))) +
+                            " MiB against a " +
+                            std::to_string(static_cast<long long>(
+                                chudware::governor::budget_bytes() / 1048576ull)) +
+                            " MiB memory budget; ICCG's storage bound is " +
+                            std::to_string(static_cast<long long>(iterative_peak /
+                                                                  1048576ull)) +
+                            " MiB");
         }
     }
 
@@ -4661,6 +4749,7 @@ static nlohmann::json fea_run_static_impl(
     }
     if (!r.ok) {
         std::string msg = r.error;
+        if (iterative_fallback) msg += fallback_failure_advice;
         if (!bond_springs.empty() && msg.find("singular") != std::string::npos)
             msg += " — the assembly mesh has disconnected part clusters and " +
                    std::to_string(bond_springs.size()) +
