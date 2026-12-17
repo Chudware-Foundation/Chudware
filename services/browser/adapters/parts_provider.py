@@ -16,8 +16,10 @@ later explicit acquisition rather than downloading a model while browsing.
 from __future__ import annotations
 
 from collections import OrderedDict
+from datetime import datetime, timezone
 from typing import Iterator
 
+from services.browser import session as _session
 from services.browser.cad_validate import classify_artifact, extract_cad
 
 from . import SourceAdapter, abs_url, fail, make_hit, model_selection_question, source_failure
@@ -25,6 +27,18 @@ from ._retail import _price, _stock
 
 #: Search hits retained per site for a later get(); a miss still resolves by URL.
 _HIT_CACHE_MAX = 1024
+
+
+def _oldest(*stamps) -> str | None:
+    """The oldest ISO-8601 instant given, so a price never looks newer than its page."""
+    dated = []
+    for stamp in stamps:
+        try:
+            when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        dated.append((when if when.tzinfo else when.replace(tzinfo=timezone.utc), stamp))
+    return min(dated)[1] if dated else None
 
 
 class BrowserCatalogAdapter:
@@ -83,8 +97,11 @@ class BrowserCatalogAdapter:
         return params
 
     def _sourcing_from_hit(self, hit: dict) -> list[dict]:
-        price = _price(hit.get("price"))
-        if price is None and not hit.get("price_breaks"):
+        basis = hit.get("price_basis")
+        listed = _price(hit.get("listed_price"))
+        # A figure whose basis the page does not state is shown, never multiplied.
+        price = None if basis == "unknown" else _price(hit.get("price"))
+        if price is None and not hit.get("price_breaks") and listed is None:
             return []
         row = {"vendor": getattr(self._adapter, "label", None) or self._site.replace("_", " ").title(),
                "price": price, "currency": hit.get("currency") or "", "stock": _stock(hit.get("stock")),
@@ -92,6 +109,10 @@ class BrowserCatalogAdapter:
         for key in ("price_breaks", "moq", "supplier", "offer_url", "fetched_ts"):
             if hit.get(key) is not None:
                 row[key] = hit[key]
+        if basis in ("unit", "pack", "unknown") and listed is not None:
+            row.update(price_basis=basis, listed_price=listed)
+            if basis == "pack":
+                row.update(pack_qty=hit.get("pack_qty"), pack_price=_price(hit.get("pack_price")))
         if row.get("price_breaks") or row.get("moq"):
             from services.parts.pricing import catalog_price
             offer = catalog_price({"sourcing": [row]})
@@ -121,7 +142,12 @@ class BrowserCatalogAdapter:
         if domain and (self.domain not in domain if not isinstance(domain, str)
                        else domain != self.domain):
             return []
-        return [self.record_from_hit(hit) for hit in self._adapter.search(query)]
+        with _session.fetch_times() as times:
+            hits = self._adapter.search(query)
+        # A page cache can serve a search page hours old; date each price by its page.
+        return [self.record_from_hit(hit if hit.get("ok") is False or not times else
+                                     {**hit, "fetched_ts": _oldest(hit.get("fetched_ts"), *times)})
+                for hit in hits]
 
     def get(self, part_id: str) -> dict | None:
         prefix = f"catalog:{self._site}::"
@@ -130,7 +156,8 @@ class BrowserCatalogAdapter:
         result = self._cache.get(part_id)
         if result is None:
             result = {"title": "", "url": part_id[len(prefix):], "site": self._site}
-        outcome = self._adapter.acquire(result)
+        with _session.fetch_times() as times:
+            outcome = self._adapter.acquire(result)
         if not outcome.get("ok"):
             enriched = source_failure(self._site, "acquire", outcome, url=result.get("url"))
             enriched.setdefault("part_id", part_id)
@@ -194,6 +221,10 @@ class BrowserCatalogAdapter:
             else:
                 params["artifact_path"] = str(artifact)
         sourcing_hit = {**result, **{key: value for key, value in outcome.items() if value is not None}}
+        if outcome.get("price") is not None or outcome.get("listed_price") is not None:
+            sourcing_hit["fetched_ts"] = _oldest(outcome.get("fetched_ts"), *times)
+        else:  # The price, if any, is still the one read from the search page.
+            sourcing_hit["fetched_ts"] = result.get("fetched_ts")
         return {
             "part_id": part_id, "domain": self.domain,
             "title": result.get("title") or outcome.get("title") or "",

@@ -18,22 +18,36 @@ def test_jsonld_search_contract(monkeypatch):
     assert hit["kind"] == "product"
     assert hit["sku"] == "123"
     assert hit["manufacturer"] == "Maker"
-    assert hit["price"] == 12.50 and hit["currency"] == "USD"
+    # JSON-LD does not say what the figure buys, so it is not a unit price.
+    assert hit["price"] is None and hit["currency"] == "USD"
+    assert (hit["listed_price"], hit["price_basis"]) == (12.50, "unknown")
     assert hit["thumbnail"].endswith("/images/part.jpg")
     assert "%26" in urls[0] and "%23" in urls[0]
+    product["name"] = "Flat Washer: Steel, 1/4 in Screw Size, 100 PK"
+    html = '<script type="application/ld+json">' + json.dumps(product) + '</script>'
+    hit = adapter.search("washer")[0]
+    assert (hit["price"], hit["pack_qty"], hit["pack_price"]) == (0.125, 100, 12.50)
 
 def test_rendered_search_card(monkeypatch):
     html = '''<div data-testid="product-detail-wrapper">
       <a data-testid="product-detail-image-holder" href="/product/Aluminum-Flat-Bar-Stock-6061-2EYV4">
         <img data-testid="scaled-image" src="https://static.grainger.com/rp/s/is/image/Grainger/2EZA3-R2030-1_v1"></a>
       <a data-testid="product-detail-title" href="/product/Aluminum-Flat-Bar-Stock-6061-2EYV4">Aluminum Flat Bar Stock: 6061</a>
-      <span>Web Price</span><span>$9.99</span></div>'''
+      <span>Web Price</span><span>$9.99</span><span> / each</span></div>
+      <div data-testid="product-detail-wrapper">
+      <a data-testid="product-detail-title" href="/product/2EYV5">Hex Nut</a>
+      <span>$12.34</span><span> / pkg of 50</span></div>
+      <div data-testid="product-detail-wrapper">
+      <a data-testid="product-detail-title" href="/product/2EYV6">Washer</a>
+      <span>$4.10</span></div>'''
     monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": html})
-    hit = adapter_module.ADAPTER.search("6061 aluminum bar")[0]
+    hit, pack, unknown = adapter_module.ADAPTER.search("6061 aluminum bar")
     assert (hit["kind"], hit["title"], hit["url"]) == ("product", "Aluminum Flat Bar Stock: 6061",
         "https://www.grainger.com/product/Aluminum-Flat-Bar-Stock-6061-2EYV4")
     assert hit["thumbnail"] == "https://static.grainger.com/rp/s/is/image/Grainger/2EZA3-R2030-1_v1"
-    assert (hit["price"], hit["currency"]) == (9.99, "USD")
+    assert (hit["price"], hit["currency"], hit["price_basis"]) == (9.99, "USD", "unit")
+    assert (pack["price"], pack["pack_qty"], pack["pack_price"]) == (0.2468, 50, 12.34)
+    assert (unknown["price"], unknown["listed_price"]) == (None, 4.10)
 
 def test_currency_fallback_is_explicit():
     from services.browser.adapters._retail import RetailAdapter

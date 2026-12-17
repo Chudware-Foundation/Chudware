@@ -214,6 +214,56 @@
     }
   }
 
+  async function makeLink() {
+    showError('');
+    $('make-link').disabled = true;
+    try {
+      const r = await fetch('/demo/workspace/link', { method: 'POST', credentials: 'same-origin' });
+      if (!r.ok) throw new Error('link ' + r.status);
+      const body = await r.json();
+      // In the fragment: never sent to the server, so never in a log.
+      $('link').value = location.origin + '/#claim=' + body.token;
+      $('link-box').hidden = false;
+      $('link').select();
+    } catch (err) {
+      showError('Could not make a link. Please try again.');
+    } finally {
+      $('make-link').disabled = false;
+    }
+  }
+
+  async function copyLink() {
+    $('link').select();
+    try {
+      await navigator.clipboard.writeText($('link').value);
+      $('copy-link').textContent = 'Copied';
+    } catch (err) {
+      $('copy-link').textContent = 'Select and copy';
+    }
+  }
+
+  // Arriving through a transfer link: adopt that workspace in this browser.
+  async function claim(token) {
+    history.replaceState(null, '', location.pathname);
+    try {
+      const r = await fetch('/demo/workspace/claim', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+      });
+      if (!r.ok) {
+        show('intro');
+        showError('That workspace link has expired or is not valid. Ask for a new one in the '
+          + 'browser that has the workspace.');
+        return false;
+      }
+      return true;
+    } catch (err) {
+      show('intro');
+      showError('Could not reach the server. Please open the link again.');
+      return false;
+    }
+  }
+
   async function deleteWorkspace() {
     if (!confirm('Delete your saved workspace and all its files? This cannot be undone.')) return;
     $('delete-workspace').disabled = true;
@@ -233,7 +283,11 @@
   $('resume').addEventListener('click', () => join(false));
   $('takeover').addEventListener('click', () => join(true));
   $('delete-workspace').addEventListener('click', deleteWorkspace);
+  $('make-link').addEventListener('click', makeLink);
+  $('copy-link').addEventListener('click', copyLink);
   $('leave').addEventListener('click', leave);
   setInterval(renderEta, 1000);
-  follow();
+  const claimToken = location.hash.startsWith('#claim=') ? location.hash.slice(7) : '';
+  if (claimToken) claim(claimToken).then((ok) => { if (ok) follow(); });
+  else follow();
 })();
