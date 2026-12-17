@@ -168,6 +168,7 @@ inline void wasmBootReady() {
 #include "ui/manufacture/mfg_mirror.h" // complete read-only manufacturing mirror type
 #include "ui/anim.h" // shared motion language + the continuous-redraw frame request
 #include "ui/icons.h"
+#include "ui/minimized_display.h"
 #include "ui/layout.h" // Wave 1C/1D: buildDefaultLayout + tabbed left pane (drawLeftPane)
 #include "ui/onboarding.h"
 #include "ui/property_manager.h"
@@ -7757,6 +7758,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     core::framestats::Scope newFrameTiming("imgui_new_frame");
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    static ImVec2 lastDisplaySize;
+    ui::keepDisplaySizeWhileMinimized(io, lastDisplaySize);
 #ifdef __EMSCRIPTEN__
     wasmDrainTextInput();
 #endif
@@ -9486,7 +9489,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     glClearColor(ui::palette.windowBg[0], ui::palette.windowBg[1],
                  ui::palette.windowBg[2], 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    {
+    if (dw > 0 && dh > 0) {  // nothing to draw into while minimized
       core::framestats::Scope timing("imgui_draw");
       ui::adaptCopilotTextToBackdrop(ImGui::GetDrawData());
       ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
