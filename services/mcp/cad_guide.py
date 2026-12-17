@@ -90,6 +90,16 @@ run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on t
   Flux/convection loads are supported; a fixed temperature or convection anchors the
   datum, so a heat source cooled by air needs only loads=[flux, convection]. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
   writes the mesh with nodal temperature. No time axis and no external solver.
+  Mesh: mesh_fineness (0..1) OR mesh_size_mm (exact element size, mm), plus optional
+  min_size_mm, as in run_fea_static. Thin fins or a fill-guard refusal: pass a smaller
+  mesh_size_mm (about the fin thickness or less).
+  Loaded area: each flux/convection face's mesh area is checked against its CAD area
+  (mesh_quality.load_area). Past 2 % the load is rescaled so q*A and h*A match the CAD
+  faces and `warnings` names the face and its coverage. A rescale past 1.25x means the
+  mesh is wrong there: that warning leads the list as "UNRELIABLE NEAR ...", the entry
+  has reliable:false and mesh_quality.load_area_unreliable counts them; re-run with a
+  smaller mesh_size_mm before trusting temperatures near that face. Under 25 % or over
+  200 % coverage the run is refused — mesh finer.
 
 run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the REAL part mesh
   (C++ core, backward Euler). transient={"t_end_s":60, "dt_s":0.5,

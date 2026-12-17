@@ -17030,6 +17030,14 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     json points = json::array();
     for (const auto& p : pts) points.push_back({p[0], p[1], p[2]});
     json result = json{{"points", points}, {"tol_mm", tol_mm}};
+    // Exact BRep area of the face: a thermal study compares it with the mesh boundary
+    // its flux or film is integrated over (fea_run.cpp, loaded-area check).
+    {
+        GProp_GProps area_props;
+        BRepGProp::SurfaceProperties(face, area_props);
+        const double cad_area = area_props.Mass();
+        if (std::isfinite(cad_area) && cad_area > 0.0) result["cad_area_mm2"] = cad_area;
+    }
     if (!surface_desc.is_null()) {
         result["surface"] = surface_desc;
         // Same tight ON-face threshold as the planar path: the analytic distance replaces
