@@ -960,7 +960,8 @@ def test_actual_cell_revoke_streams_stop_and_preserves_other_actor(actual_cell_d
     assert a_turn.stream.readline() == b"", f"revoked turn unexpectedly replied: {a_request}"
     a_root = cell["state"] / "actors" / a_started["ctx"]["actor_hex"]
     assert not (a_root / "run" / f"control-{a_started['pid']}.sock").exists()
-    assert len(list(a_root.glob("launch-*.json"))) == 1
+    # The agent worker that ran the turn and the general worker that minted its handles.
+    assert len(list(a_root.glob("launch-*.json"))) == 2
     # Bob's side channel still reaches the same live process after Alice teardown.
     probe = b_control.call("agent_steer", {"run_id": b_handles["run_id"], "text": "probe"})
     assert probe.get("result", {}).get("active") is True, probe
