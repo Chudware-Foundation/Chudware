@@ -112,12 +112,6 @@ double seg_seg_dist(const Point& a, const Point& b, const Point& c, const Point&
                     std::min(point_seg_dist(c, a, b), point_seg_dist(d, a, b)));
 }
 
-double point_box_dist(const Point& p, double cx, double cy, double hx, double hy) {
-    double dx = std::max(std::abs(p.first - cx) - hx, 0.0);
-    double dy = std::max(std::abs(p.second - cy) - hy, 0.0);
-    return std::hypot(dx, dy);
-}
-
 int n_cu_of(const json& board) {
     int n = 2;
     if (board.contains("stackup") && board["stackup"].is_object() &&
@@ -167,14 +161,14 @@ std::pair<double, double> via_dims(const json& board, const json& net) {
     return {dia, drill};
 }
 
+// The net class's clearance over the board's, which is a floor under every class as in KiCad.
 double clearance_of(const json& board, const json& net) {
     json nc = net_class(board, net);
-    double base = 0.2;
-    if (nc.contains("clearance"))
-        base = getf(nc["clearance"]);
-    else if (board.contains("rules") && board["rules"].is_object() &&
-             board["rules"].contains("clearance"))
-        base = getf(board["rules"]["clearance"], 0.2);
+    const bool board_rule = board.contains("rules") && board["rules"].is_object() &&
+                            board["rules"].contains("clearance");
+    const double board_clearance = board_rule ? getf(board["rules"]["clearance"], 0.2) : 0.0;
+    double base = board_rule ? board_clearance : 0.2;
+    if (nc.contains("clearance")) base = std::max(getf(nc["clearance"]), board_clearance);
     return std::max(base, g_clearance_floor);
 }
 
@@ -208,12 +202,7 @@ struct IdCounter {
 };
 
 // ── shape edge distance to a point (autoroute.py::_Grid._cell_clear_dist) ────────
-double cell_clear_dist(const Shape& sh, const Point& p) {
-    if (sh.kind == "circle") return std::max(dist(sh.center, p) - sh.margin, 0.0);
-    if (sh.kind == "box")
-        return point_box_dist(p, sh.center.first, sh.center.second, sh.half.first, sh.half.second);
-    return std::max(point_seg_dist(p, sh.p1, sh.p2) - sh.margin, 0.0);
-}
+double cell_clear_dist(const Shape& sh, const Point& p) { return point_shape_distance(sh, p); }
 
 // shape derived from a routed track dict (drc.py::_track_shape). Returns false for
 // non-segment tracks.
@@ -268,7 +257,7 @@ std::tuple<double, double, double, double> board_bbox(const json& board) {
                 xs.push_back(sh.center.first + sh.margin);
                 ys.push_back(sh.center.second - sh.margin);
                 ys.push_back(sh.center.second + sh.margin);
-            } else if (sh.kind == "box") {
+            } else if (sh.kind == "poly") {
                 xs.push_back(sh.center.first - sh.half.first);
                 xs.push_back(sh.center.first + sh.half.first);
                 ys.push_back(sh.center.second - sh.half.second);
@@ -317,6 +306,7 @@ struct Grid {
     std::map<std::string, std::vector<Shape>> shapes_by_layer;
     std::map<std::string, double> net_clearance;
     std::vector<char> outline_mask;
+    std::vector<Keepout> keepouts;  // KiCad rule areas
 
     Grid(const json& b, double p) : board(b), pitch(p) {
         layers = copper_layer_ids(board);
@@ -336,6 +326,7 @@ struct Grid {
             edge_clear = getf(board["rules"]["edge_clearance"]);
         index_shapes();
         build_outline_mask();
+        keepouts = keepout_areas(board);
         if (board.contains("nets") && board["nets"].is_array())
             for (const auto& n : board["nets"])
                 if (n.is_object() && n.contains("name") && n["name"].is_string())
@@ -452,6 +443,42 @@ struct Grid {
         return blocked;
     }
 
+    // Block the cells where copper of this radius would reach into a rule area that does not
+    // allow tracks (or vias).
+    void mark_keepouts(std::vector<std::vector<char>>& blocked, double radius, bool via) const {
+        for (const Keepout& area : keepouts) {
+            if (!(via ? area.vias : area.tracks)) continue;
+            double x0 = std::numeric_limits<double>::infinity(), y0 = x0, x1 = -x0, y1 = -x0;
+            for (const auto& [x, y] : area.polygon) {
+                x0 = std::min(x0, x); y0 = std::min(y0, y);
+                x1 = std::max(x1, x); y1 = std::max(y1, y);
+            }
+            const int ix0 = std::max(0, (int)std::floor((x0 - radius - minx) / pitch));
+            const int ix1 = std::min(nx - 1, (int)std::ceil((x1 + radius - minx) / pitch));
+            const int iy0 = std::max(0, (int)std::floor((y0 - radius - miny) / pitch));
+            const int iy1 = std::min(ny - 1, (int)std::ceil((y1 + radius - miny) / pitch));
+            for (size_t li = 0; li < layers.size(); ++li) {
+                if (!area.layers.count(layers[li])) continue;
+                for (int iy = iy0; iy <= iy1; ++iy)
+                    for (int ix = ix0; ix <= ix1; ++ix) {
+                        char& cell = blocked[li][idx(ix, iy)];
+                        if (!cell && point_keepout_distance(cell_xy(ix, iy), area) <= radius)
+                            cell = 1;
+                    }
+            }
+        }
+    }
+
+    // Whether a track of this half-width at `p` on `layer` stays out of every rule area that
+    // does not allow tracks.
+    bool clear_of_keepouts(const Point& p, const std::string& layer, double radius) const {
+        for (const Keepout& area : keepouts)
+            if (area.tracks && area.layers.count(layer) &&
+                point_keepout_distance(p, area) <= radius)
+                return false;
+        return true;
+    }
+
     void mark_shapes(std::vector<char>& row, const std::vector<Shape>& shapes, const json& net,
                      double net_halo) const {
         for (const auto& sh : shapes) {
@@ -462,7 +489,7 @@ struct Grid {
                 by0 = sh.center.second - sh.margin;
                 bx1 = sh.center.first + sh.margin;
                 by1 = sh.center.second + sh.margin;
-            } else if (sh.kind == "box") {
+            } else if (sh.kind == "poly") {
                 bx0 = sh.center.first - sh.half.first;
                 by0 = sh.center.second - sh.half.second;
                 bx1 = sh.center.first + sh.half.first;
@@ -853,6 +880,7 @@ bool route_airwire(const Grid& grid, const json& board, const json& air, const R
                    const std::vector<Shape>* extra_shapes = nullptr) {
     json net = air["net"];
     auto blocked = blocked_for(grid, net, reg, extra_shapes);
+    grid.mark_keepouts(blocked, track_width(board, net) / 2.0, false);
     Point p1{getf(air["p1"][0]), getf(air["p1"][1])};
     Point p2{getf(air["p2"][0]), getf(air["p2"][1])};
     auto starts = terminal_cells(grid, blocked, p1, net);
@@ -864,6 +892,7 @@ bool route_airwire(const Grid& grid, const json& board, const json& air, const R
     auto [via_dia, via_drill] = via_dims(board, net);
     double via_halo = clearance_of(board, net) + via_dia / 2.0;
     auto via_blocked = blocked_for(grid, net, reg, extra_shapes, via_halo);
+    grid.mark_keepouts(via_blocked, via_dia / 2.0, true);
     std::vector<Node> path;
     if (!astar(grid, blocked, starts, goals, p2, via_cost, bend_cost, path, &via_blocked))
         return false;
@@ -1260,6 +1289,7 @@ bool poly_clear_of_others(const Grid& grid, const json& board, const std::vector
         samples.push_back({(poly[i].first + poly[i + 1].first) / 2.0,
                            (poly[i].second + poly[i + 1].second) / 2.0});
     for (const auto& p : samples) {
+        if (!grid.clear_of_keepouts(p, layer, track_width(board, net) / 2.0)) return false;
         auto [ix, iy] = grid.nearest_cell(p);
         if (!grid.outline_mask[grid.idx(ix, iy)]) {
             if (!poly.empty() && p != poly.front() && p != poly.back()) return false;
