@@ -57,10 +57,9 @@ jobs:
       CHUDWARE_GATE_STRICT: '1'
       CHUDWARE_RUN_MODELING: full
       EMSDK_VERSION: 6.0.3
-      # Compiler cache carried between runs (restored below, saved after the gate), so a
-      # gate recompiles only what the push changed. The core and host CMake projects pick
-      # ccache up on their own (core/cmake/Ccache.cmake); the WASM build reaches it through
-      # emcc's EM_COMPILER_WRAPPER, and EM_CACHE keeps Emscripten's built system libraries.
+      # The core and host projects detect ccache via core/cmake/Ccache.cmake.
+      # WASM uses emcc's EM_COMPILER_WRAPPER. EM_CACHE keeps Emscripten's
+      # compiled system libraries.
       CCACHE_DIR: /ccache
       CCACHE_COMPILERCHECK: content
       CCACHE_MAXSIZE: 3G
@@ -86,7 +85,7 @@ jobs:
       - name: Install system dependencies
         run: bash .github/scripts/install-fedora-deps.sh gate
 
-      # The newest cache from any earlier run; master's runs seed pull requests.
+      # Restore the newest matching archive, including on pull requests.
       - name: Restore the compiler cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -159,9 +158,10 @@ jobs:
         shell: bash
         run: ccache --show-stats
 
-      # Saved even when the gate fails, so the next run reuses whatever compiled.
+      # A PR archive can only serve that PR and competes with both platforms'
+      # shared caches. Keep partial builds on master even when the gate fails.
       - name: Save the compiler cache
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
