@@ -831,6 +831,26 @@ def test_slow_drip_has_absolute_request_deadline(runtime_dir, max_connections):
         server.stop()
 
 
+def test_handler_timeout_outlasts_the_client_timeout(runtime_dir):
+    # A handler that waits on purpose gets its own budget; a slow one is otherwise timed out.
+    def handler(_action, _params):
+        time.sleep(1.0)
+        return {"waited": True}
+
+    for handler_timeout, timed_out in ((None, True), (5.0, False)):
+        server = ControlServer(handler, runtime_dir, client_timeout=0.5,
+                               handler_timeout=handler_timeout).start()
+        try:
+            info = server.info()
+            response, _ = _request(info, {"token": info["token"], "action": "status", "params": {}})
+            if timed_out:
+                assert response["error"]["code"] == "timeout"
+            else:
+                assert response == {"ok": True, "result": {"waited": True}}
+        finally:
+            server.stop()
+
+
 def test_stop_interrupts_silent_clients_and_retires_endpoint(runtime_dir):
     server = ControlServer(lambda _action, _params: {}, runtime_dir,
                            client_timeout=30).start()
