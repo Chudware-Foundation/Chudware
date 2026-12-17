@@ -17,6 +17,7 @@ import time
 import zipfile
 from pathlib import Path
 from uuid import uuid4
+from services import file_lock
 from .tool_registry import context_doc_unless, result_contract
 
 from .cad_common import (
@@ -7583,7 +7584,7 @@ def _native_read_file(path: str, sections: Optional[list[str]],
             assert target is not None
             path = str(target)
         path = _native_file_path(path, "path", native=True)
-        with zipfile.ZipFile(path) as archive:
+        with file_lock.open_shared(path) as stream, zipfile.ZipFile(stream) as archive:
             try:
                 document = json.loads(archive.read("document.json"))
             except KeyError:
