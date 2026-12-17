@@ -167,6 +167,7 @@ user/SYSTEM ACL, including elevated launches.
 | `CHUDWARE_HOSTD_GUI_EXIT_GRACE_S` | Idle grace after the last GUI detaches, default 10 s. |
 | `CHUDWARE_HOSTD_AGENT_PAUSE_GRACE_S` | How long an MCP/agent client's last call keeps the daemon up while non-internal docs are open, default 300 s. |
 | `CHUDWARE_HOSTD_DRAIN_GRACE_S` | Explicit drain deadline, default 20 s, minimum 1 s. |
+| `CHUDWARE_HOSTD_EVENT_BACKLOG_MB` | Unwritten events one client may have queued before hostd disconnects it to re-sync, default 256, minimum 1. Events are queued per connection, so a slow reader delays only itself. |
 | `CHUDWARE_HOSTD_CONNECT_BUDGET_S` | MCP bridge connect/spawn budget, default 15 s. |
 | `CHUDWARE_ENGINE_DAEMON_RETRY_MS` | GUI outer retry-wait budget, default 2850 ms; separate from the underlying IPC spawn budget. |
 | `CHUDWARE_STARTUP_TRACE` | Exact `1` enables desktop stderr startup milestones in milliseconds from main entry, through first presentation, daemon readiness and starter visibility. Unset by default. |

@@ -3927,3 +3927,19 @@ refusal as `detail`. It states that the user has a feature form open on the docu
 that nothing was changed, and that the caller should ask the user to finish or close the
 form or work on another document. A `holder` other than `gui` is named instead. The
 hostd refusal and `edit_hold` semantics are unchanged.
+
+## Event delivery does not wait on the recipient (append-only, 2026-12-16)
+
+This supersedes the 2 s write-lock wait in "Writer groups, event delivery, busy doc_list".
+The wire format, event payloads and per-connection order are unchanged.
+
+- hostd queues every line for a connection (replies and `doc.*`/agent events) in send
+  order and one writer per connection sends them. Sending an event returns at once, so a
+  client's reply never waits for another client to read the events its call caused. A
+  reply is still written after every event queued before it on the same connection.
+- Event delivery still never drops silently. If a write to a client fails (POSIX: no
+  progress for `CHUDWARE_HOSTD_WRITE_TIMEOUT_S`, default 10 s), or its unwritten events
+  would exceed `CHUDWARE_HOSTD_EVENT_BACKLOG_MB` (default 256), hostd logs once and
+  disconnects that client, which reconnects, re-subscribes and re-lists.
+- On a daemon exit or an actor revocation hostd waits up to 2 s for a client to take its
+  queued events (`daemon.exiting`, `run_stopped`) before closing the connection.

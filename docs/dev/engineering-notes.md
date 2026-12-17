@@ -136,8 +136,11 @@ Reference: [`docs/reference/HOSTD.md`](../reference/HOSTD.md); contract:
 - **One Python worker is one writer with concurrent leased connections.** Online turns own a
   `TurnConnections` pool (`services/mcp/daemon_bridge.py`); each host call leases its own
   socket. All sockets send the process `writer_group`, and `doc_registry` counts a group once
-  for rw/CAS/foreign-edit/hold accounting. Events never drop silently (2 s wait, then
-  disconnect for resync). `doc_list` and minting never wait on another doc's work. Each agent
+  for rw/CAS/foreign-edit/hold accounting. Events never drop silently, and sending one
+  never waits on its recipient: each connection has an outbox (`core/hostd/conn_outbox.h`)
+  whose writer thread sends replies and events in order, so an edit's reply does not wait
+  for the app to read the `doc.changed` it caused. A client whose write fails or whose
+  unread events pass `CHUDWARE_HOSTD_EVENT_BACKLOG_MB` (256) is disconnected for resync. `doc_list` and minting never wait on another doc's work. Each agent
   has its own current part (`cad_common.agent_doc_context`).
 - **Agents in different chats share a part by arrival order.** `core_bridge` sends implicit
   `doc_apply_ops` with `base_revision: -1`; the engine DocLock applies batches one at a time,
