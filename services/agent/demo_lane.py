@@ -94,6 +94,7 @@ def _positive_int(value: Any) -> int | None:
 
 
 _ANTHROPIC_API = "anthropic-messages"
+_ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _COST_FIELDS = (("input", "prompt"), ("output", "completion"),
                 ("cacheRead", "input_cache_read"), ("cacheWrite", "input_cache_write"))
 
@@ -133,6 +134,9 @@ def _row(item: Any) -> dict[str, Any] | None:
     }
     if anthropic:
         row["api"] = _ANTHROPIC_API
+        # The lane's list carries no effort ladder; the allowlisted Anthropic models think
+        # adaptively, so offer OMP's adaptive ladder (the composer's effort control reads it).
+        row["thinking"] = {"mode": "anthropic-adaptive", "efforts": list(_ANTHROPIC_EFFORTS)}
     context = _positive_int(item.get("context_length"))
     if context:
         row["contextWindow"] = context

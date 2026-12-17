@@ -15,8 +15,8 @@
 //   surf_loft      : BRepOffsetAPI_ThruSections(isSolid=false) through section wires.
 //   surf_ruled     : BRepFill::Face_s between two single edges, else ruled ThruSections.
 //   surf_offset    : BRepOffsetAPI_MakeOffsetShape::PerformBySimple on the face/shell.
-//   surf_fill      : BRepFill_Filling over the bounding edges (patch face).
-//   surf_boundary  : BRepFill_Filling over the boundary net (C0 pass-through).
+//   surf_fill      : exact planar face or BRepFill_Filling on a closed loop.
+//   surf_boundary  : same builder over the combined boundary edges.
 //   surf_knit      : BRepBuilderAPI_Sewing -> shell; watertight -> MakeSolid.
 //   surf_trim      : BRepAlgoAPI_Splitter face-by-face, keep a side, re-sew.
 //   surf_delete_face: explode the solid, sew the KEPT faces into an open shell.
@@ -59,8 +59,8 @@ TopoDS_Shape surf_sweep_walls(const std::vector<TopoDS_Face>& faces,
 // (BRepOffsetAPI_ThruSections, isSolid=false). `ruled` -> straight transitions.
 TopoDS_Shape surf_loft_shell(const std::vector<TopoDS_Wire>& sections, bool ruled);
 
-// --- surf_ruled: ruled surface between two rails. Two single-edge rails ->
-// BRepFill::Face_s (a Face); a multi-edge rail -> ruled ThruSections (a Shell).
+// --- surf_ruled: pair open single edges by the shorter endpoint connections
+// and build a ruled face. Multi-edge rails use ruled ThruSections (a shell).
 TopoDS_Shape surf_ruled_surface(const TopoDS_Wire& rail_a, const TopoDS_Wire& rail_b);
 
 // --- surf_offset: parallel surface offset of the face set, signed `distance`
@@ -68,9 +68,10 @@ TopoDS_Shape surf_ruled_surface(const TopoDS_Wire& rail_a, const TopoDS_Wire& ra
 // is sewn into a shell first.
 TopoDS_Shape surf_offset_surface(const std::vector<TopoDS_Face>& faces, double distance);
 
-// --- surf_fill / surf_boundary: fit a patch face inside a set of boundary edges
-// (BRepFill_Filling). `continuity` 0/1/2 -> GeomAbs_C0/C1/C2.
-TopoDS_Shape surf_fill_patch(const std::vector<TopoDS_Edge>& edges, int continuity);
+// --- surf_fill / surf_boundary: one closed perimeter, including a single
+// closed edge. G1/G2 require one supporting face per edge.
+TopoDS_Shape surf_fill_patch(const std::vector<TopoDS_Edge>& edges, int continuity,
+                             const std::vector<TopoDS_Face>& supports = {});
 
 // --- surf_knit: sew the panels at tolerance `tol`. Promote only when all shells
 // enclose separate, watertight solids. Otherwise preserve the complete sheet.

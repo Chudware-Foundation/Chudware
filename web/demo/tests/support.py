@@ -136,6 +136,7 @@ class FakeInner:
         self.ws_headers: list[dict[str, str]] = []
         self.port = 0
         self.blob = bytes(range(256)) * 4096   # 1 MiB
+        self.csp: str | None = None            # a Content-Security-Policy for /app/ pages
         routes = [
             Route("/healthz", self.healthz),
             Route("/app", self.app_redirect),
@@ -191,7 +192,7 @@ class FakeInner:
                      "Cross-Origin-Embedder-Policy": "require-corp",
                      "Cross-Origin-Resource-Policy": "same-origin",
                      "Set-Cookie": "leak=1; Domain=chudware.com", "Server": "inner-gateway",
-                     "X-Inner": "yes"})
+                     "X-Inner": "yes", **({"Content-Security-Policy": self.csp} if self.csp else {})})
 
     async def workspace(self, request: Request) -> Response:
         self._record(request)

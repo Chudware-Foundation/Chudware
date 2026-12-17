@@ -170,7 +170,7 @@ user/SYSTEM ACL, including elevated launches.
 | `CHUDWARE_HOSTD_EVENT_BACKLOG_MB` | Unwritten events one client may have queued before hostd disconnects it to re-sync, default 256, minimum 1. Events are queued per connection, so a slow reader delays only itself. |
 | `CHUDWARE_HOSTD_CONNECT_BUDGET_S` | MCP bridge connect/spawn budget, default 15 s. |
 | `CHUDWARE_ENGINE_DAEMON_RETRY_MS` | GUI outer retry-wait budget, default 2850 ms; separate from the underlying IPC spawn budget. |
-| `CHUDWARE_STARTUP_TRACE` | Exact `1` enables desktop stderr startup milestones in milliseconds from main entry, through first presentation, daemon readiness and starter visibility. Unset by default. |
+| `CHUDWARE_STARTUP_TRACE` | Exact `1` enables desktop stderr startup milestones in milliseconds from main entry, through first presentation, daemon readiness and starter visibility. Any other non-empty value is a file the milestones are appended to, for launches with no stderr (a Store package started from the shell). Unset by default. |
 | `CHUDWARE_PING_BENCH` | Exact `1` enables the desktop daemon-connect diagnostic of 200 synchronous pings and logs mean round-trip latency. Disabled during normal startup. |
 | `CHUDWARE_DOC_GC_GRACE_S` | Base unattached-document grace, default 90 s. |
 | `CHUDWARE_DOC_GC_AGENT_GRACE_S` | Agent/MCP-origin grace floor, default 1800 s. |

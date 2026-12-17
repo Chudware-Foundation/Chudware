@@ -1173,3 +1173,38 @@ replacement survives, the operation fails and preserves the input bodies.
 Knit needs at least two distinct sheets. Trim accepts one sketch region,
 a picked face, or a separate single-face sheet as its tool. Keeping both
 sides of a trim still produces a single sheet.
+
+## Sweep path selections (append-only, 2026-12-16)
+
+`sweep.path`, the optional single `sweep.guides` entry and `surf_sweep.path` accept the same
+wire sources. Use a sketch, a curve feature, a wire of a 3D sketch, a picked body edge or a
+query matching exactly one edge. A picked edge follows its named body through replacements.
+An ownerless edge uses the current body. An open edge starts at the endpoint nearer the first
+profile's center. Two different edges of the same body can be the path and guide.
+
+## Surface rails and patch edges (append-only, 2026-12-16)
+
+`surf_ruled.edge_a`, `surf_ruled.edge_b` and each entry of `surf_fill.edges`,
+`surf_boundary.dir1` or `surf_boundary.dir2` accept a solved sketch, region,
+picked edge or geometry query that returns one edge. A region uses the whole
+sketch wire. An edge with an owner follows that body's recorded replacements.
+An ownerless edge uses the current body. A missing owner or ambiguous query
+fails the feature.
+
+For two open single-edge rails the ruled face uses the shorter sum of endpoint
+connections. Reversing a parallel line therefore preserves the sheet. Reusing
+the same edge for both rails, producing a zero-area face or folding a planar
+sheet between two straight rails fails the feature. The rails can share an
+endpoint to form a triangle or cross in projection at different heights.
+
+## Surface patch perimeters (append-only, 2026-12-16)
+
+`surf_fill.edges` and the union of `surf_boundary.dir1` and `dir2` each describe
+one closed perimeter. A single closed curve is sufficient. Edge order and
+direction can vary. Incomplete, repeated, disconnected or self-crossing planar
+boundaries fail the feature. Use `surf_ruled` to connect two open rails.
+
+With default `continuity: "g0"`, planar boundaries produce an exact planar face.
+Nonplanar boundaries use a fitted patch. Tangency (`"g1"`) requires free edges,
+each with exactly one supporting face. Use `"g0"` for sketch curves and shared
+solid edges. Both continuity values also accept an uppercase G.

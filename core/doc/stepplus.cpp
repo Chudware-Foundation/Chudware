@@ -1867,10 +1867,16 @@ std::string stepplus_cache_engine_key() {
     // edges and fail BRep validation despite a positive volume.
     // /29 restores omitted surface panels, selected loft walls and all sewn shells.
     // /30 follows inherited surface picks through trims, face deletions and moves.
+    // /31 sweeps with a parallel straight guide on the profile rim translate
+    // the section. Older snapshots can contain a distorted, variable-radius pipe.
+    // /32 surface rails follow the picked body and pair open ends before ruling.
+    // Earlier sheets could be twisted or taken from an unrelated solid.
+    // /33 builds exact planar patches and checks the selected boundary before
+    // fitting. Older caches can include invented edges or a partial patch.
     // The kernel is named by major.minor only. A maintenance release ("7.9.1" on one
     // machine, "7.9.3" on another) reads the same BREP, and keying on it made a project
     // rebuild every part, and rewrite every file, each time it moved between two machines.
-    static constexpr const char* kCacheSchema = "chudware-geomcache/30";
+    static constexpr const char* kCacheSchema = "chudware-geomcache/33";
 #ifdef OCC_VERSION_STRING
     return std::string(kCacheSchema) + ";occt=" OCC_VERSION_STRING;
 #else
