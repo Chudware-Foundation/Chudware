@@ -1205,9 +1205,14 @@ struct AppState {
     // completion lambdas (live preview, AI assist, sketch overview/regions, evaluate). Destroying the
     // session while such a call is queued would make the later GL-thread drain deref a freed object,
     // so closeDocTab parks the closing session here instead of letting it die; sweepRetiredSessions()
-    // releases them once the async queue is fully drained (rpc not busy). Bounded: the common
-    // no-pending-call case clears it the very next frame.
-    std::vector<std::shared_ptr<DocSession>> retiredSessions;
+    // releases each once every call queued before its close has been drained
+    // (rpc.settledThrough), so background polls that keep the queue busy cannot pin a closed
+    // document's state. The common no-pending-call case clears it the very next frame.
+    struct RetiredSession {
+        uint64_t rpcSeq = 0;  // rpc.issuedSeq() when the tab closed
+        std::shared_ptr<DocSession> session;
+    };
+    std::vector<RetiredSession> retiredSessions;
     void sweepRetiredSessions();
     // Human mutations are keyed by stable document identity, including parked drawings.
     std::unordered_map<std::string, unsigned> pendingHumanMutations;

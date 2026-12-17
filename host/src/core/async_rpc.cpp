@@ -31,6 +31,24 @@ bool blocksInteraction(std::string_view method, const nlohmann::json& params) {
 
 namespace core {
 
+namespace {
+// The call whose callback (or streamed event) is running on this thread right now. A call queued
+// from inside it continues that call's lineage: its root is the outer call's root.
+struct LineageScope {
+    static thread_local const AsyncRpc* owner;
+    static thread_local uint64_t root;
+    LineageScope(const AsyncRpc* rpc, uint64_t r) : prevOwner(owner), prevRoot(root) {
+        owner = rpc;
+        root = r;
+    }
+    ~LineageScope() { owner = prevOwner; root = prevRoot; }
+    const AsyncRpc* prevOwner;
+    uint64_t prevRoot;
+};
+thread_local const AsyncRpc* LineageScope::owner = nullptr;
+thread_local uint64_t LineageScope::root = 0;
+}  // namespace
+
 void AsyncRpc::call(std::string method, nlohmann::json params, Done done, int timeoutMs) {
     call(std::move(method), std::move(params), std::move(done), Event{}, timeoutMs);
 }
@@ -125,6 +143,9 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
     {
         std::lock_guard<std::mutex> lk(mtx_);
         if (quit_) return;  // shutting down — drop silently (callbacks must not run after)
+        p->seq = ++issued_;
+        p->root = LineageScope::owner == this && LineageScope::root ? LineageScope::root : p->seq;
+        outstanding_[p->seq] = p->root;
         if (!p->coalesceKey.empty()) {
             for (auto& queued : queue_) {
                 if (queued->method == p->method && queued->coalesceKey == p->coalesceKey) {
@@ -134,6 +155,7 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
                             std::chrono::milliseconds(debounceMs) * 2);
                     if (queued->blocksInteraction != p->blocksInteraction)
                         interactionPending_.fetch_add(p->blocksInteraction ? 1 : -1);
+                    outstanding_.erase(queued->seq);  // its callback is dropped, never drained
                     queued = std::move(p);
                     cv_.notify_all();
                     return;
@@ -186,7 +208,7 @@ void AsyncRpc::threadMain(bool background) {
                 {
                     std::lock_guard<std::mutex> lk(mtx_);
                     if (quit_) return;
-                    eventQ_.emplace_back(raw->onEvent, data);
+                    eventQ_.push_back({raw->onEvent, data, raw->root});
                 }
                 notifyReady();
             };
@@ -213,8 +235,15 @@ void AsyncRpc::threadMain(bool background) {
     }
 }
 
+bool AsyncRpc::settledThrough(uint64_t seq) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const auto& [callSeq, root] : outstanding_)
+        if (root <= seq) return false;
+    return true;
+}
+
 void AsyncRpc::drain() {
-    std::vector<std::pair<Event, nlohmann::json>> events;
+    std::vector<QueuedEvent> events;
     std::vector<std::unique_ptr<Pending>> done;
     {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -225,8 +254,9 @@ void AsyncRpc::drain() {
     // Events first: they were emitted before their call's terminal result, and the swap above
     // is atomic with doneQ_, so an event can never arrive in a later drain than its Done.
     for (auto& e : events) {
+        const LineageScope lineage(this, e.root);
         try {
-            if (e.first) e.first(e.second);
+            if (e.handler) e.handler(e.data);
         } catch (const std::exception& ex) {
             std::fprintf(stderr, "[async_rpc] event callback threw: %s\n", ex.what());
         } catch (...) {
@@ -236,6 +266,7 @@ void AsyncRpc::drain() {
     for (auto& p : done) {
         // A callback that throws (e.g. a json parse on an unexpected payload shape) must
         // not escape into the GL loop — uncaught it would std::terminate the whole app.
+        const LineageScope lineage(this, p->root);
         try {
             if (p->done) p->done(p->res);
         } catch (const std::exception& e) {
@@ -249,6 +280,8 @@ void AsyncRpc::drain() {
         if (!p->background) documentPending_.fetch_sub(1);
         if (p->blocksInteraction) interactionPending_.fetch_sub(1);
     }
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (const auto& p : done) outstanding_.erase(p->seq);
 }
 
 void AsyncRpc::shutdown() {
@@ -268,6 +301,8 @@ void AsyncRpc::shutdown() {
     pending_.store(0);
     documentPending_.store(0);
     interactionPending_.store(0);
+    std::lock_guard<std::mutex> lk(mtx_);
+    outstanding_.clear();
 }
 
 }  // namespace core
