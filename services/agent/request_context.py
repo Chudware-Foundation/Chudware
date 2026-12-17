@@ -4,8 +4,11 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import queue
 import secrets
 import sqlite3
+import subprocess
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Mapping
@@ -174,6 +177,44 @@ def sandbox_argv(argv: list[str], mode: str = "rw") -> list[str]:
     if mode not in {"rw", "ro"}:
         raise ValueError("cell_refused")
     return ["/opt/chudware/bin/chudware-actor-sandbox", actor_hex(), mode, "--", *argv]
+
+
+# bubblewrap's --die-with-parent is prctl(PR_SET_PDEATHSIG), which the kernel delivers when
+# the *thread* that forked the sandbox exits, not its process. A background job started from
+# a tool call's thread therefore died as soon as that call returned (a solve handed off to
+# the background after its 45 s inline wait was killed about two seconds later). Detached
+# children are forked on one thread that lives as long as the process.
+_SPAWN_LOCK = threading.Lock()
+_SPAWN_QUEUE: "queue.SimpleQueue | None" = None
+
+
+def _spawn_loop(requests: "queue.SimpleQueue") -> None:
+    while True:
+        args, kwargs, box, done = requests.get()
+        try:
+            box.append(subprocess.Popen(*args, **kwargs))
+        except BaseException as exc:  # noqa: BLE001 - handed back to the caller
+            box.append(exc)
+        finally:
+            done.set()
+
+
+def popen_detached(*args: Any, **kwargs: Any) -> subprocess.Popen:
+    """subprocess.Popen for a child that must outlive the calling thread (background jobs)."""
+    global _SPAWN_QUEUE
+    with _SPAWN_LOCK:
+        if _SPAWN_QUEUE is None:
+            _SPAWN_QUEUE = queue.SimpleQueue()
+            threading.Thread(target=_spawn_loop, args=(_SPAWN_QUEUE,),
+                             name="chudware-detached-spawner", daemon=True).start()
+        requests = _SPAWN_QUEUE
+    box: list = []
+    done = threading.Event()
+    requests.put((args, kwargs, box, done))
+    done.wait()
+    if isinstance(box[0], BaseException):
+        raise box[0]
+    return box[0]
 
 
 @contextmanager

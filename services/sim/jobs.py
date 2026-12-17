@@ -1018,7 +1018,7 @@ def start(kind: str, stage: str, payload: dict, meta: Optional[dict] = None) -> 
     try:
         log = open(d / "worker.log", "wb")
         try:
-            proc = subprocess.Popen(
+            proc = _rc.popen_detached(
                 _rc.sandbox_argv([*_module_command("services.sim.job_worker"), job_id,
                                   *(["--job-dir", str(d)] if _rc.in_cell() else [])]),
                 cwd="/work" if _rc.in_cell() else str(repo_root),

@@ -101,12 +101,15 @@ def _ring_study(session, size: str):
                                                   "radius": 48.4}], offset=12),
         agent_loop._feat("extrude", "Cut", {"mode": "cut", "end": "through_all"},
                          {"profile": [agent_loop._region("$1", (0, 0))]})])
+    tool = "run_fea_static"
     args = {"doc_id": doc_id, "material": "petg", "fixtures": ["-z"],
             "loads": [{"face": "+z", "force": [0, 0, -50]}]}
-    if size and size != "auto":
+    if size == "modal":  # default-fineness modal, as an agent would first call it
+        tool = "run_fea_modal"
+        args = {"doc_id": doc_id, "material": "petg", "fixtures": ["-z"]}
+    elif size and size != "auto":
         args["mesh_size_mm"] = float(size)
-    reply = peaks.step("run_fea_static", lambda: session.solve("run_fea_static", timeout_s=1800.0,
-                                                                **args))
+    reply = peaks.step(tool, lambda: session.solve(tool, timeout_s=1800.0, **args))
     out = {"ok": bool(isinstance(reply, dict) and reply.get("ok")), "steps": peaks.steps}
     if isinstance(reply, dict):
         out["error"] = reply.get("error")
@@ -116,7 +119,10 @@ def _ring_study(session, size: str):
         out["governor"] = {k: (provenance.get("governor") or {}).get(k) for k in
                            ("estimate_gb", "iterative_estimate_gb", "solver_fallback",
                             "estimated_elems", "reason")}
-        out["n_elems"] = reply.get("n_elems") or (reply.get("mesh") or {}).get("n_elems")
+        mesh = reply.get("mesh") if isinstance(reply.get("mesh"), dict) else {}
+        quality = reply.get("mesh_quality") if isinstance(reply.get("mesh_quality"), dict) else {}
+        out["n_elems"] = reply.get("n_elems") or mesh.get("n_elems") or quality.get("n_elems")
+        out["mesh_quality"] = {k: quality.get(k) for k in ("char_len_mm", "n_elems", "n_nodes")}
     return out
 
 
@@ -201,7 +207,8 @@ def _child(case: str, workdir: Path) -> dict:
     summary = None
     if isinstance(reply, dict):
         summary = {key: reply[key] for key in ("ok", "error", "code", "summary", "mesh", "refused",
-                                               "steps", "solver", "governor", "n_elems")
+                                               "steps", "solver", "governor", "n_elems",
+                                               "mesh_quality")
                    if key in reply}
     return {"case": case, "seconds": round(time.monotonic() - started, 1),
             "peak_rss_mib": round(_peak_rss_mib(), 1),
