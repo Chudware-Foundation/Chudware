@@ -317,6 +317,45 @@ def test_autoroute_hands_off_during_recovery_before_running(monkeypatch) -> None
     assert events == ["saved", "ecad_autoroute"]
 
 
+def test_second_autoroute_on_a_board_is_refused_while_one_runs(monkeypatch) -> None:
+    """Parallel autoroutes of one board pile up behind each other; the second is refused."""
+    tools = _tools()
+    _call(tools, "ecad_new_pcb", name="BusyBoard")
+    release = et._threading.Event()
+    calls = []
+
+    def route(board, method, params):
+        calls.append(params)
+        if not release.wait(5):
+            raise RuntimeError("the first route was never released")
+        return {"ok": True}
+
+    monkeypatch.setattr(et, "_ECAD_HEAVY_BUDGET_S", 0.5)
+    monkeypatch.setattr(esess, "mutate_rpc", route)
+    first: dict = {}
+    try:
+        first = _call(tools, "ecad_autoroute", time_budget_s=7)
+        assert first.get("status") == "running"
+        second = _call(tools, "ecad_autoroute")
+        assert second["ok"] is False
+        assert second["code"] == "busy"
+        assert second["job_id"] == first["job_id"]
+        assert second["board_changed"] is False
+        assert len(calls) == 1
+        assert calls[0]["opts"]["time_budget_s"] == 7
+    finally:
+        release.set()
+        deadline = time.monotonic() + 5
+        while first.get("job_id") and time.monotonic() < deadline:
+            if _get_job(first["job_id"])["status"] in ("done", "error"):
+                break
+            time.sleep(0.01)
+    # once it is done the board takes a new run
+    third = _call(tools, "ecad_autoroute")
+    assert third.get("code") != "busy"
+    assert len(calls) == 2
+
+
 def test_clear_routing_refuses_a_board_edited_during_recovery(monkeypatch) -> None:
     tools = _tools()
     _call(tools, "ecad_new_pcb", name="EditedDuringRecovery")

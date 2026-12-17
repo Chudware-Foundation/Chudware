@@ -2270,7 +2270,7 @@ def test_nonconversation_client_does_not_use_cad_template(monkeypatch):
     host = OmpSessionHost(client_factory=factory)
     monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
     monkeypatch.setattr(omp_host_module, "_binary_supports_flag", lambda *args: True)
-    monkeypatch.setattr(omp_host_module, "_cad_session_overlay", lambda *args: None)
+    monkeypatch.setattr(omp_host_module, "_cad_session_overlay", lambda *args, **kwargs: None)
     client = host._make_client({}, no_session=True)
     try:
         assert "--system-prompt-template" not in client.kwargs["extra_args"]

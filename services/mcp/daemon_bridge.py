@@ -48,8 +48,11 @@ the recv()-shaped semantics ``_read_msg`` needs. A ctypes CreateFileW path
 (for overlapped/timeout control) is deliberately NOT used: call() has no client
 timeout by design (solves run minutes), so blocking reads are the contract, and
 the simple route has no handle-lifetime or GIL-during-Overlapped pitfalls.
-Escalate to ctypes only if a real Windows box shows edge semantics (e.g.
-ERROR_PIPE_BUSY storms) that open() cannot express.
+The one edge open() cannot express is ERROR_PIPE_BUSY: between hostd accepting a
+client and creating the next instance, open() fails with EINVAL (the CRT's mapping
+of error 231). ``_PipeIO`` waits that out with WaitNamedPipeW, as the native client
+does (services/ipc/ipc_transport_win.cpp), so a busy pipe is never mistaken for a
+missing daemon.
 """
 from __future__ import annotations
 
@@ -164,9 +167,26 @@ class _PipeIO:
     DaemonClient's wire I/O is transport-agnostic (see module docstring for why
     plain open() is the chosen transport)."""
 
+    BUSY_WAIT_S = 2.0
+
     def __init__(self, path: str) -> None:
+        import ctypes
+        import errno
         import msvcrt
-        self._f = open(path, "r+b", buffering=0)
+        deadline = time.monotonic() + self.BUSY_WAIT_S
+        while True:
+            try:
+                self._f = open(path, "r+b", buffering=0)
+                break
+            except OSError as e:
+                # EINVAL is ERROR_PIPE_BUSY: hostd is listening but has not created the
+                # next instance yet. WaitNamedPipeW returns at once when the pipe does
+                # not exist, so a dead daemon still fails fast.
+                remaining_ms = int((deadline - time.monotonic()) * 1000)
+                if e.errno != errno.EINVAL or remaining_ms <= 0:
+                    raise
+                if not ctypes.windll.kernel32.WaitNamedPipeW(ctypes.c_wchar_p(path), remaining_ms):
+                    raise
         self._handle = msvcrt.get_osfhandle(self._f.fileno())
         self._state = threading.Lock()
         self._busy = 0
@@ -622,9 +642,8 @@ class DaemonClient:
                 try:
                     if sys.platform == "win32":
                         # FileNotFoundError = no server instance yet (spawn/retry);
-                        # ERROR_PIPE_BUSY surfaces as OSError and is retried the same
-                        # way — the daemon creates the next instance right after each
-                        # accept, so busy is a sub-millisecond window.
+                        # _PipeIO waits out ERROR_PIPE_BUSY itself, so a busy pipe
+                        # neither fails an attach-only connect nor forks a second hostd.
                         s = _PipeIO(self._sock_path)
                     else:
                         s = socket.socket(socket.AF_UNIX)

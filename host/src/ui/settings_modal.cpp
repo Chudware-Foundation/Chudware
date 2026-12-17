@@ -63,6 +63,7 @@
 #include "widgets/kit_panel.h"  // ui::kit::formTabs — the AI tab strip
 #include "ai/rules_authoring.h"  // ui::drawRulesAuthoringPopup (Settings → AI → Rules → New rule…)
 #include "copilot/agent_text.h"  // ui::foldToAtlasGlyphs — Rules tab renders Python-authored text
+#include "compaction_threshold.h"  // ui::compaction — the auto-compaction threshold rule
 
 
 // ---- C22b prompt editor state ----
@@ -4986,6 +4987,220 @@ static void saveAgentConfigNestedBool(const char* obj, const char* key, bool val
     });
 }
 
+// "400K", "1M", "115.2K": the token counts Settings → AI → Compaction shows.
+static std::string compactionTokensLabel(int64_t tokens) {
+    char buf[32];
+    if (tokens >= 1000000 && tokens % 100000 == 0)
+        std::snprintf(buf, sizeof buf, "%gM", (double)tokens / 1e6);
+    else if (tokens >= 1000)
+        std::snprintf(buf, sizeof buf, "%gK", (double)((tokens + 50) / 100) / 10.0);
+    else
+        std::snprintf(buf, sizeof buf, "%lld", (long long)tokens);
+    return buf;
+}
+
+// Settings → AI → Compaction: when automatic compaction starts. Persisted to config.json
+// agent.compaction.threshold_tokens (absent = Chudware's per-model defaults) and
+// agent.compaction.model_thresholds; the worker hands them to OMP per model
+// (services/agent/compaction_threshold.py) and applies a change to live sessions through
+// omp_apply_compaction_policy.
+static void drawCompactionThreshold(AppState& st, float sc) {
+    static bool loaded = false;
+    static ui::compaction::Config cfg;
+    static bool custom = false;
+    static int customK = 300;
+    static char selector[257] = {};
+    static int overrideK = 400;
+    static std::string issue;
+    static std::string status;   // save/apply outcome, under the current-model line
+    if (!loaded) {
+        loaded = true;
+        try {
+            const nlohmann::json j = readConfigJson();
+            const auto agent = j.value("agent", nlohmann::json::object());
+            if (agent.is_object() && agent.contains("compaction"))
+                cfg = ui::compaction::parseConfig(agent["compaction"]);
+        } catch (...) {}
+        custom = cfg.thresholdTokens > 0 && cfg.thresholdTokens != 150000 &&
+                 cfg.thresholdTokens != 250000 && cfg.thresholdTokens != 400000 &&
+                 cfg.thresholdTokens != 500000;
+        if (cfg.thresholdTokens > 0) customK = (int)(cfg.thresholdTokens / 1000);
+    }
+    auto save = [&st]() {
+        std::string& out = status;
+        const bool saved = updateConfigJson([](nlohmann::json& config) {
+            if (!config.contains("agent") || !config["agent"].is_object())
+                config["agent"] = nlohmann::json::object();
+            nlohmann::json& agent = config["agent"];
+            if (!agent.contains("compaction") || !agent["compaction"].is_object())
+                agent["compaction"] = nlohmann::json::object();
+            nlohmann::json& c = agent["compaction"];
+            if (cfg.thresholdTokens > 0) c["threshold_tokens"] = cfg.thresholdTokens;
+            else c.erase("threshold_tokens");
+            if (cfg.overrides.empty()) {
+                c.erase("model_thresholds");
+            } else {
+                nlohmann::json m = nlohmann::json::object();
+                for (const auto& o : cfg.overrides) m[o.first] = o.second;
+                c["model_thresholds"] = std::move(m);
+            }
+        });
+        if (!saved || !flushConfigWrites()) {
+            out = "Could not save the compaction threshold; retry.";
+            return;
+        }
+        if (st.shot && std::getenv("CHUDWARE_SHOT")) {
+            // The isolated visual fixture has no runtime sessions to update.
+            out = "Threshold saved for future sessions; no live application reported.";
+            return;
+        }
+        out = "Applying compaction threshold...";
+        st.rpc.call("omp_apply_compaction_policy", nlohmann::json::object(),
+                    [](const core::RpcResult& r) {
+            status = r.ok && r.result.is_object() && optionalJsonBool(r.result, "ok", false)
+                              ? "Threshold saved and applied to the live sessions."
+                              : "Threshold saved; live sessions pick it up on their next turn.";
+        }, 30000);
+    };
+
+    settingsSectionHeader("Auto-compaction threshold");
+    ImGui::TextUnformatted("Compact at");
+    settingsAuditLastText("Compact at");
+    helpMarker("How full the context gets before automatic compaction starts. Model default: "
+               "400K for Anthropic models; 500K for other models with a 1M+ token window, "
+               "250K otherwise; never above 90% of the model's window. A threshold above a "
+               "model's standard window opens its larger window where the provider offers one "
+               "(which can cost more). Saved to config.json agent.compaction.threshold_tokens.");
+    static const int64_t presets[] = {0, 150000, 250000, 400000, 500000};
+    static const char* presetLabels[] = {"Model default", "150K tokens", "250K tokens",
+                                         "400K tokens", "500K tokens", "Custom"};
+    int selected = custom ? 5 : 0;
+    if (!custom)
+        for (int i = 1; i < 5; ++i) if (cfg.thresholdTokens == presets[i]) selected = i;
+    if (settingsBeginPopupRowCombo("##comp_threshold", presetLabels[selected], 220.0f * sc,
+                                   ImGuiComboFlags_HeightLarge)) {
+        for (int i = 0; i < 6; ++i) {
+            if (!settingsPopupRowSelectable(presetLabels[i], selected == i)) continue;
+            custom = i == 5;
+            cfg.thresholdTokens = i == 5 ? (int64_t)customK * 1000 : presets[i];
+            save();
+        }
+        settingsEndPopupRowCombo();
+    }
+    if (custom) {
+        if (ui::kit::fieldInt("comp_threshold_k", "Custom", &customK,
+                              ui::kit::FieldOpts().withUnit("K tokens").withRange(10, 10000)
+                                  .withTip("Thousands of tokens, 10 to 10000."))) {
+            cfg.thresholdTokens = (int64_t)customK * 1000;
+            save();
+        }
+    }
+
+    // What the selected chat model will use, and why, so a default is never a mystery.
+    const std::string provider = !st.settings.composerFollowRoles ? st.settings.ompProvider
+                                                                    : s_roles.chat.provider;
+    const std::string model = !st.settings.composerFollowRoles ? std::string(st.settings.model)
+                                                                 : s_roles.chat.model;
+    if (!provider.empty() && !model.empty()) {
+        const auto* meta = ui::bridgeModelMeta(provider, model);
+        const int64_t window = meta ? meta->contextWindow : 0;
+        const auto t = ui::compaction::resolve(provider, model, window, cfg);
+        const int64_t at = ui::compaction::effectiveTrigger(t.tokens, window);
+        const std::string why =
+            t.source == "default"
+                ? (ui::compaction::isAnthropic(provider, model) ? std::string("Anthropic default")
+                   : window >= ui::compaction::kLargeWindow     ? std::string("1M-window default")
+                                                                : std::string("model default"))
+            : t.source == "global" ? std::string("your threshold")
+                                   : "override " + t.source;
+        std::string line = (meta && !meta->name.empty() ? meta->name : model) +
+                           " compacts at " + compactionTokensLabel(at) + " (" + why;
+        if (window > 0) line += ", " + compactionTokensLabel(window) + " window";
+        line += ")";
+        if (at < t.tokens) line += ", capped by its window";
+        settingsAuditedDimText(line.c_str());
+    }
+    if (!status.empty()) settingsAuditedDimText(status.c_str());
+
+    // Per-model overrides: OMP's model selectors; the most specific one wins.
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Per-model overrides");
+    settingsAuditLastText("Per-model overrides");
+    helpMarker("Thresholds for particular models: provider/model-id, or provider/prefix* for a "
+               "family (e.g. openai/gpt-5*). The most specific match wins over the threshold "
+               "above. Saved to config.json agent.compaction.model_thresholds.");
+    int removeAt = -1;
+    if (cfg.overrides.empty()) {
+        dimText("None: every model uses the threshold above.");
+    } else if (ImGui::BeginTable("##comp_overrides", 3,
+                                 ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
+        ImGui::TableSetupColumn("model", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("tokens", ImGuiTableColumnFlags_WidthFixed, 130.0f * sc);
+        ImGui::TableSetupColumn("remove", ImGuiTableColumnFlags_WidthFixed, 80.0f * sc);
+        for (int i = 0; i < (int)cfg.overrides.size(); ++i) {
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(cfg.overrides[i].first.c_str());
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(compactionTokensLabel(cfg.overrides[i].second).c_str());
+            ImGui::TableNextColumn();
+            if (ui::kit::secondaryButton("Remove", true, nullptr, ImVec2(-1, 0))) removeAt = i;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (removeAt >= 0) {
+        cfg.overrides.erase(cfg.overrides.begin() + removeAt);
+        save();
+    }
+    const std::string current = provider.empty() || model.empty()
+                                    ? std::string("anthropic/claude-opus-*")
+                                    : provider + "/" + model;
+    if (ImGui::BeginTable("##comp_override_add", 3,
+                          ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
+        ImGui::TableSetupColumn("model", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("tokens", ImGuiTableColumnFlags_WidthFixed, 130.0f * sc);
+        ImGui::TableSetupColumn("add", ImGuiTableColumnFlags_WidthFixed, 80.0f * sc);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##comp_override_sel", current.c_str(), selector, sizeof selector);
+        ImGui::TableNextColumn();
+        ui::kit::fieldInt("comp_override_k", "", &overrideK,
+                          ui::kit::FieldOpts().withUnit("K").withRange(10, 10000)
+                              .withTip("Thousands of tokens, 10 to 10000."));
+        ImGui::TableNextColumn();
+        const bool full = cfg.overrides.size() >= ui::compaction::kMaxOverrides;
+        if (ui::kit::secondaryButton("Add", !full, "At most 64 overrides", ImVec2(-1, 0))) {
+            std::string key = selector[0] ? std::string(selector) : current;
+            const size_t first = key.find_first_not_of(" \t");
+            key = first == std::string::npos ? std::string()
+                                             : key.substr(first, key.find_last_not_of(" \t") - first + 1);
+            if (!ui::compaction::validSelector(key)) {
+                issue = "Use provider/model-id, or provider/prefix* with * only at the end.";
+            } else {
+                issue.clear();
+                const int64_t tokens = (int64_t)overrideK * 1000;
+                bool replaced = false;
+                for (auto& o : cfg.overrides)
+                    if (o.first == key) { o.second = tokens; replaced = true; }
+                if (!replaced) cfg.overrides.emplace_back(key, tokens);
+                selector[0] = '\0';
+                save();
+            }
+        }
+        ImGui::EndTable();
+    }
+    if (!issue.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::Palette::toU32(ui::palette.statusWarn));
+        ImGui::TextWrapped("%s", issue.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+
 // Settings → AI → Context: the compaction method. Chudware owns the choice: it is persisted to
 // config.json agent.compaction_strategy and drives OMP's compaction.enabled and
 // compaction.methodOrder for every agent session (applied live through
@@ -5105,6 +5320,7 @@ static void drawCompactionSection(AppState& st, float sc) {
         else if (!meta || !meta->visionKnown)
             settingsAuditedDimText("Snapcompact requires image input; model capability is unknown.");
     }
+    drawCompactionThreshold(st, sc);
     settingsSectionHeader("Active agent session");
     const auto* link = ui::ompSessionLink(st.activeConvId());
     if (!link || !link->runtimeLive)

@@ -73,6 +73,12 @@ def actor_argv(actor, access, command):
     limit = memory_limit()
     if limit:
         env["CHUDWARE_MEMORY_LIMIT_BYTES"] = limit
+    # A simulation job solves on its own in-process engine (services/sim/jobs.py), so its
+    # progress hook is in the solving process; without this it reached the daemon and
+    # failed at once. Only that choice passes, and only towards the private engine,
+    # which sees no more than this sandbox does.
+    if os.environ.get("CHUDWARE_ENGINE_DAEMON") == "0":
+        env["CHUDWARE_ENGINE_DAEMON"] = "0"
     if os.environ.get("CHUDWARE_ACTOR_SANDBOX") == "1":
         # A nested OMP child reaches its parent worker's extension bridge beneath /actor.
         env.update(bridge_environment())

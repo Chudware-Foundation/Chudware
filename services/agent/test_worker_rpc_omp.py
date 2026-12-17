@@ -827,7 +827,11 @@ def test_persisted_loads_are_revalidated_for_scope_role_policy_and_registry(
 
 
 
-def test_persistent_reuse_keeps_original_history_and_maps_settlement(online_lane):
+def test_persistent_reuse_keeps_original_history_and_maps_settlement(online_lane, monkeypatch):
+    from services.agent import compaction_threshold
+
+    # No recorded catalog windows: only the Anthropic default joins the global fallback.
+    monkeypatch.setattr(compaction_threshold, "load_windows", lambda: {})
     emitted: list[dict] = []
     history = [
         {"role": "user", "text": "Earlier question"},
@@ -894,6 +898,10 @@ def test_persistent_reuse_keeps_original_history_and_maps_settlement(online_lane
             "supersedeReads": True,
             "dropUseless": True,
             "keepRecentTokens": 20000,
+            # Settings > AI > Compaction defaults: 400k for Anthropic models, 250k otherwise.
+            "thresholdTokens": 250000,
+            "modelThresholdsEnabled": True,
+            "modelThresholds": {"anthropic/*": "f400000"},
         },
     }
     assert online_lane.host.turns[0]["attachments"] == [

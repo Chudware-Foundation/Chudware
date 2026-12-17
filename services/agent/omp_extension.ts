@@ -170,7 +170,10 @@ function toolLoadNames(value: unknown): string[] {
       value.some(name => typeof name !== "string" || !name || name.length > 256)) invalid();
   return [...new Set(value as string[])];
 }
-const COMPACTION_KEYS = ["enabled", "methodOrder", "supersedeReads", "dropUseless", "keepRecentTokens"] as const;
+const COMPACTION_KEYS = ["enabled", "methodOrder", "supersedeReads", "dropUseless", "keepRecentTokens",
+  "thresholdTokens", "modelThresholds", "modelThresholdsEnabled"] as const;
+/** The auto-compaction thresholds: absent from an OMP without them, refused there when asked for. */
+const OPTIONAL_COMPACTION_KEYS: ReadonlySet<string> = new Set(["thresholdTokens", "modelThresholds", "modelThresholdsEnabled"]);
 
 type ConfigOption = { value: string; label: string; description?: string };
 
@@ -521,16 +524,20 @@ async function control(pi: ExtensionAPI, ctx: ExtensionContext, settings: Extens
     case "settings_get":
     case "settings_set": {
       keysOnly(args, operation === "settings_set" ? ["compaction"] : []);
-      const handles = COMPACTION_KEYS.map(key => {
+      const handles = COMPACTION_KEYS.flatMap(key => {
         const handle = lookup(`compaction.${key}`);
-        if (!handle) unsupported();
-        return [key, handle] as const;
+        if (!handle) {
+          if (OPTIONAL_COMPACTION_KEYS.has(key)) return [];
+          unsupported();
+        }
+        return [[key, handle!] as const];
       });
       if (operation === "settings_set") {
         const value = args.compaction;
         if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
         const policy = value as Record<string, unknown>;
         keysOnly(policy, [...COMPACTION_KEYS]);
+        if (Object.keys(policy).some(key => !handles.some(([known]) => known === key))) unsupported();
         if (policy.methodOrder !== undefined &&
             (!Array.isArray(policy.methodOrder) || policy.methodOrder.length !== 1 ||
              !["snapcompact", "shake", "soft", "remote", "handoff"].includes(policy.methodOrder[0]))) invalid();
@@ -789,6 +796,34 @@ export default async function cadExtension(pi: ExtensionAPI) {
   // when Eval's schema and the system prompt are unchanged. Keep the provider
   // description independent of that changing roster; enabled tools announce
   // their names and `<name> --help` usage in the enable_tools result instead.
+  // A resumed conversation can reference an image whose file is gone (deleted, or
+  // lost with a runtime before scoped stores were persistent). OMP then leaves its
+  // `blob:sha256:` reference in place of the base64 data, which a provider rejects and
+  // which would end the conversation. Send the model a note in that image's place.
+  pi.on("context", event => {
+    let changed = false;
+    const replace = (content: unknown): unknown => {
+      if (!Array.isArray(content)) return content;
+      let local = false;
+      const next = content.map(part => {
+        if (!part || typeof part !== "object") return part;
+        const item = part as Record<string, unknown>;
+        if (item.type !== "image" || typeof item.data !== "string" || !item.data.startsWith(IMAGE_BLOB_PREFIX))
+          return part;
+        local = true;
+        return { type: "text", text: "[An image was here; it is no longer available.]" };
+      });
+      if (!local) return content;
+      changed = true;
+      return next;
+    };
+    const messages = event.messages.map(message => {
+      const content = (message as { content?: unknown }).content;
+      const next = replace(content);
+      return next === content ? message : { ...message, content: next } as typeof message;
+    });
+    return changed ? { messages } : undefined;
+  });
   pi.on("before_provider_request", event => {
     const payload = event.payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;

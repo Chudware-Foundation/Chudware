@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
+import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -335,3 +339,37 @@ def test_cell_refusal_adapter_preserves_only_failed_typed_responses():
                 session_cmds.SessionCommandUnavailable("context added", code=code)
             ) == refusal
     assert worker_rpc._cell_refusal({"ok": False, "code": "not_found"}) is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux-only")
+def test_detached_child_outlives_the_thread_that_started_it():
+    # bubblewrap's --die-with-parent is PR_SET_PDEATHSIG, delivered when the forking THREAD
+    # exits: a sim job started from a tool call's thread died once the call handed off.
+    child_code = ("import ctypes, signal, time\n"
+                  "ctypes.CDLL(None).prctl(1, signal.SIGKILL)\n"
+                  "print('ready', flush=True)\n"
+                  "time.sleep(60)\n")
+    box = []
+
+    def start():
+        proc = rc.popen_detached([sys.executable, "-c", child_code],
+                                              stdout=subprocess.PIPE, text=True)
+        assert proc.stdout.readline().strip() == "ready"
+        box.append(proc)
+
+    caller = threading.Thread(target=start)
+    caller.start()
+    caller.join(30)
+    proc = box[0]
+    try:
+        time.sleep(0.5)
+        assert proc.poll() is None, "the detached child died with its calling thread"
+    finally:
+        proc.kill()
+        proc.wait(5)
+        proc.stdout.close()
+
+
+def test_detached_spawn_reports_launch_errors_to_the_caller():
+    with pytest.raises(FileNotFoundError):
+        rc.popen_detached(["/nonexistent/chudware-no-such-binary"])

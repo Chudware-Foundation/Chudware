@@ -78,9 +78,11 @@
       <li><strong>Your files persist</strong>
         <span>Your workspace is saved on the server and kept until you delete it; the same
         browser reopens it next time, and <em>Open in another browser</em> moves it to another
-        one. There is no total time limit: after 15 minutes without activity (yours or the AI
-        assistant's) the workspace goes to sleep and resuming starts it again with your files
-        and chats. Download a copy of anything important anyway.</span></li>
+        one. There is no total time limit. After 15 minutes without activity the workspace goes
+        to sleep, but an AI assistant that is still working keeps it awake (for up to 4 hours
+        after your last input); you get a warning a few minutes before it sleeps. Resuming
+        starts it again with your files and chats. Download a copy of anything important
+        anyway.</span></li>
       <li><strong>Running limits</strong>
         <span>Up to <span id="max-sessions">3</span> people at a time, and each saved workspace is
         capped at 1 GiB. A workspace over the cap is put to sleep, not deleted.</span></li>
@@ -91,8 +93,10 @@
         <span id="ai" class="status"></span></li>
       <li><strong>Privacy</strong>
         <span>No account is needed. A cookie (kept for a year) identifies your workspace in this
-        browser only: clearing cookies or using another browser starts a new, empty one, and the
-        old one cannot be recovered. Your IP address, timestamps and per-session request counts
+        browser. To continue in another browser or device, use <em>Open in another browser</em>
+        on this page: it gives a private link, valid 24 hours, that moves the workspace there.
+        Without that link, clearing cookies or opening the demo in another browser starts a new,
+        empty workspace. Your IP address, timestamps and per-session request counts
         are logged for abuse prevention; your files and prompts are not logged. Use
         <em>Delete my saved files</em> above to erase your workspace.</span></li>
     </ul>

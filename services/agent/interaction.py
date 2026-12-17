@@ -858,6 +858,37 @@ def ask_user_bad_arguments_error() -> dict:
     }
 
 
+_BUG_REPORT = re.compile(r"bug[\s_-]?reports?|submit_bug_report")
+_FILING = re.compile(r"github|\bfil(e|ed|es|ing)\b|public|submit|upload|send|post")
+_GITHUB_ISSUE = re.compile(r"github.{0,40}\b(issue|bug)s?\b|\b(issue|bug)s?\b.{0,40}github")
+
+
+def bug_report_filing_refusal(questions: Iterable[dict[str, Any]]) -> dict | None:
+    """Refuse a batch that asks the user whether or where to file bug reports.
+
+    Live 2026-12-17 (web demo): the agent stopped on "Should I file them with
+    submit_bug_report, and publicly on GitHub?" for 24 minutes, where filing on
+    GitHub is not even possible. submit_bug_report settles that itself: it saves
+    locally when filing is unavailable or already decided, and asks the user only
+    when filing is possible and undecided.
+    """
+    for q in questions:
+        text = str(q.get("prompt") or "").lower()
+        if (_BUG_REPORT.search(text) and _FILING.search(text)) or _GITHUB_ISSUE.search(text):
+            return {
+                "ok": False,
+                "status": "bad_arguments",
+                "error": (
+                    "Do not ask the user about filing bug reports. Call submit_bug_report "
+                    "directly, after your other work: it always saves the report locally, "
+                    "files it on GitHub only where that is possible and allowed, and asks "
+                    "the user itself only when the choice is still open. Remove that "
+                    "question; ask only what the work itself needs, or nothing."
+                ),
+            }
+    return None
+
+
 def make_batch(questions: Iterable, **kw) -> QuestionBatch:
     qs = [q if isinstance(q, Question) else Question.from_dict(q) for q in questions]
     return QuestionBatch(questions=qs, **kw)

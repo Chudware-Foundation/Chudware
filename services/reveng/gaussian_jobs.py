@@ -297,7 +297,7 @@ def start(session_id: str, mode: str = "environment", live: bool = False,
                 if _rc.in_cell():
                     env["CHUDWARE_CELL"] = "1"
                 with (work / "supervisor.log").open("ab") as log:
-                    child = subprocess.Popen(
+                    child = _rc.popen_detached(
                         _rc.sandbox_argv([*_module_command("services.reveng.gaussian_jobs"),
                                          "--session-dir", str(root), "--run-id", run_id]),
                         cwd="/work" if _rc.in_cell() else Path(__file__).resolve().parents[2],

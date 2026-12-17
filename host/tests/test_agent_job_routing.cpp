@@ -683,6 +683,28 @@ void testCellProtocolAdmission() {
 
 }  // namespace
 
+// After a re-attach hostd replays the events after the last turn_seq the job saw; any overlap
+// (or a cell broadcast repeating the turn socket's copy) must not render twice.
+void testReattachReplayIsDeduplicated() {
+    auto job = std::make_shared<JobState>();
+    const auto delta = [&](unsigned seq, const char* text) {
+        consumeAgentJobEvent(job, {{"kind", "assistant_delta"}, {"run_id", "turn-run"},
+                                   {"text", text}, {"turn_seq", seq}},
+                             false);
+    };
+    delta(1, "a");
+    delta(2, "b");
+    delta(2, "b");  // replayed copy
+    delta(1, "a");  // stale copy
+    delta(3, "c");
+    {
+        std::lock_guard<std::mutex> lock(job->mtx);
+        check(job->lastTurnSeq == 3, "the job tracks the last turn_seq it showed");
+    }
+    std::lock_guard<std::mutex> lock(job->evMtx);
+    check(job->events.size() == 3, "replayed or repeated turn events are dropped");
+}
+
 int main() {
     testOnlineNormalRoute();
     testRunAndSessionIds();
@@ -691,6 +713,7 @@ int main() {
     testOnlineMissionRoute();
     testAdminResultMapping();
     testEventConsumption();
+    testReattachReplayIsDeduplicated();
     testConcurrentCellEventIsolation();
     testRetiredCorporateActivityRows();
     testCompactionTerminalSettlement();

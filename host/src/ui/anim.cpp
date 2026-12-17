@@ -3,6 +3,10 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_asm.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -109,7 +113,14 @@ void setLoopWakeEnabled(bool enabled) {
 
 void wakeLoop() {
     std::lock_guard<std::mutex> lk(g_wakeMutex);
+#ifdef __EMSCRIPTEN__
+    // The browser loop waits in the shell's chudwareFrameWait (app.cpp), which
+    // the GLFW port's empty event does not reach. Callers include worker threads.
+    if (g_wakeEnabled)
+        MAIN_THREAD_ASYNC_EM_ASM({ if (window.chudwareWake) window.chudwareWake(); });
+#else
     if (g_wakeEnabled) glfwPostEmptyEvent();
+#endif
 }
 
 bool consumeFrameRequest() {
