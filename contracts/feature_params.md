@@ -1208,3 +1208,12 @@ With default `continuity: "g0"`, planar boundaries produce an exact planar face.
 Nonplanar boundaries use a fitted patch. Tangency (`"g1"`) requires free edges,
 each with exactly one supporting face. Use `"g0"` for sketch curves and shared
 solid edges. Both continuity values also accept an uppercase G.
+
+## Single-loop loft sections (append-only, 2026-12-17)
+
+Amends "Solid loft sections": a region section whose sketch is one closed loop
+(one material region, no holes) is that region. Its `centroid` and `hint_index`
+are not checked, as before 2026-12-16, so saved lofts that used the template
+pick `{"centroid":[0,0],"hint_index":0}` for sections away from the origin keep
+rebuilding. An explicit `index`, and any sketch with several loops, still
+resolves and validates the pick.

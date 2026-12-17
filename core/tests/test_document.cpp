@@ -7785,6 +7785,26 @@ TEST_CASE("loft preserves the selected cross section, including inner contours")
                     sketch(40, {a, circle("e2", 4, 0, 2), circle("e3", -4, 0, 2)})};
         expected = 40 * 92 * PI;
     }
+    // Agent-built propeller blades (web demo, 2026-12-17) lofted one-loop airfoil
+    // sections with the guide's {"centroid":[0,0],"hint_index":0} pick. The loft
+    // once ignored the centroid; the files must keep rebuilding.
+    SUBCASE("one-loop sections away from the template centroid") {
+        for (double z : {0.0, 20.0, 40.0}) {
+            json s = sketch(z, json::array({circle("e1", 30, 30, 2)}));
+            s["centroid"] = {0, 0};
+            s["hint_index"] = 0;
+            sections.push_back(s);
+        }
+        expected = 40 * 4 * PI;
+    }
+    SUBCASE("a far pick in a sketch with several regions still fails") {
+        sections = {sketch(0, pair), sketch(40, pair)};
+        for (auto& s : sections) {
+            s["centroid"] = {0, 30};
+            s["hint_index"] = 0;
+        }
+        error = "outside the region nearest";
+    }
     SUBCASE("second region of each sketch") {
         sections = {sketch(0, pair), sketch(40, pair)};
         for (auto& s : sections) s["index"] = 1;
