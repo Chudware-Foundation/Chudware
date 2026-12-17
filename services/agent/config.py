@@ -1276,13 +1276,32 @@ def bug_reports_enabled(cfg: dict | None = None) -> bool:
     """Return ``agent.bug_reports`` (bool, default True).
 
     Settings → AI → Tools "Send bug reports": the agent gets the
-    ``submit_bug_report`` tool and may file a local markdown report
+    ``submit_bug_report`` tool and may file a markdown report
     (Documents/Chudware/Bug-Reports/) when it hits tool errors that look
-    like our bug. Reports never leave the machine.
+    like our bug. :func:`bug_reports_github_enabled` decides whether the
+    report is also filed on the project's GitHub issue tracker.
     """
     agent = _agent_block(cfg)
     raw = agent.get(BUG_REPORTS_KEY, DEFAULT_BUG_REPORTS)
     return bool(raw) if isinstance(raw, bool) else DEFAULT_BUG_REPORTS
+
+
+BUG_REPORTS_GITHUB_KEY = "bug_reports_github"
+
+
+def bug_reports_github_enabled(cfg: dict | None = None) -> bool:
+    """Return whether a filed bug report is also sent to GitHub issues.
+
+    ``agent.bug_reports_github`` (bool, default True); the environment
+    variable ``CHUDWARE_BUG_REPORTS_GITHUB=0`` turns it off regardless. On
+    only means "try": the upload still needs a gh login or token on this
+    machine and is skipped in offline / compliance modes and the web demo
+    (``services.agent.bugreport_github``).
+    """
+    if os.environ.get("CHUDWARE_BUG_REPORTS_GITHUB", "").strip() == "0":
+        return False
+    raw = _agent_block(cfg).get(BUG_REPORTS_GITHUB_KEY, True)
+    return raw if isinstance(raw, bool) else True
 
 
 def bugreport_floor(cfg: dict | None = None) -> frozenset:

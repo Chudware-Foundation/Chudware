@@ -1,6 +1,6 @@
 // sketch_cli — standalone CLI around chudware::sketch::solve_sketch for solving
 // and debugging sketch fixtures outside the app. Consumer: the SolidWorks-parity
-// runner corpora/sw_parity/_run_fixtures.py; any corpora/sketch/*.json fixture can
+// runner testdata/corpora/sw_parity/_run_fixtures.py; any testdata/corpora/sketch/*.json fixture can
 // also be solved directly.
 //
 // Usage:

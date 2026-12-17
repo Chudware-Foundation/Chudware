@@ -31,7 +31,7 @@ import pytest
 # ---------------------------------------------------------------------------
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_BEARING_PDF = _REPO_ROOT / "corpora" / "reveng" / "bearing_spec.pdf"
+_BEARING_PDF = _REPO_ROOT / "testdata" / "corpora" / "reveng" / "bearing_spec.pdf"
 
 # Expected ISO 6205 nominal dimensions (mm)
 _EXPECTED_OD = 52.0

@@ -1644,6 +1644,12 @@ void drawDrawingSheet(AppState& st) {
         tab.drawingDoc["sheets"].is_array() && !tab.drawingDoc["sheets"].empty() &&
         tab.drawingDoc["sheets"][0].is_object())
         sheet = &tab.drawingDoc["sheets"][0];
+    if (!sheet && tab.drawFetching) {
+        sheetPlaceholder(clear, "drw_projecting", "Projecting views\xE2\x80\xA6",
+                         "The sheet appears as soon as its views are projected from the part.",
+                         nullptr, false);
+        return;
+    }
     if (!sheet) {
         if (sheetPlaceholder(clear, "drw_nosheet", "This drawing has no sheet",
                              "The engine returned no sheet for this drawing. Rebuild re-fetches it "

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   The repository currently tracks no symlinks (mode 120000): Python packages and fixture
-  corpora are referenced by their canonical services/... and corpora/... paths, so a default
+  corpora are referenced by their canonical services/... and testdata/corpora/... paths, so a default
   Windows checkout needs no junction setup and this script reports "nothing to do".
   CI and scripts/build_windows.ps1 still run it as a guard: should a tracked symlink ever be
   reintroduced, a checkout with core.symlinks=false would materialize it as a small TEXT

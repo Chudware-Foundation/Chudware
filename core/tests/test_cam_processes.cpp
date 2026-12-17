@@ -16,7 +16,7 @@
 #include "cam/turn/process.h"
 
 #ifndef CHUDWARE_MFG_FIXTURES
-#define CHUDWARE_MFG_FIXTURES "fixtures/mfg"
+#define CHUDWARE_MFG_FIXTURES "testdata/fixtures/mfg"
 #endif
 
 using namespace chudware::cam;

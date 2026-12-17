@@ -27,7 +27,7 @@ from services.manufacturing.slicer.sidecar import (
 )
 
 
-FAKE_SLICER = Path(__file__).resolve().parents[3] / "fixtures/mfg/print/fake_slicer.py"
+FAKE_SLICER = Path(__file__).resolve().parents[3] / "testdata/fixtures/mfg/print/fake_slicer.py"
 
 
 def _request(tmp_path: Path) -> SliceRequest:

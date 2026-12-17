@@ -113,7 +113,7 @@ TEST_CASE("all Grbl machine states and substates map onto canonical DeviceState 
 }
 
 TEST_CASE("unordered status golden covers every optional Grbl 1.1 field") {
-  const auto lines = readLines("fixtures/mfg/gateway/grbl/unordered_full_status.txt");
+  const auto lines = readLines("testdata/fixtures/mfg/gateway/grbl/unordered_full_status.txt");
   REQUIRE(lines.size() == 1);
   const auto parsed = parseStatusReport(lines.front());
   CAPTURE(parsed.reason);
@@ -336,7 +336,7 @@ TEST_CASE("every Grbl 1.1 dollar setting id has metadata and parses") {
 }
 
 TEST_CASE("welcome to status to ok transcript replays from golden fixture") {
-  const auto lines = readLines("fixtures/mfg/gateway/grbl/welcome_status_ok.txt");
+  const auto lines = readLines("testdata/fixtures/mfg/gateway/grbl/welcome_status_ok.txt");
   REQUIRE(lines.size() == 3);
 
   const auto welcome = parsePushMessage(lines[0]);
