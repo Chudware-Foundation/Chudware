@@ -7,6 +7,7 @@ Covers the failure modes the default flip exposes to every session:
   (c) engine load FAILURE: clients get engine_failed, daemon still drains
   (d) multi-MB payloads cross the socket intact (both directions)
   (e) rapid connect/disconnect churn: no fd leak, clients table drains
+  (f) a Windows user folder whose name is not ASCII
 
 Each test uses a scratch CHUDWARE_INSTANCE_KEY (its own daemon) so a live dev/
 installed daemon is never touched. Skips when no chudware-hostd is built
@@ -439,3 +440,23 @@ def test_rapid_connect_churn_no_fd_leak(scratch_daemon):
     assert a.call("daemon_status").get("clients") == 1, "clients table must drain"
     assert fds() <= baseline + 3, f"fd leak: baseline={baseline} now={fds()}"
     a.close()
+
+
+# ------------------------------------------------------- (f) non-ASCII Windows user folder
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ANSI code pages are Windows-only")
+@pytest.mark.parametrize("user", ["J\u00fcrgen", "\u5c71\u7530", "\u0141ukasz \u0418\u0432\u0430\u043d"],
+                         ids=["cp1252", "cjk", "mixed"])
+def test_daemon_runs_under_a_non_ascii_profile(scratch_daemon, monkeypatch, tmp_path, user):
+    appdata = tmp_path / user / "Roaming"
+    monkeypatch.setenv("APPDATA", str(appdata))
+    c = DaemonClient()
+    c.connect()
+    pid = _pid(c)
+    scratch_daemon.append(pid)
+    assert c.call("ping").get("ok") is True
+    state = appdata / "Chudware"
+    assert [p.read_text().strip() for p in state.glob("hostd-*.pid")] == [str(pid)]
+    assert list((state / "logs").glob("hostd.log*")), sorted(p.name for p in state.iterdir())
+    c.close()

@@ -863,6 +863,20 @@ set_target_properties(test_agent_auth PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_auth COMMAND test_agent_auth)
 
+# Non-ASCII file and user-folder names through code that takes plain-string paths.
+add_executable(test_unicode_paths
+  tests/test_unicode_paths.cpp)
+target_include_directories(test_unicode_paths PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_unicode_paths PRIVATE chudware_agent chudware_aicm)
+if(WIN32)
+  target_sources(test_unicode_paths PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_discovery_win.cpp)
+  target_link_libraries(test_unicode_paths PRIVATE advapi32)
+endif()
+set_target_properties(test_unicode_paths PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME unicode_paths COMMAND test_unicode_paths)
+
 # Credentials in config.json (util/config_secrets.cpp). The same binary reveals or seals a
 # file for services/agent/test_config_secrets.py, which checks the Python twin against it.
 add_executable(test_config_secrets
@@ -2879,6 +2893,15 @@ if(TARGET chudware-shape-build-worker)
     endif()
   endforeach()
 endif()
+
+# Windows: UTF-8 as the code page of every program defined above.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareUtf8Manifest.cmake)
+if(CHUDWARE_WITH_OCCT AND CHUDWARE_WITH_POLYMESH)
+  chudware_apply_utf8_manifest(polymesh)
+else()
+  chudware_apply_utf8_manifest()
+endif()
+chudware_add_utf8_manifest_test(utf8_manifest chudware-hostd chudware-shape-build-worker polymesh)
 
 # Label registered tests and expose suite-specific build targets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)

@@ -187,6 +187,11 @@ qualification of an installed release.
   otherwise fails every agent turn with `UnicodeDecodeError: 'charmap' codec`. The host
   and hostd also start Python workers with `PYTHONUTF8=1`, so subprocess text pipes and
   the Python children those workers start use UTF-8 as well.
+- **Code page.** Every Chudware executable, tests included, embeds
+  `cmake/chudware.utf8.manifest`, which makes UTF-8 the process code page on Windows 10
+  1903 and later. UTF-8 strings therefore work in `fopen`, `std::ifstream`,
+  `std::filesystem::path`, `getenv` and Win32 `A` calls. `libchudware.dll` uses the code page
+  of the program that loads it, so load it only from a program that has the manifest.
 - **glad** lives at `extern/glad` (vendored, compiled directly into the target).
 
 ## 5. Python runtime and tests
