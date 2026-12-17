@@ -62,6 +62,7 @@
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
 #include <BRepGProp.hxx>
+#include <OSD_Parallel.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>  // hole world_points: does the bore axis hit the face?
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -139,6 +140,7 @@
 #include "geom/sheetmetal.h"
 #include "geom/weldment.h"
 #include "geom/surfacing.h"
+#include "util/thread_pool.h"  // in_forked_child: body volume and area integrate concurrently
 #include "geom/curves.h"
 #include "geom/thread.h"
 #include "geom/text.h"
@@ -11444,20 +11446,34 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             if (bsit != body_stats_cache.end()) {
                 std::tie(vol, area, nf, ne) = bsit->second;  // shared geometry — reuse
             } else {
-                if (!is_surface) {
-                    GProp_GProps gp;
-                    // Prefer triangulation written by tessellate_body just above:
-                    // ~3× faster than exact Gauss VolumeProperties on meshed solids.
-                    // Falls back to exact geometry
-                    // when no triangulation is attached. Relative error ≪ 0.1% —
-                    // display/stats only; mass eval still uses exact VolumeProperties.
-                    BRepGProp::VolumeProperties(shape, gp,
-                                                /*OnlyClosed=*/Standard_False,
-                                                /*SkipShared=*/Standard_False,
-                                                /*UseTriangulation=*/Standard_True);
-                    vol = gp.Mass();
-                }
-                area = ::geom::shape_area(shape);
+                // Volume and area each walk every triangle of the body (about 0.7 s apiece
+                // on a 1,600-face filleted plate); they only read the shape, so they run
+                // side by side. Same calls as before, so the figures are unchanged.
+                std::exception_ptr stat_error[2];
+                OSD_Parallel::For(0, 2, [&](int which) {
+                    try {
+                        if (which == 0) {
+                            if (is_surface) return;
+                            GProp_GProps gp;
+                            // Prefer triangulation written by tessellate_body just above:
+                            // ~3× faster than exact Gauss VolumeProperties on meshed solids.
+                            // Falls back to exact geometry
+                            // when no triangulation is attached. Relative error ≪ 0.1% —
+                            // display/stats only; mass eval still uses exact VolumeProperties.
+                            BRepGProp::VolumeProperties(shape, gp,
+                                                        /*OnlyClosed=*/Standard_False,
+                                                        /*SkipShared=*/Standard_False,
+                                                        /*UseTriangulation=*/Standard_True);
+                            vol = gp.Mass();
+                        } else {
+                            area = ::geom::shape_area(shape);
+                        }
+                    } catch (...) {
+                        stat_error[which] = std::current_exception();
+                    }
+                }, is_surface || chudware::pool::in_forked_child());
+                for (const std::exception_ptr& e : stat_error)
+                    if (e) std::rethrow_exception(e);
                 nf = ::geom::shape_face_count(shape);
                 ne = ::geom::shape_edge_count(shape);
                 body_stats_cache.emplace(bkey, std::make_tuple(vol, area, nf, ne));
