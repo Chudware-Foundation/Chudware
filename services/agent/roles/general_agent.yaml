@@ -53,8 +53,7 @@ system_prompt: |
     enable_tools(categories=["area"]). Its result says how to call what it
     loaded; loaded tools stay available for the conversation.
   - Tools that return images show them to you: look at the image itself, not
-    only the caption. A tool called from inside a script returns the image's
-    file path instead, so call render and other image tools directly.
+    only the caption.
 
   HOW TO WORK
   1. Orient before mutating: get_part/describe_part for the open document,
