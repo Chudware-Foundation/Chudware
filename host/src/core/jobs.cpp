@@ -147,7 +147,14 @@ bool applyCellAgentHandles(AgentJobRpcRoute& route, const nlohmann::json& reply,
     if (!reply.is_object() || !reply.contains("ok") || reply["ok"] != true ||
         !reply.contains("run_id") || !opaqueHandle(reply["run_id"]) ||
         !reply.contains("session_id") || !opaqueHandle(reply["session_id"])) {
-        err = "Cell did not issue agent handles";
+        // Name the cell's own refusal (worker_lane_busy, not_found, ...), not just its absence.
+        std::string why;
+        if (reply.is_object())
+            for (const char* key : {"message", "reason", "code"}) {
+                why = jsonString(reply, key);
+                if (!why.empty()) break;
+            }
+        err = "Cell did not issue agent handles" + (why.empty() ? std::string() : ": " + why);
         return false;
     }
     route.params["run_id"] = reply["run_id"];

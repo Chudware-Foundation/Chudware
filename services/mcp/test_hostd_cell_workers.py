@@ -939,8 +939,15 @@ def test_actual_cell_revoke_streams_stop_and_preserves_other_actor(actual_cell_d
                    "session_handoff", "agent_handles_new"):
         denied = b_control.call(method, {"session_id": a_handles["session_id"]})
         assert denied.get("error", {}).get("code") == "not_found", (method, denied)
+        if method == "agent_handles_new":
+            continue
         unknown = b_control.call(method, {"session_id": "absent-session"})
         assert unknown.get("error", {}).get("code") == "worker_lane_busy", (method, unknown)
+    # Handles come from the actor's on-disk registry on the general lane: a turn holding the
+    # actor's agent worker (or an abandoned one still being stopped) must not refuse new turns.
+    minted = b_control.call("agent_handles_new")
+    assert minted.get("result", {}).get("ok") is True, minted
+    assert minted["result"]["run_id"] != b_handles["run_id"]
     own_busy = b_control.call("omp_session_stats", {"session_id": b_handles["session_id"]})
     assert own_busy.get("error", {}).get("code") == "worker_lane_busy", own_busy
     revoked = b_control.call("principal_revoke", {"actor_key": alice, "epoch": 1})
