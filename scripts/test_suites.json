@@ -150,6 +150,7 @@
       "export_assembly",
       "formats_registry",
       "import_roundtrip",
+      "nx_import",
       "scad",
       "scad_integration",
       "scad_process",

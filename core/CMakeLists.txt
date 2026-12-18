@@ -1943,6 +1943,10 @@ if(CHUDWARE_WITH_OCCT)
   chudware_doc_test(formats_registry chudware_util)
   set_tests_properties(formats_registry PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
+  # --- Siemens NX .prt import: detection, native lane on corpora/nx_fixtures ----
+  chudware_doc_test(nx_import chudware_util)
+  set_tests_properties(nx_import PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+
   # --- sketch3d document layer: wire chaining, sweep spine/guide from a 3D
   # free-space sketch, and the sketch3d_health/drag session RPCs. --------------
   chudware_doc_test(sketch3d_doc)
