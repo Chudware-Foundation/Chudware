@@ -1718,7 +1718,8 @@ TEST_CASE("ICCG: a thin bending blade converges through its residual climb") {
 // A thin plate's stiffness graph is nearly two-dimensional, so its Cholesky factor
 // fills far less than a solid's with the same element count. The element-count model,
 // calibrated on a solid box, refused a 128 x 128 x 4 mm frame at any useful mesh size;
-// the symbolic forecast must see the difference and stay a fraction of that model.
+// the symbolic forecast must see the difference and stay below that model: about 0.4
+// of it with CHOLMOD and 0.7 with the in-tree solver, whose update matrices count too.
 // It is consulted only where that model refuses, i.e. at sizes like these (480k tet4):
 // on small meshes its assembled-matrix terms dominate and it is the more conservative.
 TEST_CASE("direct storage forecast sees a thin plate's two-dimensional fill") {
@@ -1737,8 +1738,29 @@ TEST_CASE("direct storage forecast sees a thin plate's two-dimensional fill") {
     REQUIRE(plate_bytes > 0);
     REQUIRE(cube_bytes > 0);
     CHECK(plate_bytes * 2 < cube_bytes);
-    CHECK(plate_bytes * 2 < model);
+    CHECK(plate_bytes < model);
     CHECK(chudware::sim::fea_direct_storage_bytes({0, 1, 2, 7}, 4, 4) == 0);
+}
+
+// Bond ties and contact candidates couple nodes that share no element, and the solver
+// factors the graph with them in it. A pin-in-bore study's 4185 candidates doubled its
+// factor, so a forecast of the bare mesh admitted a solve that peaked at twice the
+// estimate. The forecast must grow with such couplings.
+TEST_CASE("direct storage forecast counts couplings outside the elements") {
+    Mesh cube;
+    add_box(cube, 14, 14, 14, 0, 0, 0, 100, 100, 100);
+    const int nodes = static_cast<int>(cube.points.size() / 3);
+    std::vector<std::array<int, 2>> pairs;
+    for (int i = 0; i < nodes / 2; i += 3) pairs.push_back({i, nodes - 1 - i});
+    const uint64_t bare = chudware::sim::fea_direct_storage_bytes(cube.tets, 4, nodes);
+    const uint64_t coupled =
+        chudware::sim::fea_direct_storage_bytes(cube.tets, 4, nodes, pairs);
+    MESSAGE("bare " << bare / 1024 << " KiB, with " << pairs.size() << " couplings "
+            << coupled / 1024 << " KiB");
+    REQUIRE(bare > 0);
+    CHECK(coupled > bare);
+    CHECK(chudware::sim::fea_direct_storage_bytes(cube.tets, 4, nodes, {{3, 3}}) == bare);
+    CHECK(chudware::sim::fea_direct_storage_bytes(cube.tets, 4, nodes, {{0, nodes}}) == 0);
 }
 
 // fea_run falls back to ICCG through this scope when the direct factorization would

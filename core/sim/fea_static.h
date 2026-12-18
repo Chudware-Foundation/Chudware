@@ -71,7 +71,13 @@ uint64_t fea_node_pairs(const std::vector<int>& elements, int nodes_per_elem,
 // Storage forecast of a direct solve on THIS mesh, from a symbolic analysis of its node
 // graph by the factorization this build runs (CHOLMOD with its METIS ordering when
 // SuiteSparse is compiled in, else the in-tree supernodal LLT): the factor that ordering
-// would fill, plus the assembled and reduced stiffness and the per-node vectors.
+// would fill, the update matrices the in-tree solver holds beside it, plus the assembled
+// and reduced stiffness and the per-node vectors.
+// `extra_pairs` are the node pairs coupled by something other than an element (bond
+// ties, contact candidates). They belong to the factored graph and can dominate its
+// fill: on a 422k tet4 pin-in-bore study, 4185 contact candidates doubled the in-tree
+// factor (0.81 GB forecast without them, 1.59 GB resident), and with its updates the
+// solve peaked at 3.35 GB against a 1.59 GB forecast.
 // Excludes the resident process. The element-count model is calibrated on a solid box
 // and so charges a thin plate or shell-like part the 3-D fill it never has; this one
 // sees the actual graph. On a 2 mm tet10 L-bracket (205k elements) the element model
@@ -79,7 +85,8 @@ uint64_t fea_node_pairs(const std::vector<int>& elements, int nodes_per_elem,
 // solve measured a 6.3 GB peak.
 // 0 when the analysis cannot run (empty or malformed mesh, allocation failure).
 uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_per_elem,
-                                  uint64_t n_nodes);
+                                  uint64_t n_nodes,
+                                  const std::vector<std::array<int, 2>>& extra_pairs = {});
 
 struct FeaLinearSolveStep {
     int iterations = 0;
