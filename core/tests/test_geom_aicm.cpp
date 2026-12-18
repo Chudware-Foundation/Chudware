@@ -32,11 +32,13 @@
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
 #include "geom/aicm.h"
 #include "geom/features.h"
 #include "geom/tessellate.h"
+#include "util/thread_pool.h"
 #include "aicm_loader.h"  // host loader (host/src/render on the include path)
 
 namespace {
@@ -102,6 +104,30 @@ void bbox(const render::BodyMesh& b, double lo[3], double hi[3]) {
 }
 
 }  // namespace
+
+TEST_CASE("single-worker and part-parallel meshing preserve display geometry") {
+    auto& pool = chudware::pool::shared();
+    struct Restore {
+        int workers;
+        ~Restore() { chudware::pool::shared().set_max_workers(workers); }
+    } restore{pool.max_workers()};
+    const auto mesh = [](bool curved) {
+        const float color[3] = {0.6f, 0.7f, 0.8f};
+        const TopoDS_Shape shape = curved ? BRepPrimAPI_MakeCylinder(5, 10).Shape()
+                                          : geom::make_box(20, 10, 6);
+        return aicm::write_aicm({geom::tessellate_body(shape, 1, "Part", color)});
+    };
+    pool.set_max_workers(1);
+    const auto flat = mesh(false), curved = mesh(true);
+    REQUIRE_FALSE(flat.empty());
+    REQUIRE_FALSE(curved.empty());
+    pool.set_max_workers(2);
+    CHECK(mesh(false) == flat);
+    CHECK(mesh(true) == curved);
+    std::vector<std::vector<uint8_t>> batch(8);
+    pool.parallel_for(8, [&](int i) { batch[i] = mesh(i % 2 != 0); });
+    for (int i = 0; i < 8; ++i) CHECK(batch[i] == (i % 2 ? curved : flat));
+}
 
 TEST_CASE("box tessellation round-trips through the host AICM loader") {
     const double DX = 20.0, DY = 10.0, DZ = 6.0;
@@ -178,6 +204,28 @@ TEST_CASE("extruded rectangle round-trips through the host AICM loader") {
     CHECK((hi[0] - lo[0]) == doctest::Approx(W).epsilon(1e-4));
     CHECK((hi[1] - lo[1]) == doctest::Approx(H).epsilon(1e-4));
     CHECK((hi[2] - lo[2]) == doctest::Approx(D).epsilon(1e-4));
+}
+
+TEST_CASE("a rigid placement detaches coordinates and leaves the shared component intact") {
+    aicm::AicmBody original;
+    original.pos = {1, 2, 3, 4, 1, 0, 0, 5, 1};
+    original.idx = {0, 1, 2};
+    original.nrm = {.36f, .48f, .8f, .48f, .36f, .8f, .8f, .48f, .36f};
+    original.edge_pts = {1, 2, 3, 4, 1, 0};
+    original.verts = {{1, {1, 2, 3}}};
+    const auto local_bytes = aicm::write_aicm({original});
+    gp_Trsf t;
+    t.SetValues(0, -1, 0, 4, 1, 0, 0, 5, 0, 0, 1, 6);
+    auto placed = original;
+    geom::transform_body_rigid(placed, t);
+    auto expected = original;
+    expected.pos = {2, 6, 9, 3, 9, 6, -1, 5, 7};
+    expected.nrm = {-.48f, .36f, .8f, -.36f, .48f, .8f, -.48f, .8f, .36f};
+    expected.edge_pts = {2, 6, 9, 3, 9, 6};
+    expected.verts = {{1, {2, 6, 9}}};
+    CHECK(placed.idx.data() == original.idx.data());
+    CHECK(aicm::write_aicm({placed}) == aicm::write_aicm({expected}));
+    CHECK(aicm::write_aicm({original}) == local_bytes);
 }
 
 TEST_CASE("write_aicm is deterministic (byte-identical on repeat)") {

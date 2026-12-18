@@ -69,6 +69,16 @@ def test_golden_parse() -> None:
     print("test_golden_parse: PASS")
 
 
+def test_packet_arrays_are_independent_and_writable() -> None:
+    packet = bytearray(_FIXTURE.read_bytes())
+    body = read_aicm(packet)["bodies"][0]
+    indices = body["idx"].copy()
+    packet.clear()
+    np.testing.assert_array_equal(body["idx"], indices)
+    for name in ("pos", "nrm", "idx", "edge_pts"):
+        assert body[name].flags.writeable
+
+
 # ---------------------------------------------------------------------------
 # Test 2: golden regenerates byte-identical
 # ---------------------------------------------------------------------------
@@ -409,6 +419,7 @@ def test_seam_edges_not_drawn() -> None:
 def main() -> None:
     print("=== engine.doc.test_aicm ===")
     test_golden_parse()
+    test_packet_arrays_are_independent_and_writable()
     test_golden_byte_stable()
     test_box_tessellation()
     test_complex_shape()

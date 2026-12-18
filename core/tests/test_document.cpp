@@ -84,6 +84,7 @@
 #include <TopAbs_ShapeEnum.hxx>
 
 #include "doc/document.h"
+#include "doc/byte_budget.h"
 #include "doc/assembly.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
@@ -96,6 +97,7 @@
 #include "geom/text.h"     // resolve_font_path (bundled-font lookup regression)
 #include "geom/dress.h"    // edge_boundary_uses (free-edge rule the dress ops share)
 #include "util/aicm_handoff.h"
+#include "util/sha256.h"
 #include "util/component_ref.h"  // relocateComponentRef (moved-project references)
 
 using json = nlohmann::json;
@@ -542,6 +544,37 @@ TEST_CASE("rollback compiles the active prefix without wiping suffix checkpoints
     CompileResult warm = compile_document(doc, env, cache.get());
     check(warm, 4);
     CHECK(warm.features_executed == 0);
+}
+
+TEST_CASE("a display packet is reused only while every encoded body still matches") {
+    using namespace chudware::doc;
+    json doc;
+    doc["features"] = json::array({
+        {{"id", "a"}, {"type", "box"}, {"name", "Block"},
+         {"length", 10.0}, {"width", 10.0}, {"height", 10.0}, {"mode", "new"}},
+        {{"id", "p"}, {"type", "point"}, {"name", "Datum"},
+         {"method", "coordinate"}, {"x", 1.0}, {"y", 2.0}, {"z", 3.0}}
+    });
+    auto cache = make_compile_cache();
+    const auto compile = [&] { return compile_document(doc, json::object(), cache.get()); };
+    const auto first = compile();
+    REQUIRE(first.ok);
+    REQUIRE_FALSE(first.aicm.empty());
+    const auto bytes = first.aicm.vec();
+    doc["features"][1]["x"] = 12.0;
+    const auto datum = compile();
+    REQUIRE(datum.ok);
+    CHECK(datum.aicm.data() == first.aicm.data());
+    doc["features"][0]["name"] = "Renamed";
+    const auto renamed = compile();
+    REQUIRE(renamed.ok);
+    CHECK(renamed.aicm == compile_document(doc, json::object()).aicm);
+    doc["features"][0]["height"] = 12.0;
+    const auto changed = compile();
+    REQUIRE(changed.ok);
+    CHECK(changed.aicm.data() != first.aicm.data());
+    CHECK(changed.aicm == compile_document(doc, json::object()).aicm);
+    CHECK(first.aicm == bytes);
 }
 
 TEST_CASE("truncated compile keeps independent mode=new solids reusable") {
@@ -1731,6 +1764,130 @@ TEST_CASE("eval_mass weighs each body with its applied material") {
     json bare = doc_eval_mass(id, 0);
     CHECK(bare["material"]["source"] == "default");
     CHECK(bare["mass_g"].get<double>() == doctest::Approx(2 * v * 7.85e-3));
+    CHECK(chudware::doc::doc_close(id));
+}
+
+TEST_CASE("measurements and analysis meshes follow the solved body through an edit and undo") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "MeasuredBlock").at("doc_id");
+    const json built = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", 10}, {"width", 20}, {"height", 30}, {"centered", false}}}}}}
+    }), false, true, true, 0, false);
+    auto check_block = [&](double length) {
+        const json box = doc_bbox(id);
+        CHECK(box.at("size")[0].get<double>() == doctest::Approx(length));
+        CHECK(doc_bbox(id) == box);
+        const json mass = doc_eval_mass(id, 0, 1.0);
+        CHECK(mass.at("mass_g").get<double>() == doctest::Approx(length * 0.6));
+        CHECK(doc_eval_mass(id, 1, 2.0).at("mass_g").get<double>() ==
+              doctest::Approx(length * 1.2));
+        CHECK(doc_eval_mass(id, 0, 1.0) == mass);
+        auto side_area = [&](int body_id, std::array<double, 3> pull) {
+            const json draft = doc_eval_draft(id, body_id, pull, 3.0);
+            double area = 0.0;
+            for (const auto& face : draft.at("faces_below_threshold"))
+                area += face.at("area_mm2").get<double>();
+            return area;
+        };
+        CHECK(side_area(0, {0, 0, 1}) == doctest::Approx(60 * (length + 20)));
+        CHECK(side_area(1, {0, 1, 0}) == doctest::Approx(40 * (length + 30)));
+    };
+    check_block(10);
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "edit_feature"}, {"id", built.at("id_map").at("$0")}, {"params", {{"length", 25}}}}
+    }), false, true, true, 0, false);
+    check_block(25);
+    doc_undo(id);
+    check_block(10);
+    CHECK(doc_close(id));
+}
+
+TEST_CASE("raw wall samples preserve the requested spacing and reject overflowing coordinates") {
+    using namespace chudware::doc;
+    json inputs = {{"vertices", {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 1, 0, 2, 0, 1, 2}},
+                   {"triangles", {0, 2, 1, 3, 4, 5}},
+                   {"points", {0, 0, 0, 0, 0, 2}},
+                   {"normals", {0, 0, -1, 0, 0, 1}},
+                   {"resolution", 2.0}};
+    const auto result = doc_mesh_wall_thickness(inputs);
+    CHECK(result.at("spacing_mm") == 2.0);
+    CHECK(result.at("n_blockers") == 6);
+    CHECK(result.at("thickness") == json::array({2.0, 2.0}));
+    inputs["vertices"][0] = 1e100;
+    CHECK_THROWS_AS(doc_mesh_wall_thickness(inputs), OpError);
+}
+
+TEST_CASE("a thickness study uses the requested spacing and follows edits") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "MeasuredWall").at("doc_id");
+    const json built = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", 16}, {"width", 12}, {"height", 2}}}}}}
+    }), false);
+    const auto first = doc_eval_thickness(id, 0, 1.0, 2.5);
+    const auto again = doc_eval_thickness(id, 1, 1.0, 2.5);
+    REQUIRE(first.at("n_sampled").get<int>() > 0);
+    CHECK(first.at("min_thickness_mm").get<double>() == doctest::Approx(2.0).epsilon(0.05));
+    CHECK(first.at("thin_regions") == again.at("thin_regions"));
+    CHECK(first.at("minimum_sample") == again.at("minimum_sample"));
+    // These requests collide when rounded to six decimals for a cache key.
+    constexpr double different = 1.0000002;
+    const auto finer = doc_eval_thickness(id, 1, different, 0);
+    CHECK(finer.at("measurement_basis").at("spacing_mm").get<double>() == different);
+    doc_apply_ops(id, -1, json::array({
+        {{"op", "edit_feature"}, {"id", built.at("id_map").at("$0")}, {"params", {{"height", 4}}}}
+    }), false);
+    const auto thicker = doc_eval_thickness(id, 1, 1.0, 2.5);
+    CHECK(thicker.at("min_thickness_mm").get<double>() == doctest::Approx(4.0).epsilon(0.05));
+    CHECK(doc_close(id));
+}
+
+TEST_CASE("field publications are bounded per document and pinned readers survive close") {
+    using namespace chudware::doc;
+    namespace handoff = chudware::aicm_handoff;
+    auto block = [] {
+        const std::string id = doc_new("part", "Overlay").at("doc_id");
+        doc_apply_ops(id, -1, json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "box"},
+                {"params", {{"length", 10}, {"width", 20}, {"height", 30}}}}}}
+        }), false);
+        return id;
+    };
+    const std::string a = block(), b = block();
+    const std::string other = doc_eval_curvature(b, 1, "mean").at("aicm_path");
+    auto draft = [&](double x) -> std::string {
+        return doc_eval_draft(a, 1, {x, 0, 1}, 3).at("aicm_path");
+    };
+    auto available = [](const std::string& uri) {
+        handoff::Mapping m;
+        std::string err;
+        if (!handoff::map(uri, m, err)) return false;
+        handoff::unmap(m);
+        return true;
+    };
+    const std::string first = draft(0);
+    handoff::Mapping pinned;
+    std::string err;
+    REQUIRE_MESSAGE(handoff::map(first, pinned, err), err);
+    const std::vector<uint8_t> original(pinned.data, pinned.data + pinned.size);
+    const std::string second = draft(1);
+    draft(2);
+    draft(3);
+    CHECK(available(first));
+    const std::string last = draft(4);
+    CHECK(available(second));
+    CHECK(available(last));
+    draft(5);
+    CHECK_FALSE(available(second));
+    CHECK(doc_close(a));
+    CHECK(std::equal(original.begin(), original.end(), pinned.data));
+    handoff::unmap(pinned);
+    CHECK_FALSE(available(first));
+    CHECK_FALSE(available(last));
+    CHECK(available(other));
+    CHECK(doc_close(b));
+    CHECK_FALSE(available(other));
 }
 
 // 1e. LIST OF EDGE QUERIES: "chamfer both ends" is naturally expressed as a LIST of two
@@ -4332,6 +4489,69 @@ TEST_CASE("C2/C3/C4: a compile-rejected batch leaves the doc and undo stacks unt
     CHECK(undone.at("tree").at("features").size() == 0);
 }
 
+TEST_CASE("large snapshots share unchanged bytes and survive arbitrary predecessor removal") {
+    using namespace chudware::doc;
+    const std::string text = std::string(8192, 'a') + "δ" + std::string(8192, 'z');
+    std::vector<std::string> expected{text, text, "β" + text, text + "Ω",
+                                      text.substr(20), text.substr(0, text.size() - 13),
+                                      text.substr(0, 8192) + "μ" + text.substr(8194)};
+    std::vector<JsonSnapshot> stack;
+    for (const auto& value : expected) {
+        stack.push_back(JsonSnapshot(value, stack.empty() ? nullptr : &stack.back()));
+        std::ostringstream out;
+        stack.back().write(out);
+        CHECK(out.str() == value);
+        CHECK(stack.back().size() == value.size());
+    }
+    const auto identity = [](const JsonSnapshot& s) -> const JsonSnapshot& { return s; };
+    // Every entry is reconstructible even if we discard the full initial edit.
+    stack.erase(stack.begin());
+    for (std::size_t i = 0; i < stack.size(); ++i) CHECK(stack[i].text() == expected[i + 1]);
+    const auto bytes = stack.back().resident_bytes(nullptr);
+    CHECK(snapshot_overflow(stack, bytes + 1024, identity) == 0);
+    CHECK(snapshot_overflow(stack, bytes - 1, identity) == stack.size());
+    stack.push_back(JsonSnapshot(std::string(8192, 'b'), &stack.back()));
+    CHECK(snapshot_overflow(stack, stack.back().resident_bytes(nullptr), identity) == stack.size() - 1);
+    stack.push_back(JsonSnapshot("small", &stack.back()));
+    CHECK(stack.back().text() == "small");
+    CHECK(stack.back().resident_bytes(nullptr) < 1024);
+}
+
+TEST_CASE("study edits retain 100 undo steps and independent cancel checkpoints") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "SharedHistory").at("doc_id");
+    const auto study = [](int load) {
+        return json{{"id", "one"}, {"name", "Example"}, {"force", load},
+                    {"notes", std::string(9200, 'x')}};
+    };
+    doc_sim_study_add(id, study(0));
+    doc_clear_history(id);
+    std::vector<std::string> checkpoints;
+    for (int i = 1; i <= 103; ++i) {
+        doc_sim_study_edit(id, "one", study(i));
+        if (i <= 34) checkpoints.push_back(doc_checkpoint(id).at("checkpoint"));
+    }
+    const auto current = [&]() { return doc_sim_study_list(id).at("studies").at(0); };
+    for (int i = 102; i >= 3; --i) {
+        doc_undo(id);
+        REQUIRE(current() == study(i));
+    }
+    CHECK_THROWS_AS(doc_undo(id), OpError);
+    for (int i = 4; i <= 103; ++i) {
+        doc_redo(id);
+        REQUIRE(current() == study(i));
+    }
+    doc_clear_history(id);
+    CHECK_THROWS_AS(doc_revert(id, checkpoints[1]), OpError);
+    doc_revert(id, checkpoints[2]);
+    CHECK(current() == study(3));
+    doc_revert(id, checkpoints.back());
+    CHECK(current() == study(34));
+    doc_undo(id);
+    CHECK(current() == study(3));
+    doc_close(id);
+}
+
 TEST_CASE("doc_revert revision guard restores only the expected committed state") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "GuardedRevert").at("doc_id");
@@ -5207,15 +5427,19 @@ TEST_CASE("assembly display reuse follows explode changes and released handoffs"
     }, path.string(), {});
     const json opened = doc_open(path.string());
     const std::string id = opened.at("doc_id");
+    std::string displayed;
     auto check_display = [&](const json& response, double x) {
         render::DocMesh mesh;
         std::string error;
         const std::string uri = response.at("tess").at("aicm_path");
-        // Producer-owned publication only: the pid-scoped handoff object, never an
-        // unscoped <tmp>/chudware_cpp_docs/<doc>_r<rev>.aicm fallback.
-        CHECK(chudware::aicm_handoff::is_shm_uri(uri));
-        CHECK(uri.find("chudware_" + id) == std::string::npos);
-        CHECK(uri.find(id + "_r") != std::string::npos);
+        // Physical names are process-scoped. Identical packets may be
+        // shared by multiple documents, including in the file fallback.
+        if (chudware::aicm_handoff::is_shm_uri(uri))
+            CHECK(uri.find("chudware_p") != std::string::npos);
+        else
+            CHECK(std::filesystem::is_regular_file(std::filesystem::u8path(uri)));
+        CHECK(uri.find(id + "_r") == std::string::npos);
+        displayed = uri;
         REQUIRE_MESSAGE(render::loadAicmFile(uri, mesh, error), error);
         REQUIRE(mesh.bodies.size() == 1);
         double lo[3], hi[3];
@@ -5231,9 +5455,15 @@ TEST_CASE("assembly display reuse follows explode changes and released handoffs"
     check_display(doc_activate(id), 50.0);
     check_display(doc_set_explode_state(id, true, 1.0), 100.0);
     check_display(doc_set_explode_state(id, false, 1.0), 0.0);
+    chudware::aicm_handoff::Mapping pinned;
+    std::string error;
+    REQUIRE_MESSAGE(chudware::aicm_handoff::map(displayed, pinned, error), error);
+    REQUIRE(pinned.size > 0);
+    const std::vector<uint8_t> original(pinned.data, pinned.data + pinned.size);
     chudware::aicm_handoff::release_doc(id);
     check_display(doc_activate(id), 0.0);
     doc_close(id);
+    CHECK(std::equal(original.begin(), original.end(), pinned.data));
     doc_close(seed);
 }
 
@@ -12547,7 +12777,7 @@ TEST_CASE("dogfood: clearance near threshold is uncertain, not definitely below"
     doc_close(id);
 }
 
-TEST_CASE("dogfood: STL metadata names facet checks and skipped B-rep round trip") {
+TEST_CASE("dogfood: STL metadata names its mesh checks; a mesh has no B-rep round trip") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "DogfoodStlStages").at("doc_id");
     doc_apply_ops(id, -1, json::array({
@@ -12558,13 +12788,84 @@ TEST_CASE("dogfood: STL metadata names facet checks and skipped B-rep round trip
         ("chudware-dogfood-stl-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()) + ".stl");
     const json result = doc_export_file(id, path.string(), "stl");
-    CHECK(result.at("validated") == false);
+    CHECK(result.at("validated") == true);
+    CHECK(result.at("bytes").is_number_unsigned());
+    CHECK(result.at("validation_stages").at("source_solid_manifold_edges").at("status") == "passed");
     CHECK(result.at("validation_stages").at("serialized_facet_collapse").at("status") == "passed");
     CHECK(result.at("validation_stages").at("source_solid_facet_incidence_and_orientation").at("status") == "passed");
-    CHECK(result.at("validation_stages").at("brep_round_trip").at("status") == "skipped");
-    CHECK(result.at("validation_skipped").get<std::string>().find("mesh") != std::string::npos);
+    CHECK(result.at("validation_stages").at("brep_round_trip").at("status") == "not_applicable");
+    CHECK_FALSE(result.contains("validation_skipped"));
     doc_close(id);
     std::filesystem::remove(path);
+}
+
+// Two exactly tangent hole features leave one edge shared by four faces. The build says so
+// on the feature that made it, and every mesh format refuses the body naming both holes,
+// while STEP keeps the exact B-rep.
+TEST_CASE("tangent bores: hole warns at build time and every mesh export refuses by feature") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "TangentBores").at("doc_id");
+    auto hole = [](const char* name, double x) {
+        return json{{"op", "add_feature"}, {"feature", {{"type", "hole"}, {"name", name},
+            {"params", {{"style", "simple"}, {"diameter", 4.0}, {"end", "through_all"},
+                        {"positions", json::array({json::array({x, 0.0})})}}},
+            {"refs", {{"face", {{"of", "face"}, {"side", "top"}}}}}}}};
+    };
+    const json built = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"}, {"params",
+            {{"length", 40.0}, {"width", 20.0}, {"height", 5.0}, {"mode", "new"}}}}}},
+        hole("BoreA", -2.0), hole("BoreB", 2.0)}), false);
+    const json& status = built.at("rebuild").at("feature_status");
+    for (const json& st : status) REQUIRE_MESSAGE(st.value("ok", false), st.dump());
+    const std::string bore_b = status.at(2).value("id", std::string());
+    bool warned = false;
+    for (const json& f : status)
+        if (f.value("id", std::string()) == bore_b && f.value("warning", json()).is_string())
+            warned = f["warning"].get<std::string>().find("non-manifold") != std::string::npos;
+    CHECK(warned);
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("chudware-tangent-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(dir);
+    for (const char* fmt : {"stl", "obj", "3mf", "ply", "glb"}) {
+        CAPTURE(fmt);
+        try {
+            doc_export_file(id, (dir / (std::string("p.") + fmt)).string(), fmt);
+            FAIL("mesh export of a non-manifold body must be refused");
+        } catch (const OpError& e) {
+            const std::string what = e.what();
+            CHECK(what.find("non-manifold") != std::string::npos);
+            CHECK(what.find("BoreA") != std::string::npos);
+            CHECK(what.find("BoreB") != std::string::npos);
+            CHECK(e.detail.at("features").size() == 2);
+        }
+    }
+    CHECK(doc_export_file(id, (dir / "p.step").string(), "step").at("validated") == true);
+    doc_close(id);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("large persisted cache members match portable SHA-256 and reject altered bytes") {
+    using namespace chudware::doc;
+    const auto path = std::filesystem::temp_directory_path() /
+        ("chudware-cache-digest-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".step+");
+    const std::string id = doc_new("part", "CacheDigest").at("doc_id");
+    doc_save(id, path.string());
+    CHECK(doc_close(id));
+    auto saved = stepplus_open(path.string());
+    std::string bytes(131073, '\0');
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<char>(i % 253);
+    stepplus_save(saved.doc, path.string(), {{"cache.aicm", bytes}});
+    auto loaded = stepplus_open(path.string());
+    std::filesystem::remove(path);
+    REQUIRE(loaded.extra.at("cache.aicm") == bytes);
+    const auto envelope = json::parse(loaded.extra.at("cache.provenance"));
+    CHECK(envelope.at("manifest").at("members").at("cache.aicm") ==
+          chudware::util::sha256_hex(bytes));
+    REQUIRE(stepplus_cache_verified(loaded.doc, loaded.extra));
+    loaded.extra.at("cache.aicm").back() ^= 1;
+    CHECK_FALSE(stepplus_cache_verified(loaded.doc, loaded.extra));
 }
 
 TEST_CASE("detached open reuses authored display cache after a unique-name change") {

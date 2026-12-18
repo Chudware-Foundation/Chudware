@@ -205,4 +205,13 @@ std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob);
 std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies,
                                          bool share_placed = false);
 
+// Keep a fingerprint of a generated or verified member instead of keeping
+// a second copy of the serialized geometry in every open part.
+struct SavedBuildMember {
+    std::size_t bytes = 0;
+    std::string sha256;
+    void remember(const std::string& data);
+    std::string read_matching(const std::string& path, const char* name) const;
+};
+
 }  // namespace chudware::doc

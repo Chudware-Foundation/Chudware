@@ -477,6 +477,56 @@ TEST_CASE("an unknown libid degrades visibly, not silently") {
 
 // --------------------------------------------------------------- op vocabulary
 
+TEST_CASE("batch IDs use the highest matching number and respect delete and rollback") {
+    json board = schema::new_board("Routing");
+    const json track = {{"op", "pcb_add_track"}, {"p1", {1, 2}}, {"p2", {3, 2}},
+                        {"net", "GND"}, {"layer", "F.Cu"}};
+    board = apply_ops(board, json::array({track, track})).at("doc");
+    board["tracks"][0]["id"] = "t0009";
+    board["tracks"][1]["id"] = "t2";
+    const json route = {{"op", "pcb_add_tracks"}, {"pts", {{1, 2}, {3, 2}, {3, 4}, {5, 4}}},
+                        {"net", "GND"}, {"layer", "F.Cu"}};
+    auto result = apply_ops(board, json::array({
+        route, track, json{{"op", "pcb_delete_track"}, {"id", "$1"}}, track}));
+    const auto& ids = result.at("id_map");
+    CHECK(ids.at("$0") == "t10");
+    CHECK(ids.at("$0#1") == "t11");
+    CHECK(ids.at("$0#2") == "t12");
+    CHECK(ids.at("$1") == "t13");
+    CHECK(ids.at("$3") == "t13");
+    CHECK(result.at("doc").at("tracks").size() == 6);
+    CHECK_THROWS(apply_ops(board, json::array({track, json{{"op", "pcb_delete_track"},
+                                                           {"id", "missing"}}})));
+    CHECK(apply_ops(board, json::array({track})).at("id_map").at("$0") == "t10");
+    board["tracks"][0]["id"] = "t99999999999999999999";
+    CHECK(schema::next_id(board, "t") == "t100000000000000000000");
+    for (const char* bad : {"t", "other999", "t9x", "t+9"}) {
+        board["tracks"][0]["id"] = bad;
+        CHECK(schema::next_id(board, "t") == "t3");
+        CHECK_FALSE(schema::validate_board(board).empty());
+    }
+}
+
+TEST_CASE("large schematic history restores every ID after local text edits") {
+    const std::string id = ecad_new("sch", "Panel").at("doc_id");
+    json ops = json::array();
+    for (int i = 0; i < 105; ++i)
+        ops.push_back({{"op", "sch_add_text"}, {"pos", {5.0, 1.5 * i}},
+                       {"text", "Label " + std::to_string(i)}});
+    const auto first = ecad_apply_ops(id, -1, ops);
+    REQUIRE(first.at("id_map").at("$104") == "tx105");
+    const auto original = first.at("tree");
+    REQUIRE(original.dump().size() > 4096);
+    for (const auto* rev : {"A", "AB", "B"})
+        ecad_apply_ops(id, -1, json::array({json{{"op", "sch_set_title_block"}, {"rev", rev}}}));
+    const auto edited = ecad_session_doc(id);
+    for (int i = 0; i < 3; ++i) ecad_undo(id);
+    CHECK(ecad_session_doc(id) == original);
+    for (int i = 0; i < 3; ++i) ecad_redo(id);
+    CHECK(ecad_session_doc(id) == edited);
+    CHECK(ecad_close(id));
+}
+
 TEST_CASE("every schematic entity can be created, edited and deleted") {
     json created = ecad_new("sch", "Vocab");
     const std::string id = created.value("doc_id", std::string());

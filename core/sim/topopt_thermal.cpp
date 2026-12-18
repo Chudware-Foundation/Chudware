@@ -1,6 +1,7 @@
 #include "sim/topopt_thermal.h"
 
 #include "sim/solver_threads.h"
+#include "sim/supernodal_llt.h"
 #include "util/resource_governor.h"
 
 #include <Eigen/SparseCholesky>
@@ -74,12 +75,66 @@ void film_matrix(const TetMesh &m, int face, double h, Eigen::Matrix4d &hs) {
 struct ThermalSystem::Factor {
 #ifdef CHUDWARE_WITH_CHOLMOD
   Eigen::CholmodSupernodalLLT<Eigen::SparseMatrix<double>, Eigen::Lower> llt;
-  static constexpr const char *kName = "cholmod_supernodal_llt";
+  const char *name() const { return "cholmod_supernodal_llt"; }
 #else
   Eigen::SimplicialLLT<Eigen::SparseMatrix<double>, Eigen::Lower> llt;
-  static constexpr const char *kName = "eigen_simplicial_llt";
+  std::unique_ptr<SupernodalLLT> fast;
+  const char *name() const {
+    return fast ? "supernodal_llt" : "eigen_simplicial_llt";
+  }
 #endif
-  bool analyzed = false;
+  int symbolic = 0;
+  long numeric = 0;
+
+  bool analyze_llt(const Eigen::SparseMatrix<double> &K) {
+    ++symbolic;
+    llt.analyzePattern(K);
+    return llt.info() == Eigen::Success;
+  }
+
+  bool analyze(const Eigen::SparseMatrix<double> &K) {
+#ifdef CHUDWARE_WITH_CHOLMOD
+    cap_solver_threads_for_host();
+#else
+    if (K.rows() >= kSupernodalMinDofs) {
+      fast = std::make_unique<SupernodalLLT>();
+      ++symbolic;
+      if (fast->analyze(K))
+        return true;
+      fast.reset();
+    }
+#endif
+    return analyze_llt(K);
+  }
+
+  bool factorize(const Eigen::SparseMatrix<double> &K) {
+#ifdef CHUDWARE_WITH_CHOLMOD
+    cap_solver_threads_for_host();
+#else
+    if (fast) {
+      ++numeric;
+      if (fast->factorize(K, governed_solver_threads()))
+        return true;
+      fast.reset();
+      if (!analyze_llt(K))
+        return false;
+    }
+#endif
+    ++numeric;
+    llt.factorize(K);
+    return llt.info() == Eigen::Success;
+  }
+
+  bool solve(const Eigen::VectorXd &b, Eigen::VectorXd &x) const {
+#ifndef CHUDWARE_WITH_CHOLMOD
+    if (fast) {
+      x = b;
+      return fast->solve_in_place(x.data());
+    }
+#endif
+    x = llt.solve(b);
+    return llt.info() == Eigen::Success;
+  }
 };
 
 ThermalSystem::ThermalSystem(std::shared_ptr<const Problem> problem)
@@ -241,16 +296,9 @@ ThermalSystem::ThermalSystem(std::shared_ptr<const Problem> problem)
     referenced_nodes_ += mesh_.node_referenced[n] ? 1 : 0;
 
   factor_ = std::make_unique<Factor>();
-  if (nf > 0) {
-#ifdef CHUDWARE_WITH_CHOLMOD
-    cap_solver_threads_for_host();
-#endif
-    factor_->llt.analyzePattern(K_);
-    if (factor_->llt.info() != Eigen::Success)
-      fail("singular_system", "symbolic analysis of the conduction operator "
-                              "failed");
-    factor_->analyzed = true;
-  }
+  if (nf > 0 && !factor_->analyze(K_))
+    fail("singular_system", "symbolic analysis of the conduction operator "
+                            "failed");
 
   density_.resize(E);
   rhs_free_.resize(nf);
@@ -300,8 +348,7 @@ void ThermalSystem::assemble(const std::atomic<bool> *cancel) {
 void ThermalSystem::factor_solve(const Eigen::VectorXd &rhs,
                                  Eigen::VectorXd &x_free, const char *what,
                                  double &relative_residual) const {
-  x_free = factor_->llt.solve(rhs);
-  if (factor_->llt.info() != Eigen::Success || !x_free.allFinite())
+  if (!factor_->solve(rhs, x_free) || !x_free.allFinite())
     fail("singular_system", std::string("conduction ") + what +
                                 " solve produced no finite "
                                 "solution");
@@ -330,12 +377,7 @@ void ThermalSystem::solve(const Eigen::VectorXd &density,
   assemble(cancel);
   check_cancel(cancel);
   if (reduction_.free_size() > 0) {
-#ifdef CHUDWARE_WITH_CHOLMOD
-    cap_solver_threads_for_host();
-#endif
-    factor_->llt.factorize(K_);
-    ++numeric_factorizations_;
-    if (factor_->llt.info() != Eigen::Success)
+    if (!factor_->factorize(K_))
       fail("singular_system",
            "conduction operator is not positive definite at this density "
            "(zero-conductance region detached from every fixed temperature "
@@ -597,12 +639,12 @@ nlohmann::json ThermalSystem::evidence() const {
   const double peak = peak_temperature_k(&peak_node);
 
   return {
-      {"solver", Factor::kName},
+      {"solver", factor_->name()},
       {"free_dofs", reduction_.free_size()},
       {"fixed_dofs", reduction_.full_size - reduction_.free_size()},
       {"pattern_nonzeros", K_.nonZeros()},
-      {"symbolic_analyses", factor_->analyzed ? 1 : 0},
-      {"numeric_factorizations", numeric_factorizations_},
+      {"symbolic_analyses", factor_->symbolic},
+      {"numeric_factorizations", factor_->numeric},
       {"relative_residual", relative_residual_},
       {"adjoint_relative_residual_max", max_adjoint_residual_},
       {"reference_temperature_k", reference_k_},

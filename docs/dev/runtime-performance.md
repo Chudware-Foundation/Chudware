@@ -1,0 +1,552 @@
+# Modeling performance and memory
+
+## Handoff for the next performance pass
+
+As of 15 December 2026, the changes are in the shared working tree. Keep
+the screenshot, agent tool, packaging and other concurrent work separate
+when reviewing the diff. The timing tables below compare specific builds
+on one development laptop. No single multiplier describes the whole app.
+
+* Start with `tools/profile_resources.py` and `tools/perf_regression.py`.
+  Use a fresh release build and keep benchmark output outside the checkout.
+  The previous native runs passed 62 selected tests on Windows and 60 on
+  Linux under WSL before the last boundary selection changes. A broader
+  repeat passed 29 and 25 tests respectively before it was stopped to
+  hand off. The final selection source and tests were compiled separately
+  with MSVC and GCC. Each passed all 23 cases and 2,545 assertions.
+  The final Linux selection comparison also matched all 753 baseline
+  results with AddressSanitizer, leak detection and UBSan enabled.
+  Rebuild the regular targets before the next integration run. Prioritize
+  the `mesh_fea`, `sim` and `topopt` suites. Native GUI checks used CEF off.
+* For large load lists, profile `deposit_mechanical_load_list` in
+  `core/sim/fea_run.cpp` with many distinct single-node forces. Each
+  selection still scans mesh coordinates and checks exterior ownership.
+  Investigate sharing work within a single validated load list. Compare
+  individual node sets, resultant forces, moments and peak memory. Include
+  interior nodes, quadratic edge nodes, zero loads and repeated node IDs.
+  This is a profiling lead. No batch optimization has been applied.
+* For cold jobs, repeat `heavy_mix` on an idle host. The caller's CPU
+  timer excludes the isolated fillet worker. A Windows job accounting
+  check showed one geometry worker and its console host per fillet, with
+  only the engine left after the call. Include child CPU when evaluating
+  changes to that path and keep the worker's crash and deadline handling.
+* Check temporary disk use as well as private commit for large undo
+  histories. See [Undo and electronics edits](#undo-and-electronics-edits).
+  Repeat on a memory-limited Linux host and on Windows with the intended
+  renderer and install layout before setting release thresholds.
+
+## Reproduce the measurements
+
+Use release builds, the same display quality, OCCT version, thread settings and
+hardware. Run each build in a fresh process. The profiler records the library path
+and digest. Keep its JSON outside the checkout. The examples use three solver
+threads and leave the machine-wide settings unchanged.
+
+```powershell
+$env:CHUDWARE_LIBCHUDWARE = (Resolve-Path build/windows-occt/bin/libchudware.dll).Path
+$env:CHUDWARE_SIM_THREADS = $env:OMP_NUM_THREADS = '3'
+$env:OPENBLAS_NUM_THREADS = '1'
+& .venv-mcp/Scripts/python.exe tools/profile_resources.py --cycles 6 --reads 8 > "$env:TEMP/chudware-resources.json"
+```
+
+```sh
+export CHUDWARE_LIBCHUDWARE="$PWD/core/build-occt-linux/bin/libchudware.so"
+export CHUDWARE_SIM_THREADS=3 OMP_NUM_THREADS=3 OPENBLAS_NUM_THREADS=1
+.venv-mcp/bin/python tools/profile_resources.py --cycles 6 --reads 8 > /tmp/chudware-resources.json
+```
+
+The script runs a private in-process engine. It builds and saves a filleted
+bolt-circle plate with a datum, verifies zero feature executions on each warm
+reopen, activates it, checks mass and bounds, alternates face selections, varies
+the draft direction, edits the datum and closes the document. For a wall study,
+run again with `--cycles 1 --reads 3 --thickness-mm 0` for automatic spacing
+or use `--thickness-mm 6.25` for a requested spacing. Two different wall
+thresholds must use the same sample set. Use `--fresh-wall-mm 0` separately
+to measure both plates immediately after modeling, before any draft study.
+For each plate, the output includes the first and repeat times, sample count,
+memory use and report and overlay hashes.
+
+Use `--pipe-flow` to profile a 10 mm diameter, 60 mm long cylinder of water
+on the Z axis. The first case runs 41 steps at 28 cells across for a larger
+memory sample. The next two run to convergence at 12 cells across, at
+Reynolds numbers 30 and 50,000. The script checks the step limit or convergence,
+pressure drop and pressure profile. Compare `report_sha256` within each platform.
+The hash excludes the engine build ID and worker count, which are recorded
+separately. `CHUDWARE_LBM_THREADS` can lower the study thread limit.
+
+For the separate history test, use `--checkpoint-bodies 1000` in a fresh
+process. The fixture has 1,000 disjoint 10 × 9 × 2 mm boxes, spaced 12 mm
+apart. The test saves twice without editing, closes the file, reopens it and
+changes the height of the last box and then the middle box to 6 mm. It checks the volumes, a
+complete checkpoint restore, no features executed on open and one per edit.
+The file stays under the same profile so the engine can verify its provenance.
+Opening a copy from an unrelated profile can require a fresh solve.
+
+Use `--live-copies 10` to open ten copies of the detailed plate and keep
+four revisions of each. The first pass changes a datum. The second changes
+body colors. The profiler reads every publication again before closing the
+documents and checks that its bytes still match. Compare distinct mesh
+bytes, shared mappings and fallback files separately from process memory.
+
+Use `--assembly-copies 8` to insert eight independent instances of one
+plate. The profiler checks the complete mesh after three activations,
+three mate solves, three rebuilds and five moves of the middle instance.
+It then explodes the assembly, collapses it, saves and reopens. It saves
+a recovery copy before the next solve, moves the part again and checks
+that the recovery copy still shows the earlier position. Compare
+the SHA-256 of each corresponding display between builds. Compare the
+two close snapshots against `initial_closed` for lingering publications.
+
+Use `--kicad-catalog` with the same installed KiCad symbol and footprint
+tables on both builds. Start a fresh process for each run. The first
+search builds the in-process index. The operating system may have already
+cached the files. Compare the per-phase SHA-256 values before comparing
+times. These cover complete replies, including the order of returned
+records and resolved definitions. Changing library versions can change
+those results. The profiler checks repeated replies within each run and
+prints counts and hashes without including library contents.
+
+* Compare first reads with first reads and repeated reads with repeated reads.
+  A warm reopen includes file and cache validation. Use
+  [perf_regression.py](../../tools/perf_regression.py) for cold modeling operations.
+* Report medians and p95. Process CPU time includes all worker threads. It can
+  exceed elapsed time. On Windows the process timer can read zero for very
+  short calls. Use the elapsed times for those. Neither measure includes a
+  separate GUI or daemon process.
+* Compare memory **after close** across cycles. A high-water mark covers the
+  whole process lifetime, including fixture creation. CPU allocators, thread
+  pools and OCCT may keep reusable pages after a document closes.
+* On Windows, compare private commit, working set and handles. On Linux, compare
+  anonymous and total resident memory, threads, file descriptors and named
+  shared-memory objects. Both platforms also report desktop fallback files.
+  When Linux private file transport is selected with `CHUDWARE_CELL_STATE`, the
+  profiler uses a temporary state directory and counts those files too.
+  GPU memory and external processes need separate measurements.
+* For each wall threshold, compare `mesh_sha256` and `report_sha256` between
+  builds. The report hash excludes the process-specific file or mapping name.
+  `memory.max_increase` shows the largest increase in bytes sampled during the
+  call at roughly 30 ms intervals, plus a final sample. A short spike can fall
+  between samples. Reading and hashing the overlay happens after measurement.
+  For each history phase, add `memory.initial` to `memory.max_increase`
+  for the same counter to get the sampled process peak.
+
+## Measured example
+
+This comparison used two local MSVC release builds on the same Windows 11
+laptop (Core i7-9750H, 32 GiB, OCCT 7.9.3, CPython 3.13.15), with the thread
+settings above. The library SHA-256 prefixes were `d89b21c517f4` and
+`670136823d2d`. Both were working builds. Other changes and concurrent work
+on the machine can affect times. Compare initial and repeated work separately
+and establish thresholds on the target system.
+
+Six open/edit/close cycles with eight reads each gave six first reads and
+42 repeat reads. Times are elapsed milliseconds, including response decoding.
+
+| Operation | Before median | After median | Before p95 | After p95 |
+|---|---:|---:|---:|---:|
+| Warm open | 187.58 | 141.29 | 208.66 | 172.69 |
+| First face query | 40.31 | 37.47 | 55.68 | 41.72 |
+| Repeated face query, alternating sides | 40.63 | 0.29 | 49.22 | 0.45 |
+| First mass calculation | 27.51 | 27.66 | 44.43 | 50.45 |
+| Repeated mass calculation | 28.20 | 0.44 | 30.70 | 0.63 |
+| Repeated document activation | 20.85 | 1.43 | 24.05 | 2.37 |
+| Repeated bounding box | 1.27 | 0.23 | 1.93 | 0.28 |
+| Draft with a new pull direction | 66.79 | 17.01 | 77.77 | 23.15 |
+| Datum edit | 37.47 | 25.94 | 40.56 | 27.95 |
+
+Process handles after close rose from 480 to 520 over the original run.
+The revised build ended every cycle at 472. Peak process commit was
+357 MiB before and 314 MiB after.
+
+For cold workloads, alternating between two private engines reduced the effect
+of build order. Twelve batches ran two samples per operation in each build
+and one warm open per build. Each batch swapped which engine ran first for
+each operation. Boolean cut medians were 198 and 197 ms. The mixed modeling
+workload went from 529 to 500 ms, with process CPU time increasing from 711 to
+766 ms. The individual fillet went from 306 to 290 ms. Small differences
+changed sign across individual runs. Recheck on an idle machine before using
+these numbers as a release threshold.
+
+### Wall thickness and printability
+
+A separate `--cycles 1 --reads 3 --thickness-mm 0` run measured automatic wall
+sampling on 242,818 vertices. The first study took 50.24 s before and 5.97 s
+after. Process CPU time fell from 106.42 s to 18.25 s. Peak sampled private
+commit **above the start of that call** fell from 632 to 47 MiB. Changing the
+threshold took 134 ms before and 45 ms after. Both report hashes and both
+overlay hashes matched between builds.
+
+The input mesh can depend on the preceding operations. The following single
+runs used `--fresh-wall-mm 0` immediately after modeling. The first plate
+is 160 × 160 × 12 mm with 24 holes of diameter 6 mm on a 140 mm pitch circle.
+The second uses the filleted plate from the open/edit workload. Both report
+and overlay hashes matched for both plates and both wall thresholds.
+
+| Plate | Samples | Elapsed s before → after | Process CPU s before → after | Extra private MiB before → after |
+|---|---:|---:|---:|---:|
+| Perforated | 123,598 | 18.53 → 1.29 | 19.81 → 1.69 | 530 → 21 |
+| Filleted | 242,818 | 51.67 → 4.75 | 102.42 → 10.72 | 593 → 50 |
+
+The printability test used three radius-10 icospheres with five subdivisions,
+centered at x = −25, 0 and 25 mm, with 61,440 triangles in total. Running
+`analyze_printability` with default settings took 8.02 and 7.93 s in the
+original process and 4.84, 3.42 and 3.39 s in the revised process. Peak
+private commit stayed near 200 MiB in both runs. The full 6,160-byte JSON
+results matched. Test the per-face grouping separately on triangle soups
+with many distinct face IDs.
+
+### Long feature history
+
+On the same machine, a single 1,000-body run compared the original build
+with `48cfeede1304`, which also includes the revised checkpoint reader.
+The memory columns are the sampled **total process private commit** during
+each operation, in MiB. The time columns are elapsed seconds.
+
+| Operation | Before MiB | After MiB | Before s | After s |
+|---|---:|---:|---:|---:|
+| Build | 1,369 | 255 | 8.67 | 4.64 |
+| Save | 1,763 | 410 | 18.28 | 11.93 |
+| Repeat save | 1,620 | 378 | 8.58 | 2.39 |
+| Warm reopen | 1,617 | 235 | 12.57 | 2.36 |
+| Edit last box | 1,409 | 252 | 0.81 | 0.70 |
+| Edit middle box | 2,259 | 290 | 4.92 | 1.02 |
+
+Editing the last box had similar latency in the two runs. The middle edit rebuilds
+more of the checkpoint tables even though it executes only one feature.
+The file size was 26.5 MiB in both runs. Each retained all 1,000 checkpoints.
+
+### Assembly edits and open documents
+
+Three Windows runs per build used `--assembly-copies 8`. These builds
+(`67ec1f40769` and `84f97e3fb45`) already include the part and IPC
+changes. The plate instances produced a 78.7 MiB display. All mesh
+hashes matched, including the reloaded final position. Times are medians
+in milliseconds. The memory columns give the **largest sampled increase**
+in process private commit among all calls of that type, in MiB.
+
+| Operation | Before ms | After ms | Before MiB | After MiB |
+|---|---:|---:|---:|---:|
+| Insert all eight | 1,904 | 1,562 | 200 | 91 |
+| Unchanged mate solve | 265 | 5.2 | 79 | <1 |
+| Unchanged rebuild | 265 | 5.4 | 79 | <1 |
+| Move one plate | 415 | 222 | 163 | 10.2 |
+| Explode | 377 | 285 | 65 | 50 |
+| Collapse | 372 | 261 | 84 | 74 |
+| Save | 2,413 | 2,383 | 182 | 181 |
+| Reopen | 827 | 794 | 158 | 158 |
+
+Each build contributed nine solves, nine rebuilds and fifteen moves.
+Each other operation ran three times. The save and reopen still handle
+the full archive. The Windows publisher can map its own large temporary
+files read-only. This reduces private memory even when the mapped pages
+still count toward the working set.
+
+The archive still contained a redundant copy of the display. In one further
+paired run (`84f97e3fb45` and `518429cac396`), moving the archive entry and
+publishing directly from its bytes cut the sampled private increase on save
+from 184 to 83 MiB and on reopen from 158 to 79 MiB. The open document keeps
+the archive for playback until a live solve replaces it. The test took a
+recovery snapshot before the first edit after reopen, moved one plate and
+saved again. Reopening the snapshot and the new file restored their two
+different mesh hashes in both builds.
+
+A separate Windows run used `--live-copies 10`. Forty live revisions
+with identical geometry went from 40 mappings (394 MiB) to one (9.84 MiB).
+Changing colors instead produced 31 distinct packets. The original held
+40 mappings. The revised build held 26 mappings (256 MiB) and six files
+(59 MiB). Deduplication checks a recent candidate, so identical geometry
+can still have more than one publication. All revisions remained readable
+until close, which released the mappings and files. Private memory in the
+color workload remained near 531 MiB. Shared payload bytes and private
+commit measure different resources.
+
+### Undo and electronics edits
+
+The following single Windows runs used the same changes, edit order and
+validation calls for each build. On a part with 12,000 circles in a
+suppressed sketch, 100 small study edits added 147.8 MiB to private
+commit before and 2.2 MiB after. Median edit time went from 27.4 to
+17.3 ms. The test undid and redid ten changes and reverted checkpoints.
+
+An extreme test replaced a 3 MiB string on each of 105 edits. Edits,
+undo, redo and cleanup took 258 and 111 seconds. Peak working set fell
+from 325 to 267 MiB. This traded RAM for disk space. Temporary journal
+storage grew from 45 to 102 MiB because the new budget includes spare
+string capacity. The test damaged one spilled entry, checked that
+restoration failed and verified that clearing history removed the files.
+
+For electronics, a batch of 1,000 route operations went from 849 to 92 ms
+and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
+845 to 29 ms. Editing 100 notes in separate requests took 6.30 s before
+and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
+The IDs, tree and validation output matched across builds.
+
+### KiCad catalog
+
+Three fresh processes per build ran `--kicad-catalog` in alternating
+order. Windows used KiCad 10.0.8 with 22,922 symbols and 15,482
+footprints. Linux under WSL2 used 10.0.9 with 22,948 symbols and
+15,486 footprints. All six reports per OS matched on every result hash.
+Numbers are median elapsed milliseconds. Each repeated text search has
+nine samples. Each other row has three.
+
+| Operation | Windows before | Windows after | Linux before | Linux after |
+|---|---:|---:|---:|---:|
+| First symbol search | 17,621 | 2,267 | 11,071 | 2,702 |
+| Repeat symbol search | 946 | 55 | 590 | 29 |
+| Resolve Device:R again after power:GND | 520 | 5 | 169 | 2 |
+| Return every symbol | 1,396 | 780 | 1,231 | 547 |
+| First footprint search | 13,183 | 2,141 | 10,643 | 825 |
+| Repeat footprint search | 178 | 63 | 235 | 121 |
+| Return every footprint | 456 | 366 | 945 | 283 |
+
+The Linux full footprint scan was sensitive to machine load, ranging
+from 445 to 1,073 ms before and 197 to 758 ms after. At the end of the
+profile, median Windows private commit fell from 168.4 to 79.8 MiB.
+Median Linux anonymous resident memory fell from 232.6 to 95.2 MiB.
+The largest symbol response still has to be materialized. The sampled
+peak during that call fell from 218 to 123 MiB on Windows and 246 to
+106 MiB on Linux.
+
+### Local communication
+
+A worker fallback test streamed a 32 MiB line through an OS pipe in
+4 KiB fragments followed by a short line and an empty line. On Windows
+the median went from 7.52 s to 0.214 s. On Linux it went from 19.20 s to
+0.412 s. This measures framing only, including the writer thread.
+Previously the input string kept capacity for 34.7 MiB and 64 MiB
+respectively. Both revised readers returned to their small inline buffer.
+
+A separate end-to-end test launched an isolated daemon, echoed 4, 16
+and 32 MiB strings and then arrays of 25,000 and 75,000 records, with
+three repetitions per size interleaved with small requests. For the
+6,513,900-byte array, Windows daemon CPU time fell from 1.63 s to
+0.72 s, and sampled peak private commit from 356 to 99 MiB. Private
+commit after the final small request fell from 110 to 29 MiB.
+Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
+exclude the test client and child services.
+
+### Internal pipe flow
+
+The CPU solver keeps one array of 19 double-precision populations per node.
+On odd steps a node gathers its incoming populations and writes its outgoing
+populations back to the same slots in the opposite direction. On even steps
+the node reads and writes its local slots. This saves 152 bytes per node,
+about 145 MiB per million nodes, before counting the boundary indices and
+other fields. The turbulent solver keeps four complete density windows.
+Comparing the last eight pressure drops for convergence needs only scalars.
+After voxelization the solver checks the active node count against the memory
+budget if it exceeds the volume estimate. It checks live pressure at solver
+checkpoints, at most once a second.
+
+Three pairs of Windows runs used `--pipe-flow` with builds `518429cac396`
+and `3fa3a59b2fa9`. Each process had the same three CPUs available, with
+other work running on the machine. The two builds alternated which ran
+first. Times are medians in seconds. The memory columns show the largest
+sampled increase in private commit in MiB. All three report hashes matched
+between builds. The laminar and turbulent cases converged at steps 3,420
+and 6,292 respectively.
+
+| Case | Elapsed before | Elapsed after | CPU before | CPU after | MiB before | MiB after |
+|---|---:|---:|---:|---:|---:|---:|
+| Dense, 41 steps | 6.49 | 4.23 | 7.69 | 5.17 | 71.6 | 42.0 |
+| Laminar | 11.02 | 9.86 | 20.13 | 12.66 | 5.7 | 3.9 |
+| Turbulent | 31.79 | 19.77 | 63.75 | 31.39 | 6.2 | 4.4 |
+
+For verification, compare both odd and even stop steps on a straight pipe,
+contraction and 90-degree bend. Include the pressure profile, mass balance,
+step count and convergence status. The native `test_sim` tests also cover
+fixed-step reference pressures, thread counts, cancellation and low memory.
+
+### Selecting faces for finite element analysis
+
+Run the release `test_fea_prepare` executable with
+`--test-case="selection: large block*" --duration=true`. Use
+`--subcase="one side"`, `"three sides"`, `"corner"` or `"all sides"` to time
+one case. The test creates a 26 mm cube with 105,456 linear tetrahedra,
+checks node and facet counts and integrates the loaded area twice.
+Doctest includes fixture construction in the reported time.
+
+To isolate selection, these measurements timed `resolve_boundary_selection`
+on the prepared mesh. Three pairs of fresh processes each ran two calls
+per case, alternating the order of the builds. Values are median elapsed
+milliseconds on one logical CPU. Linux used GCC 15.2 in WSL. The machine
+also ran other work. These times exclude meshing and solving.
+
+| Mesh | Selection | Windows before | Windows after | Linux before | Linux after |
+|---|---|---:|---:|---:|---:|
+| 105,456 tet4 | Corner | 578 | 4.3 | 340 | 6.8 |
+| 105,456 tet4 | One side | 1,542 | 16.0 | 665 | 17.5 |
+| 105,456 tet4 | Three sides | 1,879 | 42.8 | 551 | 26.5 |
+| 105,456 tet4 | All sides | 1,113 | 121.7 | 538 | 140.2 |
+| 39,304 hex8 | One side | 839 | 12.8 | 252 | 9.8 |
+| 34,992 tet10 | One side | 535 | 23.8 | 172 | 19.1 |
+
+For the single tet4 side, peak private commit on Windows fell from
+43 to 30 MiB. This includes the mesh and runtime. With 360,000 nodes,
+72 distinct whole-mesh picks and the same picks in reverse order, the
+increase **after** releasing all 144 results fell from 88 to 34 MiB of
+private commit on Windows and from 91 to 32 MiB of anonymous resident
+memory on Linux. Forcing low memory for a separate 64-call run left
+less than 1 MiB on either platform.
+
+The search filters out impossible candidates before counting owners
+by exact corner IDs. It still integrates the surviving facets in element
+order. On each platform, 753 comparisons matched the original node IDs,
+facet order, areas, weights, normals and errors. A separate comparison
+against direct distance tests found 34 missed selections in 4,200 trials
+before the grid fix and zero afterwards. A valid planar pick can now
+include a node the old grid missed when the perpendicular tolerance
+exceeded the sample radius. Check selections at the exact tolerance,
+with a large coordinate offset and with the two tolerances set independently.
+
+### Contact and topology optimization
+
+The Windows `mesher_advanced` curved-bore test with the direct LDLT solver
+took 294.16 s before and 95.81 s after. Both runs meshed 119,711 elements
+and found 35 active pairs from 974 candidates at a 0.255365 mm interface
+resolution. The revised solve converged in 11 iterations. The test keeps
+the original 270 s time limit, accuracy checks and 3 GiB refusal case.
+This measurement includes meshing. The contact factorization runs on
+one thread.
+
+The optimizer measurements below used the native physics evaluators in
+MSVC release builds without SuiteSparse. Each case used a cube with one
+millimeter cells and six tetrahedra per cell. Interior points moved by
+up to 14% of a cell per axis using `std::mt19937` seeded with 412.
+Structural tests clamped x = 0, used a 200 GPa solid with Poisson ratio 0.3
+and applied two separate loads of (1250, 0, 0) and (0, 100, −500) N to
+the opposite face. Thermal tests used a 25 °C sink, 10 W on the opposite
+face and conductivity 200 W/(m·K). Each run started with solid material.
+Subsequent evaluations used densities uniformly distributed over [0.25,
+0.95] with seeds 14, 15 and, for four evaluations, 16.
+
+Times are medians per evaluation in seconds, including gradients. Peak
+process private commit in MiB includes setup. The largest structural
+reference used the original solver with the new density filter to isolate
+solver storage. The other references used the original filter. These are
+short samples under varying machine load, so check both clocks.
+
+| Case | Elements | Evaluations | Elapsed s before → after | CPU s before → after | Peak MiB before → after |
+|---|---:|---:|---:|---:|---:|
+| Structural | 10,368 | 4 | 2.77 → 0.27 | 1.63 → 0.27 | 113 → 68 |
+| Structural | 20,250 | 3 | 8.53 → 0.99 | 5.20 → 0.81 | 199 → 142 |
+| Structural | 34,992 | 3 | 31.49 → 3.88 | 20.42 → 2.03 | 282 → 259 |
+| Thermal | 34,992 | 4 | 1.44 → 0.29 | 0.77 → 0.13 | 390 → 207 |
+| Thermal | 63,888 | 3 | 5.57 → 0.54 | 2.16 → 0.36 | 661 → 385 |
+
+Objectives and gradient components agreed within 10⁻¹¹ relative to each
+reference array's largest absolute value. Both displacement fields in the
+largest structural job and all thermal fields met the same bound. Four
+smaller cases below the direct solver crossover were within 5% of their
+original elapsed times over six alternating batches. Peak commit for these
+cases fell by 29–45%.
+
+## CPU and memory limits
+
+The automatic solver budget starts with the CPUs available to the process.
+Windows and Linux account for CPU affinity. Linux also accounts for finite
+cgroup v2 CPU quotas, including parent slices. The default uses 75% of that
+capacity, rounded down with a minimum of one worker. `CHUDWARE_SIM_THREADS`
+still sets an explicit count. The static, thermal and modal solvers cap
+`CHUDWARE_FEA_THREADS` at eight or the available CPUs minus two, whichever
+is smaller, with at least one thread.
+
+Exact bounds, camera measurements and parallel assembly tessellation use the
+shared pool. The pool creates threads as jobs arrive. It can use fewer workers when
+the OS denies a thread request, including running on the caller if none can
+start. A small FEA phase or circuit sweep limits its own parallelism. Check
+that a later job can still use the previous pool budget. Other libraries
+such as OCCT and BLAS may have their own worker threads.
+
+The default low-memory warning threshold is the smaller of 2 GiB and
+one quarter of host RAM. An explicit `CHUDWARE_HEADROOM_GB` sets the host
+threshold to half the specified headroom with a 1 GiB minimum. On Linux,
+live checks also compare each finite cgroup limit with anonymous and shared
+memory use. The threshold there is capped at one quarter of the limit.
+Reclaimable file cache alone does not trip the check. A pressure check
+can evict a cache or stop an ongoing study at its next checkpoint.
+
+* For direct LDLT contact with at least 1,024 free nodes, build the graph
+  from nonzero 3 × 3 stiffness blocks at each step. The diagonal pivots
+  remain scalar. Require positive finite pivots and a full-system relative
+  residual at most 10⁻⁸. Unsupported layouts and failed checks return to
+  Eigen's original solve and fallback path. The default solver is unchanged.
+* In optimizer builds without CHOLMOD, use the existing supernodal solver
+  from 2,048 free unknowns, with the original scalar implementation as
+  fallback. Store only the lower column chunks of temporary updates. The
+  dense kernel uses AVX2 and FMA only on supported CPUs and operating systems.
+* Reduced operators store sorted row indices and per-element column offsets.
+  Up to 255 entries in a column fit in byte offsets with one value reserved
+  for constrained degrees of freedom. Wider patterns use full indices.
+  The density filter sizes its sparse matrix before filling rows directly.
+
+## What the caches retain
+
+| Resource | Retention and invalidation |
+|---|---|
+| Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. |
+| Undo | Each stack targets 256 MiB. Local edits can share the unchanged ends of an immutable JSON snapshot with one full copy. Older mechanical entries can spill to an ephemeral journal. The latest stays in RAM. Electronics keeps at least the most recent ten entries, subject to availability. |
+| Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 256 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries. |
+| KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |
+| Local IPC | Readers scan only new bytes and release excess input capacity after consuming large frames. Ordinary buffers can keep 64 KiB. A partial line or queued replies can still require more space. The Windows worker pipe uses 64 KiB buffers. |
+| Incremental builds | Adjacent checkpoints share unchanged blocks of up to 32 entries, individual entries and tool records. Lists of references and solid order can still grow quadratically up to the 1,024-feature limit. Current writers emit one snapshot at a time. The reader decodes integer columns directly into arrays. For older files it locates the snapshot array first, then restores it once the referenced tables are available. |
+| Repeated part saves | The session retains sizes and SHA-256 fingerprints. A repeat save can read the previous STEP and B-rep from the current file while the live solve and file stamp still match. Reusing checkpoints also requires the document hash and compile cache stamp to match. Missing or changed members are generated again. Archive entries are released at the end of the save. |
+| Serialized meshes | Immutable bytes are shared by the compile cache, live document and readers. Mutation detaches shared storage. A revision keeps its publication alive until released. Equal packets can share it after a full byte comparison in the same workspace. Document, field and diagnostic mappings share up to 256 slots and the smaller of 256 MiB and 1/8 of the engine budget. Further packets use files. |
+| Linux file fallback | A repeated activation of the same live packet can reuse its private file after checking the root, ownership, permissions, size and contents. A missing or changed file needs a new publication. |
+| Analysis overlays | Each document can keep one field mesh up to 16 MiB. Up to four recent overlays remain readable during asynchronous display. A byte limit of 64 MiB or 1/32 of the engine budget, whichever is smaller, trims older entries. The latest result stays available even if larger. Closing the document releases these publications. |
+| Wall studies | Each study uses the solved geometry, body and requested spacing. The cache keeps at most six studies and uses at most the smaller of 64 MiB and 1/32 of the engine memory budget. An oversized study can still run. |
+| Face selections | Up to 64 lists of node IDs share the smaller of 32 MiB and 1/64 of the study budget. Lookup checks the mesh coordinates and face request. Low memory clears the lists on lookup. Active selections and temporary face ownership tables use additional memory. |
+| Simulation meshes | The cache uses the STEP content and meshing options. Up to 16 entries share 1/8 of the study memory budget, or 512 MiB when the budget is unknown or the governor is disabled. Capacity includes spare point and connectivity storage. A larger mesh can be used without keeping it in the cache. |
+| Static analysis | Up to eight prepared systems share 1/6 of the study budget, or 1 GiB when the budget is unknown or the governor is disabled. The mesh and factor caches trim on lookup and insertion and drop their entries under low memory. A running solve can finish using the entry it already holds. |
+| Printability | Smooth groups and cylinder detection reuse position IDs for the current build orientation. For curved walls, each search patch can also store the center and smallest measured radius of its samples. Both the box and radius tests include borderline candidates. |
+| Simulation overlays | Identical plots share a publication after byte comparison. At most 32 live shared mappings together use the smaller of 64 MiB and 1/32 of the engine budget. Further distinct results go to temporary files so earlier studies can still be displayed. |
+| Camera measurements | Each worker reuses one depth buffer for the raster and visibility passes. The main pixel arrays use 16 bytes per pixel, or 17 when processing sections. Scene data, per-face arrays and the result are additional. |
+| Preview worker | Surface samples stay in packed arrays. Closing a document clears its mesh and face data. Rasterization processes bands of pixels and reduces them into the depth and face buffers as it goes. |
+| Viewport | The active document is outside the parked limits. Up to six parked graphics entries share a 256 MiB buffer budget. Inactive, reloadable tabs have a separate 256 MiB geometry and picking buffer budget. Their mirror and path survive eviction. |
+| Loading | The reader stops preloading when two parsed results are waiting, including pending uploads. Visible and synchronous loads can proceed, falling back to the caller if a worker cannot start. Thumbnails validate the packet and skip the picking buffers and simulation fields. The renderer borrows geometry only during upload. |
+
+These are limits on the listed buffers. An open B-rep, undo history, driver
+allocations, topology maps, in-flight work, buffers pinned by readers and tabs
+without a valid reload path can add to the process total. A study can be
+displayed again after an undo. Its publication metadata and temporary files
+can live until explicit release or normal engine exit. Account separately for
+free space on the temporary volume. A RAM-backed file system such as tmpfs
+uses memory. A forced process exit can leave files behind.
+
+## Correctness checks
+
+* Open files saved by both builds. Check the number of restored checkpoints,
+  cold and warm body counts, volume, face ownership and the display mesh. Edit
+  both the last feature and one in the middle, then undo and redo. Verify the
+  number of executed features as well as the result.
+* Compare [profile_picks.py](../../tools/profile_picks.py) reports from the two
+  libraries. Include stale selectors, transformed bodies and selection after an edit.
+* Build [profile_viewport](../../tools/profile_viewport.cpp) with the native host.
+  Use `--require-memoized` and save the `--hits` CSV for both ID formats. Test
+  a real framebuffer resize, repeated hover, revision replacement and a full
+  tab cache. Run with hardware GL and software Mesa when available.
+  The Windows NVIDIA and Linux Mesa runs matched across 114,048 picks
+  after normalizing line endings in the CSV.
+* Check both numeric reports and mesh bytes for draft, curvature and thickness
+  **in sequence**. OCCT can refine the triangulation used by a later operation.
+  Wall sampling counts rejected trial subdivisions before building the final
+  mesh. The search preserves equal-distance priority and region sums use the
+  original vertex order.
+* Include overlapping concave fillets under CPU contention. The merged
+  result must be a valid closed solid containing the original body. Check
+  the requested radius, added volume and surviving face references. Keep
+  the time limit enabled.
+* Exercise publication with shared memory available, exhausted and disabled by
+  a private workspace root. Keep a mapped reader across replacement and release.
+  On constrained Linux systems a successful file-size change alone does not
+  reserve the pages for a subsequent shared-memory write.
+* Run [the simulation phase test](../../services/mcp/test_prof_phases_bridge.py)
+  with a meshing-enabled engine. It verifies that the second static solve reuses
+  the mesh and the first-mode preview matches the explicit overlay RPC.
+  Cycle through the same modes repeatedly, then through more than 32 distinct
+  modes. Reopen every result, compare the bytes and count mappings and files.
+* Run [the preview tests](../../services/mcp/test_render_resources.py) with the
+  normal NumPy settings and again with `OPENBLAS_NUM_THREADS=1`. Check depth
+  ties, section cuts, coincident edges and close-time cleanup. Compare the
+  same cameras and remove `timing_ms` before comparing view reports.

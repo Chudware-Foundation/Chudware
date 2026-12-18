@@ -34,7 +34,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include <thread>
 
 #include <Eigen/Dense>
 #include <Eigen/IterativeLinearSolvers>
@@ -49,8 +48,8 @@
 #include <omp.h>
 #endif
 
+#include "sim/solver_threads.h"
 #include "util/resource_governor.h"
-#include "util/thread_pool.h"
 
 namespace chudware::sim {
 
@@ -311,13 +310,6 @@ namespace {
 // Env CHUDWARE_FEA_THREADS overrides; default = governor plan capped at hw-2 / 8.
 // Size-adaptive: tiny systems stay serial (thread spawn costs more than the work).
 int fea_solver_threads(long n_free) {
-    if (const char* e = std::getenv("CHUDWARE_FEA_THREADS")) {
-        const int n = std::atoi(e);
-        if (n >= 1) return n;
-    }
-    unsigned hw = std::thread::hardware_concurrency();
-    if (hw == 0) hw = 4;
-    const int hw_cap = std::max(1, static_cast<int>(hw) - 2);  // always leave 2 cores for GUI/render/IPC
     // Size-adaptive parallelism (measured on tet10 3D elasticity, this box):
     //   * Tiny systems: thread spawn + OpenMP/BLAS setup costs MORE than the work. A ~10k-DOF
     //     factorize is 31 ms on 1 thread but 65 ms on 10 — so serialize the small solves.
@@ -329,11 +321,9 @@ int fea_solver_threads(long n_free) {
     if      (n_free <  20000) want = 1;
     else if (n_free <  60000) want = 4;
     else                      want = 8;
-    // Fold through the shared governor/pool so nested solves share one budget.
-    const auto plan = chudware::governor::plan_for(0, "fea_solver", want);
-    const int governed = std::max(1, std::min({want, plan.workers, hw_cap, 8}));
-    chudware::pool::shared().set_max_workers(governed);
-    return governed;
+    // OpenMP uses its own threads. An adaptive cap for this phase must not
+    // leave the shared pool at one worker for unrelated subsequent operations.
+    return chudware::governor::plan_for(0, "fea_solver", governed_solver_threads(want)).workers;
 }
 
 // Threads for the element loops (assembly + stress recovery) — P1 / F3. These are pure
@@ -348,19 +338,9 @@ int fea_assembly_threads(int n_elems) {
     return 1;
 #else
     if (n_elems < 4000) return 1;
-    if (const char* e = std::getenv("CHUDWARE_FEA_THREADS")) {
-        const int n = std::atoi(e);
-        if (n >= 1) return n;
-    }
-    unsigned hw = std::thread::hardware_concurrency();
-    if (hw == 0) hw = 4;
-    const int hw_cap = std::max(1, std::min(static_cast<int>(hw) - 2, 8));
     // ~1 KB working set per element as a coarse peak estimate for the assembly pass.
     const uint64_t est = static_cast<uint64_t>(std::max(0, n_elems)) * 1024ull;
-    const auto plan = chudware::governor::plan_for(est, "fea_assembly", hw_cap);
-    const int n = std::max(1, std::min(plan.workers, hw_cap));
-    chudware::pool::shared().set_max_workers(n);
-    return n;
+    return chudware::governor::plan_for(est, "fea_assembly", governed_solver_threads()).workers;
 #endif
 }
 
@@ -1074,8 +1054,8 @@ struct FactorSolver {
 // AMDOrdering is spelled out rather than left implicit because the ordering is half
 // the memory story on a 3D solid.
 //
-// This is the DEFAULT only in a build without SuiteSparse, and it is the pure-Eigen
-// path CHUDWARE_FEA_SOLVER=ldlt selects. MEASURED on this box (100 mm box, Kuhn 6-tet
+// This is the pure-Eigen path CHUDWARE_FEA_SOLVER=ldlt selects, including as
+// fallback for the contact-specific LDLT. MEASURED on this box (100 mm box, Kuhn 6-tet
 // mesh, CHUDWARE_SIM_THREADS=2, one process per point, peak RSS):
 //
 //   order  n_elems  n_dof    SparseLU        SimplicialLDLT   CholmodSupernodal
@@ -1323,17 +1303,21 @@ struct PreparedSystem {
     // A cache hit re-serves the SAME matrix, so it must re-serve its verdict too.
     std::string conditioning_warning;
     size_t bytes() const {
-        return reduced.size() * sizeof(int) +
+        return reduced.capacity() * sizeof(int) +
                nnz * (sizeof(double) + sizeof(int)) +  // the retained matrix pattern
                factor_bytes + 4096;
     }
 };
 struct FactorCacheState {
     std::mutex mtx;
-    std::unordered_map<uint64_t, std::shared_ptr<const PreparedSystem>> map;
-    std::list<uint64_t> lru;
+    // Eight entries at most. Keep keys and payloads in one allocation and
+    // splice a hit to the front without allocating under the cache lock.
+    std::list<std::pair<uint64_t, std::shared_ptr<const PreparedSystem>>> lru;
     uint64_t resident = 0;
     FeaFactorCacheStats stats;
+    auto find(uint64_t key) {
+        return std::find_if(lru.begin(), lru.end(), [key](const auto& e) { return e.first == key; });
+    }
 };
 inline FactorCacheState& factor_cache_state() {
     static FactorCacheState s;
@@ -1343,23 +1327,18 @@ inline FactorCacheState& factor_cache_state() {
 // tracks the governor's live budget (which itself shrinks as other work takes RAM),
 // never a fixed number.
 inline uint64_t factor_cache_budget() {
+    if (chudware::governor::low_memory_now()) return 0;
     const uint64_t host = chudware::governor::budget_bytes();
     if (host == UINT64_MAX) return 1024ull * 1024ull * 1024ull;
-    return std::max<uint64_t>(128ull * 1024ull * 1024ull, host / 6);
+    return host / 6;
 }
 // Evict least-recently-used prepared systems until the cache fits `budget` (and
 // entirely when the host is under memory pressure). Caller holds cs.mtx.
 inline void factor_cache_trim_locked(FactorCacheState& cs, uint64_t budget) {
-    if (chudware::governor::low_memory_now()) budget = 0;
     while (!cs.lru.empty() && (cs.resident > budget || cs.lru.size() > 8)) {
-        auto it = cs.map.find(cs.lru.back());
-        if (it != cs.map.end()) {
-            cs.resident -= std::min<uint64_t>(cs.resident,
-                                              static_cast<uint64_t>(it->second->bytes()));
-            cs.map.erase(it);
-            ++cs.stats.evictions;
-        }
+        cs.resident -= cs.lru.back().second->bytes();
         cs.lru.pop_back();
+        ++cs.stats.evictions;
     }
     cs.stats.resident_bytes = cs.resident;
 }
@@ -1393,7 +1372,6 @@ void fea_factor_cache_reset_stats() {
 void fea_factor_cache_clear() {
     auto& s = factor_cache_state();
     std::lock_guard<std::mutex> lk(s.mtx);
-    s.map.clear();
     s.lru.clear();
     s.resident = 0;
     s.stats.resident_bytes = 0;
@@ -2030,13 +2008,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     if (use_factor_cache) {
         sys_key = factor_system_key(points, tets, E_mpa, nu, fixed_nodes, nodes_per_elem,
                                     bond_springs);
+        const uint64_t budget = factor_cache_budget();
         auto& cs = factor_cache_state();
         std::lock_guard<std::mutex> lk(cs.mtx);
-        auto it = cs.map.find(sys_key);
-        if (it != cs.map.end()) {
+        auto it = cs.find(sys_key);
+        if (it != cs.lru.end()) {
             prepared = it->second;
-            cs.lru.remove(sys_key);
-            cs.lru.push_front(sys_key);
+            cs.lru.splice(cs.lru.begin(), cs.lru, it);
             ++cs.stats.hits;
             res.factor_cache_hit = true;
             prof.note("factor-cache HIT (skip assemble/analyze/factorize)");
@@ -2047,7 +2025,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         // The governor's budget is recomputed live, so a cache that fitted when it was
         // filled can be over budget now (another study, the GUI, a build). Trim on every
         // lookup, not only on store.
-        factor_cache_trim_locked(cs, factor_cache_budget());
+        factor_cache_trim_locked(cs, budget);
     }
 
     std::vector<int> reduced;
@@ -2060,12 +2038,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
 
     if (prepared) {
         // ── Cache hit: only rebuild RHS and back-substitute ──────────────────
-        reduced = prepared->reduced;
+        const auto& dofs = prepared->reduced;
         n_free = prepared->n_free;
         prof.mark("setup+dof-map");
         Eigen::VectorXd ff(n_free);
         for (int d = 0; d < n_dof; ++d)
-            if (reduced[d] >= 0) ff(reduced[d]) = nodal_forces[d];
+            if (dofs[d] >= 0) ff(dofs[d]) = nodal_forces[d];
         if (!(ff.squaredNorm() > 0.0)) {
             res.error = "fea_static: no non-zero force acts on a free DOF";
             return res;
@@ -3207,16 +3185,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // while penetrating, positive (tensile — not allowed) once separated.
             // The pattern already carries every CANDIDATE pair, so K's sparsity is
             // invariant across the loop: an iteration restores the element+bond values
-            // and adds only the ACTIVE springs. The symbolic analysis (ordering +
-            // elimination tree) is therefore paid ONCE and every iteration is a numeric
-            // refactorization — the expensive half of a direct solve stops being
-            // repeated work.
+            // and adds only the ACTIVE springs. Usually we reuse one symbolic
+            // analysis. For large LDLT systems the inactive links cost more in
+            // extra fill at every step than reordering the active graph costs.
             const std::size_t knnz = static_cast<std::size_t>(Kff.nonZeros());
             std::vector<double> base_values(kval, kval + knnz);
+            const SolverKind kind = requested_solver_kind();
             auto solver = iterative ? std::unique_ptr<FactorSolver>{}
-                                    : make_solver(requested_solver_kind());
+                                    : make_solver(kind);
             IccgSolver iccg;
-            const bool symbolic_ok = solver && solver->analyze(Kff);
+            bool block_ldlt = !iterative && kind == SolverKind::Ldlt && n_free >= 3 * 1024;
+            bool symbolic_ok = solver && !block_ldlt && solver->analyze(Kff);
             prof.mark("contact symbolic analyze");
             std::string solver_label;
             auto solve_iteration = [&](const Eigen::VectorXd& rhs,
@@ -3226,6 +3205,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (iterative) {
                     solver_label = res.solver;
                     return iccg.solve(Kff, rhs, out, cancel_token, res);
+                }
+                if (block_ldlt) {
+                    if (solve_contact_ldlt(Kff, rhs, out)) {
+                        solver_label = "BlockLDLT(AMD)";
+                        return true;
+                    }
+                    // Unsupported layout, pivot or residual. The original
+                    // factorization and its fallback ladder handle this step
+                    // and every subsequent step on the fixed pattern.
+                    block_ldlt = false;
+                    symbolic_ok = solver->analyze(Kff);
                 }
                 if (symbolic_ok && solver->factorize(Kff)) {
                     out = solver->solve(rhs);
@@ -3498,7 +3488,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             // Store prepared system for load-only reuse (governor-bounded).
             if (use_factor_cache) {
                 auto ps = std::make_shared<PreparedSystem>();
-                ps->reduced = reduced;
+                ps->reduced = std::move(reduced);
                 ps->n_free = n_free;
                 ps->n_dof = n_dof;
                 ps->nnz = static_cast<std::size_t>(Kff.nonZeros());
@@ -3510,25 +3500,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 const uint64_t budget = factor_cache_budget();
                 auto& cs = factor_cache_state();
                 std::lock_guard<std::mutex> lk(cs.mtx);
-                // Make room for this entry, then keep the whole cache inside the live
-                // governor budget (which shrinks when the host gets busy).
-                while (!cs.lru.empty() && cs.resident + need > budget) {
-                    auto bit = cs.map.find(cs.lru.back());
-                    if (bit != cs.map.end()) {
-                        cs.resident -= std::min<uint64_t>(
-                            cs.resident, static_cast<uint64_t>(bit->second->bytes()));
-                        cs.map.erase(bit);
-                        ++cs.stats.evictions;
-                    }
-                    cs.lru.pop_back();
-                }
-                // A factor bigger than the entire budget is not worth holding: the next
-                // solve needs that memory more than a possible repeat does.
-                if (need <= budget && cs.map.find(sys_key) == cs.map.end()) {
-                    cs.map[sys_key] = ps;
-                    cs.lru.push_front(sys_key);
+                // An oversized or concurrently filled entry must not evict
+                // unrelated solves. Keep the DOF map alive through scatter.
+                if (need <= budget && cs.find(sys_key) == cs.lru.end()) {
+                    cs.lru.emplace_front(sys_key, ps);
                     cs.resident += need;
                     ++cs.stats.stores;
+                    prepared = std::move(ps);
+                } else {
+                    reduced = std::move(ps->reduced);
                 }
                 factor_cache_trim_locked(cs, budget);
             }
@@ -3542,10 +3522,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     }
 
     // Scatter back to the full DOF vector (fixed DOFs stay zero).
-    std::vector<double> u_full(n_dof, 0.0);
-    for (int d = 0; d < n_dof; ++d)
-        if (reduced[d] >= 0) u_full[d] = uf(reduced[d]);
-    for (double x : u_full) {
+    std::vector<double> expanded(n_dof, 0.0);
+    {
+        const auto& dofs = prepared ? prepared->reduced : reduced;
+        for (int d = 0; d < n_dof; ++d)
+            if (dofs[d] >= 0) expanded[d] = uf(dofs[d]);
+    }
+    // Release solve-only storage before the nodal and element output arrays.
+    prepared.reset();
+    std::vector<int>().swap(reduced);
+    uf.resize(0);
+    for (double x : expanded) {
         if (!std::isfinite(x)) {
             res.error = "fea_static: sparse solve produced non-finite displacement";
             return res;
@@ -3553,7 +3540,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     }
 
     // Displacement + magnitude.
-    res.displacement = u_full;
+    res.displacement = std::move(expanded);
+    const auto& u_full = res.displacement;
     res.disp_magnitude.assign(n_nodes, 0.0);
     for (int i = 0; i < n_nodes; ++i) {
         double x = u_full[i * 3], y = u_full[i * 3 + 1], z = u_full[i * 3 + 2];

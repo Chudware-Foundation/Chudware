@@ -561,8 +561,10 @@ Load cad_skill(name="simulate") before mechanism work. simulate_motion drives on
 synchronized angle/distance mates and re-solves the graph at each computed sample. It returns
 body world poses plus per-frame overlap/clearance findings, not continuous-path proof.
 Long trajectories may return trajectory_digest instead of trajectory; its frame rows
-summarize every sample, with worst frames and per-component motion. Use detail="full"
-when all frame poses are needed; steps are capped at 200 and overlarge replies are refused.
+summarize every sample and list every colliding frame's pairs (hits: component ids a/b with
+overlap_mm3, or distance_mm for a clearance hit; names in component_names), with worst
+frames and per-component motion. Use detail="full" when all frame poses are needed; steps
+are capped at 200 and overlarge replies are refused.
 
 EVIDENCE / COST FIRST
   * Guard ok:false before indexing trajectory: refusals/timeouts need not contain it. Never
@@ -618,8 +620,19 @@ HOW TO USE
      Counts/geometry_failures may be absent on unchecked frames. Reused pair results
      (reused=true) at unchanged relative poses count toward pairs_checked, not missing work.
      Known hits survive incomplete checks. The loop playback copy is not another check.
-     interference.first_collision_step / first_collision_value and detail describe ONLY
-     the first colliding sample. Live poses/mates/history never change: it solves a snapshot.
+     interference.first_collision_step / first_collision_values ({mate_id: value}) and
+     detail describe ONLY the first colliding sample. With several drivers read
+     driver_values and first_collision_values: frame.value, mate_id and
+     first_collision_value name only a single driver and are omitted then. The top-level
+     pose_check is {ok, failed_frames}; each frame keeps its own pose_check. tolerance is per frame, 1e-9 x max(1, L/100 mm)
+     (capped at 1e-6) for the largest coordinate L the solve touches, so it moves as parts
+     move; converged means every mate residual <= that frame's tolerance.
+     Live poses/mates/history never change: it solves a snapshot.
+     ANGLE SIGN: an angle mate's value is b's rotation relative to a about the hinge axis,
+     right-hand rule (thumb along the axis, b turns the way the fingers curl). The axis is
+     value.axis as authored; a derived pin axis points along a's +X/+Y/+Z for a pin on that
+     local axis (generally: positive dot product with (5,2,1) in a's frame). About +Y, +30
+     swings b's +X end toward -Z. Values fold into (-180, 180].
   4. To record a Motion study in the open assembly, use persist_study=true
      (result `motion_study.view`); the default is read-only. A motion_study_error
      reports a failed save. Sweep envelope, turning-radius and film
@@ -670,6 +683,9 @@ TRUE-ASSEMBLY WORKFLOW
      the solver, never a substitute for mates on moving/fixed interfaces.
      A caller-typed relative path is selected-workspace relative, not relative
      to the assembly file or worker cwd. With no workspace, use an absolute path.
+     Several at once: asm_add_component(components=[{"path":...,"name":...,
+     "fixed":...,"at":[...],"rotate":[...],"angle":...}, ...]) inserts them in one
+     atomic call (every path checked first) and returns one row per component.
   4. asm_mate(mate_type, a, b, ...)                 constrain pairs of faces/edges:
        a/b = {"component": "k1", "query": {"of":"face","side":"top"}}
        The query is the SAME plain-word geometry query as query_geometry, resolved against
@@ -730,6 +746,12 @@ TRUE-ASSEMBLY WORKFLOW
      mate or explicit contact_faces=[{"component":"k1","sid":"F..."}, ...] (world face SIDs).
      Read clearance_status and clearance_tolerance_mm: within_tolerance is uncertain, not a
      definite pass or violation (the current uncertainty band is ±0.000001 mm).
+     clearance_mode="threshold" gives distance_lower_bound_mm (from bounding boxes) only
+     where it is positive; a pair whose boxes overlap but whose solids do not has
+     distance_status="not_measured" and no bound. Violations are in clearance_violations.
+     query_geometry on an assembly gives each match's component (+ component_name, body,
+     topo, and owner_feature in that component's own part when it is a native part), so
+     coaxial faces of different components are told apart by id, not coordinates.
      Additional checks include assembly_dof, mate_fit_check, fastener_check,
      tool_access_check, disassembly_check and bom_consistency_check. They do not
      replace interference or interface checks: inspect each result's scope,
@@ -769,7 +791,9 @@ GOTCHAS
     the pose; drive their values instead. Grounding followed by ungrounding is not a bypass.
   * residual_dof uses the same accepted constraint rank as mate classification, so an
     offset rigid lock chain does not gain fictitious freedom from model scale.
-    Mechanism dof additionally includes explicit angle drives. Neither number proves
+    Mechanism dof additionally includes explicit angle drives: every solved reply carries
+    dof = residual_dof + driven_dof (angle mates with an axis line) from the first mate on,
+    so residual_dof 0 is "fully placed with the drives held". Neither number proves
     convergence: check converged, residual/tolerance and unresolved mate reasons separately.
   * converged is the mate solve alone. A component that failed to rebuild sets
     complete=false (reason component_rebuild_failed, source_problems names it) and its
@@ -835,7 +859,12 @@ WORKFLOW
                                             auto-fits; target="k9" selects an assembly component.
                                             target= and emphasize= are aliases: pass ONE.
                                             Plain rendering is read-risk; passing save_path or
-                                            display_quality makes the call write-risk. The
+                                            display_quality makes the call write-risk.
+                                            save_path is absolute (or project-relative);
+                                            with a project folder configured it must lie
+                                            inside it. A refused path (also on
+                                            render_animation) is {ok:false,
+                                            code:"save_path_refused"}. The
                                             file-writing inspect_native_files is write-risk.
                                             Error replies include error and code (optional
                                             hint/detail). engine="private" warns that the
@@ -926,11 +955,20 @@ PRESENTATION & SAVE DISCIPLINE
   component last leaves it in view instead of its assembly: end with what the user asked
   for on screen, calling show_in_app(doc_id) if it is not (it does not save or take custody).
   Documents the user opens themselves remain live and keep receiving your edits.
-  Agent edits persist automatically unless human edits are pending; never ask the user
-  to save AI work. AI recovery is automatic when the backing file is unchanged; conflicts
-  are retained for agent recovery. External file rewrites refresh open documents unless
+  Agent edits persist automatically (to the part's file or the project folder) unless
+  human edits are pending; never ask the user to save AI work. With no project folder
+  and no file yet, a part stays live in the engine with crash recovery: add_features says
+  persisted:false and explains it once in persistence_note; save_part(path=...) gives it
+  a file that later edits are saved to. AI recovery is automatic when the backing file
+  is unchanged; conflicts are retained for agent recovery. External file rewrites refresh open documents unless
   human edits require conflict resolution. Use save_part for an explicit destination;
   close_part(discard=True), also close_part(save=False), discards scratch docs.
+  close_part replies ok:true only when the document closed. ok:false with
+  code "document_still_open" means you detached but a holder keeps it open (held_by:
+  other_writer, unsaved_human_edits, user_document or agent_run_or_edit_hold; list_parts
+  rows carry held_by too); its name and file path stay bound. save_part to such a file is
+  refused with path_bound_to_other_doc naming other_doc_id: edit and save that document,
+  or build a replacement with new_part(name, fresh=True) and save it under a new path.
   Sharing edits or presenting a document never requires exclusive ownership.
   An edit refused because the user has a feature form open on that document changed
   nothing: ask them to finish or close the form, or work on another document meanwhile.
@@ -946,8 +984,11 @@ PRESENTATION & SAVE DISCIPLINE
   facets: those whose corners serialize to one point, and pairs in one solid that
   serialize to the same triangle with opposite winding; mesh exports tessellate without
   edges under 10 nm (boolean residue BRepMesh cannot mesh across). validation_stages
-  separates passed facet checks from the explicitly skipped B-rep round-trip; it is not
-  mesh reimport proof. It does not weld nearby points. On a refusal, the error detail names
+  lists the checks that ran (validated:true when all passed; brep_round_trip is
+  not_applicable for a mesh); it is not mesh reimport proof. Every mesh format (STL, 3MF,
+  OBJ, PLY, GLB/glTF) first refuses a solid with a non-manifold edge (an edge shared by four
+  faces, e.g. two exactly tangent bores), naming the features that meet there; add_features
+  already warns on the feature that made it. It does not weld nearby points. On a refusal, the error detail names
   the face and coordinates: fix the model there (eval_solid_health finds sliver faces and
   self-intersecting sweeps) rather than deleting triangles or claiming an unchecked mesh
   is print-ready.
@@ -1179,8 +1220,14 @@ add_features returns `changes` readback, but volume and its delta are approximat
 statistics, and no delta is reported without a revision-correct baseline. bore_faces_delta
 counts cylindrical bore faces, not physical holes. body_count counts physical solids;
 logical_member_count counts compiled entries. `changes.bbox_mm` is the whole part's size.
-Separate newly introduced warnings from old ones. `overlap_warnings` describes raw
-pre-boolean tool intersections, not measured material removal; inspect geometry/history.
+Separate newly introduced warnings from old ones. `overlap_warnings` lists only feature
+pairs whose pre-boolean tools make one feature moot (concern: boss_removed, cut_filled,
+boss_redundant, cut_redundant); ordinary boss/cut overlaps are expected and only
+check_feature_overlap lists them. `attachment_warnings` flags floating, edge-touching and
+overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
+end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
+(info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
+file inside the fs_read project root instead of inline ops.
 """
 
 _INTAKE_GUIDE = """\
@@ -1645,7 +1692,10 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
             The type cannot change. An unknown id, an empty patch or a wrong field is refused.
           A leading {"op":"new_part","name":…} (or bare {"type":"new_part",…}) is also
             accepted as a convenience: it mints the document and the rest of the batch
-            builds into it, so you can create-and-build in one call. Everywhere else
+            builds into it, so you can create-and-build in one call. Like the tool, it
+            RESUMES an open part of that name (the reply says resumed_doc; created_doc
+            only when it minted one); "fresh":true forces a new document as
+            new_part(fresh=True) does. Any other key is refused. Everywhere else
             new_part is the standalone tool, not an op.
           Live list: engine doc_list_ops (sourced from core/doc/op_registry — single source).
           Call cad_guide(topic="ops") or a feature topic for worked examples and param shapes.
@@ -1861,8 +1911,9 @@ PITFALLS (details in the topics above):
   - Region centroid picks choose one closed-loop region, voids included: omit centroid for
     tubes/washers (cad_guide('regions')).
   - transform targets body:"fN" (or "$N" in the same call), never b1..bN ids or refs.body.
-  - STL export reports validation_stages and names the face and coordinates of a refused
-    facet; fix the model there (cad_guide('ops_workflow')).
+  - Mesh exports report validation_stages; a non-manifold edge is refused by every mesh
+    format, naming the features that meet there; fix the model there
+    (cad_guide('ops_workflow')).
 """
 
 _OPS_SKETCH_DIVIDER = "----------------------------------------------------------------- SKETCH OPS"
@@ -3773,6 +3824,8 @@ def cad_guide_text(topic: str = "") -> str:
             "     ok (the check completed), clear (the verdict: no interference),\n"
             "     interferences[{a,b,volume,overlap_volume_mm3,overlap_bbox}],\n"
             "     clearances[{a,b,distance}], contacts, parts[{name,bbox,volume}].\n"
+            "     clearance_mode='threshold' rows carry distance_lower_bound_mm only when\n"
+            "     the bound is positive; otherwise distance_status='not_measured'.\n"
             "     A pair with method=fallback_fuzzy_* has approximate=true and reports\n"
             "     fuzzy_tolerance_mm: its overlap classification/volume are approximate.\n"
             "     fallback_extrema_disjoint marks positive-distance evidence for a\n"

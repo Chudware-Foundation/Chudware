@@ -67,10 +67,18 @@ def read_aicm(data: bytes) -> dict:
         return _read(blen).decode("utf-8")
 
     def _floats(n: int) -> np.ndarray:
-        return np.frombuffer(_read(n * 4), dtype=np.float32).copy()
+        # Keep the result writable and independent of the packet. Slicing bytes
+        # here used to allocate another complete array before the copy.
+        nonlocal offset
+        values = np.frombuffer(data, dtype="<f4", count=n, offset=offset)
+        offset += n * 4
+        return values.astype(np.float32)
 
     def _uints(n: int) -> np.ndarray:
-        return np.frombuffer(_read(n * 4), dtype=np.uint32).copy()
+        nonlocal offset
+        values = np.frombuffer(data, dtype="<u4", count=n, offset=offset)
+        offset += n * 4
+        return values.astype(np.uint32)
 
     # File header
     magic = _read(4)
@@ -274,15 +282,8 @@ def read_aicm(data: bytes) -> dict:
                 {"name": name, "polylines": polylines, "scalars": scalars_out}
             )
 
-        else:
-            # Unknown fourcc — skip per spec
-            _read(payload_len - (offset - payload_start))
-
-        # Advance to next chunk boundary (guards against any parse drift)
-        drift = offset - payload_start - payload_len
-        if drift != 0:
-            # Should not happen; clamp to prevent cascade errors
-            offset = payload_start + payload_len
+        # Skip unknown chunks and any versioned trailers without copying them.
+        offset = payload_start + payload_len
         if prototype_chunks:
             prototype_chunks -= 1
             if not prototype_chunks:

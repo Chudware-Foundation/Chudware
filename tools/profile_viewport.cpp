@@ -1,6 +1,6 @@
 // Real-context ID picking benchmark. Compile this unchanged against either id_pass.cpp/header
 // pair; --hits produces a timing-free CSV for byte-for-byte A/B comparison. --require-memoized
-// additionally enforces the optimized hover and failed-render invalidation contracts.
+// additionally checks hover, failed-render invalidation and full-cache tab switching.
 #include <glad/gl.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -8,6 +8,8 @@
 #include <stb_image_write.h>
 
 #include "render/id_pass.h"
+#include "renderer.h"
+#include "ui_theme.h"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +26,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+// The hidden context never starts ImGui or draws themed datums.
+namespace ui { Palette palette; }
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -54,7 +59,7 @@ Options options(int argc, char** argv) {
                          "  [--supersample 3] [--iterations 10000] [--grid-step 17] [--tiles 12]\n"
                          "  [--hits hits.csv] [--png output-prefix] [--require-memoized]\n"
                          "JSON goes to stdout. CSV contains every grid/boundary hit, no timings.\n"
-                         "PNG captures the actual supersampled ID attachment outside timed batches.\n";
+                         "PNG captures the actual final-resolution ID attachment outside timed batches.\n";
             std::exit(0);
         }
         if (arg == "--require-memoized") { o.requireMemoized = true; continue; }
@@ -110,6 +115,50 @@ struct Context {
     }
     ~Context() { glfwDestroyWindow(window); glfwTerminate(); }
 };
+
+void checkMeshCache() {
+    Renderer renderer;
+    auto upload = [&](int tab, int revision, bool active) {
+        render::BodyMesh b;
+        b.pos = {0,0,0, 1,0,0, 0,1,0};
+        b.nrm = {0,0,1, 0,0,1, 0,0,1};
+        b.idx = {0,1,2};
+        b.bbMax = {1,1,0};
+        std::vector<Renderer::PartMesh> parts(1);
+        parts[0].documentBody = &b;
+        parts[0].body_id = tab + 1;
+        parts[0].disp = b.nrm;
+        if (active) {
+            renderer.setMeshes(std::move(parts));
+            renderer.setActiveMeshIdentity(std::to_string(tab), revision);
+        } else {
+            renderer.cacheMeshes(std::to_string(tab), revision, std::move(parts));
+        }
+        if (b.pos.size() != 9 || b.nrm.size() != 9 || b.idx.size() != 3)
+            throw std::runtime_error("shaded upload consumed picking geometry");
+    };
+    // Six parked entries plus the visible tab. The requested tab is always
+    // the least recently used, including when the first swap is made.
+    upload(6, 0, true);
+    for (int tab = 0; tab < 6; ++tab) upload(tab, 0, false);
+    for (int i = 0; i < 70; ++i) {
+        const int tab = i % 7;
+        if (!renderer.bindCachedMeshes(std::to_string(tab), 0) || renderer.bodyCount() != 1)
+            throw std::runtime_error("full mesh cache missed a parked tab");
+        renderer.setBodyVisible(0, false);
+        if (renderer.bodyVisibleById(tab + 1))
+            throw std::runtime_error("tab restored the wrong mesh");
+        renderer.setBodyVisible(0, true);
+        renderer.setDeformScale(float(i));  // source arrays are already gone
+    }
+    upload(0, 1, false);
+    if (renderer.bindCachedMeshes("0", 0) || !renderer.bindCachedMeshes("0", 1))
+        throw std::runtime_error("mesh cache retained a superseded revision");
+    renderer.discardCachedMeshes("6");
+    if (renderer.bindCachedMeshes("6", 0) || !renderer.bindCachedMeshes("0", 1) ||
+        glGetError() != GL_NO_ERROR)
+        throw std::runtime_error("discard changed the active mesh or caused a GL error");
+}
 
 struct Counters {
     uint64_t calls = 0, pixels = 0;
@@ -339,7 +388,9 @@ Result runMode(const Options& o, const std::string& mode, std::ostream* hits) {
                      !pass.pickFinalPreferEdge(width / 2, height / 2, width, height, 7).valid();
         guard(name, empty && reads.calls == before.calls);
     };
-    auto stage = [&](const std::string& name) {
+    // A radius query reads both the ID and the depth attachment. An exact
+    // query only reads the ID. A memo hit must read neither.
+    auto stage = [&](const std::string& name, bool fresh = true) {
         Stage s;
         s.name = name;
         s.width = width; s.height = height;
@@ -356,12 +407,14 @@ Result runMode(const Options& o, const std::string& mode, std::ostream* hits) {
         result.fingerprint = fold(result.fingerprint, s.anchorHit);
         if (hits) *hits << mode << ',' << name << ",held-hover,7," << o.width / 2 << ','
                         << o.height / 2 << ',' << width << ',' << height << ',' << s.anchorHit << '\n';
-        if (o.requireMemoized) guard(name + ":fresh-held-hover", s.anchorReadbacks == 1);
+        if (o.requireMemoized)
+            guard(name + (fresh ? ":fresh-held-hover" : ":cached-held-hover"),
+                  s.anchorReadbacks == (fresh ? 2u : 0u));
         if (name == "initial" && !o.png.empty()) {
             captureNextTarget = true;
             pass.pickFinal(0, 0, width, height);
             result.png = o.png + "-" + mode + ".png";
-            savePng(result.png, mode == "rgba8", cam.ssWidth, cam.ssHeight);
+            savePng(result.png, mode == "rgba8", cam.vpWidth, cam.vpHeight);
         }
         auto points = positions(o, cam, width, height);
         for (int method = 0; method < 6; ++method) {
@@ -417,6 +470,8 @@ Result runMode(const Options& o, const std::string& mode, std::ostream* hits) {
         uint64_t before = reads.calls;
         PickHit expected = pick();
         s.firstReadbacks = reads.calls - before;
+        if (o.requireMemoized)
+            guard(name + ":first-readbacks", s.firstReadbacks == (radius > 0 ? 2u : 1u));
         s.hit = packed(expected);
         Counters repeatStart = reads;
         auto start = Clock::now();
@@ -462,12 +517,12 @@ Result runMode(const Options& o, const std::string& mode, std::ostream* hits) {
     probe("height-change", ax + 1, ay + 1, width + 13, height - 7, true, 0, 1);
     probe("radius-zero", ax + 1, ay + 1, width + 13, height - 7, false, 0, 0);
     probe("negative-radius", ax + 1, ay + 1, width + 13, height - 7, false, -2, 0);
-    probe("radius-one", ax + 1, ay + 1, width + 13, height - 7, false, 1, 1);
-    probe("radius-seven", ax + 1, ay + 1, width + 13, height - 7, false, 7, 1);
-    probe("radius-fourteen", ax + 1, ay + 1, width + 13, height - 7, false, 14, 1);
+    probe("radius-one", ax + 1, ay + 1, width + 13, height - 7, false, 1, 2);
+    probe("radius-seven", ax + 1, ay + 1, width + 13, height - 7, false, 7, 2);
+    probe("radius-fourteen", ax + 1, ay + 1, width + 13, height - 7, false, 14, 2);
     probe("radius-repeat", ax + 1, ay + 1, width + 13, height - 7, false, 14, 0);
     probe("exact-after-radius", ax + 1, ay + 1, width + 13, height - 7, true, 0, 1);
-    probe("radius-after-exact", ax + 1, ay + 1, width + 13, height - 7, false, 14, 1);
+    probe("radius-after-exact", ax + 1, ay + 1, width + 13, height - 7, false, 14, 2);
     probe("radius-repeat-again", ax + 1, ay + 1, width + 13, height - 7, false, 14, 0);
     pass.pickFinalPreferEdge(o.width / 2, o.height / 2, width, height, 7);
 
@@ -498,7 +553,8 @@ Result runMode(const Options& o, const std::string& mode, std::ostream* hits) {
     // Same rendered generation, different final-pixel mapping must not reuse a lookup.
     stage("final-dimensions");
     cam.ssWidth += 29; cam.ssHeight += 17;
-    stage("frame-dimensions");
+    // Shading supersampling does not change the final-pixel pick target.
+    stage("frame-dimensions", false);
     facesOnly = true;
     stage("faces-only");
     facesOnly = false;
@@ -515,6 +571,9 @@ Result runMode(const Options& o, const std::string& mode, std::ostream* hits) {
     unrenderedGuard("rejected-document-invalidates");
     if (!pass.setDoc(doc, error)) throw std::runtime_error(error);
     stage("document-recovered");
+    cam.vpWidth = width;
+    cam.vpHeight = height;
+    stage("viewport-resize");
     return result;
 }
 
@@ -590,6 +649,7 @@ int main(int argc, char** argv) {
     try {
         Options o = options(argc, argv);
         Context context;
+        if (o.requireMemoized) checkMeshCache();
         GLint maxSize = 0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
         if ((int64_t)o.width * o.supersample + 29 > maxSize ||
@@ -620,7 +680,7 @@ int main(int argc, char** argv) {
                     passed = false;
             if (o.requireMemoized)
                 for (const auto& s : result.stable)
-                    if (s.firstReadbacks != 1 || s.repeatReadbacks != 0) passed = false;
+                    if (s.repeatReadbacks != 0) passed = false;
         }
         if (results.size() == 2 && results[0].fingerprint != results[1].fingerprint) {
             std::cerr << "R32UI and RGBA8 produced different hit fingerprints\n";
