@@ -20,6 +20,7 @@
 // Windows COM -> STEP preferred for exact analytic B-rep; Parasolid still requires COM.
 #pragma once
 
+#include <map>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -203,6 +204,18 @@ struct StepUnit {
     bool pcurves = true;
 };
 StepUnit step_unit(const TopoDS_Shape& unit);
+
+// step_unit() for the units of one file. Placed copies of one shape (same TShape, different
+// Location) are decided once: whether the reader keeps a patch of sphere does not depend on
+// where the solid sits, and the test write behind that decision is most of the cost of
+// writing an assembly whose components repeat.
+class StepUnits {
+public:
+    StepUnit get(const TopoDS_Shape& unit);
+
+private:
+    std::map<std::pair<const void*, int>, StepUnit> decided_;
+};
 
 // Serialize a shape to a base64-encoded OCCT BREP blob, and back. Used to BAKE imported
 // geometry directly into the .step+ container (document.json) so a saved assembly no

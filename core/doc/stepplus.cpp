@@ -1783,8 +1783,9 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
         // Rebuild the model's entity graph once, after the last transfer. Asking for it on
         // every transfer made an N-solid save O(N^2): a 3000-solid rover assembly spent
         // >95% of a 15+ minute save in Interface_Graph::Evaluate.
+        StepUnits step_units;
         for (std::size_t i = 0; i < units.size(); ++i) {
-            const StepUnit unit = step_unit(units[i]);
+            const StepUnit unit = step_units.get(units[i]);
             params.WriteSurfaceCurMode = unit.pcurves;
             if (writer.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
                 IFSelect_RetDone)

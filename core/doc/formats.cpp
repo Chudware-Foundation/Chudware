@@ -4147,6 +4147,17 @@ StepUnit step_unit(const TopoDS_Shape& unit) {
     return {unit, false};
 }
 
+StepUnit StepUnits::get(const TopoDS_Shape& unit) {
+    if (unit.IsNull()) return step_unit(unit);
+    const auto key = std::make_pair(static_cast<const void*>(unit.TShape().get()),
+                                    static_cast<int>(unit.Orientation()));
+    auto it = decided_.find(key);
+    // The map keeps the shape, so the TShape address cannot be reused while it is a key.
+    if (it == decided_.end())
+        it = decided_.emplace(key, step_unit(unit.Located(TopLoc_Location()))).first;
+    return {it->second.shape.Moved(unit.Location()), it->second.pcurves};
+}
+
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::string& path,
                           const std::string& fmt, const TessOptions& tess,
                           const ExportProvenance& provenance) {
@@ -4195,8 +4206,9 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             DESTEP_Parameters params;
             params.InitFromStatic();
             const bool write_pcurves = params.WriteSurfaceCurMode;
+            StepUnits step_units;
             for (std::size_t i = 0; i < units.size(); ++i) {
-                const StepUnit unit = step_unit(units[i]);
+                const StepUnit unit = step_units.get(units[i]);
                 params.WriteSurfaceCurMode = write_pcurves && unit.pcurves;
                 if (w.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
                     IFSelect_RetDone)

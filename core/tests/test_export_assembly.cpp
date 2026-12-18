@@ -1019,6 +1019,19 @@ TEST_CASE("a fused cable keeps its volume through STEP export and the saved geom
                 CHECK(volume(back[0].second) == doctest::Approx(expected).epsilon(1e-3));
                 CHECK(volume(body) == doctest::Approx(expected));
             }
+            // Both placements in one file: the second copy reuses what was decided for the first.
+            const std::vector<TopoDS_Shape> pair = {cable, cable.Moved(TopLoc_Location(placement))};
+            const double expected = volume(cable);
+            chudware::doc::export_bodies(pair, out.string(), "step");
+            auto both = chudware::doc::import_bodies(out.string(), "step");
+            REQUIRE(both.size() == 2);
+            for (const auto& body : both)
+                CHECK(volume(body.second) == doctest::Approx(expected).epsilon(1e-3));
+            std::ofstream(out, std::ios::binary) << chudware::doc::stepplus_geometry_step_bytes(pair);
+            both = chudware::doc::import_bodies(out.string(), "step");
+            REQUIRE(both.size() == 2);
+            for (const auto& body : both)
+                CHECK(volume(body.second) == doctest::Approx(expected).epsilon(1e-3));
         }
     }
     fs::remove(out);
