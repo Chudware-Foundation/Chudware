@@ -163,7 +163,8 @@ def test_source_extraction_normalizes_file_modes_and_epoch_without_importing_sou
     poison = source / "src/omp_rpc/poison.py"
     assert poison.read_bytes().startswith(b"raise AssertionError")
     assert int(poison.stat().st_mtime) == 1767225600
-    assert stat.S_IMODE(poison.stat().st_mode) == 0o644
+    if os.name != "nt":  # Windows has no POSIX modes to normalize
+        assert stat.S_IMODE(poison.stat().st_mode) == 0o644
 
 
 @pytest.mark.parametrize("dependency", ["unreviewed-backend>=1", "unreviewed-backend @ https://fixture.invalid/package.whl"])
