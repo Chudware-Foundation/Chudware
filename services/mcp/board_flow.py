@@ -492,6 +492,7 @@ def board_from_schematic(
                 f"ratsnest={place_rep.get('ratsnest_len_mm', 0):.2f} mm"
             ],
         )
+        warnings.extend(place_mod.room_warnings(place_rep, "place_board"))
         report["steps"].append({
             "step": "place_board",
             "ok": True,
@@ -499,6 +500,7 @@ def board_from_schematic(
             "n_footprints": place_rep.get("n_footprints", 0),
             "ratsnest_len_mm": place_rep.get("ratsnest_len_mm", 0.0),
             "overlaps": place_rep.get("overlaps", 0),
+            "off_board": place_rep.get("off_board", []),
         })
         # Prefer post-place ratsnest length for "before routing" metric if available.
         if place_rep.get("ratsnest_len_mm") is not None and report["ratsnest_before"] == 0:
@@ -702,7 +704,7 @@ def autoplace_board(pcb_session_or_doc: Any, opts: Optional[dict] = None) -> dic
             f"autoplace: moved {place_rep.get('moved', 0)}/{place_rep.get('n_footprints', 0)} "
             f"footprints; ratsnest={place_rep.get('ratsnest_len_mm', 0):.2f} mm; "
             f"overlaps={place_rep.get('overlaps', 0)}"
-        ],
+        ] + place_mod.room_warnings(place_rep, "autoplace"),
     )
     residual = _drc_residuals(session)
     return {
