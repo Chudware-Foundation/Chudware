@@ -22,6 +22,7 @@ extern "C" {
 #if defined(_WIN32)
 #include <windows.h>
 #include <bcrypt.h>  // CNG SHA-256 for payload files; bcrypt is already linked for randombytes
+#include <appmodel.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -258,6 +259,30 @@ bool unchangedSincePinned(const fs::path& root, std::string_view rel, std::uintm
     }
     CloseHandle(now);
     return same;
+}
+#endif
+
+#if defined(_WIN32)
+// A Microsoft Store (MSIX) install lives in its package folder under WindowsApps, which
+// only the deployment service writes, and the package declares uap10 content enforcement
+// (packaging/windows/AppxManifest.xml), so Windows checks every file it loads against the
+// package's signed block map. Hashing the ~800 MB payload again at each start held the
+// GUI ~6 s before it reached the daemon, and hostd as long again before it listened. For a
+// root inside this process's own package the manifest is still authenticated in full; only
+// the Startup and ProtectedOperation file hashes are left to Windows. Full mode, a process
+// without package identity, and any root outside the package keep hashing.
+bool insideOwnPackage(const fs::path& root) {
+    UINT32 length = 0;
+    if (GetCurrentPackagePath(&length, nullptr) != ERROR_INSUFFICIENT_BUFFER || !length) return false;
+    std::wstring package(length, L'\0');
+    if (GetCurrentPackagePath(&length, package.data()) != ERROR_SUCCESS) return false;
+    package.resize(wcsnlen(package.c_str(), package.size()));
+    const std::wstring base = fs::path(package).lexically_normal().wstring();
+    const std::wstring path = root.lexically_normal().wstring();
+    if (base.empty() || path.size() < base.size() ||
+        _wcsnicmp(path.c_str(), base.c_str(), base.size()) != 0)
+        return false;
+    return path.size() == base.size() || base.back() == L'\\' || path[base.size()] == L'\\';
 }
 #endif
 
@@ -531,6 +556,9 @@ void publishPins(const fs::path& root, const std::vector<PendingRow>& rows,
 #endif
 
 IntegrityResult verifyBytes(const fs::path& root,std::string_view manifestBytes,std::string_view signatureBytes,VerifyMode mode,const fs::path& executable,bool pin){std::string bytes(manifestBytes),sigText(signatureBytes);if(root.empty())return fail(IntegrityReason::RootNotFound,"payload root unavailable");json j=json::parse(bytes,nullptr,false);if(j.is_discarded())return fail(IntegrityReason::InvalidJson,"manifest is not JSON",root);if(j.dump(-1,' ',false,json::error_handler_t::strict)!=bytes)return fail(IntegrityReason::NonCanonicalManifest,"manifest bytes are not canonical",root);if(!exact(j,{"schema","product","version","platform","arch","created_at","key_id","files"})||!j["schema"].is_string()||j["schema"].get<std::string_view>()!=kSchema||!j["product"].is_string()||j["product"].get<std::string_view>()!="Chudware"||!j["key_id"].is_string()||!j["files"].is_array())return fail(IntegrityReason::InvalidSchema,"manifest schema invalid",root);std::string keyId=j["key_id"];auto key=release::findKey(keyId);if(!key)return fail(IntegrityReason::UnknownKey,"release key untrusted",root);std::vector<unsigned char> sig;if(!decode64(sigText,sig))return fail(IntegrityReason::InvalidSignature,"signature encoding invalid",root);std::string pre(kSchema);pre.push_back('\0');pre+=keyId;pre.push_back('\0');pre+=bytes;std::vector<unsigned char> sm(64+pre.size()),opened(sm.size());std::memcpy(sm.data(),sig.data(),64);std::memcpy(sm.data()+64,pre.data(),pre.size());unsigned long long n=0;if(crypto_sign_open(opened.data(),&n,sm.data(),sm.size(),key->publicKey.data())||n!=pre.size()||std::memcmp(opened.data(),pre.data(),pre.size()))return fail(IntegrityReason::InvalidSignature,"manifest signature invalid",root);IntegrityResult result{true,IntegrityReason::Ok,root,{},{} };std::string previous;std::size_t ri=0;std::vector<PendingRow> rows;for(const auto&e:j["files"]){if(!exact(e,{"path","size","sha256","mode","kind"})||!e["path"].is_string()||!e["size"].is_number_unsigned()||!e["sha256"].is_string()||!e["mode"].is_number_unsigned()||!e["kind"].is_string())return fail(IntegrityReason::InvalidSchema,"file entry invalid",root);std::string p=e["path"],kind=e["kind"];if(!safePath(p)||(!previous.empty()&&p<=previous))return fail(IntegrityReason::UnsafePath,"paths unsafe, duplicated, or unsorted",root);previous=p;if(kind!="executable"&&kind!="library"&&kind!="worker"&&kind!="policy"&&kind!="resource")return fail(IntegrityReason::InvalidSchema,"unknown kind",root);auto i=ri;if(kind=="resource")++ri;if(!selected(kind,mode,p,executable,i))continue;rows.push_back({p,kind,e["size"].get<std::uintmax_t>(),e["sha256"].get<std::string>(),e["mode"].get<std::uint32_t>()});}// Schema/order validation above stays strictly sequential; only the hashing fans out.
+#if defined(_WIN32)
+if((mode==VerifyMode::Startup||mode==VerifyMode::ProtectedOperation)&&!rows.empty()&&insideOwnPackage(root)){rows.clear();result.detail="files verified by Windows package content enforcement";}
+#endif
 // Only a ProtectedOperation check may reuse pins: Full and Startup always re-read.
 std::vector<void*> held;for(const auto&v:hashRows(root,rows,mode==VerifyMode::ProtectedOperation,pin?&held:nullptr)){result.files.push_back(v);if(!v.ok){result.ok=false;result.reason=v.reason;result.detail=v.path+": "+v.detail;break;}}
 #if defined(_WIN32)

@@ -120,7 +120,12 @@ Chromium that falls behind. The host is configured with `-DCHUDWARE_ENABLE_CEF=O
 `build_release.py --no-bundled-browser` fails if any CEF file or `locales\` is
 present. Without that flag a payload that lacks a CEF file fails, as before. Stable and
 beta payloads contain CEF, so they are never packed as MSIX. Windows package identity disables the standalone
-updater and recovery without bypassing the startup integrity check.
+updater and recovery. The startup integrity check still authenticates the signed payload
+manifest, but inside the package it leaves the per-file hashes to Windows: the MSIX
+declares `uap10:PackageIntegrity` content enforcement, so the OS checks each file against
+the package's signed block map. That saves a ~6 s re-hash of the payload in both the GUI
+and hostd at every Store launch. A `Full` check, and any copy outside the package, still
+hashes every file.
 
 ### One-time setup
 
