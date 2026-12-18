@@ -2,10 +2,13 @@
 name: self-host
 
 on:
-  # A pull request builds the image only when it changes what the image adds to the gates:
-  # the deployment, the daemon and worker it starts, and what it installs. Every push to
-  # master still builds and smokes it, and only a smoked image is ever published.
-  pull_request:
+  # A push to master builds, smokes and publishes the image only when it changes what the
+  # image is made of: the deployment, the daemon and worker it starts, and what it
+  # installs. Other changes reach the image at the next checkpoint (a manual run) or
+  # release tag. Tag pushes ignore path filters.
+  push:
+    branches: [master]
+    tags: ['v*', '!v*-store.*']
     paths:
       - 'web/**'
       - 'core/hostd/**'
@@ -16,12 +19,6 @@ on:
       - '.dockerignore'
       - '.github/workflows/self-host.yml'
       - '.github/scripts/**'
-  push:
-    branches: [master]
-    tags: ['v*', '!v*-store.*']
-    # website/ is not in the image's build context. Tag pushes ignore path filters.
-    paths-ignore:
-      - 'website/**'
   workflow_dispatch:
     inputs:
       move_edge:

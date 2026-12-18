@@ -139,8 +139,7 @@ responsive; `--jobs N` lowers parallelism further. Run logs are copied to
 requires POSIX facilities and does not run directly under native Windows Python.
 Windows has its own release row: the `windows-gate` workflow builds the
 `windows-occt` engine and the host GUI, runs `scripts/test_lite.py --suite` natively
-against that engine and runs both CTest trees; a pull request runs the change-selected
-part of those Python suites, as it does of the Linux gate (see the
+against that engine and runs both CTest trees (see the
 [Windows guide](../docs/reference/BUILD_WINDOWS.md)).
 
 `scripts/testbox.py --gate` runs the authoritative full Linux gate, including source
