@@ -231,6 +231,9 @@ for raw in sys.stdin:
                                     "name": "drain-session-" + run_id,
                                     "internal": bool(params.get("_test_internal"))})
                                 target = result.get("doc_id")
+                                if params.get("_test_discard"):
+                                    result["discard"] = conn.call(
+                                        "doc_discard", {"doc_id": target})
                             job_result = None
                             if params.get("_test_job_doc"):
                                 from services.mcp.cad_common import _solve_sync_or_handoff
@@ -690,6 +693,37 @@ def test_live_runs_hold_touched_docs_after_tool_disconnect(
             thread.join(timeout=10)
         for client in clients:
             client.close()
+
+
+def test_run_discards_its_own_document(worker_daemon, monkeypatch):
+    """close_part(discard=True) inside an agent turn returned closed:false: the turn's own
+    run scope held the document it was discarding."""
+    monkeypatch.setenv("CHUDWARE_TEST_WORKER_MODE", "drain_tools")
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "1")
+    runner, observer = DaemonClient(), DaemonClient()
+    outcomes = {}
+    thread = None
+    try:
+        runner.connect()
+        observer.connect()
+        worker_daemon["pids"].append(_pid(observer))
+        thread = threading.Thread(target=lambda: outcomes.update(own=runner.call(
+            "agent_admin_turn", {"session_id": "own", "run_id": "own", "request": "work",
+                                 "_test_discard": True})), daemon=True)
+        thread.start()
+        before = worker_daemon["turn_dir"] / "tools-before-own.json"
+        _wait_for(before, timeout=60)
+        record = json.loads(before.read_text())
+        discard = record["result"]["discard"]
+        assert discard.get("discarded") is True and discard.get("detached") is False, record
+        ids = {row["doc_id"] for row in observer.call("doc_list")["docs"]}
+        assert record["doc_id"] not in ids
+    finally:
+        (worker_daemon["turn_dir"] / "tools-done-own").touch()
+        if thread:
+            thread.join(timeout=10)
+        runner.close()
+        observer.close()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="continuity requires Linux peer pidfds")

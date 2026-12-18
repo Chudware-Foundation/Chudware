@@ -56,10 +56,12 @@ def _solve_report(rebuild: dict, include_mate: Optional[str] = None) -> dict:
     """Read the mate solve's verdict out of a doc_apply_ops/doc_solve_mates rebuild.
 
     Returns the worst five mates and, when requested, the newly added mate, with
-    total and omitted counts. `message` is
-    empty when the solve converged; otherwise it NAMES the mate holding it back and by
-    how much, which is the one thing a caller needs to fix a diverging network — the
-    engine used to report `doc_status.mates == "ok"` for a solve that never converged.
+    total and omitted counts. `converged` is the mate solve's own verdict (residual
+    within tolerance); `complete` is false while a component failed to rebuild or a mate
+    did not resolve. `message` is empty when both hold; otherwise it NAMES what holds the
+    assembly back: the worst mate and its residual for a diverging solve, else the
+    components that failed to rebuild and the unresolved mates. A failed rebuild is never
+    reported as a solve that did not converge.
     """
     rb = rebuild if isinstance(rebuild, dict) else {}
     mates = [m for m in (rb.get("mates") or []) if isinstance(m, dict)]
@@ -80,12 +82,21 @@ def _solve_report(rebuild: dict, include_mate: Optional[str] = None) -> dict:
     worst_res = float(rb.get("max_residual") or 0.0)
     over = bool(rb.get("over_defined", False))
     msg = ""
-    unresolved = next((m for m in mates if m.get("status") == "unresolved"), None)
-    reason = ("mate_unresolved" if unresolved
-              else "solve_verdict_missing" if verdict_missing else None)
-    if unresolved:
-        converged = False
-        worst_mate = unresolved.get("id")
+    unresolved = [m for m in mates if m.get("status") == "unresolved"]
+    # A component whose source failed to build is not placed; mates on it are unresolved.
+    source_problems = [{"component": c.get("id"), "error": c.get("error")}
+                       for c in (rb.get("components") or [])
+                       if isinstance(c, dict) and c.get("ok") is False]
+    complete = rb.get("complete")
+    if not isinstance(complete, bool):
+        complete = not unresolved and not source_problems
+    # A mate unresolved on intact geometry is a solve failure; one unresolved only because
+    # its component failed to rebuild belongs to the rebuild failure.
+    lost = next((m for m in unresolved if not m.get("on_failed_component")), None)
+    reason = ("solve_verdict_missing" if verdict_missing
+              else "mate_unresolved" if lost and not converged else None)
+    if lost and not converged:
+        worst_mate = lost.get("id")
     if not converged:
         if verdict_missing:
             msg = ("the engine returned no mate-solve verdict (`converged` is missing from the "
@@ -101,16 +112,31 @@ def _solve_report(rebuild: dict, include_mate: Optional[str] = None) -> dict:
                    "sense and that both refs are the intended faces/axes), then re-solve.")
             if over:
                 msg += " The network is also OVER-DEFINED; inspect the conflicting constraints."
-        if unresolved:
+        if lost:
             msg = (f"mate '{worst_mate}' is unresolved: "
-                   f"{unresolved.get('reason') or 'mate references could not be resolved'}")
+                   f"{lost.get('reason') or 'mate references could not be resolved'}")
+    elif not complete:
+        parts = []
+        if source_problems:
+            parts.append(f"{len(source_problems)} component(s) failed to rebuild and are not "
+                         "placed: " + "; ".join(
+                             f"{p['component']}: {str(p.get('error') or 'no geometry')[:200]}"
+                             for p in source_problems[:4]))
+        if unresolved:
+            parts.append(f"{len(unresolved)} mate(s) unresolved: " + "; ".join(
+                f"{m.get('id')}: {str(m.get('reason') or 'references did not resolve')[:200]}"
+                for m in unresolved[:4]))
+        msg = (f"the mate solve converged (max residual {worst_res:.3g}, tolerance "
+               f"{float(rb.get('tolerance') or 0.0):.3g}) but the assembly is incomplete: "
+               + " | ".join(parts or ["an authored assembly feature failed to rebuild"])
+               + ". Fix the component sources (or re-point them with asm_edit_component "
+               "source), then re-solve.")
+        reason = "component_rebuild_failed" if source_problems else "mate_unresolved"
+        if unresolved and not source_problems:
+            worst_mate = unresolved[0].get("id")
     blockers = [{"id": m.get("id"), "type": m.get("type"), "status": m.get("status"),
                  "residual": float(m.get("residual") or 0.0), "reason": m.get("reason")}
                 for m in mates if m.get("status") in ("unresolved", "conflicting", "unsatisfied")]
-    # A component whose source failed to build is not placed; mates on it are unresolved.
-    source_problems = [{"component": c.get("id"), "error": c.get("error")}
-                       for c in (rb.get("components") or [])
-                       if isinstance(c, dict) and c.get("ok") is False]
     drift = [{"id": m.get("id"), "refs": m["reference_drift"]} for m in mates
              if m.get("reference_drift")]
     review = [m.get("id") for m in mates if m.get("needs_review")]
@@ -121,7 +147,7 @@ def _solve_report(rebuild: dict, include_mate: Optional[str] = None) -> dict:
         extra["reference_drift"] = drift[:16]
     if review:
         extra["needs_review"] = review
-    return {**extra, "converged": converged, "worst_mate": worst_mate,
+    return {**extra, "converged": converged, "complete": complete, "worst_mate": worst_mate,
             "worst_residual": worst_res, "tolerance": rb.get("tolerance"),
             "mates_over_defined": over, "worst": worst, "mate_total": len(mates),
             "mate_omitted": len(mates) - len(worst), "message": msg, "reason": reason,
@@ -2355,6 +2381,9 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                 rep = _solve_report(rb, mate_id)
                 out["converged"] = rep["converged"]
                 out["network_converged"] = rep["converged"]
+                out["complete"] = rep["complete"]
+                if rep["source_problems"]:
+                    out["source_problems"] = rep["source_problems"]
                 out["blocking_mates"] = rep["blocking_mates"]
                 out["mate_residuals"] = rep["worst"]
                 out["mate_residual_total"] = rep["mate_total"]
@@ -2369,7 +2398,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
                 out["dof"] = rb.get("dof")
                 if "residual_dof" in rb:
                     out["residual_dof"] = rb["residual_dof"]
-                if not rep["converged"]:
+                if not rep["converged"] or not rep["complete"]:
                     out["solve_error"] = rep["message"]
                     out["worst_mate"] = rep["worst_mate"]
                     out["note"] = "Mate created — do not retry creation; fix or suppress the blocking mates and re-solve."
@@ -2446,6 +2475,11 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         near their authored poses in that case — the solver will not scatter an assembly it
         cannot solve — so fix or suppress the named mate and call again.
 
+        `converged` is the mate solve's verdict alone. A component that failed to rebuild
+        (and a mate unresolved only because it references one) leaves `converged` true and
+        sets `complete` false; ok=False then carries reason="component_rebuild_failed" and
+        the failing components in `source_problems`. Fix or re-point those sources.
+
         `source_status` captures the live source fingerprint match before the solve
         refreshes it: current, stale, or not_built; its `sources` lists only changed or
         open-and-unsaved component sources (`sources_total` counts all). `source_states` identifies changed,
@@ -2465,8 +2499,9 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             _publish_current(d)
             rb = r.get("rebuild") or {}
             rep = _solve_report(rb)
-            out = {"ok": rep["converged"], "doc_id": d, "revision": r.get("revision"),
-                   "status": rb.get("doc_status"), "converged": rep["converged"],
+            out = {"ok": rep["converged"] and rep["complete"], "doc_id": d,
+                   "revision": r.get("revision"), "status": rb.get("doc_status"),
+                   "converged": rep["converged"], "complete": rep["complete"],
                    "dof": rb.get("dof"), "over_defined": rep["mates_over_defined"],
                    "max_residual": rep["worst_residual"], "tolerance": rep["tolerance"],
                    "mate_residuals": rep["worst"], "mate_residual_total": rep["mate_total"],
@@ -2485,7 +2520,7 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
             states = source_states(d, _asm_components(d), source_status)
             if states:
                 out["source_states"] = states
-            if not rep["converged"]:
+            if not rep["converged"] or not rep["complete"]:
                 out["error"] = rep["message"]
                 out["worst_mate"] = rep["worst_mate"]
                 if rep["reason"]:

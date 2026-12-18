@@ -420,7 +420,7 @@ TEST_CASE("failed native child is diagnosed but never exported as complete geome
     REQUIRE(response["rebuild"]["components"].size() == 2);
     CHECK(response["rebuild"]["components"][0]["ok"] == false);
     CHECK(response["rebuild"]["components"][1]["ok"] == true);
-    CHECK(response["rebuild"]["converged"] == false);
+    CHECK(response["rebuild"]["complete"] == false);
     const std::string error = response["rebuild"]["components"][0]["error"].get<std::string>();
     CHECK(error.find("broken_child_feature") != std::string::npos);
     const json report = doc_eval_model_integrity(id, json::object());
@@ -494,7 +494,7 @@ TEST_CASE("nested unresolved mate preserves provisional bodies and prevents clea
     stepplus_save(child, nested.string(), {});
 
     const auto [id, response] = insert_native_source(nested);
-    CHECK(response["rebuild"]["converged"] == false);
+    CHECK(response["rebuild"]["complete"] == false);
     REQUIRE(response["rebuild"]["components"].size() == 1);
     CHECK(response["rebuild"]["components"][0]["ok"] == false);
     CHECK(response["rebuild"]["components"][0]["error"].get<std::string>().find(
@@ -583,7 +583,7 @@ TEST_CASE("assembly pattern failure retains earlier instances and reports author
         assembly["features"][1]["refs"]["components"] = json::array({"seed", "missing_seed"});
     }
     const AssemblyResult result = compile_assembly(assembly);
-    CHECK_FALSE(result.converged);
+    CHECK_FALSE(result.complete);
     REQUIRE(result.feature_status.size() == 2);
     CHECK(result.feature_status[0].ok);
     CHECK_FALSE(result.feature_status[1].ok);
@@ -807,7 +807,7 @@ TEST_CASE("parallel cyclic native roots report failure and recover after descend
     })}};
     for (int warm = 0; warm < 2; ++warm) {
         const auto broken = compile_assembly(root);
-        CHECK_FALSE(broken.converged);
+        CHECK_FALSE(broken.complete);
         REQUIRE(broken.component_status.size() == 2);
         for (const auto& status : broken.component_status) {
             CHECK_FALSE(status.ok);
