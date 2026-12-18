@@ -1564,6 +1564,12 @@ static int privateControlWorker() {
         if (method == "worker_control_info") {
             ++infoRequests;
             result = json{{"transport", "unix"}, {"endpoint", path}, {"token", token}};
+        } else if (method == "test_fragmented_reply") {
+            // The event spans many pipe reads. The last fragment can contain
+            // the terminal reply as well.
+            std::cout << json{{"id", request["id"]}, {"event", "progress"},
+                              {"data", request["params"]}}.dump() << '\n';
+            result = json{{"done", true}};
         } else if (method == "agent_admin_turn") {
             std::cout << json{{"id", request["id"]}, {"event", "ready"},
                               {"data", {{"kind", "ready"}}}}.dump() << '\n' << std::flush;
@@ -1594,6 +1600,15 @@ static void localPrivateFailuresPreserveEndpoint(const std::filesystem::path& di
         CHECK(false);
         return;
     }
+    const json bulk = {{"text", std::string(1024 * 1024, 'x') + "\n\"\\tail"},
+                       {"values", json::array({true, nullptr, 1.25})}};
+    int events = 0;
+    json done;
+    CHECK(worker.call("test_fragmented_reply", bulk, done, error, 10000, [&](const json& data) {
+        CHECK(data == bulk);
+        ++events;
+    }));
+    CHECK(events == 1 && done.value("done", false));
     std::mutex mutex;
     std::condition_variable cv;
     bool ready = false;

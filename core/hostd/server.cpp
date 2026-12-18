@@ -30,6 +30,7 @@
 
 #include "../../services/worker/cpp_core.h"
 #include "../../services/ipc/ipc_private.h"
+#include "../../services/ipc/line_buffer.h"
 #include "../util/sha256.h"
 #include "file_watch.h"
 #include "hostd_log.h"
@@ -1466,12 +1467,13 @@ struct InflightTally {
 
 // Large CAD operations leave substantial freed OCCT/JSON allocations in glibc
 // arenas. Return free pages after the reply's temporary objects are destroyed;
-// allocated geometry, history and caches are untouched. Limit this to calls
-// that can build or release document geometry.
+// allocated geometry, history and caches are untouched. Limit this to
+// geometry changes and large frames (including bulk queries and exports).
 struct DocumentArenaTrim {
+    static constexpr std::size_t largeFrame = 4u * 1024u * 1024u;
     bool active;
-    explicit DocumentArenaTrim(const std::string& method)
-        : active(method == "doc_apply_ops" || method == "doc_open" ||
+    DocumentArenaTrim(const std::string& method, std::size_t requestBytes)
+        : active(requestBytes >= largeFrame || method == "doc_apply_ops" || method == "doc_open" ||
                  method == "doc_rebuild" || method == "doc_undo" ||
                  method == "doc_redo" || method == "doc_revert" ||
                  method == "doc_save" || method == "doc_close") {}
@@ -1509,8 +1511,10 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                 log().line("client #%d: dropped abandoned queued request", c->id);
                 break;
             }
+            const auto requestBytes = line.size();
             json msg = nestedTooDeep(line) ? json(json::value_t::discarded)
                                            : json::parse(line, nullptr, false);
+            chudware_ipc::clearLineBuffer(line);
             if (msg.is_discarded()) continue;
             // The envelope is client-supplied too: msg.value("id", -1) throws on a string id
             // exactly like a bad param does, and we need the id to answer with an error at all.
@@ -1520,7 +1524,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
             const std::string method = msg.contains("method") && msg["method"].is_string()
                                            ? msg["method"].get<std::string>()
                                            : std::string();
-            DocumentArenaTrim arenaTrim(method);
+            DocumentArenaTrim arenaTrim(method, requestBytes);
             const bool operatorRequest = c->controlOnly ||
                 (cell_ && c->gateway && method == "hello" && msg.contains("params") &&
                  msg["params"].is_object() && msg["params"].contains("client") &&
@@ -1535,9 +1539,9 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                 // makes the first `params.value(...)` in a handler throw type_error.306.
                 // Coerce anything that is not an object so a zero-argument request can never
                 // be rejected for it (client-side normalization also exists in AsyncRpc).
-                const json rawParams = msg.value("params", json::object());
-                payload = dispatch(*c, method,
-                                   rawParams.is_object() ? rawParams : json::object(), isError);
+                auto params = msg.find("params");
+                payload = dispatch(*c, method, params != msg.end() && params->is_object()
+                                                   ? std::move(*params) : json::object(), isError);
             } catch (const std::exception& e) {
                 // Canonical case: a field of the wrong JSON type ({"force":1} instead of
                 // {"force":true}) throws nlohmann::json::type_error out of one of dispatch()'s
@@ -1578,6 +1582,7 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                            {"error", {{"code", "encoding_error"}, {"message", e.what()}}}}
                           .dump();
             }
+            if (out.size() >= DocumentArenaTrim::largeFrame) arenaTrim.active = true;
             if (cell_ && c->gateway && out.size() >= gatewayFrameLimit()) {
                 // Over the gateway's frame cap the browser connection would be closed.
                 log().line("client #%d: response to '%s' is %zu bytes, over the gateway frame "
@@ -1633,9 +1638,8 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     }
 }
 
-json Server::dispatch(ClientConn& c, const std::string& method, const json& rawParams,
+json Server::dispatch(ClientConn& c, const std::string& method, json params,
                       bool& isError) {
-    json params = rawParams;
     const bool internalWatcher = c.id == -1 && method == "doc_reload";
     if (!internalWatcher) {
         params.erase("_watch_path");
@@ -2243,7 +2247,7 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
     }
 
     // Registry policy gate: read-only attaches, edit holds and agent undo.
-    json p = params;
+    json& p = params;
     p.erase("_watch_path");
     p.erase("_watch_stamp");
     std::string attachWarning;

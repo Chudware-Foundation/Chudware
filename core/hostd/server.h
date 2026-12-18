@@ -166,7 +166,7 @@ private:
     // admitted during a drain); empty = none.
     void clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine);
     nlohmann::json dispatch(ClientConn& c, const std::string& method,
-                            const nlohmann::json& params, bool& isError);
+                            nlohmann::json params, bool& isError);
     // Admit control, a previously-owned desktop agent worker, or another connection
     // of an already-connected GUI process on a soft stale drain. Other clients
     // receive a structured refusal before EOF.

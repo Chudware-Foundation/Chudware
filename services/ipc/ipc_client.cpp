@@ -1,4 +1,6 @@
 #include "ipc_client.h"
+#include "line_buffer.h"
+#include "rpc_frame.h"
 #include "background_query.h"
 
 #include <chrono>
@@ -602,6 +604,7 @@ bool EngineClient::readResponse(int id, json& out, std::string& err, int timeout
             continue;
         }
         json msg = json::parse(line, nullptr, /*allow_exceptions=*/false);
+        clearLineBuffer(line);
         if (msg.is_discarded()) continue;  // tolerate stray non-JSON lines
         if (msg.contains("event")) {
             // Live agent-event streaming: fire onEvent NOW (mid-call) for agent.event so a
@@ -618,7 +621,8 @@ bool EngineClient::readResponse(int id, json& out, std::string& err, int timeout
             if (onEvent && msg.value("event", std::string()) == "agent.event") {
                 const auto it = msg.find("data");
                 try {
-                    onEvent(it != msg.end() && it->is_object() ? *it : json::object());
+                    if (it != msg.end() && it->is_object()) onEvent(*it);
+                    else onEvent(json::object());
                 } catch (...) {}
             } else {
                 retainEvent(std::move(msg));
@@ -834,8 +838,7 @@ bool EngineClient::callLocked(const std::string& method, const json& params, jso
         return false;
     }
     const int id = nextId_++;
-    json req = {{"id", id}, {"method", method}, {"params", params}};
-    if (!conn_.writeLine(req.dump())) {
+    if (!conn_.writeLine(encodeRequest(id, method, params))) {
         closeConnection();
         err = "daemon write failed";
         return false;
@@ -843,11 +846,13 @@ bool EngineClient::callLocked(const std::string& method, const json& params, jso
     json resp;
     if (!readResponse(id, resp, err, timeoutMs, onEvent, cancelled)) return false;
     if (resp.contains("result")) {
-        result = resp["result"];
+        result = std::move(resp["result"]);
         return true;
     }
-    result = resp.value("error", json::object());
-    err = result.is_object() ? result.value("message", result.dump()) : result.dump();
+    result = resp.contains("error") ? std::move(resp["error"]) : json::object();
+    const auto message = result.find("message");
+    err = message != result.end() && message->is_string() ? message->get<std::string>()
+                                                          : result.dump();
     return false;
 }
 
