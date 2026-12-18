@@ -1,5 +1,7 @@
 // hostd → independent, lazily-spawned services worker stdio lanes.
 #include "worker_bridge.h"
+#include "../../services/ipc/line_buffer.h"
+#include "../../services/ipc/rpc_frame.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1482,7 +1484,7 @@ void WorkerBridge::stopChildLocked() {
         ::close(childStdoutRd_);
         childStdoutRd_ = -1;
     }
-    readBuf_.clear();
+    chudware_ipc::clearLineBuffer(readBuf_);
     running_ = false;
 #endif
 }
@@ -1537,7 +1539,7 @@ void WorkerBridge::reap() {
         livePid_.store(-1, std::memory_order_release);
     }
 #endif
-    readBuf_.clear();
+    chudware_ipc::clearLineBuffer(readBuf_);
     running_ = false;
     clearControlState();
 }
@@ -2043,7 +2045,7 @@ bool WorkerBridge::spawn(std::string& err) {
     childStdoutRd_ = outPipe[0];
     childStdinWr_ = inPipe[1];
     #endif
-    readBuf_.clear();
+    chudware_ipc::clearLineBuffer(readBuf_);
     pendingActivityId_ = -1;
     discardingLine_ = false;
     running_ = true;
@@ -2091,32 +2093,20 @@ bool WorkerBridge::readLine(std::string& line, int timeoutMs, bool* malformed, s
     #endif
     for (;;) {
         size_t nl = readBuf_.find('\n', scanFrom);
-        if (discardingLine_) {
-            if (nl == std::string::npos) readBuf_.clear();
-            else {
-                readBuf_.erase(0, nl + 1);
+        if (nl != std::string::npos) {
+            chudware_ipc::takeLine(readBuf_, nl, line);
+            if (discardingLine_ || nl > maxBytes) {
                 discardingLine_ = false;
-                line.clear();
+                chudware_ipc::clearLineBuffer(line);
                 if (malformed) *malformed = true;
-                return true;  // malformed frame consumed, next reply stays framed
             }
-        } else if ((nl != std::string::npos && nl > maxBytes) ||
-                   (nl == std::string::npos && readBuf_.size() > maxBytes)) {
-            if (nl != std::string::npos) {
-                readBuf_.erase(0, nl + 1);
-                line.clear();
-                if (malformed) *malformed = true;
-                return true;
-            }
-            readBuf_.clear();
+            return true;  // Any bytes after the newline start the next reply.
+        }
+        if (discardingLine_ || readBuf_.size() > maxBytes) {
+            chudware_ipc::clearLineBuffer(readBuf_);
             discardingLine_ = true;
         }
         scanFrom = readBuf_.size();
-        if (nl != std::string::npos) {
-            line = readBuf_.substr(0, nl);
-            readBuf_.erase(0, nl + 1);
-            return true;
-        }
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now() - start)
                            .count();
@@ -2354,10 +2344,8 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
     }
 
     const int id = nextId_++;
-    json req = {{"id", id}, {"method", method}, {"params", params}};
-    if (!identity_.empty()) req["ctx"] = ctx;
-    const std::string line = req.dump() + "\n";
-    if (!writeLine(line)) {
+    if (!writeLine(chudware_ipc::encodeRequest(id, method, params, identity_.empty() ? nullptr : &ctx)
+                   + "\n")) {
         err = "write failed";
         return false;
     }
@@ -2415,15 +2403,15 @@ bool WorkerBridge::callOnce(const std::string& method, const json& params, json&
         // for the timed-out probe or replace a live lane because of its deadline.
         pendingActivityId_ = -1;
         if (j.value("ok", false)) {
-            result = j.value("result", json::object());
+            result = j.contains("result") ? std::move(j["result"]) : json::object();
             return true;
         }
         // ok:false — structured envelope preferred (protocol-2).
         {
             const auto it = j.find("error");
             if (it != j.end() && it->is_object()) {
-                result = *it;
                 err = it->value("message", std::string("rpc error"));
+                result = std::move(*it);
                 return false;
             }
             err = (it != j.end() && it->is_string()) ? it->get<std::string>()
