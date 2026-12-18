@@ -4101,6 +4101,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         if (item.deferred_revision < 0) item.deferred_revision = st.docMirror.revision();
         continue;
       }
+      core::framestats::Scope timing("pick_resolve"); // GL thread blocked on the engine
       std::string err;
       // C20b: while the Mate form is open, assembly picks resolve via the asm
       // path (doc_resolve_pick returns {selector, component}) and route into
@@ -7760,6 +7761,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "settings_routes") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
+         std::strcmp(shotMode, "sketchstall") == 0 ||
          std::strcmp(shotMode, "frameperf") == 0);
     if (!pointerShot) {
       core::framestats::Scope timing("scenario");

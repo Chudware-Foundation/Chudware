@@ -17,6 +17,7 @@
 #include "../../../extern/mapbox/earcut.hpp"   // C56c: hole-aware region triangulation
 
 #include "../core/app_state.h"
+#include "../core/frame_stats.h"
 #include "../core/sketch_consumers.h"
 #include "../renderer.h"
 #include "../worker_client.h"
@@ -554,6 +555,7 @@ bool SketchMode::callSketch(AppState& st, const char* method, const nlohmann::js
     if (active_ && sketchSessionId_ != 0) params["session_id"] = sketchSessionId_;
     params["sketch"] = fid_;
     std::string err;
+    core::framestats::Scope timing("sketch_engine_call");   // GL thread blocked on the engine
     if (!st.worker.call(method, params, result, err)) {
         st.addLog(std::string("[sketch] ") + method + " transport error: " + err);
         return false;
@@ -591,7 +593,9 @@ core::OpsResponse SketchMode::applySketchOps(AppState& st, const nlohmann::json&
         sent = &bound;
     }
     // The session id lets the engine rebuild only up to this sketch; sketch_exit rebuilds the rest.
+    core::framestats::Scope timing("sketch_engine_call");   // GL thread blocked on the engine
     auto result = st.docMirror.applyOps(st.worker, *sent, coalesce, active_ ? sketchSessionId_ : 0);
+    timing.stop();
     if (converts) result.id_map = modelref::restoreIdMap(result.id_map, converts);
     if (active_ && cancelRevision_ >= 0) {
         const bool unchanged = !result.ok && result.rejected && result.unchanged &&
@@ -2174,6 +2178,7 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     if (st.docMirror.hasDoc() && st.workerStarted) {
         nlohmann::json cres, cp = {{"doc_id", st.docMirror.docId()}};
         std::string cerr;
+        core::framestats::Scope timing("sketch_engine_call");
         if (st.worker.call("doc_checkpoint", cp, cres, cerr) && cres.contains("checkpoint")) {
             cancelCheckpoint_ = cres.value("checkpoint", std::string());
             cancelRevision_ = cres.value("revision", -1L);
@@ -2338,6 +2343,11 @@ void SketchMode::exitSketch(AppState& st, bool keep) {
         if (!exited)
             st.toast(ui::ToastLevel::Warn, "Sketch changed during editing; current changes were kept.");
     }
+    // The exit reply is the complete build: its tree, revision and feature statuses replace the
+    // session's rolled-back view. doc_tree carries no statuses, so resyncing alone would leave
+    // every feature after the sketch marked rolled back. The mirror moves first, so the mesh
+    // loaded below is recorded under the revision it belongs to.
+    if (!exited || !st.docMirror.ingestTreeResponse(res)) resyncMirror(st);
     // The final mesh (or a new extrude) can arrive before the next viewport
     // frame. Let that upload compute the new 3D bounds immediately.
     if (st.renderer) st.renderer->setFramingFrozen(false);
@@ -2353,10 +2363,6 @@ void SketchMode::exitSketch(AppState& st, bool keep) {
         st.addLog("[sketch] " + msg);
         st.toast(ui::ToastLevel::Warn, msg);
     }
-    // The exit reply is the complete build: its tree, revision and feature statuses replace the
-    // session's rolled-back view. doc_tree carries no statuses, so resyncing alone would leave
-    // every feature after the sketch marked rolled back.
-    if (!exited || !st.docMirror.ingestTreeResponse(res)) resyncMirror(st);
     // Empty-sketch cleanup: Finish removes empty sketches; Cancel removes only a new empty sketch.
     // If dependents exist, keep the feature and warn rather than cascading their deletion.
     if (st.docMirror.docId() == docId_ && cancelRevision_ >= 0 &&
@@ -2431,20 +2437,23 @@ void SketchMode::cancelSketch(AppState& st) {
     nlohmann::json res, params = {{"doc_id", docId_}, {"checkpoint", cancelCheckpoint_},
                                   {"expect_revision", cancelRevision_}};
     std::string err;
+    core::framestats::Scope timing("sketch_engine_call");
     bool ok = st.worker.call("doc_revert", params, res, err) && !res.contains("code");
+    timing.stop();
     if (!ok) {
         cancelRevision_ = -1;
         st.toast(ui::ToastLevel::Warn, "Sketch cancel: document changed or revert failed; changes were kept");
         exitSketch(st, /*keep=*/true);
         return;
     }
-    // The revert response is an ops-style envelope: load its mesh + resync the mirror revision.
+    // The revert response is an ops-style envelope: resync the mirror revision, then load its
+    // mesh under that revision.
+    resyncMirror(st);
     if (st.renderer) st.renderer->setFramingFrozen(false);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
         if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
     }
-    resyncMirror(st);
     // The checkpoint was taken right after a NEW sketch's (empty) feature was created, so the
     // revert above leaves that empty feature sitting in the tree — delete it too (matches the
     // plain-exit path's empty-new-sketch cleanup).
@@ -5728,12 +5737,18 @@ void SketchMode::inSketchUndo(AppState& st) {
         if (!toolSnaps_.empty()) toolSnaps_.pop_back();
         return;
     }
-    st.docUndo(sketchSessionId_);
+    {
+        core::framestats::Scope timing("sketch_engine_call");
+        st.docUndo(sketchSessionId_);
+    }
     afterSketchHistory(st);
 }
 
 void SketchMode::inSketchRedo(AppState& st) {
-    st.docRedo(sketchSessionId_);
+    {
+        core::framestats::Scope timing("sketch_engine_call");
+        st.docRedo(sketchSessionId_);
+    }
     afterSketchHistory(st);
 }
 

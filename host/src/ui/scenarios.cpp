@@ -3,6 +3,7 @@
 #include "scenarios.h"
 #include "docstall_scenario.h"
 #include "memsoak_scenario.h"
+#include "sketchstall_scenario.h"
 
 #include "gl_compat.h"
 #include "ui/feature_tree.h"
@@ -23682,6 +23683,7 @@ void ScenarioRunner::tick(AppState& st) {
     thicknessShotTick(st);
     ui::memSoakTick(st);
     ui::docStallTick(st);
+    ui::sketchStallTick(st);
     modelHistoryTick(st);
     meshReferenceShotTick(st);
 
@@ -25331,6 +25333,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool docStallBreak = false;
     if (ui::docStallEndFrame(st, docStallBreak))
         return docStallBreak ? FrameAction::Break : FrameAction::Continue;
+    bool sketchStallBreak = false;
+    if (ui::sketchStallEndFrame(st, sketchStallBreak))
+        return sketchStallBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelHistoryBreak = false;
     if (modelHistoryEndFrame(st, dw, dh, screenshotPath, modelHistoryBreak))
