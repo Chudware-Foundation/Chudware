@@ -761,6 +761,18 @@ TRUE-ASSEMBLY WORKFLOW
      and swept interference, not hand-rolled kinematics or throwaway pose
      assemblies. save_part(path) the mated assembly .step+; simulate_motion
      restores the starting pose after the study.
+  8. EXPLODED VIEW (BOM sheets, assembly instructions): author it in the SAME assembly,
+     never as a second assembly of offset copies.
+       add_features([{"op":"asm_explode_step","components":["k3","k4"],
+                      "direction":[0,0,1],"distance":40}])
+     appends one offset per component (direction is normalised; "+z"/"-x" also work; steps
+     on the same component add up). asm_explode_auto {"scale":1.0} replaces the steps with
+     the automatic plan (parts pulled out along their stacking axis); asm_set_explode
+     {"steps":[]} clears them. Offsets apply on top of the solved poses: mates, transforms
+     and the BOM are unchanged, and a mate-driven component explodes like any other.
+     render_part(exploded=True) / render_views(exploded=True) render it,
+     list_world_bodies(explode=True) gives exploded boxes, and the app's Explode command
+     toggles it. Deleting a component drops its steps.
   Iterate on the saved feature trees when fits change; parametric geometry is
   cheap to edit. Never spend more than a few minutes deliberating without a
   file or CAD change.

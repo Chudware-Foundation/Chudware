@@ -2524,7 +2524,9 @@ std::map<std::string, Eigen::Vector3d> explode_offsets(const json& doc, double f
         double dist = step.value("distance", 0.0);
         double n = vec.norm();
         Eigen::Vector3d unit = n > 1e-9 ? (vec / n) : vec;
-        out[cid] = unit * dist * factor;
+        // Steps on one component accumulate, as sequential explode steps do.
+        auto it = out.emplace(cid, Eigen::Vector3d::Zero()).first;
+        it->second += unit * dist * factor;
     }
     return out;
 }

@@ -794,6 +794,11 @@
     "right": "write",
     "scope": "workspace"
   },
+  "doc_set_render_explode": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "doc_set_name": {
     "cell": "allow",
     "right": "write",

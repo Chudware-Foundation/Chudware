@@ -582,6 +582,9 @@ struct Session {
     chudware::mate::WarmMap asm_warm;
     bool explode_active = false;
     double explode_factor = 1.0;
+    // Agent renders (doc_render_png / _view / _contact_sheet / doc_view_metrics) show the full
+    // explode view while set; independent of the app's explode toggle above.
+    bool render_explode = false;
     // Automatic explode plan (factor-1 vectors) for explode_plan_source; recomputed only when
     // the assembly result changes. Unused while the doc carries authored explode steps.
     std::weak_ptr<AssemblyResult> explode_plan_source;
@@ -4854,6 +4857,13 @@ void op_asm_delete_component(json& doc, const json& op, std::size_t idx) {
         if (!refs_kid) kept_mates.push_back(m);
     }
     doc["mates"] = kept_mates;
+    if (doc.contains("explode") && doc["explode"].is_array()) {
+        json kept_steps = json::array();
+        for (const json& step : doc["explode"])
+            if (!step.is_object() || step.value("component", std::string()) != kid)
+                kept_steps.push_back(step);
+        doc["explode"] = std::move(kept_steps);
+    }
 }
 
 // Bind authored placements once, before any solve can write posed placements back.
@@ -5093,6 +5103,94 @@ void op_asm_set_explode(json& doc, const json& op, std::size_t idx) {
     if (!op.contains("steps") || !op["steps"].is_array())
         throw OpError("invalid_op", "asm_set_explode requires a 'steps' list", {{"index", idx}});
     doc["explode"] = op["steps"];
+}
+
+// asm_explode_step / asm_explode_auto: the explode view is a list of display offsets on top of
+// the solved poses. Neither op touches components, transforms or mates.
+namespace {
+std::set<std::string> explode_component_ids(const json& doc) {
+    std::set<std::string> ids;
+    if (doc.contains("components") && doc["components"].is_array())
+        for (const json& c : doc["components"])
+            if (c.is_object() && c.contains("id") && c["id"].is_string())
+                ids.insert(c["id"].get<std::string>());
+    return ids;
+}
+
+Eigen::Vector3d explode_direction(const json& dir, std::size_t idx) {
+    if (dir.is_string()) {
+        std::string t = dir.get<std::string>();
+        double sign = 1.0;
+        if (!t.empty() && (t[0] == '+' || t[0] == '-')) {
+            sign = t[0] == '-' ? -1.0 : 1.0;
+            t = t.substr(1);
+        }
+        for (char& ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (t == "x") return Eigen::Vector3d(sign, 0.0, 0.0);
+        if (t == "y") return Eigen::Vector3d(0.0, sign, 0.0);
+        if (t == "z") return Eigen::Vector3d(0.0, 0.0, sign);
+    } else if (dir.is_array() && dir.size() == 3 &&
+               std::all_of(dir.begin(), dir.end(), [](const json& v) { return v.is_number(); })) {
+        Eigen::Vector3d v(dir[0].get<double>(), dir[1].get<double>(), dir[2].get<double>());
+        if (v.allFinite() && v.norm() > 1e-9) return v.normalized();
+    }
+    throw OpError("invalid_op",
+                  "asm_explode_step: direction must be [x,y,z] (non-zero) or an axis like "
+                  "\"+z\" / \"-x\"",
+                  {{"index", idx}});
+}
+}  // namespace
+
+void op_asm_explode_step(json& doc, const json& op, std::size_t idx) {
+    json targets = json::array();
+    if (op.contains("components") && op["components"].is_array()) targets = op["components"];
+    else if (op.contains("component")) targets.push_back(op["component"]);
+    if (targets.empty())
+        throw OpError("invalid_op", "asm_explode_step requires 'components' (a list of ids)",
+                      {{"index", idx}});
+    const auto ids = explode_component_ids(doc);
+    for (const json& t : targets)
+        if (!t.is_string() || !ids.count(t.get<std::string>()))
+            throw OpError("invalid_op", "asm_explode_step: component " + t.dump() +
+                          " is not in this assembly", {{"index", idx}});
+    const Eigen::Vector3d dir =
+        explode_direction(op.contains("direction") ? op["direction"] : json(), idx);
+    if (!op.contains("distance") || !op["distance"].is_number() ||
+        !std::isfinite(op["distance"].get<double>()))
+        throw OpError("invalid_op", "asm_explode_step requires a finite 'distance' in mm",
+                      {{"index", idx}});
+    const double distance = op["distance"].get<double>();
+    if (!doc.contains("explode") || !doc["explode"].is_array()) doc["explode"] = json::array();
+    for (const json& t : targets)
+        doc["explode"].push_back({{"component", t}, {"vector", {dir.x(), dir.y(), dir.z()}},
+                                  {"distance", distance}});
+}
+
+void op_asm_explode_auto(json& doc, const json& op, std::size_t idx) {
+    const double scale = op.contains("scale") && op["scale"].is_number()
+        ? op["scale"].get<double>() : 1.0;
+    if (!std::isfinite(scale) || scale <= 0.0)
+        throw OpError("invalid_op", "asm_explode_auto: scale must be a positive number",
+                      {{"index", idx}});
+    if (!apply_session)
+        throw OpError("invalid_op", "asm_explode_auto needs an open assembly", {{"index", idx}});
+    json probe = doc;
+    probe["explode"] = json::array();
+    const AssemblyResult solved = compile_assembly(probe, component_source_base(*apply_session));
+    const auto vectors = auto_explode_vectors(solved);
+    json steps = json::array();
+    for (const auto& [cid, v] : vectors) {
+        const double length = v.norm();
+        if (length <= 1e-9) continue;
+        steps.push_back({{"component", cid}, {"vector", {v.x(), v.y(), v.z()}},
+                         {"distance", length * scale}});
+    }
+    if (steps.empty())
+        throw OpError("invalid_op",
+                      "asm_explode_auto: nothing to explode (it needs two or more placed "
+                      "components and one that is not grounded); use asm_explode_step",
+                      {{"index", idx}});
+    doc["explode"] = std::move(steps);
 }
 
 // =========================================================================== copy/paste + derived
@@ -6619,6 +6717,8 @@ void apply_one(json& doc, const json& op, std::size_t idx, IdGen& gen, json& id_
     else if (k == "asm_edit_mate")              op_asm_edit_mate(doc, op, idx);
     else if (k == "asm_delete_mate")            op_asm_delete_mate(doc, op, idx);
     else if (k == "asm_set_explode")            op_asm_set_explode(doc, op, idx);
+    else if (k == "asm_explode_step")           op_asm_explode_step(doc, op, idx);
+    else if (k == "asm_explode_auto")           op_asm_explode_auto(doc, op, idx);
     else if (k == "copy_feature")               op_copy_feature(doc, op, idx, gen, id_map);
     else if (k == "paste_feature")              op_paste_feature(doc, op, idx, gen, id_map);
     else if (k == "paste_feature_as_derived")   op_paste_feature_as_derived(doc, op, idx, gen, id_map);
@@ -11805,6 +11905,24 @@ json doc_solve_mates(const std::string& doc_id, const json& drag, long expect_re
     return ops_response_assembly(s, json::object());
 }
 
+json doc_set_render_explode(const std::string& doc_id, std::optional<bool> on) {
+    DocLock lk;
+    Session& s = require_session(doc_id);
+    if (!s.is_assembly())
+        throw OpError("invalid_op", "doc_set_render_explode: document is not an assembly",
+                      {{"reason", "not an assembly"}});
+    ensure_assembly_current(s);
+    bool automatic = false;
+    const auto vectors = session_explode_vectors(s, &automatic);
+    if (on) s.render_explode = *on;
+    json moving = json::array();
+    for (const auto& [id, v] : vectors)
+        if (v.norm() > 1e-9)
+            moving.push_back({{"component", id}, {"vector", {v.x(), v.y(), v.z()}}});
+    return {{"ok", true}, {"render_explode", s.render_explode}, {"automatic", automatic},
+            {"components", std::move(moving)}};
+}
+
 json doc_set_explode_state(const std::string& doc_id, bool active, double factor) {
     DocLock lk;
     Session& s = require_session(doc_id);
@@ -15177,20 +15295,27 @@ chudware::harness::Scene doc_harness_scene(const std::string& doc_id) {
 }
 
 // Tessellate the surviving solids of `s` into AICM bodies (no lock — callers hold g_mtx).
-static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s) {
+static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
+                                                             bool view_explode = false) {
     std::vector<aicm::AicmBody> bodies;
     // Assembly docs resolve their geometry through compile_assembly (loaded components +
     // solved mate poses), NOT compile_document — so tessellate the world-placed component
     // bodies off the cached AssemblyResult. Without this branch every assembly tessellates
     // to nothing (compile_document sees no features), which broke CFD/render on assemblies.
-    // No explode offset here: consumers (CFD, iso render) want the assembled configuration.
+    // No explode offset by default: consumers (CFD, eval) want the assembled configuration.
+    // The renders pass view_explode and show the full explode view while render_explode is on.
     if (s.is_assembly()) {
         ensure_assembly_current(s);
         const AssemblyResult* ares = s.asm_result.get();
+        const auto offsets = view_explode && s.render_explode
+            ? session_explode_vectors(s) : std::map<std::string, Eigen::Vector3d>();
         if (ares)
             for (const AsmBodyOut& body : ares->bodies) {
                 try {
-                    TopoDS_Shape world = placed_world_shape(body, std::nullopt);
+                    std::optional<Eigen::Vector3d> offset;
+                    if (const auto it = offsets.find(body.component_id); it != offsets.end())
+                        offset = it->second;
+                    TopoDS_Shape world = placed_world_shape(body, offset);
                     float color[3] = {body.color[0], body.color[1], body.color[2]};
                     const ::geom::DisplayDeflections d =
                         ::geom::display_deflections(s.display_quality, world);
@@ -15303,7 +15428,7 @@ json doc_render_png(const std::string& doc_id, const std::string& out_path, bool
     try {
         DocLock lk;
         Session& s = require_session(doc_id);
-        std::vector<aicm::AicmBody> bodies = tessellate_session_bodies(s);
+        std::vector<aicm::AicmBody> bodies = tessellate_session_bodies(s, true);
         if (bodies.empty()) return json{{"ok", false}, {"reason", "no bodies"}};
         // annotate=false → a CLEAN product shot: no face callouts, no orientation triad, no
         // orientation tint (so the true material colour shows). Used for parts-library thumbnails.
@@ -15430,7 +15555,7 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
         if (thickness)
             thickness_view_bodies(s, *thickness, bodies, thickness_colors, thickness_echo);
         else
-            bodies = tessellate_session_bodies(s);
+            bodies = tessellate_session_bodies(s, true);
         if (bodies.empty()) return json{{"ok", false}, {"reason", "no bodies"}};
         std::string dims = bbox_dims_label(bodies);
         RenderFocus fbox;
@@ -16158,7 +16283,7 @@ json doc_view_metrics(const nlohmann::json& params) {
             DocLock lk;
             Session& s = require_session(doc_id);
             revision = s.revision;
-            scene = build_metrics_scene(tessellate_session_bodies(s));
+            scene = build_metrics_scene(tessellate_session_bodies(s, true));
         }
         if (scene.tris.empty())
             return refuse("no_geometry", "document has no tessellated geometry to measure");
@@ -16262,7 +16387,7 @@ json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_
     try {
         DocLock lk;
         Session& s = require_session(doc_id);
-        std::vector<aicm::AicmBody> bodies = tessellate_session_bodies(s);
+        std::vector<aicm::AicmBody> bodies = tessellate_session_bodies(s, true);
         if (bodies.empty()) return json{{"ok", false}, {"reason", "no bodies"}};
 
         std::vector<nlohmann::json> specs;
