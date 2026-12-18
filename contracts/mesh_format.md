@@ -128,3 +128,54 @@ APRG using its payload length. Producers MUST NOT change body IDs, face IDs, or
 triangle topology to convey appearance. Explicit assembly appearance overrides
 take precedence over inherited source appearance. Diagnostic tint and scalar-field
 overlays remain distinct display modes, not authored material colors.
+
+## 6. Instanced bodies (`PROT`, `INST`) — additive
+
+An assembly that places one part many times stores that part's mesh once. The mesh is a
+*prototype* in the part's own frame; each placement is an *instance* that names a prototype
+and carries the rigid transform to world coordinates. A reader presents every instance as
+an ordinary body, exactly as if a `BODY`/`FACE`/`EDGE`/`VERT` group had been written for it
+with the transform already applied.
+
+### `PROT` — one prototype mesh
+```
+u32 prototype_id     // unique among the file's PROT chunks; a separate space from body ids
+chunk BODY           // complete chunks (fourcc · u64 payload_len · payload), in this order
+chunk FACE
+chunk EDGE
+chunk VERT
+```
+The four nested chunks use the encodings of §2 and bind to each other as there. They are
+counted by the `PROT` payload length only, not by the header `chunk_count`. The nested
+`BODY`'s `body_id`, `name`, `color` and material trailer are unused. A prototype is not
+drawn by itself.
+
+### `INST` — one placed body
+```
+u32 body_id
+str name
+f32 color[3]         // 0..1 sRGB
+f32 metallic
+f32 roughness
+u32 prototype_id     // a PROT earlier in the file
+f64 m[12]            // row-major 3x4: world = R * local + t, rows (R | t)
+```
+`m` MUST be finite and rigid (a rotation and a translation: no scale, no mirror). Positions,
+edge points and B-rep vertices are transformed by `m`; normals by its rotation. Face, edge
+and vertex ids, triangle ranges and winding are the prototype's. An `APRG` chunk binds to an
+instance through its `body_id` as it does to a `BODY`.
+
+Rules:
+
+- A producer MUST write a body that is scaled or mirrored as an ordinary `BODY` group.
+  Instanced and ordinary bodies may be mixed in one file; body order is chunk order.
+- Readers MUST reject a `PROT` whose payload is not exactly those four chunks, a duplicate
+  `prototype_id`, an `INST` naming a prototype that has not appeared, a non-finite
+  transform, and `FACE`/`EDGE`/`VERT` chunks that follow an `INST` without a `BODY`.
+- A file's expanded size is no longer bounded by its byte length. A reader that cannot
+  hold the expanded mesh MUST fail the load, not show part of it.
+- A reader that predates this section skips both chunks and so shows none of the
+  instanced bodies. A producer therefore writes them only where the reader is known to
+  understand them: the live handoff inside one build, and a `.step+` `cache.aicm` gated by
+  `cache.json` `assembly_appearance: 2` ([stepplus.md](stepplus.md) §42). Part documents,
+  overlays and the golden fixture are unchanged.

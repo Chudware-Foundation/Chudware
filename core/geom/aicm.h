@@ -11,6 +11,8 @@
 //   Chunk  : fourcc[4] · u64 payload_len · payload
 //   String : u16 byte_len + UTF-8 bytes (no terminator)
 // Per body, in order: BODY, FACE, EDGE, VERT, then optional APRG appearance regions.
+// An assembly stores each distinct part mesh once as PROT and places it with one INST
+// per component (contracts/mesh_format.md §6).
 #pragma once
 
 #include <cstdint>
@@ -162,6 +164,25 @@ std::vector<uint8_t> disp_chunk(uint32_t body_id, float scale_hint,
 std::vector<uint8_t> lines_chunk(const std::string& name,
                                  const std::vector<std::vector<float>>& polylines,
                                  const std::vector<std::vector<float>>* scalars = nullptr);
+
+// --- Instanced bodies (contracts/mesh_format.md §6) ---
+// Each returns a complete length-prefixed chunk, to append to an AICM stream whose header
+// chunk_count the caller maintains.
+//
+// PROT payload: u32 prototype_id · the mesh's BODY, FACE, EDGE and VERT chunks. The mesh
+// is in its own frame and is not drawn by itself; its body id, name and appearance are unused.
+std::vector<uint8_t> prototype_chunk(uint32_t prototype_id, const AicmBody& mesh);
+
+// INST payload: u32 body_id · str name · f32 color[3] · f32 metallic · f32 roughness ·
+//   u32 prototype_id · f64 m[12]. `m` is the row-major 3x4 rigid transform (rotation |
+//   translation) that places the prototype; the prototype's PROT precedes the instance.
+std::vector<uint8_t> instance_chunk(uint32_t body_id, const std::string& name,
+                                    const float color[3], float metallic, float roughness,
+                                    uint32_t prototype_id, const double m[12]);
+
+// APRG chunk for `body_id` (an instance carries its own appearance regions).
+std::vector<uint8_t> appearance_chunk(uint32_t body_id,
+                                      const std::vector<AppearanceRegion>& regions);
 
 // Serialize a list of bodies to an AICM v1 byte blob (deterministic). Any
 // pre-encoded `extra_chunks` (SCLR/DISP/LINS …) are appended after the body chunks

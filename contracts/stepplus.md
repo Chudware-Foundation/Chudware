@@ -623,3 +623,23 @@ reopen restores into the source tree (§23). Older engine keys are therefore cac
 (`engine_key`), including display, B-rep, incremental checkpoints and component reuse, and
 rebuild from the authored document under §24. A literal radius that an explicit save already
 committed is authored input and is not changed by this epoch.
+
+## 42. Instanced assembly display cache (additive)
+
+An assembly's `cache.aicm` stores each distinct component mesh once and places it per
+component ([mesh_format.md](mesh_format.md) §6), so the entry grows with the number of
+distinct parts, not with the number of components. `cache.json` records this as
+`"assembly_appearance": 2`. The container remains `aicad.step+/1`.
+
+- A reader accepts `assembly_appearance` 1 (every body written in world coordinates) and 2.
+  Files saved before this section open from their cache unchanged.
+- An engine that only knows `assembly_appearance: 1` treats 2 as a cache miss
+  (`engine_key`) and rebuilds the display from the component files, as for any other miss.
+- The budget rule of §9 is unchanged: an over-budget `cache.aicm` is still omitted. The
+  instanced form is what keeps an assembly of many repeated components inside it.
+- An assembly's `geometry.step` is still the placed set of §1: every component body, where it
+  sits. A solid that occurs more than once (one part placed several times) is written once
+  and each occurrence as a STEP assembly usage of it (`NEXT_ASSEMBLY_USAGE_OCCURRENCE` with
+  its own placement), as other CAD systems exchange an assembly. A reader that collects the
+  solids of the file recovers the same placed solids as before. An assembly in which no solid
+  repeats, and every part document, is written as before.
