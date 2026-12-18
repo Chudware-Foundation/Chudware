@@ -200,6 +200,53 @@ void test_role_assignment_poll_is_background() {
     rpc.shutdown();
 }
 
+// The first model list starts the agent runtime and took 23 s on a fresh profile. The
+// project and firmware status reads queued behind it, and because the project reads counted
+// as interaction the GUI drew at the display rate until they came back. Each hostd worker's
+// queries now have their own FIFO, and none of them counts as interaction.
+void test_slow_provider_query_does_not_hold_other_workers_queries() {
+    WorkerClient w;
+    core::AsyncRpc rpc(w);
+    std::atomic<bool> modelsEntered{false}, baselineEntered{false}, release{false};
+    g_fakeCall = [&](const std::string& method, const json&, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        if (method == "omp_models_list" || method == "ai_prompt_baseline") {
+            (method == "omp_models_list" ? modelsEntered : baselineEntered).store(true);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        result = {{"ok", true}};
+        return true;
+    };
+    bool modelsDone = false, baselineDone = false, rolesDone = false, branchDone = false,
+         firmwareDone = false;
+    rpc.call("omp_models_list", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); modelsDone = true; });
+    rpc.call("ai_prompt_baseline", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); baselineDone = true; });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!modelsEntered.load() || !baselineEntered.load()) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // Same worker as the model list: waits its turn. Another worker's: answered at once.
+    rpc.call("ai_roles_get", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); rolesDone = true; });
+    rpc.call("plm_branch_list", {{"path", "p"}},
+             [&](const core::RpcResult& r) { assert(r.ok); branchDone = true; });
+    rpc.call("fw_projects", json::object(),
+             [&](const core::RpcResult& r) { assert(r.ok); firmwareDone = true; });
+    assert(!rpc.interactionBusy() && !rpc.documentLaneBusy());
+    drainUntil(rpc, branchDone);
+    drainUntil(rpc, firmwareDone);
+    assert(!modelsDone && !baselineDone && !rolesDone && rpc.busy() && !rpc.interactionBusy());
+    release.store(true);
+    drainUntil(rpc, modelsDone);
+    drainUntil(rpc, rolesDone);
+    drainUntil(rpc, baselineDone);
+    assert(!rpc.busy());
+    rpc.shutdown();
+}
+
 void test_events_deliver_on_drain_thread_in_order_before_done() {
     WorkerClient w;
     core::AsyncRpc rpc(w);
@@ -1359,6 +1406,7 @@ int main() {
     test_mesh_reference_reads_do_not_block_interaction();
     test_background_queries_do_not_delay_document_calls();
     test_role_assignment_poll_is_background();
+    test_slow_provider_query_does_not_hold_other_workers_queries();
     test_events_deliver_on_drain_thread_in_order_before_done();
     test_shutdown_drops_undelivered_events();
     test_mirror_async_completion_does_not_modify_another_document();
