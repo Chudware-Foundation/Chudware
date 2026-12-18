@@ -478,6 +478,14 @@ add_test(NAME firmware COMMAND test_firmware)
 # Do not drop RUN_SERIAL without re-running that 3x comparison.
 set_tests_properties(firmware PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
 
+# util::run_process and firmware::run_capture; the test program is its own child.
+add_executable(test_subprocess tests/test_subprocess.cpp)
+target_include_directories(test_subprocess PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_subprocess PRIVATE chudware_firmware)
+set_target_properties(test_subprocess PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME subprocess COMMAND test_subprocess)
+
 # fw_cli: manual debugging CLI — reads {"method","params"} and prints the
 # firmware::call result as one JSON line. Built for hand diagnosis; no test or
 # script drives it (its Python parity harness is retired).

@@ -199,6 +199,7 @@
       "prof_phases",
       "prof_tree",
       "sha256",
+      "subprocess",
       "thread_pool",
       "unicode_paths",
       "utf8_manifest"
