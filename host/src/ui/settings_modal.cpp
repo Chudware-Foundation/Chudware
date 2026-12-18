@@ -245,6 +245,16 @@ static void flushSystemPromptOverride(AppState& st, bool force) {
     if (!force && ImGui::GetTime() - s_spOverrideLastEdit < 1.0) return;
     commitSystemPromptOverride(st);
 }
+// Appearance colours and sliders restyle the UI on every frame of a drag; the settings file is
+// written once, when the drag ends. Called each frame from drawSettingsModal, forced on close
+// and at app exit.
+static bool s_appearanceSavePending = false;
+static void flushAppearanceSave(AppState& st, bool force) {
+    if (!s_appearanceSavePending) return;
+    if (!force && ImGui::IsAnyItemActive()) return;
+    saveSettings(st.settings);
+    s_appearanceSavePending = false;
+}
 // Every free-text editor on Settings > AI > Prompts autosaves through this: called each frame
 // from drawSettingsModal (a tab switch cannot strand an edit), forced on close and at app exit.
 static void flushPromptEditors(AppState& st, bool force) {
@@ -7228,11 +7238,11 @@ static void drawAppearancePage(AppState& st) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Restore the shipped orange / blue pair");
         if (accentChanged) {
-            // Live-apply then persist, matching the glass pair below: setAccentColors
-            // rewrites the palette, the accent-derived ImGuiCol slots and the baked
-            // icon atlas in one call, so the whole UI tracks the drag.
+            // Live-apply, matching the glass pair below: setAccentColors rewrites the
+            // palette, the accent-derived ImGuiCol slots and the baked icon atlas in one
+            // call, so the whole UI tracks the drag. The save follows the drag's end.
             ui::setAccentColors(settings.accentPrimary, settings.accentSecondary);
-            saveSettings(settings);
+            s_appearanceSavePending = true;
         }
     }
     settingsGlassSectionEnd();
@@ -7429,7 +7439,7 @@ static void drawAppearancePage(AppState& st) {
 
     if (glassChanged) {
         ui::setGlassConfig(settings.glassCfg);  // live-apply (idempotent)
-        saveSettings(settings);                 // glass knobs persist immediately
+        s_appearanceSavePending = true;         // saved when the drag ends
     }
     settingsGlassSectionEnd();
 
@@ -9775,6 +9785,7 @@ void drawSubagentLimitKnobs(float sc) {
 
 void flushSettingsModalEdits(AppState& st) {
     flushPromptEditors(st, /*force=*/true);
+    flushAppearanceSave(st, /*force=*/true);
 }
 
 void flushSettingsModalRpcEdits(AppState& st) {
@@ -9829,6 +9840,7 @@ void drawSettingsModal(AppState& st, bool busy) {
     // switching tabs (or the page being scrolled off) cannot strand a pending edit.
     flushPromptEditors(st, /*force=*/false);
     flushSkillRuleEdits(st, /*force=*/false);
+    flushAppearanceSave(st, /*force=*/false);
 
     // ---------- Settings window ----------
     static bool s_settingsOpen = false;
@@ -10099,6 +10111,7 @@ void drawSettingsModal(AppState& st, bool busy) {
         }
         flushPromptEditors(st, /*force=*/true);
         flushSkillRuleEdits(st, /*force=*/true);
+        flushAppearanceSave(st, /*force=*/true);
         for (const SettingsCategory& cat : kSettingsCategories)
             if (cat.commitPending) cat.commitPending(st);
         if (s_omp.modalOpen) closeOmpProviderModal(st);
