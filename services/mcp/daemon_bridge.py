@@ -576,6 +576,9 @@ class DaemonClient:
     # "chudware-hostd failed to start" errors the HERC rover agents hit.
     SPAWN_BIND_GRACE_S = 25.0 if sys.platform == "win32" else 5.0
     CONNECT_BUDGET_S = 30.0 if sys.platform == "win32" else 15.0
+    # The kind this connection's hello declares. hostd fixes a connection's kind at its
+    # first hello, so a test that stands in for another client sets it before connect().
+    client_kind = "mcp"
 
     def __init__(self, *, writer_group: str = "", agent_run_scope: str = "") -> None:
         self.writer_group = writer_group
@@ -743,7 +746,7 @@ class DaemonClient:
         so a transport failure after that event is the same refusal, not a lost daemon.
         """
         try:
-            params = {"client": "mcp", "pid": os.getpid(), "proto": 1}
+            params = {"client": self.client_kind, "pid": os.getpid(), "proto": 1}
             ctx = current_context()
             if ctx.get("cell"):
                 params["user"] = {"id": ctx["actor_key"]}
