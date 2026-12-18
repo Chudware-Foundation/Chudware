@@ -299,6 +299,9 @@ std::string configPath();
 bool updateConfigJson(const std::function<void(nlohmann::json&)>& patch);
 // Snapshot of the latest config file overlaid with pending and in-flight GUI changes.
 nlohmann::json readConfigJson();
+// Counts updateConfigJson calls. A value derived from readConfigJson is read again when this
+// moves, instead of on every frame.
+unsigned configWriteGeneration();
 // Durability barrier for shutdown and RPC/process launches that read config.json.
 // Returns success, immediately when there is no pending/in-flight write.
 bool flushConfigWrites();

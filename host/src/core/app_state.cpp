@@ -1130,8 +1130,13 @@ ConfigWriter& configWriter() {
 
 }  // namespace
 
+static std::atomic<unsigned> g_configWriteGeneration{0};
+
+unsigned configWriteGeneration() { return g_configWriteGeneration.load(); }
+
 bool updateConfigJson(const std::function<void(nlohmann::json&)>& patch) {
     if (!patch) return false;
+    ++g_configWriteGeneration;
 #ifdef __EMSCRIPTEN__
     return writeConfigJson(patch);
 #else
