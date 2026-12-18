@@ -1193,7 +1193,8 @@ private:
     // YUYV / UYVY / YVYU: two pixels per four bytes, sharing one chroma pair.
     GrabResult decodePacked422(const uint8_t* src, size_t bytes, int w, int h, int o_y0, int o_u,
                                int o_y1, int o_v, CameraFrame& out) {
-        const uint32_t stride = rowStride(static_cast<uint32_t>(w) * 2);
+        // Whole pixel pairs: an odd width still reads the chroma of a final half pair.
+        const uint32_t stride = rowStride((static_cast<uint32_t>(w) + 1) / 2 * 4);
         const size_t need = static_cast<size_t>(stride) * h;
         if (bytes < need) return shortBuffer(bytes, need);
 
@@ -1220,7 +1221,8 @@ private:
     // NV12 / NV21: full-res luma plane followed by an interleaved half-res chroma plane.
     GrabResult decodeSemiPlanar420(const uint8_t* src, size_t bytes, int w, int h, int u_off,
                                    int v_off, CameraFrame& out) {
-        const uint32_t stride = rowStride(static_cast<uint32_t>(w));
+        // Rounded up to a whole chroma pair, which an odd width reads in full.
+        const uint32_t stride = rowStride((static_cast<uint32_t>(w) + 1) / 2 * 2);
         const int ch = (h + 1) / 2;
         const size_t need = static_cast<size_t>(stride) * h + static_cast<size_t>(stride) * ch;
         if (bytes < need) return shortBuffer(bytes, need);
