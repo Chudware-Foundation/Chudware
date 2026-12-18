@@ -434,6 +434,22 @@ bool write_result_vtu(const nlohmann::json& study, const std::vector<double>& po
         if (values.size() == n_nodes)
             fields.push_back(VtuPointField{scalar, 1, std::move(values)});
     }
+    // The node-averaged stress tensor (MPa) as one 6-component field in VTK's
+    // symmetric-tensor order xx, yy, zz, xy, yz, xz. Through-wall stress
+    // linearization (VIII-2 Annex 5-A) needs every component, not von Mises.
+    {
+        const char* keys[6] = {"stress_xx", "stress_yy", "stress_zz",
+                               "stress_xy", "stress_yz", "stress_xz"};
+        std::vector<std::vector<double>> comp;
+        for (const char* k : keys) comp.push_back(nodal(k));
+        if (std::all_of(comp.begin(), comp.end(),
+                        [&](const std::vector<double>& c) { return c.size() == n_nodes; })) {
+            std::vector<double> tensor(n_nodes * 6);
+            for (std::size_t i = 0; i < n_nodes; ++i)
+                for (std::size_t k = 0; k < 6; ++k) tensor[i * 6 + k] = comp[k][i];
+            fields.push_back(VtuPointField{"stress", 6, std::move(tensor)});
+        }
+    }
     // Modal: mode_shapes is flat n_modes*n*3, so each eigenvector becomes its own
     // 3-vector field and a reader can animate one mode at a time.
     {
@@ -3191,6 +3207,81 @@ json cad_contact_preflight(const json& study) {
     return nullptr;
 }
 
+// Rank of the six rigid-body modes (3 translations, 3 rotations about the centroid
+// of the referenced nodes, coordinates scaled by the bounding-box diagonal)
+// restricted to the fixed DOFs: 6 means no rigid motion survives the constraints.
+// Pivoted elimination of the 6x6 Gram matrix with a trace-relative tolerance, so a
+// collinear or single-point support (an exact zero rotation) reads rank-deficient.
+int rigid_body_rank_points(const std::vector<double>& points,
+                           const std::vector<std::uint8_t>& referenced,
+                           const std::vector<std::uint8_t>& fixed_dof) {
+    const std::size_t n = points.size() / 3;
+    double lo[3] = {std::numeric_limits<double>::infinity(),
+                    std::numeric_limits<double>::infinity(),
+                    std::numeric_limits<double>::infinity()};
+    double hi[3] = {-lo[0], -lo[1], -lo[2]};
+    double centroid[3] = {0.0, 0.0, 0.0};
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!referenced[i]) continue;
+        for (int c = 0; c < 3; ++c) {
+            const double x = points[i * 3 + c];
+            centroid[c] += x;
+            lo[c] = std::min(lo[c], x);
+            hi[c] = std::max(hi[c], x);
+        }
+        ++count;
+    }
+    if (count == 0) return 0;
+    for (double& c : centroid) c /= static_cast<double>(count);
+    double scale = std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) +
+                             (hi[1] - lo[1]) * (hi[1] - lo[1]) +
+                             (hi[2] - lo[2]) * (hi[2] - lo[2]));
+    if (!(scale > 0.0) || !std::isfinite(scale)) scale = 1.0;
+    double gram[6][6] = {};
+    for (std::size_t i = 0; i < n; ++i) {
+        for (int d = 0; d < 3; ++d) {
+            if (!fixed_dof[i * 3 + static_cast<std::size_t>(d)]) continue;
+            double x[3];
+            for (int c = 0; c < 3; ++c) x[c] = (points[i * 3 + c] - centroid[c]) / scale;
+            // Component d of each mode: translations e_d, rotations (e_a × x)_d.
+            double row[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            row[d] = 1.0;
+            if (d == 0) { row[4] = x[2]; row[5] = -x[1]; }
+            if (d == 1) { row[3] = -x[2]; row[5] = x[0]; }
+            if (d == 2) { row[3] = x[1]; row[4] = -x[0]; }
+            for (int a = 0; a < 6; ++a)
+                for (int b = 0; b < 6; ++b) gram[a][b] += row[a] * row[b];
+        }
+    }
+    double trace = 0.0;
+    for (int a = 0; a < 6; ++a) trace += gram[a][a];
+    if (!(trace > 0.0)) return 0;
+    const double tol = 1e-10 * trace;
+    bool used[6] = {false, false, false, false, false, false};
+    int rank = 0;
+    for (int step = 0; step < 6; ++step) {
+        int pivot_index = -1;
+        double best = tol;
+        for (int a = 0; a < 6; ++a)
+            if (!used[a] && gram[a][a] > best) {
+                best = gram[a][a];
+                pivot_index = a;
+            }
+        if (pivot_index < 0) break;
+        used[pivot_index] = true;
+        ++rank;
+        const double pivot = gram[pivot_index][pivot_index];
+        for (int a = 0; a < 6; ++a) {
+            if (used[a]) continue;
+            for (int b = 0; b < 6; ++b)
+                if (!used[b])
+                    gram[a][b] -= gram[a][pivot_index] * gram[pivot_index][b] / pivot;
+        }
+    }
+    return rank;
+}
+
 }  // namespace
 
 static nlohmann::json fea_run_static_impl(
@@ -3533,6 +3624,10 @@ static nlohmann::json fea_run_static_impl(
     // answer "did THIS selector span the interface" (first fixture wins a shared
     // node). Only populated while `contact_declared`.
     std::vector<std::vector<int>> fixture_selections;
+    // A fixture with `dofs` (a subset of [0,1,2]) is a roller / symmetry-plane
+    // support: only those world axes are held, as flat DOF indices node*3 + axis.
+    std::vector<int> roller_dofs;
+    std::vector<int> roller_nodes;
     if (study.contains("fixtures") && study["fixtures"].is_array()) {
         std::unordered_set<int> seen;
         for (const auto& fx : study["fixtures"]) {
@@ -3540,6 +3635,31 @@ static nlohmann::json fea_run_static_impl(
             const std::size_t ordinal = fixture_labels.size();
             const std::string label = selector_label(fx, "fixtures", ordinal);
             fixture_labels.push_back(label);
+            bool held[3] = {true, true, true};
+            if (fx.contains("dofs")) {
+                const json& dofs = fx["dofs"];
+                if (!dofs.is_array() || dofs.empty() || dofs.size() > 3)
+                    return json{{"ok", false},
+                                {"error", "fea_static: fixture " + label +
+                                              " dofs must be a non-empty subset of [0,1,2]"}};
+                held[0] = held[1] = held[2] = false;
+                for (const auto& dof : dofs) {
+                    const long long d = dof.is_number_integer() ? dof.get<long long>() : -1;
+                    if (d < 0 || d > 2 || held[d])
+                        return json{{"ok", false},
+                                    {"error", "fea_static: fixture " + label +
+                                                  " dofs must list distinct integers 0 (x), "
+                                                  "1 (y), 2 (z)"}};
+                    held[d] = true;
+                }
+                if (plastic_enabled || contact_declared)
+                    return json{{"ok", false},
+                                {"error", "fea_static: fixture " + label +
+                                              " holds only some axes (dofs); roller / "
+                                              "symmetry supports are supported by the "
+                                              "linear static solve only, not with contact "
+                                              "or plasticity"}};
+            }
             std::vector<int> node_ids =
                 boundary_faceset_membership(fx, points, tets, nodes_per_elem);
             if (contact_declared) fixture_selections.push_back(node_ids);
@@ -3548,6 +3668,14 @@ static nlohmann::json fea_run_static_impl(
                             {"error", "fea_static: fixture faces resolved to 0 mesh nodes "
                                       "(tol=" +
                                           std::to_string(tol) + " mm)"}};
+            if (!(held[0] && held[1] && held[2])) {
+                for (int nid : node_ids) {
+                    roller_nodes.push_back(nid);
+                    for (int d = 0; d < 3; ++d)
+                        if (held[d]) roller_dofs.push_back(nid * 3 + d);
+                }
+                continue;
+            }
             for (int nid : node_ids)
                 if (seen.insert(nid).second) {
                     fixed_nodes.push_back(nid);
@@ -3556,8 +3684,38 @@ static nlohmann::json fea_run_static_impl(
         }
     }
     std::sort(fixed_nodes.begin(), fixed_nodes.end());
-    if (fixed_nodes.empty() && study.contains("fixtures") && study["fixtures"].is_array() &&
-        !study["fixtures"].empty()) {
+    if (!roller_dofs.empty()) {
+        // A DOF a full fixture already holds needs no second constraint.
+        std::vector<int> kept;
+        kept.reserve(roller_dofs.size());
+        for (int d : roller_dofs)
+            if (!std::binary_search(fixed_nodes.begin(), fixed_nodes.end(), d / 3))
+                kept.push_back(d);
+        std::sort(kept.begin(), kept.end());
+        kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+        roller_dofs = std::move(kept);
+        std::sort(roller_nodes.begin(), roller_nodes.end());
+        roller_nodes.erase(std::unique(roller_nodes.begin(), roller_nodes.end()),
+                           roller_nodes.end());
+        // Rollers can leave the part free to slide or spin (three parallel planes, a
+        // single plane): refuse that before a singular solve, naming the free modes.
+        const std::size_t n_pts = points.size() / 3;
+        std::vector<std::uint8_t> held(n_pts * 3, 0), used(n_pts, 0);
+        for (int nid : tets) used[static_cast<std::size_t>(nid)] = 1;
+        for (int nid : fixed_nodes)
+            for (int d = 0; d < 3; ++d) held[static_cast<std::size_t>(nid) * 3 + d] = 1;
+        for (int d : roller_dofs) held[static_cast<std::size_t>(d)] = 1;
+        if (const int rank = rigid_body_rank_points(points, used, held); rank < 6)
+            return json{{"ok", false},
+                        {"error", "fea_static: the fixtures leave " +
+                                      std::to_string(6 - rank) +
+                                      " of 6 rigid-body modes free: the roller / symmetry "
+                                      "supports (dofs) let the part slide or rotate without "
+                                      "strain. Hold more axes, add a symmetry plane, or fix "
+                                      "a face"}};
+    }
+    if (fixed_nodes.empty() && roller_dofs.empty() && study.contains("fixtures") &&
+        study["fixtures"].is_array() && !study["fixtures"].empty()) {
         // Fixtures were REQUESTED but none matched a mesh node — solving would be
         // unconstrained garbage (or singular). Say exactly what happened.
         return json{{"ok", false},
@@ -4118,6 +4276,9 @@ static nlohmann::json fea_run_static_impl(
         }
         std::unordered_set<int> anchored;
         for (int nid : fixed_nodes) anchored.insert(sfind(nid));
+        // Roller nodes anchor too: the rigid-body rank check above already refused a
+        // set of rollers that leaves the part free.
+        for (int nid : roller_nodes) anchored.insert(sfind(nid));
         // Same `referenced` mask as the component count above: a node no element
         // references is eliminated by fea_static (zero rows, never a rigid mode),
         // so it is not a floating component either.
@@ -4584,6 +4745,7 @@ static nlohmann::json fea_run_static_impl(
         }
         dump["elems"] = std::move(elems);
         dump["fixed_nodes"] = fixed_nodes;
+        if (!roller_dofs.empty()) dump["roller_dofs"] = roller_dofs;
         json bonds = json::array();
         for (const BondSpring& s : bond_springs)
             bonds.push_back(json{{"a", s.a}, {"b", s.b}, {"k", s.k}});
@@ -4618,7 +4780,8 @@ static nlohmann::json fea_run_static_impl(
                         {"notes", notes}};
         }
         notes.push_back("resolved system exported to " + path +
-                        " (mm / N / MPa; fixed_nodes pins all 3 DOFs per entry)");
+                        " (mm / N / MPa; fixed_nodes pins all 3 DOFs per entry, "
+                        "roller_dofs pins one DOF node*3+axis)");
     }
     FeaContactReport contact_report;
     chudware::sim::FeaPlasticReport plastic_report;
@@ -4642,7 +4805,7 @@ static nlohmann::json fea_run_static_impl(
                                               job.token(), element_materials)
                    : fea_static_solve(points, tets, E_mpa, nu, yield_mpa, fixed_nodes,
                                       nodal_forces, nodes_per_elem, bond_springs,
-                                      job.token(), element_materials));
+                                      job.token(), element_materials, roller_dofs));
     if (r.iterative.iteration_limit > 0) {
         // Keep the mesh-count evidence, but never label a direct-factor
         // extrapolation as the memory estimate governing this iterative solve.
@@ -5015,6 +5178,9 @@ static nlohmann::json fea_run_static_impl(
                 {"stress_xx", r.stress_xx},
                 {"stress_yy", r.stress_yy},
                 {"stress_zz", r.stress_zz},
+                {"stress_xy", r.stress_xy},
+                {"stress_yz", r.stress_yz},
+                {"stress_xz", r.stress_xz},
                 // The per-node 1/0 selector the summary reduction used, shipped
                 // beside the field it selects (and written into the .vtu) so the
                 // reported peak is reproducible from the arrays in this reply.
@@ -5420,6 +5586,13 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                 return json{{"ok", false},
                             {"error", "fea_modal: fixture " + std::to_string(i) +
                                           " has invalid tol_mm"}};
+            if (fixture.contains("dofs"))
+                return json{{"ok", false},
+                            {"error", "fea_modal: fixture " + std::to_string(i) +
+                                          " holds only some axes (dofs); roller / symmetry "
+                                          "supports are a linear static feature, and a "
+                                          "symmetric model would also miss antisymmetric "
+                                          "modes"}};
         }
     }
     if (job.cancelled())
@@ -5592,6 +5765,12 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             !(nu > -1.0 && nu < 0.5))
             return fail("fea_buckling: material E and Poisson ratio must be finite "
                         "and physically valid");
+        if (study.contains("fixtures") && study["fixtures"].is_array())
+            for (const auto& fixture : study["fixtures"])
+                if (fixture.is_object() && fixture.contains("dofs"))
+                    return fail("fea_buckling: roller / symmetry fixtures (dofs) are a "
+                                "linear static feature; a symmetric model would also miss "
+                                "antisymmetric buckling modes");
         if (material.contains("plasticity") && !material["plasticity"].is_null()) {
             if (!material["plasticity"].is_object())
                 return fail("fea_buckling: material.plasticity must be an object");
@@ -5823,71 +6002,7 @@ bool validate_inline_mesh_arrays(const json& study, const std::string& ctx,
 // Pivoted elimination of the 6x6 Gram matrix with a trace-relative tolerance, so a
 // collinear or single-point support (an exact zero rotation) reads rank-deficient.
 int rigid_body_rank(const PreparedMesh& mesh, const std::vector<std::uint8_t>& fixed_dof) {
-    const std::size_t n = mesh.n_nodes();
-    double lo[3] = {std::numeric_limits<double>::infinity(),
-                    std::numeric_limits<double>::infinity(),
-                    std::numeric_limits<double>::infinity()};
-    double hi[3] = {-lo[0], -lo[1], -lo[2]};
-    double centroid[3] = {0.0, 0.0, 0.0};
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (!mesh.referenced[i]) continue;
-        for (int c = 0; c < 3; ++c) {
-            const double x = mesh.points[i * 3 + c];
-            centroid[c] += x;
-            lo[c] = std::min(lo[c], x);
-            hi[c] = std::max(hi[c], x);
-        }
-        ++count;
-    }
-    if (count == 0) return 0;
-    for (double& c : centroid) c /= static_cast<double>(count);
-    double scale = std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) +
-                             (hi[1] - lo[1]) * (hi[1] - lo[1]) +
-                             (hi[2] - lo[2]) * (hi[2] - lo[2]));
-    if (!(scale > 0.0) || !std::isfinite(scale)) scale = 1.0;
-    double gram[6][6] = {};
-    for (std::size_t i = 0; i < n; ++i) {
-        for (int d = 0; d < 3; ++d) {
-            if (!fixed_dof[i * 3 + static_cast<std::size_t>(d)]) continue;
-            double x[3];
-            for (int c = 0; c < 3; ++c) x[c] = (mesh.points[i * 3 + c] - centroid[c]) / scale;
-            // Component d of each mode: translations e_d, rotations (e_a × x)_d.
-            double row[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-            row[d] = 1.0;
-            if (d == 0) { row[4] = x[2]; row[5] = -x[1]; }
-            if (d == 1) { row[3] = -x[2]; row[5] = x[0]; }
-            if (d == 2) { row[3] = x[1]; row[4] = -x[0]; }
-            for (int a = 0; a < 6; ++a)
-                for (int b = 0; b < 6; ++b) gram[a][b] += row[a] * row[b];
-        }
-    }
-    double trace = 0.0;
-    for (int a = 0; a < 6; ++a) trace += gram[a][a];
-    if (!(trace > 0.0)) return 0;
-    const double tol = 1e-10 * trace;
-    bool used[6] = {false, false, false, false, false, false};
-    int rank = 0;
-    for (int step = 0; step < 6; ++step) {
-        int pivot_index = -1;
-        double best = tol;
-        for (int a = 0; a < 6; ++a)
-            if (!used[a] && gram[a][a] > best) {
-                best = gram[a][a];
-                pivot_index = a;
-            }
-        if (pivot_index < 0) break;
-        used[pivot_index] = true;
-        ++rank;
-        const double pivot = gram[pivot_index][pivot_index];
-        for (int a = 0; a < 6; ++a) {
-            if (used[a]) continue;
-            for (int b = 0; b < 6; ++b)
-                if (!used[b])
-                    gram[a][b] -= gram[a][pivot_index] * gram[pivot_index][b] / pivot;
-        }
-    }
-    return rank;
+    return rigid_body_rank_points(mesh.points, mesh.referenced, fixed_dof);
 }
 
 }  // namespace

@@ -67,6 +67,10 @@ build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","sid
 
 run_fea_static(fixtures, loads, material) — linear static stress.
   fixtures : list of face queries that are held fixed (encastre). e.g. ["bottom"].
+             A symmetry plane or roller is {"faces": [query], "dofs": [axis]}: only those
+             world axes (0=x, 1=y, 2=z) are held. A quarter model cut on x=0 and y=0 and
+             floating in z needs a third dofs fixture to stop rigid motion (refused if not).
+             dofs is a linear static feature: contact, plasticity, modal and buckling refuse it.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
@@ -84,6 +88,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
   mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
   running out of memory") means the solve was killed at the memory limit: coarsen.
+
+fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(start_mm,
+  end_mm, allowable_mpa, category) linearizes the stress tensor along a line through a wall
+  (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
+  design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
 run_fea_modal(fixtures, material, n_modes) — natural frequencies (Hz) of the held part.
 
@@ -3000,7 +3009,7 @@ def cad_guide_text(topic: str = "") -> str:
             "INDUSTRIAL — pressure vessels, duct systems, skids and pipe racks\n\n"
             "Tools: vessel_size / duct_size / piping_route ... (cad_guide('piping')) /\n"
             "       struct_analyze / struct_check / struct_estimate / add_features\n"
-            "       (weld_member frames) / run_pipe_flow\n\n"
+            "       (weld_member frames) / run_pipe_flow / run_fea_static + fea_linearize\n\n"
             "UNITS: mm for geometry, kPa GAUGE for pressure, degC, m3/s for air/fluid flow,\n"
             "  m for duct segment lengths, Pa for duct pressure drops.\n\n"
             "PRESSURE VESSELS — vessel_size(inner_diameter_mm, design_pressure_kpa,\n"
@@ -3008,14 +3017,42 @@ def cad_guide_text(topic: str = "") -> str:
             "  (also SA-240-304, SA-240-316, SA-285-C), corrosion_allowance_mm=3,\n"
             "  joint_efficiency=0.85, head_type='ellipsoidal_2_1'|'hemispherical'|\n"
             "  'torispherical', fluid_density_kgm3=1000, fill_fraction=0.8,\n"
-            "  orientation='vertical'|'horizontal', doc_id=None, name=None)\n"
+            "  orientation='vertical'|'horizontal', external_pressure_kpa=0,\n"
+            "  stiffener_spacing_mm=None, yield_mpa=None, elastic_modulus_mpa=None,\n"
+            "  nozzles=None, doc_id=None, name=None)\n"
             "  ASME VIII-1: shell UG-27(c)(1) t = PR/(SE-0.6P), heads UG-32; nominal\n"
             "  thickness rounded up to standard plate. Returns shell/heads t_required_mm,\n"
             "  t_nominal_mm, mawp_kpa, head depth_mm, hydrotest_kpa (UG-99(b)), volume_m3,\n"
             "  tan_tan_length_mm and empty/operating/full-of-water masses.\n"
+            "  VACUUM / EXTERNAL PRESSURE: external_pressure_kpa (full vacuum 101.3) upsizes\n"
+            "  shell and heads by the VIII-2 4.4 buckling rules (Division 2 margins; VIII-1\n"
+            "  UG-28 is not implemented and is more conservative in the elastic range).\n"
+            "  The shell spans stiffener_spacing_mm between rings (default tan-tan + 1/3 of\n"
+            "  each head depth). Room-temperature yield/modulus are built in to 40 degC;\n"
+            "  hotter, pass yield_mpa (II-D Y-1) and elastic_modulus_mpa (TM-1). Read\n"
+            "  external.shell/heads allowable_kpa and mawp_external_kpa.\n"
+            "  NOZZLES: nozzles=[{outside_diameter_mm, wall_mm, location='shell'|'head',\n"
+            "  pad_outside_diameter_mm, pad_thickness_mm, nozzle_weld_leg_mm,\n"
+            "  pad_weld_leg_mm, mill_undertolerance (0.125 for pipe), material, name}]\n"
+            "  -> UG-37 area replacement (A vs A1+A2+A41+A42+A5) and the UG-45 neck check\n"
+            "  per nozzle; a bare nozzle that falls short gets suggested_pad. Large\n"
+            "  openings (UG-36(b)(1)) are flagged for Appendix 1-7, not evaluated.\n"
             "  Then MODEL it: revolve the shell+head profile at the returned thicknesses\n"
             "  (cad_guide('overview')), add nozzles, and route piping to the nozzle faces\n"
-            "  with piping_route(doc_id=..., ignore_bodies=[<vessel body>]).\n\n"
+            "  with piping_route(doc_id=..., ignore_bodies=[<vessel body>]).\n"
+            "  VERIFY BY FEA (design by analysis, VIII-2 Part 5): model a symmetric slice\n"
+            "  (quarter/eighth) so the wall meshes with several elements through it, hold\n"
+            "  the cut planes with symmetry fixtures {faces:[q], dofs:[axis]} (0=x, 1=y,\n"
+            "  2=z; the plane's normal axis), put the design pressure on the inside faces\n"
+            "  (pressure in MPa, + = internal), e.g. loads=[{faces:[{of:'face',\n"
+            "  surf:'cylinder',pick:'inner'},{of:'face',surf:'sphere',pick:'inner'}],\n"
+            "  pressure:1.5}] (query_geometry first; check reactions.applied_force_n is\n"
+            "  P x projected area), and pass vtu_path. Then\n"
+            "  fea_linearize(start_mm, end_mm, allowable_mpa=S, category=...) along a line\n"
+            "  straight through the wall: general_primary away from discontinuities\n"
+            "  (Pm <= S), local_primary at nozzle/head junctions (PL <= 1.5S), and\n"
+            "  primary_plus_secondary for the 0-to-P range (<= SPS). Take S from\n"
+            "  vessel_size material.allowable_mpa.\n\n"
             "DUCTS — duct_size(segments=[{id, parent=None, airflow_m3s, length_m,\n"
             "  k_fittings=0, shape='round'|'rect', aspect_ratio=2}, ...],\n"
             "  method='equal_friction', friction_pa_per_m=1.0, max_velocity_ms=10,\n"

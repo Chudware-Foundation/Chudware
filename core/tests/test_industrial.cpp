@@ -185,7 +185,7 @@ TEST_CASE("vessel: refusals name the problem") {
     p["design_pressure_kpa"] = 60000.0;  // 60 MPa > 0.385SE ≈ 45 MPa
     CHECK(vessel_size(p)["reason"] == "thick_wall_beyond_ug27");
     p["design_pressure_kpa"] = -50.0;
-    CHECK(vessel_size(p)["reason"] == "external_pressure_not_supported");
+    CHECK(vessel_size(p)["reason"] == "negative_design_pressure");
 
     p = base_vessel();
     p["head_type"] = "conical";
@@ -193,6 +193,140 @@ TEST_CASE("vessel: refusals name the problem") {
     p = base_vessel();
     p.erase("tan_tan_length_mm");
     CHECK(vessel_size(p)["reason"] == "missing_length");
+}
+
+// ── external pressure (VIII-2 4.4) ───────────────────────────────────────────
+
+namespace {
+
+ojson vacuum_vessel() {
+    return ojson{{"inner_diameter_mm", 1000.0}, {"tan_tan_length_mm", 3000.0},
+                 {"design_pressure_kpa", 350.0},  {"external_pressure_kpa", 101.3},
+                 {"design_temp_c", 20.0},         {"corrosion_allowance_mm", 0.0},
+                 {"joint_efficiency", 1.0},       {"fluid_density_kgm3", 0.0}};
+}
+
+}  // namespace
+
+TEST_CASE("vessel: full vacuum upsizes the shell by 4.4.5.1 (ID 1000, L = 3166.7 mm)") {
+    const ojson r = vessel_size(vacuum_vessel());
+    REQUIRE(r["ok"] == true);
+    const ojson& ex = r["external"];
+    // L = tan-tan + 1/3 of each 250 mm head depth.
+    CHECK(ex["unsupported_length_mm"].get<double>() == doctest::Approx(3166.67).epsilon(1e-5));
+    // Room-temperature SA-516-70: Sy = 38 ksi, TM-1 E = 29.2e6 psi.
+    CHECK(ex["yield_mpa"].get<double>() == doctest::Approx(38.0 * kKsi).epsilon(1e-4));
+    // Internal 350 kPa needs only UG-16 → 3 mm plate; 3 mm carries 30.5 kPa,
+    // 4 mm 62.9 kPa, 5 mm 110.3 kPa ≥ 101.3 (Mx = 63.02, Ch = 1.12·Mx^-1.058,
+    // Fhe = 1.6·Ch·E·t/Do = 22.29 MPa elastic, FS = 2.0, Pa = 2·Fha·t/Do).
+    CHECK(ex["shell"]["t_internal_mm"].get<double>() == 3.0);
+    CHECK(r["shell"]["t_nominal_mm"].get<double>() == 5.0);
+    CHECK(ex["shell"]["governed_by_external"] == true);
+    CHECK(ex["shell"]["mx"].get<double>() == doctest::Approx(63.019).epsilon(1e-4));
+    CHECK(ex["shell"]["elastic_buckling_stress_mpa"].get<double>() == doctest::Approx(22.29).epsilon(1e-3));
+    CHECK(ex["shell"]["design_factor"].get<double>() == doctest::Approx(2.0));
+    CHECK(ex["shell"]["allowable_kpa"].get<double>() == doctest::Approx(110.33).epsilon(1e-4));
+    // 2:1 head as a sphere of Ro = 0.9·Do: 3 mm already carries 165.8 kPa.
+    CHECK(r["heads"]["t_nominal_mm"].get<double>() == 3.0);
+    CHECK(ex["heads"]["allowable_kpa"].get<double>() == doctest::Approx(165.78).epsilon(1e-4));
+    CHECK(ex["mawp_external_kpa"].get<double>() == doctest::Approx(110.33).epsilon(1e-4));
+    CHECK(ex["governing"] == "shell");
+    // The upsized shell feeds the internal MAWP: 5 mm on R = 500 at S = 20 ksi.
+    const double s = 20.0 * kKsi;
+    CHECK(r["shell"]["mawp_kpa"].get<double>() ==
+          doctest::Approx(std::min(s * 5.0 / (500.0 + 3.0), 2.0 * s * 5.0 / (500.0 - 2.0)) * 1000.0).epsilon(1e-5));
+}
+
+TEST_CASE("vessel: stiffening rings shorten L; hot vacuum needs material data") {
+    ojson p = vacuum_vessel();
+    p["stiffener_spacing_mm"] = 1000.0;
+    ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    CHECK(r["shell"]["t_nominal_mm"].get<double>() == 3.0);  // 103.2 kPa at L = 1000
+    CHECK(r["external"]["shell"]["allowable_kpa"].get<double>() == doctest::Approx(103.23).epsilon(1e-4));
+    CHECK(r["external"]["unsupported_length_basis"] == "stiffener_spacing_mm");
+
+    p = vacuum_vessel();
+    p["design_temp_c"] = 150.0;
+    CHECK(vessel_size(p)["reason"] == "external_pressure_needs_material_data");
+    p["yield_mpa"] = 230.0;
+    CHECK(vessel_size(p)["reason"] == "invalid_material_override");
+    p["elastic_modulus_mpa"] = 195000.0;
+    r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    CHECK(r["external"]["yield_mpa"].get<double>() == 230.0);
+
+    p = vacuum_vessel();
+    p["design_pressure_kpa"] = 0.0;  // vacuum-only service is allowed
+    CHECK(vessel_size(p)["ok"] == true);
+    p.erase("external_pressure_kpa");
+    CHECK(vessel_size(p)["reason"] == "invalid_design_pressure");
+}
+
+// ── nozzles (UG-37 / UG-45) ──────────────────────────────────────────────────
+
+TEST_CASE("vessel: 8 in. Sch 40 nozzle in the 10 mm shell fails UG-37 and gets a pad") {
+    ojson p = base_vessel();
+    p["nozzles"] = ojson::array({ojson{{"name", "N1"}, {"outside_diameter_mm", 219.1},
+                                       {"wall_mm", 8.18}, {"nozzle_weld_leg_mm", 6.0}}});
+    const ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    REQUIRE(r["shell"]["t_nominal_mm"].get<double>() == 10.0);
+    const ojson& n = r["nozzles"][0];
+    // d = 219.1 − 2·8.18 + 2·3 = 208.74; tr = PR/(S − 0.6P) at E = 1, R = 753;
+    // trn = P·(d/2)/(S − 0.6P); t = 7, tn = 5.18.
+    const double s = 20.0 * kKsi;
+    const double tr = 1.0 * 753.0 / (s - 0.6);
+    const double trn = 1.0 * 104.37 / (s - 0.6);
+    const double d = 208.74, t = 7.0, tn = 5.18;
+    CHECK(n["opening_diameter_mm"].get<double>() == doctest::Approx(d));
+    CHECK(n["tr_mm"].get<double>() == doctest::Approx(tr).epsilon(1e-4));
+    CHECK(n["area_required_mm2"].get<double>() == doctest::Approx(d * tr).epsilon(1e-4));
+    const double a1 = std::max(d * (t - tr), 2.0 * (t + tn) * (t - tr));
+    const double a2 = std::min(5.0 * (tn - trn) * t, 5.0 * (tn - trn) * tn);
+    CHECK(n["area_available_mm2"]["A1_shell"].get<double>() == doctest::Approx(a1).epsilon(1e-3));
+    CHECK(n["area_available_mm2"]["A2_neck"].get<double>() == doctest::Approx(a2).epsilon(1e-3));
+    CHECK(n["area_available_mm2"]["A41_nozzle_weld"].get<double>() == doctest::Approx(36.0));
+    CHECK(n["reinforcement_ok"] == false);  // 466.8 < 1144.8 mm²
+    // UG-45(b)(1): tr + CA = 8.48 mm > 8.18 mm Sch 40 wall.
+    CHECK(n["neck"]["t_required_ug45_mm"].get<double>() == doctest::Approx(tr + 3.0).epsilon(1e-4));
+    CHECK(n["neck"]["ok"] == false);
+    CHECK(n["ok"] == false);
+    CHECK(r["nozzles_ok"] == false);
+    // Thinnest standard pad of diameter 2d that closes the area: 4 mm.
+    CHECK(n["suggested_pad"]["pad_outside_diameter_mm"].get<double>() == doctest::Approx(417.0));
+    CHECK(n["suggested_pad"]["pad_thickness_mm"].get<double>() == 4.0);
+}
+
+TEST_CASE("vessel: a padded Sch 80 nozzle passes; small openings are UG-36(c)(3) exempt") {
+    ojson p = base_vessel();
+    p["nozzles"] = ojson::array(
+        {ojson{{"outside_diameter_mm", 219.1}, {"wall_mm", 12.7}, {"pad_outside_diameter_mm", 380.0},
+               {"pad_thickness_mm", 10.0}, {"nozzle_weld_leg_mm", 8.0}, {"pad_weld_leg_mm", 8.0}},
+         ojson{{"name", "drain"}, {"outside_diameter_mm", 60.3}, {"wall_mm", 11.07}, {"location", "head"}}});
+    const ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    const ojson& n = r["nozzles"][0];
+    CHECK(n["name"] == "N1");
+    // A5 = (Dp − d − 2tn)·te with d = 199.7, tn = 9.7 → (380 − 199.7 − 19.4)·10
+    // (inside the 2·max(d, Rn + tn + t) = 399.4 mm reinforcement limit).
+    CHECK(n["area_available_mm2"]["A5_pad"].get<double>() == doctest::Approx((380.0 - 199.7 - 19.4) * 10.0));
+    CHECK(n["area_available_mm2"]["A42_pad_weld"].get<double>() == doctest::Approx(64.0));
+    CHECK(n["reinforcement_ok"] == true);
+    CHECK(n["neck"]["ok"] == true);
+    const ojson& drain = r["nozzles"][1];
+    CHECK(drain["ug36_c3_exempt"] == true);  // d = 44.16 mm ≤ 89 mm in a 10 mm head
+    // UG-45 on the head: tr(K1 = 0.9 sphere) + CA = 0.9·1506/(2S − 0.2) + 3 ≤ 11.07 (2 in. XXS).
+    CHECK(drain["neck"]["t_required_ug45_mm"].get<double>() ==
+          doctest::Approx(0.9 * 1506.0 / (2.0 * 20.0 * kKsi - 0.2) + 3.0).epsilon(1e-4));
+    CHECK(drain["location"] == "head");
+    CHECK(r["nozzles_ok"] == true);
+
+    p["nozzles"] = ojson::array({ojson{{"outside_diameter_mm", 219.1}}});
+    CHECK(vessel_size(p)["reason"] == "invalid_nozzle");
+    p["nozzles"] = ojson::array({ojson{{"outside_diameter_mm", 219.1}, {"wall_mm", 8.18},
+                                       {"pad_thickness_mm", 10.0}}});
+    CHECK(vessel_size(p)["reason"] == "invalid_nozzle");
 }
 
 // ── duct_size ────────────────────────────────────────────────────────────────

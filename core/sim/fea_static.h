@@ -123,6 +123,9 @@ struct FeaStaticResult {
     std::vector<double> stress_xx;    // node-averaged normal stress sx (MPa)
     std::vector<double> stress_yy;    // node-averaged normal stress sy (MPa)
     std::vector<double> stress_zz;    // node-averaged normal stress sz (MPa)
+    std::vector<double> stress_xy;    // node-averaged shear stress txy (MPa)
+    std::vector<double> stress_yz;    // node-averaged shear stress tyz (MPa)
+    std::vector<double> stress_xz;    // node-averaged shear stress txz (MPa)
 
     double max_von_mises_mpa = 0.0;
     double max_disp_mm = 0.0;
@@ -237,6 +240,9 @@ void fea_factor_cache_clear();
 //   E_mpa, nu      : isotropic material (Young's modulus MPa, Poisson ratio)
 //   yield_mpa      : yield strength for the factor-of-safety summary
 //   fixed_nodes    : node indices held at zero displacement (all 3 DOFs)
+//   roller_dofs    : (fea_static_solve only) extra single DOFs held at zero, as flat
+//                    indices node*3 + axis — a roller / symmetry-plane support that
+//                    lets the node slide along the other axes. Default empty.
 //   nodal_forces   : n*3 flat applied nodal force vector (N); same length as points
 //   nodes_per_elem : 4 (tet4, parity path), 10 (tet10), or 8 (hex8, structured grid)
 //
@@ -422,7 +428,8 @@ FeaStaticResult fea_static_solve(const std::vector<double>& points,
                                  int nodes_per_elem = 4,
                                  const std::vector<BondSpring>& bond_springs = {},
                                  const SimCancelToken& cancel_token = {},
-                                 const FeaMaterials& materials = {});
+                                 const FeaMaterials& materials = {},
+                                 const std::vector<int>& roller_dofs = {});
 
 // Same linear-elastic kernel, plus an ACTIVE-SET loop over `contact_springs`:
 //

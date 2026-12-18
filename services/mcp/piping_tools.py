@@ -1541,6 +1541,11 @@ def register_piping_tools(mcp) -> None:
                     fluid_density_kgm3: float = 1000.0,
                     fill_fraction: float = 0.8,
                     orientation: str = "vertical",
+                    external_pressure_kpa: float = 0.0,
+                    stiffener_spacing_mm: Optional[float] = None,
+                    yield_mpa: Optional[float] = None,
+                    elastic_modulus_mpa: Optional[float] = None,
+                    nozzles: Optional[Union[str, list]] = None,
                     doc_id: Optional[str] = None,
                     name: Optional[str] = None) -> str:
         """Size a pressure vessel to ASME VIII-1: shell + head thickness, MAWP, hydrotest, volume and masses.
@@ -1553,10 +1558,29 @@ def register_piping_tools(mcp) -> None:
         ``design_temp_c``); ``joint_efficiency`` E. Hydrotest per UG-99(b). Masses: empty,
         operating (``fluid_density_kgm3`` × ``fill_fraction``) and full of water. Pressures
         kPa gauge. With ``doc_id`` the sizing is saved as a ``vessel`` study (``name``).
+
+        Vacuum / external pressure: ``external_pressure_kpa`` (full vacuum 101.3) upsizes
+        shell and heads by the ASME VIII-2 4.4 buckling rules (shell between lines of
+        support ``stiffener_spacing_mm``, default tan-tan + 1/3 of each head depth; heads
+        as equivalent spheres, plus UG-33(a)(1)). Room-temperature yield/modulus are
+        built in up to 40 °C; hotter, pass ``yield_mpa`` and ``elastic_modulus_mpa``.
+        ``design_pressure_kpa`` may be 0 for vacuum-only service.
+
+        Nozzles: ``nozzles=[{outside_diameter_mm, wall_mm, location='shell'|'head',
+        pad_outside_diameter_mm?, pad_thickness_mm?, nozzle_weld_leg_mm?, pad_weld_leg_mm?,
+        mill_undertolerance=0 (0.125 for pipe), material?, name?}]`` runs UG-37 area
+        replacement and the UG-45 neck check per nozzle (nozzles[].ok, suggested_pad
+        when a bare nozzle falls short).
         """
         target, refusal = _target_doc(doc_id)
         if refusal:
             return _dumps(refusal)
+        if isinstance(nozzles, str):
+            try:
+                nozzles = json.loads(nozzles)
+            except ValueError:
+                return _dumps({"ok": False, "reason": "invalid_nozzle",
+                               "hint": "nozzles must be a JSON list of nozzle objects"})
         params = _drop_none({
             "inner_diameter_mm": inner_diameter_mm, "tan_tan_length_mm": tan_tan_length_mm,
             "volume_m3": volume_m3, "design_pressure_kpa": design_pressure_kpa,
@@ -1564,7 +1588,10 @@ def register_piping_tools(mcp) -> None:
             "corrosion_allowance_mm": corrosion_allowance_mm,
             "joint_efficiency": joint_efficiency, "head_type": head_type,
             "fluid_density_kgm3": fluid_density_kgm3, "fill_fraction": fill_fraction,
-            "orientation": orientation})
+            "orientation": orientation,
+            "external_pressure_kpa": external_pressure_kpa or None,
+            "stiffener_spacing_mm": stiffener_spacing_mm, "yield_mpa": yield_mpa,
+            "elastic_modulus_mpa": elastic_modulus_mpa, "nozzles": nozzles or None})
         res = _rpc("vessel_size", params)
         if res.get("ok") and target:
             res.update(_persist_record(

@@ -2414,3 +2414,34 @@ def test_thin_slice_governor_uses_measured_count_at_two_sizes(tmp_path, monkeypa
             assert 0.5 * measured["elems"] <= evidence["estimated_elems"] <= 2 * measured["elems"]
     finally:
         cb.call("doc_close", {"doc_id": doc})
+
+
+# ── symmetry / roller fixtures (dofs) ────────────────────────────────────────
+
+
+def test_dofs_fixture_survives_normalization_for_static_only():
+    norm = sim_tools._norm_bc_list
+    out = norm([{"faces": ["-x", "-y"], "dofs": [0]}, "bottom"], "fixtures",
+               unwrap_query=True, allow_dofs=True)
+    assert out == [{"face": "-x", "dofs": [0]}, {"face": "-y", "dofs": [0]}, "bottom"]
+    assert norm([{"face": "-x", "dofs": [2, 0], "type": "symmetry"}], "fixtures",
+                unwrap_query=True, allow_dofs=True) == [{"face": "-x", "dofs": [0, 2]}]
+    for bad in ([3], [], [0, 0], [True], "x"):
+        with pytest.raises(ValueError, match="dofs"):
+            norm([{"face": "-x", "dofs": bad}], "fixtures", unwrap_query=True, allow_dofs=True)
+    with pytest.raises(ValueError, match="contradicts"):
+        norm([{"face": "-x", "dofs": [0], "type": "clamped"}], "fixtures",
+             unwrap_query=True, allow_dofs=True)
+    # Modal and the other fixture users keep refusing it rather than dropping it.
+    with pytest.raises(ValueError, match="run_fea_static"):
+        norm([{"face": "-x", "dofs": [0]}], "fixtures", unwrap_query=True)
+    with pytest.raises(ValueError, match="belongs on a fixture"):
+        norm([{"face": "top", "pressure": 1.0, "dofs": [0]}], "loads")
+
+
+def test_roller_faces_do_not_count_as_fully_fixed_for_load_rejection():
+    point = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+    load = [{"faces": {"points": point}}]
+    sim_tools._reject_fully_constrained_loads([{"points": point, "dofs": [0]}], load, "static FEA")
+    with pytest.raises(sim_tools._StudyRefusal):
+        sim_tools._reject_fully_constrained_loads([{"points": point}], load, "static FEA")

@@ -1011,7 +1011,8 @@ inline uint64_t factor_fnv1a(const void* p, size_t n, uint64_t h = 1469598103934
 }
 inline uint64_t factor_system_key(const std::vector<double>& points, const std::vector<int>& tets,
                            double E_mpa, double nu, const std::vector<int>& fixed_nodes,
-                           int nodes_per_elem, const std::vector<BondSpring>& bond_springs) {
+                           int nodes_per_elem, const std::vector<BondSpring>& bond_springs,
+                           const std::vector<int>& roller_dofs) {
     uint64_t h = factor_fnv1a(points.data(), points.size() * sizeof(double));
     // A forced backend must never reuse another backend's retained factor.
     const char* backend = std::getenv("CHUDWARE_FEA_SOLVER");
@@ -1024,6 +1025,12 @@ inline uint64_t factor_system_key(const std::vector<double>& points, const std::
     std::sort(fx.begin(), fx.end());
     fx.erase(std::unique(fx.begin(), fx.end()), fx.end());
     h = factor_fnv1a(fx.data(), fx.size() * sizeof(int), h);
+    std::vector<int> rd = roller_dofs;
+    std::sort(rd.begin(), rd.end());
+    rd.erase(std::unique(rd.begin(), rd.end()), rd.end());
+    const uint64_t n_rd = rd.size();
+    h = factor_fnv1a(&n_rd, sizeof n_rd, h);
+    h = factor_fnv1a(rd.data(), rd.size() * sizeof(int), h);
     std::vector<BondSpring> bs = bond_springs;
     std::sort(bs.begin(), bs.end(), [](const BondSpring& x, const BondSpring& y) {
         if (x.a != y.a) return x.a < y.a;
@@ -1671,7 +1678,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                  const FeaPlasticity* plasticity,
                                  FeaPlasticReport* plastic_report,
                                  const SimCancelToken& cancel_token,
-                                 const FeaMaterials& materials) {
+                                 const FeaMaterials& materials,
+                                 const std::vector<int>& roller_dofs) {
     FeaProf prof;
     FeaStaticResult res;
     const bool iterative = fea_static_uses_iccg();
@@ -1826,6 +1834,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     for (int nid : fixed_nodes) {
         if (nid < 0 || nid >= n_nodes) {
             res.error = "fea_static: fixed node index out of range";
+            return res;
+        }
+    }
+    for (int d : roller_dofs) {
+        if (d < 0 || d >= 3 * n_nodes) {
+            res.error = "fea_static: roller DOF index out of range";
             return res;
         }
     }
@@ -2016,7 +2030,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     uint64_t sys_key = 0;
     if (use_factor_cache) {
         sys_key = factor_system_key(points, tets, E_mpa, nu, fixed_nodes, nodes_per_elem,
-                                    bond_springs);
+                                    bond_springs, roller_dofs);
         auto& cs = factor_cache_state();
         std::lock_guard<std::mutex> lk(cs.mtx);
         auto it = cs.map.find(sys_key);
@@ -2084,6 +2098,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         for (int nid : fixed_nodes)
             if (nid >= 0 && nid < n_nodes)
                 for (int k = 0; k < 3; ++k) fixed[nid * 3 + k] = 1;
+        for (int d : roller_dofs) fixed[static_cast<std::size_t>(d)] = 1;
         // A node no element and no spring references has NO stiffness: its rows in the
         // reduced system are exactly zero, which makes the matrix singular however it
         // is factored. Eliminating such a node is exact rather than an approximation —
@@ -3564,6 +3579,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             fixed_node[static_cast<std::size_t>(nid)] = 1;
             for (int k = 0; k < 3; ++k) fixed_dof[static_cast<std::size_t>(nid) * 3 + k] = 1;
         }
+        // A roller support's reaction is its single constrained component.
+        for (int d : roller_dofs) {
+            fixed_node[static_cast<std::size_t>(d / 3)] = 1;
+            fixed_dof[static_cast<std::size_t>(d)] = 1;
+        }
         std::vector<double> f_int(static_cast<std::size_t>(n_dof), 0.0);
         const HexGauss8 hg;
         for (int e = 0; e < n_tets; ++e) {
@@ -3954,6 +3974,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     res.stress_xx.assign(n_nodes, 0.0);
     res.stress_yy.assign(n_nodes, 0.0);
     res.stress_zz.assign(n_nodes, 0.0);
+    res.stress_xy.assign(n_nodes, 0.0);
+    res.stress_yz.assign(n_nodes, 0.0);
+    res.stress_xz.assign(n_nodes, 0.0);
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig_solver;
     for (int i = 0; i < n_nodes; ++i) {
         if (vm_count[i] <= 0) continue;  // no incident elements -> leave zeros
@@ -3967,6 +3990,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         res.stress_xx[i] = sx;
         res.stress_yy[i] = sy;
         res.stress_zz[i] = sz;
+        res.stress_xy[i] = txy;
+        res.stress_yz[i] = tyz;
+        res.stress_xz[i] = txz;
         Eigen::Matrix3d T;
         T << sx, txy, txz,
              txy, sy, tyz,
@@ -4097,10 +4123,11 @@ FeaStaticResult fea_static_solve(const std::vector<double>& points, const std::v
                                  const std::vector<double>& nodal_forces, int nodes_per_elem,
                                  const std::vector<BondSpring>& bond_springs,
                                  const SimCancelToken& cancel_token,
-                                 const FeaMaterials& materials) {
+                                 const FeaMaterials& materials,
+                                 const std::vector<int>& roller_dofs) {
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, {}, FeaContactOptions{}, nullptr,
-                      nullptr, nullptr, cancel_token, materials);
+                      nullptr, nullptr, cancel_token, materials, roller_dofs);
 }
 
 FeaStaticResult fea_static_solve_contact(
@@ -4122,7 +4149,7 @@ FeaStaticResult fea_static_solve_contact(
     }
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, contact_springs, options, &report,
-                      nullptr, nullptr, cancel_token, materials);
+                      nullptr, nullptr, cancel_token, materials, {});
 }
 
 FeaStaticResult fea_static_solve_plastic(
@@ -4147,7 +4174,8 @@ FeaStaticResult fea_static_solve_plastic(
     }
     return solve_impl(points, tets, E_mpa, nu, yield_mpa, fixed_nodes, nodal_forces,
                       nodes_per_elem, bond_springs, contact_springs, options,
-                      &contact_report, &plasticity, &plastic_report, cancel_token, materials);
+                      &contact_report, &plasticity, &plastic_report, cancel_token, materials,
+                      {});
 }
 
 }  // namespace chudware::sim

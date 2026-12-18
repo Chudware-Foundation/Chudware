@@ -603,7 +603,7 @@ against the native and Python implementations on 2026-08-15.
 |---|---|
 | `ping` | → `{pong: true, protocol: 2, sim: true}` |
 | `sim_mesh` | `{step_path, fineness?: 0..1, density?: 0..1 (legacy alias), order?\|mesh_order?, curvature?, curv_elems_per_circle?, target_size_mm?, min_size_mm?, max_size_mm?, optimize?, mesher_backend?: "netgen"\|"polymesh" (default "netgen"), structured?\|mesh_type?: "hex", auto_type?, quad_surface?, fallback_to_tet?, thin_wall_layers?}` → `{ok, points:[…], tets:[…], char_len_mm, n_nodes, n_elems, nodes_per_elem, min_tet_volume_mm3, max_tet_edge_ratio, aspect_min, aspect_avg, aspect_max, jacobian_min, pct_poor, aspect_hist:[…], mesh_type_used, note, mesher_backend}`. There is no `mesh_path`. Requesting `"polymesh"` when the build lacks `CHUDWARE_WITH_POLYMESH` returns `{ok:false,error}`. |
-| `sim_run_static` | `{study}` where `study` carries `step_path` or inline `points`/`tets`, material, fixtures, loads, mesh options, and optional `mesher_backend: "netgen"\|"polymesh"` → `{ok, displacement:[…], disp_magnitude:[…], von_mises:[…], principal1:[…], principal3:[…], max_shear:[…], stress_xx:[…], stress_yy:[…], stress_zz:[…], n_dof, n_nodes, n_elems, mesh_type_used, summary:{max_von_mises_mpa,max_disp_mm,min_fos,max_principal_mpa,min_principal_mpa,max_shear_mpa,min_fos_tresca,min_fos_rankine,max_tresca_mpa,max_abs_principal_mpa}, solver_notes:[…], cache_hit, cache_reason, input_hash, overlay_aicm?}`. `overlay_aicm` is best-effort for STEP-backed solves; there is no `results_npz`. |
+| `sim_run_static` | `{study}` where `study` carries `step_path` or inline `points`/`tets`, material, fixtures, loads, mesh options, and optional `mesher_backend: "netgen"\|"polymesh"` → `{ok, displacement:[…], disp_magnitude:[…], von_mises:[…], principal1:[…], principal3:[…], max_shear:[…], stress_xx:[…], stress_yy:[…], stress_zz:[…], stress_xy:[…], stress_yz:[…], stress_xz:[…], n_dof, n_nodes, n_elems, mesh_type_used, summary:{max_von_mises_mpa,max_disp_mm,min_fos,max_principal_mpa,min_principal_mpa,max_shear_mpa,min_fos_tresca,min_fos_rankine,max_tresca_mpa,max_abs_principal_mpa}, solver_notes:[…], cache_hit, cache_reason, input_hash, overlay_aicm?}`. `overlay_aicm` is best-effort for STEP-backed solves; there is no `results_npz`. |
 | `sim_run_modal` | `{study, n_modes?: 6}`; `study.mesher_backend` accepts `"netgen"` (default) or `"polymesh"` → `{ok, freqs_hz:[…], mode_shapes:[…], n_modes, n_nodes, n_dof, mesh_type_used, solver_notes:[…], cache_hit, cache_reason, input_hash, overlay_aicm?}`. |
 | `sim_run_thermal` | `{study}` (steady heat conduction; `study.mesher_backend` accepts `"netgen"` default or `"polymesh"`) → `{ok, temperature:[…], n_nodes, n_dof, n_elems, mesh_type_used, summary:{max_temp_c,min_temp_c}, flux_summary:[…], solver_notes:[…], cache_hit, cache_reason, input_hash}`. |
 | `sim_run_fatigue` | `{study}` (high-cycle fatigue over a static solve; `study.mesher_backend` accepts `"netgen"` default or `"polymesh"`) → `{ok, n_nodes, n_elems, n_dof, summary:{se_corrected_mpa,se_base_mpa,sut_mpa,sy_mpa,lmin,lmax,crit_sigma_a,crit_sigma_m,theories:{goodman,gerber,soderberg,asme,morrow}}, solver_notes:[…], overlay_aicm?}`. |
@@ -4067,3 +4067,25 @@ weighed with its key when all its bodies share one; before, it always fell to th
 
 `material_appearance {name}` → `{ok, result: {color, metallic, roughness, family} | null}`
 (doc_ops §40), read scope like the other `material_*` methods.
+
+## Roller and symmetry fixtures in static solves (append-only, 2026-12-18)
+
+A `sim_run_static` fixture may carry `dofs`, a non-empty list of distinct world axes
+`0` (x), `1` (y), `2` (z). Only those axes are held at zero on the fixture's nodes and
+the others stay free, which makes it a roller or symmetry-plane support (a cut on the
+plane x = 0 of a symmetric part holds `dofs: [0]`). Without `dofs` a fixture holds all
+three axes, as before. Until this change the static solve ignored `dofs` and clamped
+every axis.
+
+- Each held axis reports its own reaction; the summary's fixture-ring exclusion still
+  covers only fully fixed nodes, because a symmetry plane is not a stress singularity.
+- When the fixtures together leave a rigid-body mode free (one plane, or parallel
+  planes only), the solve refuses with `the fixtures leave N of 6 rigid-body modes free`.
+- `dofs` with `contact` or `material.plasticity` is refused: rollers are a linear-static
+  feature. `sim_run_modal` and `sim_run_buckling` refuse a fixture with `dofs` too: a
+  symmetric model would miss the antisymmetric modes.
+- A malformed `dofs` (empty, more than three, out of range or repeated) is refused.
+- `export_system_path` dumps add `roller_dofs`, flat indices `node*3 + axis`.
+
+The 6-component `stress` point field of a static `.vtu` (VTK order xx, yy, zz, xy, yz,
+xz) is what `fea_linearize` reads for stress linearization through a wall.

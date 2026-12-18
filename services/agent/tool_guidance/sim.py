@@ -48,6 +48,13 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "and mesh resolution in mind; a sharp re-entrant edge may be singular."
         ),
     },
+    "fea_linearize": {
+        "prompt_note": (
+            "Linearize through a wall, surface to surface, away from a fixture. The stress "
+            "category (general/local primary, primary plus secondary) is your engineering call; "
+            "state it with the result and check mesh convergence (several elements through the wall)."
+        ),
+    },
     "eval_curvature": {
         "prompt_note": "Read-only sampled curvature field; use its reported units and bounds.",
     },
@@ -641,6 +648,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "tan_tan_length_mm or volume_m3; design_pressure_kpa gauge, temps °C, "
             "corrosion allowance included. Quote t_nominal_mm, mawp_kpa and "
             "hydrotest_kpa from the result; doc_id+name persists a vessel study. "
+            "Vacuum: external_pressure_kpa (VIII-2 4.4 margins, not UG-28; say so). "
+            "Nozzles: nozzles=[...] for UG-37/UG-45; report any nozzle with ok=false. "
             "Model the vessel afterwards with the returned thicknesses."
         ),
     },

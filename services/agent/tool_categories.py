@@ -226,6 +226,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "eval_curvature",
         "eval_geometry_analysis",
         "fea_probe",
+        "fea_linearize",
         "run_fea_static",
         "run_fea_convergence",
         "run_fea_adaptive",
@@ -236,6 +237,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
     "sim": [
         "find_stress_risers",
         "fea_probe",
+        "fea_linearize",
         "run_fea_static",
         "run_fea_modal",
         "run_fea_frequency_response",
