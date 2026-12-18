@@ -681,10 +681,12 @@ int main(int argc, char** argv) {
                              std::strcmp(argv[1], "--ui-screenshot") != 0;
     core::payload_gate::arm(executable, !commandMode && !automationLaunch(argc, argv));
     if (commandMode) core::payload_gate::require();
+    startup_trace::mark("payload gate armed");
 #ifdef CHUDWARE_ENABLE_CEF
     ui::cef::setStartGate(&core::payload_gate::require);
 #endif
     chudware::platform::exposeManagedTools(executable);
+    startup_trace::mark("managed tools on PATH");
 #ifdef CHUDWARE_ENABLE_CEF
     // A separate subprocess executable (chudware_cef_helper) is configured via
     // CefSettings.browser_subprocess_path, so this main binary is ALWAYS the
@@ -757,9 +759,11 @@ int main(int argc, char** argv) {
     }
 #endif
     installCrashHandler();  // symbolized stack + minidump on any unhandled fault
+    startup_trace::mark("crash handler installed");
     // Point the C++ core at its prompts on EVERY launch path (run_gui only calls
     // ensureRuntime when provisioning is needed, so it can't be relied on for this).
     ensurePromptsDir();
+    startup_trace::mark("prompts dir ready");
     if (argc >= 4 && std::strcmp(argv[1], "--render") == 0)
         return renderSingle(argv[2], argv[3], argc >= 5 ? argv[4] : "iso");
     if (argc >= 4 && std::strcmp(argv[1], "--contact") == 0)
@@ -781,6 +785,7 @@ int main(int argc, char** argv) {
         core::payload_gate::require();
         return 0;
     }
+    startup_trace::mark("single instance claimed");
     const bool updateShot =
         argc >= 2 && std::strcmp(argv[1], "--ui-screenshot") == 0;
     // stop() on a never-started updater is a no-op (nothing to join), so the exit path below
