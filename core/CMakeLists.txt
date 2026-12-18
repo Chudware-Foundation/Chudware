@@ -1250,12 +1250,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/vtu_writer.cpp)
     target_include_directories(chudware_mesh
       PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-      # hostd_gen/version_info.h: CHUDWARE_HOSTD_BUILD_ID, the engine build id a
-      # study result stamps into its provenance (same value libchudware exports).
-      PRIVATE ${OpenCASCADE_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/hostd_gen)
-    # chudware_version_info is defined further down; a forward dependency is fine and
-    # keeps a rebuilt mesh layer stamping the CURRENT build id rather than a stale one.
-    add_dependencies(chudware_mesh chudware_version_info)
+      PRIVATE ${OpenCASCADE_INCLUDE_DIR})
     target_compile_definitions(chudware_mesh PRIVATE CHUDWARE_WITH_POLYMESH
       "CHUDWARE_POLYMESH_COMMIT=\"${POLYMESH_COMMIT}\"")
     target_compile_features(chudware_mesh PRIVATE cxx_std_20)
@@ -2223,7 +2218,8 @@ if(CHUDWARE_WITH_OCCT)
     COMMENT "Refreshing build id (git describe)")
 
   add_library(chudware SHARED
-    api/libchudware.cpp)
+    api/libchudware.cpp
+    api/build_id.cpp)
   target_include_directories(chudware PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(chudware PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/hostd_gen)
   add_dependencies(chudware chudware_version_info)

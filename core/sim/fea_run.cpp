@@ -65,6 +65,7 @@
 #include <gp_Pln.hxx>
 #include <gp_Pnt2d.hxx>
 
+#include "sim/engine_build_id.h"
 #include "sim/fea_contact.h"
 #include "sim/fea_buckling.h"
 #include "sim/fea_prepare.h"
@@ -79,7 +80,6 @@
 #include "sim/vtu_writer.h"
 #include "util/resource_governor.h"
 #include "geom/face_normal.h"  // surface_outward_sign — frame handedness + orientation
-#include "version_info.h"  // CMake-configured CHUDWARE_HOSTD_BUILD_ID (engine build id)
 
 using nlohmann::json;
 
@@ -360,7 +360,7 @@ std::string utc_now_iso8601() {
 // Which engine, which mesher, which commit, when — the reproducibility half of a
 // result. `solver` is the canonical route name ("chudware/fea_static", …).
 json provenance_json(const char* solver) {
-    json out{{"engine_build_id", CHUDWARE_HOSTD_BUILD_ID},
+    json out{{"engine_build_id", engine_build_id},
              {"polymesh_commit", CHUDWARE_POLYMESH_COMMIT},
              {"solver", solver},
              {"mesher", "polyhedral-fea/graded-tet"},
