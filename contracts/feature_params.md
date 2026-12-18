@@ -1229,3 +1229,12 @@ swept build's quarter of the budget):
   (memory, a killed process) rather than the geometry, so it is not read as "this way of
   building the blend fails" and followed by a radius correction.
 - A best-effort chamfer whose build runs out of time fails instead of dropping edges.
+
+## Single-loop loft sections (append-only, 2026-12-17)
+
+Amends "Solid loft sections": a region section whose sketch is one closed loop
+(one material region, no holes) is that region. Its `centroid` and `hint_index`
+are not checked, as before 2026-12-16, so saved lofts that used the template
+pick `{"centroid":[0,0],"hint_index":0}` for sections away from the origin keep
+rebuilding. An explicit `index`, and any sketch with several loops, still
+resolves and validates the pick.
