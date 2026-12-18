@@ -208,7 +208,7 @@ class ClaudeCliProvider(Provider):
             proc = subprocess.run(  # noqa: S603 — fixed binary, argv built here
                 run_argv,
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 timeout=self.timeout,
                 check=False,
             )

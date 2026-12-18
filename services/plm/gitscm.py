@@ -67,7 +67,7 @@ def _run(args: list[str], cwd: str, *, timeout: int = _TIMEOUT,
         return {"ok": False, "code": 2, "out": "", "err": "no such folder"}
     try:
         env = git_env() if binary == "git" else dict(os.environ)
-        p = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
+        p = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
                            timeout=timeout, env=env)
         return {"ok": p.returncode == 0, "code": p.returncode,
                 "out": p.stdout, "err": p.stderr.strip()}
@@ -546,7 +546,7 @@ def gh_auth_login(path: str = ".", hostname: str = "") -> dict:
         env = dict(os.environ)
         proc = subprocess.Popen(args, cwd=path if os.path.isdir(path) else None,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, env=env)
+                                encoding="utf-8", errors="replace", env=env)
     except Exception as e:  # noqa: BLE001
         return _fail("login_failed", f"{type(e).__name__}: {e}")
 
