@@ -1328,7 +1328,7 @@ TYPICAL LOOP
         holes:     drill (cycle=drill|peck|chipbreak|tap|ream|bore|spot), thread_mill
         3D mill:   parallel3d, contour3d (waterline), scallop3d, pencil3d, pocket3d, adaptive_clear3d, radial3d, spiral_finish3d
         turning:   turn_face, turn_rough, turn_finish, turn_groove, turn_thread, turn_part, turn_drill
-        cutting:   cut2d (laser/plasma/waterjet — kerf, pierce, lead in/out); probe
+        cutting:   cut2d (laser/plasma/waterjet — kerf, pierce, lead in/out; see SHEET CUTTING); probe
         4/5-axis:  rotary_wrap, rotary4, swarf, multiaxis_finish; any op on a tilted wcs (3+2);
                    drill with geometry.axes (see MULTI-AXIS below)
      heights={clearance,retract,top,bottom} are absolute Z in PART coordinates, like the stock
@@ -1402,11 +1402,38 @@ MULTI-AXIS (mill4 / mill5 setups)
     cam_audit reads A/B/C, G93, G68.2 and TCP back to tool-tip positions and checks rotary travel.
     The material-removal sim approximates tilted tools; trust the audit for limits.
 
+SHEET CUTTING (laser / plasma / waterjet, 2D/2.5D)
+  1. cam_nest(sheets=[{width,height,quantity}], parts=[{id, contours:[outline, holes...], quantity}]
+     or contours=[...flat list...], spacing>=kerf, margin=edge gap, rotation_step_deg=90,
+     allow_mirror, part_in_part=true) — true-shape no-fit-polygon nesting, deterministic.
+     Reply: placements, per-sheet utilization / used bbox / remnant (reusable area right of the
+     parts), unplaced with reasons (nest_part_larger_than_sheet | nest_sheets_exhausted).
+     add_cut_ops=True adds one cut2d op per sheet to the current job (op_params merges fields).
+  2. cut2d on a laser/plasma/waterjet setup: geometry {contours, open_paths?}. comp_side "left"
+     = kerf outside outlines and inside holes per contour (open paths cut on the line; "right"
+     when the top-level loops are openings; "on" = no kerf). Order is automatic: marking pass,
+     then part by part (nearest neighbour), parts-in-holes and holes before their outline;
+     climb keeps the part on the right (outlines CW, holes CCW). Lead-ins go on a long straight
+     side or part corner, are checked against the material and shrink / switch to a centre
+     pierce (small holes) when they do not fit. Travel runs at heights.retract and rises to
+     clearance over already cut loops (extra.travel="clearance" always rises).
+     extra: small_hole_diameter + small_hole_feed_scale (plasma default 32 mm at 0.6),
+     corner_feed_scale + corner_angle_deg + corner_slow_distance, overcut (mm),
+     microjoint_count + microjoint_width (bridges on outlines; plasma/waterjet re-pierce),
+     pierce_clearance, etch_open_paths + etch_feed + mark_power (marking pass on open paths),
+     plasma_material (QtPlasmaC M190 material number).
+  3. Posts for heads: grbl_laser (M4 dynamic power, no Z), qtplasmac (M3 $0 S1 / M5 $0, scribe
+     $1 for marking, controller pierce/THC, no Z), mach3_plasma (M3/M5, Z pierce/cut heights,
+     G4 pierce dwell), waterjet (M3/M5 jet + M8/M9 abrasive); cam_post options.overrides may
+     set torch_on/torch_off/mark_on/mark_off (a newline separates blocks), power_max, head_z.
+     A head dialect refuses a machine of another process.
+
 PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
 plasma, waterjet.
-POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach —
-  fully data-driven (cam_post_dialects() lists them); per-controller canned cycles, arc IJK/R,
-  work offsets, tool changes, coolant, laser power gating.
+POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
+  grbl_laser, qtplasmac, mach3_plasma, waterjet — fully data-driven (cam_post_dialects() lists
+  them); per-controller canned cycles, arc IJK/R, work offsets, tool changes, coolant, laser
+  power gating, torch/jet gating.
 REFERENCE: cam_post_dialects(), cam_materials() (cutting-data DB), cam_tool_types(), cam_op_types(),
            feeds_speeds(), cam_check_feeds_envelope(), tap_drill().
 Address geometry the same plain-English way as modeling — extract regions/holes/sections from the

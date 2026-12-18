@@ -299,6 +299,7 @@ CATEGORY_PACKS: dict[str, list[str]] = {
         "cam_simulate",
         "cam_post",
         "cam_setup_sheet",
+        "cam_nest",
         "cam_tool_import",
         "feeds_speeds",
         "cam_audit",

@@ -106,11 +106,20 @@ struct PostConfig {
     // program end
     std::string program_stop = "M30";
 
-    // laser/plasma/waterjet specifics
+    // laser/plasma/waterjet specifics. torch_on/torch_off/mark_on/mark_off may hold
+    // several blocks separated by '\n' (e.g. waterjet jet + abrasive valves).
     bool laser_mode = false;            // S = power, M3/M5 gate the beam
     std::string torch_on = "M3";
     std::string torch_off = "M5";
     double power_max = 1000;            // S value at 100% power
+    std::string process;                // "" any machine; "laser" | "plasma" | "waterjet": cut-head-only dialect
+    bool power_word = true;             // append S<power * power_max> to torch_on when op.power > 0
+    bool head_z = true;                 // false: the controller owns torch height, emit no Z words
+    bool controller_pierce = false;     // the controller times the pierce: skip G4 pierce dwells
+    std::string mark_on;                // marking/etch tool on; "" = torch_on at mark power (lasers only)
+    std::string mark_off;               // marking tool off; "" = torch_off
+    std::string material_select;        // e.g. "M190": emitted with P<op extra.plasma_material>
+    std::string material_wait;          // block after material_select, e.g. "M66 P3 L3 Q1"
 
     // number formats
     NumFmt xyz{3, true, true, false};

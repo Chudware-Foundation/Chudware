@@ -22,6 +22,7 @@
 #include "cam/post.h"
 #include "cam/stock_sim.h"
 #include "cam/audit.h"
+#include "cam/cut/nest.h"
 #include "cam/heightfield.h"
 #include "doc/byte_budget.h"
 #include "miniz.h"
@@ -427,7 +428,7 @@ const char* geometry_doc(OpType t) {
     }
 }
 
-const std::set<std::string> kGeometryKeys = {"regions", "contours", "points", "holes", "axes", "rails",
+const std::set<std::string> kGeometryKeys = {"regions", "contours", "points", "holes", "axes", "rails", "open_paths",
                                              "profile", "stock_profile", "mesh", "faces", "max_dia"};
 const std::set<std::string> kHeightKeys = {"clearance", "retract", "top", "bottom"};
 const std::set<std::string> kLeadKeys = {"type", "radius", "length", "angle", "feed_scale"};
@@ -958,6 +959,16 @@ json cam_op_types() {
 }
 
 json cam_machines() { return MachineDB::builtin().to_json(); }
+
+json cam_nest(const json& params) {
+    try {
+        return cut::nest_request(params);
+    } catch (const std::invalid_argument& e) {
+        throw OpError("invalid_params", e.what());
+    } catch (const json::exception& e) {
+        throw OpError("invalid_params", std::string("nest: ") + e.what());
+    }
+}
 
 json cam_feeds(const std::string& doc_id, const json& params) {
     std::lock_guard<std::mutex> lk(g_mtx);

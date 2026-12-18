@@ -581,6 +581,7 @@ json Move::to_json() const {
     if (dwell_s > 0) j["dwell_s"] = dwell_s;
     if (std::fabs(axis.x) > 1e-12 || std::fabs(axis.y) > 1e-12 || std::fabs(axis.z - 1) > 1e-12)
         j["axis"] = cam::to_json(axis);
+    if (mark) j["mark"] = true;
     return j;
 }
 Move Move::from_json(const json& j) {
@@ -593,6 +594,7 @@ Move Move::from_json(const json& j) {
     m.spindle_rpm = j.value("rpm", 0);
     m.dwell_s = num(j.value("dwell_s", json(0.0)));
     if (j.contains("axis")) m.axis = vec3_from_json(j["axis"]);
+    m.mark = j.value("mark", false);
     return m;
 }
 json Toolpath::to_json() const {

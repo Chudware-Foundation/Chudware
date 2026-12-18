@@ -201,6 +201,7 @@
    "cam_job_diff",
    "cam_job_tree",
    "cam_materials",
+   "cam_nest",
    "cam_new_job",
    "cam_op_types",
    "cam_open",
@@ -732,6 +733,7 @@
   "cam_job_diff": "Diff a saved ``.cam+`` file against the current CAM job tree (``aicad.cam_job_diff/1``, contracts/cam.md §6).",
   "cam_job_tree": "The current CAM job tree: setups, their stock/wcs/machine, operations, and the tool library, plus counts. Read this to see the job state.",
   "cam_materials": "List the cutting-data material database (the feeds & speeds priors).",
+  "cam_nest": "True-shape nest flat parts on sheets for laser / plasma / waterjet cutting.",
   "cam_new_job": "Create a new CAM machining job and make it current. `post` is the default controller dialect …",
   "cam_op_types": "List the operation types the CAM engine supports for cam_add_operation.",
   "cam_open": "Open a .cam+ file and make it the current job.",
@@ -1463,6 +1465,9 @@
   },
   "cam_materials": {
    "prompt_note": "Valid material ids for cam_add_setup and feeds_speeds; the CuttingDB group ids are what the feeds/speeds priors key on."
+  },
+  "cam_nest": {
+   "prompt_note": "Nest flat parts on laser/plasma/waterjet sheets before cut2d; spacing must cover the kerf. add_cut_ops=True adds one cut2d op per sheet instead of echoing every contour."
   },
   "cam_new_job": {
    "prompt_note": "Entry point of every CAM workflow — call first; all siblings act on the job it makes current. Then cam_add_tool/setup/op."

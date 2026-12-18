@@ -121,6 +121,13 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "toolpaths (cam_generate first) for cut lengths and times."
         ),
     },
+    "cam_nest": {
+        "prompt_note": (
+            "Nest flat parts on laser/plasma/waterjet sheets before cut2d; "
+            "spacing must cover the kerf. add_cut_ops=True adds one cut2d op "
+            "per sheet instead of echoing every contour."
+        ),
+    },
     # ------------------------------------------------------------------ persistence
     "cam_save": {
         "prompt_note": (

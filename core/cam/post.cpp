@@ -52,6 +52,11 @@ json PostConfig::to_json() const {
                 {"feed_per_rev", feed_per_rev}, {"feed_per_min", feed_per_min},
                 {"thread_cycle", thread_cycle}, {"turn_arc_ik", turn_arc_ik},
                 {"program_stop", program_stop}, {"tool_change", tool_change},
+                {"process", process}, {"torch_on", torch_on}, {"torch_off", torch_off},
+                {"power_max", power_max}, {"power_word", power_word}, {"head_z", head_z},
+                {"controller_pierce", controller_pierce}, {"mark_on", mark_on},
+                {"mark_off", mark_off}, {"material_select", material_select},
+                {"material_wait", material_wait},
                 {"multiaxis", multiaxis}, {"tcp_on", tcp_on}, {"tcp_off", tcp_off},
                 {"tilt_plane_on", tilt_plane_on}, {"tilt_plane_orient", tilt_plane_orient},
                 {"tilt_plane_off", tilt_plane_off}, {"inverse_time", inverse_time},
@@ -78,6 +83,12 @@ PostConfig PostConfig::from_json(const json& j) {
     S("spindle_cw", c.spindle_cw); S("spindle_ccw", c.spindle_ccw); S("spindle_off", c.spindle_off);
     S("coolant_flood", c.coolant_flood); S("coolant_mist", c.coolant_mist); S("coolant_off", c.coolant_off);
     S("comment_open", c.comment_open); S("comment_close", c.comment_close);
+    S("torch_on", c.torch_on); S("torch_off", c.torch_off);
+    S("mark_on", c.mark_on); S("mark_off", c.mark_off);
+    S("material_select", c.material_select); S("material_wait", c.material_wait);
+    S("program_begin", c.program_begin);
+    B("power_word", c.power_word); B("head_z", c.head_z); B("controller_pierce", c.controller_pierce);
+    if (j.contains("power_max") && j["power_max"].is_number()) c.power_max = j["power_max"].get<double>();
     S("multiaxis", c.multiaxis); S("tcp_on", c.tcp_on); S("tcp_off", c.tcp_off);
     S("tilt_plane_on", c.tilt_plane_on); S("tilt_plane_orient", c.tilt_plane_orient);
     S("tilt_plane_off", c.tilt_plane_off); S("inverse_time", c.inverse_time);
@@ -188,6 +199,70 @@ std::vector<PostConfig> build_dialects() {
         c.multiaxis = "machine"; c.safe_retract = "G53 G0 Z0";
         v.push_back(c);
     }
+
+    // ── cut-head dialects (single head, no tool changes, no canned cycles) ──
+    auto cut_head = [](PostConfig c, const char* process) {
+        c.process = process;
+        c.tool_change = ""; c.length_offset = false; c.canned_drill = false;
+        c.comp_supported = true;  // G40 in the preamble; kerf is computed in the toolpath
+        c.coolant_off = "";       // no coolant; the head words gate the process
+        return c;
+    };
+    // GRBL 1.1 laser mode ($32=1): M4 dynamic power scales the beam with actual
+    // speed through corners; S0..S1000 (default $30=1000); G0 never fires the beam.
+    {
+        PostConfig c = cut_head(base_mill("grbl_laser", "GRBL laser",
+                                          "Grbl 1.1 laser mode ($32=1): M4 dynamic power, S0-1000, no Z"),
+                                "laser");
+        c.laser_mode = true; c.torch_on = "M4"; c.torch_off = "M5"; c.power_max = 1000;
+        c.head_z = false;
+        c.program_begin = "(requires $32=1 laser mode)";
+        c.program_stop = "M2";
+        v.push_back(c);
+    }
+    // LinuxCNC QtPlasmaC: the controller owns probing, pierce height/delay, cut
+    // height and THC from its material table, so the program carries no Z and no
+    // pierce dwell. M3 $0 S1 / M5 $0 run the plasma tool, $1 the scribe (marking);
+    // M190 P<n> + M66 P3 L3 Q1 select a material (op extra.plasma_material).
+    {
+        PostConfig c = cut_head(base_mill("qtplasmac", "LinuxCNC QtPlasmaC",
+                                          "LinuxCNC QtPlasmaC plasma (M3 $0 S1, controller height/THC, no Z)"),
+                                "plasma");
+        c.percent_wrap = false;
+        c.program_begin = "G40 G49 G64 P0.1 G80 G92.1 G94 G97";
+        c.torch_on = "M3 $0 S1"; c.torch_off = "M5 $0";
+        c.mark_on = "M3 $1 S1"; c.mark_off = "M5 $1";
+        c.power_word = false; c.head_z = false; c.controller_pierce = true;
+        c.material_select = "M190"; c.material_wait = "M66 P3 L3 Q1";
+        c.program_end = "M5 $-1";
+        c.program_stop = "M2";
+        v.push_back(c);
+    }
+    // Mach3/Mach4 plasma with a THC board: the program carries the pierce and cut
+    // standoffs (Z above the plate top) and the pierce dwell; the THC adjusts Z while
+    // the torch is on. M3/M5 fire the torch.
+    {
+        PostConfig c = cut_head(base_mill("mach3_plasma", "Mach3/Mach4 plasma (THC)",
+                                          "Mach3/Mach4 plasma: M3/M5 torch, Z pierce/cut heights, G4 pierce dwell"),
+                                "plasma");
+        c.percent_wrap = false;
+        c.torch_on = "M3"; c.torch_off = "M5";
+        c.power_word = false;
+        v.push_back(c);
+    }
+    // Generic abrasive waterjet (LinuxCNC-style G-code): M3/M5 open/close the jet,
+    // M8/M9 the abrasive feed (water first, abrasive last off); marking/etching runs
+    // the jet without abrasive. All four are overridable (torch_on/torch_off/mark_*).
+    {
+        PostConfig c = cut_head(base_mill("waterjet", "Waterjet",
+                                          "Abrasive waterjet: M3/M5 jet, M8/M9 abrasive, G4 pierce dwell"),
+                                "waterjet");
+        c.percent_wrap = true;
+        c.torch_on = "M3\nM8"; c.torch_off = "M9\nM5";
+        c.mark_on = "M3"; c.mark_off = "M5";
+        c.power_word = false;
+        v.push_back(c);
+    }
     return v;
 }
 
@@ -213,6 +288,7 @@ json post_dialects_json() {
     for (auto& c : dialects())
         a.push_back(json{{"id", c.id}, {"name", c.name}, {"description", c.description},
                          {"lathe", c.lathe}, {"laser", c.laser_mode}, {"canned_drill", c.canned_drill},
+                         {"process", c.process},
                          {"multiaxis", c.multiaxis}, {"tilt_plane", !c.tilt_plane_on.empty()}});
     return a;
 }
@@ -260,6 +336,12 @@ struct NcGen {
     void raw(const std::string& s) { out << s << "\n"; ++lines; }
     void blk(const std::string& s) {
         if (s.empty()) return;
+        const size_t nl = s.find('\n');
+        if (nl != std::string::npos) {  // several blocks (e.g. jet + abrasive valves)
+            blk(s.substr(0, nl));
+            blk(s.substr(nl + 1));
+            return;
+        }
         if (c.sequence_numbers || opt.sequence_numbers) {
             out << "N" << seq << " " << s << "\n";
             seq += c.seq_inc;
@@ -285,7 +367,6 @@ struct NcGen {
     void motion(const std::string& g, const Vec3& to, double feed, bool with_feed) {
         std::ostringstream b;
         bool first = true;
-        if (!(c.modal_motion && g == last_motion)) { b << g; first = false; last_motion = g; }
         auto word = [&](const std::string& w) { if (!first) b << " "; b << w; first = false; };
         if (lathe) {
             double xval = diameter ? to.x * 2.0 : to.x;
@@ -294,16 +375,20 @@ struct NcGen {
         } else {
             if (std::fabs(to.x - pos.x) > 5e-7 || pos.x > 1e8) word(axis("X", to.x, c.xyz));
             if (std::fabs(to.y - pos.y) > 5e-7 || pos.y > 1e8) word(axis("Y", to.y, c.xyz));
-            if (std::fabs(to.z - pos.z) > 5e-7 || pos.z > 1e8) word(axis("Z", to.z, c.xyz));
+            if (c.head_z && (std::fabs(to.z - pos.z) > 5e-7 || pos.z > 1e8)) word(axis("Z", to.z, c.xyz));
         }
+        const bool moved = !first;
         double output_feed = with_feed && feed > 0 ? nc_feed(feed) : 0;
-        if (output_feed > 0 && (!c.modal_feed || std::fabs(output_feed - last_feed) > 1e-6)) {
+        if (moved && output_feed > 0 && (!c.modal_feed || std::fabs(output_feed - last_feed) > 1e-6)) {
             word(feed_word(feed));
             last_feed = output_feed;
         }
-        std::string line = b.str();
-        if (!line.empty() && !(line == g)) blk(line);
         pos = to;
+        if (!moved) return;  // nothing to say (e.g. a Z-only move on a no-Z dialect)
+        std::string line = b.str();
+        if (!(c.modal_motion && g == last_motion)) line = g + " " + line;
+        last_motion = g;
+        blk(line);
     }
 
     void arc(const Move& m) {
@@ -319,7 +404,7 @@ struct NcGen {
               << " " << axis("K", m.center.z - pos.z, c.arc);
         } else {
             b << " " << axis("X", m.to.x, c.xyz) << " " << axis("Y", m.to.y, c.xyz);
-            if (std::fabs(m.to.z - pos.z) > 5e-7) b << " " << axis("Z", m.to.z, c.xyz);
+            if (c.head_z && std::fabs(m.to.z - pos.z) > 5e-7) b << " " << axis("Z", m.to.z, c.xyz);
             if (c.r_for_arcs && !c.arcs_ijk) {
                 double r = std::hypot(pos.x - m.center.x, pos.y - m.center.y);
                 b << " " << axis("R", r, c.arc);
@@ -719,6 +804,16 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         if (opt.overrides.contains("lathe")) c.lathe = ov.lathe;
         if (opt.overrides.contains("diameter_mode")) c.diameter_mode = ov.diameter_mode;
         if (opt.overrides.contains("css_clamp")) c.css_clamp = ov.css_clamp;
+        // cut-head process words (machine-specific valve / tool numbers)
+        if (opt.overrides.contains("torch_on")) c.torch_on = ov.torch_on;
+        if (opt.overrides.contains("torch_off")) c.torch_off = ov.torch_off;
+        if (opt.overrides.contains("mark_on")) c.mark_on = ov.mark_on;
+        if (opt.overrides.contains("mark_off")) c.mark_off = ov.mark_off;
+        if (opt.overrides.contains("power_max") && ov.power_max > 0) c.power_max = ov.power_max;
+        if (opt.overrides.contains("power_word")) c.power_word = ov.power_word;
+        if (opt.overrides.contains("head_z")) c.head_z = ov.head_z;
+        if (opt.overrides.contains("controller_pierce")) c.controller_pierce = ov.controller_pierce;
+        if (opt.overrides.contains("program_begin")) c.program_begin = ov.program_begin;
     }
     if (setup.machine.kind == MachineKind::Lathe && !c.lathe) {
         res.ok = false;
@@ -728,6 +823,20 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     if (setup.machine.kind != MachineKind::Lathe && c.lathe) {
         res.ok = false;
         res.error = "turn_dialect_requires_lathe";
+        return res;
+    }
+    const bool head_machine = setup.machine.kind == MachineKind::Laser ||
+                              setup.machine.kind == MachineKind::Plasma ||
+                              setup.machine.kind == MachineKind::Waterjet;
+    if (!c.process.empty() && !head_machine) {
+        res.ok = false;
+        res.error = "post_dialect_requires_cut_head: " + c.id + " drives a " + c.process + " machine";
+        return res;
+    }
+    if (!c.process.empty() && c.process != to_string(setup.machine.kind)) {
+        res.ok = false;
+        res.error = "post_dialect_process_mismatch: " + c.id + " is a " + c.process +
+                    " dialect but the machine is " + to_string(setup.machine.kind);
         return res;
     }
     NcGen g(c, opt);
@@ -961,27 +1070,90 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
             g.blk(cycle.str());
             drilled_canned = true;
         }
-        // ── general move emission ──
-        if (!drilled_canned) {
+        // ── cut head: beam / torch / jet gating ──
+        // The head descends with the beam off and fires at the pierce: at the pierce
+        // dwell, at the settle from pierce height to cut height, or at the first feed
+        // move. Marking moves (Move::mark) run the marking tool or reduced laser power.
+        if (head && !drilled_canned) {
+            if (op && !c.material_select.empty() && op->extra.contains("plasma_material") &&
+                op->extra["plasma_material"].is_number_integer())
+            {
+                g.blk(c.material_select + " P" + std::to_string(op->extra["plasma_material"].get<int>()));
+                g.blk(c.material_wait);
+            }
+            bool beam_mark = false;
+            auto beam_off = [&]() {
+                if (!g.beam_on) return;
+                g.blk(beam_mark && !c.mark_off.empty() ? c.mark_off : c.torch_off);
+                g.beam_on = false;
+            };
+            auto beam_on = [&](bool mark) -> bool {
+                std::string line = c.torch_on;
+                double power = op ? op->power : 0;
+                if (mark) {
+                    if (c.mark_on.empty() && !c.laser_mode) return false;
+                    if (!c.mark_on.empty()) line = c.mark_on;
+                    // lasers mark at reduced power (op extra.mark_power, default 10%)
+                    power = !c.laser_mode ? 0
+                          : op && op->extra.contains("mark_power") && op->extra["mark_power"].is_number()
+                                ? op->extra["mark_power"].get<double>() : 0.1;
+                }
+                if (c.power_word && power > 0) line += " S" + fmt_num(power * c.power_max, g.c.rpm);
+                g.blk(line);
+                g.beam_on = true;
+                beam_mark = mark;
+                return true;
+            };
+            MoveKind prev = MoveKind::Rapid;
             for (const Move& m : tp.moves) {
                 switch (m.kind) {
                     case MoveKind::Rapid:
                     case MoveKind::Retract:
-                        if (head && g.beam_on) { g.blk(c.torch_off); g.beam_on = false; }
+                        beam_off();
                         g.motion(c.rapid, m.to, 0, false);
                         break;
                     case MoveKind::Plunge:
-                        if (head && !g.beam_on) {
-                            std::ostringstream b; b << c.torch_on;
-                            if (op && op->power > 0) b << " S" << fmt_num(op->power * c.power_max, g.c.rpm);
-                            g.blk(b.str()); g.beam_on = true;
-                            if (op && op->pierce_delay > 0) g.blk(c.dwell + " " + c.dwell_word + fmt_num(op->pierce_delay, c.feed));
-                        }
+                        if (!g.beam_on && prev == MoveKind::Plunge) beam_on(false);
                         g.motion(c.linear, m.to, m.feed, true);
+                        break;
+                    case MoveKind::Dwell:
+                        if (!g.beam_on) beam_on(false);
+                        if (!c.controller_pierce)
+                            g.blk(c.dwell + " " + c.dwell_word +
+                                  fmt_num(c.dwell_seconds ? m.dwell_s : m.dwell_s * 1000, c.feed));
                         break;
                     case MoveKind::Lead:
                     case MoveKind::Cut:
-                        if (head && !g.beam_on) { g.blk(c.torch_on); g.beam_on = true; }
+                    case MoveKind::Arc:
+                        if (g.beam_on && beam_mark != m.mark) beam_off();
+                        if (!g.beam_on && !beam_on(m.mark)) {
+                            res.ok = false;
+                            res.error = "operation " + tp.op_id + ": post dialect " + c.id +
+                                        " has no marking tool (set mark_on)";
+                            return res;
+                        }
+                        if (m.kind == MoveKind::Arc && c.arcs_supported) g.arc(m);
+                        else g.motion(c.linear, m.to, m.feed, true);
+                        break;
+                    case MoveKind::ToolChange:
+                        break;
+                }
+                prev = m.kind;
+            }
+            beam_off();
+        }
+
+        // ── general move emission ──
+        if (!drilled_canned && !head) {
+            for (const Move& m : tp.moves) {
+                switch (m.kind) {
+                    case MoveKind::Rapid:
+                    case MoveKind::Retract:
+                        g.motion(c.rapid, m.to, 0, false);
+                        break;
+                    case MoveKind::Plunge:
+                    case MoveKind::Lead:
+                    case MoveKind::Cut:
                         g.motion(c.linear, m.to, m.feed, true);
                         break;
                     case MoveKind::Arc:
@@ -995,7 +1167,6 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                         break;
                 }
             }
-            if (head && g.beam_on) { g.blk(c.torch_off); g.beam_on = false; }
         }
     }
 

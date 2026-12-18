@@ -364,6 +364,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "cam_nest": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "cam_new": {
     "cell": "allow",
     "right": "write",

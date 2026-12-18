@@ -356,7 +356,7 @@ def main() -> int:
     # reference data
     dl = cb.call("cam_post_dialects", {})
     ids = [d["id"] for d in dl["dialects"]]
-    check(len(ids) == 8, f"8 post dialects ({ids})")
+    check(len(ids) == 12, f"12 post dialects ({ids})")
     check("fanuc" in ids and "grbl" in ids, "fanuc + grbl present")
     check(len(cb.call("cam_materials", {})["materials"]) >= 20, "cutting DB has >=20 materials")
     check(len(cb.call("cam_op_types", {})["op_types"]) == 28, "28 operation types")

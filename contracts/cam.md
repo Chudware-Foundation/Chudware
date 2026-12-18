@@ -254,3 +254,83 @@ operations refuse with a readable `error`.
   for the travel envelope, and errors on rotary positions outside their travel.
 - `cam_simulate` stamps tilted tools as a ball-ended capsule into the top-down field and adds a
   warning saying so; undercuts, rapids and holder contact are not checked for those moves.
+
+## 10. Sheet cutting: `aicad.cam_nest/1`, cut2d process rules, cut-head posts (additive)
+
+### 10.1 `cam_nest` — true-shape nesting (stateless core RPC, MCP `cam_nest`)
+
+Request (mm, degrees):
+
+```jsonc
+{
+  "parts": [ { "id": "bracket", "contours": [ [[x,y],...] /* outline */, [[x,y],...] /* holes */ ],
+               "open_paths": [ [[x,y],...] ],      // optional mark / cut lines, move with the part
+               "quantity": 4, "rotation_step_deg": 90, "allow_mirror": false } ],
+  "contours": [ ... ],      // alternative: a flat closed-loop list; every even-depth loop is an
+  "open_paths": [ ... ],    //   outline with its child holes; quantity applies to each
+  "quantity": 1,
+  "sheets": [ { "id": "S1", "width": 3000, "height": 1500, "origin": [0, 0], "quantity": 2,
+                "exclusions": [ [[x,y],...] ] },   // defects / clamps
+              { "id": "R7", "contour": [[x,y],...] } ],   // remnant of any shape
+  "spacing": 3,             // part-to-part gap (>= kerf)
+  "margin": 10,             // part-to-sheet-edge gap
+  "rotation_step_deg": 90,  // 0 = no rotation
+  "allow_mirror": false,
+  "part_in_part": true,     // small parts may sit in holes of larger ones
+  "tolerance": 0.05         // outline simplification for placement only
+}
+```
+
+Response:
+
+```jsonc
+{
+  "schema": "aicad.cam_nest/1", "ok": true, "complete": true, "warnings": [],
+  "placements": [ { "part_id": "bracket", "instance": 0, "sheet": 0, "rotation_deg": 90,
+                    "mirrored": false, "translate": [x, y] } ],   // p' = R·M·p + translate
+  "sheets": [ { "index": 0, "sheet_id": "S1", "area": 4.5e6, "parts_area": 1.2e6,
+                "utilization": 0.27, "part_count": 12,
+                "used_bbox": { "min": [x,y], "max": [x,y] },
+                "remnant": { "x": 812.5, "area": 3.3e6, "contours": [ [[x,y],...] ] },
+                "placements": [0, 1, ...],
+                "contours": [ ... ],      // placed outlines (CCW) + holes (CW): cut2d geometry.contours
+                "open_paths": [ ... ] } ],// placed open lines: cut2d geometry.open_paths
+  "unplaced": [ { "part_id": "x", "count": 1,
+                  "reason": "nest_part_larger_than_sheet | nest_sheets_exhausted" } ],
+  "stats": { "sheets_used": 1, "parts_placed": 12, "parts_requested": 13, "utilization": 0.27 }
+}
+```
+
+`ok: false` carries `reason` (`nest_part_needs_one_outline`, `nest_part_island_in_hole`,
+`nest_part_contour_not_closed`, `nest_open_path_outside_parts`, `nest_no_closed_contours`,
+`nest_part_degenerate`, `nest_sheet_degenerate`, `nest_no_parts`, `nest_no_sheets`) and
+readable `warnings`. Malformed requests raise the `invalid_params` error envelope. Placement
+is deterministic: the same request always returns the same JSON. Placed parts keep at least
+`spacing` between them and `margin` from the sheet edge (and `spacing` from exclusions).
+
+### 10.2 cut2d geometry and process fields
+
+- `geometry.open_paths`: open polylines, never treated as closed loops (cut on the line, or
+  marked when `extra.etch_open_paths`). `geometry.contours` keeps its meaning.
+- `comp_side`: `left` kerf-compensates per contour (outlines outside, holes inside, by
+  nesting depth); `right` does the same with the top-level loops treated as openings;
+  `on` cuts on the line. Previously a single side applied to every contour.
+- Cut order: marking pass first, then part by part (nearest neighbour), every contour inside a
+  loop before that loop. `direction: climb` keeps the part on the right of travel.
+- `extra` keys (all optional): `small_hole_diameter`, `small_hole_feed_scale` (plasma
+  defaults 32 mm, 0.6), `corner_feed_scale`, `corner_angle_deg` (30), `corner_slow_distance`,
+  `overcut`, `microjoint_count`, `microjoint_width` (0.5), `pierce_clearance` (kerf),
+  `travel` (`auto` | `clearance`), `etch_open_paths`, `etch_feed`, `mark_power` (0.1),
+  `plasma_material` (integer).
+- Toolpath moves gain `mark: true` (omitted when false) for marking-pass feed moves.
+
+### 10.3 Cut-head post dialects
+
+`cam_post_dialects()` entries gain `process` (`""`, `laser`, `plasma`, `waterjet`). New ids:
+`grbl_laser`, `qtplasmac`, `mach3_plasma`, `waterjet`. A dialect with a `process` refuses
+other machine kinds (`post_dialect_requires_cut_head`, `post_dialect_process_mismatch`).
+For every laser/plasma/waterjet machine the beam/torch/jet now fires at the pierce (pierce
+dwell, settle to cut height, or first feed move) instead of before the descent, and the pierce
+dwell is emitted once (from the toolpath). `cam_post` `options.overrides` accepts `torch_on`,
+`torch_off`, `mark_on`, `mark_off`, `power_max`, `power_word`, `head_z`, `controller_pierce`,
+`program_begin`. A marking move on a dialect with no marking tool refuses the post.

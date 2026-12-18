@@ -398,6 +398,7 @@ struct Move {
     int spindle_rpm = 0;     // 0 = unchanged from prior state
     double dwell_s = 0;      // Dwell seconds
     Vec3 axis{0, 0, 1};      // tool axis, tip toward spindle (part frame, unit)
+    bool mark = false;       // cut head: marking/etch pass (marking tool / reduced power)
 
     json to_json() const;
     static Move from_json(const json&);
