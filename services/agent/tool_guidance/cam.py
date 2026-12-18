@@ -124,6 +124,24 @@ ENTRIES: dict[str, dict[str, Any]] = {
         ),
         "timeout_s": 180,
     },
+    # ------------------------------------------------------------------ sheet metal
+    "cam_sheet_metal": {
+        "prompt_note": (
+            "For a SHEET-METAL part on a laser/plasma/waterjet: develops the flat "
+            "pattern and adds the cutting setup to the current job, then "
+            "cam_generate -> cam_post. Bends are not cut; plan them with "
+            "cam_bend_plan."
+        ),
+        "timeout_s": 300,
+    },
+    "cam_bend_plan": {
+        "prompt_note": (
+            "Press-brake order, back gauge and tonnage for the current sheet-metal "
+            "part. Report every `refused` bend and its reason; a refusal means "
+            "other tooling, never a skipped bend."
+        ),
+        "timeout_s": 300,
+    },
     # ------------------------------------------------------------------ generate / sim / post
     "cam_generate": {
         "prompt_note": (

@@ -97,6 +97,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "cam/library.h"
 #include "cam/session.h"
 #include "cam/extract.h"
+#include "cam/sheet_metal.h"
 #include "geom/aicm.h"
 #include "parts/parts.h"
 #include "prof/phases.h"
@@ -1030,6 +1031,46 @@ static json cam_extract_from_doc(const std::string& part_doc_id, const json& par
     } catch (...) {
         return json{{"error", "cam_extract failed"}};
     }
+}
+
+// A part's developed blank as normalized aicad.sheet_flat/1 (derived bend math filled in),
+// keeping the adapter's provenance fields. Throws cam::OpError.
+static json cam_sheet_flat_from_doc(const std::string& part_doc_id, const json& params) {
+    if (part_doc_id.empty())
+        throw chudware::cam::OpError("invalid_op", "cam_sheet_metal_flat: 'doc_id' is required");
+    json raw = chudware::cam::cam_sheet_metal_flat_extract(part_doc_id, params);
+    if (raw.contains("error"))
+        throw chudware::cam::OpError(raw.value("code", std::string("invalid_op")),
+                                     raw["error"].get<std::string>(), {{"doc_id", part_doc_id}});
+    json flat;
+    try {
+        flat = chudware::cam::sheet::FlatBlank::from_json(raw).to_json();
+    } catch (const std::invalid_argument& e) {
+        throw chudware::cam::OpError("export_failed", std::string("cam_sheet_metal_flat: ") + e.what(),
+                                     {{"doc_id", part_doc_id}});
+    }
+    for (const char* k : {"doc_id", "auto_flattened", "flat_feature_id", "frame"}) flat[k] = raw[k];
+    return flat;
+}
+
+// cam_sheet_metal_flat {doc_id, tolerance?, setup?:{process, cam_doc_id?, margin?, ...}}:
+// the blank, plus a cutting setup when `setup` is given.
+static json cam_sheet_metal_flat(const json& params) {
+    json out = cam_sheet_flat_from_doc(jstr(params, "doc_id"), params);
+    if (params.contains("setup") && params["setup"].is_object()) {
+        json p = params["setup"];
+        p["flat"] = out;
+        out["setup"] = chudware::cam::cam_sheet_setup(p);
+    }
+    return out;
+}
+
+// cam_sheet_setup / cam_bend_plan take `flat` inline or a part `doc_id` to develop.
+static json with_sheet_flat(const json& params) {
+    if (params.contains("flat")) return params;
+    json p = params;
+    p["flat"] = cam_sheet_flat_from_doc(jstr(params, "doc_id"), params);
+    return p;
 }
 
 // Real dispatch body. Extracted from chudware_call so the public entry can wrap it in a
@@ -4052,6 +4093,12 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // (deterministic recipe; the in-app copilot's CAM fast-path calls the same fn).
             if (m == "cam_program")
                 return emit(cam_program_from_part(jstr(params, "doc_id"), params), out_json, 0);
+            // Sheet metal: developed blank -> cutting setup + press-brake bend plan.
+            if (m == "cam_sheet_metal_flat") return emit(cam_sheet_metal_flat(params), out_json, 0);
+            if (m == "cam_sheet_setup")
+                return emit(chudware::cam::cam_sheet_setup(with_sheet_flat(params)), out_json, 0);
+            if (m == "cam_bend_plan")
+                return emit(chudware::cam::cam_bend_plan(with_sheet_flat(params)), out_json, 0);
         } catch (const chudware::cam::OpError& oe) {
             return emit(oe.envelope(), out_json, 3);
         }

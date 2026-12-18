@@ -12,6 +12,7 @@
 #include "cam/cut/process.h"
 #include "cam/geometry.h"
 #include "cam/session.h"
+#include "cam/sheet_metal.h"
 #include "cam/post.h"
 #include "cam/stock_sim.h"
 #include "cam/turn/process.h"
@@ -567,6 +568,45 @@ Setup head_setup(MachineKind kind, const Operation& op) {
 
 }  // namespace
 
+// ── sheet metal: flat blank -> cutting setup + press-brake plan ──────────────
+namespace {
+
+json pts(std::initializer_list<std::pair<double, double>> list) {
+    json a = json::array();
+    for (const auto& [x, y] : list) a.push_back(json::array({x, y}));
+    return a;
+}
+
+json bend(double x0, double y0, double x1, double y1, bool up = true, double angle = 90,
+          double radius = 2) {
+    return {{"line", pts({{x0, y0}, {x1, y1}})}, {"direction", up ? "up" : "down"},
+            {"angle_deg", angle}, {"inner_radius", radius}, {"k_factor", 0.45}};
+}
+
+// A rectangle blank with bends across it at the given y positions (bend lines along X).
+json strip_blank(double width, double length, std::initializer_list<json> bends,
+                 double thickness = 2) {
+    return {{"thickness", thickness},
+            {"material", "steel_mild"},
+            {"outer", pts({{0, 0}, {width, 0}, {width, length}, {0, length}})},
+            {"bends", json(bends)}};
+}
+
+std::vector<std::string> sequence_ids(const json& plan) {
+    std::vector<std::string> ids;
+    for (const auto& s : plan["sequence"]) ids.push_back(s["bend_id"].get<std::string>());
+    return ids;
+}
+
+bool any_warning(const json& plan, const std::string& needle) {
+    for (const auto& s : plan["sequence"])
+        for (const auto& w : s["warnings"])
+            if (w.get<std::string>().find(needle) != std::string::npos) return true;
+    return false;
+}
+
+}  // namespace
+
 TEST_CASE("nest: rectangles fill one sheet with spacing and margin, deterministically") {
     json req{{"spacing", 5}, {"margin", 10}, {"rotation_step_deg", 90},
              {"parts", json::array({json{{"id", "plate"}, {"quantity", 12},
@@ -947,4 +987,192 @@ TEST_CASE("post: waterjet gates jet and abrasive; overrides retarget the valves"
     REQUIRE(r.ok);
     CHECK(r.gcode.find("\nM7\n") != std::string::npos);
     CHECK(r.gcode.find("M3\nM8") == std::string::npos);
+}
+
+TEST_CASE("sheet metal: bend math reports allowance, deduction and k-factor") {
+    const double pi = std::acos(-1.0);
+    const double ba = pi / 2 * (2 + 0.45 * 2);
+    CHECK(sheet::outside_setback(90, 2, 2) == doctest::Approx(4.0));
+    CHECK(sheet::bend_deduction(90, 2, 2, ba) == doctest::Approx(8.0 - ba));
+    CHECK(sheet::k_factor(90, 2, 2, ba) == doctest::Approx(0.45));
+
+    const auto blank = sheet::FlatBlank::from_json(
+        strip_blank(100, 80, {bend(0, 40, 100, 40)}));
+    const json out = blank.to_json();
+    CHECK(out["schema"] == "aicad.sheet_flat/1");
+    CHECK(out["bends"][0]["bend_allowance"].get<double>() == doctest::Approx(ba));
+    CHECK(out["bends"][0]["bend_deduction"].get<double>() == doctest::Approx(8.0 - ba));
+    CHECK(out["bends"][0]["direction"] == "up");
+    REQUIRE(out["contours"].size() == 1);
+    CHECK(geo::signed_area(path2_from_json(out["contours"][0])) > 0);  // outer CCW
+    CHECK(out["bbox"]["max"][2].get<double>() == doctest::Approx(2.0));
+
+    CHECK_THROWS_AS(sheet::FlatBlank::from_json(json{{"thickness", 0}}), std::invalid_argument);
+    json bad = strip_blank(100, 80, {bend(0, 40, 0, 40)});
+    CHECK_THROWS_AS(sheet::FlatBlank::from_json(bad), std::invalid_argument);
+}
+
+TEST_CASE("sheet metal: cutting setup cuts holes inside, the outline outside, then etches") {
+    json flat = strip_blank(100, 80, {bend(0, 40, 100, 40)});
+    flat["holes"] = json::array({pts({{20, 10}, {30, 10}, {30, 20}, {20, 20}})});
+    const auto blank = sheet::FlatBlank::from_json(flat);
+    for (const MachineKind kind : {MachineKind::Laser, MachineKind::Plasma, MachineKind::Waterjet}) {
+        sheet::CutOptions o;
+        o.process = kind;
+        o.etch_bends = true;
+        const sheet::CutSetup cs = sheet::cut_setup(blank, o);
+        CHECK(cs.setup.machine.kind == kind);
+        CHECK(cs.setup.stock.min.x == doctest::Approx(-10));
+        CHECK(cs.setup.stock.max.y == doctest::Approx(90));
+        CHECK(cs.setup.stock.max.z == doctest::Approx(2));
+        REQUIRE(cs.setup.operations.size() == 3);
+        CHECK(cs.setup.operations[0].comp_side == CompSide::Right);
+        CHECK(cs.setup.operations[1].comp_side == CompSide::Left);
+        CHECK(cs.setup.operations[2].comp_side == CompSide::On);
+        CHECK(cs.setup.operations[2].power < 0.5);
+        OpContext ctx;
+        ctx.machine = cs.setup.machine;
+        ctx.stock = cs.setup.stock;
+        ctx.tool = cs.head;
+        ctx.material_id = cs.setup.stock.material;
+        for (const auto& op : cs.setup.operations) {
+            const GenResult r = generate(op, ctx);
+            INFO(op.name << ": " << r.error);
+            REQUIRE(r.ok);
+            CHECK(r.path.cut_length > 0);
+        }
+    }
+    sheet::CutOptions bad;
+    bad.process = MachineKind::Mill3;
+    CHECK_THROWS_AS(sheet::cut_setup(blank, bad), std::invalid_argument);
+}
+
+TEST_CASE("sheet metal: cam_sheet_setup creates a job and appends to an existing one") {
+    json flat = strip_blank(100, 80, {bend(0, 40, 100, 40)});
+    const json first = cam_sheet_setup(json{{"flat", flat}, {"process", "plasma"}});
+    CHECK(first["created"].get<bool>());
+    const std::string doc = first["doc_id"];
+    CHECK(first["op_ids"].size() == 1);
+    const json gen = cam_generate(doc, json::object());
+    CHECK(gen["toolpaths"].size() == 1);
+    CHECK(gen["warnings"].empty());
+
+    const json second = cam_sheet_setup(
+        json{{"flat", flat}, {"process", "plasma"}, {"cam_doc_id", doc}, {"etch_bends", true}});
+    CHECK_FALSE(second["created"].get<bool>());
+    CHECK(second["tool_number"] == first["tool_number"]);  // same torch reused
+    CHECK(second["tree"]["setups"].size() == 2);
+    CHECK(second["op_ids"].size() == 2);
+    const json laser = cam_sheet_setup(json{{"flat", flat}, {"process", "laser"}, {"cam_doc_id", doc}});
+    CHECK(laser["tool_number"].get<int>() == 2);
+    CHECK(cam_tree(doc)["stats"]["tools"].get<int>() == 2);
+    CHECK_THROWS_AS(cam_sheet_setup(json{{"flat", flat}, {"process", "router"}}), OpError);
+    CHECK(cam_close(doc));
+}
+
+TEST_CASE("sheet metal: an L bracket gets a die, a back gauge and an air-bend force") {
+    const json plan = cam_bend_plan(json{
+        {"flat", strip_blank(100, 80, {bend(0, 30, 100, 30)})}, {"uts_mpa", 400}});
+    CHECK(plan["ok"].get<bool>());
+    CHECK(plan["tooling"]["die"]["v_opening"].get<double>() == doctest::Approx(12));
+    REQUIRE(plan["sequence"].size() == 1);
+    const json& step = plan["sequence"][0];
+    CHECK(step["step"] == 1);
+    // F = 1.33 * UTS * L * T^2 / V
+    CHECK(step["force_kn"].get<double>() == doctest::Approx(1.33 * 400 * 100 * 4 / 12 / 1000).epsilon(1e-3));
+    // The shorter (30 mm) side goes to the back gauge.
+    CHECK(step["backgauge"]["distance"].get<double>() == doctest::Approx(30).epsilon(0.01));
+    CHECK(step["backgauge"]["direction"][1].get<double>() == doctest::Approx(-1));
+    CHECK(plan["uts_source"] == "option");
+
+    const json assumed = cam_bend_plan(json{{"flat", strip_blank(100, 80, {bend(0, 30, 100, 30)})}});
+    CHECK(assumed["uts_mpa"].get<double>() == doctest::Approx(450));
+    CHECK_FALSE(assumed["warnings"].empty());
+
+    const json weak = cam_bend_plan(json{{"flat", strip_blank(100, 80, {bend(0, 30, 100, 30)})},
+                                         {"press", {{"max_force_kn", 5}}}});
+    CHECK_FALSE(weak["ok"].get<bool>());
+    REQUIRE(weak["refused"].size() == 1);
+    CHECK(weak["refused"][0]["code"] == "force");
+}
+
+TEST_CASE("sheet metal: short flanges and acute bends are refused with reasons") {
+    const json plan = cam_bend_plan(json{
+        {"flat", strip_blank(100, 80, {bend(0, 5, 100, 5), bend(0, 40, 100, 40, true, 135)})}});
+    CHECK_FALSE(plan["ok"].get<bool>());
+    REQUIRE(plan["refused"].size() == 2);
+    CHECK(plan["refused"][0]["code"] == "short_flange");
+    CHECK(plan["refused"][0]["reason"].get<std::string>().find("minimum flange") != std::string::npos);
+    CHECK(plan["refused"][1]["code"] == "acute");
+    CHECK(plan["sequence"].empty());
+
+    // A larger die raises the minimum flange; a smaller one admits it.
+    const json small = cam_bend_plan(json{{"flat", strip_blank(100, 80, {bend(0, 8, 100, 8)})},
+                                          {"die", {{"v_opening", 8}}}});
+    CHECK(small["ok"].get<bool>());
+    const json big = cam_bend_plan(json{{"flat", strip_blank(100, 80, {bend(0, 8, 100, 8)})},
+                                        {"die", {{"v_opening", 16}}}});
+    CHECK_FALSE(big["ok"].get<bool>());
+}
+
+TEST_CASE("sheet metal: a channel with return lips bends the lips first") {
+    // lips 10, sides 30, base 100: bends at y = 10, 40, 140, 170 on a 180 mm strip
+    const json flat = strip_blank(200, 180, {bend(0, 40, 200, 40), bend(0, 140, 200, 140),
+                                             bend(0, 10, 200, 10), bend(0, 170, 200, 170)});
+    const json plan = cam_bend_plan(json{{"flat", flat}});
+    INFO(plan.dump(1));
+    CHECK(plan["ok"].get<bool>());
+    const auto ids = sequence_ids(plan);
+    REQUIRE(ids.size() == 4);
+    CHECK(((ids[0] == "B3" && ids[1] == "B4") || (ids[0] == "B4" && ids[1] == "B3")));
+}
+
+TEST_CASE("sheet metal: a deep narrow U channel collides with a straight punch") {
+    // sides 60, base 30
+    const json flat = strip_blank(100, 150, {bend(0, 60, 100, 60), bend(0, 90, 100, 90)});
+    const json plan = cam_bend_plan(json{{"flat", flat}});
+    CHECK_FALSE(plan["ok"].get<bool>());
+    CHECK(plan["sequence"].size() == 1);
+    REQUIRE(plan["refused"].size() == 1);
+    CHECK(plan["refused"][0]["code"] == "collision");
+    CHECK(plan["refused"][0]["reason"].get<std::string>().find("punch") != std::string::npos);
+
+    // A shallow wide channel clears the same punch.
+    const json wide = strip_blank(100, 160, {bend(0, 20, 100, 20), bend(0, 140, 100, 140)});
+    CHECK(cam_bend_plan(json{{"flat", wide}})["ok"].get<bool>());
+}
+
+TEST_CASE("sheet metal: a jog closer than the minimum flange cannot be bent in either order") {
+    const json flat = strip_blank(100, 100, {bend(0, 50, 100, 50, true), bend(0, 53, 100, 53, false)});
+    const json plan = cam_bend_plan(json{{"flat", flat}});
+    CHECK_FALSE(plan["ok"].get<bool>());
+    CHECK(plan["sequence"].size() == 1);
+    REQUIRE(plan["refused"].size() == 1);
+    CHECK(plan["refused"][0]["code"] == "short_leg");
+}
+
+TEST_CASE("sheet metal: a box needs a sectional punch for its last two sides") {
+    json flat = {{"thickness", 2},
+                 {"outer", pts({{0, -20}, {100, -20}, {100, 0}, {120, 0}, {120, 60}, {100, 60},
+                                {100, 80}, {0, 80}, {0, 60}, {-20, 60}, {-20, 0}, {0, 0}})},
+                 {"bends", json::array({bend(0, 0, 100, 0), bend(0, 60, 100, 60),
+                                        bend(0, 0, 0, 60), bend(100, 0, 100, 60)})}};
+    const json plan = cam_bend_plan(json{{"flat", flat}});
+    INFO(plan.dump(1));
+    CHECK(plan["ok"].get<bool>());
+    REQUIRE(plan["sequence"].size() == 4);
+    CHECK(plan["sequence"][3]["max_punch_length"].is_number());
+    CHECK(any_warning(plan, "sectional punch"));
+
+    // A box with its flanges folded down cannot sit on the die for the crossing bends.
+    for (auto& b : flat["bends"]) b["direction"] = "down";
+    flat["bends"][2]["direction"] = "up";
+    flat["bends"][3]["direction"] = "up";
+    const json mixed = cam_bend_plan(json{{"flat", flat}});
+    INFO(mixed.dump(1));
+    CHECK_FALSE(mixed["ok"].get<bool>());
+    CHECK(mixed["sequence"].size() == 2);
+    REQUIRE(mixed["refused"].size() == 2);
+    CHECK(mixed["refused"][0]["reason"].get<std::string>().find("hangs into the die") !=
+          std::string::npos);
 }

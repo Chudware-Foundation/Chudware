@@ -359,6 +359,7 @@ add_library(chudware_cam STATIC
   cam/stock_sim.cpp
   cam/audit.cpp
   cam/session.cpp
+  cam/sheet_metal.cpp               # flat blank -> cutting setup + press-brake plan
   cam/turn/process.cpp              # single-spindle XZ turning process model
   cam/cut/process.cpp               # laser / plasma / waterjet process profiles
   cam/cut/nest.cpp)                 # true-shape sheet nesting (Clipper2 no-fit polygons)
@@ -1777,7 +1778,8 @@ if(CHUDWARE_WITH_OCCT)
     doc/annot_draw.cpp
     doc/export2d.cpp
     doc/drawing_session.cpp
-    cam/extract.cpp)
+    cam/extract.cpp
+    cam/sheet_extract.cpp)
   if(WIN32)
     target_sources(chudware_doc PRIVATE util/scad_process_windows.cpp)
     target_compile_definitions(chudware_doc PRIVATE _WIN32_WINNT=0x0A00)
@@ -1912,7 +1914,7 @@ if(CHUDWARE_WITH_OCCT)
   add_executable(test_cam_extract tests/test_cam_extract.cpp)
   target_include_directories(test_cam_extract PRIVATE
     ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_cam_extract PRIVATE chudware_doc chudware_geom_occt)
+  target_link_libraries(test_cam_extract PRIVATE chudware_doc chudware_geom_occt chudware_cam)
   set_target_properties(test_cam_extract PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME cam_extract COMMAND test_cam_extract)

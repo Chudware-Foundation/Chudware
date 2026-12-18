@@ -473,3 +473,102 @@ is substituted silently.
   resolved next to the library, then in `../Bit`): shapes `endmill ballend bullnose torus chamfer
   v-bit drill dovetail thread-mill slittingsaw probe tap reamer countersink`; quantities with
   `mm`, `in`, `cm`, `°` units; `Chipload` becomes `cutting_data.default.fz`.
+
+## 12. Sheet metal: `aicad.sheet_flat/1` and `aicad.bend_plan/1` (additive)
+
+Producers: `core/cam/sheet_metal.{h,cpp}` (OCCT-free) and the OCCT adapter
+`core/cam/sheet_extract.cpp`. Lengths mm, angles degrees, forces kN.
+
+### 12.1 RPCs
+
+| method | params | result |
+|---|---|---|
+| `cam_sheet_metal_flat` | `{doc_id, tolerance?=0.01, setup?}` | `aicad.sheet_flat/1`, plus `setup` (the `cam_sheet_setup` result) when `setup` is given |
+| `cam_sheet_setup` | `{flat \| doc_id, process?="laser", cam_doc_id?, margin?=10, etch_bends?=false, kerf?, post?, name?, setup_name?}` | `{doc_id, created, revision, setup_id, op_ids[], tool_number, tree}` |
+| `cam_bend_plan` | `{flat \| doc_id, punch?, die?, press?, min_flange_factor?=0.7, uts_mpa?, max_search?=20000}` | `aicad.bend_plan/1` |
+
+`doc_id` names an open part. Its developed blank is the latest `sm_flat_pattern` result;
+without one, a flat pattern is developed from a copy of the history (the part is not
+changed) and `auto_flattened` is `true`. A part that cannot be flattened is refused with
+`invalid_op`. Malformed `flat` or options are refused with `invalid_op` naming the field.
+
+### 12.2 `aicad.sheet_flat/1`
+
+```
+{schema, thickness, material, cam_material, uts_mpa|null,
+ outer:[[x,y]...],            // CCW, closed (no repeated point)
+ holes:[[[x,y]...]...],       // CW
+ contours:[outer, holes...],  // the same loops, ready for a cut2d op or a nesting call
+ bbox:{min:[x,y,0], max:[x,y,thickness]},
+ bends:[{id:"B1", feature_id, line:[[x,y],[x,y]], length, direction:"up"|"down",
+         angle_deg, inner_radius, bend_allowance, bend_deduction, outside_setback, k_factor}],
+ // from a part only:
+ doc_id, auto_flattened, flat_feature_id|null,
+ frame:{origin, x_dir, y_dir, z_dir}}   // flat (x,y,z) -> model point
+```
+
+The flat frame puts the blank's lower-left corner at the origin and the sheet on
+Z = 0..thickness. `line` is the bend-zone centreline. `direction: "up"` means the flange
+folds toward +Z of the flat frame. `angle_deg` is the bend angle (90 = square);
+`bend_deduction = 2 * outside_setback - bend_allowance`, `outside_setback =
+(R + T) tan(angle/2)`, `k_factor = (bend_allowance / angle_rad - R) / T`. As input, a
+bend needs `line`, and takes `direction` or `up` (default up), `angle_deg` (default 90),
+`inner_radius` (default T) and `bend_allowance` or `k_factor` (default 0.45).
+`uts_mpa` is the material registry's `ultimate_mpa` when known.
+
+The `sm_flat_pattern` compile side channel gains `thickness` and `bends[]`
+(`{feature_id, angle_deg, inner_radius, bend_allowance, up, line:[[x,y,z],[x,y,z]]}`,
+model coordinates); existing fields are unchanged.
+
+### 12.3 Cutting setup
+
+`cam_sheet_setup` adds one setup: machine kind `laser` | `plasma` | `waterjet` (kerf
+0.2 / 1.5 / 0.9 mm unless `kerf` is given), stock `box` = blank bbox grown by `margin`
+in X/Y and Z = 0..thickness with the blank's CAM material (`steel_mild` when unknown),
+and `cut2d` operations in cutting order: `Cut holes` (comp right, when there are holes),
+`Cut outline` (comp left), and with `etch_bends` `Etch bend lines` (open paths, comp on,
+`power` 0.1, `extra.purpose: "bend_mark"`; only for heads with power control). The head
+tool reuses a tool of the same type in the job or takes the next free number. Without
+`cam_doc_id` a new CAM document is created (`created: true`).
+
+### 12.4 `aicad.bend_plan/1`
+
+```
+{schema, ok, thickness, material, uts_mpa, uts_source,
+ tooling:{punch:{height, tip_angle_deg, body_width, custom_profile},
+          die:{v_opening, v_rule, angle_deg, width, height, custom_profile,
+               air_bend_radius, min_flange},
+          min_flange_factor},
+ sequence:[{step, bend_id, feature_id, orientation:"up"|"down", flip, angle_deg,
+            inner_radius, bend_length, flange_flat:[minus_side, plus_side],
+            flange_outside:[minus_side, plus_side],
+            backgauge:{distance, direction:[x,y]}, force_kn, force_tonnes,
+            max_punch_length|null, warnings:[string]}],
+ refused:[{bend_id, code, reason}],
+ max_force_kn, warnings:[string],
+ search:{evaluated, complete, limit_hit}, rules:{force, v_opening, min_flange}}
+```
+
+`ok` is `true` only when every bend is in `sequence`. `orientation` names the flat face
+toward the punch ("up" = +Z); `flip` marks a turn-over from the previous step.
+`backgauge.direction` is the flat-frame unit vector from the bend line toward the gauged
+edge; `distance` is from the die centre to the farthest point of that side, formed
+flanges as they stand. Flange sides are the minus / plus side of the bend line's left
+normal. Defaults: punch 100 mm high, 86 deg tip, 26 mm body; die 88 deg, 60 mm high,
+`width = 1.6 V + 10`; V = the standard size in 6..12 x T whose air-bend radius
+(0.16 V) is nearest the smallest inner radius. `punch.profile` / `die.profile` replace
+the standard outlines (`[[x,z]...]`, punch tip / V centre at the origin). Air-bend force
+is `F = 1.33 * UTS * L * T^2 / V`; `uts_source` is `blank`, `option` or `assumed <family>`
+(with a warning).
+
+Order search is depth-first, short flanges first, then fewer flips. Each step is checked
+in the 2D cross section through the bends parallel to it, at load and at the bottom of
+the stroke, against the punch, punch holder, die and lower beam; formed bends that cross
+it are checked on the plan view. `refused[].code`: `short_flange` (outside flange <
+`min_flange_factor * V`), `acute` (included angle sharper than the punch or die),
+`too_long` (longer than `press.max_length`), `off_blank`, and, when no order places the
+bend, the last reason seen: `short_leg` (too close to a formed bend), `collision`,
+`force` (above `press.max_force_kn`), `no_order` or `search_limit`. A warning on a step
+names a needed sectional punch, a back-gauge distance outside
+`press.backgauge_min..max` (default 0..1000), or a designed radius far from the
+air-bend radius.

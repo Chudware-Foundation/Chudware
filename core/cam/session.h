@@ -97,6 +97,15 @@ json cam_open(const std::string& path);
 // io_error OpError whose message starts with `what`.
 std::string read_zip_member(const std::string& path, const std::string& member,
                             const std::string& what);
+// Sheet metal (core/cam/sheet_metal.h; params carry an aicad.sheet_flat/1 `flat`):
+// cam_sheet_setup {flat, process?, cam_doc_id?, margin?, etch_bends?, kerf?, post?,
+//   name?, setup_name?} -> {doc_id, created, revision, setup_id, op_ids, tool_number, tree}
+//   adds a laser / plasma / waterjet cutting setup for the blank (a new CAM doc when
+//   cam_doc_id is absent).
+// cam_bend_plan {flat, punch?, die?, press?, min_flange_factor?, uts_mpa?, max_search?}
+//   -> aicad.bend_plan/1 press-brake sequence.
+json cam_sheet_setup(const json& params);
+json cam_bend_plan(const json& params);
 
 // Crash recovery: drop an orphaned session-store lock held by THIS thread after a
 // Windows SEH unwound past a lock guard (mirrors force_release_ecad_lock).

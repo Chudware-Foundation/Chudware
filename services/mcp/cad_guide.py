@@ -1458,6 +1458,25 @@ MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
   previews. cam_library_export(path, format=...) writes the same formats. Unmappable fields
   come back as warnings — read them; nothing is guessed silently.
 
+SHEET METAL (laser / plasma / waterjet blank + press brake)
+  cam_sheet_metal(process="laser"|"plasma"|"waterjet", etch_bends=False)
+     Develops the current sheet-metal part's flat pattern (its Flatten feature, or one
+     developed from a copy of the history; the part is not changed) into closed contours
+     (outline CCW, holes CW, mm, sheet on Z=0..thickness) and bend lines (up/down, angle,
+     inner radius, allowance, deduction, k-factor), and adds a cutting setup: sheet stock
+     = blank bbox + margin, holes cut inside-compensated, then the outline outside-
+     compensated, then an optional low-power bend-line etch. Then cam_generate -> cam_post.
+     The contours also feed any cut2d op or a nesting call.
+  cam_bend_plan(die={"v_opening": 16}, press={"max_force_kn": 1000})
+     Press-brake sequence: short flanges first, fewer flips, each step checked for flange
+     collisions with the punch, holder, die and lower beam in 2D cross section; per step the
+     orientation (which flat face faces the punch), back-gauge distance + direction, flange
+     lengths and the air-bend force F = 1.33*UTS*L*T^2/V. V defaults to a standard size in
+     6..12 x thickness matching the inner radius (air-bend radius ~0.16 V). `refused` lists
+     bends that cannot be made with a reason: flange < min_flange_factor*V (default 0.7),
+     angle sharper than the punch/die, a collision in every order, force above the press.
+     A refused bend needs other tooling (smaller V, gooseneck punch, acute/hemming set).
+
 PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
 plasma, waterjet.
 POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
@@ -2563,7 +2582,9 @@ def cad_guide_text(topic: str = "") -> str:
         return _INTAKE_GUIDE
     if topic in ("gsl", "describe", "outline", "digest", "adjacency"):
         return _GSL_GUIDE
-    if topic in ("cam", "machining", "toolpath", "toolpaths", "gcode", "g_code", "mill", "nc"):
+    if topic in ("cam", "machining", "toolpath", "toolpaths", "gcode", "g_code", "mill", "nc",
+                 "cam_sheet_metal", "cam_bend_plan", "bend_plan", "press_brake", "laser",
+                 "plasma", "waterjet", "sheet_metal_cam"):
         return _CAM_GUIDE
     if topic in ("narration", "narrate", "describe_toolpaths", "describe_results",
                  "describe_assembly", "describe_board", "describe_project",

@@ -18263,6 +18263,76 @@ void doc_flat_export_snapshot(const std::string& doc_id, TopoDS_Shape& shape, js
     }
 }
 
+json doc_sheet_metal_flat_snapshot(const std::string& doc_id, TopoDS_Shape& shape,
+                                   json& metadata) {
+    DocLock lk;
+    Session& s = require_session(doc_id);
+    shape.Nullify();
+    metadata = nullptr;
+    if (s.is_assembly())
+        throw OpError("invalid_op", "cam_sheet_metal_flat requires a sheet-metal part",
+                      {{"doc_id", doc_id}});
+    auto body_of = [](const CompileResult& r, const std::string& fid) -> std::size_t {
+        for (std::size_t i = 0; i < r.bodies_info.size() && i < r.shapes.size(); ++i)
+            if (r.bodies_info[i].name == fid) return i;
+        return r.shapes.empty() ? std::string::npos : r.shapes.size() - 1;
+    };
+    // Take the developed blank of flat-pattern feature `fid` out of a compile.
+    auto take = [&](const CompileResult& r, const std::string& fid, bool automatic) -> json {
+        for (const auto& st : r.statuses) {
+            if (st.id != fid) continue;
+            if (!st.ok)
+                throw OpError("invalid_op",
+                              "cam_sheet_metal_flat: " + (st.error.empty()
+                                  ? std::string("the part could not be flattened") : st.error),
+                              {{"doc_id", doc_id}, {"reason", "flatten_failed"}});
+            auto found = r.sheet_metal_flat.find(fid);
+            const std::size_t body = body_of(r, fid);
+            if (found == r.sheet_metal_flat.end() || !found->contains("bends") ||
+                body == std::string::npos)
+                break;
+            shape = r.shapes[body];
+            metadata = *found;
+            return {{"auto_flattened", automatic},
+                    {"feature_id", automatic ? json(nullptr) : json(fid)},
+                    {"material", doc_body_material_key(s.doc, static_cast<uint32_t>(body + 1))}};
+        }
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part could not be flattened",
+                      {{"doc_id", doc_id}, {"reason", "flatten_failed"}});
+    };
+    const CompileResult& r = ensure_compiled_full(s);
+    if (!r.ok)
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part does not rebuild",
+                      {{"doc_id", doc_id}});
+    // The most recent flat pattern of the current history. A restored cache from before
+    // the bend data existed is rebuilt (without its cache) rather than trusted.
+    for (auto it = r.statuses.rbegin(); it != r.statuses.rend(); ++it) {
+        if (!it->ok || it->rolled_back || it->type != "sm_flat_pattern") continue;
+        auto found = r.sheet_metal_flat.find(it->id);
+        if (found != r.sheet_metal_flat.end() && found->contains("bends"))
+            return take(r, it->id, false);
+        return take(compile_document(s.doc, env_from_doc(s.doc), nullptr, s.display_quality),
+                    it->id, false);
+    }
+    // Otherwise develop the folded part without touching it: compile a copy of the
+    // history with a flat pattern after the last active feature.
+    static const char* kFlatId = "__cam_sheet_flat";
+    json doc = s.doc;
+    json& features = doc["features"];
+    if (!features.is_array())
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part has no features",
+                      {{"doc_id", doc_id}});
+    std::size_t at = features.size();
+    if (doc.contains("rollback_after") && doc["rollback_after"].is_string()) {
+        const std::size_t bar = history_position(doc, doc["rollback_after"].get<std::string>());
+        if (bar != std::string::npos) at = bar + 1;
+    }
+    features.insert(features.begin() + static_cast<std::ptrdiff_t>(at),
+                    json{{"id", kFlatId}, {"type", "sm_flat_pattern"}});
+    return take(compile_document(doc, env_from_doc(doc), nullptr, s.display_quality),
+                kFlatId, true);
+}
+
 // ----------------------------------------------------------------- Evaluate suite
 // Ports of engine/doc/evaluate.py {check, section_props, symmetry, interference,
 // measure} via the engine/worker.py _eval_* handlers. The active body is the LAST
