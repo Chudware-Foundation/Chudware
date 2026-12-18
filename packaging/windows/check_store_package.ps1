@@ -78,7 +78,8 @@ $seen = @{}
 for ($i = 0; $i -lt 90 -and $seen.Count -lt $wanted.Count; $i++) {
   Start-Sleep -Seconds 2
   foreach ($process in Get-Process -Name $wanted -ErrorAction SilentlyContinue) {
-    if ((Test-PackageProcess $process)) { $seen[$process.Name] = $process.Path }
+    $path = $process.Path
+    if ($path -and $path.StartsWith($root)) { $seen[$process.Name] = $path }
   }
 }
 Get-Process | Where-Object { (Test-PackageProcess $_) } |
