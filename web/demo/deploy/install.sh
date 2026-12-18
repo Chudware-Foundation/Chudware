@@ -98,7 +98,21 @@ rm -rf "$APP_DIR/demo"
 mv "$staging/demo" "$APP_DIR/demo"
 chown -R root:root "$APP_DIR/demo"
 chmod -R go-w,a+rX "$APP_DIR/demo"
-[[ -x $APP_DIR/venv/bin/python ]] || "$PYTHON" -m venv "$APP_DIR/venv"
+# Recreate the venv when the interpreter moved (Fedora python3.14 → 3.15 left a
+# live python3 symlink into empty 3.15 site-packages: uvicorn vanished, 502s).
+need_venv=1
+if [[ -x $APP_DIR/venv/bin/python ]]; then
+    pyver=$("$APP_DIR/venv/bin/python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)
+    if [[ -n ${pyver:-} && -d $APP_DIR/venv/lib/python${pyver} ]] \
+       && "$APP_DIR/venv/bin/python" -m pip --version >/dev/null 2>&1; then
+        need_venv=0
+    fi
+fi
+if [[ $need_venv -eq 1 ]]; then
+    step "creating venv at $APP_DIR/venv"
+    rm -rf "$APP_DIR/venv"
+    "$PYTHON" -m venv "$APP_DIR/venv"
+fi
 "$APP_DIR/venv/bin/python" -m pip install --disable-pip-version-check --quiet \
     -r "$web_src/gateway/requirements.txt"
 if command -v restorecon >/dev/null; then restorecon -R "$APP_DIR" || true; fi
