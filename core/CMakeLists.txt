@@ -361,6 +361,7 @@ add_library(chudware_cam STATIC
   cam/session.cpp
   cam/sheet_metal.cpp               # flat blank -> cutting setup + press-brake plan
   cam/turn/process.cpp              # single-spindle XZ turning process model
+  cam/turn/plan.cpp                 # turning geometry: profiles, insert reach, thread plan
   cam/cut/process.cpp               # laser / plasma / waterjet process profiles
   cam/cut/nest.cpp)                 # true-shape sheet nesting (Clipper2 no-fit polygons)
 target_include_directories(chudware_cam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -1813,6 +1814,7 @@ if(CHUDWARE_WITH_OCCT)
     chudware_miniz
     chudware_parts
     chudware_materials  # doc_eval_mass: registry density of the applied material
+    chudware_cam        # cam/extract.cpp: turned-profile chaining (cam/turn/plan.h)
     nlohmann_json::nlohmann_json)
   if(WIN32)
     target_link_libraries(chudware_doc PUBLIC advapi32)

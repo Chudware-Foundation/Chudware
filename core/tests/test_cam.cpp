@@ -699,11 +699,12 @@ Built build_mill_job() {
 }
 }  // namespace
 
-TEST_CASE("post: dialect registry has the mill and cut-head controllers") {
+TEST_CASE("post: dialect registry has the mill, cut-head and lathe controllers") {
     auto ids = post_dialect_ids();
-    CHECK(ids.size() == 12);
+    CHECK(ids.size() == 15);
     for (const char* id : {"grbl", "linuxcnc", "fanuc", "haas", "mach3", "marlin", "siemens", "centroid",
-                           "grbl_laser", "qtplasmac", "mach3_plasma", "waterjet"})
+                           "grbl_laser", "qtplasmac", "mach3_plasma", "waterjet",
+                           "linuxcnc_lathe", "fanuc_lathe", "haas_lathe"})
         CHECK(std::find(ids.begin(), ids.end(), std::string(id)) != ids.end());
     CHECK(post_dialect("fanuc").name == "Fanuc");
     CHECK(post_dialect("unknown_dialect").id == "grbl");  // graceful fallback
@@ -1615,7 +1616,7 @@ TEST_CASE("session: stale-doc + reference data RPCs") {
     bool threw = false;
     try { cam_tree("nonexistent_doc"); } catch (const OpError& e) { threw = (e.code == "unknown_doc"); }
     CHECK(threw);
-    CHECK(cam_post_dialects()["dialects"].size() == 12);
+    CHECK(cam_post_dialects()["dialects"].size() == 15);
     CHECK(cam_materials()["materials"].size() >= 20);
     CHECK(cam_tool_types()["tool_types"].size() > 10);
     CHECK(cam_op_types()["op_types"].size() == 32);

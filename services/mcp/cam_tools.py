@@ -689,12 +689,17 @@ def register_cam_tools(mcp: FastMCP) -> None:
     def cam_add_tool(number: int, type: str = "endmill_flat", diameter: float = 6.0,
                      flutes: int = 2, corner_radius: float = 0.0, name: str = "",
                      tool_material: str = "carbide", tip_angle: float = 0.0,
-                     thread_pitch: float = 0.0) -> str:
+                     thread_pitch: float = 0.0, lead_angle: float = 0.0) -> str:
         """Add (or replace by number) a tool in the library. type: endmill_flat|endmill_ball|
         endmill_bull|chamfer_mill|face_mill|vbit|slot_mill|dovetail_mill|thread_mill|drill|
         spot_drill|center_drill|tap|reamer|boring_bar|boring_bar_id|turning_general|
         grooving_tool|threading_tool|parting_tool|laser_head|plasma_torch|waterjet_head|
         probe (cam_tool_types lists all, with each one's cutting-data class).
+
+        Turning inserts: corner_radius = nose radius, tip_angle = the insert's included angle
+        (80 C, 55 D, 35 V; default 80) and lead_angle = the main edge's approach angle (default
+        95). Together they set how steeply the insert can dive into a profile; a grooving or
+        parting tool's diameter is its insert width.
 
         An unknown type is REJECTED, naming the vocabulary: the engine would otherwise
         substitute a flat endmill without a word, and every feed/speed derived from the
@@ -703,7 +708,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         try:
             tool = {"number": number, "type": type, "diameter": diameter, "flutes": flutes,
                     "corner_radius": corner_radius, "name": name,
-                    "tool_material": tool_material, "tip_angle": tip_angle, "thread_pitch": thread_pitch}
+                    "tool_material": tool_material, "tip_angle": tip_angle, "thread_pitch": thread_pitch,
+                    "lead_angle": lead_angle}
             return _dumps(add_tool_from_dict(tool))
         except Exception as e:  # noqa: BLE001
             return _err(e)
@@ -712,7 +718,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
     def cam_add_setup(name: str = "Setup1", machine: str = "mill3", material: str = "aluminum",
                       stock: Optional[dict] = None, wcs: Optional[dict] = None,
                       machine_profile: str = "", kinematics: Optional[dict] = None,
-                      has_coolant: Optional[bool] = None) -> str:
+                      has_coolant: Optional[bool] = None,
+                      workholding: Optional[dict] = None) -> str:
         """Add a machining setup (a stock + WCS + machine/platform). machine: mill3|mill4|mill5|
         router|lathe|millturn|laser|plasma|waterjet. `material` accepts any engine materials
         registry ID/alias (e.g. "aluminum_6061_t6", "6061", "CFRP plate", "FR4") or a CuttingDB id
@@ -732,6 +739,11 @@ def register_cam_tools(mcp: FastMCP) -> None:
         `has_coolant`: whether the machine has flood/mist coolant. Routers, lasers,
         plasma and waterjets default to none, mills and lathes to yes; operation coolant is posted
         only when the machine has it (cam_post warns when it drops one).
+        `workholding` (lathes, optional): {"kind": "three_jaw_chuck"|
+        "four_jaw_chuck"|"collet"|"between_centers", "body_face_z", "jaw_length", "grip_radius",
+        "safety_margin", "tailstock", "tailstock_z", "tailstock_radius"} in part Z; turning
+        toolpaths that would enter the jaws or the tailstock centre are refused (roughing stops
+        short with a warning).
         Returns the new setup_id (+ a material_note when the id has no dedicated feeds row)."""
         try:
             resolved, note = _resolve_cam_material(material)
@@ -805,6 +817,9 @@ def register_cam_tools(mcp: FastMCP) -> None:
                 # LIVE-DIALECT guard: a stringified `wcs` would otherwise pass through
                 # untouched to the engine and produce a contentless engine-side rejection.
                 setup["wcs"] = require_mapping(wcs, "wcs", "a WCS dict, e.g. {'origin':[x,y,z]}")
+            if workholding:
+                setup["workholding"] = require_mapping(
+                    workholding, "workholding", "a workholding dict, e.g. {'kind':'three_jaw_chuck'}")
             r = _apply([{"op": "add_setup", "setup": setup, "ref": "_s"}])
             r["setup_id"] = r.get("id_map", {}).get("_s")
             if note:

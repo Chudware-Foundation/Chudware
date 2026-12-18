@@ -256,6 +256,7 @@ OpContext make_ctx(const Setup& su, const ToolLibrary& lib, int tool_number) {
     ctx.machine = su.machine;
     ctx.stock = su.stock;
     ctx.wcs = su.wcs;
+    ctx.workholding = su.workholding;
     ctx.material_id = su.stock.material.empty() ? "aluminum" : su.stock.material;
     const Tool* t = lib.find(tool_number);
     if (t) ctx.tool = *t;
@@ -353,7 +354,7 @@ const std::vector<ParamDoc>& common_params() {
         {"tab_width", "mm", "tab width along the loop"},
         {"finish_passes", "int", "spring passes at final depth"},
         {"roughing_passes_step", "mm", "radial roughing increment"},
-        {"cycle", "string", "drill cycle: drill | peck | chipbreak | tap | rigidtap | ream | bore | spot | backbore"},
+        {"cycle", "string", "drill cycle: drill | peck | chipbreak | tap | rigidtap | ream | bore | spot | backbore; turning: canned (turn_rough G71/G70) | longhand (turn_thread G32/G33)"},
         {"peck", "mm", "peck increment"},
         {"dwell", "s", "dwell at depth"},
         {"break_chip", "mm", "chip-break retract"},
@@ -366,6 +367,15 @@ const std::vector<ParamDoc>& common_params() {
         {"thread_depth", "mm", "total thread depth"},
         {"thread_passes", "int", "threading passes (0 = auto)"},
         {"id_op", "bool", "internal (ID) turning"},
+        {"back_turn", "bool", "turning: feed toward +Z, away from the chuck"},
+        {"chamfer", "mm", "groove-top / part-off edge chamfer"},
+        {"thread_starts", "int", "thread starts (lead = pitch * starts)"},
+        {"thread_taper", "mm", "thread radius change from start to end (0 = straight)"},
+        {"thread_angle", "deg", "thread form included angle (default 60)"},
+        {"infeed_angle", "deg", "threading flank infeed angle (0 = radial)"},
+        {"infeed_mode", "string", "threading infeed: constant_area | constant_depth"},
+        {"slow_radius", "mm", "part-off: reduced feed inside this radius"},
+        {"slow_feed_scale", "0..1", "part-off feed multiplier inside slow_radius"},
         {"passes", "int", "repeated 2D-head cut passes"},
         {"pierce_delay", "s", "2D-head pierce dwell"},
         {"pierce_height", "mm", "2D-head pierce standoff"},
@@ -429,14 +439,16 @@ const char* geometry_doc(OpType t) {
         case OpType::Swarf: return "rails [{bottom: [[x,y,z]...], top: [[x,y,z]...]}]";
         case OpType::Cut2D: return "contours";
         case OpType::Probe: return "points";
-        case OpType::TurnFace: case OpType::TurnRough: case OpType::TurnFinish: case OpType::TurnGroove:
-        case OpType::TurnThread: case OpType::TurnPart: case OpType::TurnDrill: return "profile [[z, x]...]";
+        case OpType::TurnGroove: return "grooves [{z_lo, z_hi, bottom_r, top_r?}] or [{face: true, r_in, r_out, z_bottom, z_top?}]; or a profile [[z, radius]...]";
+        case OpType::TurnFace: case OpType::TurnRough: case OpType::TurnFinish:
+        case OpType::TurnThread: case OpType::TurnPart: case OpType::TurnDrill:
+            return "profile [[z, radius(, bulge)]...]";
         default: return "mesh {verts, tris} (3D ops)";
     }
 }
 
 const std::set<std::string> kGeometryKeys = {"regions", "contours", "points", "holes", "axes", "rails", "open_paths",
-                                             "profile", "stock_profile", "mesh", "faces", "max_dia"};
+                                             "profile", "stock_profile", "grooves", "mesh", "faces", "max_dia"};
 const std::set<std::string> kHeightKeys = {"clearance", "retract", "top", "bottom"};
 const std::set<std::string> kLeadKeys = {"type", "radius", "length", "angle", "feed_scale"};
 const std::set<std::string> kRampKeys = {"type", "angle", "diameter", "clearance"};
@@ -566,6 +578,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (op.contains("machine")) su->machine = Machine::from_json(op["machine"]);
         if (op.contains("stock")) su->stock = Stock::from_json(op["stock"]);
         if (op.contains("wcs")) su->wcs = WCS::from_json(op["wcs"]);
+        if (op.contains("workholding")) su->workholding = Workholding::from_json(op["workholding"]);
         if (op.contains("model_bodies")) {
             su->model_bodies.clear();
             for (auto& b : op["model_bodies"]) su->model_bodies.push_back(b.get<std::string>());

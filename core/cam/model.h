@@ -203,6 +203,10 @@ struct Tool {
     double shank_diameter = 6;
     double taper_angle = 0;     // tapered wall tools (deg per side)
     double thread_pitch = 0;    // tap / thread-mill pitch (mm)
+    // Turning inserts: tip_angle is the insert's included angle (80 = C, 55 = D, 35 = V) and
+    // lead_angle the main cutting edge's approach angle from the feed direction (deg).
+    // corner_radius is the nose radius; a grooving/parting tool's diameter is its width.
+    double lead_angle = 0;      // 0 -> 95 for turning/boring tools, 90 for grooving/parting
     // holder geometry (collision)
     double holder_diameter = 32;
     double holder_length = 45;
@@ -359,6 +363,15 @@ struct Operation {
     double thread_depth = 0;    // total thread depth (mm)
     int thread_passes = 0;      // 0 -> auto from depth/infeed
     bool id_op = false;         // internal (ID) vs external (OD) turning
+    bool back_turn = false;     // feed toward +Z (away from the chuck) with a left-hand tool
+    double chamfer = 0;         // groove-top / part-off edge chamfer (mm)
+    int thread_starts = 1;      // multi-start thread: lead = pitch * starts
+    double thread_taper = 0;    // thread radius change from start to end (mm); 0 = straight
+    double thread_angle = 60;   // thread form included angle (deg)
+    double infeed_angle = 0;    // flank (compound) infeed angle (deg); 0 = radial infeed
+    std::string infeed_mode = "constant_area"; // constant_area | constant_depth
+    double slow_radius = 0;     // part-off: feed is reduced inside this radius (0 = insert width)
+    double slow_feed_scale = 0.5; // part-off feed multiplier inside slow_radius
 
     // 2D cutting (laser/plasma/waterjet)
     int passes = 1;             // repeated cut passes (plasma/multi-pass)
@@ -381,6 +394,27 @@ struct Operation {
 
     json to_json() const;
     static Operation from_json(const json&);
+};
+
+// ─────────────────────────────────────────────────── lathe workholding ──
+// What holds the part on a lathe, in part Z (the spindle axis). Chuck jaws occupy
+// body_face_z..body_face_z+jaw_length; a tailstock centre occupies Z >= tailstock_z
+// inside tailstock_radius. Turning toolpaths are refused if they enter either.
+enum class WorkholdingKind { ThreeJawChuck, FourJawChuck, Collet, BetweenCenters };
+
+struct Workholding {
+    bool declared = false;
+    WorkholdingKind kind = WorkholdingKind::ThreeJawChuck;
+    double grip_radius_mm = 0;
+    double body_face_z_mm = 0;
+    double jaw_length_mm = 0;
+    double safety_margin_mm = 1;
+    bool tailstock = false;           // implied by BetweenCenters
+    double tailstock_z_mm = 0;        // Z of the centre point (the part's free-end face)
+    double tailstock_radius_mm = 0;   // radius of the centre/quill body near the part
+
+    json to_json() const;
+    static Workholding from_json(const json&);
 };
 
 // ───────────────────────────────────────────────────── generated toolpath ──
@@ -434,6 +468,7 @@ struct Setup {
     Machine machine;
     Stock stock;
     WCS wcs;
+    Workholding workholding;                // lathe setups only
     std::vector<std::string> model_bodies;  // doc body ids machined in this setup
     std::vector<Operation> operations;
 
@@ -469,6 +504,7 @@ const char* to_string(CutPattern);
 const char* to_string(CutDirection);
 const char* to_string(CompSide);
 const char* to_string(KinematicsType);
+const char* to_string(WorkholdingKind);
 
 StockType stock_type_from_string(const std::string&);
 MachineKind machine_kind_from_string(const std::string&);
@@ -481,6 +517,7 @@ CutPattern cut_pattern_from_string(const std::string&);
 CutDirection cut_direction_from_string(const std::string&);
 CompSide comp_side_from_string(const std::string&);
 KinematicsType kinematics_type_from_string(const std::string&);
+WorkholdingKind workholding_kind_from_string(const std::string&);
 
 // Tool-class grouping for cutting-data lookup ("endmill"|"ballmill"|"drill"|"tap"|
 // "face"|"chamfer"|"thread"|"turning"|"laser"|"plasma"|"waterjet"|"probe").

@@ -73,7 +73,7 @@
       "max_feed_mm_min": 3000.0,
       "tool_change_s": 4.0,
       "accel_mm_s2": 0.0,
-      "post_dialect": "linuxcnc",
+      "post_dialect": "linuxcnc_lathe",
       "notes": "Small 2-axis CNC lathe."
     },
     {

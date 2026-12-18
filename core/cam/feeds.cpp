@@ -426,7 +426,7 @@ std::vector<MachineRecord> builtin_machines() {
         MachineRecord{"lathe_basic", "Basic CNC lathe",
                       mk_machine(MachineKind::Lathe, "Basic CNC lathe", 200, 0, 400,
                                  5000, 3000, 4000, 50, 3000, 4.0, 0.0),
-                      "linuxcnc", "Small 2-axis CNC lathe."},
+                      "linuxcnc_lathe", "Small 2-axis CNC lathe."},
         MachineRecord{"vmc_4th_a", "VMC with 4th axis (A)", vmc_4th_a(), "linuxcnc",
                       "Generic VMC with an A rotary about X through program zero."},
         MachineRecord{"trunnion_5ax", "5-axis trunnion (A/C)", trunnion_5ax(), "fanuc",

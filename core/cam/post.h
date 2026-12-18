@@ -139,6 +139,14 @@ struct PostConfig {
     std::string feed_per_min = "G94";
     std::string thread_cycle = "G76";
     bool turn_arc_ik = true;
+    // threading canned-cycle form: "linuxcnc" (one-line G76 P Z I J R K Q H, I/J/K in X
+    // units), "fanuc2" (two-line G76), "haas" (one-line G76 X Z K D F A P); "" = long-hand only
+    std::string thread_style = "linuxcnc";
+    std::string thread_longhand = "G33";   // spindle-synchronised move (Fanuc/Haas: G32)
+    std::string thread_lead_word = "K";    // lead word on that move (Fanuc/Haas: F)
+    std::string rough_cycle;               // "fanuc2" (two-line G71/G70), "haas" (one-line G71/G70), "" none
+    std::string rigid_tap;                 // centre-line rigid tap "G33.1" (Z K); "" = long-hand + M4
+    bool turret_offset_word = false;       // lathe turret: "T0101" (tool + offset), no M6 / G43
 
     // 4/5-axis (rotary words are the machine kinematics' axis letters)
     std::string multiaxis;               // "" none | "tcp" | "machine": default output
