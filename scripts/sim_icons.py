@@ -108,7 +108,7 @@ def _cmap_stops(stops, t: float) -> tuple:
 
 def _parse_aicm(handle: str) -> dict:
     from services.aicm_handoff import read_handoff
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
     return read_aicm(read_handoff(handle))
 
 

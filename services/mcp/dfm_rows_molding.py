@@ -226,7 +226,7 @@ def _wall(ctx):
 def _uniformity(ctx):
     from services.aicm_handoff import read_handoff
     from services.mcp.cad_eval_tools import _eval_thickness_all_bodies
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     table = ctx.rule("wall_uniformity_deviation_by_material")
     source = ctx.rule_source("wall_uniformity_deviation_by_material")

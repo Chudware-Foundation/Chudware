@@ -198,7 +198,7 @@ def _cache_fields(cache: dict[str, Any], card: dict[str, Any]) -> None:
 def _aicm_bbox(raw: bytes, card: dict[str, Any]) -> None:
     import numpy as np
 
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     bodies = [b for b in read_aicm(raw).get("bodies") or [] if b.get("n_tris")]
     if bodies:
