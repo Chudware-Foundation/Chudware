@@ -6,6 +6,20 @@ Runtime discovery (`services/agent/omp_runtime.py`) checks an explicit binary or
 
 OMP owns provider authentication, model metadata, session journals, nested agents, memory and compaction. Chudware owns the workspace, CAD registry, document operations, policy, roles, missions, approvals and event presentation. Online tool-internal helpers use `services/agent/providers/omp_provider.py` and `OmpSessionHost.complete_text` with scoped settings and cancellation. The experimental browser deployment has no provider credential route to tenant cells; do not mistake provider setup discovery for a usable online model there. The one exception is a public-demo container (`CHUDWARE_WEB_DEMO=1`, see [web/README.md](../../web/README.md#public-demo-mode)): its actor sandboxes reach only a fixed loopback lane to the front door's model allowlist (free OpenRouter models under the `openrouter` provider over `openai-completions`, capped Claude 5.5 models under the `anthropic` provider over `anthropic-messages`; `services/agent/demo_lane.py`), with a placeholder key and a private `models.yml`; key management and the model probe are refused in every cell.
 
+The provider list, model catalog, sign-in, key and OMP settings calls share one no-session
+service process (`OmpSessionHost._service_client_locked`). OMP refuses to start `--mode rpc`
+without a usable default model ("No default model selected", exit 1), which is every profile
+before the first sign-in, so the service process is started with `--model` and a list of
+selectors (`_SERVICE_MODEL_SELECTORS`): OMP takes the first that matches a signed-in
+provider's model, else the first that matches its bundled catalog, and skips the unknown
+ones. The process never sends a model request, and it loads none of the user's skills, rules,
+LSP or MCP servers. If OMP refuses every selector the host starts it once more without them.
+The real-binary tests set a placeholder key, so they do not cover the signed-out start: check
+it by hand when the launch arguments change. A service start that fails is remembered for 10,
+20, then 30 s (`_SERVICE_RETRY_SECONDS`): the reads the GUI polls get the same error back
+without starting another process, while a sign-in, sign-out, key change or settings write
+starts it at once.
+
 ## Sessions and lifecycle
 
 The worker handles `agent_admin_turn` through `services/agent/worker_rpc.py`, `online_turn.py` and `omp_host.OmpSessionHost`, using `omp_rpc` to drive a separate `omp` process per bound conversation. Authenticated private `omp_control` endpoints handle stop, steer, status and answers without waiting behind the turn: owner-only Unix sockets or owner/SYSTEM Windows named pipes, never public TCP. Do not expose endpoint tokens or credentials in logs or model-visible text.

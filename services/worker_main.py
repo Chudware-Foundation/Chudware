@@ -199,6 +199,33 @@ def _emit(obj: dict) -> None:
         sys.stdout.flush()
 
 
+def _request_stream():
+    """The stream ``serve`` reads requests from.
+
+    On Windows a pending read on the standard-input pipe holds every other use of that
+    pipe until the next request arrives, and loading a DLL that initialises its own C
+    runtime (numpy's BLAS is the first one the tool registry imports) queries the standard
+    handles. A background thread doing such an import therefore stood still for as long as
+    the worker was idle: the start-up prompt warm made no progress until the first message
+    arrived to pay for it. Read the pipe through a private descriptor and leave standard
+    input on NUL, which also keeps child processes off the request pipe.
+    """
+    if os.name != "nt":
+        return sys.stdin
+    try:
+        if sys.stdin.fileno() != 0:
+            return sys.stdin
+        private = os.dup(0)
+        nul = os.open(os.devnull, os.O_RDONLY)
+        try:
+            os.dup2(nul, 0)
+        finally:
+            os.close(nul)
+    except (AttributeError, OSError, ValueError):  # no descriptor behind it (a test's stream)
+        return sys.stdin
+    return open(private, encoding=sys.stdin.encoding, errors=sys.stdin.errors)
+
+
 def _warm_prompt_cache() -> None:
     """Pre-compose the system prompt on a background thread at worker start.
 
@@ -387,7 +414,7 @@ def serve() -> None:
             gui_on_hostd = lane == "" and os.environ.get("CHUDWARE_ENGINE_DAEMON") == "1"
             if lane in ("", "service") and not gui_on_hostd and not in_cell():
                 _warm_omp_service()
-        for line in sys.stdin:
+        for line in _request_stream():
             line = line.strip()
             if not line:
                 continue
