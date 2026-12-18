@@ -361,7 +361,7 @@ def _ffmpeg_frames(src, choices, width, height, rotation, result):
     # Select by presentation-order frame index, not a guessed CFR seek timestamp.
     select = "+".join(f"eq(n\\,{index})" for index, _ in choices)
     cmd = [binary, "-v", "error", "-noautorotate", "-i", str(src), "-map", "0:v:0",
-           "-vf", "select=" + select, "-vsync", "0", "-pix_fmt", "bgr24",
+           "-vf", "select=" + select, "-fps_mode", "passthrough", "-pix_fmt", "bgr24",
            "-threads", "1", "-f", "rawvideo", "pipe:1"]
     with tempfile.TemporaryFile() as errors:
         try:
