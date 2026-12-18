@@ -8,10 +8,16 @@ coordinate system + machine/platform) holding OPERATIONS (toolpaths), driven by 
 library and a material-aware feeds-&-speeds engine, posted to controller G-code.
 
 TYPICAL LOOP
-  1. cam_new_job("Bracket", post="grbl")            create the job (pick a post dialect).
-  2. cam_add_tool(number=1, type="endmill_flat", diameter=6, flutes=3)   build a tool library.
+  1. cam_new_job("Bracket", post="grbl")            create the job (pick a post dialect). The job
+     is bound to the current part (or part_doc_id=): cam_extract and cam_simulate's gouge check
+     read THAT part even when another part becomes current later.
+  2. cam_library_search("flat", diameter=6) -> cam_library_apply("endmill_flat_6")   pick tools
+     from the machining library (below); cam_add_tool(number=1, type="endmill_flat",
+     diameter=6, flutes=3) only for a tool the library does not have.
   3. cam_extract(kind="all")  OR  cam_extract(kind="stock"|"holes"|"pockets"|"section"|"mesh")
-     pull stock bounds, a mesh, planar regions, and drill points FROM THE CURRENT PART.
+     pull stock bounds, a mesh, planar regions, and drill points FROM THE JOB'S PART, or from
+     path= (STEP/IGES/BREP/STL or a .step+ document). A section whose outline does not close
+     is an error, never a cut-off polygon.
      For drilling from +Z, use only holes with top_accessible=true. Group them by diameter
      and bottom Z (z - depth). The points list excludes blocked and tilted holes. Review
      tool reach, holder and fixture clearance separately. Reorient for other setups.
@@ -19,22 +25,43 @@ TYPICAL LOOP
      heights.bottom = the entry's z (its floor). A section's regions are the part's MATERIAL,
      so pocketing one would machine the part away.
   4. cam_add_setup(name="Op1", machine="mill3", stock=<from extract>, material="aluminum").
+     material: a cam_materials() id (aluminum, steel_mild, carbon_fiber, g10, ...) or a registry
+     alias of one (6061, CFRP, FR4); anything else is refused. has_coolant=: routers, lasers,
+     plasma and waterjets have none by default, so no M8 is posted for them.
   5. cam_add_operation(setup_id, type=..., tool_number=..., geometry=<from extract>, ...).
         2.5D mill: face, contour2d, pocket2d (islands), slot, chamfer2d, bore2d, engrave, adaptive2d
         holes:     drill (cycle=drill|peck|chipbreak|tap|ream|bore|spot), thread_mill
         3D mill:   parallel3d, contour3d (waterline), scallop3d, pencil3d, pocket3d, adaptive_clear3d, radial3d, spiral_finish3d
         turning:   turn_face, turn_rough, turn_finish, turn_groove, turn_thread, turn_part, turn_drill
         cutting:   cut2d (laser/plasma/waterjet — kerf, pierce, lead in/out; see SHEET CUTTING); probe
+        4/5-axis:  rotary_wrap, rotary4, swarf, multiaxis_finish; any op on a tilted wcs (3+2);
+                   drill with geometry.axes (see MULTI-AXIS below)
      heights={clearance,retract,top,bottom} are absolute Z in PART coordinates, like the stock
      and the extracted geometry (top face Z20, 8 mm pocket: top=20, bottom=12). The setup's
      wcs={"origin":[x,y,z]} only says which part point the posted program calls zero.
      Feeds/speeds resolve automatically from the material + tool; override any of rpm/feed/
      plunge/stepover/stepdown on the op to pin it.
+     PARAMETER NAMES: cam_op_types() lists every parameter (common_params) and each type's own
+     (specific_params, e.g. bore2d diameter); any other name is refused with the valid ones
+     (plunge_feed -> plunge, helix_radius -> ramp.diameter). Key ones:
+       comp_side   outside | inside | on. outside keeps the region: its outer boundary is cut
+                   outside it and its holes inside them (left/right = outside/inside).
+       lead_in/out {type: arc|line|tangent|none, radius, length}, "none", 0/false, or a number
+                   (arc radius). Leads sit on the waste side; in holes they shrink to fit.
+       ramp        {type: helix|zigzag|plunge, angle, diameter}. pocket2d's helix diameter is
+                   clamped to fit (a 2.2 mm hole with a 2 mm tool gets a 0.1 mm helix).
+       bore2d      diameter (or geometry.holes [{x,y,dia}] from cam_extract kind="holes"):
+                   helical descent, then full circles out to the diameter.
   6. cam_generate()    build the toolpaths (per setup / op).
   7. cam_simulate()    material-removal sim: removed/remaining volume, gouge + rapid-collision
                        checks, estimated cycle time.
-  8. cam_post("fanuc") emit the NC program; cam_setup_sheet() for the operator sheet.
+  8. cam_post("fanuc") emit the NC program; cam_setup_sheet() for the operator sheet (rpm and
+                       feed per operation).
   9. Audit: cam_audit — modal parse, envelope, feeds, tool and round-trip checks; ship only ok:true.
+     It audits the current CAM job by default (doc_id is a CAM job id, never a part id).
+  cam_post, cam_simulate, cam_audit and the setup sheet share one time estimate (moves, tool
+  changes, spindle spin-up dwells). GRBL: posts T<n>, G4 P3 after spindle start, and M5 + M0 to
+  pause for a manual change between tools.
 
 FEEDS & SPEEDS ADVISOR (table-driven, aicad.calc/1 contract)
   Before cam_add_operation, call feeds_speeds() to get a recommended envelope:
@@ -49,8 +76,36 @@ FEEDS & SPEEDS ADVISOR (table-driven, aicad.calc/1 contract)
     tap_drill("1/4-20")  → {answer:{tap_drill_mm:5.1, ...}}
   Supported tool_types: endmill_flat, endmill_ball, drill, tap, face_mill.
   Supported operations: roughing, finishing, slotting, drilling.
-  Materials: alu_6061, steel_1018, steel_304_stainless, ti_6al4v, abs, pla,
-             nylon_pa12, cast_iron_gray, inconel_718 (+ aliases from cam_materials()).
+  Materials: every cam_materials() id and its registry aliases. Hand-tuned rows exist for
+             alu_6061, steel_1018, steel_304_stainless, ti_6al4v, abs, pla, nylon_pa12,
+             cast_iron_gray, inconel_718, carbon_fiber_cfrp, g10_fr4; other ids get ranges
+             derived from their CuttingDB entry (noted in the result).
+
+MULTI-AXIS (mill4 / mill5 setups)
+  Machine: cam_add_setup(machine_profile="trunnion_5ax"|"vmc_4th_a") or pass kinematics=
+    {type: table_table|head_table|head_head, primary:{letter,direction,point,min_deg,max_deg,
+    continuous}, secondary:{...} (omit on a 4th axis), tcp}. Rotary centres matter for joint
+    output: table axis points are program coordinates, head axis points are relative to the
+    spindle gauge point.
+  3+2: give an op params.wcs={"origin":[x,y,z],"z_dir":[i,j,k],"x_dir":[...]} whose z_dir is the
+    tool axis. Its regions/contours and heights are read IN THAT PLANE (top=0 is the plane,
+    bottom=-depth); meshes and drill points stay in part coordinates.
+  5-axis drilling: drill with geometry.points + geometry.axes (one unit axis per hole, pointing
+    out of the material); heights are measured along each hole axis from its point.
+  rotary_wrap: 2D contours on the unrolled cylinder (x along part X, y = arc length at
+    extra.wrap_radius); heights radial from that surface.
+  rotary4: mesh machined about part X; extra.strategy finish|rough (extra.stock_radius),
+    extra.pattern lines|spiral; stepover sets the angular step.
+  swarf: geometry.rails [{bottom:[...], top:[...]}] (matching points = wall rulings);
+    comp_side left|right of travel; explicit stepdown splits tall walls.
+  multiaxis_finish: ball mill over a mesh; extra.axis_mode normal|toward_point|away_from_point|
+    fixed (+ lead_deg, axis_point, axis, max_tilt_deg). Shank/holder contact tilts the axis
+    toward +Z; unreachable points are skipped and reported.
+  Post: fanuc (G43.4 TCP, G68.2/G53.1 for 3+2), haas (G234), linuxcnc/mach3/centroid/siemens
+    (joint positions + G93); cam_post(multiaxis_mode=tcp|machine|plane) overrides. The post lifts
+    Z (safe retract) before every reorientation and zeroes the rotaries before 3-axis ops.
+    cam_audit reads A/B/C, G93, G68.2 and TCP back to tool-tip positions and checks rotary travel.
+    The material-removal sim approximates tilted tools; trust the audit for limits.
 
 SHEET CUTTING (laser / plasma / waterjet, 2D/2.5D)
   1. cam_nest(sheets=[{width,height,quantity}], parts=[{id, contours:[outline, holes...], quantity}]
@@ -78,13 +133,88 @@ SHEET CUTTING (laser / plasma / waterjet, 2D/2.5D)
      set torch_on/torch_off/mark_on/mark_off (a newline separates blocks), power_max, head_z.
      A head dialect refuses a machine of another process.
 
-PLATFORMS: 3-axis mill, router, 4/5-axis (3+2), lathe / mill-turn, laser, plasma, waterjet.
+MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
+  A shipped read-only starter library (metric end mills, ball/bull mills, DIN 338 drills incl. tap
+  drills, spot/centre drills, taps M3-M12, chamfer mills/V-bits, face mill, thread mills, reamers,
+  CNMG/DNMG/VNMG turning inserts, grooving/threading/parting, boring bars, a laser head, a plasma
+  torch with 30-105 A consumables, a waterjet head, ER/Weldon/arbor holders, operation templates)
+  plus the user's own library. A user entry with a starter id overrides it.
+    cam_library_search(query="ball", diameter=6)      words + kind/type/diameter/material filters
+    cam_library_search(kind="template", material="steel_mild")
+    cam_library_get("insert_cnmg_120408")             full record (insert ISO fields, nose radius)
+    cam_library_apply("endmill_flat_6")                copy into the job (holder + cutting data);
+                                                       identical job tools are reused
+    cam_library_apply("adaptive_rough_6", kind="template", operation={"geometry": {...},
+                      "heights": {...}})               adds the op + its tool, feeds resolved for
+                                                       the setup material from the template
+    cam_library_apply("plasma_cut_profile", kind="template", consumable="65A")   kerf + heights
+    cam_library_apply("haas_vf2", kind="machine")      setup machine + post dialect
+    cam_library_apply("er32_collet_chuck", kind="holder", number=5)
+    cam_library_save({"name": "Shop 6mm 4FL", "tool": {"type": "endmill_flat", "diameter": 6,
+                      "flutes": 4}, "cutting_data": {"aluminum": {"vc": 280, "fz": 0.05}}})
+  cutting_data keys: a cam_materials() id, its group (nonferrous, steel, stainless, cast_iron,
+  titanium, plastic, wood, composite, hardened) or "default"; fields vc (m/min) | sfm, fz, fpr
+  (mm/rev, drills/turning), stepover, stepdown, feed (mm/min, 2D heads). They win over the
+  cutting-data DB when feeds resolve.
+  Bring existing libraries: cam_library_import(path) reads Fusion 360 (.json/.tools), LinuxCNC
+  (.tbl, units="inch" for inch tables), FreeCAD (.fctb/.fctl) and chudware JSON; save=False
+  previews. cam_library_export(path, format=...) writes the same formats. Unmappable fields
+  come back as warnings — read them; nothing is guessed silently.
+
+SHEET METAL (laser / plasma / waterjet blank + press brake)
+  cam_sheet_metal(process="laser"|"plasma"|"waterjet", etch_bends=False)
+     Develops the current sheet-metal part's flat pattern (its Flatten feature, or one
+     developed from a copy of the history; the part is not changed) into closed contours
+     (outline CCW, holes CW, mm, sheet on Z=0..thickness) and bend lines (up/down, angle,
+     inner radius, allowance, deduction, k-factor), and adds a cutting setup: sheet stock
+     = blank bbox + margin, holes cut inside-compensated, then the outline outside-
+     compensated, then an optional low-power bend-line etch. Then cam_generate -> cam_post.
+     The contours also feed any cut2d op or a nesting call.
+  cam_bend_plan(die={"v_opening": 16}, press={"max_force_kn": 1000})
+     Press-brake sequence: short flanges first, fewer flips, each step checked for flange
+     collisions with the punch, holder, die and lower beam in 2D cross section; per step the
+     orientation (which flat face faces the punch), back-gauge distance + direction, flange
+     lengths and the air-bend force F = 1.33*UTS*L*T^2/V. V defaults to a standard size in
+     6..12 x thickness matching the inner radius (air-bend radius ~0.16 V). `refused` lists
+     bends that cannot be made with a reason: flange < min_flange_factor*V (default 0.7),
+     angle sharper than the punch/die, a collision in every order, force above the press.
+     A refused bend needs other tooling (smaller V, gooseneck punch, acute/hemming set).
+
+TURNING (machine="lathe"; post with linuxcnc_lathe | fanuc_lathe | haas_lathe)
+  Profiles are geometry.profile = [[z, radius], ...] (cam_extract(kind="profile")); a third value
+  is a DXF bulge (tan(sweep/4), + = counter-clockwise with +Z right, +X up) for arcs. X posts as
+  a diameter. Tools: corner_radius = nose radius, tip_angle = insert included angle (80 C, 55 D,
+  35 V), lead_angle (default 95); grooving/parting tool diameter = insert width.
+  Setup workholding={"kind":"three_jaw_chuck","body_face_z":..,"jaw_length":..,"tailstock":..,
+  "tailstock_z":..,"tailstock_radius":..} refuses paths into the jaws or tailstock centre.
+  turn_rough   OD, or ID with id_op=true (+ extra.bore_radius or geometry.stock_profile); pockets
+               and undercuts are entered down their walls; what the insert cannot dive into is LEFT
+               and named in the warnings (use back_turn=true, a sharper insert or a groove op).
+               stepdown, stock_to_leave, stock_to_leave_axial. cycle="canned" posts G71 (+G70 when
+               finish_passes>0) on fanuc_lathe/haas_lathe; long-hand elsewhere.
+  turn_finish  nose radius compensated in CAM; comp_in_control=true posts G41/G42 on the profile.
+               Refused (with the Z range) where the insert cannot follow the profile.
+  turn_face    heights.top -> heights.bottom, crosses centre by the nose radius.
+  turn_groove  geometry.grooves=[{z_lo,z_hi,bottom_r,top_r?}] (OD, ID with id_op) or
+               [{face:true,r_in,r_out,z_bottom,z_top?}]; wide grooves get overlapping plunges;
+               chamfer / finish_passes>0 add a finish pass; infeed = peck depth.
+  turn_thread  thread_pitch, thread_depth (default ISO), infeed (first cut), infeed_mode
+               constant_area|constant_depth, infeed_angle (flank, e.g. 29.5), thread_starts,
+               thread_taper, id_op, back_turn, finish_passes = spring passes. Fixed rpm only.
+               Posts G76 (LinuxCNC one-line, Fanuc two-line, Haas one-line) or cycle="longhand"
+               G32/G33.
+  turn_part    points=[[z, final_r]] (insert's chuck-side corner), chamfer, slow_radius +
+               slow_feed_scale (reduced feed near centre), peck.
+  turn_drill   on centre: cycle=drill|peck|chipbreak (break_chip)|tap (tool thread_pitch; G33.1
+               on LinuxCNC, G32 + M4 reversal on Fanuc/Haas).
+PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
+plasma, waterjet.
 POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
-  grbl_laser, qtplasmac, mach3_plasma, waterjet — fully data-driven (cam_post_dialects() lists
-  them); per-controller canned cycles, arc IJK/R, work offsets, tool changes, coolant, laser
-  power gating, torch/jet gating.
+  grbl_laser, qtplasmac, mach3_plasma, waterjet; lathes: linuxcnc_lathe, fanuc_lathe,
+  haas_lathe — fully data-driven (cam_post_dialects() lists them); per-controller canned
+  cycles, arc IJK/R, work offsets, tool changes, coolant, laser power gating, torch/jet gating.
 REFERENCE: cam_post_dialects(), cam_materials() (cutting-data DB), cam_tool_types(), cam_op_types(),
-           feeds_speeds(), cam_check_feeds_envelope(), tap_drill().
+           feeds_speeds(), cam_check_feeds_envelope(), tap_drill(), cam_library_search().
 Address geometry the same plain-English way as modeling — extract regions/holes/sections from the
 part, don't hand-type coordinates unless you must.
 ```

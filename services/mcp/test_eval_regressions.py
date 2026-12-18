@@ -78,17 +78,19 @@ def test_mass_density_units_and_body_selection(two_bodies):
 def test_mass_default_warning_and_failed_check_are_surfaced(monkeypatch):
     from services.mcp import cad_eval_tools as ev
     monkeypatch.setattr(ev, "_doc", lambda doc_id: doc_id)
+    box = {"min": [0, 0, 0], "max": [10, 10, 10], "size": [10, 10, 10]}
     def rpc(method, params):
         if method == "eval_mass":
             return {"volume_mm3": 1000, "mass_g": 7.85,
                     "material": {"source": "default", "density_g_cm3": 7.85}}
-        if method == "doc_bbox":
-            return {"min": [0, 0, 0], "max": [10, 10, 10], "size": [10, 10, 10]}
+        if method == "doc_bbox":  # measure_part reports the whole part's exact box
+            return {"ok": True, **box}
         assert method == "eval_check"
         raise cb.CoreError("check transport failed", "transport_error")
     monkeypatch.setattr(cb, "call", rpc)
     result = call("measure_part", doc_id="test")
     assert result["ok"] and result["check"]["ran"] is False
+    assert result["bbox"] == box and result["bbox_basis"] == "brep_exact"
     assert "check transport failed" in result["check"]["error"]
     warnings = " ".join(result["warnings"]).lower()
     assert "7.85" in warnings and "assumed" in warnings

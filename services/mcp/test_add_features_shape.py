@@ -5196,15 +5196,23 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
             {"type": "extrude", "refs": {"profile": "$0"}, "params": {"depth": 4}}]))
         assert initial["ok"], initial
         sketch, body = initial["id_map"]["$0"], initial["id_map"]["$1"]
-        replacement = json.loads(add(doc_id=doc, ops=[{
-            "op": "edit_feature", "id": sketch, "replace": True, "params": {
-                "entities": json.dumps([
-                    {"id": "e7", "type": "circle", "center": [0, 0], "radius": 6},
-                    {"id": "bore", "type": "circle", "center": [0, 0], "radius": 2}]),
-                "constraints": json.dumps([
-                    {"id": "locked", "type": "fixed", "refs": ["e7"]},
-                    {"id": "c1", "type": "fix", "refs": ["bore"]}])}},
-            {"op": "edit_feature", "id": body, "refs": {"profile": sketch}}]))
+        rewrite = {"op": "edit_feature", "id": sketch, "params": {
+            "entities": json.dumps([
+                {"id": "e7", "type": "circle", "center": [0, 0], "radius": 6},
+                {"id": "bore", "type": "circle", "center": [0, 0], "radius": 2}]),
+            "constraints": json.dumps([
+                {"id": "locked", "type": "fixed", "refs": ["e7"]},
+                {"id": "c1", "type": "fix", "refs": ["bore"]}])}}
+        rebind = {"op": "edit_feature", "id": body, "refs": {"profile": sketch}}
+        # The new constraint list omits c11, so it is a rewrite: refused until the op says
+        # so (contracts/doc_ops.md section 41), and the refused batch changes nothing.
+        dropped = json.loads(add(doc_id=doc, ops=[rewrite, rebind]))
+        assert not dropped["ok"] and dropped["detail"]["reason"] == "sketch_list_drop", dropped
+        assert "params.constraints would drop c11" in dropped["error"], dropped
+        assert "params.entities" not in dropped["error"], dropped
+        assert _cb.call("doc_tree", {"doc_id": doc})["tree"]["features"][0]["params"][
+            "constraints"] == [{"id": "c11", "type": "fix", "refs": ["e7"]}]
+        replacement = json.loads(add(doc_id=doc, ops=[{**rewrite, "replace": True}, rebind]))
         assert replacement["ok"], replacement
         # add_features' mass readback is tessellation-based for curved profiles.
         assert replacement["volume_mm3"] == pytest.approx(128 * math.pi, rel=1e-3)
@@ -5218,6 +5226,7 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
         assert len({c["id"] for c in constraints}) == 2
 
         # Only replace constraints: creation defaults must not clear the entity list.
+        # The new constraints carry no ids, so every existing one is dropped on purpose.
         partial = json.loads(add(doc_id=doc, ops=[{"op": "edit_feature", "id": sketch,
             "replace": True, "params": {"constraints": json.dumps([
                 {"type": "fix", "refs": [e["id"]]} for e in entities])}}]))
@@ -5227,6 +5236,7 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
         assert after["refs"] == feature["refs"]
 
         # Only replace entities: retained constraints must still refer to the same circles.
+        # Every existing id is kept, so these in-place edits need no replace flag.
         changed = [{**e, "radius": 7 if e["id"] == "e7" else 2} for e in entities]
         for e in changed:
             e.pop("construction")
@@ -5273,10 +5283,20 @@ def test_compound_sketch_fix_pins_all_segments_for_creation_and_replacement(repl
             "type": "extrude", "refs": {"profile": sketch}, "params": {"depth": 3}}]))
         assert extruded["ok"] and extruded["volume_mm3"] == pytest.approx(720), extruded
 
-        refused = json.loads(add(doc_id=doc, ops=[{"op": "edit_feature", "id": sketch,
-            "replace": True, "params": {"entities": params["entities"], "constraints": [
-                {"type": "length", "refs": ["e1"], "value": 30}]}}]))
+        # Re-sending the rectangle re-expands it into new segments and the one-item
+        # constraint list omits the pins, so without the opt-in the edit is refused as a
+        # silent drop of both lists. With it, the constraint on the whole shape is still
+        # refused as ambiguous. Neither refusal changes the sketch.
+        rewrite = {"op": "edit_feature", "id": sketch,
+                   "params": {"entities": params["entities"], "constraints": [
+                       {"type": "length", "refs": ["e1"], "value": 30}]}}
+        dropped = json.loads(add(doc_id=doc, ops=[rewrite]))
+        assert not dropped["ok"] and dropped["detail"]["reason"] == "sketch_list_drop", dropped
+        assert "params.entities would drop" in dropped["error"], dropped
+        assert "params.constraints would drop" in dropped["error"], dropped
+        refused = json.loads(add(doc_id=doc, ops=[{**rewrite, "replace": True}]))
         assert not refused["ok"] and "ambiguous" in refused["error"], refused
+        assert _cb.call("doc_tree", {"doc_id": doc})["tree"]["features"][0] == feature
         assert _cb.call("eval_mass", {"doc_id": doc})["volume_mm3"] == pytest.approx(720)
     finally:
         _cb.call("doc_close", {"doc_id": doc})
