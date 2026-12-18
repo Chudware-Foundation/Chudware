@@ -2114,6 +2114,29 @@ class HostToolResultEdgeTests(unittest.TestCase):
         self.assertEqual(recovered, source)
         self.assertIn(f"original text is {len(source.encode('utf-8'))} UTF-8 bytes", text)
 
+    def test_repeated_identical_guide_points_to_the_earlier_copy_once(self):
+        guide = "Sketch guide line.\n" * 100
+        with mock.patch("services.agent.omp_tools._skill_prefix", return_value=""):
+            run = lambda params, **kw: self._execute(
+                lambda **_: guide, params, name="cad_guide", session_id="guide-repeat", **kw)[0]
+            first = run({"topic": "sketch"})
+            self.assertEqual(first["content"][0]["text"], guide)
+            second = run({"topic": "sketch"})
+            note = second["content"][0]["text"]
+            self.assertIn("cad_guide(topic='sketch') returned exactly this text earlier", note)
+            self.assertLess(len(note), 300)
+            # Structured consumers still get the guide itself.
+            self.assertEqual(second["details"], guide)
+            # Asking once more (an earlier copy compacted away) returns the full text.
+            self.assertEqual(run({"topic": "sketch"})["content"][0]["text"], guide)
+            # Another topic, another conversation and eval code are not pointed anywhere.
+            self.assertEqual(run({"topic": "fillet"})["content"][0]["text"], guide)
+            other = self._execute(lambda **_: guide, {"topic": "sketch"}, name="cad_guide",
+                                  session_id="guide-repeat-2")[0]
+            self.assertEqual(other["content"][0]["text"], guide)
+            run({"topic": "hole"}, call_id="js-cad_guide-1")
+            self.assertEqual(run({"topic": "hole"}, call_id="js-cad_guide-2")["content"][0]["text"], guide)
+
     def test_plain_text_budget_reserves_the_unicode_skill_prefix(self):
         source = "Guide line 🔧轴\n" * 8000
         prefix = "[SKILL: probe]\n" + "轴🔧" * 2000 + "\n"
