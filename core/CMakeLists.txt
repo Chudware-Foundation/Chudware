@@ -852,7 +852,7 @@ add_library(chudware_agent STATIC
 target_include_directories(chudware_agent PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_agent PUBLIC chudware_util nlohmann_json::nlohmann_json)
 if(WIN32)
-  target_link_libraries(chudware_agent PUBLIC winhttp bcrypt)
+  target_link_libraries(chudware_agent PUBLIC winhttp bcrypt ws2_32)
 else()
   # POSIX HTTP backend (agent/http.cpp #else branch): libcurl over the system TLS/CA store.
   find_package(CURL REQUIRED)
@@ -880,6 +880,16 @@ target_link_libraries(test_agent_auth PRIVATE chudware_agent)
 set_target_properties(test_agent_auth PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_auth COMMAND test_agent_auth)
+
+# The blocking HTTP client (agent/http.cpp), against a listener the test starts itself on the
+# loopback interface: no outside network.
+add_executable(test_agent_http
+  tests/test_agent_http.cpp)
+target_include_directories(test_agent_http PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_agent_http PRIVATE chudware_agent)
+set_target_properties(test_agent_http PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME agent_http COMMAND test_agent_http)
 
 # Non-ASCII file and user-folder names through code that takes plain-string paths.
 add_executable(test_unicode_paths

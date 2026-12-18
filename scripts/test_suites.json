@@ -172,6 +172,7 @@
     "agent": [
       "agent",
       "agent_auth",
+      "agent_http",
       "config_secrets"
     ],
     "parts": [

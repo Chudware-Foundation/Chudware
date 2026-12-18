@@ -10,6 +10,7 @@ failed copy keeps the legacy root in use.
 from __future__ import annotations
 
 import importlib
+import os
 
 import pytest
 
@@ -172,9 +173,10 @@ def test_cell_artifact_handles_persist_and_are_actor_private(paths_mod, tmp_path
     assert not (tmp_path / "foreign").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="/tmp/chudware-<uid> holds the POSIX sockets; "
+                    "Windows clients connect to a per-user named pipe and never ask for it")
 def test_tmp_socket_directory_is_refused_unless_it_is_ours_and_private(tmp_path, monkeypatch):
     """/tmp is shared: a directory someone else made there must never hold our sockets."""
-    import os
     from services import paths
 
     made = tmp_path / "chudware-run"
@@ -193,12 +195,53 @@ def test_tmp_socket_directory_is_refused_unless_it_is_ours_and_private(tmp_path,
     assert paths.owned_tmp_dir() is None              # a planted link
 
 
+def _windows_access_list(path):
+    """[(entry type, trustee)] of a path's discretionary access list, from its SDDL form."""
+    import ctypes
+    import re
+    from ctypes import wintypes as w
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.LocalFree.argtypes = [w.LPVOID]
+    advapi.GetNamedSecurityInfoW.argtypes = [
+        w.LPCWSTR, ctypes.c_int, w.DWORD, w.LPVOID, w.LPVOID, w.LPVOID, w.LPVOID,
+        ctypes.POINTER(w.LPVOID)]
+    advapi.GetNamedSecurityInfoW.restype = w.DWORD
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        w.LPVOID, w.DWORD, w.DWORD, ctypes.POINTER(w.LPWSTR), w.LPVOID]
+    file_object, dacl_information, sddl_revision = 1, 0x4, 1
+    descriptor, text = w.LPVOID(), w.LPWSTR()
+    assert advapi.GetNamedSecurityInfoW(path, file_object, dacl_information, None, None, None,
+                                        None, ctypes.byref(descriptor)) == 0
+    try:
+        assert advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, sddl_revision, dacl_information, ctypes.byref(text), None)
+        sddl = text.value
+    finally:
+        kernel.LocalFree(ctypes.cast(text, w.LPVOID))
+        kernel.LocalFree(descriptor)
+    listed = re.fullmatch(r"D:[A-Z]*((?:\([^()]*\))+)", sddl)
+    assert listed, sddl  # no access list at all would let everyone in
+    entries = [entry.split(";") for entry in re.findall(r"\(([^()]*)\)", listed.group(1))]
+    return [(entry[0], entry[5]) for entry in entries]
+
+
 def test_scratch_files_live_in_a_directory_only_this_user_can_enter():
-    import os
     import stat
     from services import paths
 
     first, second = paths.scratch_file("a.step"), paths.scratch_file("b.step")
     folder = os.path.dirname(first)
     assert os.path.dirname(second) == folder and first != second
-    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700
+    if os.name == "nt":
+        # Windows reports no permission bits for a directory; its access list is the lock.
+        # Besides the owner it may name only the system and the machine's administrators.
+        from services.ipc.windows_pipe import current_user_sid
+        owner = {"OW", current_user_sid()}
+        entries = _windows_access_list(folder)
+        assert all(kind == "A" for kind, _ in entries), entries
+        trustees = {trustee for _, trustee in entries}
+        assert trustees & owner and trustees <= owner | {"SY", "BA"}, entries
+    else:
+        assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700

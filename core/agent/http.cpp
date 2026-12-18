@@ -14,6 +14,8 @@
 
 #ifdef _WIN32
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <winhttp.h>
 
@@ -62,6 +64,138 @@ std::string last_error(const char* where) {
     return std::string(where) + " failed (GetLastError=" + std::to_string(code) + ")";
 }
 
+// Where a request to this machine's own loopback interface should connect.
+//
+// Windows repeats the opening packet of a refused loopback connection before it reports the
+// refusal: 2.1 to 2.4 s measured per address, which WinHTTP's connect timeout does not shorten.
+// "localhost" has two addresses, IPv6 first, so a request to a port nobody listens on took 4 to
+// 5 s, and a request to a server that listens on 127.0.0.1 only (the default for local model
+// servers) waited 2 s on ::1 before every answer. A loopback listener accepts in well under a
+// millisecond, so all of the host's addresses are tried at once for half a second: the request
+// then goes to the one that accepted, or is reported as refused.
+struct LoopbackRoute {
+    bool refused = false;  // a loopback host, and no address accepted a connection
+    std::wstring address;  // the address that accepted; empty: connect to the host as written
+};
+
+LoopbackRoute loopback_route(const std::wstring& host, INTERNET_PORT port) {
+    LoopbackRoute route;
+    std::wstring name = host;
+    if (name.size() >= 2 && name.front() == L'[' && name.back() == L']')
+        name = name.substr(1, name.size() - 2);
+    static const bool sockets = [] {
+        WSADATA data;
+        return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    if (!sockets) return route;
+    // Only the name "localhost" is resolved; anything else must already be an address, so a
+    // provider's host name is never looked up here.
+    ADDRINFOW hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = _wcsicmp(name.c_str(), L"localhost") == 0 ? 0 : AI_NUMERICHOST;
+    ADDRINFOW* found = nullptr;
+    if (GetAddrInfoW(name.c_str(), std::to_wstring(port).c_str(), &hints, &found) != 0 || !found)
+        return route;
+    struct Attempt {
+        SOCKET socket;
+        const ADDRINFOW* info;
+    };
+    std::vector<Attempt> pending;
+    const ADDRINFOW* accepted = nullptr;
+    bool loopback = true;
+    for (const ADDRINFOW* a = found; a && loopback; a = a->ai_next) {
+        if (a->ai_family == AF_INET)
+            loopback = (ntohl(reinterpret_cast<const sockaddr_in*>(a->ai_addr)->sin_addr.s_addr) >>
+                        24) == 127;
+        else if (a->ai_family == AF_INET6)
+            loopback = IN6_IS_ADDR_LOOPBACK(
+                           &reinterpret_cast<const sockaddr_in6*>(a->ai_addr)->sin6_addr) != 0;
+        else
+            loopback = false;
+    }
+    bool tried = false;
+    for (const ADDRINFOW* a = found; a && loopback && !accepted; a = a->ai_next) {
+        const SOCKET s = socket(a->ai_family, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) continue;
+        u_long nonblocking = 1;
+        ioctlsocket(s, FIONBIO, &nonblocking);
+        tried = true;
+        if (connect(s, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0) {
+            accepted = a;
+            closesocket(s);
+        } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+            pending.push_back({s, a});
+        } else {
+            closesocket(s);
+        }
+    }
+    const ULONGLONG deadline = GetTickCount64() + 500;
+    while (!accepted && !pending.empty()) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) break;
+        fd_set writable, failed;
+        FD_ZERO(&writable);
+        FD_ZERO(&failed);
+        for (const Attempt& attempt : pending) {
+            FD_SET(attempt.socket, &writable);
+            FD_SET(attempt.socket, &failed);
+        }
+        timeval wait;
+        wait.tv_sec = 0;
+        wait.tv_usec = static_cast<long>((deadline - now) * 1000);
+        if (select(0, nullptr, &writable, &failed, &wait) <= 0) break;
+        for (size_t i = 0; i < pending.size();) {
+            if (FD_ISSET(pending[i].socket, &writable)) {
+                accepted = pending[i].info;
+                break;
+            }
+            if (FD_ISSET(pending[i].socket, &failed)) {
+                closesocket(pending[i].socket);
+                pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+    }
+    for (const Attempt& attempt : pending) closesocket(attempt.socket);
+    if (accepted) {
+        wchar_t text[INET6_ADDRSTRLEN] = {};
+        const void* raw = accepted->ai_family == AF_INET
+            ? static_cast<const void*>(
+                  &reinterpret_cast<const sockaddr_in*>(accepted->ai_addr)->sin_addr)
+            : static_cast<const void*>(
+                  &reinterpret_cast<const sockaddr_in6*>(accepted->ai_addr)->sin6_addr);
+        if (InetNtopW(accepted->ai_family, raw, text, INET6_ADDRSTRLEN))
+            route.address = accepted->ai_family == AF_INET6 ? L"[" + std::wstring(text) + L"]"
+                                                             : std::wstring(text);
+    } else {
+        route.refused = loopback && tried;
+    }
+    FreeAddrInfoW(found);
+    return route;
+}
+
+// What WinHTTP itself reports for a refused connection (ERROR_WINHTTP_CANNOT_CONNECT).
+const char* const kLoopbackRefused = "WinHttpSendRequest failed (GetLastError=12029)";
+
+// Connects to the address a loopback listener accepted on, in place of the host in the URL.
+// Only for plain HTTP: a TLS certificate names the host. The request keeps the URL's host in
+// its Host header, so the server sees the name the caller used.
+HINTERNET connect_to(HINTERNET session, const LoopbackRoute& route, const std::wstring& host,
+                     INTERNET_PORT port, bool secure) {
+    const bool direct = !secure && !route.address.empty();
+    return WinHttpConnect(session, (direct ? route.address : host).c_str(), port, 0);
+}
+
+bool keep_url_host(HINTERNET request, const LoopbackRoute& route, const std::wstring& host,
+                   INTERNET_PORT port, bool secure) {
+    if (secure || route.address.empty() || route.address == host) return true;
+    std::wstring line = L"Host: " + host;
+    if (port != INTERNET_DEFAULT_HTTP_PORT) line += L":" + std::to_wstring(port);
+    return WinHttpAddRequestHeaders(request, line.c_str(), static_cast<DWORD>(line.size()),
+                                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE) != 0;
+}
+
 }  // namespace
 
 void set_http_cancel_flag(const std::atomic<bool>* flag) { g_http_cancel = flag; }
@@ -99,6 +233,11 @@ HttpResponse http_post(const std::string& url,
     if (path.empty()) path = L"/";
     bool secure = (uc.nScheme == INTERNET_SCHEME_HTTPS);
     INTERNET_PORT port = uc.nPort;
+    const LoopbackRoute route = loopback_route(host, port);
+    if (route.refused) {
+        out.error = kLoopbackRefused;
+        return out;
+    }
 
     // --- session / connect / request ----------------------------------------
     Handle session(WinHttpOpen(L"chudware-agent/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -110,7 +249,7 @@ HttpResponse http_post(const std::string& url,
     // Bound the whole exchange by timeout_ms (resolve/connect/send/receive).
     WinHttpSetTimeouts(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
 
-    Handle connect(WinHttpConnect(session, host.c_str(), port, 0));
+    Handle connect(connect_to(session, route, host, port, secure));
     if (!connect) {
         out.error = last_error("WinHttpConnect");
         return out;
@@ -126,6 +265,10 @@ HttpResponse http_post(const std::string& url,
     }
 
     // --- headers --------------------------------------------------------------
+    if (!keep_url_host(request, route, host, port, secure)) {
+        out.error = last_error("WinHttpAddRequestHeaders");
+        return out;
+    }
     for (const auto& h : headers) {
         std::wstring line = widen(h.first + ": " + h.second);
         if (!WinHttpAddRequestHeaders(request, line.c_str(), static_cast<DWORD>(line.size()),
@@ -159,6 +302,7 @@ HttpResponse http_post(const std::string& url,
         out.error = last_error("WinHttpQueryHeaders");
         return out;
     }
+    out.status = static_cast<long>(status);
     // --- read the full body ---------------------------------------------------
     std::string buf;
     for (;;) {
@@ -210,6 +354,11 @@ HttpResponse http_get(const std::string& url,
     if (path.empty()) path = L"/";
     bool secure = (uc.nScheme == INTERNET_SCHEME_HTTPS);
     INTERNET_PORT port = uc.nPort;
+    const LoopbackRoute route = loopback_route(host, port);
+    if (route.refused) {
+        out.error = kLoopbackRefused;
+        return out;
+    }
 
     Handle session(WinHttpOpen(L"chudware-agent/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
@@ -219,7 +368,7 @@ HttpResponse http_get(const std::string& url,
     }
     WinHttpSetTimeouts(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
 
-    Handle connect(WinHttpConnect(session, host.c_str(), port, 0));
+    Handle connect(connect_to(session, route, host, port, secure));
     if (!connect) {
         out.error = last_error("WinHttpConnect");
         return out;
@@ -230,6 +379,10 @@ HttpResponse http_get(const std::string& url,
                                       req_flags));
     if (!request) {
         out.error = last_error("WinHttpOpenRequest");
+        return out;
+    }
+    if (!keep_url_host(request, route, host, port, secure)) {
+        out.error = last_error("WinHttpAddRequestHeaders");
         return out;
     }
     for (const auto& h : headers) {
