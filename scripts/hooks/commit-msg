@@ -1,6 +1,4 @@
 #!/bin/sh
 # Refuses commit messages that credit an AI tool (Co-Authored-By: Claude, "Generated with").
-PY=".venv-mcp/bin/python"
-[ -x "$PY" ] || PY=".venv-mcp/Scripts/python.exe"
-[ -x "$PY" ] || PY="$(command -v python3 || command -v python)"
+. scripts/hooks/find-python.sh
 exec "$PY" scripts/git_identity.py check-msg "$1"
