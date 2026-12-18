@@ -5300,6 +5300,22 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     } else {
                         if ((!kind.empty() && kind != "region") || selector_owner_id(s).empty())
                             throw std::runtime_error(slot + ": select a sketch region or planar face");
+                        // A sketch drawn as one closed loop has one region, and the
+                        // section is that region whatever centroid the pick carries.
+                        // Lofts before 2026-12-16 never read the centroid, and the loft
+                        // guide's template pick is {"centroid":[0,0],"hint_index":0},
+                        // so saved airfoil sections far from the origin must still build.
+                        const std::string sk = selector_owner_id(s);
+                        const SketchResult& src = require_sketch(results, sk, sk.c_str());
+                        if (src.faces.size() == 1 && !(s.is_object() && s.contains("index"))) {
+                            int loops = 0;
+                            for (TopExp_Explorer ex(src.faces.front(), TopAbs_WIRE); ex.More(); ex.Next())
+                                ++loops;
+                            if (loops == 1) {
+                                sections.push_back(src.faces.front());
+                                continue;
+                            }
+                        }
                         const auto faces = resolve_profile_faces(results, json{{"profile", s}});
                         if (faces.size() != 1)
                             throw std::runtime_error(slot + ": select one closed region in the sketch");
