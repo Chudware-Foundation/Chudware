@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 
 #include <Eigen/Dense>
 #include <Eigen/OrderingMethods>
@@ -533,10 +534,18 @@ ProductSub product_sub() {
     return product_sub_portable;
 }
 
+// The child update needs only the lower triangle. Store it in column chunks
+// of height m, m-kChunk, ... so each dense product still has a constant
+// stride. The offset of the one-past-end column is the allocation size.
+constexpr std::uint64_t update_column(int m, int col) {
+    const std::uint64_t skipped = col - col % kChunk;
+    return skipped * (skipped + kChunk) / 2 + col * (m - skipped);
+}
+
 // C -= P * Ptop^T on the lower trapezoid of C (rows x cols, rows >= cols), where P
 // is rows x rank and Ptop its first `cols` rows. Column chunks are independent.
 void lower_update(double* c, std::ptrdiff_t ldc, int rows, int cols, const double* p,
-                  std::ptrdiff_t ldp, int rank, int threads) {
+                  std::ptrdiff_t ldp, int rank, int threads, bool packed = false) {
     const ProductSub product = product_sub();
     const int chunks = (cols + kChunk - 1) / kChunk;
 #ifdef CHUDWARE_HAVE_OPENMP
@@ -545,7 +554,8 @@ void lower_update(double* c, std::ptrdiff_t ldc, int rows, int cols, const doubl
     for (int cb = 0; cb < chunks; ++cb) {
         const int c0 = cb * kChunk;
         const int nc = std::min(kChunk, cols - c0);
-        product(c + c0 + c0 * ldc, ldc, rows - c0, nc, p + c0, ldp, p + c0, ldp, rank);
+        double* dst = packed ? c + update_column(rows, c0) : c + c0 + c0 * ldc;
+        product(dst, packed ? rows - c0 : ldc, rows - c0, nc, p + c0, ldp, p + c0, ldp, rank);
     }
     (void)threads;
 }
@@ -836,7 +846,9 @@ bool SupernodalLLT::process_front(int s, const double* ax, std::vector<double*>&
 
     double* upd = nullptr;
     if (m > 0) {
-        upd = static_cast<double*>(std::calloc(static_cast<std::size_t>(m) * m, sizeof(double)));
+        const auto entries = update_column(m, m);
+        if (entries > std::numeric_limits<std::size_t>::max() / sizeof(double)) return false;
+        upd = static_cast<double*>(std::calloc(static_cast<std::size_t>(entries), sizeof(double)));
         if (!upd) return false;
         update[s] = upd;
     }
@@ -871,10 +883,11 @@ bool SupernodalLLT::process_front(int s, const double* ax, std::vector<double*>&
 #endif
         for (int tc = 0; tc < mc; ++tc) {
             const int lj = loc[tc];
-            const double* src = cu + static_cast<std::size_t>(tc) * mc;
+            const double* src = cu + update_column(mc, tc) + tc % kChunk;
             double* dst = lj < k ? blk + static_cast<std::ptrdiff_t>(lj) * f
-                                 : upd + static_cast<std::ptrdiff_t>(lj - k) * m - k;
-            for (int tr = tc; tr < mc; ++tr) dst[loc[tr]] += src[tr];
+                                 : upd + update_column(m, lj - k);
+            const int first = lj < k ? 0 : lj - (lj - k) % kChunk;
+            for (int tr = tc; tr < mc; ++tr) dst[loc[tr] - first] += src[tr - tc];
         }
         std::free(cu);
         update[c] = nullptr;
@@ -919,7 +932,7 @@ bool SupernodalLLT::process_front(int s, const double* ax, std::vector<double*>&
             lower_update(blk + j1 + j1 * f, f, static_cast<int>(f) - j1, k - j1,
                          blk + j1 + j0 * f, f, jb, inner_threads);
     }
-    if (m > 0) lower_update(upd, m, m, m, blk + k, f, k, inner_threads);
+    if (m > 0) lower_update(upd, m, m, m, blk + k, f, k, inner_threads, true);
     return true;
 }
 
@@ -929,6 +942,9 @@ bool SupernodalLLT::factorize(const Eigen::SparseMatrix<double>& A, int threads)
         A.nonZeros() != pattern_nnz_)
         return false;
     if (!lx_) {
+        if (static_cast<uint64_t>(lx_size_) >
+            std::numeric_limits<std::size_t>::max() / sizeof(double))
+            return false;
         lx_ = static_cast<double*>(
             std::malloc(sizeof(double) * static_cast<std::size_t>(std::max<int64_t>(lx_size_, 1))));
         if (!lx_) return false;
@@ -1060,12 +1076,148 @@ uint64_t SupernodalLLT::update_entries_peak() const {
 
 uint64_t SupernodalLLT::factor_bytes() const {
     const auto bytes = [](const auto& v) {
-        return static_cast<uint64_t>(v.size()) * sizeof(v[0]);
+        return static_cast<uint64_t>(v.capacity()) * sizeof(v[0]);
     };
     return static_cast<uint64_t>(lx_size_) * sizeof(double) + bytes(inv_) + bytes(sfirst_) +
            bytes(rstart_) + bytes(rows_) + bytes(lstart_) + bytes(cstart_) + bytes(child_) +
            bytes(level_start_) + bytes(level_order_) + bytes(amap_start_) + bytes(amap_src_) +
            bytes(amap_dst_);
 }
+
+// Contact springs change at every iteration. A symbolic graph containing all
+// candidates connects large parts of the two bodies even when most springs
+// carry no stiffness. For the scalar LDLT backend rebuild the AMD graph from
+// the nonzero blocks. Each free node contributes three consecutive scalar
+// pivots. Process their updates together so the earlier columns of L are
+// read once, with one index per 3x3 block.
+bool solve_contact_ldlt(const Eigen::SparseMatrix<double>& A, const Eigen::VectorXd& rhs,
+                        Eigen::VectorXd& out) try {
+    using Block = Eigen::Matrix3d;
+    // Pad just the temporary row for vectorized products. The factor itself
+    // retains nine doubles per block.
+    using Panel = Eigen::Matrix<double, 4, 3>;
+    using View = Eigen::Map<const Block, 0, Eigen::OuterStride<>>;
+    if (!A.isCompressed() || A.rows() != A.cols() || rhs.size() != A.rows() ||
+        A.rows() == 0 || A.rows() % 3 != 0 || A.nonZeros() < A.rows() ||
+        A.nonZeros() >= std::numeric_limits<int>::max() || !rhs.allFinite())
+        return false;
+    const int n = static_cast<int>(A.cols() / 3);
+    const int* ap = A.outerIndexPtr();
+    const int* ai = A.innerIndexPtr();
+    const double* ax = A.valuePtr();
+    if (!columns_sorted(3 * n, ap, ai) || !has_triple_blocks(3 * n, ap, ai)) return false;
+
+    // Only read the lower triangle, just as in the original factorization.
+    std::vector<int> gp(n + 1), gi, position, diagonal(n);
+    for (int c = 0; c < n; ++c) {
+        const int j = 3 * c, stride = ap[j + 1] - ap[j];
+        if (ap[j + 2] - ap[j + 1] != stride || ap[j + 3] - ap[j + 2] != stride)
+            return false;
+        const int start = static_cast<int>(std::lower_bound(ai + ap[j], ai + ap[j + 1], j) - ai);
+        diagonal[c] = start;
+        for (int p = start + 3; p < ap[j + 1]; p += 3) {
+            if (ai[p] >= 3 * n) return false;
+            const View block(ax + p, Eigen::OuterStride<>(stride));
+            if ((block.array() == 0.0).all()) continue;
+            gi.push_back(ai[p] / 3);
+            position.push_back(p);
+        }
+        gp[c + 1] = static_cast<int>(gi.size());
+    }
+    const auto order = amd_order(n, gp, gi);
+    if (order.empty()) return false;
+    std::vector<int> inv(n), up, ui, parent, count;
+    for (int i = 0; i < n; ++i) inv[order[i]] = i;
+    renumbered_lists(n, gp, gi, inv, true, up, ui);
+    elimination_tree(n, up, ui, parent);
+    column_counts(n, up, ui, parent, count);
+
+    // Each input block belongs to the later of its two permuted rows.
+    struct Source {
+        int col, offset, stride;
+        bool transpose;
+    };
+    std::vector<std::vector<Source>> sources(n);
+    std::vector<int> start(n + 1);
+    for (int c = 0; c < n; ++c) {
+        const int stride = ap[3 * c + 1] - ap[3 * c];
+        const int a = inv[c];
+        for (int p = gp[c]; p < gp[c + 1]; ++p) {
+            const int b = inv[gi[p]];
+            sources[std::max(a, b)].push_back({std::min(a, b), position[p], stride, a > b});
+        }
+        if (count[c] - 1 > std::numeric_limits<int>::max() - start[c]) return false;
+        start[c + 1] = start[c] + (count[c] - 1);
+    }
+    std::vector<int> end = start, rows(start[n]), mark(n, -1), pattern;
+    std::vector<Block> L(start[n]), D(n);
+    std::vector<Panel> work(n, Panel::Zero());
+    Eigen::Matrix3Xd x(3, n);
+    for (int i = 0; i < n; ++i) {
+        const int c = 3 * order[i];
+        Block& d = D[i];
+        d = View(ax + diagonal[order[i]], Eigen::OuterStride<>(ap[c + 1] - ap[c]));
+        x.col(i) = rhs.segment<3>(c);
+        for (const auto& src : sources[i]) {
+            work[src.col].topRows<3>() = View(ax + src.offset, Eigen::OuterStride<>(src.stride));
+            if (src.transpose) work[src.col].topRows<3>().transposeInPlace();
+        }
+        // Same reach as column_counts(). Earlier pivots must be applied in
+        // elimination order, including fill not present in the input graph.
+        pattern.clear();
+        mark[i] = i;
+        for (int p = up[i]; p < up[i + 1]; ++p)
+            for (int k = ui[p]; mark[k] != i; k = parent[k]) {
+                mark[k] = i;
+                pattern.push_back(k);
+            }
+        std::sort(pattern.begin(), pattern.end());
+        for (const int k : pattern) {
+            // The diagonal blocks store unit-lower L below the diagonal
+            // and the reciprocals of D on it. z = L(i,k) * D(k).
+            Panel& z = work[k];
+            const Block& piv = D[k];
+            z.col(1) -= piv(1, 0) * z.col(0);
+            z.col(2) -= piv(2, 0) * z.col(0) + piv(2, 1) * z.col(1);
+            const int last = end[k]++;
+            L[last].noalias() = z.topRows<3>() * piv.diagonal().asDiagonal();
+            rows[last] = i;
+            d.noalias() -= z.topRows<3>() * L[last].transpose();
+            x.col(i).noalias() -= L[last] * x.col(k);
+            const Panel update = z;
+            for (int p = start[k]; p < last; ++p)
+                work[rows[p]].noalias() -= update * L[p].transpose();
+            z.setZero();
+        }
+        for (int k = 0; k < 3; ++k) {
+            const double pivot = d(k, k);
+            if (!(pivot > 0) || !std::isfinite(pivot)) return false;
+            d(k, k) = 1.0 / pivot;
+            for (int j = k + 1; j < 3; ++j) d(j, k) *= d(k, k);
+            for (int j = k + 1; j < 3; ++j)
+                for (int r = j; r < 3; ++r)
+                    d(r, j) -= d(r, k) * pivot * d(j, k);
+        }
+        d.triangularView<Eigen::UnitLower>().solveInPlace(x.col(i));
+    }
+    Eigen::VectorXd result(rhs.size());
+    for (int i = n - 1; i >= 0; --i) {
+        x.col(i).array() *= D[i].diagonal().array();
+        for (int p = start[i]; p < end[i]; ++p)
+            x.col(i).noalias() -= L[p].transpose() * x.col(rows[p]);
+        D[i].transpose().triangularView<Eigen::UnitUpper>().solveInPlace(x.col(i));
+        result.segment<3>(3 * order[i]) = x.col(i);
+    }
+    if (!result.allFinite()) return false;
+    const double residual = (A * result - rhs).stableNorm();
+    const double scale = rhs.stableNorm();
+    if (!std::isfinite(residual) || !std::isfinite(scale) || residual > 1e-8 * scale)
+        return false;
+    out.swap(result);
+    return true;
+} catch (const std::exception&) {
+    return false;
+}
+
 
 }  // namespace chudware::sim

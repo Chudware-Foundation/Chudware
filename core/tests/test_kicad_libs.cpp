@@ -253,6 +253,84 @@ TEST_CASE("project library tables override globals and derived symbols flatten")
     CHECK(global_base[0]["libid"] == "Demo:Base");
 }
 
+TEST_CASE("catalog entries span read buffers and keep their own geometry") {
+    namespace kicad = chudware::ecad::kicad;
+    namespace symlib = chudware::ecad::symlib;
+    TempDir temp;
+    Env config("XDG_CONFIG_HOME", (temp.path / "config").string());
+    Env appdata("APPDATA", (temp.path / "appdata").string());
+    Env home("HOME", (temp.path / "home").string());
+    Env templates("KICAD10_TEMPLATE_DIR", temp.path.string());
+    put(temp.path / "sym-lib-table", R"((sym_lib_table (lib (name Local) (uri "parts.kicad_sym"))))");
+    const auto file = temp.path / "parts.kicad_sym";
+
+    std::string source = "(kicad_symbol_lib (version 20241209)\r\n";
+    source.resize(65535, ' ');
+    const std::string base = std::string(R"PART((symbol "Basic"
+      (property "Reference" "U") (property "Description" "A \"quoted\" (pair)")
+      (property "ki_keywords" "extra needle")
+      (symbol "Basic_1_1" (pin input line (name "IN") (number "1"))
+        (text ")PART") + std::string(150000, 'x') + R"PART("))
+      (embedded_files (file (data |opaque ) (( " data|)))))PART";
+    put(file, source + base + R"(
+      (symbol "Derived" (extends "Basic") (property "Value" "beta"))
+      (symbol "Other" (power) (property "Description" "needle"))
+      (symbol "CycleA" (extends "CycleB"))
+      (symbol "CycleB" (extends "CycleA"))
+      (symbol "Unknown" (extends "Absent"))
+    ))");
+    const auto pinned = libs::symbol_libraries();
+    REQUIRE(pinned.size() == 1);
+    REQUIRE(pinned[0].symbols->size() == 3);
+    CHECK(pinned[0].symbols->at(0).description == "A \"quoted\" (pair)");
+    CHECK(pinned[0].symbols->at(1).pin_count == 1);
+    CHECK(pinned[0].symbols->at(2).power);
+    CHECK_FALSE(libs::symbol_sexpr("Local:CycleA"));
+    CHECK_FALSE(libs::symbol_sexpr("Local:Unknown"));
+    const auto raw = libs::symbol_sexpr("Local:Basic");
+    REQUIRE(raw.has_value());
+    CHECK(*raw == kicad::sexpr_parse(base));
+    const auto derived = libs::symbol_sexpr("Local:Derived");
+    REQUIRE(derived.has_value());
+    CHECK(count_tag(*derived, "text") == 1);
+    CHECK(count_tag(*derived, "pin") == 1);
+
+    const auto all = symlib::symbol_catalog();
+    std::size_t total = 0;
+    const auto first = symlib::symbol_catalog(1, &total);
+    REQUIRE(first.size() == 1);
+    CHECK(total == all.size());
+    CHECK(first[0] == all.at(0));
+    const auto matches = symlib::search_symbols("NEEDLE", 0);
+    const auto top = symlib::search_symbols("needle", 2);
+    REQUIRE(matches.at("count").get<int>() >= 3);
+    REQUIRE(top.at("count") == 2);
+    CHECK(top.at("symbols")[0] == matches.at("symbols")[0]);
+    CHECK(top.at("symbols")[1] == matches.at("symbols")[1]);
+
+    put(file, "(kicad_symbol_lib (symbol \"Truncated\")");
+    CHECK_FALSE(libs::symbol_sexpr("Local:Basic"));
+    CHECK_FALSE(libs::symbol_sexpr("Local:Truncated"));
+    put(file, "(kicad_symbol_lib (symbol \"Last\" (property \"Description\" \"new\")))");
+    REQUIRE(libs::symbol_sexpr("Local:Last").has_value());
+    CHECK(pinned[0].symbols->at(2).name == "Other");
+}
+
+TEST_CASE("library indexing validates skipped geometry and counts only lists") {
+    namespace kicad = chudware::ecad::kicad;
+    const auto data = kicad::library_metadata(R"FP((footprint "P" (descr "pad (pad) \"")
+        (embedded_files (data |(pad) (pin)|)) (pad "1") (group (pad "2"))))FP");
+    CHECK(data.pads == 2);
+    CHECK(count_tag(data.node, "pad") == 0);
+    for (const auto* bad : {"", ")", "(symbol S (pin)", "(symbol S) extra",
+                            "(symbol S (text \"oops))", "(footprint M (data |unclosed))"}) {
+        CHECK_THROWS_AS(kicad::library_metadata(bad), std::runtime_error);
+    }
+    const auto deep = std::string(129, '(') + std::string(129, ')');
+    CHECK_THROWS_AS(kicad::library_metadata(deep), std::runtime_error);
+    CHECK_THROWS_AS(kicad::sexpr_parse(deep), std::runtime_error);
+}
+
 TEST_CASE("parallel catalog reads keep project definitions and rank ties separate") {
     TempDir temp;
     const auto templates = temp.path / "templates";

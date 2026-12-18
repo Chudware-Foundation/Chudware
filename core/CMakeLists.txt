@@ -2755,8 +2755,12 @@ set_target_properties(test_fea_buckling PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME fea_buckling COMMAND test_fea_buckling)
 
-# Mixed-interface evidence/refusal regressions exercise the real study glue.
-target_link_libraries(test_fea_contact PRIVATE chudware_mesh)
+# The standalone contact solver also builds without OCCT or the mesher.
+# Exercise the full mixed-interface study whenever its implementation is built.
+if(TARGET chudware_mesh)
+  target_link_libraries(test_fea_contact PRIVATE chudware_mesh)
+  target_compile_definitions(test_fea_contact PRIVATE CHUDWARE_WITH_POLYMESH)
+endif()
 
 # Topology problem geometry, boundary validation and design-variable mappings.
 target_sources(chudware_sim PRIVATE

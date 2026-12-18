@@ -9,11 +9,12 @@
 //
 // Consumer (host loadDocMesh / render::loadAicmFile): map(uri) returns bytes valid
 // until unmap(). Private files use no-follow opens and read-only POSIX mappings;
-// desktop fallback paths use a normal disk read.
+// desktop fallback paths use a normal disk read. In the publishing process
+// large fallbacks can be mapped read-only. A live Windows file view defers
+// removal of that file until the view is unmapped.
 //
-// Same-process fast path: an in-process cache keeps the last publish so a same-
-// address-space consumer can parse without a second open/mmap. Cross-process consumers
-// open the published shm object or mesh file.
+// Same-process readers can pin the producer's immutable buffer while it is live.
+// Other readers open the published shm object or mesh file.
 //
 // Keys need only be unique within the publishing process (e.g. "docid_r12", "field_3").
 // Desktop shared objects/fallback names are scoped by process id. In a tenant cell,
@@ -24,6 +25,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -45,16 +47,43 @@ bool set_publication_root(const std::string& root, std::string& err);
 // file path, or empty on failure (never falls back outside the root). Desktop mode
 // returns aicm-shm://… or a temp-file path if shm creation failed.
 std::string publish(const std::string& key, const uint8_t* data, size_t n);
+// Publish one immutable packet assembled from consecutive ranges. Data
+// must remain valid until this function returns. No ranges are retained.
+struct ByteRange {
+    const uint8_t* data;
+    size_t size;
+};
+std::string publish_ranges(const std::string& key, const std::vector<ByteRange>& ranges,
+                           uint64_t mapping_budget);
+// Same-process readers pin live immutable producer storage directly. After
+// it expires, the OS mapping or file remains readable until release.
+// The publisher must never modify the vector through a mutable alias.
+// Identical packets may share one publication. The final release removes
+// it. Up to 256 mappings share the smaller of mapping_budget and 256 MiB.
+// Additional packets use the same file transport as an unavailable mapping.
+std::string publish_shared(const std::string& key,
+                           std::shared_ptr<const std::vector<uint8_t>> bytes,
+                           uint64_t mapping_budget = UINT64_MAX);
+// Study results can be reopened for the lifetime of the engine. Bound their
+// combined shared memory and handle use, keeping further results in files.
+// Identical plots reuse an existing publication after a byte comparison.
+std::string publish_study(const std::vector<uint8_t>& bytes, uint64_t mapping_budget);
 inline std::string publish(const std::string& key, const std::vector<uint8_t>& bytes) {
     return publish(key, bytes.data(), bytes.size());
 }
 
 // Map a handoff URI (or filesystem path) for reading. On success *data points at
-// *size bytes valid until unmap(). Returns false + sets err on failure.
+// *size bytes valid until unmap(), remapping, or destruction. Returns false
+// and sets err on failure.
 // In private-root mode only opaque mesh paths beneath that root are admitted,
 // opened without following symlinks, and mapped read-only (cached bytes stay pinned).
 // Desktop filesystem paths read into a heap buffer owned by the Mapping.
 struct Mapping {
+    Mapping() = default;
+    Mapping(const Mapping&) = delete;
+    Mapping& operator=(const Mapping&) = delete;
+    ~Mapping();
+
     const uint8_t* data = nullptr;
     size_t size = 0;
     // Platform private — do not touch.

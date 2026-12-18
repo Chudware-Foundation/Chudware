@@ -394,19 +394,17 @@ void sampler_main() {
             std::this_thread::sleep_for(std::chrono::microseconds(g_interval_us));
         }
 
-        HANDLE h = nullptr;
-        DWORD tid = 0;
+        int n = 0;
         {
+            // Pin the handle through ResumeThread. A short RPC can clear its
+            // target between the lookup and SuspendThread, leaving a closed
+            // (or recycled) handle and a thread we can no longer resume.
             std::lock_guard<std::mutex> lk(g_target_mtx);
-            h = g_target;
-            tid = g_target_tid;
+            if (!g_target || g_target_tid == GetCurrentThreadId()) continue;
+            if (SuspendThread(g_target) == static_cast<DWORD>(-1)) continue;
+            n = capture_locked(g_target, pcs, kMaxFrames);
+            ResumeThread(g_target);
         }
-        if (!h) continue;                          // no modeling op in flight -> idle
-        if (tid == GetCurrentThreadId()) continue;  // never sample the sampler
-
-        if (SuspendThread(h) == static_cast<DWORD>(-1)) continue;
-        int n = capture_locked(h, pcs, kMaxFrames);
-        ResumeThread(h);
         if (n <= 0) continue;
 
         aggregate_sample(reinterpret_cast<const uintptr_t*>(pcs), n);  // shared aggregation
@@ -942,13 +940,13 @@ void set_target() {
 #ifdef _WIN32
     if (!g_running.load()) return;
     std::lock_guard<std::mutex> lk(g_target_mtx);
+    if (!g_running.load()) return;  // stop() may have already drained the target
     DWORD me = GetCurrentThreadId();
     if (g_target_depth > 0 && g_target_tid == me) {
         g_target_depth++;  // nested modeling scope on the same thread
         return;
     }
-    // Modeling is serialized under the global doc lock, so a live target from another thread
-    // shouldn't exist; replace defensively if it does.
+    // Calls on different documents can overlap. The newest thread takes the slot.
     if (g_target) {
         CloseHandle(g_target);
         g_target = nullptr;
@@ -982,7 +980,7 @@ void set_target() {
 void clear_target() {
 #ifdef _WIN32
     std::lock_guard<std::mutex> lk(g_target_mtx);
-    if (g_target_depth > 0) {
+    if (g_target_depth > 0 && g_target_tid == GetCurrentThreadId()) {
         g_target_depth--;
         if (g_target_depth == 0) {
             if (g_target) {

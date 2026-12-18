@@ -2,6 +2,8 @@
 #include <doctest/doctest.h>
 
 #include "sim/topopt_elastic.h"
+#include "environment_test_support.h"
+#include "util/resource_governor.h"
 
 #include <cmath>
 #include <functional>
@@ -424,6 +426,68 @@ TEST_CASE("mass objective with a stress limit") {
             .value;
       },
       rho, s.gradient, {1, E / 4, E / 2, E - 2}, 1e-5);
+}
+
+TEST_CASE("large repeated stiffness solves reuse the pattern and reject a bad pivot") {
+  const int n = kSupernodalMinDofs + 2;
+  Eigen::SparseMatrix<double> a(n, n);
+  a.reserve(3 * n);
+  for (int j = 0; j < n; ++j) {
+    a.startVec(j);
+    if (j > 0)
+      a.insertBack(j - 1, j) = -1.0;
+    a.insertBack(j, j) = 4.0;
+    if (j + 1 < n)
+      a.insertBack(j + 1, j) = -1.0;
+  }
+  a.finalize();
+  SpdFactor f;
+  f.analyze(a);
+  Eigen::MatrixXd loads(n, 2), x;
+  loads.col(0).setOnes();
+  loads.col(1).setLinSpaced(-1.0, 2.0);
+  for (int i = 0; i < 2; ++i) {
+    a.coeffRef(3, 3) += 1;
+    f.factorize(a);
+    f.solve(loads, x);
+    CHECK((a * x - loads).norm() < 1e-12 * loads.norm());
+  }
+  CHECK(f.numeric_factorizations() == 2);
+  CHECK(std::string(f.label()).find("SupernodalLLT") != std::string::npos);
+  a.coeffRef(3, 3) = -1;
+  CHECK(code_of([&] { f.factorize(a); }) == "singular_system");
+  CHECK_FALSE(f.factorized());
+  CHECK(code_of([&] { f.solve(loads, x); }) == "singular_system");
+  a.coeffRef(3, 3) = 5;
+  f.analyze(a);
+  f.factorize(a);
+  f.solve(loads, x);
+  CHECK((a * x - loads).norm() < 1e-12 * loads.norm());
+}
+
+TEST_CASE("a structural iteration stops under pressure and can resume") {
+  using namespace chudware::governor;
+  AxialBar bar;
+  auto physics = make_structural_physics(prepare_problem(bar.mesh, bar.spec()));
+  const Eigen::VectorXd rho = Eigen::VectorXd::Ones(bar.mesh->element_count());
+  const double initial = physics->evaluate(rho, false, nullptr).objective;
+  {
+    const char *setting = std::getenv("CHUDWARE_GOVERNOR");
+    struct Restore {
+      HostMemoryProbe old;
+      std::string value;
+      bool present;
+      ~Restore() {
+        set_host_memory_probe(old);
+        chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR",
+                                              present ? value.c_str() : nullptr);
+      }
+    } restore{set_host_memory_probe(+[] { return HostMem{8ull << 30, 1ull << 20}; }),
+              setting ? setting : "", setting != nullptr};
+    chudware::test::setEnvironment("CHUDWARE_GOVERNOR", "1");
+    CHECK(code_of([&] { physics->evaluate(rho, false, nullptr); }) == "memory_low");
+  }
+  CHECK(physics->evaluate(rho, false, nullptr).objective == initial);
 }
 
 TEST_CASE("refusals, cancellation and factor reuse") {

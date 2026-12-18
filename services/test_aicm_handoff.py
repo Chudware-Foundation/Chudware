@@ -21,6 +21,29 @@ def _frame(payload: bytes, padding: bytes = b"") -> bytes:
     return len(payload).to_bytes(8, "little") + payload + padding
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows fallback file sharing")
+def test_closing_document_can_remove_file_during_read(tmp_path, monkeypatch):
+    path = tmp_path / "part-Δ.aicm"
+    payload = b"AICM\0" * 8200
+    path.write_bytes(payload)
+    original = handoff._open_windows_packet
+
+    def open_and_retire(name, flags):
+        fd = original(name, flags)
+        try:
+            path.unlink()
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    monkeypatch.setattr(handoff, "_open_windows_packet", open_and_retire)
+    assert handoff.read_handoff(str(path)) == payload
+    assert not path.exists()
+    with pytest.raises(FileNotFoundError):
+        handoff.read_handoff(str(path))
+
+
 @pytest.fixture
 def posix_object():
     if os.name != "posix":

@@ -2,6 +2,7 @@
 #include "util/resource_governor.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +20,9 @@
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #else
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -34,7 +38,7 @@ double env_f(const char* name, double fallback) {
     if (!e || !e[0]) return fallback;
     char* end = nullptr;
     const double v = std::strtod(e, &end);
-    return (end != e) ? v : fallback;
+    return end != e && std::isfinite(v) ? v : fallback;
 }
 
 bool disabled() {
@@ -43,6 +47,12 @@ bool disabled() {
 }
 
 double gb(uint64_t b) { return static_cast<double>(b) / static_cast<double>(kGB); }
+
+uint64_t gb_bytes(double value) {
+    const double bytes = std::max(0.0, value) * static_cast<double>(kGB);
+    return bytes >= static_cast<double>(UINT64_MAX) ? UINT64_MAX
+                                                   : static_cast<uint64_t>(bytes);
+}
 
 // Last decision line (admit / plan_for). Mutex so concurrent studies don't race
 // the string; the snapshot is observational only.
@@ -54,15 +64,18 @@ void store_report(std::string s) {
     g_last_report = std::move(s);
 }
 
-// CPU allotment before memory pressure: CHUDWARE_SIM_THREADS, else frac of hw.
+// CPU allotment before memory pressure: CHUDWARE_SIM_THREADS, else a fraction
+// of the CPUs actually available to this process.
 // Pure CPU budget — no GUI reserve here (callers / plan_for apply that).
 int cpu_allotment() {
     if (const char* e = std::getenv("CHUDWARE_SIM_THREADS")) {
-        const int v = std::atoi(e);
-        if (v > 0) return v;
+        char* end = nullptr;
+        errno = 0;
+        const long v = std::strtol(e, &end, 10);
+        if (!errno && *end == '\0' && v > 0 && v <= std::numeric_limits<int>::max())
+            return static_cast<int>(v);
     }
-    const unsigned hc = std::thread::hardware_concurrency();
-    const unsigned hw = hc ? hc : 4u;
+    const unsigned hw = available_cpus();
     const double frac = std::clamp(env_f("CHUDWARE_CPU_FRAC", 0.75), 0.05, 1.0);
     return std::max(1, static_cast<int>(static_cast<double>(hw) * frac + 1e-9));
 }
@@ -71,9 +84,7 @@ int cpu_allotment() {
 // Used both as the admit ceiling partner and as the hard reserve cap.
 uint64_t free_envelope(const HostMem& m) {
     if (m.avail == 0) return 0;
-    const uint64_t headroom =
-        static_cast<uint64_t>(std::max(0.0, env_f("CHUDWARE_HEADROOM_GB", 4.0)) *
-                              static_cast<double>(kGB));
+    const uint64_t headroom = gb_bytes(env_f("CHUDWARE_HEADROOM_GB", 4.0));
     return (m.avail > headroom) ? (m.avail - headroom) : 0;
 }
 
@@ -117,17 +128,15 @@ uint64_t cgroup_file_bytes(const std::string& path) {
     return out;
 }
 
-// One key out of a flat "<key> <bytes>" file (memory.stat); 0 when absent.
-uint64_t cgroup_stat_bytes(const std::string& path, const char* key) {
+// Read both counters from the same snapshot. File cache is reclaimable.
+uint64_t cgroup_working_bytes(const std::string& path) {
     uint64_t out = 0;
     if (FILE* f = std::fopen(path.c_str(), "r")) {
         char k[64] = {0};
         unsigned long long v = 0;
         while (std::fscanf(f, "%63s %llu", k, &v) == 2) {
-            if (std::strcmp(k, key) == 0) {
-                out = static_cast<uint64_t>(v);
-                break;
-            }
+            if (std::strcmp(k, "anon") == 0 || std::strcmp(k, "shmem") == 0)
+                out += std::min(UINT64_MAX - out, static_cast<uint64_t>(v));
         }
         std::fclose(f);
     }
@@ -203,10 +212,9 @@ CgroupMem cgroup_mem() {
     return out;
 }
 
-CgroupMem cgroup_files_mem() {
-#if defined(_WIN32) || defined(__APPLE__)
-    return {};
-#else
+#if !defined(_WIN32) && !defined(__APPLE__)
+template<class Visit>
+void visit_cgroups(const Visit& visit) {
     // CHUDWARE_CGROUP_ROOT replaces /sys/fs/cgroup AND the /proc/self/cgroup
     // lookup: the named directory is then treated as THE cgroup (leaf == root),
     // so the ancestor walk starts and ends there. Tests fake the control files
@@ -230,24 +238,38 @@ CgroupMem cgroup_files_mem() {
             }
             std::fclose(f);
         }
-        if (rel.empty() || rel[0] != '/') return {};
+        if (rel.empty() || rel[0] != '/') return;
     }
-    CgroupMem out;
-    uint64_t usage = 0;  // anon + shmem of the cgroup that owns the binding limit
     for (;;) {
-        const std::string dir = root + ((rel == "/") ? std::string() : rel);
-        uint64_t lim = cgroup_file_bytes(dir + "/memory.max");
-        const uint64_t high = cgroup_file_bytes(dir + "/memory.high");
-        if (high < lim) lim = high;  // both are UINT64_MAX when unset: stays inert
-        if (lim < out.limit) {
-            out.limit = lim;
-            const std::string stat = dir + "/memory.stat";
-            usage = cgroup_stat_bytes(stat, "anon") + cgroup_stat_bytes(stat, "shmem");
-        }
+        visit(rel == "/" ? root : root + rel);
         if (rel == "/") break;
         const std::size_t slash = rel.rfind('/');
         rel = (slash == 0) ? std::string("/") : rel.substr(0, slash);
     }
+}
+
+template<class Visit>
+void visit_memory_limits(const Visit& visit) {
+    visit_cgroups([&](const std::string& dir) {
+        const uint64_t limit = std::min(cgroup_file_bytes(dir + "/memory.max"),
+                                        cgroup_file_bytes(dir + "/memory.high"));
+        if (limit != UINT64_MAX) visit(limit, cgroup_working_bytes(dir + "/memory.stat"));
+    });
+}
+#endif
+
+CgroupMem cgroup_files_mem() {
+#if defined(_WIN32) || defined(__APPLE__)
+    return {};
+#else
+    CgroupMem out;
+    uint64_t usage = 0;  // anon + shmem of the cgroup that owns the binding limit
+    visit_memory_limits([&](uint64_t lim, uint64_t used) {
+        if (lim < out.limit) {
+            out.limit = lim;
+            usage = used;
+        }
+    });
     if (!out.capped()) return {};
     const uint64_t own = process_anon_rss_bytes();
     out.others = (usage > own) ? (usage - own) : 0;
@@ -279,7 +301,7 @@ BudgetCalc compute_budget(const HostMem& m) {
     out.binding = Term::Frac;
     const double cap_gb = env_f("CHUDWARE_MEM_CAP_GB", 0.0);
     if (cap_gb > 0.0) {
-        const uint64_t cap = static_cast<uint64_t>(cap_gb * static_cast<double>(kGB));
+        const uint64_t cap = gb_bytes(cap_gb);
         if (cap < out.bytes) {
             out.bytes = cap;
             out.binding = Term::Cap;
@@ -658,8 +680,9 @@ bool admit_fea(uint64_t n_elements, int nodes_per_element, int dof_per_node,
 bool low_memory_now() {
     if (disabled()) return false;
     // Inside a memory limit, low means close to it: less than an eighth of the limit
-    // (at least 256 MiB) left beyond what this process and the others hold. With an
-    // inherited limit alone the others' share is an assumption, so low means this
+    // (at least 256 MiB, at most a quarter of a small limit, so a tiny container can
+    // still run a small job) left beyond what this process and the others hold. With
+    // an inherited limit alone the others' share is an assumption, so low means this
     // process has used up the share a job may plan on.
     const CgroupMem cg = cgroup_mem();
     if (cg.capped()) {
@@ -667,15 +690,68 @@ bool low_memory_now() {
         const uint64_t own = process_anon_rss_bytes();
         const uint64_t left = claimable > own ? claimable - own : 0;
         const uint64_t reserve =
-            cg.measured ? std::max<uint64_t>(256ull << 20, cg.limit / 8) : 1;
+            cg.measured ? std::min(std::max<uint64_t>(256ull << 20, cg.limit / 8),
+                                   cg.limit / 4)
+                        : 1;
         if (left < reserve) return true;
     }
     const HostMem m = host_mem();
-    if (m.avail == 0) return false;  // unknowable: never trip
-    const uint64_t headroom =
-        static_cast<uint64_t>(std::max(0.0, env_f("CHUDWARE_HEADROOM_GB", 4.0)) *
-                              static_cast<double>(kGB));
-    return m.avail < std::max(kGB, headroom / 2);
+    const uint64_t headroom = gb_bytes(env_f("CHUDWARE_HEADROOM_GB", 4.0));
+    uint64_t threshold = std::max(kGB, headroom / 2);
+    // A fixed 2 GiB stop threshold trips permanently on a 2 GiB VM, even
+    // for tiny admitted jobs. Preserve explicit headroom and hard limits.
+    const char* configured = std::getenv("CHUDWARE_HEADROOM_GB");
+    if (m.total && (!configured || !configured[0]))
+        threshold = std::min(threshold, m.total / 4);
+    if (m.avail && m.avail < threshold) return true;
+#if defined(__linux__)
+    // A sibling can consume the remaining allowance in a parent slice while
+    // the host has ample free RAM. Include our own live pages here. A tiny
+    // container must still have room to run a small job.
+    bool pressure = false;
+    visit_memory_limits([&](uint64_t limit, uint64_t used) {
+        if (used >= limit || limit - used < std::min(threshold, limit / 4))
+            pressure = true;
+    });
+    return pressure;
+#else
+    return false;
+#endif
+}
+
+unsigned available_cpus() {
+    unsigned hw = std::thread::hardware_concurrency();
+    if (!hw) hw = 4;
+#if defined(_WIN32)
+    DWORD_PTR mask = 0, system = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &mask, &system) && mask) {
+        unsigned allowed = 0;
+        for (; mask; mask &= mask - 1) ++allowed;
+        hw = std::min(hw, allowed);
+    }
+#elif defined(__linux__)
+#if defined(CPU_COUNT)
+    cpu_set_t affinity;
+    if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0) {
+        const int allowed = CPU_COUNT(&affinity);
+        if (allowed > 0) hw = std::min(hw, static_cast<unsigned>(allowed));
+    }
+#endif
+    // cpu.max is a time quota in microseconds per period. A parent slice can
+    // impose a tighter limit even when the local controller says "max".
+    visit_cgroups([&](const std::string& dir) {
+        if (hw == 1) return;
+        if (FILE* f = std::fopen((dir + "/cpu.max").c_str(), "r")) {
+            unsigned long long quota, period;
+            if (std::fscanf(f, "%llu %llu", &quota, &period) == 2 && quota && period) {
+                const auto cpus = 1 + (quota - 1) / period;
+                if (cpus < hw) hw = static_cast<unsigned>(cpus);
+            }
+            std::fclose(f);
+        }
+    });
+#endif
+    return hw;
 }
 
 int solver_threads() {
@@ -722,7 +798,7 @@ Plan plan_for(uint64_t estimate_bytes, const char* what, int want_workers) {
     // Reservation: never past the budget, never past the headroom envelope when known.
     uint64_t reserve = estimate_bytes;
     if (reserve > p.budget) reserve = p.budget;
-    if (envelope > 0 && reserve > envelope) reserve = envelope;
+    if (m.avail && reserve > envelope) reserve = envelope;
     p.reserve_bytes = reserve;
 
     p.admitted = (estimate_bytes <= p.budget);
@@ -732,8 +808,9 @@ Plan plan_for(uint64_t estimate_bytes, const char* what, int want_workers) {
     // (no estimate, or tiny job) => full allotment — no artificial throttle.
     int workers = std::max(1, allot);
     double pressure = 0.0;
-    if (estimate_bytes > 0 && effective > 0) {
-        pressure = static_cast<double>(estimate_bytes) / static_cast<double>(effective);
+    if (estimate_bytes > 0) {
+        pressure = effective ? static_cast<double>(estimate_bytes) / static_cast<double>(effective)
+                             : 1.0;
         if (pressure <= 0.25) {
             workers = std::max(1, allot);  // ample: use every allotted core
         } else if (pressure >= 1.0) {

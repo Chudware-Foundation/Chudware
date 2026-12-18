@@ -69,8 +69,9 @@ void admit_elastic_memory(const Problem &, int factorizations,
 
 // ── Sparse SPD factor
 // ─────────────────────────────────────────────────────────────
-// CHOLMOD supernodal LLT when compiled in, else SimplicialLDLT(AMD); a CHOLMOD
-// refusal falls back to LDLT once. analyze() on the fixed pattern once;
+// CHOLMOD when compiled in, otherwise the in-tree supernodal LLT on larger
+// systems. Small systems without CHOLMOD and failed LLT factorizations use
+// SimplicialLDLT(AMD). analyze() on the fixed pattern once;
 // factorize() per numeric refill. Refuses "singular_system" when the matrix is
 // not positive definite.
 class SpdFactor {

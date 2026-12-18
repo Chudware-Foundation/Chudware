@@ -197,6 +197,38 @@ TEST_CASE("fixed-temperature slab: analytic temperature, flux and supports") {
   CHECK(sys.thermal_compliance(nullptr, nullptr) == 0.0);
 }
 
+TEST_CASE("a large thermal design reuses one pattern across density updates") {
+  const Box b = make_box(16, 11, 11, 1.25, 1.0, 1.0);
+  const auto mesh = build_tet_mesh(b.points, b.tets);
+  ThermalSpec t;
+  t.fixtures.push_back({"sink", nodes_where(b, [](double x, double, double) {
+                          return x == 0;
+                        }), 25.0});
+  t.loads.push_back(power_load("heater", nodes_where(b, [](double x, double, double) {
+                                  return x == 20.0;
+                                }), 10.0));
+  ProblemSpec spec;
+  spec.settings = parse_settings({{"physics", "thermal"}, {"volume_fraction", 0.8},
+                                  {"filter_radius_mm", 0.1}});
+  spec.material.k_w_mk = 200;
+  spec.thermal = t;
+  auto physics = make_thermal_physics(prepare_problem(mesh, spec));
+  const int count = mesh->element_count();
+  const Evaluation solid = physics->evaluate(Eigen::VectorXd::Ones(count), true, nullptr);
+  const auto &temperature = field(solid, "temperature");
+  const double rise_per_mm = 10.0e-3 / (200.0 * 121.0e-6);
+  for (int n = 0; n < mesh->node_count(); ++n)
+    CHECK(temperature.values[n] ==
+          doctest::Approx(298.15 + rise_per_mm * x_mm(*mesh, n)).epsilon(1e-10));
+  const auto lower = physics->evaluate(Eigen::VectorXd::Constant(count, 0.7), true, nullptr);
+  CHECK(lower.objective > solid.objective);
+  CHECK(lower.objective_gradient.allFinite());
+  CHECK(lower.evidence["solver"].get<std::string>().find("supernodal_llt") !=
+        std::string::npos);
+  CHECK(lower.evidence["symbolic_analyses"].get<int>() == 1);
+  CHECK(lower.evidence["numeric_factorizations"].get<int>() == 2);
+}
+
 TEST_CASE("Robin slab: convection film temperature and convected power") {
   Slab s;
   ThermalSpec t;

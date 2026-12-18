@@ -8,6 +8,7 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <limits>
 #include <map>
 #include <random>
 #include <utility>
@@ -19,6 +20,7 @@
 #include "sim/supernodal_llt.h"
 
 using chudware::sim::SupernodalLLT;
+using chudware::sim::solve_contact_ldlt;
 
 namespace {
 
@@ -93,6 +95,42 @@ double rel(const Eigen::VectorXd& a, const Eigen::VectorXd& b) {
 }
 
 }  // namespace
+
+TEST_CASE("contact LDLT follows the active graph while the stored pattern stays fixed") {
+    const SpMat full = tet10_box(4, 2, 2, 3, 37u);
+    const auto n = full.rows();
+    const Eigen::VectorXd rhs = Eigen::VectorXd::LinSpaced(n, -0.7, 1.7);
+    Eigen::VectorXd x;
+    for (int group : {1, 2, 7}) {
+        SpMat A = full;
+        // Split the matrix into SPD principal submatrices. Keep all the
+        // inactive coupling blocks, as the contact assembly does.
+        for (int j = 0; j < n; ++j)
+            for (SpMat::InnerIterator it(A, j); it; ++it)
+                if ((it.row() / 3) % group != (j / 3) % group) it.valueRef() = 0;
+        REQUIRE(A.nonZeros() == full.nonZeros());
+        REQUIRE(solve_contact_ldlt(A, rhs, x));
+        CHECK(rel(x, reference_solve(A, rhs)) < 1e-10);
+        CHECK(rel(A * x, rhs) < 1e-11);
+    }
+    REQUIRE(solve_contact_ldlt(full, Eigen::VectorXd::Zero(n), x));
+    CHECK(x.isZero(0));
+}
+
+TEST_CASE("contact LDLT leaves output unchanged when the general solver is needed") {
+    SpMat A = tet10_box(1, 1, 1, 3, 17u);
+    const Eigen::VectorXd b = Eigen::VectorXd::Ones(A.rows());
+    Eigen::VectorXd x = Eigen::VectorXd::Constant(1, 42);
+    SUBCASE("incomplete node blocks") { A.setIdentity(); }
+    SUBCASE("uncompressed") { A.uncompress(); }
+    SUBCASE("wrong size") { A.resize(3, 3); }
+    SUBCASE("non-positive pivot") { A.coeffRef(0, 0) = -1; }
+    SUBCASE("non-finite") { A.coeffRef(1, 1) = std::numeric_limits<double>::infinity(); }
+    SUBCASE("full residual catches asymmetric input") { A.coeffRef(0, 1) += 1000; }
+    CHECK_FALSE(solve_contact_ldlt(A, b, x));
+    REQUIRE(x.size() == 1);
+    CHECK(x[0] == 42);
+}
 
 TEST_CASE("matches LDLT on node-blocked (3 DOF/node) and scalar finite-element patterns") {
     for (int b : {1, 3}) {
