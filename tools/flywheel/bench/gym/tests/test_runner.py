@@ -8,6 +8,7 @@ a real mission INTAKE.
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -270,7 +271,10 @@ def test_unknown_challenge_is_rejected(tmp_path, monkeypatch):
 def test_core_probe_uses_canonical_occt_build_candidate(tmp_path, monkeypatch):
     from services.mcp import core_bridge
 
-    lib = tmp_path / "core" / "build-occt-linux" / "bin" / "libchudware.so"
+    # The full-engine build directory the resolver names first on this platform.
+    build = (tmp_path / "build" / "windows-occt" if sys.platform == "win32"
+             else tmp_path / "core" / "build-occt-linux")
+    lib = build / "bin" / core_bridge._lib_name()
     lib.parent.mkdir(parents=True)
     lib.write_bytes(b"fixture")
     monkeypatch.delenv("CHUDWARE_LIBCHUDWARE", raising=False)
