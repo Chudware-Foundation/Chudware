@@ -298,6 +298,163 @@ TEST_CASE("appearance regions round-trip without changing topology or body fallb
     CHECK(chunk_named(bytes, "BODY") == chunk_named(aicm::write_aicm({body}), "BODY"));
 }
 
+// One AICM stream from pre-encoded chunks (the header counts top-level chunks only).
+std::vector<uint8_t> stream_of(const std::vector<std::vector<uint8_t>>& chunks) {
+    std::vector<uint8_t> bytes{'A', 'I', 'C', 'M', 1, 0, 0, 0, 0, 0, 0, 0};
+    set_le(bytes, 8, chunks.size(), 4);
+    for (const auto& chunk : chunks) bytes.insert(bytes.end(), chunk.begin(), chunk.end());
+    return bytes;
+}
+
+TEST_CASE("an instance is the prototype placed by its transform") {
+    const auto mesh = region_body();
+    // Quarter turn about Z, then a translation.
+    const double m[12] = {0, -1, 0, 10, 1, 0, 0, 20, 0, 0, 1, 30};
+    const double identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    const float red[3] = {0.9f, 0.1f, 0.2f}, blue[3] = {0.1f, 0.2f, 0.9f};
+    const auto bytes = stream_of({
+        aicm::prototype_chunk(5, mesh),
+        aicm::instance_chunk(11, "A", red, 0.25f, 0.75f, 5, identity),
+        aicm::instance_chunk(12, "B", blue, 1.0f, 0.5f, 5, m),
+        aicm::appearance_chunk(12, mesh.appearance_regions),
+    });
+    render::DocMesh doc;
+    std::string err;
+    REQUIRE_MESSAGE(render::parseAicm(bytes.data(), bytes.size(), doc, err), err);
+    REQUIRE(doc.bodies.size() == 2);  // the prototype is not a body
+
+    // Placed at identity, an instance is byte-for-byte the body the flat writer emits.
+    auto flat_body = mesh;
+    flat_body.body_id = 11;
+    flat_body.name = "A";
+    std::copy(red, red + 3, flat_body.color);
+    flat_body.metallic = 0.25f;
+    flat_body.roughness = 0.75f;
+    flat_body.appearance_regions.clear();
+    const auto flat_bytes = aicm::write_aicm({flat_body});
+    render::DocMesh flat;
+    REQUIRE(render::parseAicm(flat_bytes.data(), flat_bytes.size(), flat, err));
+    const auto& a = doc.bodies[0];
+    const auto& f = flat.bodies[0];
+    CHECK(a.body_id == 11);
+    CHECK(a.name == "A");
+    CHECK(a.pos == f.pos);
+    CHECK(a.nrm == f.nrm);
+    CHECK(a.idx == f.idx);
+    CHECK(a.edge_pts == f.edge_pts);
+    CHECK(a.faces.size() == f.faces.size());
+    CHECK(a.edges.size() == f.edges.size());
+    CHECK(a.brep_verts.size() == f.brep_verts.size());
+    CHECK(a.color[0] == red[0]);
+    CHECK(a.metallic == 0.25f);
+    CHECK(a.roughness == 0.75f);
+    CHECK(a.appearance_regions.empty());
+    CHECK(a.shadedMesh.positions == f.shadedMesh.positions);
+    CHECK(a.edgeLines == f.edgeLines);
+
+    const auto& b = doc.bodies[1];
+    CHECK(b.body_id == 12);
+    CHECK(b.name == "B");
+    CHECK(b.color[2] == blue[2]);
+    CHECK(b.appearance_regions.size() == mesh.appearance_regions.size());
+    REQUIRE(b.pos.size() == f.pos.size());
+    for (size_t i = 0; i + 2 < b.pos.size(); i += 3) {
+        CHECK(b.pos[i] == doctest::Approx(-f.pos[i + 1] + 10));
+        CHECK(b.pos[i + 1] == doctest::Approx(f.pos[i] + 20));
+        CHECK(b.pos[i + 2] == doctest::Approx(f.pos[i + 2] + 30));
+        CHECK(b.nrm[i] == doctest::Approx(-f.nrm[i + 1]));
+        CHECK(b.nrm[i + 1] == doctest::Approx(f.nrm[i]));
+        CHECK(b.nrm[i + 2] == doctest::Approx(f.nrm[i + 2]));
+    }
+    REQUIRE(b.brep_verts.size() == f.brep_verts.size());
+    for (size_t i = 0; i < b.brep_verts.size(); ++i) {
+        CHECK(b.brep_verts[i].vertex_id == f.brep_verts[i].vertex_id);
+        CHECK(b.brep_verts[i].xyz[0] == doctest::Approx(-f.brep_verts[i].xyz[1] + 10));
+    }
+    CHECK(b.idx == f.idx);  // winding and face ranges are the prototype's
+    // Picking ids are derived per instance from its own body id.
+    CHECK(a.faceIds != b.faceIds);
+}
+
+TEST_CASE("instanced and ordinary bodies mix in chunk order") {
+    const auto mesh = tiny_body();
+    const double identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    const float grey[3] = {0.5f, 0.5f, 0.5f};
+    auto plain = tiny_body();
+    plain.body_id = 2;
+    const auto plain_bytes = aicm::write_aicm({plain});
+    std::vector<std::vector<uint8_t>> chunks{
+        aicm::prototype_chunk(1, mesh), aicm::instance_chunk(1, "first", grey, 0, 0.5f, 1, identity)};
+    for (const char* name : {"BODY", "FACE", "EDGE", "VERT"})
+        chunks.push_back(chunk_named(plain_bytes, name));
+    chunks.push_back(aicm::instance_chunk(3, "third", grey, 0, 0.5f, 1, identity));
+    const auto bytes = stream_of(chunks);
+    render::DocMesh doc;
+    std::string err;
+    REQUIRE_MESSAGE(render::parseAicm(bytes.data(), bytes.size(), doc, err), err);
+    REQUIRE(doc.bodies.size() == 3);
+    CHECK(doc.bodies[0].body_id == 1);
+    CHECK(doc.bodies[1].body_id == 2);
+    CHECK(doc.bodies[2].body_id == 3);
+    CHECK(doc.bodies[1].faces.size() == plain.faces.size());
+}
+
+TEST_CASE("malformed instanced streams are refused") {
+    const auto mesh = tiny_body();
+    const double identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    const float grey[3] = {0.5f, 0.5f, 0.5f};
+    const auto proto = aicm::prototype_chunk(1, mesh);
+    const auto inst = aicm::instance_chunk(1, "x", grey, 0, 0.5f, 1, identity);
+    render::DocMesh doc;
+    std::string err;
+    auto refused = [&](const std::vector<uint8_t>& bytes) {
+        const bool ok = render::parseAicm(bytes.data(), bytes.size(), doc, err);
+        return !ok && !err.empty() && doc.empty();
+    };
+    REQUIRE(render::parseAicm(stream_of({proto, inst}).data(), stream_of({proto, inst}).size(),
+                              doc, err));
+
+    CHECK(refused(stream_of({inst})));                  // no prototype yet
+    CHECK(refused(stream_of({inst, proto})));           // prototype after its instance
+    CHECK(refused(stream_of({proto, proto, inst})));    // duplicate prototype id
+    CHECK(refused(stream_of({proto, aicm::instance_chunk(1, "x", grey, 0, 0.5f, 2, identity)})));
+
+    double bad[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    bad[3] = std::numeric_limits<double>::infinity();
+    CHECK(refused(stream_of({proto, aicm::instance_chunk(1, "x", grey, 0, 0.5f, 1, bad)})));
+
+    auto short_inst = inst;                              // truncated transform
+    short_inst.resize(short_inst.size() - 8);
+    set_le(short_inst, 4, short_inst.size() - 12, 8);
+    CHECK(refused(stream_of({proto, short_inst})));
+
+    auto long_inst = inst;                               // trailing bytes
+    long_inst.push_back(0);
+    set_le(long_inst, 4, long_inst.size() - 12, 8);
+    CHECK(refused(stream_of({proto, long_inst})));
+
+    // A prototype must nest exactly BODY, FACE, EDGE, VERT.
+    auto nested_prot = proto;                            // its BODY replaced by a PROT
+    std::memcpy(nested_prot.data() + 16, "PROT", 4);
+    CHECK(refused(stream_of({nested_prot, inst})));
+    auto short_prot = proto;                             // payload ends inside the mesh
+    short_prot.resize(short_prot.size() - 4);
+    set_le(short_prot, 4, short_prot.size() - 12, 8);
+    CHECK(refused(stream_of({short_prot, inst})));
+    auto padded_prot = proto;                            // bytes after the VERT chunk
+    padded_prot.resize(padded_prot.size() + 4);
+    set_le(padded_prot, 4, padded_prot.size() - 12, 8);
+    CHECK(refused(stream_of({padded_prot, inst})));
+
+    // FACE/EDGE/VERT cannot bind to an instance.
+    std::vector<uint8_t> face(proto.begin() + 16, proto.end());
+    const auto face_at = static_cast<size_t>(12 + read_le(face, 4, 8));
+    const auto face_len = static_cast<size_t>(12 + read_le(face, face_at + 4, 8));
+    std::vector<uint8_t> face_chunk(face.begin() + face_at, face.begin() + face_at + face_len);
+    REQUIRE(std::memcmp(face_chunk.data(), "FACE", 4) == 0);
+    CHECK(refused(stream_of({proto, inst, face_chunk})));
+}
+
 TEST_CASE("appearance chunks bind by body ID independent of chunk order") {
     auto body = region_body();
     body.appearance_regions.erase(body.appearance_regions.begin()); // partial coverage is valid

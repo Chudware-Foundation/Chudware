@@ -715,13 +715,62 @@ def read_aicm(data: bytes) -> dict:
 
     # Current body index for chunks that bind to the preceding BODY
     current_body: Optional[dict] = None
+    # PROT meshes by prototype id (contracts/mesh_format.md §6). A PROT payload nests its
+    # mesh's BODY/FACE/EDGE/VERT chunks, read by this same loop; each INST places a copy.
+    prototypes: dict[int, dict] = {}
+    prototype_id: Optional[int] = None
+    prototype_chunks = 0
+    chunks_left = chunk_count
 
-    for _ in range(chunk_count):
+    while chunks_left > 0:
+        chunks_left -= 1
         fourcc = _read(4)
         payload_len = _u64()
         payload_start = offset
 
-        if fourcc == b"BODY":
+        if fourcc == b"PROT":
+            prototype_id = _u32()
+            prototype_chunks = 4
+            chunks_left += 4
+            current_body = None
+            continue
+
+        if fourcc == b"INST":
+            body_id = _u32()
+            name = _read_str()
+            color = struct.unpack_from("<3f", _read(12))
+            metallic = _f32()
+            roughness = _f32()
+            source = prototypes[_u32()]
+            m = np.frombuffer(_read(96), dtype="<f8").reshape(3, 4)
+            rot, shift = m[:, :3], m[:, 3]
+
+            def _place(points: np.ndarray) -> np.ndarray:
+                return (points.astype(np.float64) @ rot.T + shift).astype(np.float32)
+
+            current_body = None
+            result["bodies"].append(
+                {
+                    **source,
+                    "body_id": body_id,
+                    "name": name,
+                    "color": color,
+                    "metallic": metallic,
+                    "roughness": roughness,
+                    "pos": _place(source["pos"]),
+                    "nrm": (source["nrm"].astype(np.float64) @ rot.T).astype(np.float32),
+                    "edge_pts": _place(source["edge_pts"]),
+                    "verts": [
+                        {
+                            "vertex_id": v["vertex_id"],
+                            "xyz": tuple(_place(np.asarray([v["xyz"]], dtype=np.float32))[0].tolist()),
+                        }
+                        for v in source["verts"]
+                    ],
+                }
+            )
+
+        elif fourcc == b"BODY":
             body_id = _u32()
             name = _read_str()
             color = struct.unpack_from("<3f", _read(12))
@@ -752,7 +801,10 @@ def read_aicm(data: bytes) -> dict:
                 "edge_pts": np.zeros((0, 3), dtype=np.float32),
                 "verts": [],
             }
-            result["bodies"].append(current_body)
+            if prototype_chunks:
+                prototypes[prototype_id] = current_body
+            else:
+                result["bodies"].append(current_body)
 
         elif fourcc == b"FACE":
             n_faces = _u32()
@@ -858,5 +910,9 @@ def read_aicm(data: bytes) -> dict:
         if drift != 0:
             # Should not happen; clamp to prevent cascade errors
             offset = payload_start + payload_len
+        if prototype_chunks:
+            prototype_chunks -= 1
+            if not prototype_chunks:
+                current_body = None
 
     return result

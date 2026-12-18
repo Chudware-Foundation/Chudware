@@ -287,8 +287,9 @@ struct AssemblyDisplay {
     json bodies;
 };
 
-// Byte ranges in asm_display.path. An unchanged component can reuse its exact
-// world-space AICM chunks without re-transforming or re-encoding its mesh.
+// What the last display wrote for one component. A rigidly placed component keeps its
+// local mesh (written once as a prototype and placed per instance); any other keeps the
+// byte range of its world-space chunks in asm_display.path, reused while it is unchanged.
 struct AssemblyDisplayChunk {
     AsmBodyOut body;
     gp_Trsf world;
@@ -8791,8 +8792,10 @@ std::map<std::string, Eigen::Vector3d> session_explode_offsets(Session& s) {
     return offsets;
 }
 
-// Tessellate each component (world-placed + optional explode offset) as one AICM body
-// and write the AICM (port of session.py::_write_aicm_assembly). Returns (path, bodies-meta).
+// Write the assembly's AICM: each distinct component mesh once, in its own frame, as a
+// prototype, and one instance record per rigidly placed component (world placement +
+// optional explode offset; contracts/mesh_format.md §6). A scaled or mirrored component is
+// tessellated in place as an ordinary body. Returns (path, bodies-meta).
 // `blob_out` (optional) receives the raw AICM bytes so doc_save can persist them as the
 // assembly's cache.aicm without re-tessellating.
 std::pair<std::string, json> write_aicm_assembly(Session& s,
@@ -8812,7 +8815,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
     }
     json bodies_meta = json::array();
     // Cache only byte ranges into the previous handoff, not a second copy of
-    // every mesh. The complete flat AICM must still be copied for publication.
+    // every mesh.
     struct PreviousMapping {
         chudware::aicm_handoff::Mapping value;
         ~PreviousMapping() { chudware::aicm_handoff::unmap(value); }
@@ -8824,6 +8827,13 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
     std::vector<uint8_t> blob{'A', 'I', 'C', 'M', 1, 0, 0, 0, 0, 0, 0, 0};
     if (previous.value.size > blob.size()) blob.reserve(previous.value.size);
     std::uint32_t chunk_count = 0;
+    auto count_chunks = [&](std::uint32_t n) {
+        if (chunk_count > std::numeric_limits<std::uint32_t>::max() - n)
+            throw OpError("io_error", "too many assembly AICM chunks");
+        chunk_count += n;
+    };
+    // Prototype id of each local mesh already written to `blob`.
+    std::map<const aicm::AicmBody*, std::uint32_t> prototypes;
     std::map<std::string, AssemblyDisplayChunk> next_chunks;
     const std::map<std::string, Eigen::Vector3d> offsets = session_explode_offsets(s);
     const AssemblyResult* ares = s.asm_result.get();
@@ -9084,10 +9094,6 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
             // live on shape_local and must be restored before the outer placement.
             const gp_Trsf t = placed_world_trsf(body, off) *
                               body.shape_local.Location().Transformation();
-            const std::uint32_t body_chunks = body.appearance_regions.empty() ? 4u : 5u;
-            if (chunk_count > std::numeric_limits<std::uint32_t>::max() - body_chunks)
-                throw OpError("io_error", "too many assembly AICM chunks");
-            chunk_count += body_chunks;
             bodies_meta.push_back({{"body_id", body.body_id}, {"name", body.name},
                                    {"color", {body.color[0], body.color[1], body.color[2]}},
                                    {"component", body.component_id},
@@ -9095,20 +9101,9 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                                    {"metallic", body.metallic}, {"roughness", body.roughness}});
             const std::size_t start = blob.size();
             const auto cached = s.asm_display_chunks.find(body.component_id);
-            if (previous.value.data && cached != s.asm_display_chunks.end() &&
-                cached->second.offset <= previous.value.size &&
-                cached->second.size <= previous.value.size - cached->second.offset &&
-                assembly_display_chunk_matches(cached->second, body, t, s.display_quality)) {
-                const uint8_t* first = previous.value.data + cached->second.offset;
-                blob.insert(blob.end(), first, first + cached->second.size);
-                next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
-                    body, t, s.display_quality, start, cached->second.size, cached->second.local_mesh});
-                continue;
-            }
             const bool rigid = std::abs(t.ScaleFactor() - 1.0) < 1e-12 && !t.IsNegative();
-            aicm::AicmBody bt;
-            std::shared_ptr<const aicm::AicmBody> local_mesh;
             if (rigid) {
+                std::shared_ptr<const aicm::AicmBody> local_mesh;
                 if (cached != s.asm_display_chunks.end() &&
                     cached->second.quality == s.display_quality &&
                     cached->second.body.shape_local.IsPartner(body.shape_local) &&
@@ -9118,21 +9113,49 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                     const auto pre = prefetched.find(&body);
                     local_mesh = pre != prefetched.end() ? pre->second : local_mesh_of(body);
                 }
-                bt = *local_mesh;  // COW buffers — O(1) until the transform detaches
-                bt.body_id = static_cast<uint32_t>(body.body_id);
-                bt.name = body.name;
-                bt.color[0] = color[0]; bt.color[1] = color[1]; bt.color[2] = color[2];
-                bt.metallic = body.metallic;
-                bt.roughness = body.roughness;
-                if (t.Form() != gp_Identity) ::geom::transform_body_rigid(bt, t);
-            } else {
-                TopoDS_Shape world = placed_world_shape(body, off);
-                const ::geom::DisplayDeflections d =
-                    ::geom::display_deflections(s.display_quality, world);
-                bt = ::geom::tessellate_body(world, static_cast<uint32_t>(body.body_id),
-                                             body.name, color, d.lin, d.ang,
-                                             body.metallic, body.roughness);
+                const auto proto = prototypes.emplace(
+                    local_mesh.get(), static_cast<std::uint32_t>(prototypes.size() + 1));
+                if (proto.second) {
+                    count_chunks(1);
+                    const std::vector<uint8_t> chunk =
+                        aicm::prototype_chunk(proto.first->second, *local_mesh);
+                    blob.insert(blob.end(), chunk.begin(), chunk.end());
+                }
+                double m[12];
+                for (int row = 0; row < 3; ++row)
+                    for (int col = 0; col < 4; ++col) m[row * 4 + col] = t.Value(row + 1, col + 1);
+                count_chunks(body.appearance_regions.empty() ? 1u : 2u);
+                std::vector<uint8_t> chunk = aicm::instance_chunk(
+                    static_cast<uint32_t>(body.body_id), body.name, color, body.metallic,
+                    body.roughness, proto.first->second, m);
+                blob.insert(blob.end(), chunk.begin(), chunk.end());
+                if (!body.appearance_regions.empty()) {
+                    chunk = aicm::appearance_chunk(static_cast<uint32_t>(body.body_id),
+                                                   body.appearance_regions);
+                    blob.insert(blob.end(), chunk.begin(), chunk.end());
+                }
+                next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
+                    body, t, s.display_quality, 0, 0, std::move(local_mesh)});
+                continue;
             }
+            count_chunks(body.appearance_regions.empty() ? 4u : 5u);
+            if (previous.value.data && cached != s.asm_display_chunks.end() &&
+                cached->second.size &&
+                cached->second.offset <= previous.value.size &&
+                cached->second.size <= previous.value.size - cached->second.offset &&
+                assembly_display_chunk_matches(cached->second, body, t, s.display_quality)) {
+                const uint8_t* first = previous.value.data + cached->second.offset;
+                blob.insert(blob.end(), first, first + cached->second.size);
+                next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
+                    body, t, s.display_quality, start, cached->second.size, nullptr});
+                continue;
+            }
+            TopoDS_Shape world = placed_world_shape(body, off);
+            const ::geom::DisplayDeflections d =
+                ::geom::display_deflections(s.display_quality, world);
+            aicm::AicmBody bt = ::geom::tessellate_body(
+                world, static_cast<uint32_t>(body.body_id), body.name, color, d.lin, d.ang,
+                body.metallic, body.roughness);
             bt.appearance_regions = body.appearance_regions;
             std::vector<aicm::AicmBody> one;
             one.push_back(std::move(bt));
@@ -9140,7 +9163,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
             // The 12-byte header belongs to the assembled stream, not a body.
             blob.insert(blob.end(), encoded.begin() + 12, encoded.end());
             next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
-                body, t, s.display_quality, start, blob.size() - start, std::move(local_mesh)});
+                body, t, s.display_quality, start, blob.size() - start, nullptr});
         }
     }
     for (int i = 0; i < 4; ++i)
@@ -24793,11 +24816,12 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 cache_diag["skipped_reason"] = "component_failed";
                 cache_diag["failed_components"] = failed;
             } else {
-                // geometry.step for an assembly is the FLATTENED placed set: each component
-                // body in world coordinates, exactly as gather_export_shapes feeds every
-                // other writer (an assembly doc has no features of its own).
-                std::string geometry_step =
-                    stepplus_geometry_step_bytes(gather_export_shapes(s, nullptr, refresh_assembly));
+                // geometry.step for an assembly is the placed set: each component body in
+                // world coordinates, exactly as gather_export_shapes feeds every other
+                // writer (an assembly doc has no features of its own). A body placed more
+                // than once is written once and placed per occurrence.
+                std::string geometry_step = stepplus_geometry_step_bytes(
+                    gather_export_shapes(s, nullptr, refresh_assembly), /*share_placed=*/true);
                 if (!geometry_step.empty())
                     s.extra_entries["geometry.step"] = std::move(geometry_step);
                 std::vector<uint8_t> blob;
@@ -24814,7 +24838,10 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                {"doc_hash", persisted_doc_hash ? *persisted_doc_hash
                                                                : stepplus_doc_hash(saved_doc)},
                                {"solved", true},
-                               {"assembly_appearance", 1},
+                               // 2: cache.aicm places shared part meshes with PROT/INST
+                               // (contracts/mesh_format.md §6). An engine that only knows
+                               // 1 rebuilds instead of showing a display without them.
+                               {"assembly_appearance", 2},
                                {"display_quality",
                                 ::geom::display_quality_name(s.display_quality)},
                                {"components", rebase_assembly_fingerprints(
@@ -26503,7 +26530,8 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                     !header["response"].is_object())
                     miss_reason = "decode_error";
                 else if (!stepplus_cache_engine_matches(header.value("engine", std::string())) ||
-                         header.value("assembly_appearance", 0) != 1)
+                         (header.value("assembly_appearance", 0) != 1 &&
+                          header.value("assembly_appearance", 0) != 2))
                     miss_reason = "engine_key";
                 else if (header.value("doc_hash", std::string()) != persisted_assembly_hash)
                     miss_reason = "doc_hash";
