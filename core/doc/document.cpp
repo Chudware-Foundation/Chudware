@@ -3513,6 +3513,14 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         return ref.is_object() && (ref.value("kind", "") == "edge" ||
                                    chudware::doc::is_geom_query(ref));
     };
+    // A written owner_feature on a picked edge names the body to search, and the body is
+    // chosen from it before the query runs; the query itself must not carry it again.
+    auto on_owner_body = [](const json& ref, const std::string& owner) {
+        if (owner.empty() || !chudware::doc::is_geom_query(ref)) return ref;
+        json q = ref;
+        q.erase("owner_feature");
+        return q;
+    };
     auto sweep_wire = [&](const json& ref, const char* slot, const gp_Pnt& center) -> TopoDS_Wire {
         std::string owner = selector_owner_id(ref);
         if (edge_ref(ref)) {
@@ -3523,7 +3531,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             }
             const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot)
                                                     : require_solid(results, owner, slot);
-            TopoDS_Edge edge = resolve_edge_on(body, ref, slot, true);
+            TopoDS_Edge edge = resolve_edge_on(body, on_owner_body(ref, owner), slot, true);
             if (BRep_Tool::Degenerated(edge))
                 throw std::runtime_error(std::string(slot) + ": degenerate edge");
             // The same edge may be visited in either direction depending on the
@@ -3584,7 +3592,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         }
         const TopoDS_Shape& body = owner.empty() ? last_body_shape(slot)
                                                 : require_solid(results, owner, slot);
-        TopoDS_Edge e = resolve_edge_on(body, ref, slot, true);
+        TopoDS_Edge e = resolve_edge_on(body, on_owner_body(ref, owner), slot, true);
         if (BRep_Tool::Degenerated(e))
             throw std::runtime_error(std::string(slot) + ": degenerate edge");
         if (support) {
