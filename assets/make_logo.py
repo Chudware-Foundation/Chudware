@@ -347,8 +347,6 @@ def _mark_panel(w, h, mark_r, mark_y, text_y=None, text_h=0.0):
     fall = (y / max(1, h - 1))[..., None]
     glow = 1 / (1 + np.exp((np.hypot(x - w / 2, y - cy) / r - 1.2) * 4))
     rgb = np.array(TILE_TOP) * (1 - fall) + np.array(TILE_BOT) * fall + glow[..., None] * np.array(GLOW)
-    if max(w, h) > 1000:  # so dark a gradient shows bands at these sizes unless it is dithered
-        rgb += np.random.default_rng(0).uniform(0, 1, (h, w, 1))
     img = Image.fromarray(rgb.clip(0, 255).astype(np.uint8)).convert("RGBA")
     box = math.ceil(r * 1.2) * 2
     ss = _ss_for(box)
@@ -359,6 +357,16 @@ def _mark_panel(w, h, mark_r, mark_y, text_y=None, text_h=0.0):
         font = ImageFont.truetype(str(FONT_BOLD), round(h * text_h))
         ImageDraw.Draw(img).text((w / 2, h * text_y), "Chudware", font=font, fill=WHITE, anchor="mm")
     return img
+
+
+def _large_png(img):
+    """So dark a gradient shows bands past ~1000 px unless it is dithered. A 256-colour
+    palette with error diffusion does that and stays small: random noise left the 1240 px
+    Store tile at 780 KB, past the Store's 200 KB per-image guideline (now about 75 KB)."""
+    img = img.convert("RGB")
+    if max(img.size) <= 1000:
+        return img
+    return img.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG)
 
 
 def make_wide_tile(w, h):
@@ -400,15 +408,15 @@ def make_store_assets(out_dir):
                 img = _mark_panel(size(w), size(h), 0.34, 0.5)
             else:  # Windows prints the app name over the bottom of these two
                 img = _mark_panel(size(w), size(h), 0.28, 0.45)
-            save(img.convert("RGB"), f"{name}.scale-{scale}")
+            save(_large_png(img), f"{name}.scale-{scale}")
 
 
 def make_store_listing(out_dir):
     """Logo images for the Store page (Partner Center > Store logos, Store display images).
     The Store may print over the bottom third of the poster and box art, so it stays empty."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    _mark_panel(1440, 2160, 0.33, 0.29, 0.56, 0.087).convert("RGB").save(out_dir / "poster-1440x2160.png")
-    _mark_panel(2160, 2160, 0.215, 0.30, 0.57, 0.105).convert("RGB").save(out_dir / "box-2160x2160.png")
+    _large_png(_mark_panel(1440, 2160, 0.33, 0.29, 0.56, 0.087)).save(out_dir / "poster-1440x2160.png")
+    _large_png(_mark_panel(2160, 2160, 0.215, 0.30, 0.57, 0.105)).save(out_dir / "box-2160x2160.png")
     for px in (300, 150, 71):
         make_tile(px).save(out_dir / f"tile-{px}x{px}.png")
 
