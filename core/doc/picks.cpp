@@ -903,7 +903,8 @@ std::string unknown_query_keys_error(const std::string& where,
     }
     out += ". A key the engine does not know narrows NOTHING and therefore silently matched "
            "every candidate. Real narrowing keys are side, surf, parallel, perpendicular, "
-           "pick, near, index, count, body_id (doc_query alone also takes within). For "
+           "pick, near, index, count, body_id (doc_query alone also takes within and "
+           "owner_feature). For "
            "curved-style intent, use 'surf': "
            "'curved'/'round' means any non-planar face, and 'cylindrical', 'conical', "
            "'spherical', or 'toroidal' select a specific curved type (exact 'cylinder', "
@@ -1138,6 +1139,15 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
         if (q.contains("radius") && !q["radius"].is_null()) {
             if (!q["radius"].is_number()) { fail("'radius' must be a number in mm"); return out; }
             radius = q["radius"].get<double>();
+        }
+        // owner_feature is likewise a condition in a written query, but only a document
+        // knows which feature made which face: doc_query turns it into `within` before it
+        // gets here. Anywhere else, dropping it matched every face of every feature.
+        if (q.contains("owner_feature") && !q["owner_feature"].is_null()) {
+            fail("'owner_feature' restricts a query to the faces or edges one feature made, "
+                 "which only doc_query (query_geometry, FEA fixtures and loads) can resolve; "
+                 "here name the element by side/surf/pick or by its sid");
+            return out;
         }
     }
     for (const QCand& c : cands) {
