@@ -300,7 +300,10 @@ TEST_CASE("static: roller DOFs act as symmetry planes, not clamps") {
             CHECK(u[2] == doctest::Approx(-nu * sigma / E * m.Lz).epsilon(0.25));
         }
     }
-    CHECK(r.max_von_mises_mpa == doctest::Approx(sigma).epsilon(0.25));
+    // Away from the point-loaded tip the stress is uniform uniaxial tension.
+    for (int nid = 0; nid < n_nodes; ++nid)
+        if (m.points[nid * 3] <= 0.5 * m.Lx + 1e-9)
+            CHECK(r.von_mises[static_cast<size_t>(nid)] == doctest::Approx(sigma).epsilon(0.15));
 
     // Out-of-range roller DOFs are refused, not ignored.
     const FeaStaticResult bad = fea_static_solve(m.points, m.tets, E, nu, 250.0, {}, forces,

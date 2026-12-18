@@ -2059,6 +2059,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     // and report passes below read it, so it outlives the solve branch.
     std::vector<char> contact_active;
 
+    // Roller / symmetry DOFs. The stiffness is assembled in 3x3 node blocks, so a
+    // node is either wholly free or wholly eliminated; a roller node stays free and
+    // each held DOF is enforced exactly afterwards: its row and column of Kff are
+    // zeroed, its diagonal set to a representative stiffness and its load to zero,
+    // so the solve returns u = 0 there and the other two DOFs slide freely.
+    std::vector<char> roller(static_cast<std::size_t>(n_dof), 0);
+    for (int d : roller_dofs) roller[static_cast<std::size_t>(d)] = 1;
     if (prepared) {
         // ── Cache hit: only rebuild RHS and back-substitute ──────────────────
         reduced = prepared->reduced;
@@ -2066,7 +2073,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         prof.mark("setup+dof-map");
         Eigen::VectorXd ff(n_free);
         for (int d = 0; d < n_dof; ++d)
-            if (reduced[d] >= 0) ff(reduced[d]) = nodal_forces[d];
+            if (reduced[d] >= 0) ff(reduced[d]) = roller[d] ? 0.0 : nodal_forces[d];
         if (!(ff.squaredNorm() > 0.0)) {
             res.error = "fea_static: no non-zero force acts on a free DOF";
             return res;
@@ -2098,7 +2105,6 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         for (int nid : fixed_nodes)
             if (nid >= 0 && nid < n_nodes)
                 for (int k = 0; k < 3; ++k) fixed[nid * 3 + k] = 1;
-        for (int d : roller_dofs) fixed[static_cast<std::size_t>(d)] = 1;
         // A node no element and no spring references has NO stiffness: its rows in the
         // reduced system are exactly zero, which makes the matrix singular however it
         // is factored. Eliminating such a node is exact rather than an approximation —
@@ -2297,6 +2303,22 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             prof.note("bond springs: %zu applied (of %zu requested)", n_applied,
                       bond_springs.size());
         }
+        if (!roller_dofs.empty()) {
+            std::vector<char> held(static_cast<std::size_t>(n_free), 0);
+            for (int d = 0; d < n_dof; ++d)
+                if (roller[d] && reduced[d] >= 0) held[static_cast<std::size_t>(reduced[d])] = 1;
+            double diag_sum = 0.0;
+            int diag_n = 0;
+            for (int c = 0; c < Kff.outerSize(); ++c)
+                for (Eigen::SparseMatrix<double>::InnerIterator it(Kff, c); it; ++it)
+                    if (it.row() == it.col()) { diag_sum += std::abs(it.value()); ++diag_n; }
+            const double diag = diag_n > 0 && diag_sum > 0.0 ? diag_sum / diag_n : 1.0;
+            for (int c = 0; c < Kff.outerSize(); ++c)
+                for (Eigen::SparseMatrix<double>::InnerIterator it(Kff, c); it; ++it)
+                    if (held[static_cast<std::size_t>(it.row())] ||
+                        held[static_cast<std::size_t>(it.col())])
+                        it.valueRef() = it.row() == it.col() ? diag : 0.0;
+        }
         prof.note("Kff %dx%d  nnz=%lld  (~%.1f MB compressed)", n_free, n_free,
                   static_cast<long long>(Kff.nonZeros()),
                   static_cast<double>(Kff.nonZeros()) * (sizeof(double) + sizeof(int)) / 1.048576e6);
@@ -2304,7 +2326,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
 
         Eigen::VectorXd ff(n_free);
         for (int d = 0; d < n_dof; ++d)
-            if (reduced[d] >= 0) ff(reduced[d]) = nodal_forces[d];
+            if (reduced[d] >= 0) ff(reduced[d]) = roller[d] ? 0.0 : nodal_forces[d];
         if (!(ff.squaredNorm() > 0.0)) {
             res.error = "fea_static: no non-zero force acts on a free DOF";
             return res;
