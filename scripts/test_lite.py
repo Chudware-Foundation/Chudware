@@ -353,10 +353,28 @@ def python_runtime_tree(root: Path) -> str:
     raise ValueError('Python tests need a configured core Ninja tree for libchudware and chudware-hostd')
 
 
-def select(root: Path, changed: list[str], timings: dict[str, float] | None = None) -> Selection:
+def portable_tests(tests: set[str]) -> list[str]:
+    # The deployment stack uses Linux file descriptors, UIDs and permissions.
+    # linux-gate runs all three directories in the gateway virtual environment.
+    linux_dirs = ('web/gateway/tests/', 'web/demo/tests/', 'web/deploy/tests/')
+    portable = sorted(path for path in tests if not (WINDOWS and path.startswith(linux_dirs)))
+    if len(portable) != len(tests):
+        print('Linux web deployment tests run in linux-gate (gateway, demo, deploy).')
+    return portable
+
+
+def select(root: Path, changed: list[str], timings: dict[str, float] | None = None,
+           python_suites: tuple[str, ...] = (), plan_only: bool = False) -> Selection:
+    """`python_suites` keeps only the Python tests of those suites and no native test
+    (the Windows suites job: another job runs every native test). `plan_only` names the
+    runtime tree without requiring it, so a plan can be printed before anything is built."""
     python_tests, matched = python_selection(root, changed)
     native: list[NativeSelection] = []
-    for area in ('core', 'host'):
+    if python_suites:
+        manifest = test_suites.load(root)
+        python_tests = set(portable_tests(
+            {p for p in python_tests if test_suites.pytest_suite(p, manifest) in python_suites}))
+    for area in () if python_suites else ('core', 'host'):
         item, native_matched = native_selection(root, changed, area)
         if item and item.targets:
             native.append(item)
@@ -369,22 +387,15 @@ def select(root: Path, changed: list[str], timings: dict[str, float] | None = No
     if core_changed and (ordered or any(item.uses_engine for item in native)):
         runtime_builds.extend([tree for tree in CORE_TREES if (root / tree).is_dir()] or CORE_TREES[:1])
     if ordered and not runtime_builds:
-        runtime_builds.append(python_runtime_tree(root))
-    check = any(p.startswith(('services/', 'host/')) for p in changed)
+        runtime_builds.append(CORE_TREES[-1] if plan_only and not any(configured(root, t) for t in CORE_TREES)
+                              else python_runtime_tree(root))
+    check = not python_suites and any(p.startswith(('services/', 'host/')) for p in changed)
     unmatched = [p for p in changed if p not in matched and Path(p).suffix.lower() in CPP_SUFFIXES | {'.py'}]
     return Selection(changed, ordered, native, runtime_builds, check, unmatched)
 
 
 def select_suites(root: Path, manifest: test_suites.Manifest, suites: tuple[str, ...]) -> Selection:
-    tests = sorted({path for suite in suites for path in test_suites.pytest_files(manifest, suite, root)})
-    # The deployment stack uses Linux file descriptors, UIDs and permissions.
-    # linux-gate runs all three directories in the gateway virtual environment.
-    if WINDOWS:
-        linux_dirs = ('web/gateway/tests/', 'web/demo/tests/', 'web/deploy/tests/')
-        portable = [path for path in tests if not path.startswith(linux_dirs)]
-        if len(portable) != len(tests):
-            print('Linux web deployment tests run in linux-gate (gateway, demo, deploy).')
-        tests = portable
+    tests = portable_tests({path for suite in suites for path in test_suites.pytest_files(manifest, suite, root)})
     targets = [f'tests-{suite}' for suite in suites]
     native = [
         NativeSelection(build_dir, list(targets), [])
@@ -718,6 +729,9 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument('--files', nargs='+', metavar='FILE')
     group.add_argument('--suite', action='append', metavar='NAME',
                        help='run named suites (repeatable or comma-separated); never cut short')
+    parser.add_argument('--python-suites', metavar='NAMES',
+                        help='change selection only: keep the Python tests of these comma-separated '
+                             'suites and no native test or check.py')
     parser.add_argument('--list-suites', action='store_true', help='list suite descriptions and test counts')
     parser.add_argument('--budget', type=float, default=300, metavar='SECONDS',
                         help='change-selection time budget; with --suite, the per-suite warm target '
@@ -736,6 +750,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error('unknown suite(s): ' + ', '.join(name or '(empty)' for name in unknown)
                          + '; choose from: ' + ', '.join(manifest.suites))
         suites = tuple(dict.fromkeys(names))
+        python_suites = tuple(name.strip() for name in (args.python_suites or '').split(',') if name.strip())
+        unknown = [name for name in python_suites if name not in manifest.suites]
+        if unknown or (python_suites and suites):
+            parser.error('--python-suites takes known suite names and cannot be combined with --suite')
         if args.list_suites:
             list_suites(ROOT, manifest)
             return 0
@@ -747,7 +765,7 @@ def main(argv: list[str] | None = None) -> int:
             # A scoped green run must not hide other still-dirty files from the next default run.
             pending = default_files(ROOT, started_ns) - set(changed) if args.files is not None or args.since else set()
             timings = load_timings(ROOT)
-            selection = select(ROOT, changed, timings)
+            selection = select(ROOT, changed, timings, python_suites, args.dry_run)
         stages = commands(selection)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f'test_lite: {exc}', file=sys.stderr)
