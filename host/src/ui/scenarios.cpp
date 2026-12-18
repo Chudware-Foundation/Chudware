@@ -10970,6 +10970,7 @@ void uxQualityTick(AppState& st) {
             return;
         uxNext(3904, 4); return;
     case 3904: {
+        if (st.sketchMode->active()) return;   // the revert is on the async lane
         const auto& tree = st.docMirror.tree();
         const auto mass = uxMass(st);
         if (!uxCheck("sketch2d_cancel_restores_checkpoint",
@@ -10994,10 +10995,15 @@ void uxQualityTick(AppState& st) {
         if (!uxCheck("sketch2d_external_refresh", external.ok &&
                      st.sketchMode->enterForFeature(st, s.secondary),
                      {{"error", external.error_message}})) return;
-        const bool canceled = st.sketchMode->onRibbonCommand(st, "sketch_cancel");
+        if (!uxCheck("sketch2d_cancel_command_external",
+                     st.sketchMode->onRibbonCommand(st, "sketch_cancel"), {})) return;
+        uxNext(3906, 0); return;
+    }
+    case 3906: {
+        if (st.sketchMode->active()) return;   // the finish is on the async lane
         const auto& after = st.docMirror.tree();
         if (!uxCheck("sketch2d_cancel_preserves_external_edit",
-                     canceled && !st.sketchMode->active() && after.contains("features") &&
+                     after.contains("features") &&
                      after["features"] == s.baseline["accepted_tree"]["features"],
                      {{"after", after}})) return;
         uxRegressionDone("sketch2d_cancel", 3950); return;

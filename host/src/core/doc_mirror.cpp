@@ -621,7 +621,7 @@ OpsResponse DocMirror::applyOps(WorkerClient& w, const nlohmann::json& ops, bool
 
 void DocMirror::applyOpsAsync(AsyncRpc& rpc, WorkerClient& w, const nlohmann::json& ops,
                               ApplyAsyncDone done, bool coalesce, int timeoutMs,
-                              const std::string& previewThrough) {
+                              const std::string& previewThrough, uint64_t sketchSession) {
     OpsResponse early;
     if (docId_.empty()) {
         early.error_code = "no_doc";
@@ -643,6 +643,7 @@ void DocMirror::applyOpsAsync(AsyncRpc& rpc, WorkerClient& w, const nlohmann::js
         {"_mutation_origin", "gui"}
     };
     if (!previewThrough.empty()) params["preview_through"] = previewThrough;
+    if (sketchSession) params["sketch_session_id"] = sketchSession;
     const auto pendingObserver = readOnly ? PendingOpsObserver{} : pendingOpsObserver_;
     if (pendingObserver) pendingObserver(docId, true);
     // Generation, document and base revision guard normal admission. A later

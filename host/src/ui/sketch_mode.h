@@ -157,9 +157,9 @@ public:
     void exitSketchAsync(AppState& st, bool keep = true);
     // An asynchronous finish is with the engine.
     bool closing() const { return closing_; }
-    // A finish, undo or redo of this sketch is with the engine. The sketch is drawn as the
-    // mirror holds it and takes no input until the reply lands; undo and redo presses queue.
-    bool sessionBusy() const { return closing_ || historySteps_ > 0; }
+    // A finish, cancel, undo, redo or edit of this sketch is with the engine. The sketch is drawn
+    // as the mirror holds it and takes no input until the reply lands; undo and redo presses queue.
+    bool sessionBusy() const { return closing_ || historySteps_ > 0 || editsInFlight_ > 0; }
 
     // Tree "Edit Sketch Plane": arm a plane pick that RE-PARENTS an existing sketch onto the picked
     // plane/face (rebuilds the sketch and every feature downstream). Exits the active sketch first if
@@ -335,6 +335,15 @@ private:
     bool callSketch(AppState& st, const char* method, const nlohmann::json& extra,
                     nlohmann::json& result);
     core::OpsResponse applySketchOps(AppState& st, const nlohmann::json& ops, bool coalesce = false);
+    bool beginSketchOps(AppState& st, nlohmann::json& ops, int& converts, std::string& refusal);
+    void endSketchOps(AppState& st, core::OpsResponse& result, long before, int converts);
+    // applySketchOps and its re-solve on the async lane: done(r) runs on the GL thread once both
+    // have landed (r.ok false: the edit was refused or failed, nothing was re-solved), and not at
+    // all once this edit session has ended. The sketch takes no input until then (sessionBusy).
+    void applySketchOpsAsync(AppState& st, const nlohmann::json& ops,
+                             std::function<void(const core::OpsResponse& r)> done);
+    void resolveAsync(AppState& st, std::function<void()> done);   // sketch_solve, async lane
+    void stepLanded();   // run a Finish that waited for the session's asynchronous steps
     // callSketch on the async lane: `done(ok, result)` runs on the GL thread when the reply
     // lands, and not at all once this edit session has ended. `rebuild` counts the call as a
     // rebuild in flight (status bar, frame loop awake).
@@ -344,15 +353,15 @@ private:
     void finishExit(AppState& st, bool keep, bool exited, long expected, const nlohmann::json& res,
                     bool blocking);
     void endSession(AppState& st);   // drop every piece of edit-session state, restore the camera
-    // C50f: read-only over-define pre-flight (sketch_probe RPC). `action` is the exact action
-    // object from worker_rpc.md §2 ({"add_constraint":{…}} / {"set_dim":{…}} / {"delete_constraint":{…}}).
-    // On success fills `would_over_define` (+ conflicting/redundant of the probe) and returns true;
-    // returns false on transport/RPC failure (caller falls back to committing normally, never blocks).
-    bool sketchProbe(AppState& st, const nlohmann::json& action, bool& wouldOverDefine,
-                     std::vector<std::string>& conflicting, std::vector<std::string>& redundant);
+    // C50f: read-only over-define pre-flight (sketch_probe RPC, async lane). `action` is the exact
+    // action object from worker_rpc.md §2 ({"add_constraint":{…}} / {"set_dim":{…}} /
+    // {"delete_constraint":{…}}). `done(would_over_define)` gets false when the probe could not
+    // run or failed: the caller falls back to committing normally, never blocks.
+    void sketchProbeAsync(AppState& st, const nlohmann::json& action,
+                          std::function<void(bool wouldOverDefine)> done);
     void applyEnterResult(const nlohmann::json& res);
     void resolve(AppState& st);                 // sketch_solve -> refresh entities/statuses
-    void commitDrag(AppState& st);              // sketch_drag_commit -> rebuild mesh
+    void commitDrag(AppState& st, bool groupDrag);   // sketch_drag_commit (+ snap relations), async
     bool addEntity(AppState& st, const nlohmann::json& entity, const nlohmann::json& constraints);
     // Translate a stored snap handle (toolSnaps_ encoding) into the geometric constraint it
     // implies and append it to `cs`. `pt` is a "$self.<sub>" point handle on the new entity
@@ -382,6 +391,8 @@ private:
     // C37-D: confirmation-corner ✗ — revert the whole sketch session via doc_revert(checkpoint),
     // then drop out of sketch mode cleanly (falls back to a plain keep-exit if no checkpoint).
     void cancelSketch(AppState& st);
+    void finishCancel(AppState& st, const nlohmann::json& res);   // after doc_revert answered
+    void endCancel(AppState& st);
 
     // C37-D: Smart Dimension state machine helpers.
     // A pick target: either an entity endpoint/center handle ("e3.p2") or a whole entity id ("e3").
@@ -561,6 +572,8 @@ private:
     ImVec2 relOverDefPos_{0, 0};
     void addRelationOps(AppState& st, const nlohmann::json& ops, const std::string& label);
     void applyRelationOps(AppState& st, const nlohmann::json& ops, const std::string& label);
+    void probeRelationOps(AppState& st, nlohmann::json ops, std::string label, nlohmann::json probes,
+                          size_t next);
     void drawRelationOverDefinePrompt(AppState& st);
 
     // C50f: transient warning shown when a solve response carried solve_rejected:true (the
@@ -593,8 +606,11 @@ private:
     long sketchRevision_ = -1;
     // Asynchronous session calls (callSketchAsync). A reply is dropped once the session that sent
     // it has ended (sessionGen_) or this editor is gone (alive_).
-    bool closing_ = false;          // exitSketchAsync is waiting for its sketch_exit reply
+    bool closing_ = false;          // exitSketchAsync or cancelSketch is waiting for its reply
+    bool cancelling_ = false;       // ... and it is cancelSketch
     int historySteps_ = 0;          // undo/redo steps sent whose re-solve has not landed yet
+    int editsInFlight_ = 0;         // edits, drag commits, probes and solves not landed yet
+    std::function<void()> afterExit_;      // a plane edit asked for while the sketch was open
     std::function<void()> afterHistory_;   // a Finish asked for while those were in flight
     double closingSince_ = 0.0;     // ImGui time it started
     int sessionGen_ = 0;
@@ -777,7 +793,7 @@ private:
     void rimDragSnap(const SketchEntity& e, float& r);
     // Emit the previewed relations as constraints after sketch_drag_commit. `srcHandle` is the
     // dragged point (dragHandle_ or groupSnapSrc_); skips relations that already exist.
-    void applyDragSnapRelations(AppState& st, bool groupDrag);
+    nlohmann::json dragSnapRelationOps(AppState& st, bool groupDrag);
     bool constraintExists(const std::string& type, const std::vector<std::string>& refs) const;
 
     // C41 (T2): in-sketch selection (tool_ == None). Left-click on/near an entity selects it
