@@ -105,7 +105,7 @@ $data = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\Lo
 # same-named logs (hostd*.log, worker logs) from different folders do not overwrite each other.
 function Save-Logs([string] $name) {
   $prefix = (Resolve-Path -LiteralPath $data).Path.TrimEnd('\') + '\'
-  Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*crash*.txt' -ErrorAction SilentlyContinue |
+  Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*.log.1', '*crash*.txt' -ErrorAction SilentlyContinue |
     ForEach-Object {
       $target = Join-Path (Join-Path $Out $name) $_.FullName.Substring($prefix.Length)
       New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
@@ -204,7 +204,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
 }
 Get-ChildItem -LiteralPath $data -Recurse -File -ErrorAction SilentlyContinue |
   Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 400 | Set-Content (Join-Path $Out 'data-files.txt')
-Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*crash*.txt' -ErrorAction SilentlyContinue |
+Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*.log.1', '*crash*.txt' -ErrorAction SilentlyContinue |
   ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $Out -Force }
 Get-Process | Where-Object { (Test-PackageProcess $_) } | Stop-Process -Force
 Start-Sleep -Seconds 5
