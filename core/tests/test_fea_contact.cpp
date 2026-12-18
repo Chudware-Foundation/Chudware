@@ -1715,6 +1715,32 @@ TEST_CASE("ICCG: a thin bending blade converges through its residual climb") {
     CHECK(iterative.max_disp_mm == doctest::Approx(direct.max_disp_mm).epsilon(1e-6));
 }
 
+// A thin plate's stiffness graph is nearly two-dimensional, so its Cholesky factor
+// fills far less than a solid's with the same element count. The element-count model,
+// calibrated on a solid box, refused a 128 x 128 x 4 mm frame at any useful mesh size;
+// the symbolic forecast must see the difference and stay a fraction of that model.
+// It is consulted only where that model refuses, i.e. at sizes like these (480k tet4):
+// on small meshes its assembled-matrix terms dominate and it is the more conservative.
+TEST_CASE("direct storage forecast sees a thin plate's two-dimensional fill") {
+    Mesh plate, cube;
+    add_box(plate, 200, 200, 2, 0, 0, 0, 200, 200, 2);
+    add_box(cube, 43, 43, 43, 0, 0, 0, 100, 100, 100);
+    const auto elements = [](const Mesh& m) { return m.tets.size() / 4; };
+    REQUIRE(elements(cube) == doctest::Approx(elements(plate)).epsilon(0.05));
+    const uint64_t plate_bytes = chudware::sim::fea_direct_storage_bytes(
+        plate.tets, 4, plate.points.size() / 3);
+    const uint64_t cube_bytes = chudware::sim::fea_direct_storage_bytes(
+        cube.tets, 4, cube.points.size() / 3);
+    const uint64_t model = chudware::governor::fea_peak_bytes(elements(plate), 4, 3);
+    MESSAGE("plate " << plate_bytes / 1048576 << " MiB, cube " << cube_bytes / 1048576
+            << " MiB, element-count model " << model / 1048576 << " MiB");
+    REQUIRE(plate_bytes > 0);
+    REQUIRE(cube_bytes > 0);
+    CHECK(plate_bytes * 2 < cube_bytes);
+    CHECK(plate_bytes * 2 < model);
+    CHECK(chudware::sim::fea_direct_storage_bytes({0, 1, 2, 7}, 4, 4) == 0);
+}
+
 // fea_run falls back to ICCG through this scope when the direct factorization would
 // not fit; it must select ICCG for this thread only, and only while it lives.
 TEST_CASE("ICCG: the iterative solver scope selects ICCG without the environment") {
@@ -1746,12 +1772,28 @@ TEST_CASE("ICCG: the iterative solver scope selects ICCG without the environment
 // direct factor: at the sizes the direct solver is refused for, ICCG must fit in a
 // fraction of it.
 TEST_CASE("ICCG: storage bound grows linearly and undercuts the direct estimate") {
-    const uint64_t small = chudware::sim::fea_iccg_storage_bytes(140000, 100000, 10);
-    const uint64_t large = chudware::sim::fea_iccg_storage_bytes(560000, 400000, 10);
+    // Pairs per node: 13 on the 2 mm tet10 bracket (3.96M on 305k nodes), about 7 on tet4.
+    const uint64_t small = chudware::sim::fea_iccg_storage_bytes(140000, 100000, 140000 * 13);
+    const uint64_t large = chudware::sim::fea_iccg_storage_bytes(560000, 400000, 560000 * 13);
     CHECK(large > 3 * small);
     CHECK(large < 5 * small);
     CHECK(large < chudware::governor::fea_peak_bytes(400000, 10, 3) / 2);
-    CHECK(chudware::sim::fea_iccg_storage_bytes(560000, 400000, 4) < large);
+    CHECK(chudware::sim::fea_iccg_storage_bytes(560000, 400000, 560000 * 7) < large);
+}
+
+// The pre-mesh bound counts the mesh's own adjacency: on a Kuhn-split box it must find
+// exactly the pairs a direct count does.
+TEST_CASE("ICCG: node pairs are the mesh's distinct element-sharing pairs") {
+    Mesh m;
+    add_box(m, 1, 1, 1, 0, 0, 0, 1, 1, 1);
+    const uint64_t nodes = m.points.size() / 3;
+    std::set<std::pair<int, int>> pairs;
+    for (std::size_t e = 0; e < m.tets.size(); e += 4)
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b)
+                if (m.tets[e + a] < m.tets[e + b]) pairs.insert({m.tets[e + a], m.tets[e + b]});
+    CHECK(chudware::sim::fea_node_pairs(m.tets, 4, nodes) == pairs.size());
+    CHECK(chudware::sim::fea_node_pairs({0, 1, 2, 7}, 4, 4) == 0);
 }
 
 TEST_CASE("ICCG: conservative governor refusal survives explicit iterative selection") {

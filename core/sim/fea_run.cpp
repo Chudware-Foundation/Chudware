@@ -4389,7 +4389,9 @@ static nlohmann::json fea_run_static_impl(
     // Governor admission: refuse a solve that would blow past the host's memory
     // budget with a clear, actionable error instead of OOM-crashing the process
     // (the GUI/MCP already render {"ok":false,"error"} gracefully).
-    // Direct modes retain the calibrated direct-factor RSS model unchanged. When the
+    // Direct modes are admitted on the calibrated direct-factor RSS model, or, when that
+    // solid-calibrated model refuses, on this mesh's own symbolic factorization (thin
+    // walls fill far less than a solid of the same element count). When the
     // direct factorization does not fit, the study falls back to ICCG, whose storage
     // grows linearly with the mesh rather than with its fill; it is refused only when
     // even that bound is over budget, naming a mesh size that would fit.
@@ -4400,8 +4402,51 @@ static nlohmann::json fea_run_static_impl(
     {
         std::string why;
         const size_t n_elems_est = tets.size() / static_cast<size_t>(nodes_per_elem);
-        if (!fea_static_uses_iccg() && !chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
-                                           "static FEA solve", why)) {
+        bool direct_fits = fea_static_uses_iccg() ||
+                           chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
+                                                         "static FEA solve", why);
+        // The direct solve's best estimate: the element-count model, replaced by this
+        // mesh's own factorization size once that has been analyzed.
+        uint64_t direct_estimate =
+            chudware::governor::fea_peak_bytes(n_elems_est, nodes_per_elem, 3);
+        if (!direct_fits) {
+            // The element-count model carries a solid's 3-D fill. Before refusing or
+            // switching solver, size the factor this mesh's graph actually fills: a thin
+            // plate of the same element count needs a fraction of it.
+            const uint64_t storage = fea_direct_storage_bytes(tets, nodes_per_elem,
+                                                              points.size() / 3);
+            if (storage > 0) {
+                const uint64_t resident = chudware::governor::process_rss_bytes();
+                const uint64_t peak =
+                    storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
+                if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
+                mesh_quality.governor["symbolic_estimate_gb"] =
+                    static_cast<double>(peak) / 1073741824.0;
+                direct_estimate = std::min(direct_estimate, peak);
+                std::string symbolic_why;
+                if (chudware::governor::admit(peak, "static FEA solve (direct, symbolic)",
+                                              symbolic_why)) {
+                    direct_fits = true;
+                    mesh_quality.governor["admitted_on"] = "symbolic_factor";
+                    notes.push_back(
+                        "memory: admitted on this mesh's symbolic factorization (" +
+                        std::to_string(static_cast<long long>(peak / 1048576ull)) +
+                        " MiB) rather than the solid-calibrated element-count estimate (" +
+                        std::to_string(static_cast<long long>(
+                            chudware::governor::fea_peak_bytes(n_elems_est, nodes_per_elem, 3) /
+                            1048576ull)) +
+                        " MiB)");
+                } else {
+                    char buf[160];
+                    std::snprintf(buf, sizeof buf,
+                                  " Sized on this mesh's own factorization, the direct solve "
+                                  "still needs an estimated %.1f GB.",
+                                  static_cast<double>(peak) / 1073741824.0);
+                    why += buf;
+                }
+            }
+        }
+        if (!direct_fits) {
             if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
             auto refuse = [&](const std::string& error) {
                 mesh_quality.governor["reason"] = "memory_admission";
@@ -4413,8 +4458,13 @@ static nlohmann::json fea_run_static_impl(
                                     "plasticity, so this elastic-plastic study needs the "
                                     "direct factorization.");
             const uint64_t n_nodes_est = points.size() / 3;
+            // This mesh's own adjacency; a thin wall's nodes have fewer neighbours
+            // than a solid's (the 2 mm bracket: 25.6 per tet10 node, not 32).
+            uint64_t node_pairs = fea_node_pairs(tets, nodes_per_elem, n_nodes_est);
+            if (node_pairs == 0)  // malformed or unallocatable: a solid's adjacency
+                node_pairs = n_nodes_est * (nodes_per_elem == 10 ? 16 : 13);
             const uint64_t storage =
-                fea_iccg_storage_bytes(n_nodes_est, n_elems_est, nodes_per_elem);
+                fea_iccg_storage_bytes(n_nodes_est, n_elems_est, node_pairs);
             const uint64_t resident = chudware::governor::process_rss_bytes();
             const uint64_t iterative_peak =
                 storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
@@ -4480,8 +4530,7 @@ static nlohmann::json fea_run_static_impl(
             notes.push_back("solver: ICCG instead of the direct factorization, which "
                             "needs an estimated " +
                             std::to_string(static_cast<long long>(std::llround(
-                                static_cast<double>(chudware::governor::fea_peak_bytes(
-                                    n_elems_est, nodes_per_elem, 3)) / 1048576.0))) +
+                                static_cast<double>(direct_estimate) / 1048576.0))) +
                             " MiB against a " +
                             std::to_string(static_cast<long long>(
                                 chudware::governor::budget_bytes() / 1048576ull)) +

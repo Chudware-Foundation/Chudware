@@ -39,3 +39,14 @@ def test_disposable_children_are_the_oom_killers_first_choice():
 def test_other_platforms_run_the_tool_unchanged(monkeypatch):
     monkeypatch.setattr(child_memory.sys, "platform", "win32")
     assert child_memory.disposable_argv(["tool", 1]) == ["tool", "1"]
+
+
+def test_a_cgroup_limit_below_the_root_is_honoured(tmp_path, monkeypatch):
+    """A systemd scope's MemoryMax sits below /sys/fs/cgroup, not at its root."""
+    monkeypatch.delenv(child_memory.LIMIT_ENV, raising=False)
+    (tmp_path / "memory.max").write_text("3774873600\n", encoding="ascii")
+    (tmp_path / "memory.high").write_text("max\n", encoding="ascii")
+    monkeypatch.setenv(child_memory.CGROUP_ROOT_ENV, str(tmp_path))
+    assert child_memory.memory_limit_bytes() <= 3774873600
+    (tmp_path / "memory.high").write_text(str(2 << 30), encoding="ascii")
+    assert child_memory.memory_limit_bytes() <= 2 << 30
