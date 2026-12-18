@@ -1289,3 +1289,12 @@ as an FEA load or fixture selected every face of the part.
 - Outside `doc_query` (a feature parameter's face or edge slot), a written query with
   `owner_feature` is refused with a message naming the alternatives, since resolving it
   needs the document.
+
+## 44. `owner_feature` on a picked surface or sweep edge (append-only, 2026-12-18)
+
+A picked edge in `surf_ruled` (`edge_a`, `edge_b`), `surf_boundary` or `surf_fill`, or a sweep
+path or guide, written as an edge query may carry `owner_feature` to name the body the edge is
+on, as it did before §43: the compiler takes that feature's live body and runs the rest of the
+query on it, so an edge can be picked on a body other than the running one. There the key
+chooses the body and is not passed on as a query condition, so §43's refusal does not apply to
+these slots.
