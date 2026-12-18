@@ -574,10 +574,10 @@ def test_live_runs_hold_touched_docs_after_tool_disconnect(
     outcomes = {}
     threads = []
     try:
+        gui.client_kind = "gui"
         for client in clients:
             client.connect()
         worker_daemon["pids"].append(_pid(observer))
-        gui.call("hello", {"client": "gui", "pid": os.getpid(), "proto": 1})
         existing = gui.call("doc_new", {"name": "gui-owned"})["doc_id"]
         edited = gui.call("doc_apply_ops", {"doc_id": existing, "ops": [{
             "op": "add_feature", "feature": {"type": "box", "name": "authored",

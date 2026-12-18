@@ -1653,15 +1653,14 @@ def test_instance_key_parity_with_cpp(monkeypatch, tmp_path, scratch_hostd_state
 def _gui_client(pids: list) -> DaemonClient:
     """A connection that hostd sees as the GUI (kind "gui"), not as an agent.
 
-    DaemonClient.connect() hardcodes {"client": "mcp"} in its hello; re-sending
-    hello re-stamps the kind (core/hostd/server.cpp: c.kind = params["client"]),
-    which is how the other tests here register kind "test". Kind matters: only a
-    non-rw viewer keeps this connection out of the writer count whose emptying
+    hostd fixes a connection's kind at its first hello and ignores a later one
+    (core/hostd/server.cpp), so the kind goes in connect()'s own hello. Kind matters:
+    only a non-rw viewer keeps this connection out of the writer count whose emptying
     triggers last_writer_detached."""
     c = DaemonClient()
+    c.client_kind = "gui"
     c.connect()
     pids.append(_pid(c))
-    c.call("hello", {"client": "gui", "pid": os.getpid(), "proto": 1})
     return c
 
 
@@ -1801,8 +1800,8 @@ def test_an_ai_edit_presents_its_document_and_only_the_latest_stays_presented(sc
     scratch_daemon.append(_pid(ai))
     other_ai.connect()
     viewer.connect()
+    gui.client_kind = "gui"  # a human's client
     gui.connect()
-    gui.call("hello", {"client": "gui", "proto": 1})     # re-stamp the kind: a human's client
     try:
         viewer.call("subscribe", {"doc_ids": "*"})
         first = ai.call("doc_new", {"name": "first"})["doc_id"]
