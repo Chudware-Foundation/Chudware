@@ -24,8 +24,8 @@ the complete application image through its own Fedora-based Dockerfile.
 | `self-host.yml` | Push to `master` that changes the deployment (`web/`), the daemon or worker the image starts, or what it installs; push of a `v*` tag excluding `v*-store.*`; manual | Builds the complete Linux x86-64 browser/native-engine image from the repository root via `web/compose.yaml`, runs the operational smoke including a non-AI Python worker, recreates with retained volumes and verifies the saved file. Trusted canonical-repository runs may publish that exact tested image to GHCR. Independent of native signing/all-platform jobs and optional agent downloads. |
 
 The Windows native and Python jobs build the core independently. The native
-gates omit release packaging and signing. `release.yml` packages
-only after every core and host CTest passes on that platform, which is the same
+gates omit release packaging and signing. `release.yml` runs every
+core and host CTest on each platform before it packages, which is the same
 set of tests the platform's gate runs. Run a checkpoint (below) before a tag to see
 what will fail; on Windows a tag still packages with failing tests.
 
