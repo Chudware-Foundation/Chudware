@@ -36,6 +36,12 @@ Add-AppxPackage -Path $signed
 $installed = Get-AppxPackage $identity.Name
 if (-not $installed) { throw 'The package did not install' }
 $root = $installed.InstallLocation
+# Read a process's path once: it is null again if the process exits in between (setup's
+# helper programs come and go), and a second read would then throw.
+function Test-PackageProcess($process) {
+  $path = $process.Path
+  return [bool]($path -and $path.StartsWith($root))
+}
 
 # Measurements for the release tracker: how long until the window appears on the first and on a
 # later start, how long first-start setup takes, what it downloads and how much disk it uses.
@@ -57,7 +63,7 @@ function Start-Package([string] $trace) {
   Start-Process "shell:AppsFolder\$($installed.PackageFamilyName)!Chudware"
   while ($clock.Elapsed.TotalSeconds -lt 180) {
     $window = Get-Process -Name 'chudware' -ErrorAction SilentlyContinue |
-      Where-Object { $_.Path -and $_.Path.StartsWith($root) -and $_.MainWindowHandle -ne 0 }
+      Where-Object { (Test-PackageProcess $_) -and $_.MainWindowHandle -ne 0 }
     if ($window) { return [math]::Round($clock.Elapsed.TotalSeconds, 2) }
     Start-Sleep -Milliseconds 250
   }
@@ -72,10 +78,10 @@ $seen = @{}
 for ($i = 0; $i -lt 90 -and $seen.Count -lt $wanted.Count; $i++) {
   Start-Sleep -Seconds 2
   foreach ($process in Get-Process -Name $wanted -ErrorAction SilentlyContinue) {
-    if ($process.Path -and $process.Path.StartsWith($root)) { $seen[$process.Name] = $process.Path }
+    if ((Test-PackageProcess $process)) { $seen[$process.Name] = $process.Path }
   }
 }
-Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($root) } |
+Get-Process | Where-Object { (Test-PackageProcess $_) } |
   Select-Object Name, Id, MainWindowTitle, Responding, Path | Format-List | Out-String |
   Tee-Object (Join-Path $Out 'processes.txt')
 foreach ($name in $wanted) { if (-not $seen[$name]) { $failures += "$name never started from the package" } }
@@ -102,7 +108,7 @@ if (-not (Select-String -LiteralPath $engineLog -Pattern 'engine loaded' -Simple
   $failures += 'The engine log does not say that the engine loaded'
 }
 $python = Get-Process -Name 'chudware-worker' -ErrorAction SilentlyContinue |
-  Where-Object { $_.Path -and -not $_.Path.StartsWith($root) -and $_.Modules.ModuleName -like 'python3*.dll' }
+  Where-Object { ($path = $_.Path) -and -not $path.StartsWith($root) -and $_.Modules.ModuleName -like 'python3*.dll' }
 if (-not $python) { $failures += 'No unpacked worker is running with Python loaded' }
 Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(IntPtr type, string title);'
 foreach ($name in $wanted) {
@@ -148,7 +154,7 @@ $measure.copilot_runtime_disk_mb = [math]::Round((Get-ChildItem -LiteralPath "$e
   Measure-Object -Property Length -Sum).Sum / 1MB)
 
 # A later start: everything from the package stopped, then started again with setup done.
-Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($root) } | Stop-Process -Force
+Get-Process | Where-Object { (Test-PackageProcess $_) } | Stop-Process -Force
 Start-Sleep -Seconds 5
 $measure.later_start_window_s = Start-Package (Join-Path $Out 'startup-trace-later.txt')
 if ($null -eq $measure.later_start_window_s) { $failures += 'A later start showed no window within three minutes' }
@@ -167,7 +173,7 @@ Get-ChildItem -LiteralPath $data -Recurse -File -ErrorAction SilentlyContinue |
   Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 400 | Set-Content (Join-Path $Out 'data-files.txt')
 Get-ChildItem -LiteralPath $data -Recurse -File -Include '*.log', '*crash*.txt' -ErrorAction SilentlyContinue |
   ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $Out -Force }
-Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($root) } | Stop-Process -Force
+Get-Process | Where-Object { (Test-PackageProcess $_) } | Stop-Process -Force
 Start-Sleep -Seconds 5
 Remove-AppxPackage $installed.PackageFullName
 if (Get-AppxPackage $identity.Name) { $failures += 'The package did not uninstall' }
