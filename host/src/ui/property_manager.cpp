@@ -2470,7 +2470,7 @@ float PropertyManager::drawChromeButtons(AppState& st, float rightX, float cente
     } else {
         // Chrome is drawn before the form. Let the focused editor process its blur first.
         if (ok) acceptRequested_ = true;
-        else if (cancel) { acceptRequested_ = false; cancelEdits(st); }
+        else if (cancel) { acceptRequested_ = false; cancelEditsAsync(st); }
     }
     return clusterW;
 }
@@ -2800,7 +2800,7 @@ void PropertyManager::drawBody(AppState& st) {
         // Wave 1D: drawBody() does NOT own the window — early-out is a plain return; the caller
         // (draw() or the LeftPane container) closes its own Begin/child.
         if (ok) acceptRequested_ = true;
-        if (cancel) { ImGui::PopStyleColor(4); cancelEdits(st); return; }
+        if (cancel) { ImGui::PopStyleColor(4); cancelEditsAsync(st); return; }
     }
 
     // ---- field rows grouped by `group`, collapsible ------------------------

@@ -855,9 +855,8 @@ void sketchStallTick(AppState& st) {
     case FormCancel:
         if (g.count == 0) {
             request();
-            const bool cancelled = pm->cancelEdits(st);   // what the form's Cancel button calls
+            pm->cancelEditsAsync(st);   // what the form's Cancel button calls
             steps["pm_cancel_call_ms"] = msSince(g.requested);
-            if (!cancelled) { fail("Cancel did not roll the fillet back"); return; }
             g.count = 1;
             return;
         }

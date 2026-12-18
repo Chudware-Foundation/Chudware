@@ -9850,6 +9850,7 @@ void uxQualityTick(AppState& st) {
         if (clickCancel()) uxNext(2187);
         return;
     case 2187:
+        if (st.rpc.busy()) return;   // Cancel reverts a previewed edit asynchronously
         if (!uxCheck("presented_assembly_insert_cancelled", !pm()->active(),
                      {{"mirror_doc_id", st.docMirror.docId()}})) return;
         uxNext(2181); return;
