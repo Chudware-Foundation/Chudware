@@ -231,7 +231,10 @@ Microsoft Store tags (`v*-store.N`) are the exception: their Windows jobs run on
 
 ## Release build machines
 
-The release builds run on the owner's own machines rather than GitHub's:
+Release builds run on GitHub-hosted runners by default: Windows on `windows-2025` without
+LTO, with the sidecars as their own jobs, and Linux on `ubuntu-24.04` in the `fedora:44`
+container. With the repository variable `RELEASE_RUNNERS=self-hosted` they run on the owner's
+own machines instead, Windows with LTO:
 `hunter-pc` (Fedora, runner label `chudware-linux`, user `chudci`, rootless podman for
 the `fedora:44` container, run `--privileged` so the SCAD tests' bubblewrap can mount
 `/proc`) and `yakub-pc` (Windows, label `chudware-windows`, a Windows service running as

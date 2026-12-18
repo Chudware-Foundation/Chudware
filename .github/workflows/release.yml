@@ -121,9 +121,11 @@ jobs:
     name: Linux x86_64
     needs: plan
     if: needs.plan.outputs.channel != 'store'
-    # The owner's own Linux build machine (hunter-pc). Its runner refuses every job that is
-    # not the owner's push or tag (docs/reference/CI.md), and runs containers rootless.
-    runs-on: [self-hosted, chudware-linux]
+    # GitHub-hosted by default. With the repository variable RELEASE_RUNNERS=self-hosted it
+    # runs on the owner's Linux build machine (hunter-pc), whose runner refuses every job that
+    # is not the owner's push or tag (docs/reference/CI.md) and runs containers rootless; the
+    # same variable sends the Windows jobs to the owner's Windows runner with LTO.
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNERS == 'self-hosted' && '["self-hosted", "chudware-linux"]' || '"ubuntu-24.04"') }}
     container:
       image: fedora:44
       # Docker gives /dev/shm 64 MB; the engine and its tests hand geometry over
@@ -373,11 +375,11 @@ jobs:
   windows-sidecars:
     name: Windows sidecar (${{ matrix.sidecar }})
     needs: plan
-    if: vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store'
+    if: vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted'
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
     # clean machine and the two sidecars compile side by side.
-    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 350
     strategy:
       fail-fast: true
@@ -453,7 +455,7 @@ jobs:
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
     # clean machine and the two sidecars compile side by side.
-    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
+    runs-on: ${{ fromJSON((vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted') && '"windows-2025"' || '["self-hosted", "chudware-windows"]') }}
     timeout-minutes: 600
     outputs:
       signed: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || steps.signing.outputs.signed }}
@@ -464,9 +466,9 @@ jobs:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       CORE_PRESET: windows-occt
       # The LTO link alone takes most of a hosted runner's six hours.
-      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && 'ON' || 'OFF' }}
+      WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && vars.RELEASE_RUNNERS == 'self-hosted' && 'ON' || 'OFF' }}
       # Whether the sidecars compile in their own jobs (the windows-sidecars condition).
-      SIDECAR_JOBS: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' }}
+      SIDECAR_JOBS: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' || vars.RELEASE_RUNNERS != 'self-hosted' }}
       HOST_BUILD_DIR: host/build-win
       WIX_VERSION: 5.0.2
     defaults:
