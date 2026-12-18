@@ -319,9 +319,10 @@ unless something declares work; presented FPS therefore varies with activity by 
   Managed-worker launch waits for that choice so its backend pin cannot diverge, then
   spawn/hello and fallback core loading run asynchronously too. Bootstrap RPC completions
   remain on the GUI callback drain; initial connection and startup never block a frame.
-  When daemon mode wins, a missing managed worker does not dlopen a redundant private
-  OCCT core: the shared engine already serves C++ RPCs, and the dynamic-loader lock can
-  otherwise block unrelated GUI thread creation.
+  When daemon mode wins, the GUI starts no managed worker and does not dlopen a redundant
+  private OCCT core: hostd's workers serve every worker-routed call, the shared engine
+  serves C++ RPCs, and the dynamic-loader lock can otherwise block unrelated GUI thread
+  creation.
   Core availability release/acquire-publishes immutable metadata after loading. Runtime
   repair is disabled/rejected while worker boot is pending, so it cannot stop or replace
   a child still being started. Readiness-dependent shot actions run once at or after their

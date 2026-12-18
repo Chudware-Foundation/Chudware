@@ -407,8 +407,13 @@ bool EngineClient::hello(const std::string& kind, std::string& err, json& refusa
 
 bool EngineClient::connectOrSpawn(const Options& opts, std::string& err) {
     if (connectCancelled(opts.cancelled)) { err = "aborted"; return false; }
-    if (!connectInner(opts, err)) return false;
+    bool spawned = false;
+    if (!connectInner(opts, err, spawned)) return false;
     if (!opts.allowSpawn) return true;  // control clients (--stop/--status) never drain
+    // This call just started the daemon from the binary on disk, so there is no older
+    // build to report. The probe below only prints a notice (hostd's own stale-binary
+    // watch does the drain) and costs a process start.
+    if (spawned) return true;
 
     // A version mismatch is not authority to stop a daemon: another GUI can
     // have unsaved documents or a worker can be between per-turn connections.
@@ -432,7 +437,8 @@ bool EngineClient::connectOrSpawn(const Options& opts, std::string& err) {
     return true;
 }
 
-bool EngineClient::connectInner(const Options& opts, std::string& err) {
+bool EngineClient::connectInner(const Options& opts, std::string& err, bool& spawned) {
+    spawned = false;
     if (connectCancelled(opts.cancelled)) { err = "aborted"; return false; }
     // Publish this attempt's hello error (null unless the daemon refused) when it ends.
     json refusal;
@@ -489,13 +495,16 @@ bool EngineClient::connectInner(const Options& opts, std::string& err) {
 #endif
     if (connectCancelled(opts.cancelled)) { err = "aborted"; return false; }
     if (!spawnDetached(bin, "", err, opts.cancelled)) return false;
+    spawned = true;
 
-    // Retry-connect: 50 ms doubling capped at 500 ms, until the budget runs out.
+    // Retry-connect: 10 ms doubling capped at 40 ms, until the budget runs out. A connect
+    // to an endpoint that does not exist yet fails at once, so a short interval costs
+    // nothing, while a long one adds up to its own length to every cold start.
     // The daemon binds BEFORE loading the engine, so this only needs to cover
     // process start + bind, not the (slow) OCCT load.
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(opts.spawnBudgetMs);
-    int backoff = 50;
+    int backoff = 10;
     for (;;) {
         std::string e;
         if (tryConnect(e, opts.cancelled))
@@ -506,7 +515,7 @@ bool EngineClient::connectInner(const Options& opts, std::string& err) {
             return false;
         }
         if (!connectDelay(backoff, opts.cancelled)) { err = "aborted"; return false; }
-        backoff = std::min(backoff * 2, 500);
+        backoff = std::min(backoff * 2, 40);
     }
 }
 

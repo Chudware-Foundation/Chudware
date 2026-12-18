@@ -3501,6 +3501,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   startup_trace::mark("run_gui entry");
 #ifndef __EMSCRIPTEN__
   s_nativeStartup = {};
+  // Started before the window exists: finding or starting the daemon is the longest
+  // part of a launch and needs nothing from GLFW. wakeLoop() posts nothing until the
+  // frame loop enables it.
+  engine::GuiConnection guiConnection(ui::anim::wakeLoop);
 #endif
   WASM_BOOT_LOG("[wasm-boot] run_gui enter\n");
   const bool shot = screenshotPath != nullptr;
@@ -3612,10 +3616,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   std::fprintf(stderr, "[wasm-boot] GL context current\n");
   wasmSetupCanvasResize(win);
 #endif
-#ifndef __EMSCRIPTEN__
-  engine::GuiConnection guiConnection(ui::anim::wakeLoop);
-#endif
-
   // CEF (when the cef backend is selected) is initialised early in main(),
   // before GLFW — see main.cpp. Nothing to do here.
 
@@ -4688,9 +4688,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   });
 
   // ---------- runtime + worker ----------
-  // Wait for the final backend verdict before spawning the managed worker: it
-  // must inherit the same daemon/in-process pin. Both native shots and interactive
-  // launches paint while connect/spawn/hello runs on the connection worker.
+  // Wait for the final backend verdict before deciding on the managed worker: only
+  // the in-process backend starts one, and it must inherit that pin. Both native
+  // shots and interactive launches paint while connect/spawn/hello runs on the
+  // connection worker.
   st.workerBootPending = true;
   st.startupPhase = "Starting engine\xe2\x80\xa6";
   st.status = "Starting engine...";
