@@ -760,6 +760,52 @@ def test_close_part_clean_after_save():
     os.unlink(s["path"])
 
 
+def test_discard_through_a_viewer_closes_and_a_writer_is_reported(tmp_path, monkeypatch):
+    """Issue #2, live: discard of a clean AI part the app only views closes it; a part
+    another client holds read-write is reported document_still_open (not ok), list_parts
+    shows the holder, and a save to its bound file names it."""
+    from services.mcp import daemon_bridge, private_hostd
+
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "1")  # holders live in hostd
+    with private_hostd.private_daemon() as started:
+        if not (started or os.environ.get("CHUDWARE_HOSTD_SOCKET")):
+            pytest.skip(f"no private hostd: {private_hostd.last_failure}")
+        agent = daemon_bridge.DaemonClient(writer_group=daemon_bridge._WRITER_GROUP)
+        monkeypatch.setattr(daemon_bridge, "client", lambda: agent)
+        app = daemon_bridge.DaemonClient()
+        app.connect(spawn=False)
+        app.call("hello", {"client": "gui", "pid": os.getpid(), "proto": 1})
+        try:
+            docs = []
+            for name in ("held_viewed", "held_written"):
+                doc = _call("new_part", {"name": name})[0]["doc_id"]
+                assert _call("add_features", {"doc_id": doc, "ops": [cb.feat(
+                    "box", "Plate", {"length": cb.dim(20), "width": cb.dim(20),
+                                     "height": cb.dim(5)})]})[0]["ok"]
+                saved, _ = _call("save_part", {"doc_id": doc, "path": str(tmp_path / name)})
+                assert saved["ok"], saved
+                docs.append((doc, saved["path"]))
+            (viewed, _), (written, written_path) = docs
+            assert app.call("attach_doc", {"doc_id": viewed, "mode": "ro"}).get("ok")
+            assert app.call("attach_doc", {"doc_id": written, "mode": "rw"}).get("ok")
+            r, _ = _call("close_part", {"doc_id": viewed, "discard": True})
+            assert r.get("ok") is True and r.get("closed") is True, r
+            rows, _ = _call("list_parts", {})
+            row = next(e for e in rows["docs"] if e["doc_id"] == written)
+            assert row["held_by"] == ["other_writer"], row
+            r, _ = _call("close_part", {"doc_id": written, "discard": True})
+            assert r.get("ok") is False and r.get("code") == "document_still_open", r
+            assert r["closed"] is False and r["held_by"] == ["other_writer"], r
+            other = _call("new_part", {"name": "held_replacement"})[0]["doc_id"]
+            s, _ = _call("save_part", {"doc_id": other, "path": written_path,
+                                       "allow_empty": True})
+            assert s["ok"] is False and s["code"] == "path_bound_to_other_doc", s
+            assert s["other_doc_id"] == written and written in s["hint"], s
+        finally:
+            app.close()
+            agent.close()
+
+
 def test_export_step_plus_alias_is_native():
     """export_part('step+') is accepted as an alias and routed to the native saver."""
     import os

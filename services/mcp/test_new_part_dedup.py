@@ -329,7 +329,7 @@ def test_fresh_collision_explains_engine_uniquifier_and_plm_alternative(engine):
     r = _new_part(name=base, fresh=True)
 
     assert fake.new_calls == [base]
-    assert r["name"] == f"{base}2"
+    assert r["name"] == f"{base}2" and r["requested_name"] == base
     assert f'document named "{base}" was already open' in r["note"]
     assert f'numbered this fresh document "{base}2"' in r["note"]
     assert "plm_checkpoint" in r["note"] and "plm_timeline" in r["note"]
@@ -498,3 +498,34 @@ def test_add_features_head_keeps_a_name_that_is_already_open_verbatim(engine):
 
     assert fake.new_calls == [], "the open bracket_v2 is the document, not a new bracket"
     assert r["doc_id"] == "doc-cpp00000051"
+
+
+def test_add_features_head_reports_a_resume_as_resumed_not_created(engine):
+    """Issue #3: a resumed document was reported as created_doc."""
+    engine([{"doc_id": "doc-cpp00000061", "name": "ring_mc", "revision": 3,
+             "feature_count": 5}])
+    r = _add_features([{"op": "new_part", "name": "ring_mc"}])
+
+    assert r["resumed_doc"] == "doc-cpp00000061" and "created_doc" not in r, r
+
+
+def test_add_features_head_honours_fresh(engine):
+    """Issue #3: fresh:true on the inline op was dropped and the old part resumed."""
+    fake = engine([{"doc_id": "doc-cpp00000061", "name": "ring_mc", "revision": 3,
+                    "feature_count": 5}])
+    r = _add_features([{"op": "new_part", "name": "ring_mc", "fresh": True}])
+
+    assert fake.new_calls == ["ring_mc"]
+    assert r["created_doc"] == "doc-cppMINTED" and r["doc_id"] == "doc-cppMINTED", r
+    assert any('named this one "ring_mc2"' in note for note in r["interpreted"]), r
+
+
+@pytest.mark.parametrize("head", [{"op": "new_part", "name": "ring_mc", "replace": True},
+                                  {"op": "new_part", "name": "ring_mc", "fresh": "yes"}])
+def test_add_features_head_refuses_keys_it_would_ignore(engine, head):
+    fake = engine([{"doc_id": "doc-cpp00000061", "name": "ring_mc", "revision": 3,
+                    "feature_count": 5}])
+    r = _add_features([head])
+
+    assert r["ok"] is False and "new_part op takes only name and fresh" in r["error"], r
+    assert fake.new_calls == []

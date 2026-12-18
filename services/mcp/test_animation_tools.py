@@ -279,9 +279,25 @@ def test_a_relative_save_path_without_a_project_root_is_refused_before_any_rende
     res = tools["render_animation"](kind="turntable", doc_id=doc,
                                     save_path="films/turntable.gif", frames=4, fps=4)
     payload = json.loads(res[0])
-    assert payload["ok"] is False
+    assert payload["ok"] is False and payload["code"] == "save_path_refused", payload
     assert "ABSOLUTE" in payload["error"], payload
     assert not (tmp_path / "films").exists()
+
+
+def test_without_a_project_root_an_absolute_film_path_is_accepted(tmp_path, monkeypatch):
+    """Issue #1: a client with no project folder can still name an absolute film path,
+    as save_part/export_part accept one; render_animation and render_part share the
+    refusal shape for the paths they do refuse."""
+    from services.mcp import cad_render_tools as render
+
+    for key in ("CHUDWARE_PROJECT_SAVE_DIR", "CHUDWARE_PROJECT_DIR", "CHUDWARE_FS_ROOT",
+                "CHUDWARE_RENDER_SAVE_ANYWHERE"):
+        monkeypatch.delenv(key, raising=False)
+    film = tmp_path / "films" / "turntable.gif"
+    assert render._render_save_target(str(film), film=True) == str(film)
+    with pytest.raises(render.RenderSaveRefused) as refused:
+        render._render_save_target("films/turntable.gif", film=True)
+    assert refused.value.code == "save_path_refused"
 
 
 @needs_engine

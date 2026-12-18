@@ -859,7 +859,12 @@ WORKFLOW
                                             auto-fits; target="k9" selects an assembly component.
                                             target= and emphasize= are aliases: pass ONE.
                                             Plain rendering is read-risk; passing save_path or
-                                            display_quality makes the call write-risk. The
+                                            display_quality makes the call write-risk.
+                                            save_path is absolute (or project-relative);
+                                            with a project folder configured it must lie
+                                            inside it. A refused path (also on
+                                            render_animation) is {ok:false,
+                                            code:"save_path_refused"}. The
                                             file-writing inspect_native_files is write-risk.
                                             Error replies include error and code (optional
                                             hint/detail). engine="private" warns that the
@@ -950,11 +955,20 @@ PRESENTATION & SAVE DISCIPLINE
   component last leaves it in view instead of its assembly: end with what the user asked
   for on screen, calling show_in_app(doc_id) if it is not (it does not save or take custody).
   Documents the user opens themselves remain live and keep receiving your edits.
-  Agent edits persist automatically unless human edits are pending; never ask the user
-  to save AI work. AI recovery is automatic when the backing file is unchanged; conflicts
-  are retained for agent recovery. External file rewrites refresh open documents unless
+  Agent edits persist automatically (to the part's file or the project folder) unless
+  human edits are pending; never ask the user to save AI work. With no project folder
+  and no file yet, a part stays live in the engine with crash recovery: add_features says
+  persisted:false and explains it once in persistence_note; save_part(path=...) gives it
+  a file that later edits are saved to. AI recovery is automatic when the backing file
+  is unchanged; conflicts are retained for agent recovery. External file rewrites refresh open documents unless
   human edits require conflict resolution. Use save_part for an explicit destination;
   close_part(discard=True), also close_part(save=False), discards scratch docs.
+  close_part replies ok:true only when the document closed. ok:false with
+  code "document_still_open" means you detached but a holder keeps it open (held_by:
+  other_writer, unsaved_human_edits, user_document or agent_run_or_edit_hold; list_parts
+  rows carry held_by too); its name and file path stay bound. save_part to such a file is
+  refused with path_bound_to_other_doc naming other_doc_id: edit and save that document,
+  or build a replacement with new_part(name, fresh=True) and save it under a new path.
   Sharing edits or presenting a document never requires exclusive ownership.
   An edit refused because the user has a feature form open on that document changed
   nothing: ask them to finish or close the form, or work on another document meanwhile.
@@ -1669,7 +1683,10 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
             The type cannot change. An unknown id, an empty patch or a wrong field is refused.
           A leading {"op":"new_part","name":…} (or bare {"type":"new_part",…}) is also
             accepted as a convenience: it mints the document and the rest of the batch
-            builds into it, so you can create-and-build in one call. Everywhere else
+            builds into it, so you can create-and-build in one call. Like the tool, it
+            RESUMES an open part of that name (the reply says resumed_doc; created_doc
+            only when it minted one); "fresh":true forces a new document as
+            new_part(fresh=True) does. Any other key is refused. Everywhere else
             new_part is the standalone tool, not an op.
           Live list: engine doc_list_ops (sourced from core/doc/op_registry — single source).
           Call cad_guide(topic="ops") or a feature topic for worked examples and param shapes.

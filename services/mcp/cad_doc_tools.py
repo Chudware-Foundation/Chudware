@@ -50,6 +50,7 @@ from .cad_common import (
     _publish_current,
     _note_session_saved,
     persist_result,
+    note_no_project_dir,
     forget_touched_doc,
     _resolve_alias,
     _resumable_docs,
@@ -3380,6 +3381,10 @@ def _doc_op_vocab() -> frozenset:
 
 def _slug(word: Any) -> str:
     return str(word or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+# The keys a leading {"op":"new_part"} in add_features understands.
+_NEW_PART_OP_KEYS = frozenset({"op", "type", "name", "part", "fresh"})
 
 
 def _is_new_part_op(op: Any) -> bool:
@@ -8568,7 +8573,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
           * A resume also closes any EMPTY same-name-series leftovers (`discarded_orphans`)
             — the zero-geometry documents a worker killed on the run timeout left behind.
           * `fresh=True` is the ONLY way to force a second document with a taken name, and
-            it neither resumes nor discards anything.
+            it neither resumes nor discards anything. Open documents keep distinct names
+            (the name is how later calls resume a part), so while the old one is open the
+            new document is numbered ("ring_mc2"): the reply's `name` is the real name and
+            `requested_name` the one asked for. A file name is free: save_part(path=...).
+            The same applies to {"op":"new_part","name":...,"fresh":true} in add_features.
 
         A resumed part that already carries geometry says so in `feature_count` and `note`:
         build ON what is there. Ignoring that and placing the next body at the origin is what
@@ -8641,6 +8650,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     f'new file, close this one and edit "{earlier.get("name")}" in place '
                     f"(plm_timeline keeps its history).")
             if fresh and actual != name:
+                out["requested_name"] = name
                 collision_note = (
                     f'a document named "{name}" was already open, so the engine '
                     f'numbered this fresh document "{actual}"; to iterate on the existing '
@@ -8924,8 +8934,16 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             # the bare "No current part" that follows) burns a turn for nothing, so honour
             # the intent: mint the document here and apply the remaining ops to it.
             created: Optional[str] = None
+            minted = False  # created_doc is reported only for a document this call minted
             while ops and _is_new_part_op(ops[0]):
                 head = ops.pop(0)
+                unknown = sorted(set(head) - _NEW_PART_OP_KEYS)
+                if unknown or not isinstance(head.get("fresh", False), bool):
+                    raise ValueError(
+                        f"add_features: the leading new_part op takes only name and fresh "
+                        f"(true = a NEW document even when one of that name is open, as "
+                        f"new_part(fresh=True)); got {unknown or ['fresh=' + repr(head.get('fresh'))]}. "
+                        "Nothing was created or changed.")
                 if head.get("op") is None:
                     interpreted.append(
                         'read bare {"type":"new_part",…} as the leading {"op":"new_part"} '
@@ -8946,14 +8964,22 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 # while the other 7 stayed behind. One requested part, two tabs. The
                 # atomic-mint fix landed on the tool; this is its batch-op twin.
                 head_name = head.get("name") or head.get("part") or "part"
+                fresh = head.get("fresh", False)
                 # A different name is a new document, as for the tool; point out an
                 # open earlier version of the same design in case a revision was meant.
-                earlier = _pick_best_doc(_docs_in_version_series(_resumable_docs(), head_name))
-                r = cb.call("doc_new", {"kind": "part", "resume_if_open": True,
+                earlier = (None if fresh else _pick_best_doc(
+                    _docs_in_version_series(_resumable_docs(), head_name)))
+                r = cb.call("doc_new", {"kind": "part", "resume_if_open": not fresh,
                                         "name": head_name, **_doc_new_scope()})
                 created = r.get("doc_id")
+                minted = not r.get("reused")
                 _CUR["doc_id"] = created
                 claim_process_doc(created)
+                if fresh and (r.get("name") or head_name) != head_name:
+                    interpreted.append(
+                        f'fresh=true created a NEW part; a document named "{head_name}" is '
+                        f'still open, so the engine named this one "{r.get("name")}" '
+                        f"(doc_id={created}). save_part(path=...) can still write any file name")
                 if r.get("reused"):
                     # A resumed part can already contain geometry; do not seed a fake zero.
                     interpreted.append(
@@ -8970,8 +8996,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 doc_id = created
             d = _doc(doc_id)
             if created and not ops:
-                out = {"ok": True, "doc_id": d, "created_doc": created,
-                       "note": "created the part; send its build ops in the next call"}
+                out = {"ok": True, "doc_id": d,
+                       **({"created_doc": created} if minted else {"resumed_doc": created}),
+                       "note": ("created the part" if minted else "resumed the open part")
+                       + "; send its build ops in the next call"}
+                _attach_notes(out, *_split_notes(interpreted))
                 return _dumps(out)
             if expect_revision is not None:
                 if type(expect_revision) is not int or expect_revision < 0:
@@ -9422,6 +9451,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 # disk tracks the latest revision (no-op unless the workspace is configured).
                 if ok:
                     persist_result(d, out)
+                    note_no_project_dir(d, out)
                 # Attach preflight advisory items and log override event.
                 if _pf_result:
                     adv_items = _pf_result.get("advisory_items") or []
@@ -9547,7 +9577,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             if background:
                 jid = _start_job("add_features", _apply, doc_id=d)
                 out = {"ok": True, "doc_id": d, "job_id": jid, "status": "running",
-                       "created_doc": created,
+                       **({"created_doc": created} if minted else
+                          {"resumed_doc": created} if created else {}),
                        "note": f"applying {len(ops)} op(s) in the background — "
                                f"poll get_job('{jid}')."}
                 return _dumps(out)
@@ -9559,7 +9590,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 _attach_notes(raw, interpreted, assumptions)
                 return _dumps(raw)
             if created and isinstance(raw, dict):
-                raw["created_doc"] = created
+                raw["created_doc" if minted else "resumed_doc"] = created
             # _solve_sync_or_handoff CATCHES an engine throw and hands it back as
             # {"ok":false,"error":…}, so the outer `except` never sees a rejected batch. Echo
             # the rewrites here too: a validation rejection is exactly when the model needs to
@@ -10063,6 +10094,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         Each row has doc_id, name, kind, feature_count, dirty, path and revision,
         plus flags that are set (empty, presented, other_writer, …); detail=True
         returns the engine's full rows (save revisions, file stamps, writers).
+        held_by lists other_writer and/or unsaved_human_edits; such a document survives
+        close_part(discard=True) (document_still_open) and keeps its file path bound.
 
         `drawings` lists every open drawing (dwg-cpp… ids, including those a .step+ restored
         when it opened) with its source_doc_id and source_state: "closed" means its part
@@ -10073,6 +10106,9 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             result = cb.call("doc_list", {})
             docs = result.get("docs") or []
             page = docs[cursor:cursor + limit]
+            for row in page:
+                if isinstance(row, dict):
+                    row["held_by"] = _doc_holders(row)
             cb.lease_documents(page)
             # The caller now sees what each id names: refresh the doc-identity guard.
             cb.note_doc_identities(page)
@@ -10149,6 +10185,22 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         return _dumps({"ok": True, "closed": True, "doc_id": drawing_id, "kind": "drawing",
                        **({"discarded": True} if discard else {})})
 
+    def _doc_holders(row: dict) -> list:
+        """The holders hostd's doc_list row reveals: other_writer (another client attached
+        read-write, e.g. the app tab in edit mode or another agent) and unsaved_human_edits.
+        hostd does not list another agent's running turn or an edit hold."""
+        return ([h for h, on in (("other_writer", row.get("other_writer")),
+                                 ("unsaved_human_edits", row.get("human_dirty"))) if on])
+
+    def _still_open_holders(row: Optional[dict]) -> dict:
+        """held_by for a document a close left open. Holders doc_list cannot show read as
+        user_document (a user's part stays open under any viewer) or agent_run_or_edit_hold."""
+        if not isinstance(row, dict):
+            return {"held_by": ["unknown"]}
+        held = _doc_holders(row) or [
+            "user_document" if row.get("origin_kind") == "gui" else "agent_run_or_edit_hold"]
+        return {"held_by": held, "origin_kind": row.get("origin_kind")}
+
     @mcp.tool()
     def close_part(doc_id: Optional[str] = None, discard: bool = False) -> str:
         """Close a part document and free it. Clears the current part if it was current.
@@ -10158,6 +10210,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         exact document (an assembly, a scratch document or a copy alike) and frees its name:
         your own agent run and the app's read-only view of it do not keep it open. Another
         agent or a human editing it does; dirty work may be retained for recovery.
+
+        ok:true means the document closed (closed:true). When another holder keeps it open
+        the reply is ok:false, code:"document_still_open", detached:true, closed:false with
+        held_by (other_writer = another client has it read-write, unsaved_human_edits,
+        user_document = the user's part, which a viewer keeps open, or
+        agent_run_or_edit_hold): your client let go, but its name and
+        path stay bound. Build a replacement with new_part(name, fresh=True) and save it to
+        a new path, or keep editing that doc_id.
 
         Closing a part also closes its drawings (dwg-cpp… ids) that have nothing unsaved,
         so a reopened copy's drawings are the only ones left; a drawing with unsaved edits
@@ -10211,16 +10271,25 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 if _CUR["doc_id"] == d:
                     _CUR["doc_id"] = None
                 still = open_drawings(d)
-                return _dumps({"ok": True, "detached": True, "closed": False, "doc_id": d,
+                # Not closed is not success: this client let go, but the document, its name
+                # and its file binding live on. ok:false + a code an agent can branch on.
+                row = next((e for e in (cb.call("doc_list", {}) or {}).get("docs", [])
+                            if isinstance(e, dict) and e.get("doc_id") == d), None)
+                return _dumps({"ok": False, "code": "document_still_open",
+                               "detached": True, "closed": False, "doc_id": d,
                                **({"discarded": r.get("discarded", False)} if discard else {}),
                                **({"drawings": [w.get("doc_id") for w in still]}
                                   if still else {}),
-                               "note": (r.get("note") or "") + (
-                                   " NOT closed: the app or an active run still holds this "
-                                   "document, so its name and path stay bound. new_part(<same "
-                                   "name>) will RESUME it with its old features, and save_part "
-                                   "to its path from another doc is refused. Use a new name or "
-                                   "fresh=True.")})
+                               **_still_open_holders(row),
+                               "error": (r.get("note") or "document remains open").strip(),
+                               "hint": (
+                                   "This client detached, but the document stays open (see "
+                                   "held_by), so its name and path stay bound: new_part(<same "
+                                   "name>) would RESUME it with its old features, and "
+                                   "save_part to its path from another doc is refused "
+                                   "(path_bound_to_other_doc). Build the replacement with "
+                                   "new_part(<name>, fresh=True) and save it under a new "
+                                   "path, or edit this doc_id in place.")})
             _unpublish(d)  # drop its mirror tab in the app
             if _CUR["doc_id"] == d:
                 _CUR["doc_id"] = None
@@ -10363,6 +10432,20 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         except Exception as exc:  # noqa: BLE001
             return _native_file_error(exc, "relocate")
 
+    def _path_bound_refusal(d: str, path: str, other: Optional[str], open_docs: list) -> dict:
+        """save_part's reply when `path` is the file another open document is bound to."""
+        name = next((e.get("name") for e in open_docs if e.get("doc_id") == other), None)
+        who = f"{other} ({name!r})" if name else str(other or "another open document")
+        return {
+            "ok": False, "code": "path_bound_to_other_doc", "doc_id": d, "path": path,
+            "other_doc_id": other, "other_doc_name": name,
+            "error": (f"Save refused: {os.path.basename(path)} is bound to open document "
+                      f"{who}, which was opened from or saved to it. Nothing was written."),
+            "hint": (f"Edit {other} in place and save_part(doc_id={other!r}), or free the "
+                     f"path with close_part(doc_id={other!r}, discard=True) and save again. "
+                     "If that close returns document_still_open, another holder keeps "
+                     f"{other} open: save this document under a new path instead.")}
+
     @mcp.tool()
     def save_part(path: Optional[str] = None, doc_id: Optional[str] = None,
                   allow_empty: bool = False) -> str:
@@ -10418,6 +10501,10 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         A file the user has open in a tab is refused too (`path_open_in_user_tab`, naming the
         open doc_id): edit that document in place so the user sees the change live, then save
         it — never rebuild it in a second document and save that over its file.
+        A path another open document is bound to (it was opened from or saved there) is
+        refused with `path_bound_to_other_doc`, naming that other_doc_id: edit and save that
+        document in place, or close_part(other_doc_id, discard=True) and retry; if that close
+        reports document_still_open, another holder keeps it, so save under a new path.
         """
         try:
             d = _doc(doc_id)
@@ -10486,8 +10573,17 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         f"in place (add_features / asm_* with doc_id={holder.get('doc_id')}) so "
                         "the user sees them live, then save_part(doc_id="
                         f"{holder.get('doc_id')}); or save this document under a new name.")})
-            r = cb.call("doc_save", {"doc_id": d, "path": out,
-                                      "if_no_human_dirty": True})
+            try:
+                r = cb.call("doc_save", {"doc_id": d, "path": out,
+                                          "if_no_human_dirty": True})
+            except cb.CoreError as exc:
+                if exc.code != "path_bound_to_other_doc":
+                    raise
+                r = {"ok": False, "code": exc.code,
+                     "other_doc_id": (exc.detail or {}).get("other_doc_id")
+                     if isinstance(exc.detail, dict) else None}
+            if r.get("ok") is False and r.get("code") == "path_bound_to_other_doc":
+                return _dumps(_path_bound_refusal(d, out, r.get("other_doc_id"), open_docs))
             if r.get("ok") is False:
                 return _dumps({**r, "ok": False, "doc_id": d, "path": out})
             written = r.get("path", out)

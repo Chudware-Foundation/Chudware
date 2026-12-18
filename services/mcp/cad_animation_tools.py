@@ -1023,9 +1023,10 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
                         cell data, the film shows its volume-weighted nodal average and
                         the result reports field_source='cell_averaged'.
 
-        save_path : REQUIRED path ending .gif or .mp4, inside the project/workspace root
-                    (same containment rule as every render deliverable). A relative path is
-                    project-root relative. A poster PNG is written beside it as
+        save_path : REQUIRED path ending .gif or .mp4, same rule as render_part: an
+                    absolute path, or project-root relative; inside the project/workspace
+                    root when one is configured. A refused path returns
+                    {ok:false, code:"save_path_refused"}. A poster PNG is written beside it as
                     poster_<stem>.png and returned inline.
         frames/fps/size : frame COUNT, playback rate, [width, height] px. Duration is
                     frames/fps; a GIF over `max_bytes` (25 MB default) walks fps then width
@@ -1129,8 +1130,8 @@ def register_cad_animation_tools(mcp: FastMCP) -> None:
             min_clearance_mm = 0.0 if min_clearance_mm is None else min_clearance_mm
             if not save_path:
                 raise ValueError(
-                    "render_animation needs save_path — a .gif or .mp4 path under your "
-                    "project folder (a relative path is project-root relative). A film "
+                    "render_animation needs save_path — an absolute .gif or .mp4 path (or "
+                    "one relative to the project root, when one is configured). A film "
                     "cannot be returned inline; the poster frame is what comes back in the "
                     "reply.")
             ext = os.path.splitext(str(save_path).strip())[1].lower()

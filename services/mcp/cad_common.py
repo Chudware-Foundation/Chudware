@@ -2343,6 +2343,32 @@ def persist_result(doc_id: str, out: dict, name: Optional[str] = None) -> None:
         }
 
 
+_NO_PROJECT_NOTED: set = set()
+
+
+def note_no_project_dir(doc_id: str, out: dict) -> None:
+    """Turn persist_result's expected no_project_save_dir outcome into one plain note.
+
+    Without a project folder or a file of its own a part is not written anywhere on each
+    edit: it stays live in the engine, crash recovery snapshots it (recover_parts), and
+    save_part writes a file. That is not an error, so it is not reported as
+    persist_error on every reply; `persisted:false` stays, and the explanation is given
+    on the first such reply for each document. Any other persistence failure is left
+    exactly as persist_result reported it."""
+    if (out.get("persist_error") or {}).get("code") != "no_project_save_dir":
+        return
+    out.pop("persist_error")
+    if doc_id in _NO_PROJECT_NOTED:
+        return
+    _NO_PROJECT_NOTED.add(doc_id)
+    out["persistence_note"] = (
+        "No project folder is configured and this part has no file yet, so edits are not "
+        "written to disk automatically (persisted:false on later replies means the same). "
+        "The part stays live in the engine and crash recovery keeps it (recover_parts); "
+        'save_part(path="<absolute path>.step+") writes it to a file, after which edits '
+        "are saved there automatically.")
+
+
 # Records are keyed by trusted owner, turn, and canonical workspace. A sequence
 # protects a newer mutation from being removed by an older in-flight save.
 _TOUCHED_DOCS: dict = {}
