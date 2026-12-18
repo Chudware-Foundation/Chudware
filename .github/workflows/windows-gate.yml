@@ -13,6 +13,15 @@
 # The host is built against the pinned CEF SDK, as in a release, and once more with the
 # WebView2 backend of the Microsoft Store build.
 #
+# The two native jobs run on GitHub's windows-2025 image. With the repository variable
+# WINDOWS_GATE_SELF_HOSTED=true they run on self-hosted runners labelled
+# chudware-windows-gate instead, for pushes, manual runs and pull requests from this
+# repository; a pull request from a fork always stays on a hosted runner, so its code
+# never runs on a volunteer's machine. The gate label is separate from
+# chudware-windows, which release.yml uses, so a machine lent for tests never builds
+# a release. The installer job always runs hosted: it installs Inno
+# Setup and WiX system-wide.
+#
 # Both native jobs must pass. The windows job runs every core and host CTest.
 # The suites job runs the selected CTest labels and their pytest files.
 name: windows-gate
@@ -36,7 +45,7 @@ jobs:
   windows:
     name: Windows x86_64
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
-    runs-on: windows-2025
+    runs-on: ${{ fromJSON(vars.WINDOWS_GATE_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "chudware-windows-gate"]' || '"windows-2025"') }}
     # Normal is under an hour; a hung test must not hold a runner all afternoon.
     timeout-minutes: 180
     defaults:
@@ -119,7 +128,7 @@ jobs:
   suites:
     name: Windows suites (Python)
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
-    runs-on: windows-2025
+    runs-on: ${{ fromJSON(vars.WINDOWS_GATE_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted", "chudware-windows-gate"]' || '"windows-2025"') }}
     # Normal is under an hour; a hung test must not hold a runner all afternoon.
     timeout-minutes: 180
     defaults:
