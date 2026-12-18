@@ -2,6 +2,7 @@
 
 #include "copilot_internal.h"
 
+#include "model_probe_schedule.h"
 #include "../web_capabilities.h"    // ui::webGapReason — subscription sign-in is not a web path
 #include "../omp_descriptors.h" // ui::parseOmp* — Omp worker payload parsing
 #include "../settings_modal.h"       // SettingsRoute deep links
@@ -24,22 +25,15 @@ namespace {
 // (CAM/ECAD panels on workspace switch) parks behind it and the app looks hard-frozen. At the
 // old flat 5s cadence the worker was busy-failing ~100% of the time. Two rules keep that bounded
 // now that more than one endpoint is probed:
-//   * cooldowns are PER PROVIDER (5s after a success, 60s after a failure) — a dead local server
+//   * cooldowns are PER PROVIDER (ModelProbeSchedule: 60s after a failure; after a success 5s
+//     for a server on this machine and 10 minutes for a cloud provider) — a dead local server
 //     must not suppress the cloud probe, nor an unkeyed cloud provider the local one;
 //   * at most ONE agent_list_models is in flight process-wide, so the worker never queues two
 //     connect-fails back to back. The per-provider cooldowns make the probes alternate rather
 //     than stack: whichever is off cooldown when the slot frees up goes next.
-struct ProbeTiming {
-    double last = -1e9;     // latest dispatch/completion; cooldown includes a cold slow response
-    bool failed = false;    // last completed probe failed -> 60s backoff
-    bool inFlight = false;  // this provider's probe is outstanding
-    const char* wire = nullptr;
-    std::string baseUrl;
-    std::string apiKey;
-};
 // GL-thread only: written from refreshModelAvailability and from the AsyncRpc completion, which
 // core::AsyncRpc runs on the GL thread inside drain().
-std::unordered_map<int, ProbeTiming> s_probeTiming;
+std::unordered_map<int, ModelProbeSchedule> s_probeTiming;
 
 bool startupCatalogFollowupReady(const AppState& st) {
     static double interactiveSince = -1.0;
@@ -108,53 +102,44 @@ void refreshModelAvailability(AppState& st, bool force) {
                                  std::initializer_list<int> slots) -> bool {
         const char* wire = listModelsWireProvider(provider);
         if (!wire) return false;
-        ProbeTiming& t = s_probeTiming[provider];
+        if (!baseUrl) baseUrl = "";
+        if (!apiKey) apiKey = "";
+        ModelProbeSchedule& t = s_probeTiming[provider];
         if (t.inFlight) return false;               // never two probes for the same provider
         if (anyProbeInFlight()) {
             // Freeze guard: one worker probe at a time. A FORCED refresh must not be swallowed
             // by an unrelated in-flight probe — clear the cooldown so the next frame dispatches.
-            if (force) { t.last = -1e9; t.failed = false; }
+            if (force) t.forget();
             return false;
         }
         const double now = ImGui::GetTime();
-        if (!force && (now - t.last) < (t.failed ? 60.0 : 5.0)) return false;
+        if (!force && !t.due(now, wire, baseUrl, apiKey)) return false;
         // Two UI provider slots can resolve to the same OpenAI-compatible endpoint.
         // Reuse that answer rather than issuing the identical request under another slot.
         if (!force) {
             for (const auto& [otherProvider, other] : s_probeTiming) {
-                if (otherProvider == provider || !other.wire || other.inFlight ||
-                    std::strcmp(other.wire, wire) != 0 ||
-                    other.baseUrl != (baseUrl ? baseUrl : "") ||
-                    other.apiKey != (apiKey ? apiKey : "") ||
-                    now - other.last >= (other.failed ? 60.0 : 5.0)) continue;
-                if (t.last != other.last) {
+                if (otherProvider == provider || !other.current(now) ||
+                    !other.sameRequest(wire, baseUrl, apiKey)) continue;
+                if (t.answeredAt() != other.answeredAt()) {
                     for (const int slot : slots)
                         st.providerModels[slot] = st.providerModels[otherProvider];
-                    t.last = other.last;
-                    t.failed = other.failed;
-                    t.wire = wire;
-                    t.baseUrl = baseUrl ? baseUrl : "";
-                    t.apiKey = apiKey ? apiKey : "";
+                    t.adopt(other);
                 }
                 return false;
             }
         }
-        t.last = now;
-        t.wire = wire;
-        t.baseUrl = baseUrl ? baseUrl : "";
-        t.apiKey = apiKey ? apiKey : "";
-        t.inFlight = true;
+        t.sent(now, wire, baseUrl, apiKey);
         st.modelProbeInFlight.store(true);
-        nlohmann::json p = {{"provider", wire},
-                            {"base_url", baseUrl ? baseUrl : ""},
-                            {"api_key", apiKey ? apiKey : ""}};
+        nlohmann::json p = {{"provider", wire}, {"base_url", baseUrl}, {"api_key", apiKey}};
+        const bool loopback = ui::baseUrlIsLoopback(baseUrl);
         st.rpc.call("agent_list_models", std::move(p),
-                    [&st, provider, slots = std::vector<int>(slots)](const core::RpcResult& r) {
-            s_probeTiming[provider].last = ImGui::GetTime();
+                    [&st, provider, loopback,
+                     slots = std::vector<int>(slots)](const core::RpcResult& r) {
+            using Outcome = ModelProbeSchedule::Outcome;
             if (core::workerLaneBusy(r)) {
                 // A running agent turn holds the lane. Transient, not a provider failure: keep
-                // the last model list and backoff state, and retry on the normal 5 s cadence.
-                s_probeTiming[provider].inFlight = false;
+                // the last model list and backoff state, and ask again in 5 s.
+                s_probeTiming[provider].answered(ImGui::GetTime(), Outcome::LaneBusy, loopback);
                 st.modelProbeInFlight.store(anyProbeInFlight());
                 return;
             }
@@ -176,9 +161,8 @@ void refreshModelAvailability(AppState& st, bool force) {
             } else {
                 pm.error = r.err.empty() ? "core unavailable" : r.err;
             }
-            ProbeTiming& done = s_probeTiming[provider];
-            done.inFlight = false;
-            done.failed = !pm.ok;   // drives THIS provider's 60s backoff above
+            s_probeTiming[provider].answered(
+                ImGui::GetTime(), pm.ok ? Outcome::Listed : Outcome::Failed, loopback);
             for (size_t i = 0; i < slots.size(); ++i) {
                 const int slot = slots[i];
                 if (slot < 0 || slot >= ui::PROV_COUNT) continue;

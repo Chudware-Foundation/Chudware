@@ -293,6 +293,7 @@
       "test_command_capability",
       "test_idle_wait",
       "test_latest_file_write",
+      "test_model_probe_schedule",
       "test_property_manager",
       "test_restored_layout",
       "test_spell_check",
