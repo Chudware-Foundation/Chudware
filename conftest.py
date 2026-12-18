@@ -378,6 +378,59 @@ def pytest_collection_finish(session):
         _collection_engine_override = False
 
 
+def _stop_processes_started_in(root):
+    """Stop the processes whose user profile is inside `root`: what this session's tests left."""
+    try:
+        import psutil
+    except ImportError:
+        return
+    root = os.path.normcase(os.path.abspath(root)) + os.sep
+    for process in psutil.process_iter():
+        if process.pid == os.getpid():
+            continue
+        try:
+            profile = process.environ().get("USERPROFILE", "")
+            if os.path.normcase(os.path.abspath(profile)).startswith(root):
+                process.kill()
+                process.wait(timeout=5)
+        except (psutil.Error, OSError):
+            continue
+
+
+def _remove_test_directory(directory, wait_seconds=30.0):
+    """Remove the session's private profile.
+
+    Windows cannot delete a file a process still has loaded, and a helper a test's worker started
+    can outlive the session: the omp runtime's worker daemon keeps its native module, a 167 MB
+    file in the profile, for about 18 s after its last client. The removal then failed, which
+    turned a run whose tests had all passed into a failure and left the profile in the temp
+    folder. When the removal fails, such processes are stopped where psutil can name them, the
+    removal is retried while one winds down, and a profile that still cannot be removed is
+    reported, not raised.
+    """
+    if sys.platform != "win32":
+        directory.cleanup()
+        return
+    import time
+    import warnings
+
+    try:
+        directory.cleanup()
+        return
+    except OSError:
+        _stop_processes_started_in(directory.name)
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            directory.cleanup()
+            return
+        except OSError as error:
+            if time.monotonic() >= deadline:
+                warnings.warn(f"test profile {directory.name} was not removed: {error}")
+                return
+            time.sleep(0.5)
+
+
 def pytest_unconfigure(config):
     global _test_directory, _test_environment, _collection_engine_override
     if _collection_engine_override:
@@ -399,7 +452,7 @@ def pytest_unconfigure(config):
                 # Reloaded modules may leave unreachable SQLite cycles holding files open.
                 import gc
                 gc.collect()
-        _test_directory.cleanup()
+        _remove_test_directory(_test_directory)
         _test_directory = None
 
 
