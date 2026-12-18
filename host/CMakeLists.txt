@@ -1104,6 +1104,13 @@ set_target_properties(test_background_read PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_background_read COMMAND test_background_read)
 
+# How often a provider's model list is asked for again (ui/copilot/model_probe_schedule.h).
+add_executable(test_model_probe_schedule tests/test_model_probe_schedule.cpp)
+target_include_directories(test_model_probe_schedule PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_model_probe_schedule PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_model_probe_schedule COMMAND test_model_probe_schedule)
+
 # The window layout file is written on another thread (core/latest_file_write.h).
 add_executable(test_latest_file_write tests/test_latest_file_write.cpp)
 target_include_directories(test_latest_file_write PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
