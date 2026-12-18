@@ -57,6 +57,7 @@ struct FilletWorkerParameters {
     unsigned sweep = 0;   // 0 none, else a geom::SweepBlendScope
     // No fillet: check the input body against itself (geom::check_self_intersection). The
     // answer is the sidecar of a `construction` result; every other option must be unset.
+    // Any references are then 1-based face indices, the faces the check is focused on.
     bool self_check = false;
     std::chrono::steady_clock::time_point deadline;
 };

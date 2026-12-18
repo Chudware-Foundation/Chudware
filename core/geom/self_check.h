@@ -23,6 +23,7 @@
 #include <BOPAlgo_CheckerSI.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopTools_DataMapOfShapeShape.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 
 namespace geom {
@@ -36,6 +37,17 @@ bool self_check_parallel(const TopoDS_Shape& shape);
 
 // Which parameter directions of a B-spline patch are reversed: bit 0 is U, bit 1 is V.
 using PatchTurn = std::uint8_t;
+
+// The faces a check is about: one entry per face of the body, in TopExp::MapShapes order. A
+// focused check intersects only the pairs of sub-shapes in which one is a focused face or an
+// edge or vertex of one, and checks only focused faces against themselves; empty means the
+// whole body.
+using FaceFocus = std::vector<char>;
+
+// The faces of `result` that `source` does not share: the ones an operation on `source` made or
+// changed. Every other face of `result` is a face of `source`, so any interference between two
+// of them was there before the operation.
+FaceFocus changed_faces(const TopoDS_Shape& result, const TopoDS_Shape& source);
 
 // BOPAlgo_CheckerSI with two changes, neither of which changes what it looks for.
 //
@@ -59,10 +71,18 @@ public:
     // Replaces the default choice. One entry per face of the argument, in
     // TopExp::MapShapes order; entries of faces that cannot be turned are ignored.
     void SetPatchTurns(std::vector<PatchTurn> turns) { turns_ = std::move(turns); }
+    // Restricts the check to `focus` (see FaceFocus); one ignored unless it has an entry per face.
+    void SetFocus(FaceFocus focus) { focus_faces_ = std::move(focus); }
     void Perform(const Message_ProgressRange& range = Message_ProgressRange()) override;
+
+protected:
+    void Init(const Message_ProgressRange& range) override;
 
 private:
     std::vector<PatchTurn> turns_;
+    FaceFocus focus_faces_;
+    bool focused_ = false;
+    TopTools_MapOfShape focus_;  // focused faces of the checked copy, their edges and vertices
     // `originals` maps each substituted face to the argument's face.
     void check_face_self_intersection(const Message_ProgressRange& range,
                                       const TopTools_DataMapOfShapeShape& originals);
@@ -87,12 +107,14 @@ struct SelfCheckResult {
     std::string error;
 };
 
-// The complete check (level 9, non-destructive) of one body. Bodies with B-spline patches are
-// checked in the shape-build worker where it is available, so `deadline` holds even when OCCT
-// stalls; other bodies, and those checked without a worker, are checked here, where the
-// deadline takes effect between pairs of sub-shapes.
+// The complete check (level 9, non-destructive) of one body, or with `focus` only of the
+// focused faces against the whole body. Bodies with B-spline patches are checked in the
+// shape-build worker where it is available, so `deadline` holds even when OCCT stalls; other
+// bodies, and those checked without a worker, are checked here, where the deadline takes effect
+// between pairs of sub-shapes.
 SelfCheckResult check_self_intersection(const TopoDS_Shape& shape,
-                                        std::chrono::steady_clock::time_point deadline);
+                                        std::chrono::steady_clock::time_point deadline,
+                                        const FaceFocus& focus = {});
 
 // For the shape-build worker, whose process ends with its one answer: check_self_intersection
 // may leave stalled threads behind, so the process must end without waiting for them.

@@ -16,6 +16,7 @@
 
 #include <BOPAlgo_Alerts.hxx>
 #include <BOPDS_DS.hxx>
+#include <BOPDS_IteratorSI.hxx>
 #include <BOPDS_MapOfPair.hxx>
 #include <BOPDS_Pair.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -30,6 +31,7 @@
 #include <Geom2d_Curve.hxx>
 #include <GeomAdaptor_Surface.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <IntTools_Context.hxx>
 #include <IntTools_FaceFace.hxx>
 #include <Message_ProgressIndicator.hxx>
 #include <Message_ProgressScope.hxx>
@@ -186,9 +188,11 @@ std::vector<PatchTurn> default_turns(const TopTools_IndexedMapOfShape& faces) {
 
 // `shape` with its patches on surfaces turned by `turns` (one per face), or `shape` itself
 // when that changes nothing. `originals` maps each substituted face to the face of `shape` it
-// stands for.
+// stands for; `images`, when `shape` is copied, maps every face of `shape` to its face in the
+// copy.
 TopoDS_Shape with_turned_patches(const TopoDS_Shape& shape, std::vector<PatchTurn> turns,
-                                 TopTools_DataMapOfShapeShape& originals) {
+                                 TopTools_DataMapOfShapeShape& originals,
+                                 TopTools_DataMapOfShapeShape& images) {
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
     if (turns.size() != static_cast<std::size_t>(faces.Extent())) turns = default_turns(faces);
@@ -211,6 +215,8 @@ TopoDS_Shape with_turned_patches(const TopoDS_Shape& shape, std::vector<PatchTur
     }
     const TopoDS_Shape out = reshape->Apply(copy.Shape());
     for (const auto& [replacement, original] : substituted) originals.Bind(replacement, original);
+    for (int i = 1; i <= faces.Extent(); ++i)
+        images.Bind(faces(i), reshape->Value(copy.Modified(faces(i)).First()));
     return out;
 }
 
@@ -288,7 +294,58 @@ struct FaceSelfCheck {
     }
 };
 
+// OCCT's pairs of sub-shapes with overlapping boxes, less those in which neither one is in
+// `focus`.
+class FocusIterator : public BOPDS_IteratorSI {
+public:
+    FocusIterator(const Handle(NCollection_BaseAllocator)& allocator,
+                  const TopTools_MapOfShape& focus)
+        : BOPDS_IteratorSI(allocator), focus_(focus) {}
+
+protected:
+    void Intersect(const Handle(IntTools_Context)& context, const Standard_Boolean obb,
+                   const Standard_Real fuzzy) override {
+        BOPDS_IteratorSI::Intersect(context, obb, fuzzy);
+        const int count = myDS->NbSourceShapes();
+        std::vector<char> focused(static_cast<std::size_t>(count), 0);
+        for (int i = 0; i < count; ++i) focused[i] = focus_.Contains(myDS->Shape(i));
+        const auto in_focus = [&](int i) { return i >= 0 && i < count && focused[i]; };
+        for (int k = 0; k < myLists.Length(); ++k) {
+            BOPDS_VectorOfPair kept(256, myAllocator);
+            for (BOPDS_VectorOfPair::Iterator it(myLists(k)); it.More(); it.Next()) {
+                Standard_Integer a = 0, b = 0;
+                it.Value().Indices(a, b);
+                if (in_focus(a) || in_focus(b)) kept.Append(it.Value());
+            }
+            myLists(k) = kept;
+        }
+    }
+
+private:
+    const TopTools_MapOfShape& focus_;
+};
+
 }  // namespace
+
+FaceFocus changed_faces(const TopoDS_Shape& result, const TopoDS_Shape& source) {
+    TopTools_IndexedMapOfShape kept, faces;
+    TopExp::MapShapes(source, TopAbs_FACE, kept);
+    TopExp::MapShapes(result, TopAbs_FACE, faces);
+    FaceFocus focus(static_cast<std::size_t>(faces.Extent()), 0);
+    for (int i = 1; i <= faces.Extent(); ++i) focus[i - 1] = !kept.Contains(faces(i));
+    return focus;
+}
+
+void SelfIntersectionChecker::Init(const Message_ProgressRange& range) {
+    BOPAlgo_CheckerSI::Init(range);
+    if (!focused_ || HasErrors() || myDS == nullptr) return;
+    FocusIterator* focused = new FocusIterator(myAllocator, focus_);
+    focused->SetDS(myDS);
+    focused->Prepare(myContext, myUseOBB, myFuzzyValue);
+    focused->UpdateByLevelOfCheck(myLevelOfCheck);
+    delete myIterator;
+    myIterator = focused;
+}
 
 // BOPAlgo_CheckerSI::Perform (unchanged from OCCT 7.9.1 through 7.9.3) with the face pass replaced.
 void SelfIntersectionChecker::Perform(const Message_ProgressRange& range) {
@@ -298,12 +355,24 @@ void SelfIntersectionChecker::Perform(const Message_ProgressRange& range) {
             AddError(new BOPAlgo_AlertMultipleArguments);
             return;
         }
-        TopTools_DataMapOfShapeShape originals;
+        TopTools_DataMapOfShapeShape originals, images;
         const TopoDS_Shape argument = myArguments.First();
-        const TopoDS_Shape checked = with_turned_patches(argument, turns_, originals);
+        const TopoDS_Shape checked = with_turned_patches(argument, turns_, originals, images);
         if (!checked.IsSame(argument)) {
             myArguments.Clear();
             myArguments.Append(checked);
+        }
+        focus_.Clear();
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(argument, TopAbs_FACE, faces);
+        focused_ = focus_faces_.size() == static_cast<std::size_t>(faces.Extent());
+        for (int i = 1; focused_ && i <= faces.Extent(); ++i) {
+            if (!focus_faces_[static_cast<std::size_t>(i - 1)]) continue;
+            const TopoDS_Shape& face = images.IsBound(faces(i)) ? images.Find(faces(i)) : faces(i);
+            focus_.Add(face);
+            for (TopAbs_ShapeEnum kind : {TopAbs_EDGE, TopAbs_VERTEX})
+                for (TopExp_Explorer part(face, kind); part.More(); part.Next())
+                    focus_.Add(part.Current());
         }
         Message_ProgressScope scope(range, "Checking shape on self-intersection", 10);
         BOPAlgo_PaveFiller::Perform(scope.Next(8));
@@ -333,6 +402,7 @@ void SelfIntersectionChecker::check_face_self_intersection(
     for (int i = 0; i < count; ++i) {
         const BOPDS_ShapeInfo& info = myDS->ShapeInfo(i);
         if (info.ShapeType() != TopAbs_FACE) continue;
+        if (focused_ && !focus_.Contains(info.Shape())) continue;
         const TopoDS_Face face = TopoDS::Face(originals.IsBound(info.Shape())
                                                   ? originals.Find(info.Shape())
                                                   : info.Shape());
@@ -430,7 +500,7 @@ std::array<double, 3> box_centre(const TopoDS_Shape& shape) {
 
 // One complete check on this thread. Empty `turns` means the checker's default.
 SelfCheckResult run_check(const TopoDS_Shape& shape, std::vector<PatchTurn> turns,
-                          Clock::time_point deadline) {
+                          Clock::time_point deadline, const FaceFocus& focus) {
     Handle(CheckDeadline) budget = new CheckDeadline(deadline);
     SelfCheckResult out;
     try {
@@ -442,6 +512,7 @@ SelfCheckResult run_check(const TopoDS_Shape& shape, std::vector<PatchTurn> turn
         checker.SetNonDestructive(Standard_True);
         checker.SetRunParallel(self_check_parallel(shape) ? Standard_True : Standard_False);
         checker.SetPatchTurns(std::move(turns));
+        checker.SetFocus(focus);
         checker.Perform(budget->Start());
         if (budget->passed()) {
             out.status = SelfCheckStatus::incomplete;
@@ -569,6 +640,7 @@ std::optional<std::vector<FacePair>> stalled_pairs(const TopTools_IndexedMapOfSh
 // Turns for the patches of `shape` with which no pair of its faces stalls, or nothing when the
 // default turns already do, when no choice does, or once `stop` says so.
 std::optional<std::vector<PatchTurn>> unstalled_turns(const TopoDS_Shape& shape,
+                                                      const FaceFocus& focus,
                                                       const std::function<bool()>& stop) {
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
@@ -579,10 +651,14 @@ std::optional<std::vector<PatchTurn>> unstalled_turns(const TopoDS_Shape& shape,
         patch[i] = !reversible_spline(TopoDS::Face(faces(i))).IsNull();
         BRepBndLib::Add(faces(i), boxes[i]);
     }
+    // A focused check intersects only the pairs with a focused face.
+    const bool focused = focus.size() == static_cast<std::size_t>(count);
+    const auto checked = [&](int i) { return !focused || focus[static_cast<std::size_t>(i - 1)]; };
     std::vector<FacePair> pairs;
     for (int i = 1; i <= count; ++i)
         for (int j = i + 1; j <= count; ++j)
-            if ((patch[i] || patch[j]) && !boxes[i].IsOut(boxes[j])) pairs.push_back({i, j});
+            if ((patch[i] || patch[j]) && (checked(i) || checked(j)) && !boxes[i].IsOut(boxes[j]))
+                pairs.push_back({i, j});
 
     std::vector<PatchTurn> turns = default_turns(faces);
     std::vector<unsigned> tried(static_cast<std::size_t>(count) + 1, 0);  // a bit per turn
@@ -621,7 +697,8 @@ std::optional<std::vector<PatchTurn>> unstalled_turns(const TopoDS_Shape& shape,
 
 // The check in a process that can be thrown away: as it stands first, then also with the turns
 // that keep its face pairs from stalling, whichever answers first.
-SelfCheckResult race_checks(const TopoDS_Shape& shape, Clock::time_point deadline) {
+SelfCheckResult race_checks(const TopoDS_Shape& shape, Clock::time_point deadline,
+                            const FaceFocus& focus) {
     struct Shared {
         std::mutex mutex;
         std::condition_variable changed;
@@ -634,8 +711,8 @@ SelfCheckResult race_checks(const TopoDS_Shape& shape, Clock::time_point deadlin
             std::lock_guard<std::mutex> lock(shared->mutex);
             ++shared->running;
         }
-        std::thread([shared, shape, turns = std::move(turns), deadline]() mutable {
-            SelfCheckResult result = run_check(shape, std::move(turns), deadline);
+        std::thread([shared, shape, turns = std::move(turns), deadline, focus]() mutable {
+            SelfCheckResult result = run_check(shape, std::move(turns), deadline, focus);
             std::lock_guard<std::mutex> lock(shared->mutex);
             --shared->running;
             if (result.status == SelfCheckStatus::failed) shared->failure = std::move(result);
@@ -651,7 +728,7 @@ SelfCheckResult race_checks(const TopoDS_Shape& shape, Clock::time_point deadlin
     if (!shared->changed.wait_until(lock, std::min(deadline, Clock::now() + kPatience), settled) &&
         Clock::now() < deadline) {
         lock.unlock();
-        auto turns = unstalled_turns(shape, [&] {
+        auto turns = unstalled_turns(shape, focus, [&] {
             std::lock_guard<std::mutex> held(shared->mutex);
             return settled() || Clock::now() >= deadline;
         });
@@ -715,12 +792,18 @@ bool decode_self_check(const std::string& text, SelfCheckResult& result) {
     return true;
 }
 
-SelfCheckResult check_self_intersection(const TopoDS_Shape& shape, Clock::time_point deadline) {
+SelfCheckResult check_self_intersection(const TopoDS_Shape& shape, Clock::time_point deadline,
+                                        const FaceFocus& focus) {
     if (has_reversible_patch(shape)) {
-        if (g_abandon_allowed.load()) return race_checks(shape, deadline);
+        if (g_abandon_allowed.load()) return race_checks(shape, deadline, focus);
         if (chudware::util::strict_shape_isolation_enabled()) {
             using chudware::util::ShapeBuildFailure;
-            chudware::util::ShapeBuildExecSession worker(shape, {});
+            // The worker's references name the focused faces (1-based face indices).
+            std::vector<chudware::util::ShapeWorkerEdge> focused;
+            for (std::size_t i = 0; i < focus.size(); ++i)
+                if (focus[i]) focused.push_back({static_cast<std::uint32_t>(i + 1), 0});
+            if (!focus.empty() && focused.empty()) return {SelfCheckStatus::clear, {}, {}};
+            chudware::util::ShapeBuildExecSession worker(shape, focused);
             chudware::util::FilletWorkerParameters request;
             request.self_check = true;
             request.deadline = deadline;
@@ -740,7 +823,7 @@ SelfCheckResult check_self_intersection(const TopoDS_Shape& shape, Clock::time_p
             // No worker to ask: check here, as for any other body.
         }
     }
-    return run_check(shape, {}, deadline);
+    return run_check(shape, {}, deadline, focus);
 }
 
 }  // namespace geom
