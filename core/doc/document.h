@@ -206,7 +206,7 @@ std::shared_ptr<CompileCache> make_compile_cache();
 // they do across incremental compiles. Caller holds the source session's lock.
 std::shared_ptr<CompileCache> copy_compile_cache(const CompileCache& source);
 // Global compile-cache counters for the profiler: compiles, full_hits, features_reused,
-// features_executed, bodies_reused and bodies_tessellated, since engine start.
+// features_executed, bodies_reused, bodies_tessellated and volume_integrals, since engine start.
 nlohmann::json compile_cache_stats();
 
 // --- persisted build state (the `.step+` `cache.ckpt` entry; contracts/stepplus.md §4) ---

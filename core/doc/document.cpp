@@ -88,6 +88,7 @@
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>  // seam-aware open-shell test (S2)
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
+#include <NCollection_DataMap.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <Bnd_Box.hxx>
 #include <Precision.hxx>
@@ -645,6 +646,7 @@ static std::atomic<uint64_t> g_cc_features_reused{0};
 static std::atomic<uint64_t> g_cc_features_executed{0};
 static std::atomic<uint64_t> g_cc_bodies_reused{0};    // tessellation+stats served from body cache
 static std::atomic<uint64_t> g_cc_bodies_tessellated{0};
+static std::atomic<uint64_t> g_cc_volume_integrals{0};  // exact volumes VolumeMemo had to measure
 
 }  // namespace (hop out: CompileCache is the chudware::doc::CompileCache the header
    // forward-declares — inside the anonymous namespace it would be a DIFFERENT,
@@ -717,7 +719,8 @@ nlohmann::json compile_cache_stats() {
             {"features_reused", g_cc_features_reused.load(std::memory_order_relaxed)},
             {"features_executed", g_cc_features_executed.load(std::memory_order_relaxed)},
             {"bodies_reused", g_cc_bodies_reused.load(std::memory_order_relaxed)},
-            {"bodies_tessellated", g_cc_bodies_tessellated.load(std::memory_order_relaxed)}};
+            {"bodies_tessellated", g_cc_bodies_tessellated.load(std::memory_order_relaxed)},
+            {"volume_integrals", g_cc_volume_integrals.load(std::memory_order_relaxed)}};
 }
 
 namespace {  // hop back into the file-local helpers
@@ -1177,6 +1180,35 @@ double heal_volume(const TopoDS_Shape& shape) {
         return 0.0;
     }
 }
+
+// Exact signed volumes measured during one compile. The same body is measured as one
+// feature's result and again as the next one's target, by the material guards, the
+// inverted-solid check and the cut warnings; the integral walks every face each time.
+class VolumeMemo {
+public:
+    double mass(const TopoDS_Shape& shape) {
+        if (const double* known = known_.Seek(shape)) return *known;
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
+        known_.Bind(shape, props.Mass());
+        return props.Mass();
+    }
+
+    // heal_volume's contract: 0.0 for a null shape or a failed integral.
+    double mass_or_zero(const TopoDS_Shape& shape) {
+        if (shape.IsNull()) return 0.0;
+        try {
+            return mass(shape);
+        } catch (const Standard_Failure&) {
+            return 0.0;
+        }
+    }
+
+private:
+    // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
+    NCollection_DataMap<TopoDS_Shape, double> known_;
+};
 
 // Total surface area of a shape. Unlike the volume integral this is INDEPENDENT of
 // face orientation, which makes it the only trustworthy "did the heal rebuild
@@ -3775,6 +3807,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         return best;
     };
 
+    VolumeMemo volumes;
+
     // --- post-compile solid sanity (Bug N2) -------------------------------------
     // A deep feature tree could silently commit a B-rep with INVERTED shell
     // orientation: VolumeProperties returns a NEGATIVE mass, mass/CoM/inertia all
@@ -3805,11 +3839,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         TopoDS_Shape& shape = std::get<SolidResult>(*rit->second).shape;
         if (shape.IsNull()) return false;
 
-        auto signed_vol = [](const TopoDS_Shape& s) -> double {
-            GProp_GProps gp;
-            BRepGProp::VolumeProperties(s, gp);
-            return gp.Mass();
-        };
+        auto signed_vol = [&](const TopoDS_Shape& s) { return volumes.mass(s); };
         const double v0 = signed_vol(shape);
         // A finite, non-negative volume is healthy. (A zero-volume body is its own
         // problem handled by the producing branch; we only police NEGATIVE here.)
@@ -5302,12 +5332,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (out.IsNull())
                         throw std::runtime_error("loft " + mode + " produced an empty shape");
                     if (mode == "cut") {
-                        GProp_GProps before, after;
-                        BRepGProp::VolumeProperties(targets.shape, before);
-                        BRepGProp::VolumeProperties(out, after);
-                        if (std::abs(before.Mass() - after.Mass()) < 1e-9)
+                        const double before = volumes.mass(targets.shape);
+                        const double after = volumes.mass(out);
+                        if (std::abs(before - after) < 1e-9)
                             throw std::runtime_error("loft cut removed no material");
-                        require_cut_removed_material("loft cut", before.Mass(), after.Mass());
+                        require_cut_removed_material("loft cut", before, after);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
                     source_of[id] = targets.ids.front();
@@ -5544,10 +5573,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error("primitive boolean " + pmode +
                                                  " produced an empty shape");
                     if (pmode == "cut") {
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (std::abs(ga.Mass() - gb.Mass()) < 1e-9) {
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (std::abs(ga - gb) < 1e-9) {
                             // Bare "primitive cut removed no material" told the model
                             // WHAT happened and nothing about WHY. Live 2026-08-04
                             // (replay repro-holster-2) it re-aimed the same drain cut
@@ -5577,7 +5605,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                 "the tool long enough to pass through. Move the tool "
                                 "before changing its size.");
                         }
-                        require_cut_removed_material(type + " cut", gb.Mass(), ga.Mass());
+                        require_cut_removed_material(type + " cut", gb, ga);
                         warn_cut_line_contact(st, type + " cut", target, out);
                     } else {
                         // Symmetric buried-boss guard: a primitive boss merged into a body
@@ -5586,10 +5614,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // them as fact (same lesson as the extrude-boss guard below, live
                         // run run-42508173312214: a single-cause message sent the model
                         // three calls deep fixing something that was never wrong).
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (ga.Mass() <= gb.Mass() + 1e-9)
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (ga <= gb + 1e-9)
                             throw std::runtime_error(
                                 type + " boss added no material — the fuse with the current "
                                 "body gained zero volume, so this primitive lies entirely "
@@ -6259,11 +6286,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     TopoDS_Shape out = ::geom::cut_unify(tgt, solid);
                     if (out.IsNull())
                         throw std::runtime_error("extrude cut produced an empty shape");
-                    GProp_GProps gb, ga;
-                    BRepGProp::VolumeProperties(tgt, gb);
-                    BRepGProp::VolumeProperties(out, ga);
-                    const double base_mass = gb.Mass();
-                    double cut_mass = ga.Mass();
+                    const double base_mass = volumes.mass(tgt);
+                    double cut_mass = volumes.mass(out);
                     // BLIND-CUT DIRECTION FALLBACK (Bug J5): a blind cut whose sketch sits
                     // ON a body face extrudes along the face's OUTWARD normal by default,
                     // so the prism leaves the body and removes nothing. When the direction
@@ -6289,11 +6313,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         if (!flipped.IsNull()) {
                             TopoDS_Shape out2 = ::geom::cut_unify(tgt, flipped);
                             if (!out2.IsNull()) {
-                                GProp_GProps ga2;
-                                BRepGProp::VolumeProperties(out2, ga2);
-                                if (std::abs(ga2.Mass() - base_mass) >= 1e-9) {
+                                const double flipped_mass = volumes.mass(out2);
+                                if (std::abs(flipped_mass - base_mass) >= 1e-9) {
                                     out = out2;
-                                    cut_mass = ga2.Mass();
+                                    cut_mass = flipped_mass;
                                     solid = flipped;  // the patternable tool follows the flip
                                 }
                             }
@@ -6333,10 +6356,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // and LIST the causes — keeping the mid-plane hint, which is still
                         // the right diagnosis for the centred-primitive case it was written
                         // for (see session.cpp's plane.top guidance).
-                        GProp_GProps gbb, gab;
-                        BRepGProp::VolumeProperties(tgt, gbb);
-                        BRepGProp::VolumeProperties(out, gab);
-                        if (gab.Mass() <= gbb.Mass() + 1e-9) {
+                        const double gbb = volumes.mass(tgt);
+                        const double gab = volumes.mass(out);
+                        if (gab <= gbb + 1e-9) {
                             // FIRST earlier feature that consumed this same sketch as its
                             // profile — the one that placed the material already there.
                             std::string prior;
@@ -6387,9 +6409,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // yet shows up in the viewport. Reject it loudly (parity with the
                         // loft/revolve/sweep zero-volume guards). (cut and boss-merge are
                         // already covered by their "removed/added no material" checks.)
-                        GProp_GProps gnew;
-                        BRepGProp::VolumeProperties(solid, gnew);
-                        if (!(std::abs(gnew.Mass()) > 1e-7))
+                        if (!(std::abs(volumes.mass(solid)) > 1e-7))
                             throw std::runtime_error(
                                 "extrude produced a zero-volume solid — the profile is "
                                 "self-intersecting or encloses no area (a 'bowtie' / "
@@ -6546,11 +6566,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (!inner.IsNull()) {
                         TopoDS_Shape hollow = ::geom::cut(tool, inner);
                         if (!hollow.IsNull()) {
-                            GProp_GProps gh, gt;
-                            BRepGProp::VolumeProperties(hollow, gh);
-                            BRepGProp::VolumeProperties(tool, gt);
+                            const double gh = volumes.mass(hollow);
+                            const double gt = volumes.mass(tool);
                             // Accept only if material was actually removed (a wall remains).
-                            if (gh.Mass() > 1e-9 && gh.Mass() < gt.Mass() - 1e-9)
+                            if (gh > 1e-9 && gh < gt - 1e-9)
                                 tool = hollow;
                         }
                     }
@@ -6574,12 +6593,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error(
                             std::string("revolve boolean ") + rmode + " produced an empty shape");
                     if (rmode == "cut") {
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (std::abs(ga.Mass() - gb.Mass()) < 1e-9)
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (std::abs(ga - gb) < 1e-9)
                             throw std::runtime_error("revolve cut removed no material");
-                        require_cut_removed_material("revolve cut", gb.Mass(), ga.Mass());
+                        require_cut_removed_material("revolve cut", gb, ga);
                         warn_cut_line_contact(st, "revolve cut", target, out);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
@@ -6794,9 +6812,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             on_body = on_body || where.State() == TopAbs_ON;
                         }
                         if (on_body) {
-                            GProp_GProps gt;
-                            BRepGProp::VolumeProperties(tgt, gt);
-                            out = ::geom::fuse_touching(tgt, solid, gt.Mass(), sweep_volume);
+                            out = ::geom::fuse_touching(tgt, solid, volumes.mass(tgt), sweep_volume);
                         }
                     }
                     if (out.IsNull())
@@ -6806,12 +6822,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error(
                             std::string("sweep ") + smode + " produced an empty shape");
                     if (smode == "cut") {
-                        GProp_GProps gsb, gsa;
-                        BRepGProp::VolumeProperties(tgt, gsb);
-                        BRepGProp::VolumeProperties(out, gsa);
-                        if (std::abs(gsa.Mass() - gsb.Mass()) < 1e-9)
+                        const double gsb = volumes.mass(tgt);
+                        const double gsa = volumes.mass(out);
+                        if (std::abs(gsa - gsb) < 1e-9)
                             throw std::runtime_error("sweep cut removed no material");
-                        require_cut_removed_material("sweep cut", gsb.Mass(), gsa.Mass());
+                        require_cut_removed_material("sweep cut", gsb, gsa);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
                     source_of[id] = stgt;  // owner-map: result derives from the body
@@ -9149,13 +9164,12 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // MATERIAL-REMOVED GUARD (mirror hole.py): a cut that removed nothing
                 // means the positions miss the face/body or the drill went the wrong
                 // way — surface it as a clear per-feature error, not a silent no-op.
-                GProp_GProps gp_before, gp_after;
-                BRepGProp::VolumeProperties(body, gp_before);
-                BRepGProp::VolumeProperties(out, gp_after);
-                if (std::abs(gp_after.Mass() - gp_before.Mass()) < 1e-9)
+                const double gp_before = volumes.mass(body);
+                const double gp_after = volumes.mass(out);
+                if (std::abs(gp_after - gp_before) < 1e-9)
                     throw std::runtime_error(
                         "hole removed no material (positions may fall outside the face/body)");
-                require_cut_removed_material("hole", gp_before.Mass(), gp_after.Mass());
+                require_cut_removed_material("hole", gp_before, gp_after);
 
                 // BLIND-DEPTH-EXCEEDS-STOCK warning (Bug B1): a blind hole whose requested
                 // depth runs PAST the far face of the stock is silently clamped by the
@@ -9195,8 +9209,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             BRepGProp::VolumeProperties(thru_out, gp_thru);
                             // Both cuts removed the same material => the blind bore already
                             // ran clean through the stock (clamped).
-                            const double removed_blind = gp_before.Mass() - gp_after.Mass();
-                            const double removed_thru = gp_before.Mass() - gp_thru.Mass();
+                            const double removed_blind = gp_before - gp_after;
+                            const double removed_thru = gp_before - gp_thru.Mass();
                             if (removed_thru > 1e-9 &&
                                 std::abs(removed_blind - removed_thru) < 1e-6 * removed_thru) {
                                 char buf[200];
@@ -9363,13 +9377,12 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 TopoDS_Shape out = ::geom::cut(body, tool_union);
                 if (out.IsNull())
                     throw std::runtime_error("bolt_circle: boolean cut produced an empty shape");
-                GProp_GProps gp_before, gp_after;
-                BRepGProp::VolumeProperties(body, gp_before);
-                BRepGProp::VolumeProperties(out, gp_after);
-                if (std::abs(gp_after.Mass() - gp_before.Mass()) < 1e-9)
+                const double gp_before = volumes.mass(body);
+                const double gp_after = volumes.mass(out);
+                if (std::abs(gp_after - gp_before) < 1e-9)
                     throw std::runtime_error(
                         "bolt_circle removed no material (the ring may fall outside the face)");
-                require_cut_removed_material("bolt_circle", gp_before.Mass(), gp_after.Mass());
+                require_cut_removed_material("bolt_circle", gp_before, gp_after);
                 consumed.insert(body_id);
                 source_of[id] = body_id;
                 results[id] = SolidResult{out};
@@ -9441,9 +9454,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // part. An impossible shell (thickness >= the wall) and the remove-all case
                 // both make BRepOffsetAPI_MakeThickSolid return the ORIGINAL shape (a valid
                 // solid) with ok=true — the volume is the tell-tale (Bug A2/A3).
-                GProp_GProps gp_in;
-                BRepGProp::VolumeProperties(body, gp_in);
-                const double vol_in = gp_in.Mass();
+                const double vol_in = volumes.mass(body);
 
                 std::string shell_diag;
                 TopoDS_Shape out = ::geom::shell_solid(body, t, outward, remove, &shell_diag);
@@ -9473,9 +9484,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // A2/A3). The check is volume-essentially-unchanged within a tiny relative
                 // epsilon so a real, material-moving shell is never wrongly rejected.
                 {
-                    GProp_GProps gp_out;
-                    BRepGProp::VolumeProperties(out, gp_out);
-                    const double vol_out = gp_out.Mass();
+                    const double vol_out = volumes.mass(out);
                     const double eps = 1e-6 * std::max(1.0, std::abs(vol_in));
                     // Inward (default): the result must be SMALLER than the input. Outward:
                     // it must be LARGER. Both reduce to "the volume essentially changed".
@@ -9897,10 +9906,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 for (TopExp_Explorer sx(fused, TopAbs_SOLID); sx.More(); sx.Next()) ++nsolids;
                 if (nsolids > 1)
                     throw std::runtime_error(type + ": result is not connected to the sheet");
-                GProp_GProps gb, ga;
-                BRepGProp::VolumeProperties(sheet, gb);
-                BRepGProp::VolumeProperties(fused, ga);
-                if (ga.Mass() <= gb.Mass() + 1e-9)
+                const double gb = volumes.mass(sheet);
+                const double ga = volumes.mass(fused);
+                if (ga <= gb + 1e-9)
                     throw std::runtime_error(type + ": added no material (degenerate placement?)");
 
                 for (::geom::BendRecord& r : new_recs) {
@@ -11483,9 +11491,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                         "divide that body");
                     // "Barely": against the smaller of body and tool, so a small hole in a
                     // large plate is not flagged, but a tool that only grazes the body is.
-                    const double vb = heal_volume(before), va = heal_volume(after);
+                    const double vb = volumes.mass_or_zero(before);
+                    const double va = volumes.mass_or_zero(after);
                     double vt = 0.0;
-                    for (const TopoDS_Shape& t : cut_tools) vt += heal_volume(t);
+                    for (const TopoDS_Shape& t : cut_tools) vt += volumes.mass_or_zero(t);
                     if (vb > 0.0 && vt > 0.0 && vb - va < 1e-4 * std::min(vb, vt)) {
                         std::ostringstream os;
                         os.precision(4);
@@ -11512,7 +11521,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         BRepBndLib::Add(other, ob);
                         if (ob.IsVoid() || tool_box.IsOut(ob)) continue;
                         ++candidates;
-                        const double ov_tol = 1e-6 * std::max(1.0, heal_volume(other));
+                        const double ov_tol = 1e-6 * std::max(1.0, volumes.mass_or_zero(other));
                         for (const TopoDS_Shape& t : cut_tools) {
                             if (booleans >= 6) break;
                             Bnd_Box tb;
