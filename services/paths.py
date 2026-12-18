@@ -227,6 +227,22 @@ def owned_tmp_dir() -> str | None:
     return path
 
 
+_scratch_dir: str | None = None
+
+
+def scratch_file(name: str) -> str:
+    """A path for a throwaway file, in a directory only this user can enter.
+
+    A fixed or guessable name directly in the shared temp directory lets another local user
+    put a symlink there first and have the file written wherever they point it.
+    """
+    global _scratch_dir
+    if _scratch_dir is None or not os.path.isdir(_scratch_dir):
+        import tempfile
+        _scratch_dir = tempfile.mkdtemp(prefix="chudware_")
+    return os.path.join(_scratch_dir, name)
+
+
 def parts_library_dir() -> Path:
     """Return the watched parts-library folder, creating it on first access."""
     directory = (actor_root() / "parts_library" if request_context.in_cell()

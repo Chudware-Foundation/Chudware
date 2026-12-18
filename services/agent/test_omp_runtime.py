@@ -446,3 +446,13 @@ def test_prepare_reports_an_offline_install_instead_of_raising(runtime, monkeypa
     monkeypatch.setattr(omp_runtime, "install", unreachable)
     result = omp_runtime.prepare()
     assert result["state"] == "failed" and "offline" in result["error"]
+
+
+@pytest.mark.parametrize("download", ["http://example.invalid/omp", "file:///etc/passwd", "omp"])
+def test_a_download_that_is_not_https_is_refused(monkeypatch, download):
+    payload = json.dumps({"build": {"version": "19.4.9"}, "download": download,
+                          "file": {"name": "omp", "sha256": "0" * 64, "size": 1}}).encode()
+    monkeypatch.setattr(omp_runtime.urllib.request, "urlopen",
+                        lambda request, timeout: _Download(payload))
+    with pytest.raises(omp_runtime.OmpRuntimeError, match="not https"):
+        omp_runtime.latest_build("linux-x86_64")

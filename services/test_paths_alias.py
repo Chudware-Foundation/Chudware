@@ -191,3 +191,14 @@ def test_tmp_socket_directory_is_refused_unless_it_is_ours_and_private(tmp_path,
     made.rmdir()
     made.symlink_to(tmp_path)
     assert paths.owned_tmp_dir() is None              # a planted link
+
+
+def test_scratch_files_live_in_a_directory_only_this_user_can_enter():
+    import os
+    import stat
+    from services import paths
+
+    first, second = paths.scratch_file("a.step"), paths.scratch_file("b.step")
+    folder = os.path.dirname(first)
+    assert os.path.dirname(second) == folder and first != second
+    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700

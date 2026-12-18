@@ -488,7 +488,12 @@ void Server::retireActorGeneration(const std::string& actor, long long revokedTh
                 {"data", {{"kind", "run_stopped"}, {"run_id", run}, {"reason", "revoked"},
                           {"actor_key", actor}}}}.dump());
         if (conn->id != controlClient) {
-            registry_.onDisconnect(conn->id, conn->kind);
+            std::string kind;
+            {
+                std::lock_guard<std::mutex> lock(clientsMtx_);
+                kind = conn->kind;
+            }
+            registry_.onDisconnect(conn->id, kind);
             conn->outbox.flush(kFinalEventWait);
             conn->conn.shutdown();
         }
@@ -908,6 +913,9 @@ Server::~Server() {
     // close() after the join reclaims the fd.
     for (auto& c : live) c->conn.shutdown();
     for (auto& t : threads) t.join();
+    // A loop that left before the collection above detached itself and may still be in its
+    // disconnect tail, which uses this object.
+    while (clientTails_.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     for (auto& c : live) c->conn.close();
 }
 
@@ -1150,7 +1158,7 @@ int Server::pinningClients(int idleWindowSecs) {
     for (const auto& c : live) {
         if (c->controlOnly) continue;
         // The app being open is itself the reason this process exists.
-        if (c->kind == "gui") { ++n; continue; }
+        if (c->isGui) { ++n; continue; }
         if (now - c->lastRpcMs.load() <= windowMs) { ++n; continue; }
         {
             std::lock_guard<std::mutex> lk(inflightMtx_);
@@ -1590,6 +1598,11 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     // it would leak this client's slot and the clients_ count — and a stuck count is itself one
     // of the things that stops the daemon ever idle-exiting. It must not throw out of the thread
     // either, hence the guard around it.
+    struct Tail {
+        std::atomic<int>& n;
+        explicit Tail(std::atomic<int>& count) : n(count) { ++n; }
+        ~Tail() { --n; }
+    } tail(clientTails_);
     c->outbox.stop();
     try {
         {
@@ -1640,7 +1653,11 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
         if (cell_) {
             json result = cellHello(c, params, isError);
             if (isError) return result;
-            c.kind = c.controlOnly ? "control" : c.gateway ? "gui" : "agent";
+            if (c.kind.empty()) {
+                std::lock_guard<std::mutex> lk(clientsMtx_);
+                c.kind = c.controlOnly ? "control" : c.gateway ? "gui" : "agent";
+            }
+            c.isGui = c.kind == "gui";
             if (c.kind == "agent")
                 registry_.joinAgentRun(c.id, params.value("agent_run_scope", std::string()),
                                        c.actorKey);
@@ -1653,7 +1670,13 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             if (c.operatorControl) { hello["operator"] = true; hello["cell_id"] = cellId_; }
             return hello;
         }
-        c.kind = params.value("client", "unknown");
+        if (c.kind.empty()) {  // a later hello cannot change what this connection is
+            std::string kind = params.value("client", "unknown").substr(0, 32);
+            if (kind.empty()) kind = "unknown";
+            std::lock_guard<std::mutex> lk(clientsMtx_);
+            c.kind = std::move(kind);
+        }
+        c.isGui = c.kind == "gui";
         if (c.kind == "control") c.controlOnly = true;
         c.pid = params.value("pid", 0L);
         c.writerGroup = params.value("writer_group", std::string());

@@ -13,10 +13,11 @@ from __future__ import annotations
 import html
 import os
 import re
-import tempfile
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
+
+from services.paths import scratch_file
 
 from . import core_bridge as cb
 from ._envelopes import dumps as _dumps, error_payload
@@ -311,7 +312,7 @@ def _current_part_step() -> Optional[str]:
     doc = _CUR.get("doc_id")
     if not doc:
         return None
-    p = os.path.join(tempfile.gettempdir(), f"chudware_cam_stock_{os.getpid()}.step")
+    p = scratch_file("cam_stock.step")
     cb.call("export_file", {"doc_id": doc, "path": p, "format": "step"})
     return p
 
@@ -892,7 +893,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
                 doc = _CUR.get("doc_id")
                 if not doc:
                     raise ValueError("No current part and no path=. Build/open a part first, or pass path=.")
-                p = os.path.join(tempfile.gettempdir(), f"chudware_cam_extract_{os.getpid()}.step")
+                p = scratch_file("cam_extract.step")
                 cb.call("export_file", {"doc_id": doc, "path": p, "format": "step"})
             params: dict = {"path": p, "kind": kind, "deflection": deflection}
             if z is not None:

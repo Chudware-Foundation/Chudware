@@ -2,15 +2,23 @@
 name: self-host
 
 on:
-  pull_request:
-    paths-ignore:
-      - 'website/**'
+  # A push to master builds, smokes and publishes the image only when it changes what the
+  # image is made of: the deployment, the daemon and worker it starts, and what it
+  # installs. Other changes reach the image at the next checkpoint (a manual run) or
+  # release tag. Tag pushes ignore path filters.
   push:
     branches: [master]
     tags: ['v*', '!v*-store.*']
-    # website/ is not in the image's build context. Tag pushes ignore path filters.
-    paths-ignore:
-      - 'website/**'
+    paths:
+      - 'web/**'
+      - 'core/hostd/**'
+      - 'services/worker/**'
+      - 'services/ipc/**'
+      - 'services/worker_main.py'
+      - 'requirements.txt'
+      - '.dockerignore'
+      - '.github/workflows/self-host.yml'
+      - '.github/scripts/**'
   workflow_dispatch:
     inputs:
       move_edge:
@@ -30,7 +38,7 @@ jobs:
     name: Build and exercise complete Linux browser image
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 345
+    timeout-minutes: 120
     outputs:
       commit: ${{ steps.identity.outputs.commit }}
       image_id: ${{ steps.identity.outputs.image_id }}

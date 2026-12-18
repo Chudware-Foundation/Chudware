@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -330,6 +331,10 @@ def latest_build(target: str | None = None) -> dict[str, Any]:
     sha256 = str(file.get("sha256") or "").lower()
     if not (build.get("version") and answer.get("download") and re.fullmatch(r"[0-9a-f]{64}", sha256)):
         raise OmpRuntimeError(f"Unexpected answer from omp's build service for {target}")
+    # The program is run once downloaded: take it over TLS only, never from an http://,
+    # file:// or other address the answer might name.
+    if urllib.parse.urlsplit(str(answer["download"])).scheme != "https":
+        raise OmpRuntimeError(f"omp's build service named a download that is not https for {target}")
     return {"version": str(build["version"]), "name": str(file.get("name") or executable_name()),
             "sha256": sha256, "size": int(file.get("size") or 0), "download": str(answer["download"])}
 

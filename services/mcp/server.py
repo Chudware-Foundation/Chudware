@@ -1939,7 +1939,8 @@ def _install_clean_stdout():
         _remove_dead_native_logs(tempfile.gettempdir())
         log_path = os.path.join(tempfile.gettempdir(),
                                 f"chudware-mcp-native-{os.getpid()}.log")
-        log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o644)
+        log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
         os.dup2(log_fd, 1)  # fd 1 -> log; sys.stdout follows, so stray prints are harmless too
         real_stream = anyio.wrap_file(TextIOWrapper(FileIO(real_fd, mode="w"), encoding="utf-8"))
         threading.Thread(target=_watch_native_log, args=(log_fd,),

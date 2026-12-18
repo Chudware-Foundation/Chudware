@@ -34,7 +34,10 @@ namespace hostd {
 
 struct ClientConn {
     int id = 0;
-    std::string kind;  // gui | mcp | agent | test (from hello)
+    // gui | mcp | agent | test. Set once, by the first hello, under Server::clientsMtx_; other
+    // threads read it under that lock or use isGui.
+    std::string kind;
+    std::atomic<bool> isGui{false};
     std::string writerGroup;  // optional shared writer identity from hello
     // Optional multi-user identity from hello params.user {id, display}.
     // Empty when the client did not send a user (local single-seat default).
@@ -280,6 +283,9 @@ private:
     bool cellAdmissionClosed_ = false, cellExitWhenQuiescent_ = false, cellExiting_ = false;
     std::uint64_t cellGeneration_ = 0;
     std::atomic<int> controlRepliesPending_{0};
+    // Client threads inside their disconnect tail. They detach themselves there, so ~Server
+    // cannot join them and waits for this to reach zero instead.
+    std::atomic<int> clientTails_{0};
     std::mutex cellCensusMtx_;
     long long lastCellProbeMs_ = 0;  // accept loop only
     std::string cellId_;
