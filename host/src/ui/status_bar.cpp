@@ -16,6 +16,7 @@
 #include "copilot/copilot.h"  // chatModelSummary — the provider/model the next turn uses
 
 #include "../core/app_state.h"
+#include "../core/background_read.h"  // tool-setup status, read off this thread
 #include "sketch_mode.h"   // C18
 #include "feature_tree.h"  // long-open elapsed readout
 #include "sketch3d_mode.h" // 3D sketch status readout
@@ -63,26 +64,53 @@ static const char* kWsName[] = {"Model", "Drawing", "Simulate", "Electronics",
                                 "Reverse Eng", "Firmware"};
 
 #ifndef __EMSCRIPTEN__
-// Background setup of the helper programs (services/installer/tool_setup.py). The process that
-// installs them writes the status file; the chip says what is being fetched, and a click
-// pauses or resumes it through the marker file that process watches.
+// What the background setup of the helper programs (services/installer/tool_setup.py) has left
+// on disk: its status file, and the marker file that pauses it. Read once a second on a
+// background thread (core/background_read.h): done on this thread, the two file-system calls
+// froze the window for as long as the disk took (150 ms and 1.1 s measured on a busy machine,
+// for files that did not exist).
+struct ToolSetupFiles {
+    bool paused = false;
+    nlohmann::json status;
+    bool operator==(const ToolSetupFiles& other) const {
+        return paused == other.paused && status == other.status;
+    }
+};
+static ToolSetupFiles readToolSetupFiles() {
+    namespace fs = std::filesystem;
+    const fs::path root = chudware::platform::managedToolsRoot();
+    ToolSetupFiles files;
+    std::error_code ec;
+    files.paused = fs::exists(root / "setup-off", ec);
+    std::ifstream in(root / "setup-status.json", std::ios::binary);
+    nlohmann::json status = nlohmann::json::parse(in, nullptr, false);
+    // A missing or half-written file stays null: a discarded value never compares equal, and
+    // every read would then count as a change.
+    if (!status.is_discarded()) files.status = std::move(status);
+    return files;
+}
+
+// The process that installs the helper programs writes the status file; the chip says what is
+// being fetched, and a click pauses or resumes it through the marker file that process watches.
 static void drawToolSetupChip(AppState& st) {
     namespace fs = std::filesystem;
-    static double nextRead = 0.0;
+    static core::BackgroundRead<ToolSetupFiles> onDisk(readToolSetupFiles, std::chrono::seconds(1),
+                                                       anim::wakeLoop);
+    static std::shared_ptr<const ToolSetupFiles> shown;
+    static double nextText = 0.0;
     static std::string text, details;
     static bool paused = false;
     static std::string step;
     const double now = ImGui::GetTime();
-    const fs::path root = chudware::platform::managedToolsRoot();
-    const fs::path marker = root / "setup-off";
-    std::error_code ec;
-    if (now >= nextRead) {
-        nextRead = now + 1.0;
+    const std::shared_ptr<const ToolSetupFiles> files = onDisk.get();
+    // The text also depends on the status file's age, so it is rebuilt once a second as well.
+    if (files && (files != shown || now >= nextText)) {
+        shown = files;
+        nextText = now + 1.0;
         text.clear();
         details.clear();
-        paused = fs::exists(marker, ec);
-        std::ifstream in(root / "setup-status.json", std::ios::binary);
-        const auto status = nlohmann::json::parse(in, nullptr, false);
+        paused = files->paused;
+        const nlohmann::json& status = files->status;
         if (status.is_object()) {
             const std::string state = status.value("state", "");
             const std::string current = state + std::to_string(status.value("number", 0));
@@ -120,9 +148,11 @@ static void drawToolSetupChip(AppState& st) {
     if (!ImGui::IsItemHovered()) return;
     ImGui::SetTooltip("%s", details.c_str());
     if (text == "Setup continues at the next start" || !ImGui::IsItemClicked()) return;
+    const fs::path marker = chudware::platform::managedToolsRoot() / "setup-off";
+    std::error_code ec;
     if (paused) fs::remove(marker, ec);
     else std::ofstream(marker).flush();
-    nextRead = 0.0;
+    onDisk.refresh();
 }
 #endif
 

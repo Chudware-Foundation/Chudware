@@ -141,6 +141,7 @@ inline void wasmBootReady() {
 #endif
 #include "core/cpp_core.h" // sampling-profiler RPCs (prof_start/prof_stop) via libchudware
 #include "core/jobs.h"
+#include "core/latest_file_write.h" // window layout file, written off this thread
 #include "ui/ai/ai_workspace.h" // AI workspace full-body hub (sessions + chat + settings)
 #include "ui/ai/agent_dag.h" // feedAgentDagEvent — per-conversation agent execution trace
 #include "ui/ai/active_work.h" // Active Work view live op feed
@@ -3648,7 +3649,17 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   // The ini is also the FeatureManager column's width persistence; the Copilot column is
   // NoResize and persists its width as Settings::copilotWidth ("copilot_width").
   static std::string iniPath = appdataAppDir() + "/imgui_gui_v6.ini";
+#ifdef __EMSCRIPTEN__
   io.IniFilename = shot ? nullptr : iniPath.c_str();
+#else
+  // Given the file name, ImGui writes the layout from inside NewFrame, five seconds after
+  // each change: a file write on this thread (450 ms measured on a busy machine). It is read
+  // here once and saved by layoutFile, after NewFrame and at exit.
+  io.IniFilename = nullptr;
+  static core::LatestFileWrite layoutFile(std::filesystem::u8path(iniPath));
+  if (!shot)
+    ImGui::LoadIniSettingsFromDisk(iniPath.c_str());
+#endif
 
 #ifdef __EMSCRIPTEN__
   // GLFW's browser content scale is DPR. ImGui's display/mouse space is CSS
@@ -7839,6 +7850,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::Scope timing("imgui_new_frame");
       ImGui::NewFrame();
     }
+#ifndef __EMSCRIPTEN__
+    if (io.WantSaveIniSettings) {
+      io.WantSaveIniSettings = false;
+      size_t size = 0;
+      const char *layout = ImGui::SaveIniSettingsToMemory(&size);
+      if (!shot)
+        layoutFile.save(std::string(layout, size));
+    }
+#endif
 
     // Liquid glass v2.1: per-frame Settings -> resolved-glass push. Idempotent
     // (exact-match early-out in setGlassConfig => free), so any code path that
@@ -9821,6 +9841,14 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   ui::shutdownBackdropText();
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();
+#ifndef __EMSCRIPTEN__
+  if (!shot) {
+    size_t size = 0;
+    const char *layout = ImGui::SaveIniSettingsToMemory(&size);
+    layoutFile.save(std::string(layout, size));
+    layoutFile.flush();
+  }
+#endif
   ImGui::DestroyContext();
   glfwDestroyWindow(win);
   glfwTerminate();

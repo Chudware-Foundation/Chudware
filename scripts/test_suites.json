@@ -287,9 +287,11 @@
       "test_worker_long_run"
     ],
     "gui": [
+      "test_background_read",
       "test_clipboard_image",
       "test_command_capability",
       "test_idle_wait",
+      "test_latest_file_write",
       "test_property_manager",
       "test_restored_layout",
       "test_spell_check",
