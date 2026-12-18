@@ -1444,6 +1444,11 @@ set_target_properties(test_sim_topology PROPERTIES
 add_test(NAME test_sim_topology COMMAND test_sim_topology
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+# Windows: the shipped programs use UTF-8 as their code page (applied at the end of this file).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareUtf8Manifest.cmake)
+chudware_add_utf8_manifest_test(test_utf8_manifest
+  Chudware chudware-update-helper chudware-uninstall-helper chudware_cef_helper)
+
 # Label native tests and create suite-specific build targets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)
 chudware_apply_test_suites(host)
@@ -1487,5 +1492,6 @@ add_custom_command(TARGET Chudware POST_BUILD
           "$<TARGET_FILE_DIR:Chudware>/sldprt"
   COMMENT "Copying the native SolidWorks reader next to chudware.exe")
 
+chudware_apply_utf8_manifest()
 
 endif()  # NOT EMSCRIPTEN (native tests + asset copy)

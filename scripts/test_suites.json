@@ -198,7 +198,9 @@
       "prof_phases",
       "prof_tree",
       "sha256",
-      "thread_pool"
+      "thread_pool",
+      "unicode_paths",
+      "utf8_manifest"
     ],
     "infra": []
   },
@@ -211,6 +213,11 @@
     ],
     "probe": [
       "chudware_probe"
+    ],
+    "utf8_manifest": [
+      "chudware-hostd",
+      "chudware-shape-build-worker",
+      "polymesh"
     ]
   },
   "host": {
@@ -267,6 +274,7 @@
       "test_security",
       "test_updater",
       "test_updater_https",
+      "test_utf8_manifest",
       "test_webview2_browser",
       "test_worker_control",
       "test_worker_long_run"
@@ -288,6 +296,12 @@
     ],
     "test_updater_https": [
       "test_updater"
+    ],
+    "test_utf8_manifest": [
+      "Chudware",
+      "chudware-update-helper",
+      "chudware-uninstall-helper",
+      "chudware_cef_helper"
     ]
   },
   "pytest": {
