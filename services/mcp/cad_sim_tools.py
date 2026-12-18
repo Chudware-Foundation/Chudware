@@ -4447,11 +4447,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    bypasses the mesh-fineness governor, so it is the release-grade
                    spelling and the ONLY way to re-solve one run_fea_convergence leg on
                    the mesh that produced its number — pass the leg's size_mm together
-                   with vtu_path to write that leg's field. When the direct solver would
-                   not fit this machine's (or container's) memory budget at that size,
-                   the solve falls back to the iterative ICCG solver and says so in
-                   provenance.solver and solver_notes; when even ICCG would not fit, the
-                   refusal names a mesh size that does.
+                   with vtu_path to write that leg's field. The direct solver is
+                   admitted on a solid-calibrated memory estimate or, when that refuses,
+                   on this mesh's own factorization size (thin walls need far less; a
+                   solver_notes "memory: admitted on this mesh's symbolic factorization"
+                   line says so). When neither fits this machine's (or container's)
+                   memory budget at that size, the solve falls back to the iterative ICCG
+                   solver and says so in provenance.solver and solver_notes; ICCG is
+                   several times slower (minutes, not seconds, past ~300k tet10). When
+                   even ICCG would not fit, the refusal names a mesh size that does. A
+                   job the out-of-memory killer ends says so and names the memory limit,
+                   never a bare missing result.
         min_size_mm : the element-size band FLOOR in mm — the smallest element the
                    mesher may descend to. Raise the resolution of a SMALL FEATURE
                    without restating the global size: when a run is refused with
