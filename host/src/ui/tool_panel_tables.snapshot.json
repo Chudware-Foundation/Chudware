@@ -607,6 +607,7 @@
    "civil_watershed",
    "composite_layup",
    "duct_size",
+   "fea_linearize",
    "fea_probe",
    "gear_check",
    "hydraulic_add_component",
@@ -738,7 +739,7 @@
   "cam_bend_plan": "Press-brake BEND PLAN for the current sheet-metal part (or an aicad.sheet_flat/1 `flat`): bend sequence (short flanges first, part flips …",
   "cam_check_feeds_envelope": "Check whether supplied cutting params fall within the feeds/speeds table envelope. Returns an ``aicad.advisory/1`` item …",
   "cam_cost_estimate": "Estimate the made-part cost of a doc that has CAM operations.",
-  "cam_extract": "Extract CAM geometry FROM THE CURRENT PART (or a `path` to a STEP/IGES/BREP/STL). kind: all | stock | mesh | section (at z) | sections (at …",
+  "cam_extract": "Extract CAM geometry FROM THE CAM JOB'S PART (the part bound by cam_new_job, else the current part), or from a `path` to a …",
   "cam_generate": "Generate toolpaths for the job (or one setup / one op). Returns a per-toolpath DIGEST — bbox, cut length, cycle time, move count and a …",
   "cam_job_diff": "Diff a saved ``.cam+`` file against the current CAM job tree (``aicad.cam_job_diff/1``, contracts/cam.md §6).",
   "cam_job_tree": "The current CAM job tree: setups, their stock/wcs/machine, operations, and the tool library, plus counts. Read this to see the job state.",
@@ -752,7 +753,7 @@
   "cam_materials": "List the cutting-data material database (the feeds & speeds priors).",
   "cam_nest": "True-shape nest flat parts on sheets for laser / plasma / waterjet cutting.",
   "cam_new_job": "Create a new CAM machining job and make it current. `post` is the default controller dialect …",
-  "cam_op_types": "List the operation types the CAM engine supports for cam_add_operation.",
+  "cam_op_types": "The operation types for cam_add_operation and every parameter they take: per type its geometry and specific params (e.g. bore2d …",
   "cam_open": "Open a .cam+ file and make it the current job.",
   "cam_post": "Post-process to controller G-code. `dialect` overrides the job default. Returns the NC program text + line count, MOTION line count, tool …",
   "cam_post_dialects": "List the available post-processor controller dialects.",
@@ -762,11 +763,11 @@
   "cam_set_stock": "Set/replace a setup's stock. stock types: box | box_offset | cylinder | cylinder_offset | from_solid | from_sim (see cad_guide('cam')). …",
   "cam_setup_sheet": "Generate the operator setup sheet as backward-compatible HTML + text.",
   "cam_sheet_metal": "Cut a SHEET-METAL part on a laser / plasma / waterjet (process=). Develops the current part's flat pattern (its Flatten feature, or one …",
-  "cam_simulate": "Material-removal simulation and cycle time per setup. Gouge comparison uses a mesh extracted from the current part in model coordinates …",
+  "cam_simulate": "Material-removal simulation and cycle time per setup. Gouge comparison uses a mesh of the CAM job's part (bound by cam_new_job; the current …",
   "cam_tool_import": "Import a cutting-tool part (end mill / drill / tap from the parts library, e.g. category tools.cutting_tools.*) into the current CAM job's …",
   "cam_tool_types": "List the supported tool types and their cutting-data class.",
   "cam_undo": "Undo the last CAM edit on the active job (ops, tools, setups, stock).",
-  "cam_update_operation": "Update fields on an existing operation (merge). e.g. {\"stepover\":2,\"feed\":900}.",
+  "cam_update_operation": "Update fields on an existing operation (merge). e.g. {\"stepover\":2,\"feed\":900}. Same names as cam_add_operation params (cam_op_types); an …",
   "check_feature_overlap": "Inspect intersections between this part's pre-boolean feature tools.",
   "check_geometry_health": "Is this solid actually SOUND? Watertight / closed-manifold verdict + the counts that prove it.",
   "check_interference": "Clash/clearance check — do the bodies OVERLAP, and if not, how tight is the gap?",
@@ -835,7 +836,7 @@
   "disassembly_check": "Test straight removal along +/- world axes and resolved mate axes, then find a removal order from the resulting blocker graph. Tests at …",
   "doc_diff_tool": "Compute a semantic feature-level diff between two document JSON revisions.",
   "doc_face_edges": "Page the body-local edge topo IDs bordering one face on a part.",
-  "doc_sketch_contact_sheet": "Multi-view contact sheet of the whole doc INCLUDING all sketches-in-progress.",
+  "doc_sketch_contact_sheet": "Solid views with a health table for 2D and 3D sketches.",
   "draft_analysis": "Draft-angle check along ONE pull direction: which faces have less than min_draft_deg of draft?",
   "drawing_bom": "Return stable item/name/quantity/source BOM rows from a drawing's source assembly.",
   "duct_size": "Size an HVAC/process duct tree (equal friction): diameters, velocities, pressure drops, fan static.",
@@ -846,7 +847,7 @@
   "ecad_antenna_analyze": "Antenna resonance / return-loss analysis.",
   "ecad_antenna_design": "Parametric PCB antenna design (patch / monopole / ifa / pifa).",
   "ecad_autoplace": "Connectivity-aware placement on the active board (E1 placer).",
-  "ecad_autoroute": "Auto-route the active board's ratsnest with a basic 2-layer grid (Lee/A*) router.",
+  "ecad_autoroute": "Auto-route the active board's ratsnest with a grid (Lee/A*) router.",
   "ecad_bom": "Generate a schematic BOM as ``csv`` or ``json``; optionally write it to ``path``.",
   "ecad_bus": "Add a named bus polyline. ``points`` is ``[[x,y], ...]`` with at least two points.",
   "ecad_bus_entry": "Add a bus entry at ``(x,y)``; ``bus`` names its bus and ``member`` one expanded net.",
@@ -879,8 +880,8 @@
   "ecad_route_diff_pair": "Route ONE differential pair without disturbing the rest of an already-routed board.",
   "ecad_route_pad_to_pad": "Route ONE copper trace between two pads by hand — the surgical complement to ecad_autoroute, and the tool autoroute's \"failed net\" report …",
   "ecad_run_dfm": "Run the Design-For-Manufacturing (DFM) check suite on the active board and return a readable summary grouped by rule (counts + worst …",
-  "ecad_run_drc": "Run KiCad's authoritative design-rule check on the active board.",
-  "ecad_run_erc": "Run KiCad's authoritative electrical rules check on the active schematic.",
+  "ecad_run_drc": "Run the design-rule check on the active board.",
+  "ecad_run_erc": "Run the electrical rules check on the active schematic.",
   "ecad_run_hostcheck": "Run the MCU/FPGA host-board rule pack on the active board — the device-level checks that brick a host board even when DRC/ERC are clean.",
   "ecad_run_pdn": "DC power-delivery (IR-drop) analysis of the active board's power-net copper.",
   "ecad_run_sicheck": "Run the high-speed / signal-integrity rule pack on the active board: length-match groups (per-net deltas vs the group median), diff-pair …",
@@ -893,7 +894,7 @@
   "ecad_symbols": "Discover native schematic symbols instead of guessing libids.",
   "ecad_tf": "Run a DC small-signal transfer function (.tf) on the active schematic's circuit.",
   "ecad_thermal_handoff": "One call from the active routed board to a solved thermal FEA study.",
-  "ecad_to_3d": "Export a KiCad STEP with component models and a board-physics sidecar.",
+  "ecad_to_3d": "Bring the board into the CAD app: write a STEP, open it as a new part, and write a board-physics sidecar (component power and thermal …",
   "ecad_update_from_sch": "Populate the active PCB from the active schematic (KiCad 'Update PCB from Schematic').",
   "ecad_verify_airflow": "Was the thermal handoff's film-coefficient assumption sane? Compare the preset-h FEA component temperatures against the CHT (airflow) …",
   "ecad_verify_thermal": "Verify the last (or a passed) ecad_thermal_handoff result against component temperature limits + a theta_ja hand calc.",
@@ -916,6 +917,7 @@
   "export_reveng_bundle": "Export the full RE session directory as a zip bundle to *dest*.",
   "export_solidworks": "Send a part or an assembly to SolidWorks users as native, editable SolidWorks files.",
   "fastener_check": "Discover placed standard screws and screen their current coaxial geometry. position_tolerances maps component IDs to {joint …",
+  "fea_linearize": "Linearize static-FEA stress through a wall (ASME VIII-2 Annex 5-A) and check Part 5 limits.",
   "fea_probe": "Sample a solver VTU by point(s), CAD face SID, or 3D box/sphere region.",
   "feeds_speeds": "Compute table-driven rpm / feed / stepdown / stepover envelope for a material + tool type + operation (aicad.calc/1, contracts/advisor.md …",
   "fetch_cad_model": "Download CAD geometry from an HTTPS file URL or model page into this project.",
@@ -1041,7 +1043,7 @@
   "measure_between": "Measure a face/edge — or the distance + angle BETWEEN two of them — in plain words.",
   "measure_from_photo": "Measure ONE in-plane dimension between two pixel points against a ChArUco fiducial.",
   "measure_mesh_reference": "Measure sampled deviation from a mesh reference to the part's B-rep in mm.",
-  "measure_part": "Mass properties of the current part: volume (mm^3), mass (g), centre of mass, inertia.",
+  "measure_part": "Measure solid volume, mass, centre of mass and inertia. Use measure_between for distances.",
   "mfg_approval_inspect": "Inspect a frozen human approval or an unapproved proposal.",
   "mfg_approval_propose": "Propose an UNAPPROVED binding for human review.",
   "mfg_artifact_register": "Register and hash an immutable NC/G-code/print artifact.",
@@ -1159,10 +1161,10 @@
   "render_ascii": "[EXPERIMENTAL] Single-view silhouette ASCII of a 3D part for non-vision models.",
   "render_board_ascii": "Per-layer ASCII grid of a PCB + net connectivity summary + checks.",
   "render_document": "Render a supported file to downscaled preview PNGs (≤1024 px, <1 MB) + a resource_link.",
-  "render_part": "Render the part and return [image, caption] so you can SEE it.",
+  "render_part": "Render one annotated four-view image with a caption, or pass view for one shot.",
   "render_schematic_ascii": "ASCII grid of an electrical schematic sheet + cell index + checks.",
   "render_sim_ascii": "Deterministic plaintext of a SPICE circuit / deck / sim results.",
-  "render_sketch": "Render the part containing a 2D sketch as a multi-view image.",
+  "render_sketch": "Show a 2D sketch in its own plane with entity IDs and solver status.",
   "render_sketch_ascii": "ASCII/plaintext rendering of sketch entities + dimensions/constraints + checks.",
   "render_study_setup": "The FIXTURE/LOAD figure for an FEA evidence document — what is held, what pushes.",
   "render_views": "Multi-view sheet — by default the planner's 7 most useful complementary views.",
@@ -1176,7 +1178,7 @@
   "request_mfg_hold": "Request a software hold; it is not an E-stop or safety function.",
   "request_mfg_run_start": "Request start; the arbiter alone revalidates and may refuse it.",
   "request_part_photos": "Ask the user for photos of a real part we have NO standard model for, so we can measure it.",
-  "request_quote": "Request an on-demand manufacturing quote for a doc from an approved supplier API.",
+  "request_quote": "Prepare a supplier website quote. The user uploads the design and verifies prices.",
   "research_datasheet_fetch": "Extract a datasheet PDF (local path or http(s) URL) to markdown with provenance.",
   "research_eng_calc": "Evaluate a named deterministic engineering formula in SI (code does the maths).",
   "research_fetch_page": "Fetch a page and return clean readability->markdown `content` with provenance.",
@@ -1245,7 +1247,7 @@
   "set_active_drawing_sheet": "Select the sheet targeted by subsequent view/annotation operations.",
   "set_config_override": "Override one feature parameter in a configuration (the parametric-variant edit).",
   "set_config_suppression": "Suppress (or un-suppress) a feature in a configuration — turn a feature ON/OFF per variant.",
-  "set_material": "Set physical material identity and rendered appearance for a part or body.",
+  "set_material": "Set physical material identity (and with it the default look) for a part, body or assembly component.",
   "set_process": "Bind the manufacturing ProcessProfile to the part (persisted in the .step+).",
   "set_titleblock": "Fill the drawing's title block. doc_id = drawing_doc_id (either name works). fields is a dict of any of: title, drawn_by, date, material …",
   "set_view": "Move, rescale, reorient, and/or toggle hidden lines for a view.",
@@ -1567,7 +1569,7 @@
    "prompt_note": "add_features runs a subset per batch; re-scan the tree or features=[...] here. pairs are raw pre-boolean tool intersections, not measured material removal; legacy boss_swallowed does not prove material loss. dead_features means no surviving owned faces, not why. Read complete/unavailable_features/failed_pairs and inspect actual geometry. Separate bodies → check_interference."
   },
   "check_geometry_health": {
-   "prompt_note": "Is this solid actually sound? Reports watertight/manifold plus the COUNTS AND SIDS that justify it (free edges, non-manifold edges, shells, solids, sliver faces, orientation). Run it before an expensive FEA mesh, a CAM toolpath or a STEP/STL export. `self_intersection` is a REAL kernel check now (BOPAlgo_CheckerSI, 20 s per-body budget): a body it flags is NOT sound; checked:false + a reason means it could not run. Body-vs-body overlap is still check_interference. `volume_mm3` is null for a body with no solid. repair/fill_holes/fix_normals/fix_winding are REFUSED here: for a body YOUR features made, fix the feature using the sids it just listed; for an IMPORTED body that arrived broken, call heal_body (a recorded ShapeFix repair)."
+   "prompt_note": "Is this solid actually sound? Reports watertight/manifold plus the COUNTS AND SIDS that justify it (free edges, non-manifold edges, shells, solids, sliver faces, orientation). Run it before an expensive FEA mesh, a CAM toolpath or a STEP/STL export. `self_intersection` is a REAL kernel check now (BOPAlgo_CheckerSI, 20 s per-body budget): a body it flags is NOT sound; checked:false + a reason means it did not finish. A body too slow to check whole gets `partial` (faces_checked of faces, and any interference found among them, which does make it unsound). Body-vs-body overlap is still check_interference. `volume_mm3` is null for a body with no solid. repair/fill_holes/fix_normals/fix_winding are REFUSED here: for a body YOUR features made, fix the feature using the sids it just listed; for an IMPORTED body that arrived broken, call heal_body (a recorded ShapeFix repair)."
   },
   "check_interference": {
    "prompt_note": "Solve mates first on an assembly so placements are real; intra-part tool overlap → check_feature_overlap. Read clear for the verdict: ok=true only means the check completed. Read clearance_status and clearance_tolerance_mm; within_tolerance (±0.000001 mm) is not a definite pass or violation."
@@ -1774,7 +1776,7 @@
    "prompt_note": "Given a part body_id and face topo_id from query_geometry, page the body-local edge topology IDs bordering that face."
   },
   "doc_sketch_contact_sheet": {
-   "prompt_note": "One image of the doc PLUS every in-progress sketch's health — the pre-commit check that catches under-defined sketches before an extrude fails."
+   "prompt_note": "Solid views with a sketch health table. Use render_sketch for individual profiles."
   },
   "draft_analysis": {
    "prompt_note": "Mesh-based absolute draft threshold on the last body only; it does not check undercuts or prove moldability. Flagged faces include centroid and area."
@@ -1828,7 +1830,7 @@
    "prompt_note": "Solves every routed segment; omit net_or_ref to scan all nets. Passes only with filled plane copper under the trace. Enter the fab's Er, mask and etch with ecad_set_board_specs."
   },
   "ecad_delete": {
-   "prompt_note": "Delete a schematic entity by internal id, or a symbol by ref. Exact dialect: ecad_delete(id_or_ref='w3'|'R1', doc_id=''). Use render_schematic_ascii's index rather than guessing ids. Next: read the returned net/ERC delta and re-render."
+   "prompt_note": "Delete a schematic entity by internal id, or a symbol by ref. Exact dialect: ecad_delete(id_or_ref='w3'|'R1', doc_id=''). Use the id returned by the edit or a confirmed symbol reference. Check the returned net and ERC changes."
   },
   "ecad_design": {
    "prompt_note": "Front door for a new circuit: plain-English request -> verified schematic + sim, offline via recipes. It becomes the active doc; board_from_schematic is next.",
@@ -1838,10 +1840,10 @@
    "prompt_note": "Edit in place by ref or symbol id; omitted slots stay unchanged. Exact dialect: ecad_edit_symbol(ref_or_id, value=None, ref=None, footprint=None, dnp=None, in_bom=None, on_board=None, datasheet=None, unit=None, angle=None, mirror=None, x=None, y=None, fields=None, doc_id=''). Next: ecad_status and read the returned pin/net/ERC readback."
   },
   "ecad_export": {
-   "prompt_note": "KiCad CLI generates fabrication outputs and STEP. Use ecad_export(kind='gerber', path=..., opts=None); fabrication kinds run DRC and DFM first and are refused on errors. allow_errors=True only when the user accepts them."
+   "prompt_note": "KiCad CLI generates fabrication outputs; without KiCad the error names the native alternative (ecad_to_3d for STEP, render_part for images). Use ecad_export(kind='gerber', path=..., opts=None); fabrication kinds run DRC and DFM first and are refused on errors. allow_errors=True only when the user accepts them."
   },
   "ecad_fill_zones": {
-   "prompt_note": "Fill copper zones after routing and re-run after copper edits. KiCad's DRC also refills zones for its check."
+   "prompt_note": "Fill copper zones after routing and re-run after copper edits. KiCad fills KiCad-file zones when installed; otherwise the native filler pours every zone (a warning says so). KiCad's DRC also refills zones for its check."
   },
   "ecad_find_footprint": {
    "prompt_note": "Search installed KiCad footprints with ecad_find_footprint(query='', limit=30); use the returned fpid rather than guessing."
@@ -1906,16 +1908,16 @@
    "prompt_note": "Routes ONE coupled pair on an already-routed board — use this instead of ecad_autoroute when you only need to add or redo a pair, since autoroute rips up every other net. Exact dialect: ecad_route_diff_pair(net_p, net_n, opts=None), opts keys diff_gap/length_tol/pitch/max_grid_cells/via_cost/bend_cost/min_clearance. Width comes from the net class — there is no width or layer option here. Never assume matching succeeded: read routed, then compare skew_mm against your length_tol and check coupled_pct. Next: ecad_run_drc."
   },
   "ecad_route_pad_to_pad": {
-   "prompt_note": "Hand-routes the nets ecad_autoroute reported as failed. Needs from_ref/from_pad/to_ref/to_pad. The net is READ off the pads — pads on different nets are refused, never shorted. Width comes from the ecad_stackup_solve net class unless you pass width. Set to_layer to change layer and it inserts a via. Real tracks, so ecad_run_drc sees them."
+   "prompt_note": "Hand-routes the nets ecad_autoroute reported as failed. Needs from_ref/from_pad/to_ref/to_pad. The net is READ off the pads — pads on different nets are refused, never shorted. Width comes from the ecad_stackup_solve net class unless you pass width. It keeps clearance to other nets' copper: straight when clear, else routed around it with vias where they fit (allow_vias=False: one layer); if nothing clears it adds nothing and names the blockers. to_layer finishes on another layer; via_at pins the via (checked). Real tracks, so ecad_run_drc sees them."
   },
   "ecad_run_dfm": {
    "prompt_note": "Fab-readiness pass once DRC is clean; fix courtyard_overlap first, then drill_min. Set the board house first with ecad_set_board_specs; `unchecked` entries are not passes."
   },
   "ecad_run_drc": {
-   "prompt_note": "KiCad CLI runs the authoritative board DRC. Inspect its violations and pair it with ecad_run_dfm before export."
+   "prompt_note": "KiCad CLI runs the authoritative board DRC when installed; otherwise Chudware's native DRC runs (source:'native'). Pour (zone_clearance) errors there mean a stale fill: ecad_fill_zones, then check again. Pair it with ecad_run_dfm before export."
   },
   "ecad_run_erc": {
-   "prompt_note": "KiCad CLI runs the authoritative schematic ERC before board sync. Inspect violations; unavailable is not a clean result."
+   "prompt_note": "KiCad CLI runs the authoritative schematic ERC before board sync when installed; otherwise the native ERC runs (source:'native'). Inspect violations."
   },
   "ecad_run_hostcheck": {
    "prompt_note": "Catches board-bricking MCU/FPGA issues DRC can't (decoupling, sequencing, crystal, straps); needs eng metadata — seed via sim_params.eng."
@@ -1958,7 +1960,7 @@
    "timeout_s": 300
   },
   "ecad_to_3d": {
-   "prompt_note": "Run once the board has an outline; writes STEP plus the boardphys sidecar that thermal/PDN/power_budget consume. Import the STEP for enclosure design."
+   "prompt_note": "Run once the board has an outline; writes STEP plus the boardphys sidecar that thermal/PDN/power_budget consume, and opens the board as a part (part_doc_id). KiCad's export with real models when installed, else engine:'native' (drilled board + one box per component). render_part(part_doc_id) shows it; use it for enclosure design."
   },
   "ecad_update_from_sch": {
    "prompt_note": "The schematic->board sync: run after ERC-clean wiring, before routing; re-run to re-sync after schematic edits. Sim sources/power symbols skip by design."
@@ -2019,7 +2021,7 @@
    "prompt_note": "Add sm_flat_pattern first, then export DXF/DWG with OUTLINE, BEND and CUTS layers (PDF is unlayered), then suppress the flat pattern so the part is left folded. Model reliefs as editable through-cuts; legacy display-only caches without flat metadata are refused."
   },
   "export_part": {
-   "prompt_note": "To save a standalone native drawing use fmt='draw+', doc_id=<drawing_id>, path='sheet.draw+'; save_part takes its open source part/assembly instead. fmt='step' is machine-shop exchange; fmt='step+' is the editable native ZIP. Assembly exports resolve nested children or refuse missing paths. STL validation_stages reports facet checks and a skipped B-rep round-trip, not an independent mesh reimport."
+   "prompt_note": "To save a standalone native drawing use fmt='draw+', doc_id=<drawing_id>, path='sheet.draw+'; save_part takes its open source part/assembly instead. fmt='step' is machine-shop exchange; fmt='step+' is the editable native ZIP. Assembly exports resolve nested children or refuse missing paths. Mesh validation_stages report manifold/facet checks (a mesh has no B-rep round trip); a non-manifold edge is refused by every mesh format, naming features."
   },
   "export_reveng_bundle": {
    "prompt_note": "Archival/hand-off only — zips the whole session dir (images, mesh, fits); not part of the in-app flow. dest's parent dir is created."
@@ -2029,6 +2031,9 @@
   },
   "fastener_check": {
    "prompt_note": "Inspects detected hardware and nearby bores. Distinguish measured candidate geometry from evaluated requirements; inspect not_evaluated results. Thread calculations require supplied requirements."
+  },
+  "fea_linearize": {
+   "prompt_note": "Linearize through a wall, surface to surface, away from a fixture. The stress category (general/local primary, primary plus secondary) is your engineering call; state it with the result and check mesh convergence (several elements through the wall)."
   },
   "fea_probe": {
    "prompt_note": "Probe the saved result field at a location or face. Keep fixture-ring exclusions and mesh resolution in mind; a sharp re-entrant edge may be singular."
@@ -2433,7 +2438,7 @@
    "prompt_note": "Measure sampled deviation in mm from an embedded mesh reference to the part's B-rep using doc_id and reference id. n_samples controls sampling; alignment defaults to world. Sampled deviation is not an exact comparison."
   },
   "measure_part": {
-   "prompt_note": "Applied materials supply density; missing or unresolved material appears in warnings. density_g_cm3 is an override (steel 7.85, not 7850). body_id selects one physical solid. Inertia is g·mm² about the centre of mass, world-aligned."
+   "prompt_note": "Applied materials supply density; a body or component without one is NOT weighed (mass.unweighed, mass_complete:false, warnings name it). density_g_cm3 is an override (steel 7.85, not 7850). body_id selects one physical solid. Inertia is g·mm² about the centre of mass, world-aligned."
   },
   "mfg_approval_inspect": {
    "prompt_note": "Pass exactly one approval_id or proposal_id. A frozen approval read adds active/burned/revoked status; a proposal remains unapproved, and this read cannot create or validate either one."
@@ -2498,10 +2503,10 @@
    "timeout_s": 1800
   },
   "new_assembly": {
-   "prompt_note": "Components come from FILES: build parts, save_part each, then new_assembly → asm_add_component → asm_mate → solve_mates. An open assembly of that name is RESUMED with its components (reused, component_count); fresh=True makes a separate empty one."
+   "prompt_note": "Components come from FILES: build parts, save_part each, then new_assembly → asm_add_component → asm_mate → solve_mates. An open assembly of exactly that name is RESUMED with its components (reused, component_count); another name (a _v2 too) is a new document whose reply names the open original as earlier_version."
   },
   "new_part": {
-   "prompt_note": "Returns the new doc_id and makes it current — follow with add_features. ONE DESIGN IS ONE DOCUMENT: iterate on an existing part IN PLACE, never bump the name (holster_v2, bracket-rev4) — versions live in history (plm_timeline/plm_rollback), and a bumped name is resumed, not minted."
+   "prompt_note": "Returns the new doc_id and makes it current — follow with add_features. Iterate on an existing part IN PLACE rather than bumping the name (holster_v2, bracket-rev4): versions live in history (plm_timeline/plm_rollback). A bumped name is a NEW document; its reply names the open original as earlier_version. Use a new name only when the user wants a new file."
   },
   "office_convert": {
    "prompt_note": "LibreOffice-headless format bridge (docx/odt/pdf/pptx/odp/xlsx/ods/csv/html/txt). Writes beside the input unless out= is given. Requires LibreOffice on the machine — a converter_missing refusal means it is not installed, not that the file is bad. Conversion is one-way authoring: prefer editing the native format (office_edit_*) and converting LAST, since round-trips can drop format-specific features."
@@ -2802,7 +2807,7 @@
    "timeout_s": 180
   },
   "render_part": {
-   "prompt_note": "Check numbers first; don't render after every mutation. One call = a 2x2 grid of the 4 most useful complementary shots (measured, SID-tagged, caption lists what each tile shows and faces no tile sees); target= the feature id to frame it (emphasize= is the same thing — pass one, not both); view= only for one specific single shot (\"auto\" = planner's best camera; an unknown name is an error). section=\"top\"|{plane,offset}|{origin,normal} cuts on a plane you name."
+   "prompt_note": "Check numbers first. Reuse the grid until geometry changes. If a feature is unclear, frame it with target= or cut through it with section=."
   },
   "render_schematic_ascii": {
    "prompt_note": "Keep its grid+index output — that is the cell contract apply_ascii_edits(kind='schematic') resolves edits against."
@@ -2811,7 +2816,7 @@
    "prompt_note": "Topological, not spatial — the read after ecad_simulate (or pass offline JSON); for cell-addressed sheet edits use render_schematic_ascii."
   },
   "render_sketch": {
-   "prompt_note": "Renders the SOLID context + sketch health caption — there is no isolated flat view; the sketch entities themselves → sketch_preview_text."
+   "prompt_note": "Omit views for the 2D sketch plane with entity IDs and solver status. A rejected solve shows the authored seed. Named camera views show the solid. Use sketch_health for constraints and closure."
   },
   "render_sketch_ascii": {
    "prompt_note": "add_features batches already append a compact auto-readback — read that first; pair this with sketch_health for the final verify loop."
@@ -2853,7 +2858,7 @@
    "prompt_note": "Only after standard-parts lookup fails to resolve the part; the user's files come back next turn via submit_part_photos."
   },
   "request_quote": {
-   "prompt_note": "No configured API key (XOMETRY_API_KEY / JLCPCB_KEY) → ok=false without any network call. xometry takes a mechanical doc (auto-exports STEP), jlcpcb the Gerber bundle.",
+   "prompt_note": "Prepare a supplier handoff. Only open the website on request. The user signs in and uploads. Never treat a handoff as a price.",
    "timeout_s": 180
   },
   "research_datasheet_fetch": {
@@ -3040,11 +3045,11 @@
    "timeout_s": 420
   },
   "run_fea_modal": {
-   "prompt_note": "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as mounted. Compare the first elastic mode to a justified beam/order anchor and across mesh_fineness presets; properties come from material=, never set_material.",
+   "prompt_note": "Material density drives Hz. fixtures=[] is a legitimate free-free solve: expect six near-zero rigid-body modes before elastic modes; otherwise fix it exactly as mounted. Compare the first elastic mode to a justified beam/order anchor and across mesh_fineness presets. Without material= the solve uses the part's set_material material (interpreted names it); pass material= only to compare another.",
    "timeout_s": 420
   },
   "run_fea_static": {
-   "prompt_note": "Real-part linear static FEA. Confirm face queries first. fixtures must react a non-zero load: force vectors/magnitude are N, pressure is MPa; zero loads are refused and there is no gravity/self-weight term. An explicit material dict needs E_mpa, nu, and yield_mpa; named registry materials resolve them. For mixed bodies use material={\"per_body\":{\"1\":\"steel\",\"2\":{\"E_mpa\":110000,\"nu\":0.34,\"yield_mpa\":125}},\"default\":\"steel\"} (one-based STEP solid ordinals, default optional if every body is assigned). set_material is appearance only. Repeat at a finer mesh and compare governing stress/deflection (<10% change) before PASS. mesh_size_mm=<mm> is the exact element size (mutually exclusive with mesh_fineness) — use it with vtu_path to re-solve one run_fea_convergence leg on its own mesh. min_size_mm=<mm> lowers the element-size band floor when a run is refused for needing an element smaller than that floor to resolve a feature; it costs elements and memory, so pair it with a coarse mesh_size_mm. plasticity={\"hardening_mpa\": 1200} switches the material to small-strain J2 (yield_mpa defaults to the material's own; hardening_mpa is a TANGENT MODULUS in MPa, 0 = perfectly plastic): use it when an elastic peak sits well above yield in a small region, because a linear-elastic solve cannot redistribute and reports a stress the material could never carry. Past the part's limit load it REFUSES as a collapse mechanism naming the load fraction carried; over 5 % plastic strain it warns (small strain, no mesh update). Not accepted by modal/buckling/thermal/fatigue or adaptive runs.",
+   "prompt_note": "Real-part linear static FEA. Confirm face queries first. fixtures must react a non-zero load: force vectors/magnitude are N, pressure is MPa; zero loads are refused and there is no gravity/self-weight term. An explicit material dict needs E_mpa, nu, and yield_mpa; named registry materials resolve them. For mixed bodies use material={\"per_body\":{\"1\":\"steel\",\"2\":{\"E_mpa\":110000,\"nu\":0.34,\"yield_mpa\":125}},\"default\":\"steel\"} (one-based STEP solid ordinals, default optional if every body is assigned). Without material= the solve uses the part's set_material material and interpreted names it (or says it was only the placeholder 6061). Repeat at a finer mesh and compare governing stress/deflection (<10% change) before PASS. mesh_size_mm=<mm> is the exact element size (mutually exclusive with mesh_fineness) — use it with vtu_path to re-solve one run_fea_convergence leg on its own mesh. min_size_mm=<mm> lowers the element-size band floor when a run is refused for needing an element smaller than that floor to resolve a feature; it costs elements and memory, so pair it with a coarse mesh_size_mm. plasticity={\"hardening_mpa\": 1200} switches the material to small-strain J2 (yield_mpa defaults to the material's own; hardening_mpa is a TANGENT MODULUS in MPa, 0 = perfectly plastic): use it when an elastic peak sits well above yield in a small region, because a linear-elastic solve cannot redistribute and reports a stress the material could never carry. Past the part's limit load it REFUSES as a collapse mechanism naming the load fraction carried; over 5 % plastic strain it warns (small strain, no mesh update). Not accepted by modal/buckling/thermal/fatigue or adaptive runs.",
    "timeout_s": 420
   },
   "run_fea_thermal": {
@@ -3089,7 +3094,7 @@
    "prompt_note": "Per-variant feature on/off without forking the tree; activate_configuration + render_part to confirm the variant looks right."
   },
   "set_material": {
-   "prompt_note": "set_material(material='A36 steel'|'4140'|'6061-T6', body='b1'|None, doc_id=...) stores the registry material key AND matching appearance. An explicit {'color':[r,g,b],...} is appearance-only. There is no ops=[...] form. Mass/FEA still take their own material=/density input so each analysis case is explicit; run_cfd_flow takes fluid= and has no material argument."
+   "prompt_note": "set_material(material='A36 steel'|'4140'|'6061-T6', body='b1'|None, doc_id=...) stores the registry material key; its look follows unless the body has an explicit colour. On an assembly pass component='k3' (a plain STEP stand-in carries no material until given one). An explicit {'color':[r,g,b],...} is appearance-only; a designation the registry lacks is refused with the nearest names (or pass a custom {'name','density_g_cm3'|'mass_g','E_mpa','nu','yield_mpa'}). There is no ops=[...] form. measure_part and run_fea_* without material= use the applied material; run_cfd_flow takes fluid= and has no material argument."
   },
   "set_process": {
    "prompt_note": "Call once the process is known (FDM default) — its clearance/wall/thread numbers drive later fit-budgeted dims and dfm_check."
@@ -3098,7 +3103,7 @@
    "prompt_note": "Fill title/drawn_by/date/material/finish/scale/rev/sheet/part_number/company; review material must match the source and audit_drawing decides release completeness."
   },
   "set_view": {
-   "prompt_note": "Use review_drawing sheet mm to fix layout; x/y/scale move or resize, while show_hidden/orientation change the projection. Re-review and re-audit after."
+   "prompt_note": "Use review_drawing sheet mm to fix layout; x/y are the view's geometry centre (every view type) and scale resizes about it, while show_hidden/orientation change the projection. Re-review and re-audit after."
   },
   "show_in_app": {
    "prompt_note": "Daemon mode: the part you edit opens in the app by itself and the newest AI part replaces older ones; use this to show a part you opened but are not editing, or an assembly after a late component edit. Legacy engine: writes the handoff file."
@@ -3276,7 +3281,7 @@
    "prompt_note": "Read a packet folder back and check its files describe one run (same input hash, same engine build, result.json matching the hash convergence.md cites, reduction fields present). Run it before citing a packet; ok:false means do not cite it."
   },
   "vessel_size": {
-   "prompt_note": "ASME VIII-1 UG-27 shell + UG-32 head thickness from inner_diameter_mm and tan_tan_length_mm or volume_m3; design_pressure_kpa gauge, temps °C, corrosion allowance included. Quote t_nominal_mm, mawp_kpa and hydrotest_kpa from the result; doc_id+name persists a vessel study. Model the vessel afterwards with the returned thicknesses."
+   "prompt_note": "ASME VIII-1 UG-27 shell + UG-32 head thickness from inner_diameter_mm and tan_tan_length_mm or volume_m3; design_pressure_kpa gauge, temps °C, corrosion allowance included. Quote t_nominal_mm, mawp_kpa and hydrotest_kpa from the result; doc_id+name persists a vessel study. Vacuum: external_pressure_kpa runs UG-28 (external_code='VIII-2' for 4.4); on external_pressure_needs_factor_b_chart pass factor_b_chart from the II-D chart, never invented. Nozzles: nozzles=[...] for UG-37/UG-45; report any nozzle with ok=false. Model the vessel afterwards with the returned thicknesses."
   },
   "wait_job": {
    "prompt_note": "Block on a get_job/sim job_id until it finishes (timeout_s ≤ 900, default 120) instead of sleep/ps loops or repeated get_job polls. still_running:true means call it again; waiting never cancels the job (sim_cancel does). Call it directly, never inside eval: the cell timeout counts the wait and can expire before the job finishes. Retrieve its result with get_job, then use a short eval.",

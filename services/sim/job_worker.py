@@ -235,7 +235,7 @@ def _make_disposable() -> None:
 #: again in the agent's worker on every status poll and kept in the spool.
 _FIELD_ARRAYS = frozenset((
     "displacement", "disp_magnitude", "von_mises", "principal1", "principal3", "max_shear",
-    "stress_xx", "stress_yy", "stress_zz", "summary_node", "element_von_mises",
+    "stress_xx", "stress_yy", "stress_zz", "stress_xy", "stress_yz", "stress_xz", "summary_node", "element_von_mises",
     "factor_of_safety", "element_factor_of_safety", "material_id"))
 
 

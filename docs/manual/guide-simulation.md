@@ -15,6 +15,10 @@ build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","sid
 
 run_fea_static(fixtures, loads, material) — linear static stress.
   fixtures : list of face queries that are held fixed (encastre). e.g. ["bottom"].
+             A symmetry plane or roller is {"faces": [query], "dofs": [axis]}: only those
+             world axes (0=x, 1=y, 2=z) are held. A quarter model cut on x=0 and y=0 and
+             floating in z needs a third dofs fixture to stop rigid motion (refused if not).
+             dofs is a linear static feature: contact, plasticity, modal and buckling refuse it.
   loads    : list of dicts, each a face query plus a force or pressure:
                {"face": "top", "force": [0, 0, -500]}      # newtons, world XYZ
                {"face": "top", "pressure": 0.5}            # MPa, inward on the face
@@ -27,6 +31,16 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  Memory: a fine mesh on a thin part is admitted on its own factorization size when the
+  solid-calibrated estimate refuses it; past that it falls back to the slower iterative
+  ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
+  mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
+  running out of memory") means the solve was killed at the memory limit: coarsen.
+
+fea_probe(point_mm|points|face_sid|region) samples the saved VTU; fea_linearize(start_mm,
+  end_mm, allowable_mpa, category) linearizes the stress tensor along a line through a wall
+  (VIII-2 Annex 5-A membrane/bending/peak) and applies the Part 5 limits — the pressure-vessel
+  design-by-analysis check (cad_guide('industrial')). Both need vtu_path on the solve.
 
 run_fea_modal(fixtures, material, n_modes) — natural frequencies (Hz) of the held part.
 
