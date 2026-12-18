@@ -379,8 +379,16 @@ bool map_shm(const std::string& name, Mapping& out, std::string& err) {
         err = "MapViewOfFile failed for " + name;
         return false;
     }
+    // The size field is whatever the publisher wrote; never trust it past the view.
+    MEMORY_BASIC_INFORMATION info{};
     uint64_t sz = 0;
-    std::memcpy(&sz, view, 8);
+    if (VirtualQuery(view, &info, sizeof(info)) && info.RegionSize >= 8) std::memcpy(&sz, view, 8);
+    if (info.RegionSize < 8 || sz > info.RegionSize - 8) {
+        UnmapViewOfFile(view);
+        CloseHandle(h);
+        err = "shm payload size exceeds mapping";
+        return false;
+    }
     auto* impl = new MapImpl;
     impl->kind = MapImpl::Shm;
     impl->map = h;
@@ -478,7 +486,7 @@ bool map_shm(const std::string& name, Mapping& out, std::string& err) {
     }
     uint64_t sz = 0;
     std::memcpy(&sz, view, 8);
-    if (8 + sz > map_size) {
+    if (map_size < 8 || sz > map_size - 8) {
         munmap(view, map_size);
         err = "shm payload size exceeds mapping";
         return false;

@@ -34,7 +34,10 @@ namespace hostd {
 
 struct ClientConn {
     int id = 0;
-    std::string kind;  // gui | mcp | agent | test (from hello)
+    // gui | mcp | agent | test. Set once, by the first hello, under Server::clientsMtx_; other
+    // threads read it under that lock or use isGui.
+    std::string kind;
+    std::atomic<bool> isGui{false};
     std::string writerGroup;  // optional shared writer identity from hello
     // Optional multi-user identity from hello params.user {id, display}.
     // Empty when the client did not send a user (local single-seat default).
@@ -197,9 +200,12 @@ private:
     void watchdogLoop();
     // Preserve authored abandoned work before closing, except on explicit
     // discard. Recheck attachment generation atomically before removal.
+    // explicitDiscard: a discard that releaseForDiscard released. Read-only views do not
+    // hold the document, and dirty work is retired to recovery even in a cell (whose idle
+    // reap otherwise leaves dirty documents open).
     bool gcCloseDoc(const std::string& docId, const char* reason = "gc",
                     int clientId = 0, const std::string& clientKind = "daemon",
-                    const char* method = "gc");
+                    const char* method = "gc", bool explicitDiscard = false);
     void sendEventTo(int clientId, const std::string& line);
     void sendEventToAll(const std::string& line);
     // Live agent-event streaming (transparency): push one emitted run event to a client as a
@@ -280,6 +286,9 @@ private:
     bool cellAdmissionClosed_ = false, cellExitWhenQuiescent_ = false, cellExiting_ = false;
     std::uint64_t cellGeneration_ = 0;
     std::atomic<int> controlRepliesPending_{0};
+    // Client threads inside their disconnect tail. They detach themselves there, so ~Server
+    // cannot join them and waits for this to reach zero instead.
+    std::atomic<int> clientTails_{0};
     std::mutex cellCensusMtx_;
     long long lastCellProbeMs_ = 0;  // accept loop only
     std::string cellId_;
@@ -299,6 +308,11 @@ private:
     mutable std::mutex inflightMtx_;
     std::map<int, InflightCall> inflight_;   // clientId -> current engine call (absent = idle)
     std::thread watchdog_;
+    // Applies the engine's idle-cache budget every kCacheTrimPeriodMs. Inserts and
+    // document closes already do, but memory pressure (another process's solve) can
+    // arrive while the daemon sits idle with caches full.
+    std::thread cacheJanitor_;
+    void cacheJanitorLoop();
     // 90s for bounded non-modeling calls (engine_watchdog.h). Modeling/rebuild calls use
     // the separate long ceiling because their cost scales with document size.
     // 0 = disabled. Env override: CHUDWARE_HOSTD_ENGINE_WATCHDOG_S.

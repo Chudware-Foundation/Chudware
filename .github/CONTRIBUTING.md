@@ -60,11 +60,25 @@ it current with `omp update`; `CHUDWARE_OMP_BIN` pins an exact binary. See
 [runtime setup](../README.md#optional-online-agent-setup) and the
 [integration boundary](../docs/dev/omp-integration.md).
 
-Enable the repository's pre-commit hook once per clone:
+### Commit as yourself
+
+Every commit is authored, committed and signed by the person who made it, under the
+GitHub account they are signed into with the GitHub CLI on that machine. Once per clone
+(and again after `gh auth switch`), with `gh auth login` done:
 
 ```bash
-git config core.hooksPath scripts/hooks
+python scripts/git_identity.py setup
 ```
+
+It sets this clone's `user.name`/`user.email` to your GitHub login and noreply address,
+creates an SSH signing key and registers it on your account (gh asks once for the
+`admin:ssh_signing_key` scope), turns on signing, and enables the hooks in
+`scripts/hooks` (identity, commit message and standards checks). Never set
+`user.name`/`user.email` by hand, pass `--author`, export `GIT_AUTHOR_*` or
+`GIT_COMMITTER_*`, borrow someone else's machine or account, credit an AI tool, or fix
+authorship afterwards with `.mailmap`. The hooks refuse these locally; GitHub refuses
+unsigned pushes to master, and the `commit-identity` workflow fails any commit whose
+author is not the account that signed it.
 
 ## Running tests
 

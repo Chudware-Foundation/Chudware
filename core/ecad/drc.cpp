@@ -4,6 +4,8 @@
 
 #include "ecad/drc.h"
 
+#include "ecad/dfm.h"  // courtyard_overlaps
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -16,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "ecad/kicad.h"
 #include "ecad/schema.h"
 
 namespace chudware::ecad {
@@ -26,6 +29,8 @@ namespace {
 
 constexpr double kEps = 1e-9;
 constexpr double kTouch = 1e-9;
+// KiCad's DRC epsilon: a gap short of a clearance by no more than this passes.
+constexpr double kDrcEpsilon = 0.0005;
 constexpr double kPi = 3.14159265358979323846;
 
 using Point = std::pair<double, double>;
@@ -100,29 +105,51 @@ double seg_seg_dist(const Point& a, const Point& b, const Point& c, const Point&
                     std::min(point_seg_dist(c, a, b), point_seg_dist(d, a, b)));
 }
 
-double point_box_dist(const Point& p, double cx, double cy, double hx, double hy) {
-    double dx = std::max(std::abs(p.first - cx) - hx, 0.0);
-    double dy = std::max(std::abs(p.second - cy) - hy, 0.0);
-    return std::hypot(dx, dy);
+// Crossing-number test; points on the boundary may come out either way, so callers
+// that care also measure the distance to the edges.
+bool point_in_ring(const Point& p, const std::vector<Point>& ring) {
+    bool inside = false;
+    for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++) {
+        const Point& a = ring[j];
+        const Point& b = ring[i];
+        if ((a.second > p.second) != (b.second > p.second)) {
+            const double x =
+                (b.first - a.first) * (p.second - a.second) / (b.second - a.second) + a.first;
+            if (p.first < x) inside = !inside;
+        }
+    }
+    return inside;
 }
 
-double seg_box_dist(const Point& a, const Point& b, double cx, double cy, double hx, double hy) {
-    double x0 = cx - hx, x1 = cx + hx, y0 = cy - hy, y1 = cy + hy;
-    Point corners[4] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
-    if ((x0 - kEps <= a.first && a.first <= x1 + kEps && y0 - kEps <= a.second &&
-         a.second <= y1 + kEps) ||
-        (x0 - kEps <= b.first && b.first <= x1 + kEps && y0 - kEps <= b.second &&
-         b.second <= y1 + kEps))
-        return 0.0;
-    for (int i = 0; i < 4; ++i) {
-        if (segs_intersect(a, b, corners[i], corners[(i + 1) % 4])) return 0.0;
-    }
+// Distance from a point to a closed ring's area; 0 inside.
+double point_ring_dist(const Point& p, const std::vector<Point>& ring) {
+    if (ring.empty()) return std::numeric_limits<double>::infinity();
+    if (point_in_ring(p, ring)) return 0.0;
     double best = std::numeric_limits<double>::infinity();
-    for (int i = 0; i < 4; ++i) best = std::min(best, point_seg_dist(corners[i], a, b));
-    for (int i = 0; i < 4; ++i) {
-        const Point& c = corners[i];
-        const Point& dd = corners[(i + 1) % 4];
-        best = std::min(best, std::min(point_seg_dist(a, c, dd), point_seg_dist(b, c, dd)));
+    for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+        best = std::min(best, point_seg_dist(p, ring[j], ring[i]));
+    return best;
+}
+
+// Distance from a segment to a closed ring's area; 0 when they touch or overlap.
+double seg_ring_dist(const Point& a, const Point& b, const std::vector<Point>& ring) {
+    if (ring.empty()) return std::numeric_limits<double>::infinity();
+    if (point_in_ring(a, ring) || point_in_ring(b, ring)) return 0.0;
+    double best = std::numeric_limits<double>::infinity();
+    for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++) {
+        best = std::min(best, seg_seg_dist(a, b, ring[j], ring[i]));
+        if (best <= 0.0) return 0.0;
+    }
+    return best;
+}
+
+double ring_ring_dist(const std::vector<Point>& r1, const std::vector<Point>& r2) {
+    if (r1.empty() || r2.empty()) return std::numeric_limits<double>::infinity();
+    if (point_in_ring(r1.front(), r2) || point_in_ring(r2.front(), r1)) return 0.0;
+    double best = std::numeric_limits<double>::infinity();
+    for (size_t i = 0, j = r1.size() - 1; i < r1.size(); j = i++) {
+        best = std::min(best, seg_ring_dist(r1[j], r1[i], r2));
+        if (best <= 0.0) return 0.0;
     }
     return best;
 }
@@ -142,42 +169,16 @@ double edge_distance(const Shape& a, const Shape& b);  // fwd
 // copper (e.g. tight SOIC pads) read as "clearance 0mm" instead of the actual gap.
 // Callers that need a non-negative value clamp themselves (see shape_edge_dist).
 double edge_distance(const Shape& a, const Shape& b) {
-    if (a.kind == "seg" && b.kind == "seg") {
-        double d = seg_seg_dist(a.p1, a.p2, b.p1, b.p2);
-        return d - a.margin - b.margin;
-    }
-    if (a.kind == "seg" && b.kind == "circle") {
-        double d = point_seg_dist(b.center, a.p1, a.p2);
-        return d - a.margin - b.margin;
-    }
+    const double margins = a.margin + b.margin;
+    if (a.kind == "seg" && b.kind == "seg") return seg_seg_dist(a.p1, a.p2, b.p1, b.p2) - margins;
+    if (a.kind == "seg" && b.kind == "circle") return point_seg_dist(b.center, a.p1, a.p2) - margins;
     if (a.kind == "circle" && b.kind == "seg") return edge_distance(b, a);
-    if (a.kind == "circle" && b.kind == "circle")
-        return dist(a.center, b.center) - a.margin - b.margin;
-    if (a.kind == "seg" && b.kind == "box") {
-        double d = seg_box_dist(a.p1, a.p2, b.center.first, b.center.second, b.half.first,
-                                b.half.second);
-        return d - a.margin;
-    }
-    if (a.kind == "box" && b.kind == "seg") return edge_distance(b, a);
-    if (a.kind == "circle" && b.kind == "box") {
-        double d = point_box_dist(a.center, b.center.first, b.center.second, b.half.first,
-                                  b.half.second);
-        return d - a.margin;
-    }
-    if (a.kind == "box" && b.kind == "circle") return edge_distance(b, a);
-    // box / box — reconstruct a signed value so overlapping boxes report a negative gap
-    // (matches drc.py: penetration depth along the shallowest axis when overlapping).
-    double dx = std::abs(a.center.first - b.center.first) - (a.half.first + b.half.first);
-    double dy = std::abs(a.center.second - b.center.second) - (a.half.second + b.half.second);
-    if (dx <= 0.0 && dy <= 0.0) return std::max(dx, dy);
-    return std::hypot(std::max(dx, 0.0), std::max(dy, 0.0));
-}
-
-Point rotated_aabb_half(double w, double h, double angle_deg) {
-    double r = angle_deg * kPi / 180.0;
-    double c = std::abs(std::cos(r)), s = std::abs(std::sin(r));
-    double hw = w / 2.0, hh = h / 2.0;
-    return {hw * c + hh * s, hw * s + hh * c};
+    if (a.kind == "circle" && b.kind == "circle") return dist(a.center, b.center) - margins;
+    if (a.kind == "seg" && b.kind == "poly") return seg_ring_dist(a.p1, a.p2, b.poly) - margins;
+    if (a.kind == "poly" && b.kind == "seg") return edge_distance(b, a);
+    if (a.kind == "circle" && b.kind == "poly") return point_ring_dist(a.center, b.poly) - margins;
+    if (a.kind == "poly" && b.kind == "circle") return edge_distance(b, a);
+    return ring_ring_dist(a.poly, b.poly) - margins;
 }
 
 int n_cu_of(const json& board) {
@@ -197,6 +198,22 @@ static std::set<std::string> pad_layers(const json& pad, int n_cu) {
 
 namespace {
 
+// A pad's hole in its own frame: (x, y) size, or (0, 0) without one. A slot's diameter is
+// its x size and its width its y size.
+Point pad_drill(const json& pad) {
+    if (!pad.contains("drill") || pad["drill"].is_null()) return {0.0, 0.0};
+    const json& drill = pad["drill"];
+    if (drill.is_number()) return {drill.get<double>(), drill.get<double>()};
+    if (!drill.is_object() || !drill.contains("diameter") || !drill["diameter"].is_number())
+        return {0.0, 0.0};
+    const double x = drill["diameter"].get<double>();
+    const double y = drill.value("shape", std::string()) == "oval" && drill.contains("width") &&
+                             drill["width"].is_number()
+                         ? drill["width"].get<double>()
+                         : x;
+    return {x, y};
+}
+
 bool pad_shape(const json& fp, const json& pad, int n_cu, Shape& out) {
     std::set<std::string> layers = pad_layers(pad, n_cu);
     if (layers.empty()) return false;
@@ -214,6 +231,10 @@ bool pad_shape(const json& fp, const json& pad, int n_cu, Shape& out) {
     out.layers = layers;
     out.item_id = pid;
     out.loc = {wx, wy};
+    // An unplated hole no smaller than its pad leaves no copper, as KiCad reads it.
+    const Point hole = pad_drill(pad);
+    out.copper = !(pad.value("type", std::string()) == "np_tht" && hole.first >= w - kEps &&
+                   hole.second >= h - kEps);
     if (shp == "oval" && w != h) {
         out.kind = "seg";
         std::tie(out.p1, out.p2) = schema::oval_pad_axis(fp, pad);
@@ -226,10 +247,36 @@ bool pad_shape(const json& fp, const json& pad, int n_cu, Shape& out) {
         out.margin = std::max(w, h) / 2.0;
         return true;
     }
-    Point hh = rotated_aabb_half(w, h, schema::pad_world_angle(fp, pad));
-    out.kind = "box";
-    out.center = {wx, wy};
-    out.half = hh;
+    // Rectangle, rounded rectangle, and the shapes not modelled more closely (trapezoid,
+    // custom: their anchor rectangle). A rounded rectangle is its inner rectangle grown by
+    // the corner radius, which is exactly its outline.
+    double radius = 0.0;
+    if (shp == "roundrect")
+        radius = std::clamp(getf(pad.contains("roundrect_ratio") ? pad["roundrect_ratio"]
+                                                                  : json(0.0)),
+                            0.0, 0.5) *
+                 std::min(w, h);
+    const double hx = std::max(w / 2.0 - radius, 0.0), hy = std::max(h / 2.0 - radius, 0.0);
+    const double turn = pad.value("angle", 0.0) * kPi / 180.0;
+    const double c = std::cos(turn), s = std::sin(turn);
+    const json& pos = pad["pos"];
+    const double px = getf(pos[0]), py = getf(pos[1]);
+    out.kind = "poly";
+    out.margin = radius;
+    out.poly.clear();
+    Point lo{std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()};
+    Point hi{-lo.first, -lo.second};
+    for (const auto& [sx, sy] : {std::pair{-1.0, -1.0}, {1.0, -1.0}, {1.0, 1.0}, {-1.0, 1.0}}) {
+        const double lx = sx * hx, ly = sy * hy;
+        // Pad-local corner, then into the board the way schema::pad_world places the pad.
+        const Point corner = schema::pad_world(
+            fp, json{{"pos", {px + lx * c - ly * s, py + lx * s + ly * c}}});
+        out.poly.push_back(corner);
+        lo = {std::min(lo.first, corner.first), std::min(lo.second, corner.second)};
+        hi = {std::max(hi.first, corner.first), std::max(hi.second, corner.second)};
+    }
+    out.center = {(lo.first + hi.first) / 2.0, (lo.second + hi.second) / 2.0};
+    out.half = {(hi.first - lo.first) / 2.0 + radius, (hi.second - lo.second) / 2.0 + radius};
     return true;
 }
 
@@ -254,6 +301,39 @@ bool track_shape(const json& t, Shape& out) {
     return true;
 }
 
+// `count` chords of the arc `proto` stands for, from angle a0 to a1, each grown by the
+// sagitta so the arc's copper stays inside them.
+void arc_pieces(const Shape& proto, double a0, double a1, int count, std::vector<Shape>& out) {
+    const Point& center = proto.arc_center;
+    const double radius = proto.arc_radius;
+    const double step = (a1 - a0) / count;
+    const double margin = proto.arc_half_width + radius * (1.0 - std::cos(std::abs(step) / 2.0));
+    Point previous{center.first + radius * std::cos(a0), center.second + radius * std::sin(a0)};
+    for (int i = 1; i <= count; ++i) {
+        const double angle = a0 + step * i;
+        Point current{center.first + radius * std::cos(angle),
+                      center.second + radius * std::sin(angle)};
+        Shape shape = proto;
+        shape.p1 = previous;
+        shape.p2 = current;
+        shape.margin = margin;
+        shape.arc_from = angle - step;
+        shape.arc_to = angle;
+        shape.loc = {(previous.first + current.first) / 2.0,
+                     (previous.second + current.second) / 2.0};
+        out.push_back(std::move(shape));
+        previous = current;
+    }
+}
+
+// An arc piece cut 64 times finer (its sagitta 4096 times smaller); any other shape as it is.
+std::vector<Shape> finer(const Shape& shape) {
+    std::vector<Shape> out;
+    if (shape.arc_radius > 0.0) arc_pieces(shape, shape.arc_from, shape.arc_to, 64, out);
+    else out.push_back(shape);
+    return out;
+}
+
 void emit_track_shapes(const json& t, std::vector<Shape>& out) {
     const std::string kind = t.value("kind", std::string("segment"));
     if (kind == "segment") {
@@ -273,34 +353,18 @@ void emit_track_shapes(const json& t, std::vector<Shape>& out) {
     if (radius <= kEps && t.contains("radius")) radius = std::abs(getf(t["radius"]));
     const double a0 = getf(t.contains("a0") ? t["a0"] : json(0.0)) * kPi / 180.0;
     const double a1 = getf(t.contains("a1") ? t["a1"] : json(0.0)) * kPi / 180.0;
-    const int count = arc_segment_count(a0, a1);
-    const double step = (a1 - a0) / count;
-    const double sagitta = radius * (1.0 - std::cos(std::abs(step) / 2.0));
-    const double margin =
-        getf(t.contains("width") ? t["width"] : json(0.0)) / 2.0 + sagitta;
-
-    Point previous{center.first + radius * std::cos(a0),
-                   center.second + radius * std::sin(a0)};
-    for (int i = 1; i <= count; ++i) {
-        const double angle = a0 + step * i;
-        Point current{center.first + radius * std::cos(angle),
-                      center.second + radius * std::sin(angle)};
-        Shape shape;
-        shape.kind = "seg";
-        shape.net = t.contains("net") ? t["net"] : json(nullptr);
-        if (t.contains("layer") && t["layer"].is_string())
-            shape.layers.insert(t["layer"].get<std::string>());
-        else if (t.contains("layer") && t["layer"].is_null())
-            shape.layers.insert(std::string());
-        shape.item_id = t.value("id", std::string());
-        shape.p1 = previous;
-        shape.p2 = current;
-        shape.margin = margin;
-        shape.loc = {(previous.first + current.first) / 2.0,
-                     (previous.second + current.second) / 2.0};
-        out.push_back(std::move(shape));
-        previous = current;
-    }
+    Shape proto;
+    proto.kind = "seg";
+    proto.net = t.contains("net") ? t["net"] : json(nullptr);
+    if (t.contains("layer") && t["layer"].is_string())
+        proto.layers.insert(t["layer"].get<std::string>());
+    else if (t.contains("layer") && t["layer"].is_null())
+        proto.layers.insert(std::string());
+    proto.item_id = t.value("id", std::string());
+    proto.arc_center = center;
+    proto.arc_radius = radius;
+    proto.arc_half_width = getf(t.contains("width") ? t["width"] : json(0.0)) / 2.0;
+    arc_pieces(proto, a0, a1, arc_segment_count(a0, a1), out);
 }
 
 void via_shape(const json& v, int n_cu, Shape& out) {
@@ -343,6 +407,98 @@ std::vector<Shape> copper_shapes(const json& board) {
     std::stable_sort(shapes.begin(), shapes.end(),
                      [](const Shape& a, const Shape& b) { return a.item_id < b.item_id; });
     return shapes;
+}
+
+double point_shape_distance(const Shape& shape, const Point& point) {
+    double d = 0.0;
+    if (shape.kind == "circle") d = dist(point, shape.center);
+    else if (shape.kind == "seg") d = point_seg_dist(point, shape.p1, shape.p2);
+    else d = point_ring_dist(point, shape.poly);
+    return std::max(d - shape.margin, 0.0);
+}
+
+namespace {
+
+// A retained KiCad node's first child list with this tag.
+const json* raw_child(const json& node, const char* name) {
+    if (!node.is_array()) return nullptr;
+    for (const json& part : node)
+        if (part.is_array() && !part.empty() && part[0].is_string() &&
+            part[0].get_ref<const std::string&>() == name)
+            return &part;
+    return nullptr;
+}
+
+void read_rule_area(const json& node, const std::string& footprint,
+                    const std::vector<std::string>& copper, std::vector<Keepout>& out) {
+    const json* rules = raw_child(node, "keepout");
+    if (!rules) return;
+    Keepout area;
+    area.footprint = footprint;
+    if (const json* uuid = raw_child(node, "uuid"); uuid && uuid->size() > 1 && (*uuid)[1].is_string())
+        area.uuid = (*uuid)[1].get<std::string>();
+    for (const std::string& layer : kicad::zone_layers(node, copper))
+        if (std::find(copper.begin(), copper.end(), layer) != copper.end()) area.layers.insert(layer);
+    const auto forbidden = [&](const char* name) {
+        const json* rule = raw_child(*rules, name);
+        return rule && rule->size() > 1 && (*rule)[1].is_string() &&
+               (*rule)[1].get_ref<const std::string&>() == "not_allowed";
+    };
+    area.tracks = forbidden("tracks");
+    area.vias = forbidden("vias");
+    area.pads = forbidden("pads");
+    area.pour = forbidden("copperpour");
+    area.footprints = forbidden("footprints");
+    if (area.layers.empty()) return;
+    // KiCad writes +y-down; the document is +y-up. An arc in the outline keeps its three
+    // points, which is close enough for a keepout drawn around a part.
+    const auto xy = [](const json& p) -> Point {
+        return {getf(p.size() > 1 ? p[1] : json()), -getf(p.size() > 2 ? p[2] : json())};
+    };
+    for (const json& part : node) {
+        if (!part.is_array() || part.empty() || part[0] != "polygon") continue;
+        const json* pts = raw_child(part, "pts");
+        if (!pts) continue;
+        Keepout outline = area;
+        for (const json& p : *pts) {
+            if (!p.is_array() || p.empty() || !p[0].is_string()) continue;
+            if (p[0] == "xy") {
+                outline.polygon.push_back(xy(p));
+            } else if (p[0] == "arc") {
+                for (const char* key : {"start", "mid", "end"})
+                    if (const json* q = raw_child(p, key)) outline.polygon.push_back(xy(*q));
+            }
+        }
+        if (outline.polygon.size() >= 3) out.push_back(std::move(outline));
+    }
+}
+
+}  // namespace
+
+std::vector<Keepout> keepout_areas(const json& board) {
+    std::vector<Keepout> out;
+    const std::vector<std::string> copper = schema::copper_layer_ids(n_cu_of(board));
+    const auto scan = [&](const json& nodes, const std::string& footprint) {
+        if (!nodes.is_array()) return;
+        for (const json& node : nodes)
+            if (node.is_array() && !node.empty() && node[0] == "zone")
+                read_rule_area(node, footprint, copper, out);
+    };
+    if (board.contains("kicad") && board["kicad"].is_object() && board["kicad"].contains("extra"))
+        scan(board["kicad"]["extra"], std::string());
+    if (board.contains("footprints") && board["footprints"].is_array())
+        for (const json& fp : board["footprints"])
+            if (fp.is_object() && fp.contains("kicad_extra"))
+                scan(fp["kicad_extra"], fp.value("id", std::string()));
+    return out;
+}
+
+bool point_in_keepout(const Point& point, const Keepout& area) {
+    return point_in_ring(point, area.polygon);
+}
+
+double point_keepout_distance(const Point& point, const Keepout& area) {
+    return point_ring_dist(point, area.polygon);
 }
 
 std::vector<std::pair<Point, Point>> outline_segments(const json& board) {
@@ -422,9 +578,10 @@ class NetRules {
   public:
     explicit NetRules(const json& board) {
         if (board.contains("rules") && board["rules"].is_object())
-            global_clearance_ = getf(board["rules"].contains("clearance")
-                                         ? board["rules"]["clearance"]
-                                         : json(0.0));
+            global_clearance_ = std::max(getf(board["rules"].contains("clearance")
+                                                  ? board["rules"]["clearance"]
+                                                  : json(0.0)),
+                                         0.0);
         if (board.contains("net_classes") && board["net_classes"].is_object())
             net_classes_ = &board["net_classes"];
         if (!board.contains("nets") || !board["nets"].is_array()) return;
@@ -454,20 +611,12 @@ class NetRules {
         return kNoClass;
     }
 
-    // Two nets keep the larger of their classes' clearances, as KiCad does. A class
-    // without one, or an unclassed net, asks for the board's global clearance.
+    // Two nets keep the larger of their classes' clearances, as KiCad does. The board's
+    // clearance (KiCad's minimum clearance constraint) is a floor under every class.
     double clearance_between(const Shape& a, const Shape& b) const {
         const json& ca = class_of(a.net);
         const json& cb = class_of(b.net);
         return ca == cb ? clearance_of(ca) : std::max(clearance_of(ca), clearance_of(cb));
-    }
-
-    double minimum(const json& net, const char* key, double global_minimum) const {
-        const json& cls = class_of(net);
-        if (!cls.is_string()) return global_minimum;
-        const json* nc = net_class(cls.get_ref<const std::string&>());
-        if (!nc || !nc->contains(key)) return global_minimum;
-        return std::max(global_minimum, std::max(getf((*nc)[key]), 0.0));
     }
 
   private:
@@ -475,7 +624,7 @@ class NetRules {
         if (!cls.is_string()) return global_clearance_;
         const json* nc = net_class(cls.get_ref<const std::string&>());
         if (!nc || !nc->contains("clearance")) return global_clearance_;
-        return std::max(getf((*nc)["clearance"]), 0.0);
+        return std::max(getf((*nc)["clearance"]), global_clearance_);
     }
 
     const json* net_class(const std::string& name) const {
@@ -609,8 +758,7 @@ bool point_in_shape(const Point& point, const Shape& shape) {
         return dist(point, shape.center) <= shape.margin + kEps;
     if (shape.kind == "seg")
         return point_seg_dist(point, shape.p1, shape.p2) <= shape.margin + kEps;
-    return std::abs(point.first - shape.center.first) <= shape.half.first + kEps &&
-           std::abs(point.second - shape.center.second) <= shape.half.second + kEps;
+    return point_ring_dist(point, shape.poly) <= shape.margin + kEps;
 }
 
 // Exact up to `reach`; anything farther apart may come back as infinity.
@@ -623,9 +771,9 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
     } else {
         lo = hi = shape.center;
     }
-    const bool box = shape.kind != "seg" && shape.kind != "circle";
-    const double hx = box ? shape.half.first : shape.margin;
-    const double hy = box ? shape.half.second : shape.margin;
+    const bool poly = shape.kind == "poly";
+    const double hx = poly ? shape.half.first : shape.margin;
+    const double hy = poly ? shape.half.second : shape.margin;
     lo = {lo.first - hx, lo.second - hy};
     hi = {hi.first + hx, hi.second + hy};
     reach = std::max(reach, 0.0) + kEps;
@@ -640,8 +788,7 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
         else if (shape.kind == "circle")
             d = point_seg_dist(shape.center, a, b) - shape.margin;
         else
-            d = seg_box_dist(a, b, shape.center.first, shape.center.second,
-                             shape.half.first, shape.half.second);
+            d = seg_ring_dist(a, b, shape.poly) - shape.margin;
         best = std::min(best, d);
     }
 
@@ -657,12 +804,7 @@ double polygon_shape_distance(const FilledZonePolygon& polygon, const Shape& sha
         interior_overlap = interior_overlap || point_in_polygon(shape.p1, polygon) ||
                            point_in_polygon(shape.p2, polygon);
     } else {
-        const double x0 = shape.center.first - shape.half.first;
-        const double x1 = shape.center.first + shape.half.first;
-        const double y0 = shape.center.second - shape.half.second;
-        const double y1 = shape.center.second + shape.half.second;
-        const Point corners[4] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
-        for (const Point& corner : corners)
+        for (const Point& corner : shape.poly)
             interior_overlap = interior_overlap || point_in_polygon(corner, polygon);
     }
     return interior_overlap && best >= 0.0 ? -2.0 * kEps : best;
@@ -715,6 +857,40 @@ double polygon_polygon_distance(const FilledZonePolygon& a, const FilledZonePoly
     return best;
 }
 
+// Whether two polygons share area, not only a boundary: KiCad fills a pour right up to a
+// keepout's edge, and that must not count. Tolerance 1 um.
+bool polygons_overlap(const FilledZonePolygon& a, const FilledZonePolygon& b) {
+    constexpr double kTol = 1e-3;
+    if (!boxes_near(a.lo, a.hi, b.lo, b.hi, 0.0)) return false;
+    const auto deep_inside = [&](const Point& point, const FilledZonePolygon& polygon) {
+        if (!point_in_polygon(point, polygon)) return false;
+        for (const PolygonEdge& edge : polygon.edges)
+            if (point_seg_dist(point, edge.first, edge.second) <= kTol) return false;
+        return true;
+    };
+    for (const Point& point : a.points)
+        if (deep_inside(point, b)) return true;
+    for (const Point& point : b.points)
+        if (deep_inside(point, a)) return true;
+    // Edges that cross each other properly.
+    for (const PolygonEdge& e : a.edges) {
+        if (!boxes_near(edge_lo(e), edge_hi(e), b.lo, b.hi, 0.0)) continue;
+        for (const PolygonEdge& f : b.edges) {
+            if (!boxes_near(edge_lo(e), edge_hi(e), edge_lo(f), edge_hi(f), 0.0)) continue;
+            const double scale_e = dist(e.first, e.second) * kTol;
+            const double scale_f = dist(f.first, f.second) * kTol;
+            const double o1 = orient(e.first, e.second, f.first);
+            const double o2 = orient(e.first, e.second, f.second);
+            const double o3 = orient(f.first, f.second, e.first);
+            const double o4 = orient(f.first, f.second, e.second);
+            if (((o1 > scale_e && o2 < -scale_e) || (o1 < -scale_e && o2 > scale_e)) &&
+                ((o3 > scale_f && o4 < -scale_f) || (o3 < -scale_f && o4 > scale_f)))
+                return true;
+        }
+    }
+    return false;
+}
+
 Shape zone_metadata_shape(const FilledZonePolygon& polygon) {
     Shape shape;
     shape.net = polygon.net;
@@ -725,10 +901,13 @@ Shape zone_metadata_shape(const FilledZonePolygon& polygon) {
 }
 
 // Drilled holes (drc.py::_drilled_holes): {id, at, drill}. Sorted by id.
+// A drilled hole as the segment its drill bit runs along (a point for a round hole) and the
+// bit's radius.
 struct Hole {
     std::string id;
-    Point at;
-    double drill;
+    Point p1, p2;
+    double radius;
+    std::string footprint;  // owning footprint of a pad's hole
 };
 
 std::vector<Hole> drilled_holes(const json& board) {
@@ -739,7 +918,7 @@ std::vector<Hole> drilled_holes(const json& board) {
             if (d > 0) {
                 Point at{0, 0};
                 if (v.contains("at") && v["at"].is_array()) at = {getf(v["at"][0]), getf(v["at"][1])};
-                holes.push_back({v.value("id", std::string()), at, d});
+                holes.push_back({v.value("id", std::string()), at, at, d / 2.0, {}});
             }
         }
     }
@@ -747,20 +926,24 @@ std::vector<Hole> drilled_holes(const json& board) {
         for (const auto& fp : board["footprints"]) {
             if (!fp.contains("pads") || !fp["pads"].is_array()) continue;
             for (const auto& pad : fp["pads"]) {
-                if (!pad.contains("drill") || pad["drill"].is_null()) continue;
-                const json& drill = pad["drill"];
-                json dia;
-                if (drill.is_object()) {
-                    if (!drill.contains("diameter")) continue;
-                    dia = drill["diameter"];
-                } else {
-                    dia = drill;
-                }
-                if (dia.is_null()) continue;
-                if (drill.is_object() && (!drill.contains("diameter") || drill["diameter"].is_null()))
+                const Point drill = pad_drill(pad);
+                if (drill.first <= 0.0 || !pad.contains("pos") || !pad["pos"].is_array() ||
+                    pad["pos"].size() < 2)
                     continue;
-                auto [wx, wy] = schema::pad_world(fp, pad);
-                holes.push_back({pad.value("id", std::string()), {wx, wy}, getf(dia)});
+                // A slot's ends, in the pad's frame and then on the board as pad_shape does.
+                const double run = std::abs(drill.first - drill.second) / 2.0;
+                const double turn = pad.value("angle", 0.0) * kPi / 180.0 +
+                                    (drill.second > drill.first ? kPi / 2.0 : 0.0);
+                const double px = getf(pad["pos"][0]), py = getf(pad["pos"][1]);
+                const auto end = [&](double sign) {
+                    return schema::pad_world(
+                        fp, json{{"pos",
+                                  {px + sign * run * std::cos(turn),
+                                   py + sign * run * std::sin(turn)}}});
+                };
+                holes.push_back({pad.value("id", std::string()), end(-1.0), end(1.0),
+                                 std::min(drill.first, drill.second) / 2.0,
+                                 fp.value("id", std::string())});
             }
         }
     }
@@ -774,7 +957,17 @@ double shape_edge_dist(const Shape& s, const std::pair<Point, Point>& edge) {
     const Point& b = edge.second;
     if (s.kind == "seg") return std::max(seg_seg_dist(s.p1, s.p2, a, b) - s.margin, 0.0);
     if (s.kind == "circle") return std::max(point_seg_dist(s.center, a, b) - s.margin, 0.0);
-    return seg_box_dist(a, b, s.center.first, s.center.second, s.half.first, s.half.second);
+    return std::max(seg_ring_dist(a, b, s.poly) - s.margin, 0.0);
+}
+
+// Bounding box of a shape's copper.
+std::pair<Point, Point> shape_bounds(const Shape& s) {
+    if (s.kind == "seg")
+        return {{std::min(s.p1.first, s.p2.first) - s.margin, std::min(s.p1.second, s.p2.second) - s.margin},
+                {std::max(s.p1.first, s.p2.first) + s.margin, std::max(s.p1.second, s.p2.second) + s.margin}};
+    const double hx = s.kind == "poly" ? s.half.first : s.margin;
+    const double hy = s.kind == "poly" ? s.half.second : s.margin;
+    return {{s.center.first - hx, s.center.second - hy}, {s.center.first + hx, s.center.second + hy}};
 }
 
 json make_violation(const std::string& rule, const std::string& severity,
@@ -1104,11 +1297,17 @@ json run_drc(const json& board, const json& airwires) {
                                                                              : json::object();
 
     std::vector<Shape> shapes = copper_shapes(board);
+    shapes.erase(std::remove_if(shapes.begin(), shapes.end(),
+                                [](const Shape& shape) { return !shape.copper; }),
+                 shapes.end());
 
     // One net-class index for the whole run; every rule below shares it.
     const NetRules net_rules(board);
 
     // clearance
+    std::vector<std::pair<Point, Point>> bounds;
+    bounds.reserve(shapes.size());
+    for (const Shape& shape : shapes) bounds.push_back(shape_bounds(shape));
     std::set<std::tuple<std::string, std::string, std::string>> reported_clearance_pairs;
     for (size_t i = 0; i < shapes.size(); ++i) {
         for (size_t k = i + 1; k < shapes.size(); ++k) {
@@ -1117,8 +1316,16 @@ json run_drc(const json& board, const json& airwires) {
             if (same_net(a.net, b.net)) continue;
             if (!shared_layer(a, b)) continue;
             double req = net_rules.clearance_between(a, b);
+            if (!boxes_near(bounds[i].first, bounds[i].second, bounds[k].first, bounds[k].second,
+                            req))
+                continue;
             double d = edge_distance(a, b);
-            if (d < req - kEps) {
+            if (d < req - kDrcEpsilon - kEps && (a.arc_radius > 0.0 || b.arc_radius > 0.0)) {
+                d = std::numeric_limits<double>::infinity();
+                for (const Shape& fa : finer(a))
+                    for (const Shape& fb : finer(b)) d = std::min(d, edge_distance(fa, fb));
+            }
+            if (d < req - kDrcEpsilon - kEps) {
                 std::set<std::string> common;
                 for (const auto& l : a.layers)
                     if (b.layers.count(l)) common.insert(l);
@@ -1150,8 +1357,14 @@ json run_drc(const json& board, const json& airwires) {
                 continue;
             const double required =
                 std::max(polygon.clearance, net_rules.clearance_between(zone_shape, shape));
-            const double distance = polygon_shape_distance(polygon, shape, required);
-            if (distance >= required - kEps || reported_items.count(shape.item_id)) continue;
+            double distance = polygon_shape_distance(polygon, shape, required);
+            if (distance < required - kDrcEpsilon - kEps && shape.arc_radius > 0.0) {
+                distance = std::numeric_limits<double>::infinity();
+                for (const Shape& piece : finer(shape))
+                    distance = std::min(distance, polygon_shape_distance(polygon, piece, required));
+            }
+            if (distance >= required - kDrcEpsilon - kEps || reported_items.count(shape.item_id))
+                continue;
             reported_items.insert(shape.item_id);
             const std::string message =
                 "zone " + polygon.zone_id + " polygon " +
@@ -1233,14 +1446,13 @@ json run_drc(const json& board, const json& airwires) {
             message));
     }
 
-    // track_width
+    // track_width. A net class's track width and via size are what new copper of that class
+    // gets, as in KiCad; the minimums are the board's rules (KiCad's Constraints).
     double tw_min = getf(rules.contains("track_width_min") ? rules["track_width_min"] : json(0.0));
     if (board.contains("tracks") && board["tracks"].is_array()) {
         for (const auto& t : board["tracks"]) {
             double w = getf(t.contains("width") ? t["width"] : json(0.0));
-            const json net = t.contains("net") ? t["net"] : json(nullptr);
-            const double effective_min = net_rules.minimum(net, "track_width", tw_min);
-            if (w < effective_min - kEps) {
+            if (w < tw_min - kEps) {
                 Point p1{0, 0}, p2{0, 0};
                 if (t.contains("p1") && t["p1"].is_array())
                     p1 = {getf(t["p1"][0]), getf(t["p1"][1])};
@@ -1250,7 +1462,7 @@ json run_drc(const json& board, const json& airwires) {
                 std::string layer = t.value("layer", std::string("F.Cu"));
                 std::string tid = t.value("id", std::string());
                 std::string msg = "track " + tid + " width " + fmt4g(w) + "mm < minimum " +
-                                  fmt4g(effective_min) + "mm";
+                                  fmt4g(tw_min) + "mm";
                 out.push_back(make_violation("track_width", "error",
                                              {{mid.first, mid.second, layer}}, {tid}, msg));
             }
@@ -1268,22 +1480,17 @@ json run_drc(const json& board, const json& airwires) {
             double dia = getf(v.contains("diameter") ? v["diameter"] : json(0.0));
             double drill = getf(v.contains("drill") ? v["drill"] : json(0.0));
             std::string vid = v.value("id", std::string());
-            const json net = v.contains("net") ? v["net"] : json(nullptr);
-            const double effective_dia_min =
-                net_rules.minimum(net, "via_diameter", dia_min);
-            const double effective_drill_min =
-                net_rules.minimum(net, "via_drill", drill_min);
-            if (dia < effective_dia_min - kEps) {
+            if (dia < dia_min - kEps) {
                 out.push_back(make_violation(
                     "via_size", "error", {{at.first, at.second, "F.Cu"}}, {vid},
                     "via " + vid + " diameter " + fmt4g(dia) + "mm < minimum " +
-                        fmt4g(effective_dia_min) + "mm"));
+                        fmt4g(dia_min) + "mm"));
             }
-            if (drill < effective_drill_min - kEps) {
+            if (drill < drill_min - kEps) {
                 out.push_back(make_violation(
                     "via_size", "error", {{at.first, at.second, "F.Cu"}}, {vid},
                     "via " + vid + " drill " + fmt4g(drill) + "mm < minimum " +
-                        fmt4g(effective_drill_min) + "mm"));
+                        fmt4g(drill_min) + "mm"));
             }
         }
     }
@@ -1311,27 +1518,18 @@ json run_drc(const json& board, const json& airwires) {
                 if (!pad.contains("drill") || pad["drill"].is_null()) continue;
                 // An unplated hole has no copper ring to be too thin.
                 if (pad.value("type", std::string()) == "np_tht") continue;
-                const json& drill = pad["drill"];
-                json dia;
-                if (drill.is_object()) {
-                    if (!drill.contains("diameter")) continue;
-                    dia = drill["diameter"];
-                } else {
-                    dia = drill;
-                }
-                if (dia.is_null()) continue;
+                const Point hole = pad_drill(pad);
+                if (hole.first <= 0.0) continue;
                 double w = 0, h = 0;
-                bool have2 = false;
                 if (pad.contains("size") && pad["size"].is_array()) {
                     const json& size = pad["size"];
                     if (size.size() > 0) w = getf(size[0]);
-                    if (size.size() > 1) {
-                        h = getf(size[1]);
-                        have2 = true;
-                    }
+                    h = size.size() > 1 ? getf(size[1]) : w;
                 }
-                double pad_min_dim = have2 ? std::min(w, h) : w;
-                double ring = (pad_min_dim - getf(dia)) / 2.0;
+                // A round hole sits in the pad's narrow side; a slot runs along its own axes.
+                const double ring = hole.first == hole.second
+                                        ? (std::min(w, h) - hole.first) / 2.0
+                                        : std::min(w - hole.first, h - hole.second) / 2.0;
                 if (ring < ar_min - kEps) {
                     auto [wx, wy] = schema::pad_world(fp, pad);
                     std::string pid = pad.value("id", std::string());
@@ -1351,11 +1549,21 @@ json run_drc(const json& board, const json& airwires) {
         for (size_t k = i + 1; k < holes.size(); ++k) {
             const Hole& ha = holes[i];
             const Hole& hb = holes[k];
-            double gap = dist(ha.at, hb.at) - ha.drill / 2.0 - hb.drill / 2.0;
+            // Two pads of one footprint stacked on one hole (a pin given two shapes) drill it
+            // once; KiCad does not flag them.
+            if (!ha.footprint.empty() && ha.footprint == hb.footprint &&
+                dist(ha.p1, hb.p1) <= kEps && dist(ha.p2, hb.p2) <= kEps &&
+                std::abs(ha.radius - hb.radius) <= kEps)
+                continue;
+            double gap = seg_seg_dist(ha.p1, ha.p2, hb.p1, hb.p2) - ha.radius - hb.radius;
             if (gap < h2h_min - kEps) {
+                const auto middle = [](const Hole& h) {
+                    return Point{(h.p1.first + h.p2.first) / 2.0, (h.p1.second + h.p2.second) / 2.0};
+                };
+                const Point a_at = middle(ha), b_at = middle(hb);
                 out.push_back(make_violation(
                     "hole_to_hole", "error",
-                    {{ha.at.first, ha.at.second, "F.Cu"}, {hb.at.first, hb.at.second, "F.Cu"}},
+                    {{a_at.first, a_at.second, "F.Cu"}, {b_at.first, b_at.second, "F.Cu"}},
                     {ha.id, hb.id},
                     "hole-to-hole gap " + fmt4g(gap) + "mm < minimum " + fmt4g(h2h_min) +
                         "mm between " + ha.id + " and " + hb.id));
@@ -1371,7 +1579,8 @@ json run_drc(const json& board, const json& airwires) {
         for (const auto& s : shapes) {
             double best = std::numeric_limits<double>::infinity();
             for (const auto& e : edges) best = std::min(best, shape_edge_dist(s, e));
-            if (best < edge_min - kEps && reported_edge_items.insert(s.item_id).second) {
+            if (best < edge_min - kDrcEpsilon - kEps &&
+                reported_edge_items.insert(s.item_id).second) {
                 std::string lyr = s.layers.empty() ? "F.Cu" : *s.layers.begin();
                 out.push_back(make_violation(
                     "edge_clearance", "error", {{s.loc.first, s.loc.second, lyr}}, {s.item_id},
@@ -1380,6 +1589,91 @@ json run_drc(const json& board, const json& airwires) {
             }
         }
     }
+
+    // keepout: copper that a KiCad rule area forbids. A footprint's own rule area does not
+    // apply to that footprint's pads, as in KiCad. Footprint placement is not checked here.
+    const std::vector<Keepout> keepouts = keepout_areas(board);
+    if (!keepouts.empty()) {
+        struct Item {
+            Shape shape;
+            std::string kind;       // "track" | "via" | "pad"
+            std::string footprint;  // owning footprint of a pad
+        };
+        std::vector<Item> items;
+        const int n_cu = n_cu_of(board);
+        if (board.contains("footprints") && board["footprints"].is_array())
+            for (const auto& fp : board["footprints"]) {
+                if (!fp.contains("pads") || !fp["pads"].is_array()) continue;
+                for (const auto& pad : fp["pads"]) {
+                    Shape shape;
+                    if (pad_shape(fp, pad, n_cu, shape))
+                        items.push_back({std::move(shape), "pad", fp.value("id", std::string())});
+                }
+            }
+        if (board.contains("tracks") && board["tracks"].is_array())
+            for (const auto& t : board["tracks"]) {
+                std::vector<Shape> pieces;
+                emit_track_shapes(t, pieces);
+                for (auto& shape : pieces) items.push_back({std::move(shape), "track", {}});
+            }
+        if (board.contains("vias") && board["vias"].is_array())
+            for (const auto& v : board["vias"]) {
+                Shape shape;
+                via_shape(v, n_cu, shape);
+                items.push_back({std::move(shape), "via", {}});
+            }
+        std::set<std::tuple<std::string, std::string, std::string>> reported;
+        for (const Keepout& area : keepouts) {
+            FilledZonePolygon region;
+            region.zone_id = area.uuid;
+            region.points = area.polygon;
+            region.edges = effective_polygon_edges(area.polygon);
+            region.lo = region.hi = area.polygon.front();
+            for (const Point& point : area.polygon) {
+                region.lo = {std::min(region.lo.first, point.first), std::min(region.lo.second, point.second)};
+                region.hi = {std::max(region.hi.first, point.first), std::max(region.hi.second, point.second)};
+            }
+            const std::string where = area.footprint.empty() ? "a rule area"
+                                                             : "the rule area of " + area.footprint;
+            for (const Item& item : items) {
+                const bool forbidden = item.kind == "track" ? area.tracks
+                                       : item.kind == "via" ? area.vias
+                                                            : area.pads && item.footprint != area.footprint;
+                if (!forbidden) continue;
+                for (const std::string& layer : item.shape.layers) {
+                    if (!area.layers.count(layer)) continue;
+                    if (polygon_shape_distance(region, item.shape, 0.0) >= -kEps) continue;
+                    if (!reported.insert({area.uuid, item.shape.item_id, layer}).second) continue;
+                    out.push_back(make_violation(
+                        "keepout", "error",
+                        {{item.shape.loc.first, item.shape.loc.second, layer}}, {item.shape.item_id},
+                        item.kind + " " + item.shape.item_id + " on " + layer + " is inside " +
+                            where + " that does not allow " + item.kind + "s"));
+                }
+            }
+            if (!area.pour) continue;
+            for (const FilledZonePolygon& polygon : zone_polygons) {
+                if (!area.layers.count(polygon.layer)) continue;
+                if (!polygons_overlap(region, polygon)) continue;
+                if (!reported.insert({area.uuid, polygon.zone_id, polygon.layer}).second) continue;
+                out.push_back(make_violation(
+                    "keepout", "error", {{polygon.loc.first, polygon.loc.second, polygon.layer}},
+                    {polygon.zone_id},
+                    "zone " + polygon.zone_id + " pours copper on " + polygon.layer +
+                        " inside " + where + " that does not allow copper pours"));
+            }
+        }
+    }
+
+    // courtyards: two parts placed on each other on the same side can be neither assembled
+    // nor routed legally
+    for (const CourtyardOverlap& o : courtyard_overlaps(board))
+        out.push_back(make_violation(
+            "courtyard_overlap", "error",
+            {{o.a_pos.first, o.a_pos.second, o.layer}, {o.b_pos.first, o.b_pos.second, o.layer}},
+            {o.id_a, o.id_b},
+            "footprints " + o.ref_a + " and " + o.ref_b + " overlap (" + o.layer +
+                " courtyards intersect): move them apart"));
 
     // unrouted (one warning per ratsnest airwire)
     for (const auto& air : airwires) {

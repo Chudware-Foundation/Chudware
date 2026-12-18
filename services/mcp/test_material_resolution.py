@@ -390,6 +390,22 @@ def test_sheet_metal_rows_are_sourced_isotropic_rows(name, key, yield_mpa):
     assert "316l" not in {a.lower() for a in mats["stainless_316_sheet_a240"]["aliases"]}
 
 
+def test_carbon_plate_refusal_names_the_derived_quasi_isotropic_equivalent():
+    # Live: the agent was refused "carbon fiber plate" for FEA and guessed E = 50 GPa.
+    with pytest.raises(ValueError) as refused:
+        cc._resolve_material("carbon fiber plate")
+    assert "quasi-isotropic carbon epoxy" in str(refused.value)
+    assert "composite_layup" in str(refused.value)
+    # The named equivalent resolves to an isotropic row derived from the sourced lamina,
+    # and the plain plate name still carries density only.
+    mat = cc._resolve_material("quasi-isotropic carbon epoxy")
+    assert mat["E_mpa"] == 50300 and mat["nu"] == 0.31 and mat["yield_mpa"] == 219
+    assert cc._resolve_material_density("carbon fibre plate") == 1.6
+    rec = json.loads(_REGISTRY.read_text(encoding="utf-8"))["materials"]["cfrp_quasi_iso_ud55_clt"]
+    assert rec["constitutive_model"] == "isotropic"
+    assert "ud_carbon_epoxy_55" in rec["property_basis"]["E_mpa"]
+
+
 @needs_engine
 def test_set_material_refuses_unknown_designations_but_keeps_look_words():
     doc = _call("new_part", {"name": "unknown_grade_probe", "fresh": True})["doc_id"]
@@ -398,7 +414,10 @@ def test_set_material_refuses_unknown_designations_but_keeps_look_words():
     sheet = _call("set_material", {"doc_id": doc, "material": "5052-H32"})
     assert sheet["ok"] and sheet["material_key"] == "aluminum_5052_h32_sheet", sheet
     assert sheet["density_g_cm3"] == 2.68, sheet
-    assert sheet["appearance"] == cc._APPEARANCE_PRESETS["aluminum"], sheet
+    # The look comes from the material (doc_ops §40), not a stored colour.
+    assert sheet["appearance_source"] == "material", sheet
+    assert sheet["appearance"]["color"] == pytest.approx(
+        cc._APPEARANCE_PRESETS["aluminum"]["color"], abs=1e-6), sheet
     before = cb.call("doc_tree", {"doc_id": doc})["tree"]
     refused = _call("set_material", {"doc_id": doc, "material": "5754-H22"})
     assert refused.get("ok") is False and "5052" in str(refused), refused
@@ -433,3 +452,121 @@ def test_custom_stand_in_carries_catalog_mass_into_the_assembly(tmp_path):
     assert total["mass"]["mass_known"] is True, total
     for name, key in [("FR-4", "fr4_bgm301_laminate"), ("PAHT-CF", "paht_cf_bambu")]:
         assert _key(name) == key
+
+
+# ------------------------------------- live drone rollup: stand-ins and component materials
+
+def test_unweighed_component_warnings_name_the_component_and_the_fix():
+    from services.mcp.cad_eval_tools import _mass_basis, _mass_warnings
+
+    mass = {"mass_g": 21.8, "mass_complete": False,
+            "material": {"mixed": True, "source": "per_body"},
+            "bodies": [
+                {"body_id": 1, "mass_g": 21.8, "component": {"id": "k1", "name": "pcb"},
+                 "material": {"key": "fr4_bgm301_laminate", "density_g_cm3": 1.89,
+                              "source": "component_material", "density_known": True}},
+                {"body_id": 2, "mass_g": None, "weighed": False,
+                 "component": {"id": "k3", "name": "lipo"},
+                 "material": {"density_g_cm3": None, "source": "none"}},
+            ],
+            "unweighed": [{"body_id": 2, "volume_mm3": 54900.0,
+                           "component": {"id": "k3", "name": "lipo"}}]}
+    warnings = _mass_warnings(mass)
+    [component] = [w for w in warnings if "component 'lipo' (k3)" in w]
+    assert "NOT weighed" in component and "54.9 cm^3" in component
+    assert "component='k3'" in component and "7.85" not in " ".join(warnings)
+    _mass_basis(mass)
+    assert mass["mass_known"] is False
+
+
+@needs_engine
+@pytest.mark.parametrize("name,key", [
+    ("FR-4", "fr4_bgm301_laminate"), ("FR4", "fr4_bgm301_laminate"),
+    ("fr4 pcb", "fr4_bgm301_laminate"), ("FR-4 PCB", "fr4_bgm301_laminate"),
+    ("LiPo", "lipo_pack_tattu_850_4s"), ("lipo battery", "lipo_pack_tattu_850_4s"),
+    ("Li-Po", "lipo_pack_tattu_850_4s"), ("lipo battery pack", "lipo_pack_tattu_850_4s"),
+    ("lithium polymer", "lipo_pack_tattu_850_4s"),
+])
+def test_live_material_spellings_resolve(name, key):
+    assert _key(name) == key
+
+
+@needs_engine
+def test_drone_rollup_never_weighs_a_stand_in_as_steel(tmp_path):
+    """Live demo (image 297d96b0e): the PCB part had FR-4, the LiPo was a plain STEP stand-in.
+    measure_part on the assembly weighed the STEP as 7.85 g/cm^3 steel (486 g instead of
+    ~240 g) and set_material("LiPo battery") on the assembly answered ok but changed nothing."""
+    pcb = _call("new_part", {"name": "pcb", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": pcb, "ops": [
+        {"type": "box", "name": "Board", "params": {"length": 36, "width": 36, "height": 1.6}}]})
+    assert _call("set_material", {"doc_id": pcb, "material": "fr4 pcb"})["density_known"]
+    pcb_path = _call("save_part", {"doc_id": pcb, "path": str(tmp_path / "pcb.step+")})["path"]
+    lipo = _call("new_part", {"name": "lipo", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": lipo, "ops": [
+        {"type": "box", "name": "Pack", "params": {"length": 60, "width": 30, "height": 30.5}}]})
+    step = _call("export_part", {"doc_id": lipo, "path": str(tmp_path / "lipo.step")})
+    assert step["ok"], step
+    asm = _call("new_assembly", {"name": "drone", "fresh": True})["doc_id"]
+    assert _call("asm_add_component", {"doc_id": asm, "path": pcb_path})["ok"]
+    added = _call("asm_add_component", {"doc_id": asm, "path": step["path"], "at": [0, 0, 20]})
+    assert added["ok"], added
+    pcb_g = 36 * 36 * 1.6 * 1.89e-3
+
+    before = _call("measure_part", {"doc_id": asm})
+    mass = before["mass"]
+    assert mass["mass_g"] == pytest.approx(pcb_g, rel=1e-4), before  # no steel invented
+    assert mass["mass_known"] is False and mass["mass_complete"] is False, before
+    assert any("component 'lipo'" in w and "NOT weighed" in w for w in before["warnings"]), before
+
+    refused = _call("set_material", {"doc_id": asm, "material": "LiPo battery"})
+    assert refused["ok"] is False and "component=" in refused["error"], refused
+    assert "lipo" in refused["error"], refused
+
+    out = _call("set_material", {"doc_id": asm, "material": "LiPo battery",
+                                 "component": "lipo"})
+    assert out["ok"] and out["material_key"] == "lipo_pack_tattu_850_4s", out
+    assert out["appearance_source"] == "material", out
+    after = _call("measure_part", {"doc_id": asm})
+    lipo_g = 60 * 30 * 30.5 * 1.95e-3
+    assert after["mass"]["mass_g"] == pytest.approx(pcb_g + lipo_g, rel=1e-4), after
+    assert after["mass"]["mass_known"] is True and "unweighed" not in after["mass"], after
+
+    # A catalog-mass stand-in on the component weighs exactly that.
+    custom = _call("set_material", {"doc_id": asm, "component": "lipo", "material": {
+        "name": "Tattu 4S 850", "mass_g": 107}})
+    assert custom["ok"] and custom["target_mass_g"] == 107, custom
+    total = _call("measure_part", {"doc_id": asm})
+    assert total["mass"]["mass_g"] == pytest.approx(pcb_g + 107, rel=1e-4), total
+
+
+@needs_engine
+def test_material_look_follows_the_material_unless_explicit():
+    doc = _call("new_part", {"name": "look_probe", "fresh": True})["doc_id"]
+    _call("add_features", {"doc_id": doc, "ops": [
+        {"type": "box", "name": "Plate", "params": {"length": 40, "width": 40, "height": 2}}]})
+    # Live: a "carbon fibre plate" rendered the default steel-blue.
+    out = _call("set_material", {"doc_id": doc, "material": "carbon fibre plate"})
+    assert out["ok"] and out["appearance_source"] == "material", out
+    assert max(out["appearance"]["color"]) < 0.1, out
+    tree = cb.call("doc_tree", {"doc_id": doc})["tree"]
+    assert not tree.get("appearances"), tree  # derived by the engine, nothing stored
+    # A custom stand-in named like a family takes that family's look.
+    custom = _call("set_material", {"doc_id": doc, "material": {
+        "name": "carbon fibre plate", "density_g_cm3": 1.6}})
+    assert custom["ok"] and custom["appearance_source"] == "material", custom
+    assert max(custom["appearance"]["color"]) < 0.1, custom
+    # A look an older set_material stored for the previous material is not a user choice.
+    cb.call("doc_apply_ops", {"doc_id": doc, "ops": [
+        {"op": "set_material", "key": "aluminum_6061_t6"},
+        {"op": "set_appearance", "id": "b1", **cc._APPEARANCE_PRESETS["aluminum"]}]})
+    pla = _call("set_material", {"doc_id": doc, "material": "PLA"})
+    assert pla["ok"] and "appearance_kept_explicit" not in pla, pla
+    assert not cb.call("doc_tree", {"doc_id": doc})["tree"].get("appearances")
+    # An explicit colour is the user's: kept across a material change.
+    red = _call("set_material", {"doc_id": doc, "material": {"color": [0.9, 0.1, 0.1]}})
+    assert red["ok"] and red["appearance_source"] == "explicit", red
+    brass = _call("set_material", {"doc_id": doc, "material": "C360"})
+    assert brass["appearance_kept_explicit"] == ["b1"], brass
+    stored = cb.call("doc_tree", {"doc_id": doc})["tree"]["appearances"]["b1"]
+    stored = stored["color"] if isinstance(stored, dict) else stored
+    assert stored == pytest.approx([0.9, 0.1, 0.1]), stored

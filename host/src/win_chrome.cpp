@@ -121,8 +121,11 @@ LRESULT CALLBACK proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 // A maximized thick-frame window overhangs the work area by the frame size;
                 // inset so content isn't clipped and the taskbar stays visible.
                 NCCALCSIZE_PARAMS* p = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
-                int fx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                int fy = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                // The overhang scales with this monitor's DPI, not the system DPI.
+                const UINT dpi = GetDpiForWindow(hWnd);
+                const int pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                const int fx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + pad;
+                const int fy = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + pad;
                 p->rgrc[0].left += fx;
                 p->rgrc[0].right -= fx;
                 p->rgrc[0].top += fy;
@@ -134,10 +137,13 @@ LRESULT CALLBACK proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_NCHITTEST: {
         const HitLayout* L = g_layout;
+        // The layout is in client pixels. A maximized window's client area is inset from its
+        // window rect, so measuring from the window corner would shift every span.
         RECT rc;
-        GetWindowRect(hWnd, &rc);
-        const int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
-        const int relX = x - rc.left, relY = y - rc.top;
+        GetClientRect(hWnd, &rc);
+        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        ScreenToClient(hWnd, &pt);
+        const int relX = pt.x, relY = pt.y;
         const int H = L ? L->titleBarHeight : 0;
         const int B = L ? L->resizeBorder : 0;
         const bool maxed = isMaximized(hWnd);
@@ -154,7 +160,7 @@ LRESULT CALLBACK proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         // Resize edges (disabled while maximized).
         if (!maxed) {
-            const bool l = relX < B, r = x >= rc.right - B, t = relY < B, b = y >= rc.bottom - B;
+            const bool l = relX < B, r = relX >= rc.right - B, t = relY < B, b = relY >= rc.bottom - B;
             if (t && l) return HTTOPLEFT;
             if (t && r) return HTTOPRIGHT;
             if (b && l) return HTBOTTOMLEFT;

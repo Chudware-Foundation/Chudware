@@ -65,6 +65,7 @@
 #include <gp_Pln.hxx>
 #include <gp_Pnt2d.hxx>
 
+#include "sim/engine_build_id.h"
 #include "sim/fea_contact.h"
 #include "sim/fea_buckling.h"
 #include "sim/fea_prepare.h"
@@ -79,7 +80,6 @@
 #include "sim/vtu_writer.h"
 #include "util/resource_governor.h"
 #include "geom/face_normal.h"  // surface_outward_sign — frame handedness + orientation
-#include "version_info.h"  // CMake-configured CHUDWARE_HOSTD_BUILD_ID (engine build id)
 
 using nlohmann::json;
 
@@ -360,7 +360,7 @@ std::string utc_now_iso8601() {
 // Which engine, which mesher, which commit, when — the reproducibility half of a
 // result. `solver` is the canonical route name ("chudware/fea_static", …).
 json provenance_json(const char* solver) {
-    json out{{"engine_build_id", CHUDWARE_HOSTD_BUILD_ID},
+    json out{{"engine_build_id", engine_build_id},
              {"polymesh_commit", CHUDWARE_POLYMESH_COMMIT},
              {"solver", solver},
              {"mesher", "polyhedral-fea/graded-tet"},
@@ -509,6 +509,25 @@ bool finite_vec3_json(const json& value) {
             !std::isfinite(value[i].get<double>()))
             return false;
     return true;
+}
+
+// Sum of the CAD face areas (mm^2) a faceset names through doc_face_points'
+// cad_area_mm2, or 0 when any face lacks one (an inline mesh, a hand-built faceset).
+double faceset_cad_area(const json& fs) {
+    auto one = [](const json& f) {
+        if (!f.is_object() || !f.contains("cad_area_mm2") || !f["cad_area_mm2"].is_number())
+            return 0.0;
+        const double a = f["cad_area_mm2"].get<double>();
+        return std::isfinite(a) && a > 0.0 ? a : 0.0;
+    };
+    if (!fs.is_object() || !fs.contains("facesets")) return one(fs);
+    double total = 0.0;
+    for (const auto& child : fs["facesets"]) {
+        const double a = one(child);
+        if (!(a > 0.0)) return 0.0;
+        total += a;
+    }
+    return total;
 }
 
 bool validate_faceset_input(const json& fs, std::string& error) {
@@ -4370,7 +4389,9 @@ static nlohmann::json fea_run_static_impl(
     // Governor admission: refuse a solve that would blow past the host's memory
     // budget with a clear, actionable error instead of OOM-crashing the process
     // (the GUI/MCP already render {"ok":false,"error"} gracefully).
-    // Direct modes retain the calibrated direct-factor RSS model unchanged. When the
+    // Direct modes are admitted on the calibrated direct-factor RSS model, or, when that
+    // solid-calibrated model refuses, on this mesh's own symbolic factorization (thin
+    // walls fill far less than a solid of the same element count). When the
     // direct factorization does not fit, the study falls back to ICCG, whose storage
     // grows linearly with the mesh rather than with its fill; it is refused only when
     // even that bound is over budget, naming a mesh size that would fit.
@@ -4381,8 +4402,51 @@ static nlohmann::json fea_run_static_impl(
     {
         std::string why;
         const size_t n_elems_est = tets.size() / static_cast<size_t>(nodes_per_elem);
-        if (!fea_static_uses_iccg() && !chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
-                                           "static FEA solve", why)) {
+        bool direct_fits = fea_static_uses_iccg() ||
+                           chudware::governor::admit_fea(n_elems_est, nodes_per_elem, 3,
+                                                         "static FEA solve", why);
+        // The direct solve's best estimate: the element-count model, replaced by this
+        // mesh's own factorization size once that has been analyzed.
+        uint64_t direct_estimate =
+            chudware::governor::fea_peak_bytes(n_elems_est, nodes_per_elem, 3);
+        if (!direct_fits) {
+            // The element-count model carries a solid's 3-D fill. Before refusing or
+            // switching solver, size the factor this mesh's graph actually fills: a thin
+            // plate of the same element count needs a fraction of it.
+            const uint64_t storage = fea_direct_storage_bytes(tets, nodes_per_elem,
+                                                              points.size() / 3);
+            if (storage > 0) {
+                const uint64_t resident = chudware::governor::process_rss_bytes();
+                const uint64_t peak =
+                    storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
+                if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
+                mesh_quality.governor["symbolic_estimate_gb"] =
+                    static_cast<double>(peak) / 1073741824.0;
+                direct_estimate = std::min(direct_estimate, peak);
+                std::string symbolic_why;
+                if (chudware::governor::admit(peak, "static FEA solve (direct, symbolic)",
+                                              symbolic_why)) {
+                    direct_fits = true;
+                    mesh_quality.governor["admitted_on"] = "symbolic_factor";
+                    notes.push_back(
+                        "memory: admitted on this mesh's symbolic factorization (" +
+                        std::to_string(static_cast<long long>(peak / 1048576ull)) +
+                        " MiB) rather than the solid-calibrated element-count estimate (" +
+                        std::to_string(static_cast<long long>(
+                            chudware::governor::fea_peak_bytes(n_elems_est, nodes_per_elem, 3) /
+                            1048576ull)) +
+                        " MiB)");
+                } else {
+                    char buf[160];
+                    std::snprintf(buf, sizeof buf,
+                                  " Sized on this mesh's own factorization, the direct solve "
+                                  "still needs an estimated %.1f GB.",
+                                  static_cast<double>(peak) / 1073741824.0);
+                    why += buf;
+                }
+            }
+        }
+        if (!direct_fits) {
             if (!mesh_quality.governor.is_object()) mesh_quality.governor = json::object();
             auto refuse = [&](const std::string& error) {
                 mesh_quality.governor["reason"] = "memory_admission";
@@ -4394,8 +4458,13 @@ static nlohmann::json fea_run_static_impl(
                                     "plasticity, so this elastic-plastic study needs the "
                                     "direct factorization.");
             const uint64_t n_nodes_est = points.size() / 3;
+            // This mesh's own adjacency; a thin wall's nodes have fewer neighbours
+            // than a solid's (the 2 mm bracket: 25.6 per tet10 node, not 32).
+            uint64_t node_pairs = fea_node_pairs(tets, nodes_per_elem, n_nodes_est);
+            if (node_pairs == 0)  // malformed or unallocatable: a solid's adjacency
+                node_pairs = n_nodes_est * (nodes_per_elem == 10 ? 16 : 13);
             const uint64_t storage =
-                fea_iccg_storage_bytes(n_nodes_est, n_elems_est, nodes_per_elem);
+                fea_iccg_storage_bytes(n_nodes_est, n_elems_est, node_pairs);
             const uint64_t resident = chudware::governor::process_rss_bytes();
             const uint64_t iterative_peak =
                 storage > UINT64_MAX - resident ? UINT64_MAX : storage + resident;
@@ -4461,8 +4530,7 @@ static nlohmann::json fea_run_static_impl(
             notes.push_back("solver: ICCG instead of the direct factorization, which "
                             "needs an estimated " +
                             std::to_string(static_cast<long long>(std::llround(
-                                static_cast<double>(chudware::governor::fea_peak_bytes(
-                                    n_elems_est, nodes_per_elem, 3)) / 1048576.0))) +
+                                static_cast<double>(direct_estimate) / 1048576.0))) +
                             " MiB against a " +
                             std::to_string(static_cast<long long>(
                                 chudware::governor::budget_bytes() / 1048576ull)) +
@@ -6366,8 +6434,26 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         size_t n_nodes;
         double q_wm2;
         bool scheduled;
+        double area_scale;
     };
     std::vector<FluxFaceLog> flux_log;
+    std::vector<double> convection_scale;
+    // Loaded-area check (#78). A flux or film acts on the mesh boundary the face selection
+    // covers, and that boundary can be smaller than the CAD faces (a fill that thins fins,
+    // facets the selection misses): the same h then removes less heat and the part reads
+    // hot. When the faceset carries its CAD area (doc_face_points cad_area_mm2), compare
+    // and rescale the load so q*A and h*A match the CAD faces, and refuse a mesh that
+    // covers too little of the face for a rescale to stand in for the geometry.
+    constexpr double kAreaTolerance = 0.02;
+    constexpr double kAreaCoverageMin = 0.25;
+    constexpr double kAreaCoverageMax = 2.0;
+    // Beyond a 1.25x rescale the mesh no longer has the face's shape (#78's mirror-plane
+    // fin came out at 48.8%): the total still matches, but the local field near that face
+    // does not, so the warning says so instead of reading as a routine correction.
+    constexpr double kAreaRescaleReliableMax = 1.25;
+    json area_checks = json::array();
+    json load_warnings = json::array();
+    json unreliable_warnings = json::array();
     const bool transient =
         study.contains("transient") && study["transient"].is_object();
     bool flux_excitation = false;
@@ -6427,6 +6513,66 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                             {"error", "fea_thermal: load " + std::to_string(i) +
                                           " requires a string type"}};
             const std::string type = load.value("type", std::string());
+            double area_scale = 1.0;
+            if (type == "flux" || type == "convection") {
+                const double cad_area = faceset_cad_area(faces);
+                if (cad_area > 0.0) {
+                    const double mesh_area = chudware::sim::thermal_boundary_area(
+                        points, tets, nodes_per_elem, ids, exterior_face_ids);
+                    const std::string label =
+                        "load " + std::to_string(i) +
+                        (faces.contains("selector") && faces["selector"].is_string()
+                             ? " (" + faces["selector"].get<std::string>() + ")"
+                             : std::string());
+                    if (!std::isfinite(mesh_area) || !(mesh_area > 0.0))
+                        return json{{"ok", false},
+                                    {"error", "fea_thermal: " + label +
+                                                  " has no valid exterior mesh area"}};
+                    const double coverage = mesh_area / cad_area;
+                    char pct[64];
+                    std::snprintf(pct, sizeof(pct), "%.1f%%", 100.0 * coverage);
+                    if (coverage < kAreaCoverageMin || coverage > kAreaCoverageMax)
+                        return json{
+                            {"ok", false},
+                            {"error",
+                             "fea_thermal: the mesh boundary under " + label + " is " +
+                                 pct + " of its CAD face area (" +
+                                 std::to_string(mesh_area) + " of " +
+                                 std::to_string(cad_area) +
+                                 " mm^2), so this mesh cannot represent the loaded face. "
+                                 "Use a smaller mesh_size_mm (or a higher mesh_fineness) so "
+                                 "the face is meshed, or check the face query"}};
+                    bool reliable = true;
+                    if (std::abs(coverage - 1.0) > kAreaTolerance) {
+                        area_scale = 1.0 / coverage;
+                        char scale[32];
+                        std::snprintf(scale, sizeof(scale), "%.3f", area_scale);
+                        const std::string what = type == "flux" ? "the flux" : "h";
+                        reliable = area_scale <= kAreaRescaleReliableMax &&
+                                   area_scale >= 1.0 / kAreaRescaleReliableMax;
+                        if (reliable)
+                            load_warnings.push_back(
+                                label + ": the mesh covers " + pct +
+                                " of the CAD face area, so " + what + " was scaled x" +
+                                scale + " to apply the CAD total (mesh_quality.load_area); "
+                                "a smaller mesh_size_mm meshes the face more faithfully");
+                        else
+                            unreliable_warnings.push_back(
+                                "UNRELIABLE NEAR " + label + ": the mesh covers only " + pct +
+                                " of the CAD face area, so the mesh is wrong there. " + what +
+                                " was scaled x" + scale + " to keep the CAD total, but "
+                                "temperatures near that face are unreliable. Re-run with a "
+                                "smaller mesh_size_mm (mesh_quality.load_area)");
+                    }
+                    area_checks.push_back({{"load", i},
+                                           {"type", type},
+                                           {"cad_area_mm2", round_nd(cad_area, 4)},
+                                           {"mesh_area_mm2", round_nd(mesh_area, 4)},
+                                           {"coverage", round_nd(coverage, 4)},
+                                           {"load_scale", round_nd(area_scale, 6)},
+                                           {"reliable", reliable}});
+                }
+            }
             if (type == "flux") {
                 if (!load.contains("magnitude") ||
                     !load["magnitude"].is_number())
@@ -6443,7 +6589,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 chudware::sim::ThermalFluxLoad fl;
                 fl.exterior_face_ids = std::move(exterior_face_ids);
                 fl.nodes = ids;
-                fl.q = q_wm2 / 1.0e6;
+                fl.q = q_wm2 * area_scale / 1.0e6;
                 std::string serr;
                 if (!parse_thermal_schedule(load.value("schedule", json()),
                                             fl.schedule, serr))
@@ -6455,7 +6601,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                 flux_excitation =
                     flux_excitation || !transient || schedule_active;
                 flux_log.push_back(
-                    {ids.size(), q_wm2, load.contains("schedule")});
+                    {ids.size(), q_wm2, load.contains("schedule"), area_scale});
                 flux_loads.push_back(std::move(fl));
                 if (!transient && load.contains("schedule"))
                     notes.push_back(
@@ -6478,10 +6624,11 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                                           "be finite"}};
                 chudware::sim::ThermalConvection cv;
                 cv.nodes = std::move(ids);
-                cv.h = h / 1.0e6;
+                cv.h = h * area_scale / 1.0e6;
                 cv.t_amb = ambient;
                 cv.exterior_face_ids = std::move(exterior_face_ids);
                 convections.push_back(std::move(cv));
+                convection_scale.push_back(area_scale);
             } else {
                 return json{{"ok", false},
                             {"error", "fea_thermal: unsupported load type '" + type +
@@ -6498,6 +6645,22 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
                               "an active non-zero heat flux"}};
     if (job.cancelled())
         return json{{"ok", false}, {"error", "fea_thermal: cancelled"}};
+    // mesh_quality.load_area carries every loaded-area comparison; a rescaled load is
+    // also a top-level warning, because the reply's numbers depend on it.
+    auto attach_area_checks = [&](json& out) {
+        if (!area_checks.empty()) out["mesh_quality"]["load_area"] = area_checks;
+        if (!load_warnings.empty() || !unreliable_warnings.empty()) {
+            if (!out.contains("warnings") || !out["warnings"].is_array())
+                out["warnings"] = json::array();
+            // Faces the mesh cannot represent lead the list, ahead of any other warning.
+            json merged = unreliable_warnings;
+            for (const auto& w : out["warnings"]) merged.push_back(w);
+            for (const auto& w : load_warnings) merged.push_back(w);
+            out["warnings"] = std::move(merged);
+            if (!unreliable_warnings.empty())
+                out["mesh_quality"]["load_area_unreliable"] = unreliable_warnings.size();
+        }
+    };
     // ── Transient branch; the steady branch follows below. ─────────────────────────────
     if (transient) {
         const json& tr = study["transient"];
@@ -6598,10 +6761,14 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         json flux_summary = json::array();
         for (const auto& fl : flux_log)
             flux_summary.push_back({{"type", "flux"}, {"q_w_m2", fl.q_wm2},
-                                    {"n_nodes", fl.n_nodes}, {"scheduled", fl.scheduled}});
-        for (const auto& cv : convections)
-            flux_summary.push_back({{"type", "convection"}, {"h_w_m2k", cv.h * 1.0e6},
-                                    {"t_amb_c", cv.t_amb}, {"n_nodes", cv.nodes.size()}});
+                                    {"n_nodes", fl.n_nodes}, {"scheduled", fl.scheduled},
+                                    {"area_scale", fl.area_scale}});
+        for (size_t c = 0; c < convections.size(); ++c)
+            flux_summary.push_back({{"type", "convection"},
+                                    {"h_w_m2k", convections[c].h * 1.0e6 / convection_scale[c]},
+                                    {"t_amb_c", convections[c].t_amb},
+                                    {"n_nodes", convections[c].nodes.size()},
+                                    {"area_scale", convection_scale[c]}});
         json out = {{"ok", true},
                     {"transient", true},
                     {"frames", frames},
@@ -6625,6 +6792,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
         out["mesh_quality"] = detail::mesh_quality_json(
             mesh_quality, static_cast<std::size_t>(r.n_nodes),
             static_cast<std::size_t>(r.n_elems), nodes_per_elem);
+        attach_area_checks(out);
         out["provenance"] = detail::provenance_json("chudware/fea_thermal");
         {
             // The .vtu carries the FINAL temperature field (the "temperature" key
@@ -6675,12 +6843,14 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     // ── Per-face flux summary (advisory): report the applied flux/convection per BC. ─────
     json flux_summary = json::array();
     for (const auto& fl : flux_log)
-        flux_summary.push_back({{"type", "flux"}, {"q_w_m2", fl.q_wm2}, {"n_nodes", fl.n_nodes}});
-    for (const auto& cv : convections)
+        flux_summary.push_back({{"type", "flux"}, {"q_w_m2", fl.q_wm2}, {"n_nodes", fl.n_nodes},
+                                {"area_scale", fl.area_scale}});
+    for (size_t c = 0; c < convections.size(); ++c)
         flux_summary.push_back({{"type", "convection"},
-                                {"h_w_m2k", cv.h * 1.0e6},
-                                {"t_amb_c", cv.t_amb},
-                                {"n_nodes", cv.nodes.size()}});
+                                {"h_w_m2k", convections[c].h * 1.0e6 / convection_scale[c]},
+                                {"t_amb_c", convections[c].t_amb},
+                                {"n_nodes", convections[c].nodes.size()},
+                                {"area_scale", convection_scale[c]}});
 
     json out = {{"ok", true},
                 {"temperature", r.temperature},
@@ -6700,6 +6870,7 @@ nlohmann::json fea_run_thermal(const nlohmann::json& study) {
     out["mesh_quality"] = detail::mesh_quality_json(
         mesh_quality, static_cast<std::size_t>(r.n_nodes),
         static_cast<std::size_t>(r.n_elems), nodes_per_elem);
+    attach_area_checks(out);
     out["provenance"] = detail::provenance_json("chudware/fea_thermal");
     out["provenance"]["solver"] = "engine";
     {

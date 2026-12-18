@@ -4447,11 +4447,17 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                    bypasses the mesh-fineness governor, so it is the release-grade
                    spelling and the ONLY way to re-solve one run_fea_convergence leg on
                    the mesh that produced its number — pass the leg's size_mm together
-                   with vtu_path to write that leg's field. When the direct solver would
-                   not fit this machine's (or container's) memory budget at that size,
-                   the solve falls back to the iterative ICCG solver and says so in
-                   provenance.solver and solver_notes; when even ICCG would not fit, the
-                   refusal names a mesh size that does.
+                   with vtu_path to write that leg's field. The direct solver is
+                   admitted on a solid-calibrated memory estimate or, when that refuses,
+                   on this mesh's own factorization size (thin walls need far less; a
+                   solver_notes "memory: admitted on this mesh's symbolic factorization"
+                   line says so). When neither fits this machine's (or container's)
+                   memory budget at that size, the solve falls back to the iterative ICCG
+                   solver and says so in provenance.solver and solver_notes; ICCG is
+                   several times slower (minutes, not seconds, past ~300k tet10). When
+                   even ICCG would not fit, the refusal names a mesh size that does. A
+                   job the out-of-memory killer ends says so and names the memory limit,
+                   never a bare missing result.
         min_size_mm : the element-size band FLOOR in mm — the smallest element the
                    mesher may descend to. Raise the resolution of a SMALL FEATURE
                    without restating the global size: when a run is refused with
@@ -6158,7 +6164,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         transient: Optional[Union[dict, str]] = None,
         loads: Optional[Union[list, str]] = None,
         specific_heat_j_kgk: Optional[float] = None,
-        mesh_fineness: Union[float, str] = 0.5,
+        mesh_fineness: Union[float, str] = _DEFAULT_FINENESS,
+        mesh_size_mm: Optional[float] = None,
+        min_size_mm: Optional[float] = None,
         learned_advisor: bool = False,
         advisor_max_dof: int = 0,
         doc_id: Optional[str] = None,
@@ -6198,6 +6206,22 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         conductivity_w_mk : thermal conductivity override (W/m·K); else from material
                             (falls back to a typical value for the named material).
+        mesh_fineness : 0..1 dial (default 0.5) or "coarse"/"medium"/"fine"/"finest"; the
+                   engine turns it into an element size from the part's size and budget.
+        mesh_size_mm : the EXACT element size in mm, as in run_fea_static — mutually
+                   exclusive with mesh_fineness. Use it when a mesh refusal names an
+                   element size, or for thin fins the dial meshes too coarsely.
+        min_size_mm : element-size band floor in mm (<= mesh_size_mm), as in
+                   run_fea_static: lets the mesher refine a small feature below half
+                   the base size.
+        Loaded area: every flux/convection face's mesh area is compared with its CAD
+        area (mesh_quality.load_area: cad_area_mm2, mesh_area_mm2, coverage,
+        load_scale, reliable). Beyond 2 % the load is rescaled so q·A and h·A match
+        the CAD faces and `warnings` names the face and coverage. A rescale past 1.25x
+        means the mesh is wrong at that face: reliable is false, the warning leads with
+        "UNRELIABLE NEAR" and mesh_quality.load_area_unreliable counts them; re-run
+        with a smaller mesh_size_mm. Below 25 % or above 200 % coverage the run is
+        refused — mesh finer (mesh_size_mm) instead.
         learned_advisor : default-off Polyhedral-FEA mesh advice; not a thermal optimizer.
         advisor_max_dof : optional non-negative advisor budget; 0 leaves it unset.
         vtu_path : optional .vtu path with nodal temperature point data. A relative path
@@ -6232,6 +6256,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             hot_faces = _norm_bc_list(hot_faces, "hot_faces", notes=bc_notes)
             cold_faces = _norm_bc_list(cold_faces, "cold_faces", notes=bc_notes)
             mesh_fineness = _norm_fineness(mesh_fineness)
+            mesh_size_mm = _norm_mesh_size_mm(mesh_size_mm, mesh_fineness)
+            min_size_mm = _norm_min_size_mm(min_size_mm, mesh_size_mm)
             advisor = _advisor_params(learned_advisor, advisor_max_dof)
             vtu_path = _norm_vtu_path(vtu_path)
             material = coerce_json_or_repr(material)
@@ -6376,6 +6402,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     raise ValueError(
                         f"load face query {ld['face']!r} resolved to no faces."
                     )
+                fs["selector"] = _selector_text(ld["face"])
                 if has_flux:
                     _reject_ignored_fields(
                         ld, {"face", "flux_w_m2", "schedule"}, where
@@ -6436,6 +6463,12 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                 "mesh_order": 2,
                 "fineness": mesh_fineness,
             }
+            mesh_size_fields = {
+                key: value
+                for key, value in (("target_size_mm", mesh_size_mm), ("min_size_mm", min_size_mm))
+                if value is not None
+            }
+            study.update(mesh_size_fields)
             if transient is not None:
                 study["transient"] = {
                     "t_end_s": t_end, "dt_s": dt, "t_init_c": t_init,
@@ -6447,11 +6480,11 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
             res = cb.call("sim_run_thermal", {"study": study})
             if not res.get("ok"):
                 return _dumps(
-                    {
+                    _fill_guard_advice({
                         "ok": False,
                         "doc_id": d,
                         "error": res.get("error", "thermal solve failed"),
-                    }
+                    })
                 )
             if transient is None:
                 out = {
@@ -6470,7 +6503,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     out["advisor"] = res["advisor"]
                 sid = _persist_study(d, {
                     "type": "fea_thermal", "name": f"Thermal ({mat.get('name', material)})",
-                    "engine": "cpp", "material": mat, **advisor,
+                    "engine": "cpp", "material": mat, **advisor, **mesh_size_fields,
                     "material_assumptions": thermal_assumptions,
                     **_evidence_fields(res), "results": res,
                 })
@@ -6528,6 +6561,7 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
                     "material_assumptions": thermal_assumptions,
                     "transient": study["transient"],
                     **advisor,
+                    **mesh_size_fields,
                     **advisor_record,
                     **_evidence_fields(res),
                     "results": {

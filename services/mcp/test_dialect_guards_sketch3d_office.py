@@ -242,6 +242,13 @@ def _office():
     return office_tools
 
 
+@pytest.fixture(autouse=True)
+def _office_project_root(tmp_path, monkeypatch):
+    """office_* outputs are jailed to the project root, like fs_write."""
+    monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
+    yield
+
+
 class TestOfficeApplyDocxOps:
     def test_stringified_ops_batch_no_longer_crashes(self, tmp_path):
         docx = pytest.importorskip("docx")

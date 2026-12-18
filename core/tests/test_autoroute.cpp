@@ -185,7 +185,7 @@ TEST_CASE("autoroute: the LED demo board routes within its CPU bound, DRC clean"
     CHECK(rep["pour_stitches"].get<int>() > 0);
     const double before = rep["airwires_before"].get<double>();
     const double after = rep["airwires_after"].get<double>();
-    CHECK_MESSAGE(after <= 0.15 * before, after << " of " << before << " connections left open");
+    CHECK_MESSAGE(after <= 0.1 * before, after << " of " << before << " connections left open");
 
     // every net left open says why
     std::set<std::string> explained;
@@ -404,4 +404,40 @@ TEST_CASE("autoroute: an edge contact is reached on its own side") {
     bool reached = false;
     for (const auto& via : routed["vias"]) reached = reached || via["net"] == "SIG";
     CHECK(reached);
+}
+
+TEST_CASE("autoroute: tracks and vias stay out of a KiCad keepout that forbids them") {
+    json b = chudware::ecad::schema::new_board("keepout");
+    b["outline"] = rect_outline(30.0, 20.0);
+    b["nets"].push_back(json{{"name", "SIG"}, {"class", "default"}});
+    b["footprints"] = json::array({
+        fp("fp1", 5.0, 10.0, json::array({smd_pad("p1", 0.0, 0.0, "SIG")})),
+        fp("fp2", 25.0, 10.0, json::array({smd_pad("p2", 0.0, 0.0, "SIG")})),
+    });
+    // Across the straight path on both layers, as the importer keeps it (KiCad +y-down).
+    const auto area = [](double y0, double y1) {
+        return json::array(
+            {"zone", json::array({"net", 0}), json::array({"layers", "F.Cu", "B.Cu"}),
+             json::array({"uuid", "k1"}),
+             json::array({"keepout", json::array({"tracks", "not_allowed"}),
+                          json::array({"vias", "not_allowed"}), json::array({"pads", "allowed"}),
+                          json::array({"copperpour", "allowed"}),
+                          json::array({"footprints", "allowed"})}),
+             json::array({"polygon", json::array({"pts", json::array({"xy", 12, -y0}),
+                                                  json::array({"xy", 18, -y0}),
+                                                  json::array({"xy", 18, -y1}),
+                                                  json::array({"xy", 12, -y1})})})});
+    };
+    b["kicad"] = json{{"extra", json::array({area(4.0, 16.0)})}};
+    json res = autoroute(b, json{{"pitch", 0.25}});
+    INFO(res["report"].dump());
+    CHECK(res["report"]["routed"].size() == 1);
+    json routed = apply_route(b, res);
+    for (const auto& v : run_drc(routed)) CHECK_MESSAGE(v["rule"] != "keepout", v.dump());
+
+    // Wall to wall it leaves no way through.
+    b["kicad"]["extra"] = json::array({area(-1.0, 21.0)});
+    res = autoroute(b, json{{"pitch", 0.25}});
+    CHECK(res["report"]["routed"].empty());
+    for (const auto& v : run_drc(apply_route(b, res))) CHECK(v["rule"] != "keepout");
 }

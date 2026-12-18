@@ -479,6 +479,11 @@
     "right": "write",
     "scope": "workspace"
   },
+  "engine_trim_idle_caches": {
+    "cell": "refuse",
+    "right": "write",
+    "scope": "workspace"
+  },
   "daemon_drain": {
     "cell": "refuse",
     "right": "write",
@@ -1805,6 +1810,11 @@
     "scope": "workspace"
   },
   "material_all": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "material_appearance": {
     "cell": "allow",
     "right": "read",
     "scope": "workspace"

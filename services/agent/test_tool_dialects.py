@@ -366,7 +366,7 @@ class TestToolResultSerialization:
 
         safe = _json_safe_result([FakeImage("/tmp/x.png"), "caption"])
         json.dumps(safe)        # must not raise
-        assert safe == [{"kind": "image", "path": "/tmp/x.png",
+        assert safe == [{"kind": "image", "path": str(Path("/tmp/x.png")),
                          "mime": "image/png"}, "caption"]
 
     def test_unknown_object_degrades_to_str_instead_of_raising(self):
@@ -459,6 +459,26 @@ class TestToolResultSerialization:
             {"tool": "add_dimension", "args": {"doc_id": doc}, "ok": True})
         blocked = _drawing_export_review_block(calls, {"doc_id": doc})
         assert "changed after its last review" in blocked
+
+    def test_drawing_export_after_a_failed_review_names_the_failure(self):
+        from services.agent.agent_turn import _drawing_export_review_block
+
+        doc = "dwg-1"
+        failed = json.dumps({"ok": False, "error": "Drawing render failed: no space left"})
+        calls = [
+            {"tool": "add_dimension", "args": {"doc_id": doc}, "ok": True},
+            {"tool": "review_drawing", "args": {"doc_id": doc}, "ok": False,
+             "result": failed},
+        ]
+        blocked = _drawing_export_review_block(calls, {"doc_id": doc})
+        assert "review_drawing could not render the sheet" in blocked
+        assert "no space left" in blocked
+        calls.append({"tool": "review_drawing", "args": {"doc_id": doc}, "ok": True})
+        assert _drawing_export_review_block(calls, {"doc_id": doc}) is None
+        # A failure from before the last change is not the reason for the block.
+        calls.append({"tool": "set_view", "args": {"doc_id": doc}, "ok": True})
+        assert "changed after its last review" in _drawing_export_review_block(
+            calls, {"doc_id": doc})
 
     def test_drawing_export_without_any_review_is_blocked(self):
         from services.agent.agent_turn import _drawing_export_review_block

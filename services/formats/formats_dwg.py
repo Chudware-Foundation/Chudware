@@ -70,7 +70,7 @@ def _run_odafc_bounded(system: str, command: str, arguments: list[str]):
             env["DISPLAY"] = display
             return subprocess.run(
                 argv,
-                text=True,
+                encoding="utf-8", errors="replace",
                 capture_output=True,
                 env=env,
                 timeout=_CONVERTER_TIMEOUT_S,
@@ -78,7 +78,7 @@ def _run_odafc_bounded(system: str, command: str, arguments: list[str]):
     if system == "Darwin":
         return subprocess.run(
             argv,
-            text=True,
+            encoding="utf-8", errors="replace",
             capture_output=True,
             timeout=_CONVERTER_TIMEOUT_S,
         )
@@ -139,7 +139,7 @@ def _read_dwg_via_dwg2dxf(path: Path):
             proc = subprocess.run(
                 [exe, "-o", str(out), str(path)],
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 timeout=_CONVERTER_TIMEOUT_S,
             )
         except subprocess.TimeoutExpired as exc:

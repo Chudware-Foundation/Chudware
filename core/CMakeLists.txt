@@ -352,6 +352,8 @@ add_library(chudware_cam STATIC
   cam/op_3d.cpp
   cam/op_cut.cpp
   cam/op_turn.cpp
+  cam/op_multiaxis.cpp
+  cam/kinematics.cpp
   cam/post.cpp
   cam/stock_sim.cpp
   cam/audit.cpp
@@ -863,6 +865,20 @@ set_target_properties(test_agent_auth PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_auth COMMAND test_agent_auth)
 
+# Non-ASCII file and user-folder names through code that takes plain-string paths.
+add_executable(test_unicode_paths
+  tests/test_unicode_paths.cpp)
+target_include_directories(test_unicode_paths PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_unicode_paths PRIVATE chudware_agent chudware_aicm)
+if(WIN32)
+  target_sources(test_unicode_paths PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_discovery_win.cpp)
+  target_link_libraries(test_unicode_paths PRIVATE advapi32)
+endif()
+set_target_properties(test_unicode_paths PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME unicode_paths COMMAND test_unicode_paths)
+
 # Credentials in config.json (util/config_secrets.cpp). The same binary reveals or seals a
 # file for services/agent/test_config_secrets.py, which checks the Python twin against it.
 add_executable(test_config_secrets
@@ -1234,12 +1250,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/vtu_writer.cpp)
     target_include_directories(chudware_mesh
       PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-      # hostd_gen/version_info.h: CHUDWARE_HOSTD_BUILD_ID, the engine build id a
-      # study result stamps into its provenance (same value libchudware exports).
-      PRIVATE ${OpenCASCADE_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/hostd_gen)
-    # chudware_version_info is defined further down; a forward dependency is fine and
-    # keeps a rebuilt mesh layer stamping the CURRENT build id rather than a stale one.
-    add_dependencies(chudware_mesh chudware_version_info)
+      PRIVATE ${OpenCASCADE_INCLUDE_DIR})
     target_compile_definitions(chudware_mesh PRIVATE CHUDWARE_WITH_POLYMESH
       "CHUDWARE_POLYMESH_COMMIT=\"${POLYMESH_COMMIT}\"")
     target_compile_features(chudware_mesh PRIVATE cxx_std_20)
@@ -2207,7 +2218,8 @@ if(CHUDWARE_WITH_OCCT)
     COMMENT "Refreshing build id (git describe)")
 
   add_library(chudware SHARED
-    api/libchudware.cpp)
+    api/libchudware.cpp
+    api/build_id.cpp)
   target_include_directories(chudware PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(chudware PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/hostd_gen)
   add_dependencies(chudware chudware_version_info)
@@ -2454,6 +2466,17 @@ if(WIN32)
   set_target_properties(test_hostd_worker_bridge_win PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME hostd_worker_bridge_windows COMMAND test_hostd_worker_bridge_win)
+
+  # The agent child supervisor, with the test program as the agent.
+  add_executable(test_hostd_child_supervisor_win
+    tests/test_hostd_child_supervisor_win.cpp util/platform_paths.cpp)
+  target_include_directories(test_hostd_child_supervisor_win PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${doctest_SOURCE_DIR})
+  target_compile_definitions(test_hostd_child_supervisor_win PRIVATE _WIN32_WINNT=0x0A00)
+  target_link_libraries(test_hostd_child_supervisor_win PRIVATE nlohmann_json::nlohmann_json advapi32)
+  set_target_properties(test_hostd_child_supervisor_win PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME hostd_child_supervisor_windows COMMAND test_hostd_child_supervisor_win)
 
   add_executable(test_ipc_transport_win tests/test_ipc_transport_win.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport_win.cpp)
@@ -2879,6 +2902,15 @@ if(TARGET chudware-shape-build-worker)
     endif()
   endforeach()
 endif()
+
+# Windows: UTF-8 as the code page of every program defined above.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareUtf8Manifest.cmake)
+if(CHUDWARE_WITH_OCCT AND CHUDWARE_WITH_POLYMESH)
+  chudware_apply_utf8_manifest(polymesh)
+else()
+  chudware_apply_utf8_manifest()
+endif()
+chudware_add_utf8_manifest_test(utf8_manifest chudware-hostd chudware-shape-build-worker polymesh)
 
 # Label registered tests and expose suite-specific build targets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)

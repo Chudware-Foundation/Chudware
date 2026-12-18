@@ -112,15 +112,16 @@ std::vector<uint8_t> encode_vert(const AicmBody& bt) {
     return p;
 }
 
-std::vector<uint8_t> encode_appearance_regions(const AicmBody& bt) {
+std::vector<uint8_t> encode_appearance_regions(uint32_t body_id,
+                                               const std::vector<AppearanceRegion>& regions) {
     std::vector<uint8_t> p;
-    if (bt.appearance_regions.size() > (p.max_size() - 8) / 28 ||
-        bt.appearance_regions.size() > std::numeric_limits<uint32_t>::max())
+    if (regions.size() > (p.max_size() - 8) / 28 ||
+        regions.size() > std::numeric_limits<uint32_t>::max())
         throw std::length_error("too many AICM appearance regions");
-    p.reserve(8 + 28 * bt.appearance_regions.size());
-    put_u32(p, bt.body_id);
-    put_u32(p, static_cast<uint32_t>(bt.appearance_regions.size()));
-    for (const AppearanceRegion& region : bt.appearance_regions) {
+    p.reserve(8 + 28 * regions.size());
+    put_u32(p, body_id);
+    put_u32(p, static_cast<uint32_t>(regions.size()));
+    for (const AppearanceRegion& region : regions) {
         put_u32(p, region.first_face);
         put_u32(p, region.face_count);
         for (float color : region.color) put_f32(p, color);
@@ -202,6 +203,44 @@ std::vector<uint8_t> lines_chunk(const std::string& name,
     return make_chunk("LINS", p);
 }
 
+std::vector<uint8_t> prototype_chunk(uint32_t prototype_id, const AicmBody& mesh) {
+    std::vector<uint8_t> out{'P', 'R', 'O', 'T', 0, 0, 0, 0, 0, 0, 0, 0};
+    put_u32(out, prototype_id);
+    AicmBody plain = mesh;  // COW: shares the buffers
+    plain.body_id = 0;
+    plain.name.clear();
+    emit_chunk(out, "BODY", encode_body(plain));
+    emit_chunk(out, "FACE", encode_face(plain));
+    emit_chunk(out, "EDGE", encode_edge(plain));
+    emit_chunk(out, "VERT", encode_vert(plain));
+    const uint64_t payload = out.size() - 12;
+    for (int i = 0; i < 8; ++i) out[4 + i] = static_cast<uint8_t>(payload >> (8 * i));
+    return out;
+}
+
+std::vector<uint8_t> instance_chunk(uint32_t body_id, const std::string& name,
+                                    const float color[3], float metallic, float roughness,
+                                    uint32_t prototype_id, const double m[12]) {
+    std::vector<uint8_t> p;
+    put_u32(p, body_id);
+    put_str(p, name);
+    for (int i = 0; i < 3; ++i) put_f32(p, color[i]);
+    put_f32(p, metallic);
+    put_f32(p, roughness);
+    put_u32(p, prototype_id);
+    for (int i = 0; i < 12; ++i) {
+        uint64_t bits;
+        std::memcpy(&bits, &m[i], 8);
+        put_u64(p, bits);
+    }
+    return make_chunk("INST", p);
+}
+
+std::vector<uint8_t> appearance_chunk(uint32_t body_id,
+                                      const std::vector<AppearanceRegion>& regions) {
+    return make_chunk("APRG", encode_appearance_regions(body_id, regions));
+}
+
 std::vector<uint8_t> write_aicm(const std::vector<AicmBody>& bodies,
                                 const std::vector<std::vector<uint8_t>>& extra_chunks) {
     std::vector<uint8_t> out;
@@ -226,7 +265,8 @@ std::vector<uint8_t> write_aicm(const std::vector<AicmBody>& bodies,
         emit_chunk(out, "EDGE", encode_edge(bt));
         emit_chunk(out, "VERT", encode_vert(bt));
         if (!bt.appearance_regions.empty())
-            emit_chunk(out, "APRG", encode_appearance_regions(bt));
+            emit_chunk(out, "APRG",
+                       encode_appearance_regions(bt.body_id, bt.appearance_regions));
     }
     // Append pre-encoded extra chunks (SCLR/DISP/LINS) after the body chunks — the same
     // order as services/sim/tessellate.py: all_chunks = body_chunks + list(extra_chunks).

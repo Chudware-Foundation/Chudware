@@ -2480,7 +2480,14 @@ static FeatureTreeDerived& featureTreeDerived(AppState& st) {
 
 // Open a referenced document in a normal tab, focusing an existing tab for the same
 // canonical path. Accepts an absolute path or an assembly-relative source path.
-void openComponentPart(AppState& st, const std::string& absPath) {
+//
+// Every caller is a row of a tree that is being drawn from the document mirror's json, and
+// switching tabs replaces that json at once. So the request is only recorded here; the
+// feature tree runs it after its row walk, next to flushPendingTreeOps.
+static std::string s_pendingOpenPart;
+void openComponentPart(AppState&, const std::string& absPath) { s_pendingOpenPart = absPath; }
+
+static void openComponentPartNow(AppState& st, const std::string& absPath) {
     // resolveComponentPath accepts absolute paths unchanged (lexically_normal) and resolves
     // assembly-relative ones against s_docPath; callers typically pass the absolute form.
     // Also accept already-absolute paths when s_docPath is empty (Open Part from an unsaved
@@ -6730,6 +6737,12 @@ void drawFeatureTreeBody(AppState& st,
     // Nested component Assign Material: open/apply/save/close the component part by path (or apply
     // on the live mirror when Edit Model / Open Part has that part active). Deferred like tree ops.
     flushPendingNestedMaterial(st);
+    // Last: the flushes above act on the document the rows were drawn from.
+    if (!s_pendingOpenPart.empty()) {
+        const std::string path = std::move(s_pendingOpenPart);
+        s_pendingOpenPart.clear();
+        openComponentPartNow(st, path);
+    }
 
     ImGui::PopStyleVar();  // compact ItemSpacing (pushed at top of body)
 }

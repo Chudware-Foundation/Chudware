@@ -423,23 +423,35 @@ bool DocRegistry::hasUserDocs() {
 
 
 
-bool DocRegistry::reapToken(const std::string& docId, std::uint64_t& token) const {
+template <class AttachMap>
+static bool heldByAttachment(const AttachMap& attach, bool ignoreReadOnly) {
+    for (const auto& [client, attachment] : attach) {
+        (void)client;
+        if (!ignoreReadOnly || attachment.mode != "ro") return true;
+    }
+    return false;
+}
+
+bool DocRegistry::reapToken(const std::string& docId, std::uint64_t& token,
+                            bool ignoreReadOnly) const {
     std::lock_guard<std::mutex> lk(mtx_);
     const auto it = docs_.find(docId);
-    if (it == docs_.end() || !it->second.attach.empty() || !it->second.agentRuns.empty() ||
-        it->second.hold.active) return false;
+    if (it == docs_.end() || heldByAttachment(it->second.attach, ignoreReadOnly) ||
+        !it->second.agentRuns.empty() || it->second.hold.active) return false;
     token = it->second.attachmentGeneration;
     return true;
 }
 
 
 bool DocRegistry::closeAbandoned(const std::string& docId, std::uint64_t token,
-                                 const std::string& reason, const std::function<bool()>& closeFn) {
+                                 const std::string& reason, const std::function<bool()>& closeFn,
+                                 bool ignoreReadOnly) {
     std::vector<PendingEvent> pending;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         const auto it = docs_.find(docId);
-        if (it == docs_.end() || !it->second.attach.empty() || !it->second.agentRuns.empty() ||
+        if (it == docs_.end() || heldByAttachment(it->second.attach, ignoreReadOnly) ||
+            !it->second.agentRuns.empty() ||
             it->second.hold.active ||
             it->second.attachmentGeneration != token || !closeFn()) return false;
         if (!it->second.internal)
@@ -1231,6 +1243,30 @@ bool DocRegistry::closeBlockedBy(const std::string& docId, int requester) const 
         if (client != requester) return true;
     }
     return false;
+}
+
+bool DocRegistry::releaseForDiscard(const std::string& docId, int requester) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    const auto it = docs_.find(docId);
+    if (it == docs_.end()) return false;
+    DocState& d = it->second;
+    if (d.internal || d.originKind.empty() || d.originKind == "gui" || d.humanDirty) return false;
+    if (d.hold.active && d.hold.clientId != requester) return false;
+    for (const auto& [client, attachment] : d.attach)
+        if (client != requester && attachment.mode != "ro") return false;
+    std::set<std::string> own;
+    if (const auto runs = clientAgentRuns_.find(requester); runs != clientAgentRuns_.end())
+        own.insert(runs->second.begin(), runs->second.end());
+    for (const auto& scope : d.agentRuns)
+        if (!own.count(scope)) return false;
+    // Read-only views stay attached so they hear doc.closed (cell events are
+    // attachment-scoped); the close ignores them. The requester's own turn lets go now.
+    if (!d.agentRuns.empty()) {
+        d.agentRuns.clear();
+        ++d.attachmentGeneration;
+        updateOrphanDeadlineLocked(d);
+    }
+    return true;
 }
 
 void DocRegistry::restoreRecoveryState(const std::string& docId, const std::string& originKind,

@@ -54,6 +54,7 @@ extern char** environ;
 #include <BOPDS_MapOfPair.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -79,8 +80,11 @@ extern char** environ;
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -94,6 +98,7 @@ extern char** environ;
 #include <TColStd_Array2OfReal.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TColgp_Array2OfPnt.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Compound.hxx>
@@ -1160,7 +1165,7 @@ TEST_CASE("fillet searches between rejected sizes after a multi-edge constructio
     // A non-monotonic acceptance interval models a local face restriction:
     // plain halving skips it, but the actual candidates are real four-edge blends.
     const geom::FilletValidation validate{geom::FilletValidationPolicy::basic_solid,
-        [](const TopoDS_Shape& candidate) -> geom::FilletValidationResult {
+        [](const TopoDS_Shape& candidate, const TopoDS_Shape&) -> geom::FilletValidationResult {
             const double radius = first_cylinder_radius(candidate);
             if (radius <= 1.75 || radius >= 2.25)
                 return {geom::FilletValidationStatus::rejected, "outside local face interval"};
@@ -1183,7 +1188,7 @@ TEST_CASE("fillet searches between rejected sizes after a multi-edge constructio
     CHECK(free_blend_edges(result.shape) == 0);
 }
 
-TEST_CASE("fillet keeps a validated corrected radius when later validation times out") {
+TEST_CASE("a validation timeout fails the fillet even after a corrected radius validated") {
     const ScopedInProcessBlend isolation;
     const TopoDS_Shape box = geom::make_box(40, 6, 20);
     const std::vector<TopoDS_Edge> edges = narrow_box_vertical_edges(box);
@@ -1191,7 +1196,7 @@ TEST_CASE("fillet keeps a validated corrected radius when later validation times
     static bool saw_timeout = false;
     saw_timeout = false;
     const geom::FilletValidation validate{geom::FilletValidationPolicy::basic_solid,
-        [](const TopoDS_Shape& candidate) -> geom::FilletValidationResult {
+        [](const TopoDS_Shape& candidate, const TopoDS_Shape&) -> geom::FilletValidationResult {
             const double radius = first_cylinder_radius(candidate);
             if (radius > 2.6) {
                 saw_timeout = true;
@@ -1205,18 +1210,14 @@ TEST_CASE("fillet keeps a validated corrected radius when later validation times
     INFO("failure=" << static_cast<int>(result.failure) << ", reason=" << result.reason
          << ", probes=" << result.probes << ", effective=" << result.effective_radius);
     REQUIRE(saw_timeout);
-    REQUIRE_MESSAGE(result.failure == geom::FilletFailure::none, result.reason);
-    REQUIRE_FALSE(result.shape.IsNull());
+    // Which radius had validated before the timeout depends on how far the search got, so
+    // keeping it would make the result depend on machine speed: the fillet fails instead.
+    CHECK(result.failure == geom::FilletFailure::timed_out);
+    CHECK(result.shape.IsNull());
     CHECK(result.requested_radius == 100.0);
-    CHECK(result.effective_radius > 0.0);
-    CHECK(result.effective_radius <= 2.6);
-    CHECK(result.selected_edges == 4);
-    CHECK(result.covered_edges == 4);
-    CHECK(result.probes > 1);
-    CHECK(result.tolerance_mm >= result.requested_radius - result.effective_radius);
-    CHECK(cylinders_at_radius(result.shape, result.effective_radius) >= 4);
-    CHECK(BRepCheck_Analyzer(result.shape).IsValid());
-    CHECK(free_blend_edges(result.shape) == 0);
+    CHECK(result.effective_radius == 100.0);
+    CHECK(result.covered_edges == 0);
+    CHECK(result.reason.find("validation timed out") != std::string::npos);
 }
 
 TEST_CASE("fillet returns failure when no selected-edge candidate validates") {
@@ -1225,7 +1226,7 @@ TEST_CASE("fillet returns failure when no selected-edge candidate validates") {
     static bool inspected_candidate = false;
     inspected_candidate = false;
     const geom::FilletValidation validate{geom::FilletValidationPolicy::basic_solid,
-        [](const TopoDS_Shape&) -> geom::FilletValidationResult {
+        [](const TopoDS_Shape&, const TopoDS_Shape&) -> geom::FilletValidationResult {
             inspected_candidate = true;
             return {geom::FilletValidationStatus::rejected, "no valid blend"};
         }};
@@ -1247,7 +1248,7 @@ TEST_CASE("fillet correction never accepts a radius below the real-fillet minimu
     static double smallest_probed = 0.0;
     smallest_probed = std::numeric_limits<double>::max();
     const geom::FilletValidation validate{geom::FilletValidationPolicy::basic_solid,
-        [](const TopoDS_Shape& candidate) -> geom::FilletValidationResult {
+        [](const TopoDS_Shape& candidate, const TopoDS_Shape&) -> geom::FilletValidationResult {
             const double radius = first_cylinder_radius(candidate);
             smallest_probed = std::min(smallest_probed, radius);
             if (radius > largest_valid)
@@ -1285,7 +1286,7 @@ TEST_CASE("a fillet build failure names the failing selected edge where it is") 
     const std::vector<TopoDS_Edge> edges = narrow_box_vertical_edges(box);
     for (const TopoDS_Edge& edge : edges) REQUIRE_FALSE(edge.IsNull());
     const geom::FilletValidation validate{geom::FilletValidationPolicy::basic_solid,
-        [](const TopoDS_Shape&) -> geom::FilletValidationResult {
+        [](const TopoDS_Shape&, const TopoDS_Shape&) -> geom::FilletValidationResult {
             return {geom::FilletValidationStatus::rejected, "refused"};
         }};
     const auto result = geom::fillet_edges(box, 100.0, edges, std::nullopt, validate);
@@ -1492,10 +1493,10 @@ TEST_CASE("variable correction searches between local precision and a rejected r
     builder.UpdateVertex(limited, local_precision);
     if (equal_small || unequal_small) builder.UpdateVertex(last, local_precision);
     // Inspect real generated caps while testing the in-process search policy.
-    const geom::FilletValidationFn validate_start = [](const TopoDS_Shape& candidate) {
+    const geom::FilletValidationFn validate_start = [](const TopoDS_Shape& candidate, const TopoDS_Shape&) {
         return validate_generated_cap(candidate, 0.0, 1.9e-3, 1e-5, 1.0);
     };
-    const geom::FilletValidationFn validate_end = [](const TopoDS_Shape& candidate) {
+    const geom::FilletValidationFn validate_end = [](const TopoDS_Shape& candidate, const TopoDS_Shape&) {
         return validate_generated_cap(candidate, 20.0, 1.9e-3, 1e-5, 1.0);
     };
     const geom::FilletValidation validate{
@@ -1539,10 +1540,10 @@ TEST_CASE("variable descent probes a precision interval before changing the oppo
     const double local_precision = 1e-4;
     BRep_Builder builder;
     builder.UpdateVertex(first, local_precision);
-    const geom::FilletValidationFn forward = [](const TopoDS_Shape& candidate) {
+    const geom::FilletValidationFn forward = [](const TopoDS_Shape& candidate, const TopoDS_Shape&) {
         return validate_precision_caps(candidate, 0.0, 20.0);
     };
-    const geom::FilletValidationFn reversed = [](const TopoDS_Shape& candidate) {
+    const geom::FilletValidationFn reversed = [](const TopoDS_Shape& candidate, const TopoDS_Shape&) {
         return validate_precision_caps(candidate, 20.0, 0.0);
     };
     const geom::FilletValidation validate{
@@ -1843,7 +1844,7 @@ TEST_CASE("incomplete fillet validation is terminal without correcting the radiu
     const TopoDS_Edge edge = edge_between(box, gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 20));
     REQUIRE_FALSE(edge.IsNull());
     const geom::FilletValidation validate{geom::FilletValidationPolicy::basic_solid,
-        [](const TopoDS_Shape& candidate) -> geom::FilletValidationResult {
+        [](const TopoDS_Shape& candidate, const TopoDS_Shape&) -> geom::FilletValidationResult {
             constexpr double original_volume = 40.0 * 30.0 * 20.0;
             if (!BRepCheck_Analyzer(candidate).IsValid() || solid_volume(candidate) >= original_volume)
                 return {geom::FilletValidationStatus::rejected, "candidate geometry was not built"};
@@ -2522,6 +2523,79 @@ TEST_CASE("blends that collide when built together merge where they meet") {
                  united - solid_volume(body));
 }
 
+// A rebuild must give the same shape however busy the machine is. The fillet search is
+// bounded by its probes; its wall-clock limit is only a safety stop, and a search that stop
+// interrupts must fail rather than return another radius. Each case runs once at the default
+// limit, then under limits that cut the same search short at different points.
+namespace {
+
+class ScopedFilletSafetyLimit {
+public:
+    explicit ScopedFilletSafetyLimit(std::chrono::milliseconds limit) {
+        geom::set_fillet_safety_limit(limit);
+    }
+    ~ScopedFilletSafetyLimit() { geom::set_fillet_safety_limit(std::chrono::milliseconds(0)); }
+};
+
+void check_same_result_or_timed_out(const std::function<geom::FilletResult()>& build) {
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    const geom::FilletResult reference = build();
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
+    INFO("reference: failure=" << static_cast<int>(reference.failure) << ", reason="
+         << reference.reason << ", probes=" << reference.probes << ", effective="
+         << reference.effective_radius << ", took=" << took.count() << " ms");
+    REQUIRE(reference.failure == geom::FilletFailure::none);
+    const double volume = solid_volume(reference.shape);
+    for (const double fraction : {0.0, 0.3, 0.7}) {
+        const auto limit = std::max(std::chrono::milliseconds(1), std::chrono::milliseconds(
+            static_cast<long long>(static_cast<double>(took.count()) * fraction)));
+        const ScopedFilletSafetyLimit scoped(limit);
+        const geom::FilletResult stopped = build();
+        INFO("limit=" << limit.count() << " ms: failure=" << static_cast<int>(stopped.failure)
+             << ", reason=" << stopped.reason << ", probes=" << stopped.probes
+             << ", effective=" << stopped.effective_radius);
+        if (stopped.failure == geom::FilletFailure::none) {
+            CHECK(stopped.effective_radius == reference.effective_radius);
+            CHECK(stopped.probes == reference.probes);
+            CHECK(stopped.tolerance_mm == reference.tolerance_mm);
+            REQUIRE_FALSE(stopped.shape.IsNull());
+            CHECK(solid_volume(stopped.shape) == doctest::Approx(volume).epsilon(1e-9));
+        } else {
+            CHECK(stopped.failure == geom::FilletFailure::timed_out);
+            CHECK(stopped.shape.IsNull());
+            CHECK(stopped.reason.find("fillet search stopped") != std::string::npos);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("a fillet search cut short by its safety limit fails instead of changing the radius") {
+    SUBCASE("run-off of blends that collide") {
+        const TopoDS_Shape body = plate_with(geom::fuse(cylinder_z(gp_Pnt(15, 20, 5), 8.0, 15.0),
+                                                        cylinder_z(gp_Pnt(35, 20, 5), 8.0, 15.0)));
+        const auto edges = foot_edges(body);
+        REQUIRE(edges.size() == 2);
+        check_same_result_or_timed_out([&] { return geom::fillet_edges(body, 5.0, edges); });
+    }
+    SUBCASE("radius correction of an oversize contact join") {
+        const TopoDS_Shape body = geom::fuse(
+            geom::make_box(0.1, 1000, 0.1), translated(geom::make_box(0.1, 1000, 0.1), 0.1, 0, 0.1));
+        const TopoDS_Edge contact = edge_between(body, gp_Pnt(0.1, 0, 0.1), gp_Pnt(0.1, 1000, 0.1));
+        REQUIRE_FALSE(contact.IsNull());
+        check_same_result_or_timed_out([&] {
+            return geom::fillet_edges(body, 31.25, std::vector<TopoDS_Edge>{contact});
+        });
+    }
+    SUBCASE("radius correction of outside edges") {
+        const TopoDS_Shape box = geom::make_box(40, 30, 20);
+        check_same_result_or_timed_out([&] {
+            return geom::fillet_edges(box, 20.0, Eigen::Vector3d(0, 0, 1));
+        });
+    }
+}
+
 TEST_CASE("run-off continues over a chamfered plate edge") {
     constexpr double kRadius = 4.0;
     // The plate's x = 0 top edge is chamfered 1 mm, so its top face ends at x = 1. The rib's
@@ -3141,4 +3215,128 @@ TEST_CASE("enclosing_box holds revolved, offset and rational surfaces that BRepB
         Bnd_Box nurbs_box;
         check_enclosed(nurbs, nurbs_box);
     }
+}
+
+// Seven closed airfoil sections of a 3.5" propeller blade, the way an agent sketches them: 5 to
+// 7 interpolated points each, chord 10.5 mm at the root to 1.8 mm at the tip, 0.35 mm thick at
+// the tip, twisted 25 degrees from root to tip and stacked along +X from x = 5 to x = 44.45.
+namespace {
+
+std::vector<TopoDS_Wire> propeller_blade_sections() {
+    static const std::vector<std::vector<std::array<double, 2>>> foils = {
+        {{-0.5, 0.0}, {-0.3, 0.9}, {0.1, 0.8}, {0.5, 0.0}, {0.1, -0.15}, {-0.3, -0.35}},
+        {{-0.5, 0.0}, {-0.25, 0.85}, {0.2, 0.7}, {0.5, 0.0}, {0.0, -0.25}},
+        {{-0.5, 0.0}, {-0.35, 0.8}, {-0.05, 0.95}, {0.3, 0.55}, {0.5, 0.0}, {0.15, -0.15},
+         {-0.3, -0.3}},
+    };
+    const double radii[] = {5.0, 11.0, 17.5, 24.0, 31.0, 38.0, 44.45};
+    std::vector<TopoDS_Wire> sections;
+    for (int s = 0; s < 7; ++s) {
+        const double f = (radii[s] - radii[0]) / (radii[6] - radii[0]);
+        const double chord = 10.5 + (1.8 - 10.5) * f;
+        const double thick = std::max(0.35, 0.12 * chord);
+        const double pitch = (30.0 - 25.0 * f) * PI / 180.0;
+        const auto& foil = foils[static_cast<std::size_t>(s % 3)];
+        Handle(TColgp_HArray1OfPnt) points =
+            new TColgp_HArray1OfPnt(1, static_cast<int>(foil.size()));
+        for (int k = 0; k < points->Length(); ++k) {
+            const double y = foil[k][0] * chord, z = foil[k][1] * thick;
+            points->SetValue(k + 1, gp_Pnt(radii[s], y * std::cos(pitch) - z * std::sin(pitch),
+                                           3.0 + y * std::sin(pitch) + z * std::cos(pitch)));
+        }
+        GeomAPI_Interpolate interpolate(points, Standard_True, 1e-6);
+        interpolate.Perform();
+        REQUIRE(interpolate.IsDone());
+        sections.push_back(BRepBuilderAPI_MakeWire(
+            BRepBuilderAPI_MakeEdge(interpolate.Curve()).Edge()).Wire());
+    }
+    return sections;
+}
+
+}  // namespace
+
+// Unsmoothed, those seven sections loft into one degree-6 span that crosses its own upper and
+// lower skin near the tip: the blade was self-intersecting and took seconds to check.
+TEST_CASE("a loft through seven airfoil sections passes through them without folding") {
+    using Clock = std::chrono::steady_clock;
+    const std::vector<TopoDS_Wire> sections = propeller_blade_sections();
+    const auto built = Clock::now();
+    const TopoDS_Shape blade = geom::loft_sections(sections, false);
+    const double loft_seconds = std::chrono::duration<double>(Clock::now() - built).count();
+    REQUIRE_FALSE(blade.IsNull());
+    CHECK(BRepCheck_Analyzer(blade).IsValid());
+    double deviation = 0.0;
+    for (TopExp_Explorer face(blade, TopAbs_FACE); face.More(); face.Next()) {
+        const TopoDS_Face side = TopoDS::Face(face.Current());
+        if (BRepAdaptor_Surface(side).GetType() == GeomAbs_Plane) continue;
+        const Handle(Geom_Surface) surface = BRep_Tool::Surface(side);
+        for (const TopoDS_Wire& section : sections) {
+            BRepAdaptor_CompCurve curve(section);
+            for (int k = 0; k < 48; ++k) {
+                const double t = curve.FirstParameter() +
+                                 (curve.LastParameter() - curve.FirstParameter()) * k / 48.0;
+                GeomAPI_ProjectPointOnSurf projection(curve.Value(t), surface);
+                REQUIRE(projection.NbPoints() > 0);
+                deviation = std::max(deviation, projection.LowerDistance());
+            }
+        }
+    }
+    CHECK(deviation < 1e-5);
+    const auto checked = Clock::now();
+    const geom::SelfCheckResult check =
+        geom::check_self_intersection(blade, Clock::now() + std::chrono::seconds(60));
+    const double check_seconds = std::chrono::duration<double>(Clock::now() - checked).count();
+    INFO("loft " << loft_seconds << " s, check " << check_seconds << " s");
+    CHECK(check.status == geom::SelfCheckStatus::clear);
+    CHECK(check_seconds < std::max(1.0, 2.0 * loft_seconds));
+}
+
+// The in-app agent's propeller: a fillet on the hub was "rejected: fillet validation timed out"
+// because every probe re-checked the whole body, including the blade lofts. A fillet changes a
+// few faces; an interference between two faces it left alone was there before it. Here the
+// blade is the unsmoothed loft that folds near its tip, so the body was self-intersecting before
+// the fillet and every candidate failed validation.
+TEST_CASE("a fillet is validated on the faces it changes, not on an old fold elsewhere") {
+    using Clock = std::chrono::steady_clock;
+    const ScopedInProcessBlend isolation;
+    BRepOffsetAPI_ThruSections loft(Standard_True, Standard_False, 1.0e-6);
+    for (const TopoDS_Wire& section : propeller_blade_sections()) loft.AddWire(section);
+    loft.Build();
+    REQUIRE(loft.IsDone());
+    // A hub reaching 3 mm below the blade, so its bottom rim is clear of the blade root.
+    const TopoDS_Shape hub =
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -3), gp_Dir(0, 0, 1)), 7.0, 9.0).Shape();
+    const auto fused = Clock::now();
+    const TopoDS_Shape body = geom::fuse(hub, loft.Shape());
+    const double fuse_seconds = std::chrono::duration<double>(Clock::now() - fused).count();
+    REQUIRE_FALSE(body.IsNull());
+    REQUIRE(geom::check_self_intersection(body, Clock::now() + std::chrono::seconds(60)).status ==
+            geom::SelfCheckStatus::interfering);
+    // The hub's bottom rim, well away from the blade root.
+    TopoDS_Edge rim;
+    for (TopExp_Explorer it(body, TopAbs_EDGE); it.More(); it.Next()) {
+        Bnd_Box box;
+        BRepBndLib::Add(it.Current(), box);
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        if (z1 < -3.0 + 1e-3 && x1 - x0 > 13.0) rim = TopoDS::Edge(it.Current());
+    }
+    REQUIRE_FALSE(rim.IsNull());
+
+    BRepFilletAPI_MakeFillet direct(body);
+    direct.Add(0.5, rim);
+    direct.Build();
+    REQUIRE(direct.IsDone());
+    const geom::FaceFocus changed = geom::changed_faces(direct.Shape(), body);
+    CHECK(std::count(changed.begin(), changed.end(), 1) == 3);  // the round and its two faces
+    CHECK(changed.size() > 3);
+
+    const auto filleted = Clock::now();
+    const geom::FilletResult result = geom::fillet_edges(body, 0.5, std::vector<TopoDS_Edge>{rim});
+    const double fillet_seconds = std::chrono::duration<double>(Clock::now() - filleted).count();
+    INFO("fuse " << fuse_seconds << " s, fillet " << fillet_seconds << " s, " << result.reason);
+    REQUIRE(result.failure == geom::FilletFailure::none);
+    CHECK(result.effective_radius == 0.5);
+    CHECK(result.probes == 1);
+    CHECK(fillet_seconds < std::max(2.0, 4.0 * fuse_seconds));
 }

@@ -61,6 +61,12 @@ from .cad_common import (
     _material_candidates,
     _material_norm,
     _material_not_modelled,
+    _assembly_appearance_id,
+    _assembly_component,
+    _auto_material_look,
+    _component_volume_cm3,
+    _material_look,
+    _tree_body_material_key,
     _sanitize_output_path,
     _sid_match,
     durable_job_snapshot,
@@ -9408,10 +9414,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             log_preflight_override(d, "add_features", _pf_result)
                         except Exception:  # noqa: BLE001
                             pass
-                # Auto-readback for 2D sketch mutations (compact ASCII + NL summary).
+                # Keep exact sketch diagnostics on edits. Images are requested at
+                # inspection milestones, with grid addressing reserved for legacy clients.
                 # Best-effort: never fails the batch if the live sketch load is unavailable.
                 if ok:
                     try:
+                        from services.agent.tool_categories import LEGACY_ASCII_VIEWS
                         from services.mcp.ascii2d import (  # noqa: PLC0415
                             sketch_ids_from_ops, live_sketch_readback, sketch_define_additions,
                         )
@@ -9431,7 +9439,8 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                             if isinstance(fid, str) and fid not in sids:
                                 sids.append(fid)
                         readback_cap = 4
-                        readbacks = [live_sketch_readback(d, sid) for sid in sids[:readback_cap]]
+                        readbacks = [live_sketch_readback(d, sid, include_ascii=LEGACY_ASCII_VIEWS)
+                                     for sid in sids[:readback_cap]]
                         if sids[readback_cap:]:
                             # Never a silent cap: name the sketches that got no readback.
                             out["sketch_readbacks_omitted"] = len(sids) - readback_cap
@@ -9439,18 +9448,11 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                         good = [rb for rb in readbacks if rb.get("ok")]
                         if readbacks:
                             out["sketch_readbacks"] = readbacks
-                            # Say each thing ONCE. Live 2026-07-30: this block also
-                            # set out["ascii_readback"] = readbacks[0] (a full 7.6k
-                            # clone of the object already in sketch_readbacks),
-                            # out["ascii"] + out["ascii_block"] (two more copies of
-                            # the same drawing) and out["sketch_summary"] (a second
-                            # copy of the 3k summary) — 13k of a 25.9k reply was
-                            # duplicate bytes. The readback lives at exactly one
-                            # path now, and the hint names it.
-                            hint = ("sketch_readbacks[i] carries the ruled ASCII picture "
-                                    "(ascii_ruled), the constraint summary, grid/index for "
-                                    "cell-addressed edits, and findings. "
-                                    + (str(good[0].get("hint") or "") if good else ""))
+                            hint = ("Check sketch_readbacks for constraints and findings. "
+                                    "Use render_sketch for a profile and render_part() "
+                                    "for annotated views of the resulting solid.")
+                            if LEGACY_ASCII_VIEWS and good:
+                                hint = str(good[0].get("hint") or hint)
                             failed_ids = [rb.get("sketch_id") for rb in readbacks
                                           if not rb.get("ok")]
                             if failed_ids:
@@ -9717,14 +9719,20 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
     def set_material(material: Union[str, dict, list],
                      body: Optional[Union[str, int]] = None,
                      doc_id: Optional[str] = None,
-                     faces: Optional[list[Union[str, dict]]] = None) -> str:
-        """Set physical material identity and rendered appearance for a part or body.
+                     faces: Optional[list[Union[str, dict]]] = None,
+                     component: Optional[str] = None) -> str:
+        """Set physical material identity (and with it the default look) for a part, body or
+        assembly component.
 
         A material NAME resolves through the engineering material registry. With body=,
         its key is saved in body_materials for only that body; the document material
         remains the default for other bodies. Without body=, the whole part receives
-        the material and previous body overrides are cleared. An explicit appearance
-        dict or RGB list changes visuals only, preserving physical material identity.
+        the material and previous body overrides are cleared. Every registry material
+        brings its own default appearance (aluminium bright metallic, steel darker, brass
+        gold, FR-4 green, carbon fibre near-black satin, PLA/PETG/ABS/TPU/nylon/rubber,
+        glass, wood, ...): the viewport and render_part show it with no colour call. An
+        explicit appearance (dict/RGB, or a look word) set on a body is kept when its
+        material changes; {"color": None} on the body returns it to the material's look.
 
         material: registry name/designation (A36, 4140, 6061-T6, PETG, PETG-CF, PAHT-CF,
                   FR-4, carbon fiber plate, LiPo, ...), an explicit appearance
@@ -9735,11 +9743,18 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                   density from the modelled volume (of `body`, else the whole part) so mass
                   roll-ups carry the catalog mass; measure_part warns if the geometry later
                   drifts from it. E_mpa, nu and yield_mpa together make it solvable by FEA;
-                  without them FEA refuses it. Without a color the current look is kept.
+                  without them FEA refuses it. Without a color the look follows the name
+                  ("carbon fibre plate" reads as carbon fibre) or stays as it was.
                   A designation the registry lacks (e.g. "5754-H22") is refused with the
                   nearest registry names; only look words ("black", "wood", "plastic")
                   change the appearance alone.
         body: "b1", "b2", ... or ordinal; default all bodies.
+        component: on an ASSEMBLY, the component id ("k3") or name whose material this
+                  sets. An assembly has no material of its own, so set_material on one
+                  needs component= (body= is read as the component too). It overrides what
+                  the source part carries for mass, FEA and look — the way to give a plain
+                  STEP/mesh stand-in (a bought battery, a board) its material. A custom
+                  material with mass_g weighs that component's modelled volume.
         measure_part (and the Mass Properties panel) weigh each body with its applied
         material, and run_fea_* without material= solve with it. Set one on every part you
         build: a new part only carries a placeholder 6061, which add_features, save_part
@@ -9761,6 +9776,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
         """
         try:
             d = _doc(doc_id)
+            tree = (cb.call("doc_tree", {"doc_id": d}) or {}).get("tree") or {}
+            is_assembly = (tree.get("schema") == "aicad.asm/1"
+                           or isinstance(tree.get("components"), list))
+            if is_assembly and faces is not None:
+                raise ValueError("set_material: face finishes belong in the source part, not "
+                                 "an assembly")
             if faces is not None:
                 if body is None or not isinstance(faces, list) or not faces:
                     raise ValueError("set_material: faces requires a body and nonempty explicit list")
@@ -9772,6 +9793,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             material_key = None
             registry_material = False
             unsupported_identity = None
+            look_only = False
             if isinstance(material, str) and material.strip():
                 for candidate in _material_candidates(material):
                     resolved = cb.call("material_resolve_key", {"name": candidate})
@@ -9793,31 +9815,48 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                     # Never a silent look-only change for a designation the registry lacks
                     # (live: "5052-H32" painted aluminium and stored no material).
                     raise ValueError(_unknown_material_error(material))
+                look_only = not material_key
+            # Explicit looks: an appearance dict/RGB, a look word, a custom colour. A material
+            # name brings the engine's own default look for it (doc_ops §40) instead.
             if custom is not None:
                 ap = custom["appearance"]
+            elif clear_faces:
+                ap = {"color": None}
+            elif isinstance(material, (dict, list)) or look_only:
+                ap = _resolve_appearance(material)
             else:
-                ap = {"color": None} if clear_faces else _resolve_appearance(material)
-            # Resolve the live body inventory before accepting a selected-body identity.
-            info = cb.call("asm_world_bodies", {"doc_id": d})
-            bodies = info.get("bodies", [])
-            if body is None:
-                n = len(bodies) or 1
-                targets = [f"b{i + 1}" for i in range(n)]
-            elif isinstance(body, int):
-                targets = [f"b{body}"]
+                ap = None
+            if is_assembly:
+                comp = _assembly_component(tree, component if component is not None else body)
+                targets = [comp["id"]]
             else:
-                targets = [str(body)]
-            if body is not None and not clear_faces and targets[0] not in {
-                    f"b{i + 1}" for i in range(len(bodies))}:
-                raise ValueError(f"set_material: body {targets[0]!r} is not present in this part")
+                if component is not None:
+                    raise ValueError("set_material: component= is for an assembly; this is a "
+                                     "part — use body= for one of its bodies")
+                # Resolve the live body inventory before accepting a selected-body identity.
+                info = cb.call("asm_world_bodies", {"doc_id": d})
+                bodies = info.get("bodies", [])
+                if body is None:
+                    n = len(bodies) or 1
+                    targets = [f"b{i + 1}" for i in range(n)]
+                elif isinstance(body, int):
+                    targets = [f"b{body}"]
+                else:
+                    targets = [str(body)]
+                if body is not None and not clear_faces and targets[0] not in {
+                        f"b{i + 1}" for i in range(len(bodies))}:
+                    raise ValueError(f"set_material: body {targets[0]!r} is not present in this part")
             custom_density = None
             if custom is not None:
                 custom_density = custom.get("density_g_cm3")
                 if "mass_g" in custom:
                     params = {"doc_id": d, "density_g_cm3": 1.0}
-                    if body is not None:
-                        params["body"] = int(targets[0][1:])
-                    volume_cm3 = cb.call("eval_mass", params).get("mass_g")
+                    if is_assembly:
+                        volume_cm3 = _component_volume_cm3(d, comp["id"])
+                    else:
+                        if body is not None:
+                            params["body"] = int(targets[0][1:])
+                        volume_cm3 = cb.call("eval_mass", params).get("mass_g")
                     if not isinstance(volume_cm3, (int, float)) or volume_cm3 <= 0:
                         raise ValueError("set_material: mass_g needs a solid with volume; build "
                                          "the part first or give density_g_cm3")
@@ -9835,19 +9874,36 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                      "(check nu is in (-1, 0.5) and the values are positive)")
                 material_key = str(resolved)
             ops = []
+            kept_explicit: list = []
             if material_key:
                 identity = {"op": "set_material", "key": material_key}
                 if unsupported_identity:
                     # No registry row: the engine stores such a key verbatim only when told it
                     # is an identity record, and rejects unknown keys otherwise.
                     identity["identity_only"] = True
-                if body is not None:
+                if is_assembly:
+                    identity["id"] = targets[0]
+                elif body is not None:
                     identity["id"] = targets[0]
                 ops.append(identity)
+                if ap is None and not is_assembly:
+                    # A look an older set_material wrote for the previous material is not a
+                    # user choice: clear it so the new material's look shows. A different
+                    # stored look is the user's and stays.
+                    for key in targets:
+                        stored = (tree.get("appearances") or {}).get(key)
+                        if stored is None:
+                            continue
+                        if _auto_material_look(stored, _tree_body_material_key(tree, key)):
+                            ops.append({"op": "set_appearance", "id": key, "color": None})
+                        else:
+                            kept_explicit.append(key)
             if ap is not None:
+                appearance_ids = ([_assembly_appearance_id(tree, targets[0])] if is_assembly
+                                  else targets)
                 ops.extend({"op": "set_appearance", "id": key, **ap,
                             **({"faces": faces} if faces is not None else {})}
-                           for key in targets)
+                           for key in appearance_ids)
             r = cb.call("doc_apply_ops", {"doc_id": d, "ops": ops})
             failure = _engine_reply_failure(r)
             if failure:
@@ -9858,6 +9914,20 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                    "engineering_material_set": bool(material_key),
                    "material_registry_resolved": registry_material,
                    "revision": r.get("revision")}
+            if is_assembly:
+                out.pop("bodies")
+                out["component"] = targets[0]
+            if ap is not None:
+                out["appearance_source"] = "explicit"
+            elif material_key:
+                look = _material_look(material_key)
+                out["appearance"] = look
+                out["appearance_source"] = "material" if look else "unchanged"
+                if kept_explicit:
+                    out["appearance_kept_explicit"] = kept_explicit
+                    out["note"] = (f"bodies {kept_explicit} keep their explicit appearance; "
+                                   "set_material({'color': None}, body=...) returns one to "
+                                   "the material's look")
             if faces is not None:
                 out["faces"] = faces
             if custom is not None:
@@ -9882,13 +9952,14 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                 out["warning"] = (
                     f"stored engineering material identity {unsupported_identity!r}, but the "
                     "registry has no solve-property row for it; analysis needs an explicit "
-                    "material property dict, and measure_part mass needs density_g_cm3=")
+                    "material property dict, and measure_part leaves its mass unweighed "
+                    "(pass density_g_cm3=)")
             elif isinstance(material, str) and not material_key:
                 out["warning"] = (
                     f"{material!r} has a visual preset but no engineering registry identity; "
                     "appearance changed, document material metadata did not. measure_part "
-                    "mass will NOT reflect this material (it keeps the previous/default "
-                    "density): name a registry grade or pass density_g_cm3= to measure_part")
+                    "mass will NOT reflect this material (it keeps the previous material): "
+                    "name a registry grade or pass density_g_cm3= to measure_part")
             elif isinstance(material, str) and not out.get("density_known"):
                 out["warning"] = (
                     f"registry row {material_key!r} carries no density; measure_part mass "
@@ -9896,7 +9967,6 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             return _dumps(out)
         except Exception as e:  # noqa: BLE001
             return _err(e)
-
 
 
     if os.environ.get("CHUDWARE_UNDO_AGENTS") == "1":
@@ -9966,8 +10036,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
 
 
     @mcp.tool()
-    def list_parts(limit: int = 100, cursor: int = 0) -> str:
+    def list_parts(limit: int = 100, cursor: int = 0, detail: bool = False) -> str:
         """List open documents in pages; cursor is a zero-based offset and limit is 1..500.
+
+        Each row has doc_id, name, kind, feature_count, dirty, path and revision,
+        plus flags that are set (empty, presented, other_writer, …); detail=True
+        returns the engine's full rows (save revisions, file stamps, writers).
 
         `drawings` lists every open drawing (dwg-cpp… ids, including those a .step+ restored
         when it opened) with its source_doc_id and source_state: "closed" means its part
@@ -9981,7 +10055,12 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
             cb.lease_documents(page)
             # The caller now sees what each id names: refresh the doc-identity guard.
             cb.note_doc_identities(page)
-            out = {**result, "docs": page, "total": len(docs), "cursor": cursor,
+            if not detail:
+                from services.mcp.workspace_tools import compact_doc_row
+                shown = [compact_doc_row(row) for row in page]
+            else:
+                shown = page
+            out = {**result, "docs": shown, "total": len(docs), "cursor": cursor,
                    "limit": limit, "next_cursor": (
                        cursor + len(page) if cursor + len(page) < len(docs) else None)}
             drawings = open_drawings()

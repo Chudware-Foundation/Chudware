@@ -484,6 +484,19 @@ def _digest(doc_id: str) -> dict:
     }
 
 
+#: Digest lists the outline already renders; describe_part returns them with detail=True.
+_DIGEST_DETAIL_KEYS = ("feature_groups", "instances", "bores", "planar_caps")
+
+
+def _digest_summary(d: dict) -> dict:
+    """The digest without the lists its outline text already shows (about 70% of it)."""
+    out = {k: v for k, v in d.items() if k not in _DIGEST_DETAIL_KEYS}
+    omitted = [k for k in _DIGEST_DETAIL_KEYS if d.get(k)]
+    if omitted:
+        out["detail_omitted"] = omitted
+    return out
+
+
 def _outline_text(d: dict) -> str:
     lines = []
     bb = d.get("bbox_mm")
@@ -513,7 +526,7 @@ def _outline_text(d: dict) -> str:
                     lines.append(f'        {bd["ordinal"]}. {bd["name"]} -> {bd["ref"]}{srco}')
                 if fg["body_count"] > 40:
                     lines.append(f'        … {fg["body_count"] - 40} more (full roster in '
-                                 f'`digest.feature_groups[].bodies`)')
+                                 f'`digest.feature_groups[].bodies` with detail=True)')
         if d.get("reattributed_faces"):
             lines.append(f'    ({d["reattributed_faces"]} face(s) the kernel credited to a '
                          'boolean were re-credited to the earlier feature that authored the '
@@ -2250,14 +2263,15 @@ def _describe_part_args(doc_id: Optional[str], kwargs: dict) -> tuple:
         notes.append(
             f'{"/".join(asked)} is not a filter describe_part has — it always returns the whole '
             'outline, and everything is already in the response: digest.bbox_mm, digest.faces/'
-            'edges, digest.feature_groups (one placement record per feature), digest.symmetry, '
-            'digest.instances, digest.bores, digest.planar_caps. Read the one you wanted from '
-            'there instead of asking again.')
+            'edges, digest.symmetry and the outline text; detail=True adds digest.feature_groups '
+            '(one placement record per feature), digest.instances, digest.bores and '
+            'digest.planar_caps. Read the one you wanted from there instead of asking again.')
     leftover = sorted(k for k, v in kwargs.items() if v is not None)
     if leftover:
         notes.append(
             f'ignored unrecognised argument(s) {", ".join(leftover)} — describe_part takes only '
-            'doc_id (a doc id or an open part name). Nothing else changes what it returns.')
+            'doc_id (a doc id or an open part name) and detail. Nothing else changes what it '
+            'returns.')
     return doc_id, notes
 
 
@@ -2423,12 +2437,14 @@ def _describe_project_args(run, kwargs: dict) -> tuple:
 def register_gsl_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
-    def describe_part(doc_id: Optional[str] = None,
+    def describe_part(doc_id: Optional[str] = None, detail: bool = False,
                       **kwargs: Annotated[Any, Field(default=None)]) -> str:
         """Describe a part's bounding box, feature placement, patterns and topology.
 
-        Includes bores and flat faces by side, stable face/edge sids, consumed
-        features and attributed_faces (raw kernel attribution). Use hover(sid)
+        The outline text gives one placement line per feature, instanced groups,
+        bores and flat faces by side with stable face sids; digest has the counts,
+        bbox and symmetry. detail=True adds the structured lists (feature_groups,
+        instances with every sid, bores, planar_caps). Use hover(sid)
         for an entity. doc_id may be an open part's id or name; omit for current.
         Aliases and ignored filters are reported in interpreted. A part without
         a solid returns ok with empty=true. On very large parts it stops after a time
@@ -2449,7 +2465,8 @@ def register_gsl_tools(mcp: FastMCP) -> None:
                 if notes:
                     out["interpreted"] = notes
                 return _dumps(out)
-            out = {"ok": True, "outline": _outline_text(d), "digest": d}
+            out = {"ok": True, "outline": _outline_text(d),
+                   "digest": d if detail else _digest_summary(d)}
             if d.get("truncated"):
                 out["truncated"] = True
                 out["outline"] += "\n[truncated] " + d["truncated_note"]

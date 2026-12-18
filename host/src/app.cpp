@@ -168,6 +168,7 @@ inline void wasmBootReady() {
 #include "ui/manufacture/mfg_mirror.h" // complete read-only manufacturing mirror type
 #include "ui/anim.h" // shared motion language + the continuous-redraw frame request
 #include "ui/icons.h"
+#include "ui/minimized_display.h"
 #include "ui/layout.h" // Wave 1C/1D: buildDefaultLayout + tabbed left pane (drawLeftPane)
 #include "ui/onboarding.h"
 #include "ui/property_manager.h"
@@ -4734,7 +4735,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     update.state = chudware::update::State::Available;
     update.version = "1.2.0";
     update.message = "Update available \xe2\x80\x94 1.2.0";
-    update.downloadUrl = "https://github.com/Hunter-124/Chudware/releases/tag/v1.2.0";
+    update.downloadUrl = "https://github.com/Chudware-Foundation/Chudware/releases/tag/v1.2.0";
     chudware::update::globalUpdater().setTestSnapshot(std::move(update));
     std::printf("[update-shot] mode=%s chip=Update-available-1.2.0 auto_modal=0\n",
                 shotMode);
@@ -5603,6 +5604,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     return false;
   });
   int postInputFrames = 0;
+  double lastInputAt = 0.0;
   bool quitAfterPendingEdits = false;
   WASM_BOOT_LOG("[wasm-boot] entering main loop\n");
   for (;;) {
@@ -5752,7 +5754,13 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       const double ambientWait = ui::anim::consumeAmbientWait(
           wasmActive ? 0.05 : ImGui::GetIO().WantTextInput ? 0.2 : 0.5);
 #else
-      const double ambientWait = ui::anim::consumeAmbientWait();
+      // Web pages, camera previews and the other workspaces' pollers rely on the 50 ms cadence.
+      const bool modelling = (st.activeWorkspace == AppState::Workspace::Model ||
+                              st.activeWorkspace == AppState::Workspace::Drawing) && !st.showWeb;
+      const bool active = !modelling || !st.workerStarted || st.setupRunning.load() ||
+                          st.anyRunActive() || (st.simClient && st.simClient->busy());
+      const double ambientWait = ui::anim::consumeAmbientWait(ui::anim::idleWaitSeconds(
+          ImGui::GetIO().AppFocusLost, active, glfwGetTime() - lastInputAt));
 #endif
       const bool busy = wantFrames || postInputFrames > 0 || st.animActive ||
                         st.rebuildsInFlight > 0 || st.rpc.interactionBusy();
@@ -5786,9 +5794,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       core::framestats::markWait(timing.elapsedMs());
       // Empty events posted by background workers wake delivery, not three vsync frames.
       // Input (including ImGui's trickled press/release queue) does need settle frames.
-      if (ctx->InputEventsQueue.Size > 0)
+      if (ctx->InputEventsQueue.Size > 0) {
         postInputFrames = 3;
-      else if (postInputFrames > 0)
+        lastInputAt = glfwGetTime();
+      } else if (postInputFrames > 0)
         --postInputFrames;
       ui::anim::beginFrame();
     }
@@ -7757,6 +7766,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     core::framestats::Scope newFrameTiming("imgui_new_frame");
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    static ImVec2 lastDisplaySize;
+    ui::keepDisplaySizeWhileMinimized(io, lastDisplaySize);
 #ifdef __EMSCRIPTEN__
     wasmDrainTextInput();
 #endif
@@ -9486,7 +9497,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     glClearColor(ui::palette.windowBg[0], ui::palette.windowBg[1],
                  ui::palette.windowBg[2], 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    {
+    if (dw > 0 && dh > 0) {  // nothing to draw into while minimized
       core::framestats::Scope timing("imgui_draw");
       ui::adaptCopilotTextToBackdrop(ImGui::GetDrawData());
       ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());

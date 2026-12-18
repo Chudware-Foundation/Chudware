@@ -32,7 +32,7 @@ _ROOT = str(Path(__file__).resolve().parents[2])
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from services.mcp import core_bridge as cb  # noqa: E402
+from services.mcp import cad_animation_tools, core_bridge as cb  # noqa: E402
 from services.mcp.cad_tools import register_cad_tools  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
@@ -178,7 +178,7 @@ def test_compression_closes_the_gap_and_carries_the_load_into_the_fixture(tools,
     assert out["summary"]["max_disp_mm"] > GAP_MM, out["summary"]
     # The standard evidence envelope still rides along.
     assert out["mesh_quality"]["connected_components"] == 2, out["mesh_quality"]
-    assert out["provenance"]["engine_build_id"], out["provenance"]
+    assert out["provenance"]["engine_build_id"] == cad_animation_tools._engine_build_id()[0]
     assert out["vtu_path"] == vtu, out.get("vtu_path")
     assert Path(vtu).stat().st_size > 0, "contact run wrote no field file"
 

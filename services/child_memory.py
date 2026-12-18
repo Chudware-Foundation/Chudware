@@ -24,8 +24,9 @@ BUDGET_FRACTION = 0.6
 #: Set by the cell's actor launcher, which can read the cgroup; the sandbox cannot.
 LIMIT_ENV = "CHUDWARE_MEMORY_LIMIT_BYTES"
 
-_CGROUP_FILES = ("/sys/fs/cgroup/memory.max",                     # cgroup v2
-                 "/sys/fs/cgroup/memory/memory.limit_in_bytes")   # cgroup v1
+#: Where cgroup v2 is mounted; the engine's governor honours the same override.
+CGROUP_ROOT_ENV = "CHUDWARE_CGROUP_ROOT"
+_CGROUP_V1_FILE = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
 _UNLIMITED = 1 << 60
 
 
@@ -65,19 +66,53 @@ def _physical_bytes() -> Optional[int]:
     return None
 
 
+def _read_limit(path: str) -> Optional[int]:
+    try:
+        with open(path, encoding="ascii") as handle:
+            return _parse_limit(handle.read())
+    except OSError:
+        return None
+
+
+def _cgroup_limits() -> list[int]:
+    """memory.max/memory.high of this process's cgroup and every ancestor (v2), else v1.
+
+    /sys/fs/cgroup/memory.max alone is the limit only inside a container's own cgroup
+    namespace. On a host, a process capped by a systemd scope or service (systemd-run
+    -p MemoryMax=, a slice limit) sits several levels below that root, which has no
+    memory.max at all, so the cap was never seen and a tool planned on host RAM.
+    """
+    override = os.environ.get(CGROUP_ROOT_ENV)
+    if override:  # the named directory IS the cgroup, as in the engine's governor
+        directories = [override]
+    else:
+        relative = None
+        try:
+            with open("/proc/self/cgroup", encoding="ascii") as handle:
+                for line in handle:
+                    if line.startswith("0::"):
+                        relative = line[3:].strip()
+                        break
+        except OSError:
+            pass
+        directories = []
+        parts = [part for part in (relative or "").split("/") if part and part != ".."]
+        for depth in range(len(parts), -1, -1):
+            directories.append("/".join(["/sys/fs/cgroup", *parts[:depth]]))
+    limits = [value for directory in directories for name in ("memory.max", "memory.high")
+              if (value := _read_limit(os.path.join(directory, name)))]
+    if not limits and not override:
+        value = _read_limit(_CGROUP_V1_FILE)
+        if value:
+            limits.append(value)
+    return limits
+
+
 def memory_limit_bytes() -> Optional[int]:
     """The memory this process tree may use: the cgroup limit, else physical RAM."""
     inherited = _parse_limit(os.environ.get(LIMIT_ENV, ""))
     limits = [inherited] if inherited else []
-    for path in _CGROUP_FILES:
-        try:
-            with open(path, encoding="ascii") as handle:
-                value = _parse_limit(handle.read())
-        except OSError:
-            continue
-        if value:
-            limits.append(value)
-        break
+    limits.extend(_cgroup_limits())
     physical = _physical_bytes()
     if physical:
         limits.append(physical)

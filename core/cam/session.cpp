@@ -598,6 +598,8 @@ json cam_post(const std::string& doc_id, const json& params) {
         po.metric = o.value("metric", po.metric);
         po.program_name = o.value("program_name", po.program_name);
         po.program_number = o.value("program_number", po.program_number);
+        po.multiaxis_mode = o.value("multiaxis_mode", po.multiaxis_mode);
+        po.multiaxis_tolerance = o.value("multiaxis_tolerance", po.multiaxis_tolerance);
         if (o.contains("overrides")) po.overrides = o["overrides"];
     }
     // Keep diagnostics paired with cached toolpaths even after an earlier generate/simulate.
@@ -692,7 +694,7 @@ json cam_tool_types() {
 }
 json cam_op_types() {
     json a = json::array();
-    for (int i = 0; i <= (int)OpType::Probe; ++i)
+    for (int i = 0; i <= (int)OpType::MultiAxisFinish; ++i)
         a.push_back(json{{"id", to_string((OpType)i)}});
     return json{{"op_types", a}};
 }
@@ -827,6 +829,8 @@ json cam_audit(const std::string& doc_id, const json& params) {
             po.metric = o.value("metric", po.metric);
             po.program_name = o.value("program_name", po.program_name);
             po.program_number = o.value("program_number", po.program_number);
+            po.multiaxis_mode = o.value("multiaxis_mode", po.multiaxis_mode);
+            po.multiaxis_tolerance = o.value("multiaxis_tolerance", po.multiaxis_tolerance);
             if (o.contains("overrides")) po.overrides = o["overrides"];
         }
         if (!setup_id.empty()) {

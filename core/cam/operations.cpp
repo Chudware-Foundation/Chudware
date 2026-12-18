@@ -4,6 +4,7 @@
 // (never call an undefined generator).
 #include "cam/operations.h"
 
+#include "cam/kinematics.h"
 #include "cam/op_common.h"
 
 namespace chudware {
@@ -17,6 +18,11 @@ GenResult generate(const Operation& op, const OpContext& ctx) {
         r.warnings.push_back("operation suppressed");
         return r;
     }
+    // 3+2: a work plane that tilts the tool axis (turning frames are XZ, not tilts)
+    if (op.wcs && !axis_is_vertical(op.wcs->z_dir) && ctx.machine.kind != MachineKind::Lathe &&
+        op.type != OpType::RotaryWrap && op.type != OpType::Rotary4 && op.type != OpType::Swarf &&
+        op.type != OpType::MultiAxisFinish)
+        return generate_indexed(op, ctx);
     switch (op.type) {
         // ── 2.5D milling + hole-making (this wave) ──
         case OpType::Face:       return gen_face(op, ctx);
@@ -50,6 +56,11 @@ GenResult generate(const Operation& op, const OpContext& ctx) {
         // ── 2D cutting + metrology ──
         case OpType::Cut2D:  return gen_cut2d(op, ctx);
         case OpType::Probe:  return gen_probe(op, ctx);
+        // ── multi-axis ──
+        case OpType::RotaryWrap:      return gen_rotary_wrap(op, ctx);
+        case OpType::Rotary4:         return gen_rotary4(op, ctx);
+        case OpType::Swarf:           return gen_swarf(op, ctx);
+        case OpType::MultiAxisFinish: return gen_multiaxis_finish(op, ctx);
     }
     GenResult r;
     r.ok = false;

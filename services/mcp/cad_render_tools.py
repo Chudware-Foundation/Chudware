@@ -1380,74 +1380,36 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     background: Optional[Union[list, str]] = None,
                     save_path: Optional[str] = None,
                     section: Optional[Union[str, dict]] = None) -> list:
-        """Render the part (or a PCB board) and return [image, caption] so you can SEE it.
+        """Render one annotated four-view image with a caption, or pass view for one shot.
 
-        BOARDS: give a board's doc_id (or omit doc_id while a board is the active ECAD doc and
-        no part is open) to get a 2x2 grid A top (F.Cu under mask, exposed pads, drills,
-        silkscreen, refs) / B bottom (seen from below) / C 3D iso (courtyard boxes at
-        estimated heights) / D all copper layers overlaid with a legend. view= "top",
-        "bottom", "iso" or "copper" gives one large view. Unfilled pours are drawn hatched;
-        ecad_fill_zones computes their copper. No KiCad needed.
+        A PCB board doc_id (or the active board when no part is open) renders top, bottom,
+        3D iso and all-copper views; view="top"|"bottom"|"iso"|"copper" gives one. Unfilled
+        pours are hatched (ecad_fill_zones computes them). No KiCad needed.
 
-        DEFAULT (no `view`): ONE image holding the FOUR most useful complementary shots, a
-        2x2 grid of 512x384 perspective tiles lettered A-D. The shot planner measures ~200
-        candidate cameras in the engine (exact visible area, edge contrast, occlusion) and
-        picks the SET that together shows the most — so the back, the underside or a cut
-        through an internal feature is in the grid when that is where the information is.
-        Each tile carries SID tags on its most important visible faces (the same sids
-        query_geometry / add_features refs accept) and a world X/Y/Z triad. The caption
-        lists per tile the camera direction, whether it is a SECTION (cut face hatched,
-        removed half ghosted), how much of the target it shows and which faces/features read
-        best there; the union coverage; every face NO tile sees, by sid; the tag legend
-        ("F58db6d — plane, +Z, 40x20 mm, f3 Boss"); and the ranking model used.
-        Persisted simulation fixture/load faces and assembly-mate contact faces contribute
-        boundary-condition coverage to the ranking; a target also includes its adjacent
-        faces as surrounding context. Documents without studies or mates need no setup.
+        The planner picks complementary views A–D with face IDs and world axes. Read the
+        caption for sections, X-rays, target visibility, the face legend and unseen faces.
+        Verify critical dimensions with measure_between. Confirm ambiguous IDs with query_geometry.
 
-        target: frame the grid on ONE thing — a feature id or name ("f5", "Rib"), an assembly
-        component id ("k9"), a face/edge sid or geometry query ({"of":"face","side":"top"}),
-        [x, y, z] / {"point": [x, y, z], "radius": mm}. The target is painted (shading kept),
-        the rest dimmed, occluded parts of it ghosted; an attachment defect found by
-        eval_feature_attachment gets tile A aimed at it with its evidence painted.
-        emphasize is an alias of target — pass ONE of them; both together is an error (give
-        target a list to frame several things, or highlight= to paint without reframing).
-        emphasis_mode "per_face" colours each face distinctly.
-        Structured target, emphasize and highlight values also accept JSON-encoded strings.
+        target frames and paints a feature ID/name, component ID, face/edge SID, geometry query,
+        [x,y,z] or {"point":[x,y,z],"radius":mm}. A list frames several targets. emphasize
+        is an alias, so pass only one. highlight paints without reframing. Structured targets
+        also accept JSON strings. Use emphasis_mode="per_face" for distinct face colours.
 
-        view: ONE single shot instead of the grid — "auto" (the planner's best single view),
-        "front"/"back"/"top"/"bottom"/"left"/"right"/"iso", or a dict: {"azimuth": deg,
-        "elevation": deg} (az 0 = front, 90 = right) or {"dir": [x, y, z]} (scene -> camera),
-        plus optional "distance" (mm, camera to target; 0 or null auto-fits), "fov" (deg, default 30) and
-        "projection" ("perspective" default for close-ups, "ortho" for a drawing-like framed
-        view; {"projection": "perspective"} alone gives a perspective shot of the whole part).
-        highlight: paint + label targets WITHOUT reframing (same vocabulary, list allowed).
-        annotate=False: clean product shots (no edges, tags or scale bar). display_quality
-        "draft"|"standard"|"fine" re-tessellates the display mesh (persists on the doc).
-        background: [r,g,b] or "#rrggbb". save_path: also write the exact PNG to this path
-        inside the project. A relative path is project-root relative. The caption gives the
-        absolute saved path.
+        view selects one camera. Use "auto", "front", "back", "top", "bottom", "left",
+        "right", "iso", {"azimuth":deg,"elevation":deg} (0 front, 90 right), or
+        {"dir":[x,y,z]} (scene to camera). Optional camera keys are distance in mm
+        (0/null auto-fits), fov in degrees (default 30) and projection ("ortho" or "perspective").
 
-        An unknown view name is an error that lists the valid ones — it never renders some
-        other camera under that label. view="auto" with no target is the planner's best single
-        camera for the whole part.
+        section cuts every requested view. Use "top"/"front"/"right" (XY/XZ/YZ through
+        world origin), {"plane":name,"offset":mm} or {"origin":[x,y,z],"normal":[nx,ny,nz]}.
+        The positive side is ghosted and the cut hatched. Add "flip":true to reverse.
+        The caption includes the plane and section area.
 
-        section: cut the part open on ONE plane instead of letting the planner choose —
-        "top"/"front"/"right" (also XY/XZ/YZ) or {"plane": name, "offset": mm} or
-        {"origin": [x, y, z], "normal": [nx, ny, nz]}, with optional "flip": true. The half on
-        the +normal side is removed and drawn as a ghost outline, the cut face is hatched
-        (top removes the upper half; a datum plane passes through the WORLD ORIGIN unless
-        offset moves it, as in inspect_section). No view = the 4-tile grid, every tile cut
-        on that plane; with a view the single shot is cut on it. The caption names the plane
-        and gives the section area computed on that same plane. A bad plane or normal is an
-        error.
-
-        Result: you see the image. Eval code (tool.render_part()) gets one mapping in details:
-        {"ok": true, "caption": str, "images": [{"path", "mime", "width", "height"}],
-        "saved_path": str (only with save_path)}. All image tools give this shape.
-
-        Check numbers first (verify_battery, measure_*); render when a number is off or a
-        shape needs judging — one call already gives four angles, so do not render after
-        every mutation."""
+        annotate=False suppresses edges, tags and scale. background accepts [r,g,b] or "#rrggbb".
+        display_quality ("draft"/"standard"/"fine") changes the saved document setting.
+        save_path writes a PNG inside the project, relative to its root.
+        Returns [image, caption]. Eval gets {ok, caption, images:[{path,mime,width,height}],
+        saved_path?}."""
         # Validate the destination BEFORE any engine work: a refused path must not cost a
         # render (and must be reported as the argument error it is, not as a render failure).
         save_to = _render_save_target(save_path)

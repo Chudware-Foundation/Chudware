@@ -285,6 +285,20 @@ def test_copy_and_delete_preserve_source(client, workspace, kind):
     assert payload.read_bytes() == b"workspace payload"
 
 
+def test_copying_a_directory_does_not_pull_in_what_its_symlinks_point_at(client, workspace):
+    outside = workspace.parent / "outside-secret.txt"
+    outside.write_text("gateway secret")
+    (workspace / "dir").mkdir()
+    (workspace / "dir" / "link.txt").symlink_to(outside)
+    (workspace / "dir" / "real.txt").write_text("mine")
+
+    response = client.post("/workspace/copy", json={"src": "dir", "dst": "dir2"})
+
+    assert response.status_code == 200, response.text
+    assert (workspace / "dir2" / "real.txt").read_text() == "mine"
+    assert (workspace / "dir2" / "link.txt").is_symlink()
+
+
 def test_copy_directory_requires_recursive(client, workspace):
     (workspace / "dir").mkdir()
     response = client.post("/workspace/copy", json={"src": "dir", "dst": "dir2", "recursive": False})

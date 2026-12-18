@@ -37,6 +37,7 @@ def alive(pid):
     return bool(state) and not state.startswith("Z")
 
 
+@unittest.skipIf(os.name == 'nt', 'run_bounded supervises POSIX process groups')
 class RunBoundedTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

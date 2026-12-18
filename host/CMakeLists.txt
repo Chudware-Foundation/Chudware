@@ -776,6 +776,15 @@ set_target_properties(test_property_manager PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_property_manager COMMAND test_property_manager)
 
+# The idle frame loop's sleep is a pure rule in anim.h.
+add_executable(test_idle_wait tests/test_idle_wait.cpp)
+target_include_directories(test_idle_wait PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${imgui_SOURCE_DIR})
+set_target_properties(test_idle_wait PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_idle_wait COMMAND test_idle_wait)
+
 add_executable(test_command_capability
   tests/test_command_capability.cpp
   src/ui/ribbon_def.cpp)
@@ -1197,6 +1206,18 @@ if(CHUDWARE_ENABLE_WEBVIEW2)
 endif()
 # --- end WebView2 backend ---
 
+# --- Windows title-bar hit-testing: the real WndProc on a window that is never shown ---
+if(WIN32)
+  add_executable(test_win_chrome src/win_chrome.cpp tests/test_win_chrome.cpp)
+  target_include_directories(test_win_chrome PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_win_chrome PRIVATE glfw dwmapi)
+  set_target_properties(test_win_chrome PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME test_win_chrome COMMAND test_win_chrome)
+  set_tests_properties(test_win_chrome PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()
+# --- end title-bar hit-testing ---
+
 add_executable(test_external_open
   tests/test_external_open.cpp
   src/ui/file_dialog.cpp
@@ -1295,6 +1316,21 @@ add_test(NAME test_agent_text
   COMMAND test_agent_text
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end agent-authored text sanitizers ---
+
+# --- layout survives minimizing on Windows (real ImGui context, no window, no GL) ---
+add_executable(test_restored_layout
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  tests/test_restored_layout.cpp)
+target_include_directories(test_restored_layout PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${imgui_SOURCE_DIR})
+set_target_properties(test_restored_layout PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_restored_layout COMMAND test_restored_layout)
+# --- end minimize layout ---
 
 # --- composer prelude usage-ring selection (GL-free, header-only rule) ---
 # Guards the reported "cluttered" prelude row: a windowless lifetime "Total quota" ring used to
@@ -1444,6 +1480,11 @@ set_target_properties(test_sim_topology PROPERTIES
 add_test(NAME test_sim_topology COMMAND test_sim_topology
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+# Windows: the shipped programs use UTF-8 as their code page (applied at the end of this file).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareUtf8Manifest.cmake)
+chudware_add_utf8_manifest_test(test_utf8_manifest
+  Chudware chudware-update-helper chudware-uninstall-helper chudware_cef_helper)
+
 # Label native tests and create suite-specific build targets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)
 chudware_apply_test_suites(host)
@@ -1487,5 +1528,6 @@ add_custom_command(TARGET Chudware POST_BUILD
           "$<TARGET_FILE_DIR:Chudware>/sldprt"
   COMMENT "Copying the native SolidWorks reader next to chudware.exe")
 
+chudware_apply_utf8_manifest()
 
 endif()  # NOT EMSCRIPTEN (native tests + asset copy)

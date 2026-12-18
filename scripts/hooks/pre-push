@@ -1,0 +1,5 @@
+#!/bin/sh
+# Refuses to push commits that are not authored, committed and signed by the gh account
+# this clone is set up for (scripts/git_identity.py).
+. scripts/hooks/find-python.sh
+exec "$PY" scripts/git_identity.py check-push

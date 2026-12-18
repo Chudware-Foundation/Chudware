@@ -99,6 +99,17 @@ _STALL_S = 120.0
 # How long a finished job's row + spool directory are kept so a LATER turn can still
 # collect it. Generous by default: the whole point is surviving turn boundaries.
 _TTL_S = float(os.environ.get("CHUDWARE_SIM_JOB_TTL_S", "86400") or 86400)
+# The spool is bounded well before that: a finished job's bulky artifacts (payload with
+# inline meshes, raw solver result, worker log) are dropped once it is collected and is
+# either older than _FULL_TTL_S or not among the newest _KEEP_FULL finished jobs. What
+# stays is its SUMMARY: the collected reply every later poll returns, small diagnostics,
+# and summary.json. A finished job nobody collected keeps its result until _TTL_S.
+_FULL_TTL_S = float(os.environ.get("CHUDWARE_SIM_JOB_FULL_TTL_S", "21600") or 21600)
+_KEEP_FULL = int(os.environ.get("CHUDWARE_SIM_JOB_KEEP_FULL", "4") or 4)
+SUMMARY = "summary.json"
+#: Spool files a compacted job keeps whatever their size; others only up to _SMALL_BYTES.
+_SUMMARY_KEEP = frozenset({SUMMARY, "collected.json", "collect_evidence.json", "collect.claim"})
+_SMALL_BYTES = 64 * 1024
 
 
 def jobs_dir(*, create: bool = True) -> Path:
@@ -953,16 +964,54 @@ def _validate_start(kind: str, stage: str, payload: dict, meta: Optional[dict]) 
 
 # ---------------------------------------------------------------- start
 
+def _compact(row: sqlite3.Row, d: Path) -> None:
+    """Reduce a finished job's spool directory to its summary (idempotent)."""
+    if (d / SUMMARY).exists() or not d.is_dir():
+        return
+    summary = {"job_id": row["job_id"], "kind": row["kind"], "stage": row["stage"],
+               "state": row["state"], "error": row["error"], "created_at": row["created_at"],
+               "done_at": row["done_at"], "compacted_at": time.time()}
+    try:
+        tmp = d / (SUMMARY + ".tmp")
+        tmp.write_text(json.dumps(summary, allow_nan=False), encoding="utf-8")
+        os.replace(tmp, d / SUMMARY)
+    except (OSError, TypeError, ValueError):
+        return  # without a summary nothing is dropped
+    for entry in list(d.iterdir()):
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            elif entry.name not in _SUMMARY_KEEP and entry.lstat().st_size > _SMALL_BYTES:
+                entry.unlink()
+        except OSError:
+            pass
+
+
 def _prune(conn: sqlite3.Connection) -> None:
-    """Drop rows + spool dirs of TERMINAL jobs older than the TTL. Running jobs never."""
-    cutoff = time.time() - _TTL_S
+    """Bound the spool. Running jobs are never touched.
+
+    TERMINAL jobs older than the TTL lose their row and directory. Collected (or
+    failed/cancelled) jobs that are older than _FULL_TTL_S or beyond the newest
+    _KEEP_FULL finished jobs are compacted to their summary first.
+    """
+    now = time.time()
     rows = conn.execute(
-        "SELECT * FROM jobs WHERE state IN (?,?,?) AND done_at IS NOT NULL "
-        "AND done_at < ? AND owner IS ?",
-        (DONE, FAILED, CANCELLED, cutoff, _owner_text())).fetchall()
-    for r in rows:
-        shutil.rmtree(_directory(r), ignore_errors=True)
-        conn.execute("DELETE FROM jobs WHERE job_id=?", (r["job_id"],))
+        "SELECT * FROM jobs WHERE state IN (?,?,?) AND done_at IS NOT NULL AND owner IS ? "
+        "ORDER BY done_at DESC",
+        (DONE, FAILED, CANCELLED, _owner_text())).fetchall()
+    for rank, r in enumerate(rows):
+        try:
+            d = _directory(r)
+        except KeyError:
+            continue
+        if r["done_at"] < now - _TTL_S:
+            shutil.rmtree(d, ignore_errors=True)
+            conn.execute("DELETE FROM jobs WHERE job_id=?", (r["job_id"],))
+        elif rank >= _KEEP_FULL or r["done_at"] < now - _FULL_TTL_S:
+            # A successful job nobody collected yet keeps its result: it is the answer.
+            if r["state"] != DONE or (d / "collected.json").exists():
+                _compact(r, d)
+
 
 
 def start(kind: str, stage: str, payload: dict, meta: Optional[dict] = None) -> dict:
@@ -1133,6 +1182,8 @@ def _reconcile(row: sqlite3.Row) -> dict:
             _set(job_id, state=CANCELLED, error=error)
             out.update(state=CANCELLED, error=error)
             return out
+        if (d / SUMMARY).exists():
+            return out  # compacted after it was collected: DONE stays DONE
         result = finished.get("result") if finished is not None else None
         if (finished is not None and finished.get("error") is None
                 and isinstance(result, dict) and result.get("ok") is True):
@@ -1169,10 +1220,21 @@ def _reconcile(row: sqlite3.Row) -> dict:
         else:
             state = FAILED
             tail = _log_tail(job_id)
-            if oom_killed:
-                limit = _child_memory.memory_limit_bytes()
-                error = ("the solver ran out of memory and was killed"
-                         + (f" (memory limit {_child_memory.gib(limit)})" if limit else "")
+            limit = _child_memory.memory_limit_bytes()
+            peak = _last_memory_peak(d)
+            # Only the process that started the job can read its exit status. Any other
+            # reader (a restarted worker, another session) still has the solver's last
+            # published resident peak: a solve that died silently while holding most of
+            # the memory limit was, in all likelihood, taken by the out-of-memory killer.
+            near_limit = bool(peak and limit and peak >= _OOM_SUSPECT_FRACTION * limit)
+            if oom_killed or near_limit:
+                error = (("the solver ran out of memory and was killed" if oom_killed else
+                          "the solver was killed without writing a result, most likely "
+                          "for running out of memory")
+                         + (f" (memory limit {_child_memory.gib(limit)}" if limit else "")
+                         + (f"; it held {_child_memory.gib(peak)} when last measured"
+                            if limit and peak else "")
+                         + (")" if limit else "")
                          + ": use a coarser mesh (a larger mesh size), first-order "
                            "elements, or a smaller model")
             else:
@@ -1186,6 +1248,18 @@ def _reconcile(row: sqlite3.Row) -> dict:
 
     out["state"] = RUNNING
     return out
+
+
+#: A silent death with a resident peak at or above this share of the memory limit is
+#: reported as a likely out-of-memory kill. The peak is published in tenths of growth,
+#: so the solver held more than this when it died.
+_OOM_SUSPECT_FRACTION = 0.6
+
+
+def _last_memory_peak(directory: Path) -> Optional[int]:
+    memory = (_read_json(directory / "partial.json") or {}).get("memory")
+    peak = memory.get("rss_peak_bytes") if isinstance(memory, dict) else None
+    return peak if isinstance(peak, int) and peak > 0 else None
 
 
 def _read_json_str(s) -> dict:
@@ -1395,6 +1469,7 @@ def save_collect_evidence(job_id: str, value: dict) -> bool:
 
 def list_jobs(limit: int = 20) -> list:
     with _db() as conn:
+        _prune(conn)
         rows = conn.execute(
             "SELECT * FROM jobs WHERE owner IS ? ORDER BY started_at DESC LIMIT ?",
             (_owner_text(), int(limit))).fetchall()

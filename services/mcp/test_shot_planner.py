@@ -504,6 +504,24 @@ def test_the_default_render_is_one_lettered_grid_listing_the_faces_no_tile_sees(
     assert "OVERLAY FAILED" in caption and "tessellation unavailable" in caption
 
 
+def test_grid_caption_reports_rendered_xray_and_ambiguous_face_ids(monkeypatch):
+    from services.mcp import cad_common as cc
+
+    _install(monkeypatch, _box(), _BOX_BB)
+    plan = sp.plan_shots("doc-box", k=1)
+    plan["model_note"] = "no trained utility weights at /local/weights.npz"
+    monkeypatch.setattr(cc, "_handoff_doc_name", lambda doc: "Frame")
+    monkeypatch.setattr(cc, "_doc_topo_maps", lambda doc: {
+        "face": [{"sid": "Fsame"}, {"sid": "Fsame"}], "face_sid": {"Fsame": 2}})
+    monkeypatch.setattr(cc, "_annotate_render", lambda png, *a, **kw: (png, {
+        "available": True, "emphasis": {"xray": True}, "seen_topos": [], "tags": []}))
+    _, info = sp.render_shot_grid("doc-box", plan)
+    caption = info["caption"]
+    assert "Frame" in caption and "X-RAY" in caption and "exterior view" not in caption
+    assert "Fsame (2 faces)" in caption and "unique match" in caption
+    assert "/local/" not in caption and info["model_note"] == plan["model_note"]
+
+
 @pytest.mark.parametrize("distance", [0, None])
 def test_zero_or_null_camera_distance_autofits(distance):
     direction, options = ct_render._split_view({"azimuth": 270, "elevation": 5,
@@ -627,6 +645,45 @@ def test_sid_chips_clear_the_emphasized_surface_and_anchor_winning_faces(
             assert tag["role"] == "target"
             x0, y0, _x1, _y1 = rectangles[sid]
             assert image.getpixel((x0, y0)) == cc._EMPHASIS_GLOW
+
+
+def test_face_labels_preserve_holes_and_repeat_on_a_crowded_plate(monkeypatch):
+    from PIL import Image, ImageDraw
+    from services.mcp import cad_common as cc
+
+    W, H = 420, 280
+    winners = np.full((H, W), -1, dtype=np.int32)
+    winners[48:232, 50:370] = 0
+    y, x = np.ogrid[:H, :W]
+    for i, cx in enumerate(range(90, 340, 40), 1):
+        winners[(x - cx)**2 + (y - 140)**2 < 12**2] = i
+    faces = [{"sid": f"F{i:06d}"} for i in range(8)]
+    rects = []
+    place = cc._place_label
+
+    def capture(*args, **kwargs):
+        rect = place(*args, **kwargs)
+        if rect:
+            rects.append(rect)
+        return rect
+
+    monkeypatch.setattr(cc, "_place_label", capture)
+
+    def render():
+        image = Image.new("RGB", (W, H))
+        tags = cc._draw_face_tags(
+            ImageDraw.Draw(image), cc._annot_font(13), winners, {"faces": faces},
+            {i+1: i for i in range(8)}, {"face": faces},
+            {"max": 8, "priority": {2: 0}}, W, H, [])
+        return image.tobytes(), tags
+
+    first = render()
+    assert len(first[1]) >= 6
+    assert first[1][0]["sid"] == "F000001"
+    for x0, y0, x1, y1 in rects:
+        patch = winners[y0:y1+1, x0:x1+1]
+        assert np.all(patch == patch[0, 0]) and patch[0, 0] <= 0
+    assert render() == first
 
 
 def test_sid_chip_keepout_includes_its_bottom_and_right_outline_pixels():

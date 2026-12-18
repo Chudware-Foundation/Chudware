@@ -36,6 +36,7 @@ for, and shows the repair-runtime flow. Workers tolerate unknown OPTIONAL params
 | `doc_list` (appended 2026-09-30) | each row also carries `native_source_path` (abs `.step+` or `null`) — the native file a `doc_open(detach_path=true)` session was loaded from (agent `import_part` of a `.step+`). While that session is unedited (`revision == 0`, not dirty) and the file exists, `reproducible_from` lists it, so the same skip/close rules apply. After edits, automatic and bare saves write back to `native_source_path` instead of minting `<project>/<name>.step+`; an explicit save path still wins, and hostd recovery-snapshot sources are never used as that destination |
 | `doc_open` (appended 2026-11-01) | `{path, detach_path: true, recovered: true}` opens a hostd recovery-tier artifact as unsaved work: the session starts `dirty` and carries no `native_source_path` (the artifact is deleted right after), so autosave, the GUI quit prompt and doc-GC retirement keep protecting it until it is saved or discarded |
 | `doc_open` (appended 2026-11-07) | optional `display_quality: "draft"\|"standard"\|"fine"` opens a native session at that display tier (absent = engine default; unknown → `invalid_op`), so a build cache saved at the caller's tier is served warm instead of re-tiered by a follow-up `doc_set_display_quality`. The response carries the session's `display_quality`. `doc_set_display_quality` at the session's current tier keeps its compile and caches |
+| `doc_open` / `import_file` (appended 2026-12-17) | optional `with_exact` (default `true`): `false` omits the `exact` B-rep statistics from the reply, as on `doc_apply_ops` (doc_ops.md §1); the GUI passes `false`. A `.step+` build cache stores `exact` in its saved reply only when the saving build had already computed it, so a warm open that wants `exact` computes it from the hydrated bodies when the file has none |
 | `doc_apply_ops` | doc_ops §1 envelope → ops-response (incl. `owner_map`) |
 | `doc_undo` / `doc_redo` | `{doc_id}` → ops-response |
 | `doc_tree` | `{doc_id}` → `{revision, tree, owner_map}` (no rebuild; uses the last build) |
@@ -613,6 +614,7 @@ against the native and Python implementations on 2026-08-15.
 | `sim_lbm` | `{mask:{nx,ny,nz,solid:[…]}, params:{u_lat?,tau0?,voxel_mm?,dx_m?,dt_s?,rho_air?,backend?}, n_steps, backend?}` → `{ok, nx, ny, nz, ux:[…], uy:[…], uz:[…], rho:[…], cd, drag_n, lift_n, frontal_area_mm2, steps_run, diverged, backend, backend_fallback}`. |
 | `sim_run_flow` | STL form `{stl_path, direction?:[3], speed_mps?, preset?: "coarse"\|"medium"\|"fine"\|"xfine", solver?:"lbm", aoa_deg?, sideslip_deg?, roughness_um?, ref_area_mm2?, fluid?, cells?, n_steps?, progress_path?, job_id?}` → `{ok, drag_n, lift_n, side_n, cd, cl, ld, reynolds, frontal_area_mm2, ref_area_mm2, reynolds_note, diverged, trace:[], cp_min, cp_max, vmax_mps, solver_notes, scalar_fields:[], overlay_pending:true, steps_run, converged, residual, mass_imbalance, voxel_mm, min_feature_mm, min_feature_voxels, grid, warning?}`. Document form `{doc_id, velocity?, aoa?, fluid?, cells?, n_steps?, progress_path?, job_id?}` returns the corresponding force/convergence subset. |
 | `sim_cancel` | `{job_id}` → `{cancelled: bool}` (idempotent; unknown id is `false`). |
+| `engine_trim_idle_caches` | `{}` → `{ok, low_memory}`. Applies the idle component-cache budget (zero under memory pressure) to the component, parsed-source and assembly-mesh caches and returns freed pages to the system. hostd calls it every 15 s; cells refuse it from clients. |
 | `sim_study_list` | `{doc_id}` → `{studies:[…], revision}`. |
 | `sim_study_add` | `{doc_id, study}` → `{studies:[…], revision, study_id}`; the core assigns an id when absent. |
 | `sim_study_edit` | `{doc_id, study_id, study}` → `{studies:[…], revision}`; the addressed id is preserved. |
@@ -3424,6 +3426,12 @@ Hostd-specific registry and recovery behavior does not apply to direct in-proces
   operation degrades to detach. Actual document removals are logged with identity,
   caller, reason, dirty state and preservation outcome. This supersedes the old
   unconditional-discard description, not the direct engine's `doc_close` behavior.
+* Hostd `doc_discard` of a document whose origin is not `gui` and that has no human
+  edits is not held open by other clients' read-only attachments (an app mirror tab)
+  or by the caller's own agent turn: it closes (dirty work retired to recovery first,
+  in a cell too) and those clients receive `doc.closed`. A read-write attachment, an
+  edit hold, another agent turn, a revert to the saved file, or a `gui`-origin
+  document still keeps it open as above.
 
 ### Recovery and daemon identity
 
@@ -4008,3 +4016,54 @@ Worker RPC contract revision 2.14. The wire protocol major remains 2. Additive c
 - A connection whose event backlog is full loses its unwritten `sim.progress` events (a later
   one supersedes each) before it is disconnected for re-sync; any other event that does not
   fit still disconnects it.
+
+## Thermal loaded-area check and explicit element size (append-only, 2026-12-17)
+
+Worker RPC contract revision 2.15. The wire protocol major remains 2. Additive changes.
+
+`doc_face_points` replies carry `cad_area_mm2`, the exact BRep area of the face, beside
+`points`/`tol_mm` (omitted when it is not finite and positive).
+
+`sim_run_thermal` (steady and transient) compares, for every `flux` and `convection` load
+whose faceset carries `cad_area_mm2` (on a terminal faceset, or on every child of a
+compound one), the mesh boundary area the load is integrated over with the CAD area:
+
+- `mesh_quality.load_area`: one entry per checked load, `{load, type, cad_area_mm2,
+  mesh_area_mm2, coverage, load_scale, reliable}`, `coverage = mesh_area_mm2 /
+  cad_area_mm2`.
+- When `|coverage - 1| > 0.02` the flux (W/m²) or film coefficient is multiplied by
+  `load_scale = 1 / coverage`, so q·A and h·A equal the CAD values, and a top-level
+  `warnings` entry names the load (with its selector) and the percentage. Otherwise
+  `load_scale` is 1.
+- When `load_scale > 1.25` or `< 0.8` the entry has `reliable: false`, its warning starts
+  with `UNRELIABLE NEAR` and is placed first in `warnings` (temperatures near that face
+  are unreliable; re-run with a smaller mesh_size_mm), and
+  `mesh_quality.load_area_unreliable` counts such loads (absent when there are none).
+- `coverage < 0.25` or `> 2` is refused (`ok:false`) naming the load and mesh_size_mm.
+- `flux_summary` keeps the REQUESTED `q_w_m2` / `h_w_m2k` and adds `area_scale`.
+
+A faceset without `cad_area_mm2` (inline meshes, hand-built facesets) is not checked and
+is applied as given. `run_fea_thermal` accepts `mesh_size_mm` and `min_size_mm` with the
+`run_fea_static` semantics (study `target_size_mm` / `min_size_mm`; `mesh_size_mm` is
+mutually exclusive with a non-default `mesh_fineness`), and stamps each load faceset with
+its `selector`.
+
+## Unweighed bodies and material appearance (append-only, 2026-12-17)
+
+`eval_mass` accepts `unknown_density: "exclude"`. Without an explicit `density_g_cm3`, a
+body with no material, or a key without a registry density, is then not weighed instead of
+being weighed as 7.85 g/cm^3: its `material` is `{density_g_cm3: null, source: "none",
+key?, unresolved_key?}`, its row has `weighed: false` and null `mass_g`, `inertia`,
+`principal_moments` and `principal_axes`. Totals (`mass_g`, `com`, `inertia`, principal
+values) cover the weighed bodies only, `volume_mm3` still counts every body,
+`weighed_volume_mm3` counts the weighed ones, `mass_complete: false`, and `unweighed` lists
+`{body_id, volume_mm3, key?, component?}`. With no weighed body `mass_g` is null and `com`,
+`inertia` and the principal values are absent. A single-body result keeps its geometric
+`com`. Omitted (or any other value) keeps the 7.85 `default` behaviour. MCP `measure_part`
+always sends `exclude`.
+
+An assembly component whose material keys cannot be paired one-to-one with its solids is
+weighed with its key when all its bodies share one; before, it always fell to the default.
+
+`material_appearance {name}` → `{ok, result: {color, metallic, roughness, family} | null}`
+(doc_ops §40), read scope like the other `material_*` methods.

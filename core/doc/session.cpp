@@ -287,8 +287,9 @@ struct AssemblyDisplay {
     json bodies;
 };
 
-// Byte ranges in asm_display.path. An unchanged component can reuse its exact
-// world-space AICM chunks without re-transforming or re-encoding its mesh.
+// What the last display wrote for one component. A rigidly placed component keeps its
+// local mesh (written once as a prototype and placed per instance); any other keeps the
+// byte range of its world-space chunks in asm_display.path, reused while it is unchanged.
 struct AssemblyDisplayChunk {
     AsmBodyOut body;
     gp_Trsf world;
@@ -6242,9 +6243,43 @@ void op_set_material(json& doc, const json& op) {
                           "set_material: '" + key + "' is not a material in the registry (use a "
                           "registry key or alias, e.g. alu_6061, steel_1018, steel_304_stainless, "
                           "ti_6al4v, brass_c360, abs, pla). For a designation the registry lacks, "
-                          "add identity_only:true to store the name without solve properties; mass "
-                          "then uses the 7.85 g/cm^3 steel default and says so.");
+                          "add identity_only:true to store the name without solve properties; it "
+                          "then has no density, so measure_part leaves its mass unweighed and says so.");
         material = json{{"key", key}};
+    }
+    if (doc.value("schema", std::string()) == "aicad.asm/1") {
+        // An assembly has no material of its own: one stored on the assembly document used to
+        // answer ok while mass, FEA and the look kept each component's source material (a
+        // plain-STEP stand-in stayed 7.85 g/cm^3 steel). A component material is the only
+        // assembly-level identity (doc_ops §40).
+        const std::string id = op.contains("id") && op["id"].is_string()
+                                   ? op["id"].get<std::string>() : std::string();
+        json* target = nullptr;
+        std::vector<std::string> ids;
+        if (doc.contains("components") && doc["components"].is_array())
+            for (json& c : doc["components"]) {
+                const std::string cid = c.value("id", std::string());
+                ids.push_back(cid);
+                if (!id.empty() && cid == id) target = &c;
+            }
+        std::string listed;
+        for (std::size_t i = 0; i < ids.size() && i < 12; ++i)
+            listed += (i ? ", " : "") + ids[i];
+        if (!target)
+            throw OpError("invalid_op",
+                          (id.empty() ? std::string("set_material on an assembly needs id:<component "
+                                                    "id>")
+                                      : "set_material: assembly has no component '" + id + "'") +
+                              ". An assembly has no material of its own; a component material "
+                              "overrides what its source part carries (a plain STEP or mesh "
+                              "carries none). Components: " +
+                              (listed.empty() ? std::string("(none)") : listed) +
+                              ". To change a part's own material, set it in the source part.",
+                          {{"reason", "assembly material needs a component"},
+                           {"components", ids}});
+        if (material.is_null()) target->erase("material");
+        else (*target)["material"] = material;
+        return;
     }
     if (op.contains("id") && !op["id"].is_null()) {
         if (doc.value("schema", std::string()) != "aicad.part/1")
@@ -8804,8 +8839,10 @@ std::map<std::string, Eigen::Vector3d> session_explode_offsets(Session& s) {
     return offsets;
 }
 
-// Tessellate each component (world-placed + optional explode offset) as one AICM body
-// and write the AICM (port of session.py::_write_aicm_assembly). Returns (path, bodies-meta).
+// Write the assembly's AICM: each distinct component mesh once, in its own frame, as a
+// prototype, and one instance record per rigidly placed component (world placement +
+// optional explode offset; contracts/mesh_format.md §6). A scaled or mirrored component is
+// tessellated in place as an ordinary body. Returns (path, bodies-meta).
 // `blob_out` (optional) receives the raw AICM bytes so doc_save can persist them as the
 // assembly's cache.aicm without re-tessellating.
 std::pair<std::string, json> write_aicm_assembly(Session& s,
@@ -8825,7 +8862,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
     }
     json bodies_meta = json::array();
     // Cache only byte ranges into the previous handoff, not a second copy of
-    // every mesh. The complete flat AICM must still be copied for publication.
+    // every mesh.
     struct PreviousMapping {
         chudware::aicm_handoff::Mapping value;
         ~PreviousMapping() { chudware::aicm_handoff::unmap(value); }
@@ -8837,6 +8874,13 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
     std::vector<uint8_t> blob{'A', 'I', 'C', 'M', 1, 0, 0, 0, 0, 0, 0, 0};
     if (previous.value.size > blob.size()) blob.reserve(previous.value.size);
     std::uint32_t chunk_count = 0;
+    auto count_chunks = [&](std::uint32_t n) {
+        if (chunk_count > std::numeric_limits<std::uint32_t>::max() - n)
+            throw OpError("io_error", "too many assembly AICM chunks");
+        chunk_count += n;
+    };
+    // Prototype id of each local mesh already written to `blob`.
+    std::map<const aicm::AicmBody*, std::uint32_t> prototypes;
     std::map<std::string, AssemblyDisplayChunk> next_chunks;
     const std::map<std::string, Eigen::Vector3d> offsets = session_explode_offsets(s);
     const AssemblyResult* ares = s.asm_result.get();
@@ -9097,10 +9141,6 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
             // live on shape_local and must be restored before the outer placement.
             const gp_Trsf t = placed_world_trsf(body, off) *
                               body.shape_local.Location().Transformation();
-            const std::uint32_t body_chunks = body.appearance_regions.empty() ? 4u : 5u;
-            if (chunk_count > std::numeric_limits<std::uint32_t>::max() - body_chunks)
-                throw OpError("io_error", "too many assembly AICM chunks");
-            chunk_count += body_chunks;
             bodies_meta.push_back({{"body_id", body.body_id}, {"name", body.name},
                                    {"color", {body.color[0], body.color[1], body.color[2]}},
                                    {"component", body.component_id},
@@ -9108,20 +9148,9 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                                    {"metallic", body.metallic}, {"roughness", body.roughness}});
             const std::size_t start = blob.size();
             const auto cached = s.asm_display_chunks.find(body.component_id);
-            if (previous.value.data && cached != s.asm_display_chunks.end() &&
-                cached->second.offset <= previous.value.size &&
-                cached->second.size <= previous.value.size - cached->second.offset &&
-                assembly_display_chunk_matches(cached->second, body, t, s.display_quality)) {
-                const uint8_t* first = previous.value.data + cached->second.offset;
-                blob.insert(blob.end(), first, first + cached->second.size);
-                next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
-                    body, t, s.display_quality, start, cached->second.size, cached->second.local_mesh});
-                continue;
-            }
             const bool rigid = std::abs(t.ScaleFactor() - 1.0) < 1e-12 && !t.IsNegative();
-            aicm::AicmBody bt;
-            std::shared_ptr<const aicm::AicmBody> local_mesh;
             if (rigid) {
+                std::shared_ptr<const aicm::AicmBody> local_mesh;
                 if (cached != s.asm_display_chunks.end() &&
                     cached->second.quality == s.display_quality &&
                     cached->second.body.shape_local.IsPartner(body.shape_local) &&
@@ -9131,21 +9160,49 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                     const auto pre = prefetched.find(&body);
                     local_mesh = pre != prefetched.end() ? pre->second : local_mesh_of(body);
                 }
-                bt = *local_mesh;  // COW buffers — O(1) until the transform detaches
-                bt.body_id = static_cast<uint32_t>(body.body_id);
-                bt.name = body.name;
-                bt.color[0] = color[0]; bt.color[1] = color[1]; bt.color[2] = color[2];
-                bt.metallic = body.metallic;
-                bt.roughness = body.roughness;
-                if (t.Form() != gp_Identity) ::geom::transform_body_rigid(bt, t);
-            } else {
-                TopoDS_Shape world = placed_world_shape(body, off);
-                const ::geom::DisplayDeflections d =
-                    ::geom::display_deflections(s.display_quality, world);
-                bt = ::geom::tessellate_body(world, static_cast<uint32_t>(body.body_id),
-                                             body.name, color, d.lin, d.ang,
-                                             body.metallic, body.roughness);
+                const auto proto = prototypes.emplace(
+                    local_mesh.get(), static_cast<std::uint32_t>(prototypes.size() + 1));
+                if (proto.second) {
+                    count_chunks(1);
+                    const std::vector<uint8_t> chunk =
+                        aicm::prototype_chunk(proto.first->second, *local_mesh);
+                    blob.insert(blob.end(), chunk.begin(), chunk.end());
+                }
+                double m[12];
+                for (int row = 0; row < 3; ++row)
+                    for (int col = 0; col < 4; ++col) m[row * 4 + col] = t.Value(row + 1, col + 1);
+                count_chunks(body.appearance_regions.empty() ? 1u : 2u);
+                std::vector<uint8_t> chunk = aicm::instance_chunk(
+                    static_cast<uint32_t>(body.body_id), body.name, color, body.metallic,
+                    body.roughness, proto.first->second, m);
+                blob.insert(blob.end(), chunk.begin(), chunk.end());
+                if (!body.appearance_regions.empty()) {
+                    chunk = aicm::appearance_chunk(static_cast<uint32_t>(body.body_id),
+                                                   body.appearance_regions);
+                    blob.insert(blob.end(), chunk.begin(), chunk.end());
+                }
+                next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
+                    body, t, s.display_quality, 0, 0, std::move(local_mesh)});
+                continue;
             }
+            count_chunks(body.appearance_regions.empty() ? 4u : 5u);
+            if (previous.value.data && cached != s.asm_display_chunks.end() &&
+                cached->second.size &&
+                cached->second.offset <= previous.value.size &&
+                cached->second.size <= previous.value.size - cached->second.offset &&
+                assembly_display_chunk_matches(cached->second, body, t, s.display_quality)) {
+                const uint8_t* first = previous.value.data + cached->second.offset;
+                blob.insert(blob.end(), first, first + cached->second.size);
+                next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
+                    body, t, s.display_quality, start, cached->second.size, nullptr});
+                continue;
+            }
+            TopoDS_Shape world = placed_world_shape(body, off);
+            const ::geom::DisplayDeflections d =
+                ::geom::display_deflections(s.display_quality, world);
+            aicm::AicmBody bt = ::geom::tessellate_body(
+                world, static_cast<uint32_t>(body.body_id), body.name, color, d.lin, d.ang,
+                body.metallic, body.roughness);
             bt.appearance_regions = body.appearance_regions;
             std::vector<aicm::AicmBody> one;
             one.push_back(std::move(bt));
@@ -9153,7 +9210,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
             // The 12-byte header belongs to the assembled stream, not a body.
             blob.insert(blob.end(), encoded.begin() + 12, encoded.end());
             next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
-                body, t, s.display_quality, start, blob.size() - start, std::move(local_mesh)});
+                body, t, s.display_quality, start, blob.size() - start, nullptr});
         }
     }
     for (int i = 0; i < 4; ++i)
@@ -12637,6 +12694,13 @@ static std::string session_bound_path(const std::string& doc_id) {
     return pin->path_index;
 }
 
+void trim_idle_caches() {
+    // Components first: a mesh goes once nothing else holds its shape.
+    trim_component_caches();
+    std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
+    trim_asm_tess_cache();
+}
+
 bool doc_close(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
     // A save-as can rebind the doc between the read and the lock: retry on the new file.
     for (;;) {
@@ -12645,10 +12709,7 @@ bool doc_close(const std::string& doc_id, long expected_revision, long expected_
         if (session_bound_path(doc_id) != bound) continue;
         const bool closed = doc_close_with_path_lock(doc_id, expected_revision, expected_metadata_revision);
         if (closed) {
-            // Components first: a mesh goes once nothing else holds its shape.
-            trim_component_caches();
-            std::lock_guard<std::mutex> lock(s_asm_tess_mtx);
-            trim_asm_tess_cache();
+            trim_idle_caches();
         }
         return closed;
     }
@@ -17159,6 +17220,14 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
     json points = json::array();
     for (const auto& p : pts) points.push_back({p[0], p[1], p[2]});
     json result = json{{"points", points}, {"tol_mm", tol_mm}};
+    // Exact BRep area of the face: a thermal study compares it with the mesh boundary
+    // its flux or film is integrated over (fea_run.cpp, loaded-area check).
+    {
+        GProp_GProps area_props;
+        BRepGProp::SurfaceProperties(face, area_props);
+        const double cad_area = area_props.Mass();
+        if (std::isfinite(cad_area) && cad_area > 0.0) result["cad_area_mm2"] = cad_area;
+    }
     if (!surface_desc.is_null()) {
         result["surface"] = surface_desc;
         // Same tight ON-face threshold as the planar path: the analytic distance replaces
@@ -17246,8 +17315,13 @@ json doc_bbox(const std::string& doc_id) {
 // document_material | component_material | default); mixed densities weight the combined
 // mass, centre of mass and inertia per body. An assembly body also names the component that
 // placed it (`component`: {id, name}), so callers can roll mass up per component.
+//
+// weigh_unknown=false (RPC unknown_density:"exclude") never invents that steel: such a body
+// gets `material.source: "none"`, `weighed: false` and a null mass/inertia; the totals cover
+// only weighed bodies (volume_mm3 still counts all), `mass_complete: false` and `unweighed`
+// lists each body (with its component). mass_g is null when no body could be weighed.
 json doc_eval_mass(const std::string& doc_id, int body_id,
-                   std::optional<double> density_g_cm3) {
+                   std::optional<double> density_g_cm3, bool weigh_unknown) {
     DocLock lk;
     Session& s = require_session(doc_id);
     constexpr double kDefaultDensity = 7.85;
@@ -17266,7 +17340,9 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
     std::map<std::string, std::optional<double>> registry_density;
     auto material_for = [&](const std::string& key, const char* assigned_source) -> json {
         if (density_g_cm3) return json{{"density_g_cm3", *density_g_cm3}, {"source", "explicit"}};
-        if (key.empty()) return json{{"density_g_cm3", kDefaultDensity}, {"source", "default"}};
+        if (key.empty())
+            return weigh_unknown ? json{{"density_g_cm3", kDefaultDensity}, {"source", "default"}}
+                                 : json{{"density_g_cm3", nullptr}, {"source", "none"}};
         auto it = registry_density.find(key);
         if (it == registry_density.end()) {
             const json d = ::chudware::materials::density(key);
@@ -17277,6 +17353,9 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         }
         if (it->second)
             return json{{"density_g_cm3", *it->second}, {"key", key}, {"source", assigned_source}};
+        if (!weigh_unknown)
+            return json{{"density_g_cm3", nullptr}, {"key", key}, {"source", "none"},
+                        {"unresolved_key", true}};
         return json{{"density_g_cm3", kDefaultDensity}, {"key", key}, {"source", "default"},
                     {"unresolved_key", true}};
     };
@@ -17329,7 +17408,12 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
                 for (std::size_t j = 0; j < parts.size(); ++j)
                     add_exploded(parts[j], material_for(keys[j], "component_material"), component);
             } else {
-                add_exploded(world, material_for(keys.size() == 1 ? keys.front() : std::string(),
+                // One shared key weighs the whole component; mixed keys that cannot be paired
+                // with its solids have no single material.
+                const bool shared = !keys.empty() &&
+                    std::all_of(keys.begin(), keys.end(),
+                                [&](const std::string& k) { return k == keys.front(); });
+                add_exploded(world, material_for(shared ? keys.front() : std::string(),
                                                  "component_material"),
                              component);
             }
@@ -17401,7 +17485,23 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         out["inertia_frame"] = "centre of mass (com), axes parallel to the world axes; 3x3 "
                                "row-major [Ixx,Ixy,Ixz,Iyx,Iyy,Iyz,Izx,Izy,Izz]";
     };
-    auto density_of = [](const MassSolid& m) { return m.material.at("density_g_cm3").get<double>(); };
+    // A body whose material has no density (weigh_unknown=false) is not weighed: its density
+    // reads 0 here so it adds volume but no mass, and its result rows carry null mass fields.
+    auto weighed = [](const MassSolid& m) { return m.material.at("density_g_cm3").is_number(); };
+    auto density_of = [&](const MassSolid& m) {
+        return weighed(m) ? m.material.at("density_g_cm3").get<double>() : 0.0;
+    };
+    auto unweigh = [](json& row) {
+        row["weighed"] = false;
+        for (const char* k : {"mass_g", "inertia", "principal_moments", "principal_axes"})
+            if (row.contains(k)) row[k] = nullptr;
+    };
+    auto unweighed_row = [](const MassSolid& m, int id, double volume) {
+        json row = {{"body_id", id}, {"volume_mm3", volume}};
+        if (m.material.contains("key")) row["key"] = m.material["key"];
+        if (!m.component.is_null()) row["component"] = m.component;
+        return row;
+    };
 
     // Single explicit body, OR a genuinely single-solid document: report that one body
     // (legacy shape). body_id and the per-body breakdown both index the EXPLODED solids,
@@ -17422,6 +17522,7 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         if (eval_is_surface_shape(shape, &props, &props_ok)) {
             json sp = eval_surface_props(shape, density_of(*one));
             sp["material"] = one->material;
+            if (!weighed(*one)) unweigh(sp);
             return sp;
         }
         if (!props_ok)
@@ -17431,6 +17532,13 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         stamp_units(out);
         out["material"] = one->material;
         if (!one->component.is_null()) out["component"] = one->component;
+        if (!weighed(*one)) {
+            // com stays: the unit-density centroid is the geometric centre, mass-free.
+            unweigh(out);
+            out["mass_complete"] = false;
+            out["unweighed"] = json::array(
+                {unweighed_row(*one, body_id >= 1 ? body_id : 1, props.Mass())});
+        }
         // Bug J4: VolumeProperties on a non-closed solid returns a meaningless CoM/inertia
         // (the integral over an unbounded volume). Don't report it as if trustworthy — flag it.
         if (!::geom::is_watertight(shape)) {
@@ -17447,8 +17555,10 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
     // `bodies[]` lists each solid. GProp_GProps::Add(props, density) weights each body by its own
     // density, so a mixed-material total gets the true mass-weighted COM + inertia.
     json bodies = json::array();
+    json unweighed = json::array();
     GProp_GProps total;
     double total_volume = 0.0;
+    double all_volume = 0.0;
     bool have_total = false;
     bool any_open = false;  // Bug J4: a non-closed solid taints its own + the assembly total
     bool uniform = true;
@@ -17464,6 +17574,7 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
             entry["surface"] = true;
             json sp = eval_surface_props(shape, rho);
             for (auto it = sp.begin(); it != sp.end(); ++it) entry[it.key()] = it.value();
+            if (!weighed(solids[i])) unweigh(entry);
         } else {
             if (!props_ok) BRepGProp::VolumeProperties(shape, props);
             json pj = props_json(props, rho * 1e-3, props.Mass());
@@ -17474,9 +17585,16 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
                                    "its volume, mass, centre of mass and inertia may be unreliable";
                 any_open = true;
             }
-            total.Add(props, rho * 1e-3);  // grams: mass-weighted COM + inertia
-            total_volume += props.Mass();
-            have_total = true;
+            all_volume += props.Mass();
+            if (weighed(solids[i])) {
+                total.Add(props, rho * 1e-3);  // grams: mass-weighted COM + inertia
+                total_volume += props.Mass();
+                have_total = true;
+            } else {
+                unweigh(entry);
+                unweighed.push_back(unweighed_row(solids[i], static_cast<int>(i + 1),
+                                                  props.Mass()));
+            }
         }
         entry["material"] = solids[i].material;
         if (!solids[i].component.is_null()) entry["component"] = solids[i].component;
@@ -17496,6 +17614,22 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
                                                                 : kDefaultDensity},
                            {"source", "per_body"},
                            {"mixed", true}};
+    }
+    if (!unweighed.empty()) {
+        // Totals cover the weighed bodies only; never a guessed density for the rest.
+        out["volume_mm3"] = all_volume;
+        out["weighed_volume_mm3"] = total_volume;
+        out["mass_complete"] = false;
+        out["unweighed"] = std::move(unweighed);
+        if (!have_total) {
+            out["mass_g"] = nullptr;
+            for (const char* k : {"com", "inertia", "principal_moments", "principal_axes"})
+                out.erase(k);
+        }
+        if (!uniform)
+            out["material"]["density_g_cm3"] =
+                have_total && total_volume > 0.0
+                    ? json(out.value("mass_g", 0.0) / total_volume * 1e3) : json();
     }
     if (any_open)
         out["warning"] = "one or more bodies are not closed solids — the combined total "
@@ -19559,6 +19693,7 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
             std::string si_reason;
             int si_count = 0;
             int si_completed = 0;
+            int si_faces_checked = 0, si_faces_total = 0;
             const int si_units = has_solid ? somap.Extent() : 1;
             std::set<std::string> si_kinds;
             try {
@@ -19583,15 +19718,54 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                         break;
                     }
                     const gp_Trsf& placement = frame.Transformation();
-                    const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                    const TopoDS_Shape checked =
                         placement.ScaleFactor() == 1.0 && !placement.IsNegative()
                             ? constituent.Moved(frame.Inverted())
-                            : constituent,
-                        si_deadline);
+                            : constituent;
+                    const auto record = [&](const ::geom::SelfCheckResult& check) {
+                        for (const ::geom::SelfInterference& pair : check.found) {
+                            TopAbs_ShapeEnum t1 = pair.first, t2 = pair.second;
+                            if (t1 < t2) std::swap(t1, t2);
+                            si_kinds.insert(std::string(si_shape_kind(t1)) + "_" +
+                                            si_shape_kind(t2));
+                            ++si_count;
+                        }
+                    };
+                    // The whole check gets most of what is left of the budget. If it cannot
+                    // finish, the rest goes to checking the faces in batches against the whole
+                    // constituent, so a slow body still reports which of its faces were checked
+                    // and any interference found among them.
+                    const auto si_now = std::chrono::steady_clock::now();
+                    const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                        checked, si_now + (si_deadline - si_now) * 7 / 10);
                     if (check.status == ::geom::SelfCheckStatus::incomplete) {
-                        si_reason = "not checked — the self-intersection check hit its " +
+                        TopTools_IndexedMapOfShape faces;
+                        TopExp::MapShapes(checked, TopAbs_FACE, faces);
+                        const int n = faces.Extent();
+                        const int batch = std::max(1, (n + 7) / 8);
+                        int done = 0;
+                        while (done < n && std::chrono::steady_clock::now() < si_deadline) {
+                            ::geom::FaceFocus focus(static_cast<std::size_t>(n), 0);
+                            for (int f = done; f < std::min(n, done + batch); ++f) focus[f] = 1;
+                            const ::geom::SelfCheckResult part =
+                                ::geom::check_self_intersection(checked, si_deadline, focus);
+                            if (part.status == ::geom::SelfCheckStatus::incomplete ||
+                                part.status == ::geom::SelfCheckStatus::failed)
+                                break;
+                            record(part);
+                            done = std::min(n, done + batch);
+                        }
+                        si_faces_checked += done;
+                        si_faces_total += n;
+                        si_reason = "partly checked — the whole-body self-intersection check "
+                                    "did not finish within the " +
                                     std::to_string(static_cast<int>(SI_BUDGET_S)) +
-                                    " s per-body budget; not every constituent was checked";
+                                    " s per-body budget; " + std::to_string(done) + " of " +
+                                    std::to_string(n) + " faces of constituent " +
+                                    std::to_string(unit) +
+                                    " were checked against the whole constituent" +
+                                    (unit < si_units ? "; later constituents were not checked"
+                                                     : "");
                         break;
                     }
                     if (check.status == ::geom::SelfCheckStatus::failed) {
@@ -19599,23 +19773,17 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                                     si_one_line(check.error);
                         break;
                     }
-                    for (const ::geom::SelfInterference& pair : check.found) {
-                        TopAbs_ShapeEnum t1 = pair.first, t2 = pair.second;
-                        if (t1 < t2) std::swap(t1, t2);
-                        si_kinds.insert(std::string(si_shape_kind(t1)) + "_" +
-                                        si_shape_kind(t2));
-                        ++si_count;
-                    }
+                    record(check);
                     ++si_completed;
                 }
                 si_checked = si_completed == si_units;
-                si_self_intersecting = si_count > 0;
             } catch (const Standard_Failure& f) {
                 const char* m = f.GetMessageString();
                 si_reason = std::string("not checked — BOPAlgo_CheckerSI raised on this "
                                         "body: ") +
                             (m && *m ? m : f.DynamicType()->Name());
             }
+            si_self_intersecting = si_count > 0;
             const double si_ms = std::chrono::duration<double, std::milli>(
                                      std::chrono::steady_clock::now() - si_t0).count();
             if (si_checked) {
@@ -19627,10 +19795,23 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
                                               {"kinds", std::move(kinds)},
                                               {"elapsed_ms", std::round(si_ms * 10.0) / 10.0}};
             } else {
+                // An interference found by a partial check is real; finding none proves
+                // nothing about the faces that were not checked.
                 b["self_intersection"] = json{{"checked", false},
-                                              {"self_intersecting", nullptr},
+                                              {"self_intersecting", si_self_intersecting
+                                                                        ? json(true)
+                                                                        : json(nullptr)},
                                               {"reason", si_reason},
                                               {"elapsed_ms", std::round(si_ms * 10.0) / 10.0}};
+                if (si_faces_total > 0) {
+                    json kinds = json::array();
+                    for (const std::string& k : si_kinds) kinds.push_back(k);
+                    b["self_intersection"]["partial"] =
+                        json{{"faces_checked", si_faces_checked},
+                             {"faces", si_faces_total},
+                             {"interference_count", si_count},
+                             {"kinds", std::move(kinds)}};
+                }
             }
             b["self_intersection"]["scope"] = has_solid ? "within_each_solid" : "surface_body";
             b["self_intersection"]["constituents_checked"] = si_completed;
@@ -19640,10 +19821,10 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
         const bool watertight =
             somap.Extent() >= 1 && free_sids.empty() && nm_sids.empty();
         // A self-intersecting body is NOT sound: it will mesh, boolean and export wrong.
-        // A check that did not run cannot make a body unsound — that stays in not_checked.
+        // A check that did not run cannot make a body unsound — that stays in not_checked —
+        // but an interference that a partial check did find is real.
         const bool sound = watertight && vol > 1e-9 && brep_checked && brep_valid &&
-                           (!orient_checked || orient_ok) &&
-                           !(si_checked && si_self_intersecting);
+                           (!orient_checked || orient_ok) && !si_self_intersecting;
         b["watertight"] = watertight;
         b["is_watertight"] = watertight;  // trimesh spelling — the one models actually write
         b["sound"] = sound;
@@ -24116,6 +24297,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // them. Copied verbatim (arrays of 1-based ordinals or body-name strings) so a later
     // edit_feature on the same params re-filters on the next recompute — the filter lives
     // in the compiler, not here.
+    const bool with_exact = !body_select.is_object() || body_select.value("with_exact", true);
     auto apply_body_select = [&body_select](json& params) {
         if (!body_select.is_object()) return;
         for (const char* key : {"keep_bodies", "exclude_bodies"}) {
@@ -24128,7 +24310,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // extension save_part writes). Route BEFORE taking the lock (doc_open locks g_mtx).
     if (fmt.empty() && is_stepplus_path(path)) {
         if (into.empty())
-            return doc_open(path, as_solid);
+            return doc_open(path, as_solid, false, false, false, {}, nullptr, {}, with_exact);
         // Import a native .step+ INTO an existing doc for assembly (Issue 2). Native is the
         // recommended save format, yet it used to be the one format you couldn't assemble from
         // (the caller had to re-export every part to plain STEP/BREP first). We open the
@@ -24173,7 +24355,8 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
             {"op", "add_feature"},
             {"feature", {{"type", "import"}, {"name", fname}, {"params", params},
                          {"refs", json::object()}}}}});
-        json resp = apply_ops_locked(s, -1, ops, /*coalesce=*/false);
+        json resp = apply_ops_locked(s, -1, ops, /*coalesce=*/false, /*with_tess=*/true,
+                                     /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
         resp["doc_id"] = s.doc_id;
         return resp;
     }
@@ -24210,7 +24393,8 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         ops.push_back(json{{"op", "add_feature"},
             {"feature", {{"type", "scad"}, {"name", name}, {"params", std::move(params)},
                          {"refs", json::object()}}}});
-        json resp = apply_ops_locked(target, -1, ops, false);
+        json resp = apply_ops_locked(target, -1, ops, false, /*with_tess=*/true,
+                                     /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
         if (resp.contains("rejected_tree")) {
             std::string message = "SCAD import failed";
             const json rebuild = resp.value("rebuild", json::object());
@@ -24322,7 +24506,8 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         {"op", "add_feature"},
         {"feature", {{"type", "import"}, {"name", fname}, {"params", params}, {"refs", json::object()}}}}});
 
-    json resp = apply_ops_locked(*s, -1, ops, /*coalesce=*/false);
+    json resp = apply_ops_locked(*s, -1, ops, /*coalesce=*/false, /*with_tess=*/true,
+                                 /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
     resp["doc_id"] = s->doc_id;
     if (f == "step") {
         json stale = stale_step_export(import_path_);
@@ -24616,7 +24801,11 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                                             : stepplus_doc_hash(s.doc);
             std::size_t budget = 0;
             if (cr.ok && failed.empty() && !cr.aicm.empty()) {
-                json cached = ops_response(s, cr, json::object(), /*with_tess=*/true);
+                // The saved reply keeps `exact` only when this compile already has it: the
+                // integration is 0.5-1 s on a large part and a GUI build never asks for it.
+                // A warm open that wants it computes it from the hydrated session.
+                json cached = ops_response(s, cr, json::object(), /*with_tess=*/true, nullptr,
+                                           /*with_exact=*/!cr.exact_stats.is_null());
                 if (cached.contains("tess") && cached["tess"].is_object()) {
                     cached["tess"].erase("aicm_path");  // machine/temp-specific
                     cached["tess"].erase("mesh_error");
@@ -24729,11 +24918,12 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 cache_diag["skipped_reason"] = "component_failed";
                 cache_diag["failed_components"] = failed;
             } else {
-                // geometry.step for an assembly is the FLATTENED placed set: each component
-                // body in world coordinates, exactly as gather_export_shapes feeds every
-                // other writer (an assembly doc has no features of its own).
-                std::string geometry_step =
-                    stepplus_geometry_step_bytes(gather_export_shapes(s, nullptr, refresh_assembly));
+                // geometry.step for an assembly is the placed set: each component body in
+                // world coordinates, exactly as gather_export_shapes feeds every other
+                // writer (an assembly doc has no features of its own). A body placed more
+                // than once is written once and placed per occurrence.
+                std::string geometry_step = stepplus_geometry_step_bytes(
+                    gather_export_shapes(s, nullptr, refresh_assembly), /*share_placed=*/true);
                 if (!geometry_step.empty())
                     s.extra_entries["geometry.step"] = std::move(geometry_step);
                 std::vector<uint8_t> blob;
@@ -24750,7 +24940,10 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                {"doc_hash", persisted_doc_hash ? *persisted_doc_hash
                                                                : stepplus_doc_hash(saved_doc)},
                                {"solved", true},
-                               {"assembly_appearance", 1},
+                               // 2: cache.aicm places shared part meshes with PROT/INST
+                               // (contracts/mesh_format.md §6). An engine that only knows
+                               // 1 rebuilds instead of showing a display without them.
+                               {"assembly_appearance", 2},
                                {"display_quality",
                                 ::geom::display_quality_name(s.display_quality)},
                                {"components", rebase_assembly_fingerprints(
@@ -25513,7 +25706,8 @@ struct PartCacheOpen {
 };
 
 static PartCacheOpen open_part_from_caches(Session& s,
-                                           const std::map<std::string, std::string>& skipped) {
+                                           const std::map<std::string, std::string>& skipped,
+                                           bool with_exact) {
     PartCacheOpen out;
     auto entry = [&](const char* name) -> const std::string* {
         auto it = s.extra_entries.find(name);
@@ -25686,6 +25880,17 @@ static PartCacheOpen open_part_from_caches(Session& s,
                 out.diag["last_good_error"] = e.what();
             }
         }
+        // The saved reply carries `exact` only if the saving build computed it (see
+        // persist_build_state); a caller that wants it gets it from the hydrated bodies.
+        if (!with_exact) {
+            out.resp.erase("exact");
+        } else if (!out.resp.contains("exact") && s.compiled && s.compiled->ok) {
+            try {
+                out.resp["exact"] = exact_geometry_stats(*s.compiled);
+            } catch (const std::exception& e) {
+                out.diag["exact_error"] = e.what();
+            }
+        }
         out.diag["features_executed"] = 0;
     } else {
         out.miss_reason = miss;
@@ -25697,7 +25902,8 @@ static PartCacheOpen open_part_from_caches(Session& s,
                 auto c = hydrate_from_display_cache(s, header["response"], *cb,
                                                     ca ? *ca : std::string(),
                                                     /*retessellate=*/true);
-                out.resp = ops_response(s, *c, json::object(), /*with_tess=*/true);
+                out.resp = ops_response(s, *c, json::object(), /*with_tess=*/true, nullptr,
+                                        with_exact);
                 s.compiled = std::move(c);
                 s.compiled_rev = s.revision;
                 s.compiled_partial = true;
@@ -25747,7 +25953,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
             }
             const bool succeeded = r.ok;
             out.resp = warm_and_respond(s, std::move(r), json::object(),
-                                        /*with_tess=*/true, /*restoring_cache=*/true);
+                                        /*with_tess=*/true, /*restoring_cache=*/true, with_exact);
             out.warm = succeeded && executed == 0;
             out.diag["features_executed"] = executed;
         }
@@ -26269,14 +26475,15 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                           bool reuse_open, bool for_reload,
                           std::optional<::geom::DisplayQuality> display_quality = std::nullopt,
                           const std::string& recovery_original_path = {},
-                          const json& recovery_base_stamp = nullptr) {
+                          const json& recovery_base_stamp = nullptr,
+                          bool with_exact = true) {
     // Manual File>Open / File>Import of a NON-native file (.step/.stp/.iges/.brep/.stl/
     // .obj/.ply/.gltf/.glb/.3mf/.3dm/.sldprt/…) is NOT a .step+ container — importing it
     // as a fresh part doc is what the user expects (and is why "open a non-.step+ part"
     // previously did nothing: the zip reader rejected it and nothing fell back). Route it
     // through the import lane, which mints a new part doc with the file's geometry baked in.
     if (!path.empty() && !is_stepplus_path(path))
-        return doc_import_file(path, "", as_solid, "");
+        return doc_import_file(path, "", as_solid, "", json{{"with_exact", with_exact}});
     // Held for the whole open (rebuild + write-back included) but only against this file:
     // opening, closing or saving any other document proceeds in parallel.
     PathLocks paths({path, recovered && detach_path ? recovery_original_path : std::string()});
@@ -26439,7 +26646,8 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                     !header["response"].is_object())
                     miss_reason = "decode_error";
                 else if (!stepplus_cache_engine_matches(header.value("engine", std::string())) ||
-                         header.value("assembly_appearance", 0) != 1)
+                         (header.value("assembly_appearance", 0) != 1 &&
+                          header.value("assembly_appearance", 0) != 2))
                     miss_reason = "engine_key";
                 else if (header.value("doc_hash", std::string()) != persisted_assembly_hash)
                     miss_reason = "doc_hash";
@@ -26492,7 +26700,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
         // the session its compile (checkpoints / solved bodies), so neither the open nor the
         // first activate/pick/measure/save runs the feature tree, and the first edit executes
         // only the edited tail (document.json stays authoritative: every entry is keyed).
-        PartCacheOpen po = open_part_from_caches(stored, loaded.skipped);
+        PartCacheOpen po = open_part_from_caches(stored, loaded.skipped, with_exact);
         resp = std::move(po.resp);
         cache_hit = po.hit;
         warm = po.warm;
@@ -26617,7 +26825,8 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
 
 json doc_open(const std::string& path, bool as_solid, bool detach_path, bool recovered,
               bool reuse_open, const std::string& recovery_original_path,
-              const json& recovery_base_stamp, const std::string& display_quality) {
+              const json& recovery_base_stamp, const std::string& display_quality,
+              bool with_exact) {
     std::optional<::geom::DisplayQuality> quality;
     if (!display_quality.empty()) {
         ::geom::DisplayQuality q = ::geom::DisplayQuality::Fine;
@@ -26629,7 +26838,7 @@ json doc_open(const std::string& path, bool as_solid, bool detach_path, bool rec
         quality = q;
     }
     return doc_open_impl(path, as_solid, detach_path, recovered, reuse_open, false,
-                         quality, recovery_original_path, recovery_base_stamp);
+                         quality, recovery_original_path, recovery_base_stamp, with_exact);
 }
 
 json doc_reload(const std::string& doc_id, long expected_revision, long expected_metadata_revision) {
@@ -27495,12 +27704,40 @@ bool sketch_auto_coincident_enabled(const json& doc) {
 // Entity id of a handle ("L4.p2" -> "L4"; bare "P3" -> "P3").
 std::string handle_eid(const std::string& h) { return h.substr(0, h.find('.')); }
 
-// Existing point links, normalized to the handles used by entity_endpoints.
+// Existing point links, normalized to the handles used by entity_endpoints, grouped
+// transitively: two handles already joined through a chain (both arc centers coincident
+// to the origin, say) are linked. Pairwise-only checking re-added a redundant
+// center-to-center coincident on every edit of a concentric profile, and deleting it
+// only brought it back under a new id (live 2026-12-17, prop guard BridgeProfile).
 // Concentricity of bare round entities links their centers, not their arc ends.
-std::unordered_set<std::string> coincident_pair_set(const json& constraints,
-                                                     const json& solved_coords) {
-    std::unordered_set<std::string> linked;
-    if (!constraints.is_array()) return linked;
+struct CoincidentGroups {
+    std::unordered_map<std::string, std::string> parent;
+    std::string find(const std::string& h) {
+        auto it = parent.find(h);
+        if (it == parent.end()) return h;
+        std::string root = h;
+        while (true) {
+            auto next = parent.find(root);
+            if (next == parent.end() || next->second == root) break;
+            root = next->second;
+        }
+        for (std::string at = h; at != root;) {  // path compression
+            std::string next = parent[at];
+            parent[at] = root;
+            at = next;
+        }
+        return root;
+    }
+    void join(const std::string& a, const std::string& b) {
+        const std::string ra = find(a), rb = find(b);
+        if (ra != rb) parent[ra] = rb;
+    }
+    bool linked(const std::string& a, const std::string& b) { return find(a) == find(b); }
+};
+
+CoincidentGroups coincident_groups(const json& constraints, const json& solved_coords) {
+    CoincidentGroups groups;
+    if (!constraints.is_array()) return groups;
     auto handle = [&](const std::string& ref) {
         if (ref.find('.') != std::string::npos || !solved_coords.contains(ref)) return ref;
         const std::string type = solved_coords[ref].value("type", std::string());
@@ -27516,12 +27753,9 @@ std::unordered_set<std::string> coincident_pair_set(const json& constraints,
         std::vector<std::string> hs;
         for (const json& r : c["refs"])
             if (r.is_string()) hs.push_back(handle(r.get<std::string>()));
-        for (size_t a = 0; a < hs.size(); ++a)
-            for (size_t b = a + 1; b < hs.size(); ++b)
-                linked.insert(hs[a] < hs[b] ? hs[a] + '\x1f' + hs[b]
-                                            : hs[b] + '\x1f' + hs[a]);
+        for (size_t a = 1; a < hs.size(); ++a) groups.join(hs[0], hs[a]);
     }
-    return linked;
+    return groups;
 }
 
 // Proximity scan: pairs of coincidence-eligible endpoints within tol_mm that are NOT
@@ -27538,7 +27772,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
                           const std::unordered_set<std::string>& touched_eids = {}) {
     std::vector<chudware::sketch::Endpoint> eps =
         chudware::sketch::entity_endpoints(solved_coords);
-    const std::unordered_set<std::string> linked = coincident_pair_set(constraints, solved_coords);
+    CoincidentGroups linked = coincident_groups(constraints, solved_coords);
     const bool scope = !touched_eids.empty();
     struct Cand { int i, j; double gap; };
     std::vector<Cand> cands;
@@ -27553,7 +27787,7 @@ json coincident_proposals(const json& solved_coords, const json& constraints,
             if (gap > tol_mm) continue;
             const std::string& ha = eps[i].handle;
             const std::string& hb = eps[j].handle;
-            if (linked.count(ha < hb ? ha + '\x1f' + hb : hb + '\x1f' + ha)) continue;
+            if (linked.linked(ha, hb)) continue;
             cands.push_back({(int)i, (int)j, gap});
         }
     std::sort(cands.begin(), cands.end(),

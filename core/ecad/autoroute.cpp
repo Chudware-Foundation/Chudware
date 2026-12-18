@@ -44,6 +44,7 @@ constexpr int MAX_MEANDER_TEETH = 200;
 constexpr double DEFAULT_TIME_BUDGET_S = 60.0;
 constexpr double DEFAULT_POWER_WIDTH = 0.4;
 constexpr int STITCH_ROUNDS = 3;
+constexpr double MIN_FINE_PITCH = 0.08;  // the fine pass stops halving below this
 constexpr int STALE_ROUNDS = 5;  // negotiation rounds without a better legal state before stopping
 
 // Floor applied on top of net-class / rules clearance (opts min_clearance /
@@ -116,12 +117,6 @@ double seg_seg_dist(const Point& a, const Point& b, const Point& c, const Point&
                     std::min(point_seg_dist(c, a, b), point_seg_dist(d, a, b)));
 }
 
-double point_box_dist(const Point& p, double cx, double cy, double hx, double hy) {
-    double dx = std::max(std::abs(p.first - cx) - hx, 0.0);
-    double dy = std::max(std::abs(p.second - cy) - hy, 0.0);
-    return std::hypot(dx, dy);
-}
-
 int n_cu_of(const json& board) {
     int n = 2;
     if (board.contains("stackup") && board["stackup"].is_object() &&
@@ -171,14 +166,14 @@ std::pair<double, double> via_dims(const json& board, const json& net) {
     return {dia, drill};
 }
 
+// The net class's clearance over the board's, which is a floor under every class as in KiCad.
 double clearance_of(const json& board, const json& net) {
     json nc = net_class(board, net);
-    double base = 0.2;
-    if (nc.contains("clearance"))
-        base = getf(nc["clearance"]);
-    else if (board.contains("rules") && board["rules"].is_object() &&
-             board["rules"].contains("clearance"))
-        base = getf(board["rules"]["clearance"], 0.2);
+    const bool board_rule = board.contains("rules") && board["rules"].is_object() &&
+                            board["rules"].contains("clearance");
+    const double board_clearance = board_rule ? getf(board["rules"]["clearance"], 0.2) : 0.0;
+    double base = board_rule ? board_clearance : 0.2;
+    if (nc.contains("clearance")) base = std::max(getf(nc["clearance"]), board_clearance);
     return std::max(base, g_clearance_floor);
 }
 
@@ -266,9 +261,8 @@ double shape_dist(const Shape& sh, const Point& p) {
             return std::max(dist(sh.center, p) - sh.margin, 0.0);
         case 's':
             return std::max(point_seg_dist(p, sh.p1, sh.p2) - sh.margin, 0.0);
-        default:  // a pad box: its axis-aligned extent
-            return point_box_dist(p, sh.center.first, sh.center.second, sh.half.first,
-                                  sh.half.second);
+        default:  // a pad polygon
+            return point_shape_distance(sh, p);
     }
 }
 
@@ -299,16 +293,14 @@ double segment_shape_dist(const Shape& sh, const Point& a, const Point& b) {
             return std::max(point_seg_dist(sh.center, a, b) - sh.margin, 0.0);
         case 's':
             return std::max(seg_seg_dist(a, b, sh.p1, sh.p2) - sh.margin, 0.0);
-        default: {
-            const double cx = sh.center.first, cy = sh.center.second;
-            const double hx = sh.half.first, hy = sh.half.second;
-            const Point c[4] = {{cx - hx, cy - hy}, {cx + hx, cy - hy}, {cx + hx, cy + hy},
-                                {cx - hx, cy + hy}};
-            double d = std::min(point_box_dist(a, cx, cy, hx, hy), point_box_dist(b, cx, cy, hx, hy));
+        default: {  // a convex pad polygon grown by its margin
+            double d = std::min(point_shape_distance(sh, a), point_shape_distance(sh, b));
             if (d <= 0.0) return 0.0;
-            for (int i = 0; i < 4; ++i) {
-                if (segs_intersect(a, b, c[i], c[(i + 1) % 4])) return 0.0;
-                d = std::min(d, point_seg_dist(c[i], a, b));
+            const size_t n = sh.poly.size();
+            for (size_t i = 0; i < n; ++i) {
+                const Point& c = sh.poly[i];
+                if (n > 1 && segs_intersect(a, b, c, sh.poly[(i + 1) % n])) return 0.0;
+                d = std::min(d, std::max(point_seg_dist(c, a, b) - sh.margin, 0.0));
             }
             return d;
         }
@@ -417,11 +409,13 @@ struct Grid {
     std::vector<std::vector<Shape>> static_by_layer;
     std::vector<char> outline_mask;  // inside the outline, edge clearance kept
     std::vector<float> edge_dist;     // distance of each cell from the board edge
+    std::vector<Keepout> keepouts;    // KiCad rule areas
     // board copper coverage counts per (halo, net clearance), see build_blocked()
     mutable std::map<std::pair<long, long>, std::vector<std::vector<uint16_t>>> static_counts;
 
     Grid(const json& b, Rules& r, double p) : board(b), rules(r), pitch(p) {
         layers = copper_layer_ids(board);
+        keepouts = keepout_areas(board);
         auto [a, c, e, f] = board_bbox(board);
         minx = a;
         miny = c;
@@ -570,7 +564,7 @@ struct Grid {
     // clearance + `halo`), plus the outline. The board copper does not change during a run,
     // so how many shapes cover each cell is counted once per halo and net clearance; a net
     // then only takes its own pads back out.
-    Layers build_blocked(const json& net, double halo) const {
+    Layers build_blocked(const json& net, double halo, bool via) const {
         const std::pair<long, long> key{std::lround(halo * 1e6),
                                         std::lround(clearance_of_net(net) * 1e6)};
         auto it = static_counts.find(key);
@@ -600,7 +594,46 @@ struct Grid {
                          base[i] > (own.empty() ? 0 : own[i]);
             blocked.push_back(std::move(row));
         }
+        mark_keepouts(blocked, std::max(0.0, halo - clearance_of_net(net)), via);
         return blocked;
+    }
+
+    // Block the cells where copper of this radius would reach into a rule area that does not
+    // allow tracks (or vias).
+    void mark_keepouts(Layers& blocked, double radius, bool via) const {
+        for (const Keepout& area : keepouts) {
+            if (!(via ? area.vias : area.tracks) || area.polygon.empty()) continue;
+            double x0 = std::numeric_limits<double>::infinity(), y0 = x0, x1 = -x0, y1 = -x0;
+            for (const auto& [x, y] : area.polygon) {
+                x0 = std::min(x0, x);
+                y0 = std::min(y0, y);
+                x1 = std::max(x1, x);
+                y1 = std::max(y1, y);
+            }
+            const int ix0 = std::max(0, (int)std::floor((x0 - radius - minx) / pitch));
+            const int ix1 = std::min(nx - 1, (int)std::ceil((x1 + radius - minx) / pitch));
+            const int iy0 = std::max(0, (int)std::floor((y0 - radius - miny) / pitch));
+            const int iy1 = std::min(ny - 1, (int)std::ceil((y1 + radius - miny) / pitch));
+            for (size_t li = 0; li < layers.size(); ++li) {
+                if (!area.layers.count(layers[li])) continue;
+                for (int iy = iy0; iy <= iy1; ++iy)
+                    for (int ix = ix0; ix <= ix1; ++ix) {
+                        char& cell = blocked[li][idx(ix, iy)];
+                        if (!cell && point_keepout_distance(cell_xy(ix, iy), area) <= radius)
+                            cell = 1;
+                    }
+            }
+        }
+    }
+
+    // Whether a track of this half-width at `p` on `layer` stays out of every rule area that
+    // does not allow tracks.
+    bool clear_of_keepouts(const Point& p, const std::string& layer, double radius) const {
+        for (const Keepout& area : keepouts)
+            if (area.tracks && area.layers.count(layer) &&
+                point_keepout_distance(p, area) <= radius)
+                return false;
+        return true;
     }
 };
 
@@ -1118,9 +1151,10 @@ struct Ctx {
 
     // Blocked maps for `net`: board copper always; routed copper of other nets unless
     // `soft_routed`, in which case it is priced by soft_costs() instead.
-    void blocked_for(const std::string& net, double halo_v, bool soft_routed, Layers& out) {
+    void blocked_for(const std::string& net, double halo_v, bool soft_routed, Layers& out,
+                     bool via = false) {
         const json jn(net);
-        out = grid.build_blocked(jn, halo_v);
+        out = grid.build_blocked(jn, halo_v, via);
         if (soft_routed) return;
         for (const auto& [other, c] : reg.nets) {
             if (other == net) continue;
@@ -1261,7 +1295,7 @@ NetMaps net_maps(Ctx& ctx, const std::string& net, const RouteOpts& ro) {
     m.halo = rule.clearance + ro.width / 2.0;
     const double via_halo = rule.clearance + rule.via_dia / 2.0;
     ctx.blocked_for(net, m.halo, ro.soft, m.blocked);
-    ctx.blocked_for(net, via_halo, ro.soft, m.via_blocked);
+    ctx.blocked_for(net, via_halo, ro.soft, m.via_blocked, true);
     ctx.mark_own_holes(net, m.via_blocked);
     if (ro.soft) {
         m.soft = ctx.soft_costs(net, m.halo, ro.pres);
@@ -1619,6 +1653,7 @@ bool poly_clear_of_others(Ctx& ctx, const std::vector<Point>& poly, const std::s
         samples.push_back({(poly[i].first + poly[i + 1].first) / 2.0,
                            (poly[i].second + poly[i + 1].second) / 2.0});
     for (const auto& p : samples) {
+        if (!grid.clear_of_keepouts(p, layer, halo - grid.clearance_of_net(jn))) return false;
         auto [ix, iy] = grid.nearest_cell(p);
         if (!grid.outline_mask[grid.idx(ix, iy)]) {
             if (!poly.empty() && p != poly.front() && p != poly.back()) return false;
@@ -1831,7 +1866,9 @@ json route_diff_pair_into(Ctx& ctx, const std::vector<Air>& airwires, const std:
         }
     }
     if (!have_gn) {
-        stats["length_p"] = round4(polyline_length(poly_p));
+        // half a pair is not a pair: both nets go back to be routed one by one
+        ctx.reg.pop(net_p);
+        used.erase(ip);
         return stats;
     }
     used.insert(in);
@@ -2093,12 +2130,14 @@ double static_gap(const Shape& a, const Shape& b) {
     if (a.kind == "circle" && b.kind == "circle") return std::max(0.0, copper_gap(a, b));
     if (a.kind == "circle") return std::max(0.0, shape_dist(b, a.center) - a.margin);
     if (b.kind == "circle") return std::max(0.0, shape_dist(a, b.center) - b.margin);
-    double ax0, ay0, ax1, ay1, bx0, by0, bx1, by1;
-    shape_bbox(a, ax0, ay0, ax1, ay1);
-    shape_bbox(b, bx0, by0, bx1, by1);
-    const double dx = std::max({0.0, bx0 - ax1, ax0 - bx1});
-    const double dy = std::max({0.0, by0 - ay1, ay0 - by1});
-    return std::hypot(dx, dy);
+    if (a.poly.empty() || b.poly.empty()) return 0.0;
+    // two convex pad polygons: one inside the other, or the nearest edge of b
+    if (shape_dist(a, b.poly.front()) <= 0.0 || shape_dist(b, a.poly.front()) <= 0.0) return 0.0;
+    double d = std::numeric_limits<double>::infinity();
+    const size_t n = b.poly.size();
+    for (size_t i = 0; i < n; ++i)
+        d = std::min(d, segment_shape_dist(a, b.poly[i], b.poly[(i + 1) % n]) - b.margin);
+    return std::max(0.0, d);
 }
 
 // Nets with a pad closer to another net's copper than their clearance allows, with a reason
@@ -2220,7 +2259,13 @@ json autoroute(const json& board, const json& opts_in) {
         return out;
     }
     std::vector<Air> airwires;
-    for (const auto& a : airwires_j) airwires.push_back(air_of(a));
+    std::set<std::string> only;  // internal: the fine pass routes just these nets
+    if (opts.contains("only_nets") && opts["only_nets"].is_array())
+        for (const auto& n : opts["only_nets"])
+            if (n.is_string()) only.insert(n.get<std::string>());
+    for (const auto& a : airwires_j)
+        if (only.empty() || only.count(a["net"].get<std::string>())) airwires.push_back(air_of(a));
+    if (airwires.empty()) return out;
 
     Rules rules(board);
     Grid grid(board, rules, grid_pitch(board, opts));
@@ -2231,8 +2276,9 @@ json autoroute(const json& board, const json& opts_in) {
 
     Ctx ctx(board, rules, grid, opts.contains("via_cost") ? getf(opts["via_cost"]) : VIA_COST,
             opts.contains("bend_cost") ? getf(opts["bend_cost"]) : BEND_COST);
-    ctx.dl.set(opts.contains("time_budget_s") ? getf(opts["time_budget_s"])
-                                              : DEFAULT_TIME_BUDGET_S);
+    const double budget_s =
+        opts.contains("time_budget_s") ? getf(opts["time_budget_s"]) : DEFAULT_TIME_BUDGET_S;
+    ctx.dl.set(budget_s);
     const int ripup_passes = std::max(
         0, opts.contains("ripup_passes") ? (int)getf(opts["ripup_passes"]) : DEFAULT_RIPUP_PASSES);
     const double power_width =
@@ -2372,51 +2418,60 @@ json autoroute(const json& board, const json& opts_in) {
     }
     // 3b) targeted rip-up: for each net still open, rip the nets in the way it would take
     // if it could push through, route it, then reroute them. A change is kept only when it
-    // leaves fewer connections open.
-    for (int pass = 0; pass < ripup_passes && !failed.empty() && !ctx.dl.expired(); ++pass) {
-        bool improved = false;
-        std::vector<std::string> open_nets;
-        for (const auto& [net, f] : failed)
-            if (!fixed.count(net)) open_nets.push_back(net);
-        for (const auto& net : open_nets) {
-            if (ctx.dl.expired()) break;
-            if (!failed.count(net)) continue;
-            const size_t before = unrouted(failed);
-            Registry saved = ctx.reg;
-            auto saved_failed = failed;
-            ctx.reg.pop(net);
-            route_net_best(ctx, net, all_by_net[net], power_width, true, 20.0);
-            auto victims = conflicting_nets(ctx, net);
-            ctx.reg.pop(net);
-            bool touches_fixed = false;
-            for (const auto& v : victims) touches_fixed = touches_fixed || fixed.count(v);
-            if (touches_fixed) {
-                ctx.reg = std::move(saved);
-                continue;
+    // leaves fewer connections open. A pour net keeps its stitches and routes just its open
+    // connections; it is never ripped for another net.
+    auto targeted_ripup = [&]() {
+        for (int pass = 0; pass < ripup_passes && !failed.empty() && !ctx.dl.expired(); ++pass) {
+            bool improved = false;
+            std::vector<std::string> open_nets;
+            for (const auto& [net, f] : failed)
+                if (!fixed.count(net)) open_nets.push_back(net);
+            for (const auto& net : open_nets) {
+                if (ctx.dl.expired()) break;
+                if (!failed.count(net)) continue;
+                const bool pour = pours.count(net) > 0;
+                std::vector<Air> open_airs;
+                for (const auto& [a, why] : failed[net]) open_airs.push_back(a);
+                const auto& airs = pour ? open_airs : all_by_net[net];
+                const size_t before = unrouted(failed);
+                Registry saved = ctx.reg;
+                auto saved_failed = failed;
+                if (!pour) ctx.reg.pop(net);
+                Registry pushed_from = ctx.reg;
+                route_net_best(ctx, net, airs, power_width, true, 20.0);
+                auto victims = conflicting_nets(ctx, net);
+                ctx.reg = std::move(pushed_from);
+                bool untouchable = false;
+                for (const auto& v : victims)
+                    untouchable = untouchable || fixed.count(v) || pours.count(v);
+                if (untouchable || victims.empty()) {
+                    ctx.reg = std::move(saved);
+                    continue;
+                }
+                ++iterations;
+                for (const auto& v : victims) ctx.reg.pop(v);
+                auto reroute = [&](const std::string& n, const std::vector<Air>& a) {
+                    auto f = route_net_best(ctx, n, a, power_width, false, 0.0);
+                    failed.erase(n);
+                    if (!f.empty()) failed[n] = std::move(f);
+                };
+                reroute(net, airs);
+                std::stable_sort(victims.begin(), victims.end(),
+                                 [&](const std::string& a, const std::string& b) {
+                                     return span[a] < span[b];
+                                 });
+                for (const auto& v : victims) reroute(v, all_by_net[v]);
+                if (unrouted(failed) < before) {
+                    improved = true;
+                } else {
+                    ctx.reg = std::move(saved);
+                    failed = std::move(saved_failed);
+                }
             }
-            ++iterations;
-            for (const auto& v : victims) ctx.reg.pop(v);
-            auto reroute = [&](const std::string& n) {
-                auto f = route_net_best(ctx, n, all_by_net[n], power_width, false, 0.0);
-                failed.erase(n);
-                if (!f.empty()) failed[n] = std::move(f);
-            };
-            reroute(net);
-            std::stable_sort(victims.begin(), victims.end(),
-                             [&](const std::string& a, const std::string& b) {
-                                 return span[a] < span[b];
-                             });
-            for (const auto& v : victims) reroute(v);
-            if (unrouted(failed) < before) {
-                improved = true;
-            } else {
-                ctx.reg = std::move(saved);
-                failed = std::move(saved_failed);
-            }
+            if (!improved) break;
         }
-        if (!improved) break;
-    }
-    out["report"]["ripup_iterations"] = iterations;
+    };
+    targeted_ripup();
 
     // 4) pour nets: stitch their pads to the pour, then route what the pour cannot reach
     int stitches = 0;
@@ -2447,6 +2502,46 @@ json autoroute(const json& board, const json& opts_in) {
         }
     }
     out["report"]["pour_stitches"] = stitches;
+    if (!pours.empty() && !failed.empty() && !ctx.dl.expired()) {
+        targeted_ripup();
+        routed_board = with_routing(board, ctx.reg);
+        if (has_zones) routed_board = fill_zones(routed_board);
+    }
+    out["report"]["ripup_iterations"] = iterations;
+
+    // 5) what is still open gets one more try on a grid twice as fine, with everything routed
+    // so far held as board copper: it can thread between tracks where the coarse grid cannot.
+    // A net that stays open keeps the reason the coarse pass found.
+    json fine_tracks = json::array(), fine_vias = json::array();
+    const auto crowded = crowded_pads(grid);
+    json fine_nets = json::array();  // a net whose pad sits on another net's copper stays out
+    for (const auto& [net, f] : failed)
+        if (!crowded.count(net)) fine_nets.push_back(net);
+    if (!fine_nets.empty() && opts.value("fine_pass", true) &&
+        grid.pitch >= 2.0 * MIN_FINE_PITCH && !ctx.dl.expired()) {
+        json fine_opts = opts;
+        fine_opts["only_nets"] = fine_nets;
+        fine_opts["pitch"] = grid.pitch / 2.0;
+        fine_opts["max_grid_cells"] = 4.0 * (double)grid.cells() + 64.0;
+        fine_opts["fine_pass"] = false;
+        fine_opts["no_auto_diff"] = true;
+        fine_opts.erase("diff_pairs");
+        fine_opts["stitch_pours"] = false;
+        fine_opts["ripup_passes"] = 0;
+        if (budget_s > 0) fine_opts["time_budget_s"] = std::max(0.05, budget_s - ctx.dl.elapsed());
+        json base = with_routing(board, ctx.reg);
+        if (has_zones) base = fill_zones(base);
+        const json fine = autoroute(base, fine_opts);
+        fine_tracks = fine["tracks"];
+        fine_vias = fine["vias"];
+        if (fine["report"].value("timed_out", false)) ctx.dl.hit = true;
+        if (!fine_tracks.empty() || !fine_vias.empty()) {
+            json all = with_routing(board, ctx.reg);
+            for (const auto& t : fine_tracks) all["tracks"].push_back(t);
+            for (const auto& v : fine_vias) all["vias"].push_back(v);
+            routed_board = has_zones ? fill_zones(all) : all;
+        }
+    }
 
     // why each failed connection failed: would it route on a board with nothing else routed?
     for (auto& [net, f] : failed)
@@ -2463,6 +2558,8 @@ json autoroute(const json& board, const json& opts_in) {
 
     std::vector<json> out_tracks = ctx.reg.all_tracks();
     std::vector<json> out_vias = ctx.reg.all_vias();
+    for (const auto& t : fine_tracks) out_tracks.push_back(t);
+    for (const auto& v : fine_vias) out_vias.push_back(v);
     const json after = ratsnest(routed_board);
     out["report"]["airwires_after"] = (int)after.size();
 
@@ -2485,7 +2582,6 @@ json autoroute(const json& board, const json& opts_in) {
     out["report"]["routed"] = routed_nets;
     json failed_names = json::array();
     json detail = json::array();
-    const auto crowded = crowded_pads(grid);
     for (const auto& [net, n] : open_count) {
         failed_names.push_back(net);
         Fail why = ctx.dl.hit ? Fail::time_budget : Fail::congested;

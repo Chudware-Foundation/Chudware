@@ -1616,7 +1616,7 @@ TEST_CASE("session: stale-doc + reference data RPCs") {
     CHECK(cam_post_dialects()["dialects"].size() == 8);
     CHECK(cam_materials()["materials"].size() >= 20);
     CHECK(cam_tool_types()["tool_types"].size() > 10);
-    CHECK(cam_op_types()["op_types"].size() == 28);
+    CHECK(cam_op_types()["op_types"].size() == 32);
 }
 
 TEST_CASE("session: inline generate + post (stateless)") {
@@ -2209,4 +2209,442 @@ TEST_CASE("CAM lifecycle retains an applied edit when a later batch op refuses")
     REQUIRE(dirty_document_count(count));
     CHECK(count == before + 1);
     REQUIRE(cam_close(id));
+}
+
+// ───────────────────────────────────────────────────────────── 4/5-axis ──
+#include "cam/audit.h"
+#include "cam/kinematics.h"
+
+namespace {
+Machine trunnion_ac(bool tcp = true) {
+    Machine m;
+    m.kind = MachineKind::Mill5;
+    m.name = "test trunnion";
+    m.kinematics.type = KinematicsType::TableTable;
+    m.kinematics.primary = RotaryAxis{"A", {1, 0, 0}, {0, 0, 0}, -120, 120, false};
+    m.kinematics.secondary = RotaryAxis{"C", {0, 0, 1}, {0, 0, 0}, -360, 360, true};
+    m.kinematics.tcp = tcp;
+    return m;
+}
+Vec3 unit(double x, double y, double z) { return normalized({x, y, z}); }
+double dist3(const Vec3& a, const Vec3& b) { return std::hypot(std::hypot(a.x - b.x, a.y - b.y), a.z - b.z); }
+double dot3(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// closed cylinder of radius r about the X axis from x0 to x1
+TriMesh cylinder_x(double r, double x0, double x1, int n = 72) {
+    TriMesh m;
+    for (int i = 0; i < n; ++i) {
+        const double t = 2 * M_PI * i / n;
+        m.verts.push_back({x0, r * std::sin(t), r * std::cos(t)});
+        m.verts.push_back({x1, r * std::sin(t), r * std::cos(t)});
+    }
+    for (int i = 0; i < n; ++i) {
+        const int a = 2 * i, b = 2 * ((i + 1) % n);
+        m.tris.push_back({a, b, a + 1});
+        m.tris.push_back({b, b + 1, a + 1});
+    }
+    return m;
+}
+// UV sphere
+TriMesh sphere(const Vec3& c, double r, int nu = 48, int nv = 24) {
+    TriMesh m;
+    for (int j = 0; j <= nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            const double v = M_PI * j / nv, u = 2 * M_PI * i / nu;
+            m.verts.push_back({c.x + r * std::sin(v) * std::cos(u), c.y + r * std::sin(v) * std::sin(u),
+                               c.z + r * std::cos(v)});
+        }
+    for (int j = 0; j < nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            const int a = j * nu + i, b = j * nu + (i + 1) % nu, c2 = a + nu, d = b + nu;
+            m.tris.push_back({a, c2, b});
+            m.tris.push_back({b, c2, d});
+        }
+    return m;
+}
+OpContext multi_ctx(const Machine& m, ToolType type = ToolType::EndmillFlat, double dia = 6) {
+    OpContext ctx;
+    ctx.machine = m;
+    ctx.tool.number = 1;
+    ctx.tool.type = type;
+    ctx.tool.diameter = dia;
+    ctx.tool.corner_radius = type == ToolType::EndmillBall ? dia / 2 : 0;
+    ctx.tool.flute_length = 25;
+    ctx.tool.shoulder_length = 30;
+    ctx.tool.shank_diameter = dia;
+    ctx.tool.holder_diameter = 30;
+    ctx.tool.holder_length = 40;
+    ctx.stock.type = StockType::Box;
+    ctx.stock.min = {-30, -30, -20};
+    ctx.stock.max = {30, 30, 0};
+    return ctx;
+}
+bool any_tilted(const Toolpath& tp) {
+    for (const Move& m : tp.moves) if (!axis_is_vertical(m.axis)) return true;
+    return false;
+}
+}  // namespace
+
+TEST_CASE("kinematics: every layout reproduces the tool axis and tip") {
+    const std::vector<Vec3> axes{unit(0, 0, 1), unit(1, 0, 1), unit(0, -1, 1), unit(-1, 1, 0.3),
+                                 unit(0.2, 0.9, 0.1), unit(-0.5, -0.5, 0.7)};
+    const Vec3 tip{12, -7, 4};
+    Kinematics tt = trunnion_ac().kinematics;
+    tt.primary.point = {0, 0, -50};      // A centre below program zero
+    tt.secondary.point = {3, -2, 0};     // C off-centre
+    Kinematics hh;
+    hh.type = KinematicsType::HeadHead;
+    hh.primary = RotaryAxis{"C", {0, 0, 1}, {0, 0, 150}, -360, 360, true};
+    hh.secondary = RotaryAxis{"B", {0, 1, 0}, {0, 0, 150}, -110, 110, false};
+    Kinematics ht;
+    ht.type = KinematicsType::HeadTable;
+    ht.primary = RotaryAxis{"B", {0, 1, 0}, {0, 0, 200}, -100, 100, false};
+    ht.secondary = RotaryAxis{"C", {0, 0, 1}, {0, 0, 0}, -360, 360, true};
+    for (const Kinematics* k : {&tt, &hh, &ht})
+        for (const Vec3& a : axes)
+            for (bool tcp : {true, false}) {
+                CAPTURE(to_string(k->type));
+                CAPTURE(a.x); CAPTURE(a.y); CAPTURE(a.z);
+                IkResult ik = inverse_kinematics(*k, tip, a, nullptr, tcp, 90);
+                REQUIRE(ik.ok);
+                Vec3 t2, a2;
+                forward_kinematics(*k, ik.joints, tcp, 90, t2, a2);
+                CHECK(dot3(a2, a) == doctest::Approx(1).epsilon(1e-9));
+                CHECK(dist3(t2, tip) < 1e-7);
+            }
+}
+
+TEST_CASE("kinematics: singular C keeps the previous angle; limits refuse") {
+    const Kinematics k = trunnion_ac().kinematics;
+    Joints prev;
+    prev.a1 = -30;
+    prev.a2 = 77;
+    IkResult v = inverse_kinematics(k, {0, 0, 0}, {0, 0, 1}, &prev, true);
+    REQUIRE(v.ok);
+    CHECK(v.singular);
+    CHECK(v.joints.a1 == doctest::Approx(0));
+    CHECK(v.joints.a2 == doctest::Approx(77));
+    // continuous C unwinds next to the previous angle instead of jumping back
+    prev = {{0, 0, 0}, -45, 350};
+    IkResult w = inverse_kinematics(k, {0, 0, 0}, unit(0.1, 0.05, 1), &prev, true);
+    REQUIRE(w.ok);
+    CHECK(std::fabs(w.joints.a2 - 350) < 180);
+    // A is limited to [-120, 120]; an axis pointing down needs 180
+    IkResult down = inverse_kinematics(k, {0, 0, 0}, {0, 0, -1}, nullptr, true);
+    CHECK_FALSE(down.ok);
+    // one A rotary cannot tilt the tool about Y
+    Machine m4;
+    m4.kind = MachineKind::Mill4;
+    const Kinematics k4 = effective_kinematics(m4);
+    REQUIRE(has_rotary(k4));
+    CHECK_FALSE(is_five_axis(k4));
+    CHECK(inverse_kinematics(k4, {0, 0, 0}, unit(0, 1, 1), nullptr, true).ok);
+    CHECK_FALSE(inverse_kinematics(k4, {0, 0, 0}, unit(1, 0, 1), nullptr, true).ok);
+}
+
+TEST_CASE("model: kinematics and tool axes round-trip through JSON") {
+    const Machine m = trunnion_ac();
+    const Machine back = Machine::from_json(json::parse(m.to_json().dump()));
+    CHECK(back.kinematics.type == KinematicsType::TableTable);
+    CHECK(back.kinematics.secondary.letter == "C");
+    CHECK(back.kinematics.secondary.continuous);
+    CHECK(back.kinematics.primary.min_deg == doctest::Approx(-120));
+    CHECK(back.kinematics.tcp);
+    Move mv;
+    CHECK_FALSE(mv.to_json().contains("axis"));
+    mv.axis = unit(0, 1, 1);
+    CHECK(Move::from_json(mv.to_json()).axis.y == doctest::Approx(std::sqrt(0.5)));
+    CHECK(op_type_from_string("swarf") == OpType::Swarf);
+    CHECK(op_type_from_string("multiaxis_finish") == OpType::MultiAxisFinish);
+}
+
+TEST_CASE("3+2: a pocket on a tilted work plane is cut along the plane normal") {
+    Operation op;
+    op.id = "side_pocket";
+    op.type = OpType::Pocket2D;
+    op.stepdown = 2;
+    op.heights.top = 0;
+    op.heights.bottom = -4;
+    op.heights.clearance = 10;
+    op.heights.retract = 3;
+    op.geometry["regions"] = json::array({to_json(square(0, 0, 8))});
+    WCS w;
+    w.origin = {0, -30, -10};        // the -Y face of the stock
+    w.z_dir = {0, -1, 0};
+    w.x_dir = {1, 0, 0};
+    op.wcs = w;
+    GenResult r = generate(op, multi_ctx(trunnion_ac()));
+    REQUIRE_MESSAGE(r.ok, r.error);
+    double ymin = 1e9, ymax = -1e9;
+    for (const Move& m : r.path.moves) {
+        CHECK(dot3(m.axis, {0, -1, 0}) == doctest::Approx(1));
+        if (m.kind == MoveKind::Cut || m.kind == MoveKind::Arc) {
+            ymin = std::min(ymin, m.to.y);
+            ymax = std::max(ymax, m.to.y);
+            CHECK(std::fabs(m.to.z + 10) <= 8 + 1e-6);   // inside the face's square
+        }
+    }
+    CHECK(ymin >= -30 - 1e-6);                             // never outside the face
+    CHECK(ymax == doctest::Approx(-26).epsilon(1e-6));   // floor 4 mm into it
+    // a 3-axis machine refuses instead of cutting along the wrong axis
+    GenResult flat = generate(op, multi_ctx(Machine{}));
+    CHECK_FALSE(flat.ok);
+    CHECK(has(flat.error, "4- or 5-axis"));
+}
+
+TEST_CASE("5-axis drilling: each hole is drilled along its own axis") {
+    Operation op;
+    op.id = "angled_holes";
+    op.type = OpType::Drill;
+    op.cycle = "peck";
+    op.peck = 3;
+    op.heights.top = 0;
+    op.heights.bottom = -10;
+    op.heights.retract = 2;
+    op.heights.clearance = 15;
+    op.geometry["points"] = json::array({to_json(Vec3{10, 0, 0}), to_json(Vec3{-10, 0, 0})});
+    op.geometry["axes"] = json::array({to_json(unit(1, 0, 1)), to_json(unit(0, 1, 1))});
+    GenResult r = generate(op, multi_ctx(trunnion_ac(), ToolType::Drill, 5));
+    REQUIRE_MESSAGE(r.ok, r.error);
+    // the deepest point of each hole lies 10 mm down its axis
+    bool hole1 = false, hole2 = false;
+    for (const Move& m : r.path.moves) {
+        if (dist3(m.to, {10 - 10 * std::sqrt(0.5), 0, -10 * std::sqrt(0.5)}) < 1e-6) hole1 = true;
+        if (dist3(m.to, {-10, -10 * std::sqrt(0.5), -10 * std::sqrt(0.5)}) < 1e-6) hole2 = true;
+    }
+    CHECK(hole1);
+    CHECK(hole2);
+    GenResult flat = generate(op, multi_ctx(Machine{}, ToolType::Drill, 5));
+    CHECK_FALSE(flat.ok);
+}
+
+TEST_CASE("rotary wrap: a line drawn on the unrolled cylinder wraps around it") {
+    Machine m4;
+    m4.kind = MachineKind::Mill4;
+    Operation op;
+    op.id = "wrap";
+    op.type = OpType::RotaryWrap;
+    op.heights.top = 0;
+    op.heights.bottom = -1;
+    op.heights.clearance = 5;
+    op.heights.retract = 2;
+    op.extra["wrap_radius"] = 20.0;
+    // a quarter turn around the cylinder at x = 5
+    op.geometry["contours"] = json::array({json::array({json::array({5, 0}), json::array({5, M_PI * 10})})});
+    GenResult r = generate(op, multi_ctx(m4, ToolType::EndmillFlat, 2));
+    REQUIRE_MESSAGE(r.ok, r.error);
+    double last_th = -1;
+    for (const Move& m : r.path.moves) {
+        if (m.kind != MoveKind::Cut) continue;
+        CHECK(std::hypot(m.to.y, m.to.z) == doctest::Approx(19));      // 1 mm deep
+        CHECK(m.to.x == doctest::Approx(5));
+        CHECK(dot3(m.axis, normalized({0, m.to.y, m.to.z})) == doctest::Approx(1));
+        last_th = std::atan2(m.to.y, m.to.z);
+    }
+    CHECK(last_th == doctest::Approx(M_PI / 2));
+}
+
+TEST_CASE("rotary 4-axis: a cylinder is finished at its radius from every angle") {
+    Machine m4;
+    m4.kind = MachineKind::Mill4;
+    Operation op;
+    op.id = "rot4";
+    op.type = OpType::Rotary4;
+    op.stepover = 4;
+    op.geometry["mesh"] = to_json(cylinder_x(15, -20, 20, 120));
+    OpContext ctx = multi_ctx(m4, ToolType::EndmillBall, 6);
+    GenResult r = generate(op, ctx);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    int cuts = 0;
+    for (const Move& m : r.path.moves) {
+        if (m.kind != MoveKind::Cut) continue;
+        const double rr = std::hypot(m.to.y, m.to.z);
+        if (std::fabs(m.to.x) < 15 && rr < 16) {
+            CHECK(rr == doctest::Approx(15).epsilon(0.004));   // never inside the part
+            CHECK(rr >= 15 - 1e-6 - 15 * (1 - std::cos(M_PI / 120)));
+            ++cuts;
+        }
+    }
+    CHECK(cuts > 100);
+    // roughing steps down from the stock radius
+    op.extra["strategy"] = "rough";
+    op.extra["stock_radius"] = 22.0;
+    op.stepdown = 3;
+    GenResult rough = generate(op, ctx);
+    REQUIRE(rough.ok);
+    CHECK(rough.path.moves.size() > r.path.moves.size());
+}
+
+TEST_CASE("swarf: the tool flank rides a slanted wall on the chosen side") {
+    Operation op;
+    op.id = "flank";
+    op.type = OpType::Swarf;
+    op.comp_side = CompSide::Left;
+    op.heights.clearance = 30;
+    // a wall along +X leaning 30 degrees toward -Y
+    const double lean = std::tan(M_PI / 6) * 10;
+    op.geometry["rails"] = json::array({json{{"bottom", json::array({json::array({0, 0, -10}), json::array({40, 0, -10})})},
+                                             {"top", json::array({json::array({0, -lean, 0}), json::array({40, -lean, 0})})}}});
+    OpContext ctx = multi_ctx(trunnion_ac(), ToolType::EndmillFlat, 8);
+    GenResult r = generate(op, ctx);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const Vec3 ruling = unit(0, -lean, 10);
+    bool cut = false;
+    for (const Move& m : r.path.moves) {
+        if (m.kind != MoveKind::Cut) continue;
+        cut = true;
+        CHECK(dot3(m.axis, ruling) == doctest::Approx(1));
+        // the tip is one radius off the wall's foot, on its left (+Y of travel along +X),
+        // square to the leaning wall
+        CHECK(m.to.y == doctest::Approx(4 * std::cos(M_PI / 6)));
+        CHECK(m.to.z == doctest::Approx(-10 + 4 * std::sin(M_PI / 6)));
+    }
+    CHECK(cut);
+    op.comp_side = CompSide::On;
+    CHECK_FALSE(generate(op, ctx).ok);
+    CHECK_FALSE(generate(op, multi_ctx(Machine{})).ok);
+}
+
+TEST_CASE("multi-axis finish: a ball mill follows a dome with the axis on its normal") {
+    Operation op;
+    op.id = "dome";
+    op.type = OpType::MultiAxisFinish;
+    op.stepover = 3;
+    op.heights.clearance = 40;
+    const Vec3 c{0, 0, -10};
+    op.geometry["mesh"] = to_json(sphere(c, 20, 96, 48));
+    op.extra["max_tilt_deg"] = 60.0;
+    OpContext ctx = multi_ctx(trunnion_ac(), ToolType::EndmillBall, 6);
+    GenResult r = generate(op, ctx);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(any_tilted(r.path));
+    int cuts = 0;
+    for (const Move& m : r.path.moves) {
+        if (m.kind != MoveKind::Cut) continue;
+        ++cuts;
+        // ball centre = tip + R*axis sits R off the sphere (facet error allowed)
+        const Vec3 ctr{m.to.x + 3 * m.axis.x, m.to.y + 3 * m.axis.y, m.to.z + 3 * m.axis.z};
+        CHECK(dist3(ctr, c) == doctest::Approx(23).epsilon(0.01));
+        CHECK(std::acos(std::min(1.0, m.axis.z)) <= M_PI / 3 + 1e-6);
+    }
+    CHECK(cuts > 50);
+    // a flat end mill's contact would move with the axis: refused
+    CHECK_FALSE(generate(op, multi_ctx(trunnion_ac(), ToolType::EndmillFlat, 6)).ok);
+}
+
+TEST_CASE("post: 5-axis output in TCP, joint and 3+2 work-plane modes") {
+    Job job;
+    Tool t;
+    t.number = 1;
+    t.type = ToolType::EndmillFlat;
+    t.diameter = 8;
+    t.overall_length = 80;
+    job.tools.tools.push_back(t);
+    Setup su;
+    su.machine = trunnion_ac();
+    su.stock.type = StockType::Box;
+    su.stock.min = {-30, -30, -20};
+    su.stock.max = {30, 30, 0};
+    Operation op;
+    op.id = "flank";
+    op.type = OpType::Swarf;
+    op.comp_side = CompSide::Left;
+    op.rpm = 8000;
+    op.feed = 600;
+    op.heights.clearance = 30;
+    op.geometry["rails"] = json::array({json{{"bottom", json::array({json::array({-20, -20, -10}), json::array({20, -20, -10}), json::array({20, 20, -10})})},
+                                             {"top", json::array({json::array({-20, -25, 0}), json::array({25, -25, 0}), json::array({25, 20, 0})})}}});
+    su.operations.push_back(op);
+    OpContext ctx = multi_ctx(su.machine, ToolType::EndmillFlat, 8);
+    ctx.tool = t;
+    GenResult g = generate(op, ctx);
+    REQUIRE_MESSAGE(g.ok, g.error);
+    job.setups.push_back(su);
+
+    // Fanuc: TCP on, tip coordinates and A/C words; the audit maps it back cleanly
+    PostResult fan = post_setup(su, job.tools, "fanuc", {g.path});
+    REQUIRE_MESSAGE(fan.ok, fan.error);
+    CHECK(has(fan.gcode, "G43.4 H1"));
+    CHECK(has(fan.gcode, " A"));
+    CHECK(has(fan.gcode, " C"));
+    CHECK(has(fan.gcode, "G28"));          // lifted clear before the rotaries turn
+    json aud = audit_program(job, fan.gcode, "fanuc", su.machine, {g.path}, "cam_post");
+    CHECK_MESSAGE(aud["errors"].empty(), aud.dump());
+
+    // LinuxCNC has no TCP: joint positions and inverse-time feed
+    PostResult lcnc = post_setup(su, job.tools, "linuxcnc", {g.path});
+    REQUIRE_MESSAGE(lcnc.ok, lcnc.error);
+    CHECK(has(lcnc.gcode, "G93"));
+    CHECK_FALSE(has(lcnc.gcode, "G43.4"));
+    json aud2 = audit_program(job, lcnc.gcode, "linuxcnc", su.machine, {g.path}, "cam_post");
+    CHECK_MESSAGE(aud2["errors"].empty(), aud2.dump());
+
+    // GRBL has no rotary output; a 3-axis machine cannot tilt at all
+    CHECK_FALSE(post_setup(su, job.tools, "grbl", {g.path}).ok);
+    Setup flat = su;
+    flat.machine = Machine{};
+    CHECK_FALSE(post_setup(flat, job.tools, "fanuc", {g.path}).ok);
+
+    // 3+2: a fixed tilted plane posts through G68.2 / G53.1 on Fanuc
+    Operation side;
+    side.id = "side";
+    side.type = OpType::Contour2D;
+    side.rpm = 8000;
+    side.feed = 600;
+    side.heights.top = 0;
+    side.heights.bottom = -2;
+    side.heights.clearance = 10;
+    side.heights.retract = 3;
+    side.geometry["contours"] = json::array({to_json(square(0, 0, 6).outer)});
+    WCS w;
+    w.origin = {0, -30, -10};
+    w.z_dir = {0, -1, 0};
+    side.wcs = w;
+    Setup su2 = su;
+    su2.operations = {side};
+    GenResult gs = generate(side, ctx);
+    REQUIRE_MESSAGE(gs.ok, gs.error);
+    PostResult plane = post_setup(su2, job.tools, "fanuc", {gs.path});
+    REQUIRE_MESSAGE(plane.ok, plane.error);
+    CHECK(has(plane.gcode, "G68.2 X0.000 Y-30.000 Z-10.000"));
+    CHECK(has(plane.gcode, "G53.1"));
+    CHECK(has(plane.gcode, "G69"));
+    Job job2 = job;
+    job2.setups = {su2};
+    json aud3 = audit_program(job2, plane.gcode, "fanuc", su2.machine, {gs.path}, "cam_post");
+    CHECK_MESSAGE(aud3["errors"].empty(), aud3.dump());
+    // without a work-plane cycle the same op goes out as joint positions
+    PostOptions mo;
+    mo.multiaxis_mode = "machine";
+    PostResult joint = post_setup(su2, job.tools, "fanuc", {gs.path}, mo);
+    REQUIRE_MESSAGE(joint.ok, joint.error);
+    CHECK_FALSE(has(joint.gcode, "G68.2"));
+    CHECK(has(joint.gcode, "A-90.000"));
+}
+
+TEST_CASE("simulate: tilted moves remove stock and say how they were modelled") {
+    Setup su;
+    su.machine = trunnion_ac();
+    su.stock.type = StockType::Box;
+    su.stock.min = {-30, -30, -20};
+    su.stock.max = {30, 30, 0};
+    ToolLibrary lib;
+    Tool t;
+    t.number = 1;
+    t.diameter = 6;
+    t.flute_length = 20;
+    lib.tools.push_back(t);
+    Toolpath tp;
+    tp.op_id = "tilted";
+    tp.tool_number = 1;
+    const Vec3 a = unit(0, -1, 1);
+    tp.moves.push_back(Move{MoveKind::Rapid, {-20, 0, 10}, false, {}, 0, 8000, 0, a});
+    tp.moves.push_back(Move{MoveKind::Plunge, {-20, 0, -3}, false, {}, 300, 0, 0, a});
+    tp.moves.push_back(Move{MoveKind::Cut, {20, 0, -3}, false, {}, 600, 0, 0, a});
+    tp.moves.push_back(Move{MoveKind::Retract, {20, 0, 10}, false, {}, 0, 0, 0, a});
+    SimResult r = simulate_setup(su, lib, {tp}, TriMesh{}, SimOptions{});
+    CHECK(r.removed_volume_mm3 > 100);
+    bool said = false;
+    for (const auto& w : r.warnings) said = said || has(w, "ball-ended capsule");
+    CHECK(said);
 }

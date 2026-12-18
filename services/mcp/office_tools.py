@@ -31,6 +31,7 @@ VBA project as an opaque blob (macro *code* is never read or edited, only cell/s
 from __future__ import annotations
 
 import csv
+import os
 import shutil
 import subprocess
 import tempfile
@@ -39,6 +40,46 @@ from typing import Any
 
 from ._envelopes import compact_err as _err, sorted_ok as _ok
 from .cad_common import coerce_json_or_repr, require_list, require_mapping
+
+
+# Kinds whose reader returns a file's text verbatim, so it can read any text file.
+_TEXT_KINDS = {"csv"}
+
+
+def _admit(path: str, *, write: bool = False, text: bool = False) -> tuple[str, str | None]:
+    """Apply the agent file policy to a tool path: ``(path to use, refusal or None)``.
+
+    These tools are reachable with the fs and shell families switched off, so they must not
+    be a way around them. A destination, and a source read back as plain text, get fs_*'s
+    project-root jail. Other sources are parsed as a document format; they only get the
+    credential denylist, so a datasheet outside the project still opens.
+    """
+    from . import fs_tools  # noqa: PLC0415 — heavy module, only needed on a call
+
+    if not isinstance(path, str) or not path.strip():
+        return path, _err("invalid_path", "path must be a non-empty string")
+    if write or text:
+        target, blocked = fs_tools._canonical_target(path, allow_missing=write, read=not write)
+        if blocked is not None:
+            return path, _err(str(blocked.get("reason") or "blocked_path"),
+                              str(blocked.get("hint") or blocked.get("error") or ""))
+        return str(target), None
+    if fs_tools._is_sensitive_path(Path(os.path.realpath(Path(path).expanduser()))):
+        return path, _err("blocked_sensitive_path",
+                          f"{path} resolves into a credential/key location")
+    return path, None
+
+
+def _admit_edit(path: str, out_path: str, *, text: bool = False) -> tuple[str, str, str | None]:
+    """:func:`_admit` for an edit tool that writes *out_path*, or *path* in place."""
+    if not out_path:
+        path, refused = _admit(path, write=True)
+        return path, "", refused
+    path, refused = _admit(path, text=text)
+    if refused:
+        return path, out_path, refused
+    out_path, refused = _admit(out_path, write=True)
+    return path, out_path, refused
 
 
 def _to_envelope(result: dict) -> str:
@@ -391,7 +432,7 @@ def _soffice_convert(binary: str, src: Path, outdir: Path, target: str) -> Path 
         proc = subprocess.run(
             [binary, "--headless", "--convert-to", target, "--outdir", str(outdir), str(src)],
             capture_output=True,
-            text=True,
+            encoding="utf-8", errors="replace",
             timeout=120,
         )
     except (OSError, subprocess.SubprocessError):
@@ -604,6 +645,9 @@ def register_office_tools(mcp) -> None:
         Spreadsheet results include ``sheets:[{name, rows:[[...]]}]``. This is also the
         frozen ``office_extract`` worker RPC used by the host documents panel.
         """
+        path, refused = _admit(path, text=_kind_for(path) in _TEXT_KINDS)
+        if refused:
+            return refused
         return _to_envelope(extract_office(path))
 
     @mcp.tool()
@@ -614,11 +658,21 @@ def register_office_tools(mcp) -> None:
         written beside *path* with the target suffix; pass *out* for an explicit output
         path. Returns ``{ok,path,kind,source_kind}``.
         """
+        path, refused = _admit(path)
+        if not refused and out:
+            out, refused = _admit(out, write=True)
+        elif not refused:
+            refused = _admit(str(Path(path).with_suffix('.' + str(to).lower().lstrip('.'))), write=True)[1]
+        if refused:
+            return refused
         return _to_envelope(_convert_office_file(path, to, out))
 
     @mcp.tool()
     def office_read_pptx(path: str) -> str:
         """Structured slide read. Returns ``{ok, slides:[{index, title, text_runs, notes}]}``."""
+        path, refused = _admit(path)
+        if refused:
+            return refused
         try:
             Presentation = _pptx_module()
         except ImportError:
@@ -644,6 +698,9 @@ def register_office_tools(mcp) -> None:
         ``column``. Saves over *path* or to *out_path* and returns
         ``{ok,path,slides_changed}``.
         """
+        path, out_path, refused = _admit_edit(path, out_path)
+        if refused:
+            return refused
         try:
             Presentation = _pptx_module()
         except ImportError:
@@ -705,6 +762,9 @@ def register_office_tools(mcp) -> None:
     def office_read_xlsx(path: str, sheet: str = "") -> str:
         """Returns ``{ok, sheets:[{name, rows}]}``, or a single sheet if *sheet* is given.
         ``keep_vba`` is auto-detected from a ``.xlsm`` extension."""
+        path, refused = _admit(path)
+        if refused:
+            return refused
         try:
             openpyxl = _openpyxl_module()
         except ImportError:
@@ -731,6 +791,9 @@ def register_office_tools(mcp) -> None:
         (opened with ``data_only=False``). ``.xlsm`` auto keep_vba=True; the macro *code*
         stays an opaque blob (only cell/sheet data is editable). Returns
         ``{ok, path, cells_changed}``."""
+        path, out_path, refused = _admit_edit(path, out_path)
+        if refused:
+            return refused
         try:
             openpyxl = _openpyxl_module()
         except ImportError:
@@ -770,6 +833,9 @@ def register_office_tools(mcp) -> None:
     @mcp.tool()
     def office_read_csv(path: str, limit: int = 0) -> str:
         """Returns ``{ok, header, rows}`` (``rows`` capped to *limit* when > 0)."""
+        path, refused = _admit(path, text=True)
+        if refused:
+            return refused
         try:
             with open(path, newline="", encoding="utf-8") as f:
                 rows = list(csv.reader(f))
@@ -786,6 +852,9 @@ def register_office_tools(mcp) -> None:
                         out_path: str = "") -> str:
         """Full-file rewrite (csv has no partial-edit primitive). Returns
         ``{ok, path, row_count}``."""
+        path, out_path, refused = _admit_edit(path, out_path, text=True)
+        if refused:
+            return refused
         dest = out_path or path
         # A stringified rows/header batch used to writerow() its own CHARACTERS as
         # columns — worse than a crash, it wrote a syntactically valid but garbage CSV
@@ -823,6 +892,9 @@ def register_office_tools(mcp) -> None:
     def office_read_pdf(path: str, page_range: str = "") -> str:
         """pypdfium2 text extraction. ``page_range`` is 1-based ("1-3,5"; empty = all pages).
         Returns ``{ok, pages:[{index, text}], page_count}`` (``index`` is 0-based)."""
+        path, refused = _admit(path)
+        if refused:
+            return refused
         try:
             import pypdfium2 as pdfium  # noqa: PLC0415
         except ImportError:
@@ -845,6 +917,9 @@ def register_office_tools(mcp) -> None:
         ``{"op":"delete","page":2}``, ``{"op":"merge","with_path":"other.pdf"}``,
         ``{"op":"set_metadata","title":...}``. NOT text/content editing — anything requiring
         reflow returns ``reason:"unsupported_op"``. Returns ``{ok, path, pages}``."""
+        path, out_path, refused = _admit_edit(path, out_path)
+        if refused:
+            return refused
         try:
             import pypdf  # noqa: PLC0415
         except ImportError:
@@ -915,6 +990,9 @@ def register_office_tools(mcp) -> None:
     @mcp.tool()
     def office_read_docx(path: str) -> str:
         """Read a .docx file at *path*; returns ``{ok, paragraphs, tables}``."""
+        path, refused = _admit(path)
+        if refused:
+            return refused
         return _to_envelope(_read_docx_structured(path))
 
     @mcp.tool()
@@ -927,6 +1005,9 @@ def register_office_tools(mcp) -> None:
         (table_index/row/column/text), and ``insert_heading`` (text/level, optional
         after_paragraph_index). Returns ``{ok,path,paragraphs_changed}``.
         """
+        path, out_path, refused = _admit_edit(path, out_path)
+        if refused:
+            return refused
         try:
             docx = _docx_module()
         except ImportError:
@@ -957,6 +1038,9 @@ def register_office_tools(mcp) -> None:
         """Legacy .doc: ``soffice --headless --convert-to docx`` to a tmp dir, then read the
         result the same way ``office_read_docx`` does. ``reason:"converter_missing"`` if
         soffice/libreoffice is absent from PATH. Returns ``{ok, paragraphs, tables}``."""
+        path, refused = _admit(path)
+        if refused:
+            return refused
         binary, err = _soffice_bin_or_err()
         if err:
             return _to_envelope(err)
@@ -973,6 +1057,9 @@ def register_office_tools(mcp) -> None:
         .doc-only features may not survive an OOXML round-trip — this is inherent to the
         format. ``reason:"converter_missing"`` if soffice/libreoffice is absent from PATH.
         Returns ``{ok, path, paragraphs_changed, hint}``."""
+        path, out_path, refused = _admit_edit(path, out_path)
+        if refused:
+            return refused
         binary, err = _soffice_bin_or_err()
         if err:
             return _to_envelope(err)

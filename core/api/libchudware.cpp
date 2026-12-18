@@ -19,7 +19,7 @@
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
-#include "version_info.h"  // CMake-configured CHUDWARE_HOSTD_BUILD_ID (shared with chudware-hostd)
+#include "util/resource_governor.h"
 
 #include <algorithm>
 #include <array>
@@ -31,6 +31,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <deque>
 #include <exception>
 #include <regex>
@@ -65,6 +68,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "agent/providers.h"
 #include "agent/http.h"
 #include "sim/flow_run.h"
+#include "doc/assembly.h"
 #include "doc/document.h"
 #include "doc/export2d.h"
 #include "doc/drawing_session.h"
@@ -570,10 +574,6 @@ nlohmann::json run_flow_sim(const std::string& doc_id, const std::string& reques
 extern "C" {
 
 CHUDWARE_API const char* chudware_abi_version(void) { return "1"; }
-
-// Same configure_file'd id chudware-hostd embeds (core/hostd/version_info.h.in) —
-// one source of truth, so a matched-build daemon + engine report ONE id.
-CHUDWARE_API const char* chudware_build_id(void) { return CHUDWARE_HOSTD_BUILD_ID; }
 
 CHUDWARE_API void chudware_free(char* s) { std::free(s); }
 // Optional host hook, scoped to a single call on this thread.
@@ -1897,7 +1897,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         }
         if (m == "sim_run_composite") {
             json r = chudware::sim::fea_run_composite(params.at("study"));
-            if (r.value("ok", false)) r["provenance"]["engine_build_id"] = CHUDWARE_HOSTD_BUILD_ID;
+            if (r.value("ok", false)) r["provenance"]["engine_build_id"] = chudware_build_id();
             return emit(std::move(r), out_json, 0);
         }
         if (m == "sim_fea_static") {
@@ -2636,7 +2636,8 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                  params.value("reuse_open", false),
                                                  params.value("recovery_original_path", std::string()),
                                                  params.value("recovery_base_stamp", json(nullptr)),
-                                                 params.value("display_quality", std::string())),
+                                                 params.value("display_quality", std::string()),
+                                                 params.value("with_exact", true)),
                             out_json, 0);
             if (m == "doc_reload")
                 return emit(chudware::doc::doc_reload(
@@ -2852,8 +2853,18 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     r = chudware::sim::run_pipe_flow(shells, p, &chudware::piping::run_loss_1d);
                 }
                 if (r.value("ok", false) && r.contains("provenance"))
-                    r["provenance"]["engine_build_id"] = CHUDWARE_HOSTD_BUILD_ID;
+                    r["provenance"]["engine_build_id"] = chudware_build_id();
                 return emit(std::move(r), out_json, 0);
+            }
+            if (m == "engine_trim_idle_caches") {
+                // The daemon's timer: apply the idle-cache budget now, which is zero
+                // under memory pressure, then hand freed pages back to the system.
+                chudware::doc::trim_idle_caches();
+                const bool pressure = chudware::governor::low_memory_now();
+#if defined(__linux__) && defined(__GLIBC__)
+                malloc_trim(0);
+#endif
+                return emit(json{{"ok", true}, {"low_memory", pressure}}, out_json, 0);
             }
             if (m == "sim_cancel") {
                 // Cancel a registered sim job (core/sim/sim_cancel.cpp — idempotent,
@@ -3009,7 +3020,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                     ? params["body"].get<int>() : 0,
                                 params.contains("density_g_cm3") && params["density_g_cm3"].is_number()
                                     ? std::optional<double>(params["density_g_cm3"].get<double>())
-                                    : std::nullopt),
+                                    : std::nullopt,
+                                !(params.contains("unknown_density") &&
+                                  params["unknown_density"] == "exclude")),
                             out_json, 0);
             if (m == "eval_fit_cylinder") {
                 // Least-squares cylinder axis of the body's surface near a world point —

@@ -79,6 +79,13 @@ void setLoopWakeEnabled(bool enabled);
 // events have been processed. Early input wakes preserve an outstanding ambient deadline.
 bool consumeFrameRequest();
 double consumeAmbientWait(double maxWaitSeconds = 0.05);
+
+// The longest an idle loop may sleep when nothing has requested a frame. Every wake rebuilds and
+// presents the whole UI, so a window the user has left, with no work running, uses the cadence of
+// a hidden one. Input, events and wakeLoop() still end the wait at once.
+inline double idleWaitSeconds(bool background, bool active, double secondsSinceInput) {
+    return background && !active && secondsSinceInput > 1.0 ? 0.25 : 0.05;
+}
 void beginFrame();
 
 // Frame delta in seconds, clamped to [0, 0.05]. Use this instead of raw ImGui DeltaTime so a

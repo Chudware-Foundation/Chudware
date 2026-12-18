@@ -648,3 +648,29 @@ TEST_CASE("native input boundary: SAT counted string retains embedded record mar
     CHECK(BRepCheck_Analyzer(result.bodies[0].shape).IsValid());
     CHECK(volume(result.bodies[0].shape) == doctest::Approx(1000.0 - 40.0 * kPi));
 }
+
+TEST_CASE("native input boundary: null pointers where geometry is required do not index records") {
+    // $-1 is a legal pointer token, so it reaches the builders; it used to index record -1.
+    const char* no_surface =
+        "700 0 1 0 \n"
+        "@4 test @12 ACIS 7.0 NT @24 Sun Oct 11 12:00:00 2026 \n"
+        "1 9.9999999999999995e-007 1e-010 \n"
+        "body $-1 -1 $-1 $1 $-1 $-1 #\n"
+        "lump $-1 -1 $-1 $-1 $2 $0 #\n"
+        "shell $-1 -1 $-1 $-1 $-1 $3 $-1 $1 #\n"
+        "face $-1 -1 $-1 $-1 $-1 $2 $-1 $-1 forward single #\n"
+        "End-of-ACIS-data \n";
+    CHECK_THROWS_AS(read_acis(no_surface), std::runtime_error);
+
+    std::string no_edge = kCubeHole700;
+    const std::string coedge = "coedge $-1 -1 $-1 $67 $69 $97 $27 forward";
+    const std::size_t at = no_edge.find(coedge);
+    REQUIRE(at != std::string::npos);
+    no_edge.replace(at, coedge.size(), "coedge $-1 -1 $-1 $67 $69 $97 $-1 forward");
+    try {
+        const AcisReadResult r = read_acis(no_edge);
+        CHECK(!r.warnings.empty());
+    } catch (const std::runtime_error&) {
+        // refusing the body outright is fine too
+    }
+}

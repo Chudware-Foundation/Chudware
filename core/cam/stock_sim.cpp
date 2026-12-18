@@ -3,6 +3,7 @@
 // is lowered by each cutting move; removed volume = initial minus remaining.
 #define _USE_MATH_DEFINES  // MSVC needs this before <cmath> for M_PI (mirrors geom/plane.cpp)
 #include "cam/stock_sim.h"
+#include "cam/kinematics.h"
 
 #include <algorithm>
 #include <cmath>
@@ -330,6 +331,10 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
     // lower the field along every cutting move; flag rapids through stock
     int rapid_hits = 0;
     int holder_hits = 0;
+    bool tilted_moves = false;
+    double field_top = bottom;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) field_top = std::max(field_top, field.raw(i, j));
 
     // ── frame snapshots (aicad.cam_sim_frames/1) ──────────────────────────
     // Total time up front with the same model the sweep accumulates, then
@@ -380,7 +385,33 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
         double flute_len = tl ? tl->flute_length : 0;
         double shoulder_len = tl ? tl->shoulder_length : 0;
         Vec3 prev{0, 0, 1e9};
+        Vec3 prev_axis{0, 0, 1};
         bool have = false;
+        // A tilted tool (4/5-axis) is stamped as a chain of spheres along its axis
+        // (a ball-ended capsule over the flute length) into the top-down field.
+        auto stamp_tilted = [&](const Vec3& tip, const Vec3& axis) {
+            const Vec3 ax = normalized(axis);
+            const double reach = flute_len > 0 ? flute_len : 4 * r;
+            for (double t = 0; t <= std::max(0.0, reach - r) + 1e-9; t += std::max(r * 0.5, 1e-3)) {
+                const Vec3 c{tip.x + ax.x * (r + t), tip.y + ax.y * (r + t), tip.z + ax.z * (r + t)};
+                if (c.z - r > field_top) break;
+                const int i0 = std::max(0, (int)std::floor((c.x - r - flo.x) / res_mm));
+                const int i1 = std::min(nx - 1, (int)std::ceil((c.x + r - flo.x) / res_mm));
+                const int j0 = std::max(0, (int)std::floor((c.y - r - flo.y) / res_mm));
+                const int j1 = std::min(ny - 1, (int)std::ceil((c.y + r - flo.y) / res_mm));
+                for (int j = j0; j <= j1; ++j)
+                    for (int i = i0; i <= i1; ++i) {
+                        const double dx = flo.x + i * res_mm - c.x, dy = flo.y + j * res_mm - c.y;
+                        const double d2 = dx * dx + dy * dy;
+                        if (d2 > r * r) continue;
+                        const double z = c.z - std::sqrt(r * r - d2);
+                        if (z < field.raw(i, j)) {
+                            field.set_raw(i, j, z);
+                            if (!cut_by.empty()) cut_by[(size_t)j * nx + i] = tp_index;
+                        }
+                    }
+            }
+        };
         // lower the dexel field under the tool disc along one straight sub-segment a→b
         // (cutting), or flag a rapid that passes through remaining stock.
         auto sweep_seg = [&](const Vec3& a, const Vec3& b, bool cutting, bool rapid) {
@@ -444,6 +475,32 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
             bool rapid = (m.kind == MoveKind::Rapid || m.kind == MoveKind::Retract);
             bool check_holder = cutting && opt.check_holder && (shank_r > 0 || holder_r > 0);
             bool holder_hit = false;
+            if (!axis_is_vertical(m.axis) || !axis_is_vertical(prev_axis)) {
+                tilted_moves = true;
+                if (cutting) {
+                    std::vector<Vec3> pts{to};
+                    if (m.kind == MoveKind::Arc)
+                        pts = arc_chords(prev, to, m.center, m.ccw, m.axis, res_mm * 0.25);
+                    Vec3 a = prev;
+                    for (const Vec3& b : pts) {
+                        const double d = std::hypot(std::hypot(b.x - a.x, b.y - a.y), b.z - a.z);
+                        const int n = std::max(1, (int)std::ceil(d / std::max(res_mm * 0.5, 1e-3)));
+                        for (int k = 1; k <= n; ++k) {
+                            const double f = (double)k / n;
+                            const Vec3 ax{prev_axis.x + (m.axis.x - prev_axis.x) * f,
+                                          prev_axis.y + (m.axis.y - prev_axis.y) * f,
+                                          prev_axis.z + (m.axis.z - prev_axis.z) * f};
+                            stamp_tilted({a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
+                                          a.z + (b.z - a.z) * f}, ax);
+                        }
+                        a = b;
+                    }
+                }
+                prev = to;
+                prev_axis = m.axis;
+                cross_frames();
+                continue;
+            }
             if (m.kind == MoveKind::Arc) {
                 // sweep the TRUE arc (center+radius carried on the Move), not the chord:
                 // a chord bows inside a convex arc and under-removes near the midpoint,
@@ -476,6 +533,7 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
             }
             if (holder_hit) ++holder_hits;
             prev = to;
+            prev_axis = m.axis;
             (void)frame_from;
             cross_frames();
         }
@@ -495,6 +553,10 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
     res.remaining_volume_mm3 = std::max(0.0, stock_vol - removed);
     res.rapid_collisions = rapid_hits;
     if (rapid_hits > 0) res.warnings.push_back("rapid move(s) pass through remaining stock");
+    if (tilted_moves)
+        res.warnings.push_back("tilted-tool (4/5-axis) moves are approximated as a ball-ended "
+                               "capsule in the top-down stock field; undercuts, rapids and "
+                               "holder contact are not checked for them");
     res.holder_collisions = holder_hits;
     if (holder_hits > 0) res.warnings.push_back("tool holder/shank collides with remaining stock");
 

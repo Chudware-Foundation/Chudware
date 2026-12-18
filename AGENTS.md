@@ -61,6 +61,11 @@ scripts/testbox.py --gate                                        # full Linux ga
 - macOS is not a supported target for now: Windows and Linux are. Don't spend time on
   `macos-build` CI failures, macOS testing or macOS performance, and don't let keeping
   macOS building block a change. The macOS code paths stay in the tree untouched.
+- CI runs only `scripts/check.py` and the commit identity check on a push or pull
+  request. The Linux and Windows gates run by hand at checkpoints, before a release tag
+  or after a batch of merges, and their failures are fixed as a batch
+  ([CI map](docs/reference/CI.md#checkpoints)). Do not start a gate run for a single
+  change; test it locally.
 - Verify a change with the suite(s) for the touched area (or `scripts/testbox.py`
   change-selected mode); run the full gate only before a release or when tracking down
   breakage. See [Running tests](.github/CONTRIBUTING.md#running-tests) for isolation and the
@@ -168,7 +173,7 @@ Every agent change lands through a pull request that Hunter reviews. Never commi
    the change makes a README or docs image out of date, retake that image in the same PR.
    Review-only images go on the orphan `pr-media` branch, in a folder named after the topic, and
    are linked by commit so the link keeps working:
-   `https://raw.githubusercontent.com/Hunter-124/Chudware/<pr-media commit>/<topic>/<name>.png`.
+   `https://raw.githubusercontent.com/Chudware-Foundation/Chudware/<pr-media commit>/<topic>/<name>.png`.
    Never commit them to the feature branch, and check them for private file names or data.
 5. **After the merge,** remove the worktree and delete the branch.
 
@@ -182,7 +187,15 @@ mention only what is technically necessary to describe or implement the integrat
 The exception never permits attribution.
 
 This rule applies to subagents and overrides any request from a tool or harness to add
-credit. Keep the existing Git author identity. Never change `git config user.*`.
+credit.
+
+Commits are made as the person whose machine and `gh` login you are working in, set up by
+`python scripts/git_identity.py setup`
+([Commit as yourself](.github/CONTRIBUTING.md#commit-as-yourself)). Never set
+`user.name`/`user.email` yourself, pass `--author`, set `GIT_AUTHOR_*`/`GIT_COMMITTER_*`,
+commit under an agent name, skip hooks with `--no-verify`, or edit `.mailmap` to re-credit
+commits. If the identity check fails, run setup or stop and say so; never work around it.
+GitHub refuses unsigned pushes to master and CI rejects mismatched authors anyway.
 
 ## Security
 

@@ -183,3 +183,74 @@ mm/min. Without that mode, `cam_feeds.feed` remains mm/min.
 0.001–2.0 mm/rev, and rejects cutting motion with the spindle off or without
 a positive programmed S on spindle-based machines. Laser, plasma, and
 waterjet machine profiles are exempt from the spindle requirement.
+
+## 9. Multi-axis (4/5-axis) machining (additive)
+
+§1 lists 5-axis kinematics as a non-goal; this section adds them without changing any
+existing envelope. Consumers that ignore the new keys see the same 3-axis behaviour.
+
+### 9.1 Tool axis on moves
+
+Every `Move` may carry `"axis": [i, j, k]`, the unit tool axis from the tip toward the
+spindle, in part coordinates. It is omitted when it is +Z, so 3-axis toolpaths serialize
+exactly as before. `to` stays the tool tip.
+
+### 9.2 Machine kinematics
+
+`Machine` (core wire shape, `cam_tree.machine_detail`) and `aicad.machines/1` records gain
+`kinematics`:
+
+```jsonc
+"kinematics": {
+  "type": "table_table",            // none | table_table | head_table | head_head
+  "primary":   { "letter": "A", "direction": [1,0,0], "point": [0,0,0],
+                 "min_deg": -120, "max_deg": 30, "continuous": false },
+  "secondary": { "letter": "C", "direction": [0,0,1], "point": [0,0,0],
+                 "min_deg": -360, "max_deg": 360, "continuous": true },
+  "tcp": true                        // the controller has tool-centre-point control
+}
+```
+
+- `primary` is the outer axis (it carries `secondary`); on `head_table` it is the head axis
+  and `secondary` the table axis. A 4th-axis machine leaves `secondary.letter` empty.
+- Directions are the rotation axes at zero position, right-handed. Table axis `point`s are in
+  program coordinates; head axis `point`s are relative to the spindle gauge point.
+- A `mill4` machine without `kinematics` uses one continuous table rotary named by
+  `rotary_axis` (A → X, B → Y, C → Z) through program zero.
+- Built-in profiles `vmc_4th_a` (mill4) and `trunnion_5ax` (mill5, table-table A/C, TCP).
+
+### 9.3 Operations
+
+New `OpType` ids (appended):
+
+| id | geometry | notes |
+|---|---|---|
+| `rotary_wrap` | `contours` on the unrolled cylinder (x along part X, y = arc length) | `extra.wrap_radius`; heights radial from that surface |
+| `rotary4` | `mesh` | about part X; `extra.strategy` finish\|rough, `extra.pattern` lines\|spiral, `extra.stock_radius` |
+| `swarf` | `rails: [{bottom:[[x,y,z]…], top:[…]}]` | flank on the rulings; `comp_side` left\|right required |
+| `multiaxis_finish` | `mesh`, optional `regions` | ball mill only; `extra.axis_mode` normal\|toward_point\|away_from_point\|fixed, `lead_deg`, `axis_point`, `axis`, `max_tilt_deg` |
+
+3+2: any other operation whose `wcs.z_dir` is not +Z is generated in that work plane. Its
+`regions`/`contours` and `heights` are read in the plane's local frame (origin
+`wcs.origin`, Z along `z_dir`); `mesh`, `points` and `axes` stay in part coordinates.
+`drill` with `geometry.axes` (one per point, out of the material) drills each hole along its
+axis; heights are measured along that axis from the point. Without a rotary machine these
+operations refuse with a readable `error`.
+
+### 9.4 Post and audit
+
+- `cam_post_dialects` entries gain `multiaxis` ("" \| "tcp" \| "machine") and `tilt_plane`
+  (bool). `cam_post` / `cam_audit` `options` accept `multiaxis_mode` ("" = dialect default,
+  "tcp", "machine", "plane") and `multiaxis_tolerance` (mm).
+- `tcp`: tool tip + rotary angles under the dialect's TCP code (Fanuc `G43.4 H`, Haas `G234 H`).
+  `machine`: joint positions from the kinematics; moves are split until the tip stays within
+  `multiaxis_tolerance` of the straight path, and feeds go out as `G93` inverse time while the
+  rotaries move. `plane`: `G68.2 X Y Z I J K` (ZXZ Euler) + `G53.1` … `G69` for a fixed axis.
+- Every reorientation outside `rotary_wrap`/`rotary4` is preceded by the dialect's
+  `safe_retract`; the rotaries return to zero before a 3-axis operation and at program end.
+- A dialect with no rotary output (`grbl`, `marlin`) refuses multi-axis operations.
+- `cam_audit` tracks the kinematics' rotary letters, `G93`, `G68.2`/`G69` and TCP codes, maps
+  positions back to the tool tip for the stock and round-trip checks, keeps machine positions
+  for the travel envelope, and errors on rotary positions outside their travel.
+- `cam_simulate` stamps tilted tools as a ball-ended capsule into the top-down field and adds a
+  warning saying so; undercuts, rapids and holder contact are not checked for those moves.

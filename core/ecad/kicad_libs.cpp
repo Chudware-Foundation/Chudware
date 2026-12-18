@@ -464,7 +464,9 @@ std::vector<Lib> collect_libraries(bool symbols) {
 std::optional<json> flatten_symbol(const std::map<std::string, const json*>& nodes,
                                    const std::string& name, std::set<std::string>& visiting) {
     const auto it = nodes.find(name);
-    if (it == nodes.end() || !visiting.insert(name).second) return std::nullopt;
+    // One level of recursion per `extends` link; KiCad itself allows a single level.
+    if (it == nodes.end() || visiting.size() >= 32 || !visiting.insert(name).second)
+        return std::nullopt;
     const json& derived = *it->second;
     const std::string parent_name = child_atom(derived, "extends");
     if (parent_name.empty()) { visiting.erase(name); return derived; }

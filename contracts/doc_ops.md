@@ -1203,7 +1203,37 @@ fails the plane, axis, radius or area test is not remapped: the mate is
 `unresolved`, its row carries `needs_review: true`, and `reason` states the old and
 new measure. Edges, other surfaces, missing or shared SIDs keep the earlier rules.
 
-## 40. Sketch list edits through `edit_feature` (append-only, 2026-12-17)
+## 40. Component materials and material-derived appearance (append-only, 2026-12-17)
+
+On an `aicad.asm/1` document `set_material` requires `id` naming an existing component and
+stores `components[i].material = {"key": key}` (`key: null` removes it). Without `id`, or
+with an unknown id, it is refused (`invalid_op`, `detail.components` lists the ids); an
+assembly has no material of its own. Earlier this op stored `material` on the assembly
+document, which nothing read. A component material replaces the material keys its source
+carries for every body of that component (mass, motion, FEA and look); it is the way to
+give a plain STEP/mesh component, which carries none, a material. Part documents keep §19.
+
+Every part body takes its physical material's default look before its explicit
+appearance: `appearances["b<N>"]` (and face finishes) still override it, but without one
+the body renders the look of `doc_body_material_key` (`materials::appearance`, below)
+instead of the neutral default. The untouched template placeholder (`material.default:
+true` with no body override) keeps the neutral default. A component material paints that
+component's regions; the assembly's own `appearances["b<ordinal>"]` still wins. The
+compile cache key folds `material` and `body_materials`, so a material change rebakes the
+display (viewport, `doc_render_*`, saved `cache.aicm`).
+
+`materials::appearance(name)` returns `{color:[r,g,b], metallic, roughness, family}`: the
+registry row's own `appearance` when it has one (`family: "registry"`), else the family its
+key and name classify into (aluminum, steel, stainless, cast_iron, brass, bronze, copper,
+titanium, magnesium, zinc, nickel_alloy, tungsten, lead, fr4, lipo, carbon_fiber, aramid,
+glass_fiber, glass, clear_polymer, wood, concrete, rubber, tpu, pla, petg, abs, asa, nylon,
+pom, polyethylene, peek, polyurethane), else its category (metal → steel, plastic and
+adhesive → plastic, elastomer → rubber, composite, ceramic). A `custom:` key classifies its
+label and returns null when the label names no family. Null for a name that is not a
+material. The renderer has no transparency or procedural texture: glass and clear polymers
+are pale and glossy, carbon fibre a plain near-black satin.
+
+## 41. Sketch list edits through `edit_feature` (append-only, 2026-12-17)
 
 `edit_feature` still patches `params` key by key, and a list value replaces the whole
 list. On a `sketch` feature, a `params.entities` or `params.constraints` value (a list,

@@ -268,7 +268,9 @@ _LITE_INSTRUCTIONS = (
     "such as GND are stitched to their pour, not routed as traces. One autoroute per board "
     "at a time: a second call is refused as busy; poll get_job instead of launching "
     "parallel variants. time_budget_s bounds a run; failed_detail gives the reason per "
-    "failed net.\n"
+    "failed net. Placement keeps parts off each other; a 'now overlaps' warning or a "
+    "courtyard_overlap DRC error means move a part, and the placement report's off_board or a fill "
+    "above ~60% means enlarge the outline.\n"
     "SEE a board with render_part(doc_id=<board>): top/bottom/3D-iso/copper views, "
     "no KiCad needed.\n"
     "A long ECAD call can return status='running' during recovery writes. "
@@ -309,6 +311,10 @@ _LITE_INSTRUCTIONS = (
     "list_parts and get_part page results with limit and cursor; follow next_cursor "
     "(get_part: feature_page.next_cursor), restarting if its revision changes. "
     "Oversized replies include result_path for the complete JSON. "
+    "Read tools answer compactly by default: list_parts/workspace_status rows carry doc_id, "
+    "name, kind, feature_count, dirty, path and revision; describe_part's digest has the "
+    "counts, bbox and symmetry beside its outline text; check_sketch's advisory is one line "
+    "per finding. Pass detail=True for the full records. "
     "No exclusive custody or claim/release handshake is required. The engine applies "
     "edit batches atomically in arrival order; a later valid edit to the same feature "
     "wins, not a semantic merge. Read latest state before dependent edits and verify "
@@ -394,7 +400,10 @@ _FULL_INSTRUCTIONS = (
         "'$N', never b<N>. asm_add_component at/rotate is a pose (world = R*part + at, degrees), "
         "not a fit: check_interference(members=[...]) the parts you placed; touching pairs are "
         "listed as contacts. Inside add_features the set_material op takes key; check "
-        "set_material's density_known before trusting mass. wait_job returns still_running "
+        "set_material's density_known before trusting mass. A material sets the look too; "
+        "on an assembly set_material needs component=<id> (a plain STEP stand-in has no "
+        "material until given one), and measure_part never weighs a body without a material "
+        "density: read mass.mass_complete and its warnings. wait_job returns still_running "
         "before the client timeout: call it again, unless it reports overdue:true (an edit stuck "
         "in the kernel; work elsewhere, or restart_engine(force=True) if it blocks you). A call that timed out may still have applied: "
         "resend add_features with expect_revision=<revision read before the first try> (a landed "
@@ -429,6 +438,11 @@ _FULL_INSTRUCTIONS = (
         "order; a later valid edit to the same feature wins, not a semantic merge. "
         "Read latest state before dependent edits, then verify the combined result after "
         "writers finish. Keep document names in narration.\n"
+        "COMPACT READS: list_parts/workspace_status rows carry doc_id, name, kind, "
+        "feature_count, dirty, path and revision; describe_part's digest has the counts, bbox "
+        "and symmetry beside its outline text; check_sketch's advisory is one line per finding. "
+        "Pass detail=True for the full records. An earlier result that was cleared from a long "
+        "chat is not lost work: call the read tool again instead of guessing.\n"
         "PRESENTATION: the part you create or edit opens in the viewport by itself and only the "
         "newest AI part stays open (older ones close but stay live; the user's own parts never "
         "do), so build in one document at a time. Agent edits persist "
@@ -444,16 +458,18 @@ _FULL_INSTRUCTIONS = (
         "unless pending human edits require conflict resolution.\n"
         "TYPICAL LOOP: new_part(name) -> add_features([...ops...]) to build with standard "
         "editable features (boxes/sketch+extrude/revolve/loft/sweep, fillet/chamfer/shell, "
-        "holes, bolt_circle, patterns/mirror) -> render_part() to SEE the colour-coded, "
-        "face-labelled result and self-review against the request -> iterate add_features to "
-        "fix anything -> measure_part()/query_geometry() to check -> run_fea_static()/"
+        "holes, bolt_circle, patterns/mirror) -> measure_between()/query_geometry() to check "
+        "dimensions -> render_part() to inspect the annotated views against the request -> "
+        "iterate add_features to fix anything -> run_fea_static()/"
         "run_fea_modal()/run_cfd_flow() to prove it -> export_part() or make_drawing() to "
         "deliver.\n"
         "Use run_fea_composite with cad_guide('composite_fea') for 3D solids, curved ply "
         "stacks, delamination and progressive damage. "
         "For flat composite parts use composite_layup (cad_guide('composites')) for "
         "directional ply stresses, tool dimensions and material searches. Isotropic solid "
-        "FEA cannot establish laminate strength.\n"
+        "FEA cannot establish laminate strength. For the stiffness of a carbon plate with an "
+        "unknown laminate, material='quasi-isotropic carbon epoxy' is a derived in-plane "
+        "equivalent; report it as an assumption.\n"
         "Prefer STRUCTURED geometry queries: {\"of\":\"face\",\"side\":\"top\"}, "
         "{\"of\":\"edge\",\"parallel\":\"z\"}. Inspect matches with query_geometry/"
         "describe_part before editing; simple side words work but prose is not a precise "
@@ -585,6 +601,9 @@ _FULL_INSTRUCTIONS = (
         "When drilling from +Z, use only cam_extract holes with top_accessible=true. "
         "Check depth, tool reach and fixture clearance for the chosen setup.\n"
         "cam_audit — deterministic G-code verification; run after cam_post.\n"
+        "CAM 4/5-AXIS: mill4/mill5 setups with kinematics (machine_profile trunnion_5ax / "
+        "vmc_4th_a) take 3+2 ops on a tilted wcs, drill geometry.axes, rotary_wrap, rotary4, "
+        "swarf and multiaxis_finish; cam_post(multiaxis_mode=...) (cad_guide('cam')).\n"
         "DOMAIN TOOLS: cam_* (machining toolpaths — cad_guide('cam')), ecad_* (schematic/PCB), "
         "piping_* (pipe networks: piping_route obstacle-avoiding routing -> piping_solve -> "
         "piping_spec_check ASME B31.3 -> piping_bom spools, run_pipe_flow internal-flow CFD, "
@@ -601,10 +620,9 @@ _FULL_INSTRUCTIONS = (
         "3D SKETCH + SKETCH PREVIEW: sketch3d_path_from_points (one-call routing path) -> "
         "sketch3d_add_constraints -> check_sketch3d (narrated dof/health) -> sketch3d_pipe "
         "(one-call tube along the path) — real engine `sketch3d` doc features (persist with "
-        "the part) that sweeps consume as path/guide. Both sweep and surf_sweep also "
-        "accept a single picked edge or curve as path. See cad_guide('sweep'). "
-        "Use render_sketch/sketch_preview_text "
-        "to SEE or TEXT-read a 2D sketch before extruding; doc_sketch_contact_sheet for a "
+        "the part) that sweeps consume as path/guide; sweep and surf_sweep also accept a "
+        "single picked edge or curve as path (cad_guide('sweep')). Use render_sketch to see the 2D "
+        "profile before extruding, sketch_preview_text for details and doc_sketch_contact_sheet for a "
         "multi-view part image + per-sketch health table in one call. "
         "See cad_guide('sketch3d') for the full workflow.\n"
         "REVERSE ENGINEERING: after reveng_start_session, search for an existing model "
@@ -681,7 +699,10 @@ _FULL_INSTRUCTIONS = (
         "pours (ecad_add_zone) first; pour nets such as GND are stitched to their pour, not "
         "routed as traces. One autoroute per board at a time: a second call is refused as "
         "busy; poll get_job instead of launching parallel variants. time_budget_s bounds a "
-        "run; failed_detail gives the reason per failed net. Enter the board "
+        "run; failed_detail gives the reason per failed net. Placement keeps parts off "
+        "each other; a 'now overlaps' warning or a courtyard_overlap DRC error means move a "
+        "part, and the placement report's off_board or a fill above ~60% means enlarge the outline. "
+        "Enter the board "
         "house and material figures with ecad_set_board_specs before routing. Pre-fab checks: "
         "ecad_run_drc / ecad_run_dfm / ecad_run_sicheck / ecad_check_impedance / "
         "ecad_run_hostcheck / ecad_fpga_check / ecad_run_pdn; `unchecked` entries are gaps, not "
@@ -700,7 +721,7 @@ _FULL_INSTRUCTIONS = (
 mcp = FastMCP(
     "Chudware",
     instructions=(_LITE_INSTRUCTIONS if _LITE else _FULL_INSTRUCTIONS) + (
-        "\nTOOL CALLS: await embedded eval calls and check ok:false before indexing results. "
+        "\nTOOL CALLS: await embedded eval calls (tool.<name>(...) is async; un-awaited it is a coroutine that never ran) and check ok:false before indexing results. "
         "Python forwarding helpers must use a positional-only tool selector, "
         "e.g. async def cad(tool_name, /, **args), so name= remains a CAD argument. "
         "Read each tool's actual reply shape instead of assuming shared success keys. "
@@ -770,8 +791,8 @@ mcp = FastMCP(
         "BOM components are bought with saved catalog part_id as part_ref; vendor, MPN "
         "and price remain unknown unless separately available. "
         "For flat sheet metal add sm_flat_pattern before export_flat_dxf (DXF/DWG layers "
-        "OUTLINE, BEND, CUTS), then suppress it to leave the part folded. For static/contact FEA fill-guard failures use smaller "
-        "mesh_size_mm and, if needed, min_size_mm, then check mesh quality/convergence; "
+        "OUTLINE, BEND, CUTS), then suppress it to leave the part folded. For static/contact/thermal FEA fill-guard failures use "
+        "smaller mesh_size_mm and, if needed, min_size_mm, then check mesh quality/convergence; "
         "CLI -h is metres, MCP sizes are millimetres. "
         "STRENGTH: use find_stress_risers and wall_thickness to inspect load paths, "
         "reinforce thin regions and smooth re-entrant corners when feasible. A dry-run "
@@ -791,6 +812,8 @@ mcp = FastMCP(
         "For angular_dim supply a,b,c,d sheet points or two straight edge SIDs in a,b. "
         "Linear/aligned dimensions accept one line edge SID or two parallel planar face SIDs "
         "in a view that exposes their true separation. "
+        "set_view x/y are a view's geometry centre for base, section and detail views alike; "
+        "make_drawing(model_items=false) also omits automatic hole notes. "
         "Check make_drawing auto_dimensions_added, sections_added and warnings; model "
         "dimensions whose anchors cannot resolve are stale. A lost model reference blocks "
         "export of that sheet. Restore the reference or recreate the annotation, then "
@@ -1284,8 +1307,8 @@ register_mechanical_tools(_reg.view(mcp, "sim"))
 from services.mcp.sketch3d_tools import register_sketch3d_tools
 register_sketch3d_tools(_reg.view(mcp, "cad"))
 
-# ASCII / plaintext 2D representations for non-vision models (owner item 5):
-# render_board/sketch/schematic/sim_ascii, apply_ascii_edits, experimental render_ascii.
+# Preserve explicit external MCP calls. The in-app catalog exposes the grid
+# tools only with CHUDWARE_LEGACY_ASCII=1.
 from services.mcp.ascii2d import register_ascii2d_tools
 register_ascii2d_tools(_reg.view(mcp, "gsl"))
 
@@ -1937,7 +1960,8 @@ def _install_clean_stdout():
         _remove_dead_native_logs(tempfile.gettempdir())
         log_path = os.path.join(tempfile.gettempdir(),
                                 f"chudware-mcp-native-{os.getpid()}.log")
-        log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o644)
+        log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
         os.dup2(log_fd, 1)  # fd 1 -> log; sys.stdout follows, so stray prints are harmless too
         real_stream = anyio.wrap_file(TextIOWrapper(FileIO(real_fd, mode="w"), encoding="utf-8"))
         threading.Thread(target=_watch_native_log, args=(log_fd,),

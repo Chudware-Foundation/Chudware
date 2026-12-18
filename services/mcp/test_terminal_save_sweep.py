@@ -1131,9 +1131,10 @@ def test_workspace_and_part_reads_lease_returned_documents(monkeypatch):
     monkeypatch.setattr(C.cb, "lease_document", leased.append)
     with C.agent_doc_context("agent", scope="turn"):
         assert json.loads(_bind_tool("get_part")(doc_id="d1"))["ok"]
-        assert json.loads(_bind_tool("list_parts")())["docs"] == rows
+        assert json.loads(_bind_tool("list_parts")(detail=True))["docs"] == rows
+        assert json.loads(_bind_tool("list_parts")())["docs"] == [{"doc_id": "d1", "name": "part"}]
         assert workspace_tools._turn_snapshot("now")["ok"]
-    assert leased == ["d1", "d1", "d1"]
+    assert leased == ["d1", "d1", "d1", "d1"]
 
 
 def test_workspace_snapshot_does_not_return_unleased_handles(monkeypatch):

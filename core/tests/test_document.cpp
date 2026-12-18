@@ -13264,6 +13264,67 @@ TEST_CASE("a global equation that cannot evaluate is reported in the reply, not 
     CHECK_FALSE(fixed.contains("equation_errors"));
 }
 
+TEST_CASE("opens and imports skip exact statistics on request, and saves never force them") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "OpenWithoutExact").at("doc_id");
+    const json built = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"params",
+            {{"length", 10.0}, {"width", 20.0}, {"height", 30.0}, {"mode", "new"}}}}}}
+    }), false, /*with_tess=*/true, /*reject_unknown=*/true, /*sketch_session=*/0,
+        /*with_exact=*/false);
+    REQUIRE(built.at("rebuild").at("ok").get<bool>());
+    CHECK_FALSE(built.contains("exact"));
+    const auto root = std::filesystem::temp_directory_path();
+    const std::string token = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto path = root / ("chudware-open-without-exact-" + token + ".step+");
+    const auto cold = root / ("chudware-open-without-exact-cold-" + token + ".step+");
+    doc_save(id, path.string());
+    const auto step = root / ("chudware-open-without-exact-" + token + ".step");
+    doc_export_step(id, step.string());
+    doc_close(id);
+    const json lean_import = doc_import_file(step.string(), "", false, "", {{"with_exact", false}});
+    CHECK_FALSE(lean_import.contains("exact"));
+    doc_close(lean_import.at("doc_id").get<std::string>());
+    const json full_import = doc_import_file(step.string(), "", false, "");
+    REQUIRE(full_import.contains("exact"));
+    CHECK(full_import.at("exact").at("volume_mm3").get<double>() == doctest::Approx(6000.0));
+    doc_close(full_import.at("doc_id").get<std::string>());
+    std::filesystem::remove(step);
+    // Nothing had computed the statistics, so the save did not pay for them.
+    auto saved = stepplus_open(path.string());
+    REQUIRE(saved.extra.count("cache.json") == 1);
+    CHECK_FALSE(json::parse(saved.extra.at("cache.json")).at("response").contains("exact"));
+
+    // A warm open that opts out carries none; one that asks gets them from the hydrated bodies.
+    const json lean = doc_open(path.string(), false, false, false, false, {}, nullptr, {},
+                               /*with_exact=*/false);
+    CHECK_MESSAGE(lean.at("cache_hit") == true, lean.dump());
+    CHECK_FALSE(lean.contains("exact"));
+    doc_close(lean.at("doc_id").get<std::string>());
+    const json full = doc_open(path.string());
+    CHECK_MESSAGE(full.at("cache_hit") == true, full.dump());
+    REQUIRE(full.contains("exact"));
+    CHECK(full.at("exact").at("volume_mm3").get<double>() == doctest::Approx(6000.0));
+    CHECK(full.at("exact").at("face_count") == 6);
+    doc_close(full.at("doc_id").get<std::string>());
+
+    // A cold open that opts out rebuilds, writes its cache back, and still skips them.
+    for (const char* name : {"cache.json", "cache.aicm", "cache.brep", "cache.ckpt"})
+        saved.extra.erase(name);
+    stepplus_save(saved.doc, cold.string(), saved.extra);
+    const json rebuilt = doc_open(cold.string(), false, false, false, false, {}, nullptr, {},
+                                  /*with_exact=*/false);
+    CHECK(rebuilt.at("cache_hit") == false);
+    CHECK_FALSE(rebuilt.contains("exact"));
+    CHECK(rebuilt.at("cache").at("writeback").at("written") == true);
+    auto written = stepplus_open(cold.string());
+    REQUIRE(written.extra.count("cache.json") == 1);
+    CHECK_FALSE(json::parse(written.extra.at("cache.json")).at("response").contains("exact"));
+    doc_close(rebuilt.at("doc_id").get<std::string>());
+    std::filesystem::remove(path);
+    std::filesystem::remove(cold);
+}
+
 TEST_CASE("the ops reply carries B-rep-exact volume and bounds that resolve a small fillet") {
     using namespace chudware::doc;
     OpvPart p("OpvExact");
@@ -13577,6 +13638,33 @@ TEST_CASE("cut warnings: another body in the tool's path, explicit cut target, s
         INFO(st->warning);
         CHECK(st->warning.find("cut split body 'f1' into 2") != std::string::npos);
     }
+}
+
+TEST_CASE("a chain of cuts measures each body's exact volume once") {
+    constexpr int kCuts = 8;
+    json features = json::array(
+        {herc_feat("f0", "box", {{"length", 100}, {"width", 20}, {"height", 10}})});
+    for (int i = 0; i < kCuts; ++i)
+        features.push_back(herc_feat(("c" + std::to_string(i)).c_str(), "cylinder",
+                                     {{"radius", 2}, {"height", 30},
+                                      {"at", {-42 + 12 * i, 0, 0}}, {"mode", "cut"}}));
+    const auto integrals = [] {
+        return chudware::doc::compile_cache_stats()
+            .at("volume_integrals").get<long long>();
+    };
+    const long long before = integrals();
+    const CompileResult r = compile_document(herc_doc(features), json::object());
+    const long long measured = integrals() - before;
+    REQUIRE(r.ok);
+    MESSAGE("exact volume integrals for ", kCuts, " cuts: ", measured);
+    // The box, then each cut's tool and result. A cut's target is the previous result.
+    CHECK(measured == 1 + 2 * kCuts);
+
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(r.shapes.at(0), props);
+    CHECK(props.Mass() == doctest::Approx(100.0 * 20.0 * 10.0 - kCuts * M_PI * 4.0 * 10.0)
+                              .epsilon(1e-9));
+    for (const auto& st : r.statuses) CHECK(st.warning.empty());
 }
 
 TEST_CASE("a rejected batch names the edited feature that broke a downstream one") {

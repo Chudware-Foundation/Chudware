@@ -36,7 +36,10 @@ struct FeaMaterials {
 
 // Explicit opt-in only; direct solver selection/defaults are unchanged.
 // ICCG supports linear elasticity (including unilateral penalty contact), not plasticity.
-// True relative residual tolerance is 1e-10 (never degraded). The per-linear-solve
+// True relative residual tolerance is 1e-10, or where larger the rounding floor of
+// evaluating K*u in double (eps*|| |K||u| ||/||f||), which no double-precision
+// solution can beat; a solve accepted there reports that floor
+// (accepted_at_rounding_floor). The per-linear-solve
 // budget defaults to 10000 iterations; CHUDWARE_FEA_ICCG_MAX_ITERATIONS accepts
 // 1..1000000. Reports always contain the actual limit and all active-set solves.
 bool fea_static_uses_iccg();
@@ -56,13 +59,32 @@ private:
 };
 
 // Storage bound of an ICCG solve on a mesh of this size, before any solver
-// allocation, from the mean node adjacency of the element family. Excludes the
-// resident process. The kernel re-admits on the pattern it actually builds.
-uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, int nodes_per_elem);
+// allocation, from its node adjacency (fea_node_pairs) with every node free. Excludes
+// the resident process. The kernel re-admits on the pattern it actually builds.
+uint64_t fea_iccg_storage_bytes(uint64_t n_nodes, uint64_t n_elems, uint64_t node_pairs);
+
+// Distinct node pairs (i < j) that share an element: the off-diagonal 3x3 blocks of the
+// stiffness. 0 when the mesh is malformed or the count cannot be allocated.
+uint64_t fea_node_pairs(const std::vector<int>& elements, int nodes_per_elem,
+                        uint64_t n_nodes);
+
+// Storage forecast of a direct solve on THIS mesh, from a symbolic analysis of its node
+// graph by the factorization this build runs (CHOLMOD with its METIS ordering when
+// SuiteSparse is compiled in, else the in-tree supernodal LLT): the factor that ordering
+// would fill, plus the assembled and reduced stiffness and the per-node vectors.
+// Excludes the resident process. The element-count model is calibrated on a solid box
+// and so charges a thin plate or shell-like part the 3-D fill it never has; this one
+// sees the actual graph. On a 2 mm tet10 L-bracket (205k elements) the element model
+// said 11.6 GB, this forecast plus the resident process about 7.5 GB, and the direct
+// solve measured a 6.3 GB peak.
+// 0 when the analysis cannot run (empty or malformed mesh, allocation failure).
+uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_per_elem,
+                                  uint64_t n_nodes);
 
 struct FeaLinearSolveStep {
     int iterations = 0;
     double relative_residual = 0.0;  // independently evaluated ||K*u-rhs|| / ||rhs||
+    double attained_floor = 0.0;     // >0: accepted at this rounding floor, above tolerance
     bool converged = false;
 };
 

@@ -512,3 +512,100 @@ TEST_CASE("a shared face can have at most two owners") {
   CHECK(detail::count_lonely_nodes(m) == -1);
   CHECK(m.error.find("more than two") != std::string::npos);
 }
+
+// ── Loaded-area check (#78) ──────────────────────────────────────────────────────────
+// A 1-D wall (20 x 10 x 10 mm, Kuhn tets) held at 100 C on x=0 and cooled by a film on
+// x=20. The faceset states the CAD area of the cooled face. When it matches the mesh, the
+// film is applied as given; when the mesh covers only part of the CAD face, h is scaled so
+// h*A matches the CAD face, and the reply reports and warns; a mesh that covers too little
+// of the face is refused.
+TEST_CASE("steady thermal rescales a film to the CAD area of the loaded face") {
+  using nlohmann::json;
+  const double L = 20.0, W = 10.0;
+  const int nx = 8, ny = 4, nz = 4;
+  json pts = json::array(), tets = json::array(), hot = json::array(), cold = json::array();
+  auto nid = [&](int i, int j, int k) { return (i * (ny + 1) + j) * (nz + 1) + k; };
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= nz; ++k) {
+        const json p = {L * i / nx, W * j / ny, W * k / nz};
+        for (const auto& c : p) pts.push_back(c);
+        if (i == 0) hot.push_back(p);
+        if (i == nx) cold.push_back(p);
+      }
+  const int paths[6][4][3] = {
+      {{0,0,0},{1,0,0},{1,1,0},{1,1,1}}, {{0,0,0},{1,0,0},{1,0,1},{1,1,1}},
+      {{0,0,0},{0,1,0},{1,1,0},{1,1,1}}, {{0,0,0},{0,1,0},{0,1,1},{1,1,1}},
+      {{0,0,0},{0,0,1},{1,0,1},{1,1,1}}, {{0,0,0},{0,0,1},{0,1,1},{1,1,1}}};
+  for (int ci = 0; ci < nx; ++ci)
+    for (int cj = 0; cj < ny; ++cj)
+      for (int ck = 0; ck < nz; ++ck)
+        for (const auto& path : paths)
+          for (const auto& d : path) tets.push_back(nid(ci + d[0], cj + d[1], ck + d[2]));
+  const double k = 20.0, h = 500.0, t_hot = 100.0, t_amb = 20.0;
+  auto run = [&](double cad_area, double h_given) {
+    json cold_faces = {{"points", cold}, {"tol_mm", 1e-6}};
+    if (cad_area > 0.0) cold_faces["cad_area_mm2"] = cad_area;
+    const json study{
+        {"points", pts}, {"tets", tets}, {"nodes_per_elem", 4},
+        {"material", {{"k_w_mk", k}}},
+        {"fixtures", json::array({{{"points", hot}, {"tol_mm", 1e-6}, {"temp_c", t_hot}}})},
+        {"loads", json::array({{{"faces", cold_faces}, {"type", "convection"},
+                                {"h", h_given}, {"t_amb_c", t_amb}}})}};
+    return fea_run_thermal(study);
+  };
+  // Series resistance per unit area: T_cold = T_amb + q/h_eff.
+  auto cold_face_temp = [&](double h_eff) {
+    const double q = (t_hot - t_amb) / (L / 1000.0 / k + 1.0 / h_eff);
+    return t_amb + q / h_eff;
+  };
+  const double mesh_area = W * W;
+
+  const json exact = run(mesh_area, h);
+  REQUIRE_MESSAGE(exact.value("ok", false), exact.dump());
+  CHECK(exact.at("temperature_min_c").get<double>() ==
+        doctest::Approx(cold_face_temp(h)).epsilon(1e-6));
+  CHECK(exact.at("mesh_quality").at("load_area").at(0).at("load_scale").get<double>() == 1.0);
+  CHECK_FALSE(exact.contains("warnings"));
+
+  // The CAD face is 10 % larger than what the mesh carries: h scales by 1.1.
+  const json short_mesh = run(1.1 * mesh_area, h);
+  REQUIRE_MESSAGE(short_mesh.value("ok", false), short_mesh.dump());
+  const json& check = short_mesh.at("mesh_quality").at("load_area").at(0);
+  CHECK(check.at("coverage").get<double>() == doctest::Approx(1.0 / 1.1).epsilon(1e-4));
+  CHECK(check.at("load_scale").get<double>() == doctest::Approx(1.1).epsilon(1e-5));
+  CHECK(short_mesh.at("temperature_min_c").get<double>() ==
+        doctest::Approx(cold_face_temp(1.1 * h)).epsilon(1e-6));
+  REQUIRE(short_mesh.contains("warnings"));
+  CHECK(short_mesh.at("warnings").at(0).get<std::string>().find("90.9%") != std::string::npos);
+  // The summary keeps the requested h and names the scale.
+  CHECK(short_mesh.at("flux_summary").at(0).at("h_w_m2k").get<double>() ==
+        doctest::Approx(h).epsilon(1e-12));
+
+  CHECK(check.at("reliable").get<bool>());
+  CHECK_FALSE(short_mesh.at("mesh_quality").contains("load_area_unreliable"));
+
+  // Half the face meshed (#78's mirror-plane fin read 48.8 %): still scaled to the CAD
+  // total, but flagged as unreliable, first in the warnings, naming coverage and remedy.
+  const json half_mesh = run(2.0 * mesh_area, h);
+  REQUIRE_MESSAGE(half_mesh.value("ok", false), half_mesh.dump());
+  const json& half = half_mesh.at("mesh_quality").at("load_area").at(0);
+  CHECK(half.at("load_scale").get<double>() == doctest::Approx(2.0).epsilon(1e-5));
+  CHECK_FALSE(half.at("reliable").get<bool>());
+  CHECK(half_mesh.at("mesh_quality").at("load_area_unreliable").get<int>() == 1);
+  const std::string loud = half_mesh.at("warnings").at(0).get<std::string>();
+  CHECK(loud.find("UNRELIABLE NEAR load 0") == 0);
+  CHECK(loud.find("50.0%") != std::string::npos);
+  CHECK(loud.find("mesh_size_mm") != std::string::npos);
+
+  // Under a quarter of the face meshed: refused, naming the remedy.
+  const json refused = run(5.0 * mesh_area, h);
+  CHECK_FALSE(refused.value("ok", true));
+  CHECK(refused.value("error", "").find("cannot represent the loaded face") != std::string::npos);
+  CHECK(refused.value("error", "").find("mesh_size_mm") != std::string::npos);
+
+  // No CAD area (an inline faceset): no check, the film is applied as given.
+  const json unchecked = run(0.0, h);
+  REQUIRE_MESSAGE(unchecked.value("ok", false), unchecked.dump());
+  CHECK_FALSE(unchecked.at("mesh_quality").contains("load_area"));
+}

@@ -1503,6 +1503,38 @@ def test_doc_discard_keeps_doc_with_other_holder(scratch_daemon):
     assert "still-building" in names, names
 
 
+def test_agent_discard_closes_through_a_read_only_mirror(scratch_daemon):
+    """Live: close_part(discard=True) on an agent's scratch copy returned closed:false
+    because the app mirrored it read-only. The mirror hears doc.closed instead."""
+    agent = DaemonClient()
+    agent.connect()
+    scratch_daemon.append(_pid(agent))
+    gui = _gui_client(scratch_daemon)
+    gui.call("subscribe", {"doc_ids": "*"})
+    doc = agent.call("doc_new", {"name": "scratch-copy"})["doc_id"]
+    agent.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})
+    assert gui.call("attach_doc", {"doc_id": doc, "mode": "ro"}).get("ok") is True
+    r = agent.call("doc_discard", {"doc_id": doc})
+    assert r.get("discarded") is True and r.get("detached") is False, r
+    assert doc not in [d["doc_id"] for d in gui.call("doc_list", {})["docs"]]
+    assert any(e.get("data", {}).get("doc_id") == doc for e in _events(gui, "doc.closed"))
+    # The agent's edits are retired, not lost.
+    entries = gui.call("recovery_list", {}).get("entries") or []
+    assert any(e.get("doc_id") == doc for e in entries), entries
+
+
+def test_discard_never_closes_a_user_document_under_a_viewer(scratch_daemon):
+    """The read-only release is for AI documents only: a user's part stays open."""
+    gui = _gui_client(scratch_daemon)
+    viewer = DaemonClient()
+    viewer.connect()
+    doc = gui.call("doc_new", {"name": "users-part"})["doc_id"]
+    assert viewer.call("attach_doc", {"doc_id": doc, "mode": "ro"}).get("ok") is True
+    r = gui.call("doc_discard", {"doc_id": doc})
+    assert r.get("discarded") is False and r.get("detached") is True, r
+    assert doc in [d["doc_id"] for d in viewer.call("doc_list", {})["docs"]]
+
+
 def test_attached_doc_survives_gc(scratch_daemon, monkeypatch):
     """A doc still attached by ANY client (e.g. a GUI mirror tab) is never GC'd
     when another client disconnects."""

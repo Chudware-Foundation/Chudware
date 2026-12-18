@@ -88,7 +88,10 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "before an expensive FEA mesh, a CAM toolpath or a STEP/STL "
             "export. `self_intersection` is a REAL kernel check now "
             "(BOPAlgo_CheckerSI, 20 s per-body budget): a body it flags is "
-            "NOT sound; checked:false + a reason means it could not run. "
+            "NOT sound; checked:false + a reason means it did not finish. "
+            "A body too slow to check whole gets `partial` (faces_checked "
+            "of faces, and any interference found among them, which does "
+            "make it unsound). "
             "Body-vs-body overlap is still check_interference. "
             "`volume_mm3` is null for a body with no solid. "
             "repair/fill_holes/fix_normals/fix_winding are REFUSED here: for "
@@ -455,8 +458,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "doc_sketch_contact_sheet": {
         "prompt_note": (
-            "One image of the doc PLUS every in-progress sketch's health — the "
-            "pre-commit check that catches under-defined sketches before an extrude fails."
+            "Solid views with a sketch health table. Use render_sketch for individual profiles."
         ),
     },
     "draft_analysis": {
@@ -748,8 +750,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "measure_part": {
         "prompt_note": (
-            "Applied materials supply density; missing or unresolved material appears in "
-            "warnings. density_g_cm3 is an override (steel 7.85, not 7850). body_id selects "
+            "Applied materials supply density; a body or component without one is NOT "
+            "weighed (mass.unweighed, mass_complete:false, warnings name it). "
+            "density_g_cm3 is an override (steel 7.85, not 7850). body_id selects "
             "one physical solid. Inertia is g·mm² about the centre of mass, world-aligned."
         ),
     },
@@ -861,18 +864,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "render_part": {
         "prompt_note": (
-            "Check numbers first; don't render after every mutation. One call = a 2x2 grid of "
-            "the 4 most useful complementary shots (measured, SID-tagged, caption lists what "
-            "each tile shows and faces no tile sees); target= the feature id to frame it "
-            "(emphasize= is the same thing — pass one, not both); view= only for one "
-            "specific single shot (\"auto\" = planner's best camera; an unknown name is an "
-            "error). section=\"top\"|{plane,offset}|{origin,normal} cuts on a plane you name."
+            "Check numbers first. Reuse the grid until geometry changes. "
+            "If a feature is unclear, frame it with target= or cut through it with section=."
         ),
     },
     "render_sketch": {
         "prompt_note": (
-            "Renders the SOLID context + sketch health caption — there is no isolated "
-            "flat view; the sketch entities themselves → sketch_preview_text."
+            "Omit views for the 2D sketch plane with entity IDs and solver status. "
+            "A rejected solve shows the authored seed. Named camera views show the solid. "
+            "Use sketch_health for constraints and closure."
         ),
     },
     "render_study_setup": {
@@ -963,7 +963,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
         # Keep document metadata/appearance distinct from explicit solve properties.
         "prompt_note": (
             "set_material(material='A36 steel'|'4140'|'6061-T6', body='b1'|None, "
-            "doc_id=...) stores the registry material key AND matching appearance. "
+            "doc_id=...) stores the registry material key; its look follows unless the "
+            "body has an explicit colour. On an assembly pass component='k3' (a plain STEP "
+            "stand-in carries no material until given one). "
             "An explicit {'color':[r,g,b],...} is appearance-only; a designation the "
             "registry lacks is refused with the nearest names (or pass a custom "
             "{'name','density_g_cm3'|'mass_g','E_mpa','nu','yield_mpa'}). There is no "
@@ -980,8 +982,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "set_view": {
         "prompt_note": (
-            "Use review_drawing sheet mm to fix layout; x/y/scale move or resize, while "
-            "show_hidden/orientation change the projection. Re-review and re-audit after."
+            "Use review_drawing sheet mm to fix layout; x/y are the view's geometry centre "
+            "(every view type) and scale resizes about it, while show_hidden/orientation "
+            "change the projection. Re-review and re-audit after."
         ),
     },
     "show_in_app": {

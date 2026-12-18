@@ -1010,11 +1010,28 @@ bool point_on_segment(const json& p, const json& a, const json& b) {
            py >= std::min(ay, by) - 1e-6 && py <= std::max(ay, by) + 1e-6;
 }
 
+// True for a symbol unit's name, which ends "_<digits>_<digits>".
+bool is_unit_name(const std::string& name) {
+    std::size_t i = name.size();
+    for (int part = 0; part < 2; ++part) {
+        const std::size_t end = i;
+        while (i > 0 && std::isdigit(static_cast<unsigned char>(name[i - 1]))) --i;
+        if (i == end || i == 0 || name[i - 1] != '_') return false;
+        --i;
+    }
+    return true;
+}
+
 json expand_bus_label(const std::string& label) {
     json members = json::array();
     static const std::regex range_re(R"(^(.+)\[(-?\d+)\.\.(-?\d+)\]$)");
     std::smatch m;
-    if (std::regex_match(label, m, range_re)) {
+    // A label is short; the regex executor recurses per character, so never feed it a long one.
+    constexpr std::size_t kMaxLabel = 512;
+    constexpr long long kMaxMembers = 4096;  // the bounds come from the file
+    if (label.size() <= kMaxLabel && std::regex_match(label, m, range_re) &&
+        m[2].length() <= 9 && m[3].length() <= 9 &&
+        std::llabs(std::stoll(m[2].str()) - std::stoll(m[3].str())) < kMaxMembers) {
         const std::string prefix = m[1].str();
         const int first = std::stoi(m[2].str());
         const int last = std::stoi(m[3].str());
@@ -1110,14 +1127,13 @@ json import_kicad_sch(const std::string& source) {
     std::map<std::string, int> unsupported;
     std::map<std::string, json> bus_aliases;
 
-    static const std::regex kSubSymbolRe("_\\d+_\\d+$");
     if (const json* lib_syms = find(tree, "lib_symbols")) {
         for (std::size_t i = 1; i < lib_syms->size(); ++i) {
             const json& child = (*lib_syms)[i];
             if (!child.is_array() || tag(child) != "symbol") continue;
             const std::string sym_name_raw = child.size() > 1 ? jstr(child[1]) : "";
             if (!sym_name_raw.empty()) doc["kicad"]["lib_symbols"][sym_name_raw] = child;
-            if (std::regex_search(sym_name_raw, kSubSymbolRe)) continue;
+            if (is_unit_name(sym_name_raw)) continue;
             const std::size_t colon = sym_name_raw.find(':');
             const std::string lib_nm =
                 colon != std::string::npos ? sym_name_raw.substr(0, colon) : "Device";
@@ -1489,14 +1505,13 @@ nlohmann::json parse_kicad_sym_library(const std::string& text) {
 
     json result{{"symbols", json::object()}, {"warnings", json::array()}};
     std::map<std::string, int> unsupported;
-    static const std::regex kSubSymbolRe("_\\d+_\\d+$");
     for (std::size_t i = 1; i < tree.size(); ++i) {
         const json& child = tree[i];
         if (!child.is_array()) continue;
         const std::string kind = tag(child);
         if (kind == "symbol") {
             const std::string qualified = child.size() > 1 ? jstr(child[1]) : "";
-            if (qualified.empty() || std::regex_search(qualified, kSubSymbolRe)) continue;
+            if (qualified.empty() || is_unit_name(qualified)) continue;
             const std::size_t colon = qualified.find(':');
             const std::string library =
                 colon == std::string::npos ? "" : qualified.substr(0, colon);

@@ -4766,6 +4766,8 @@ void drawCanvas(AppState &st, ImVec2 canvasSz) {
     if (slot >= 0)
       G.force.setPinned(slot, true);
   }
+  // A refetch can replace the nodes while a drag is held.
+  if (G.dragNode >= (int)G.nodes.size()) G.dragNode = -1;
   if (G.dragNode >= 0) {
     int slot =
         (G.dragNode < (int)G.forceSlot.size()) ? G.forceSlot[G.dragNode] : -1;

@@ -54,6 +54,16 @@ _cfg_cache_lock = threading.RLock()
 
 def load_config() -> dict:
     with _cfg_cache_lock:
+        return copy.deepcopy(_load_config_locked())
+
+
+def load_config_readonly() -> dict:
+    """The cached config itself, for readers that copy out only scalars.
+
+    A deep copy per read dominated tool dispatch and prompt composition. Callers must not
+    mutate the result or hand any nested part of it to code that might: use load_config().
+    """
+    with _cfg_cache_lock:
         return _load_config_locked()
 
 
@@ -70,7 +80,7 @@ def _load_config_locked() -> dict:
         and _cfg_cache_path == path_key
         and _cfg_cache_mtime_ns == mtime_ns
     ):
-        return copy.deepcopy(_cfg_cache)
+        return _cfg_cache
     cfg: dict = {}
     if mtime_ns is not None:
         try:
@@ -80,7 +90,7 @@ def _load_config_locked() -> dict:
         except Exception:  # noqa: BLE001
             cfg = {}
     _cfg_cache, _cfg_cache_path, _cfg_cache_mtime_ns = cfg, path_key, mtime_ns
-    return copy.deepcopy(cfg)
+    return cfg
 
 
 # --------------------------------------------------------------------- cross-process lock
@@ -842,7 +852,7 @@ def get_tool_options(cfg: dict | None, name: str) -> dict:
     except Exception:  # noqa: BLE001 — the curated layer is optional
         pass
     try:
-        c = cfg if isinstance(cfg, dict) else load_config()
+        c = cfg if isinstance(cfg, dict) else load_config_readonly()
     except Exception:  # noqa: BLE001
         c = cfg if isinstance(cfg, dict) else {}
     agent = (
@@ -1191,7 +1201,7 @@ ONLINE_COMPACTION_METHODS: dict[str, tuple[str, ...]] = {
 
 
 def _agent_block(cfg: dict | None = None) -> dict:
-    c = cfg if cfg is not None else load_config()
+    c = cfg if cfg is not None else load_config_readonly()
     if not isinstance(c, dict):
         return {}
     agent = c.get(AGENT_CONFIG_KEY)

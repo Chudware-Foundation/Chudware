@@ -79,6 +79,11 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   Static/contact mesh fill-guard refusal: use a smaller mesh_size_mm and, if necessary,
   lower min_size_mm (MCP sizes are millimetres; CLI -h values are metres). A retry may
   still be under-resolved; examine mesh quality and perform convergence checks.
+  Memory: a fine mesh on a thin part is admitted on its own factorization size when the
+  solid-calibrated estimate refuses it; past that it falls back to the slower iterative
+  ICCG solver (solver_notes say which and why). Only a refusal that names a coarser
+  mesh_size_mm means the machine cannot hold it; "ran out of memory" (or "most likely for
+  running out of memory") means the solve was killed at the memory limit: coarsen.
 
 run_fea_modal(fixtures, material, n_modes) — natural frequencies (Hz) of the held part.
 
@@ -97,6 +102,16 @@ run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on t
   Flux/convection loads are supported; a fixed temperature or convection anchors the
   datum, so a heat source cooled by air needs only loads=[flux, convection]. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
   writes the mesh with nodal temperature. No time axis and no external solver.
+  Mesh: mesh_fineness (0..1) OR mesh_size_mm (exact element size, mm), plus optional
+  min_size_mm, as in run_fea_static. Thin fins or a fill-guard refusal: pass a smaller
+  mesh_size_mm (about the fin thickness or less).
+  Loaded area: each flux/convection face's mesh area is checked against its CAD area
+  (mesh_quality.load_area). Past 2 % the load is rescaled so q*A and h*A match the CAD
+  faces and `warnings` names the face and its coverage. A rescale past 1.25x means the
+  mesh is wrong there: that warning leads the list as "UNRELIABLE NEAR ...", the entry
+  has reliable:false and mesh_quality.load_area_unreliable counts them; re-run with a
+  smaller mesh_size_mm before trusting temperatures near that face. Under 25 % or over
+  200 % coverage the run is refused — mesh finer.
 
 run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the REAL part mesh
   (C++ core, backward Euler). transient={"t_end_s":60, "dt_s":0.5,
@@ -837,8 +852,8 @@ WORKFLOW
                                             before geometric predicates (boolean-regenerated faces
                                             can be included). Page with offset/page_size; count is
                                             a selection cap. ambiguous_sids identifies shared SIDs.
-     set_material("aluminum" | {color,...})  store a named engineering material + matching
-                                            appearance (explicit colour dicts are visual-only).
+     set_material("aluminum" | {color,...})  store a named engineering material; its look
+                                            follows (explicit colour dicts are visual-only).
   5. run_fea_static(...) / run_cfd_flow(...) prove it (see cad_guide("simulation")).
   6. Native .step+ persistence              Agent edits persist automatically unless human
                                             edits are pending. save_part(path=...) chooses
@@ -882,6 +897,8 @@ EMBEDDED PYTHON EVAL
   A refused call returns {ok:false, error, ...}, so check ok first. Oversized
   results are at details._truncated.full_result.
   tool.X failing with "registered but not available" means call enable_tools(tools=["X"]) first.
+  tool.X(...) is async: without await it returns a coroutine and never runs, and the next
+  line fails with a TypeError such as "argument of type 'coroutine' is not iterable".
   A reply with status:"running" and a job_id has NOT been applied yet, though ok is true:
   end the cell and call wait_job(job_id) as its own tool call.
   The helper loads structured _truncated.full_result and spilled text JSON before checking ok or using fields. Recover the saved reply,
@@ -1056,6 +1073,9 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          6 blade faces collapsed to one line), the bores/holes and flat faces by
                          side, and a revision-scoped `sid` for every addressable face/edge.
                          Token cost scales with DISTINCT roles, not the raw face count.
+                         Its digest holds the counts, bbox and symmetry; detail=True adds the
+                         structured lists (feature_groups, instances with every sid, bores,
+                         planar_caps) for code that walks them.
   describe_sketch(id)    a sketch's plane placement, entity roster (line/circle/arc + dims),
                          constraint roster with driving-dimension values, closed-region count/
                          area, and the DOF (fully/under/over-defined) verdict — the sketch
@@ -1236,6 +1256,8 @@ TYPICAL LOOP
         3D mill:   parallel3d, contour3d (waterline), scallop3d, pencil3d, pocket3d, adaptive_clear3d, radial3d, spiral_finish3d
         turning:   turn_face, turn_rough, turn_finish, turn_groove, turn_thread, turn_part, turn_drill
         cutting:   cut2d (laser/plasma/waterjet — kerf, pierce, lead in/out); probe
+        4/5-axis:  rotary_wrap, rotary4, swarf, multiaxis_finish; any op on a tilted wcs (3+2);
+                   drill with geometry.axes (see MULTI-AXIS below)
      heights={clearance,retract,top,bottom} are absolute Z in PART coordinates, like the stock
      and the extracted geometry (top face Z20, 8 mm pocket: top=20, bottom=12). The setup's
      wcs={"origin":[x,y,z]} only says which part point the posted program calls zero.
@@ -1263,7 +1285,34 @@ FEEDS & SPEEDS ADVISOR (table-driven, aicad.calc/1 contract)
   Materials: alu_6061, steel_1018, steel_304_stainless, ti_6al4v, abs, pla,
              nylon_pa12, cast_iron_gray, inconel_718 (+ aliases from cam_materials()).
 
-PLATFORMS: 3-axis mill, router, 4/5-axis (3+2), lathe / mill-turn, laser, plasma, waterjet.
+MULTI-AXIS (mill4 / mill5 setups)
+  Machine: cam_add_setup(machine_profile="trunnion_5ax"|"vmc_4th_a") or pass kinematics=
+    {type: table_table|head_table|head_head, primary:{letter,direction,point,min_deg,max_deg,
+    continuous}, secondary:{...} (omit on a 4th axis), tcp}. Rotary centres matter for joint
+    output: table axis points are program coordinates, head axis points are relative to the
+    spindle gauge point.
+  3+2: give an op params.wcs={"origin":[x,y,z],"z_dir":[i,j,k],"x_dir":[...]} whose z_dir is the
+    tool axis. Its regions/contours and heights are read IN THAT PLANE (top=0 is the plane,
+    bottom=-depth); meshes and drill points stay in part coordinates.
+  5-axis drilling: drill with geometry.points + geometry.axes (one unit axis per hole, pointing
+    out of the material); heights are measured along each hole axis from its point.
+  rotary_wrap: 2D contours on the unrolled cylinder (x along part X, y = arc length at
+    extra.wrap_radius); heights radial from that surface.
+  rotary4: mesh machined about part X; extra.strategy finish|rough (extra.stock_radius),
+    extra.pattern lines|spiral; stepover sets the angular step.
+  swarf: geometry.rails [{bottom:[...], top:[...]}] (matching points = wall rulings);
+    comp_side left|right of travel; explicit stepdown splits tall walls.
+  multiaxis_finish: ball mill over a mesh; extra.axis_mode normal|toward_point|away_from_point|
+    fixed (+ lead_deg, axis_point, axis, max_tilt_deg). Shank/holder contact tilts the axis
+    toward +Z; unreachable points are skipped and reported.
+  Post: fanuc (G43.4 TCP, G68.2/G53.1 for 3+2), haas (G234), linuxcnc/mach3/centroid/siemens
+    (joint positions + G93); cam_post(multiaxis_mode=tcp|machine|plane) overrides. The post lifts
+    Z (safe retract) before every reorientation and zeroes the rotaries before 3-axis ops.
+    cam_audit reads A/B/C, G93, G68.2 and TCP back to tool-tip positions and checks rotary travel.
+    The material-removal sim approximates tilted tools; trust the audit for limits.
+
+PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
+plasma, waterjet.
 POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach —
   fully data-driven (cam_post_dialects() lists them); per-controller canned cycles, arc IJK/R,
   work offsets, tool changes, coolant, laser power gating.
@@ -1303,7 +1352,12 @@ WHAT A NEW DRAWING CONTAINS (Make Drawing in the app, make_drawing for agents)
 EDITING
   - Sections: chain cutting plane with thick ends, viewing arrows and letters on the parent,
     hatched cut faces, "SECTION A-A" caption. Details: boundary circle + letter on the parent,
-    "DETAIL B  SCALE 2:1" caption.
+    "DETAIL B  SCALE 2:1" caption. A detail keeps the circles it wholly encloses, and a
+    section's cut-plane lines name the face they cut, so both dimension associatively.
+  - set_view(view_id, x, y, scale): x/y are the centre of the view's drawn geometry for every
+    view type; a rescale without x/y keeps the centre and keeps a fitting view on the sheet.
+  - make_drawing(model_items=false) leaves out automatic dimensions and hole notes
+    (hole_callouts=true keeps the notes).
   - arrange_drawing(doc_id, projection?, scale?, size?) re-lays a sheet (switch first/third
     angle, force a standard scale, change paper) and moves dimensions and cuts with their views.
   - Dimensions, tolerances (symmetric / deviation / limit / basic), GD&T frames, datums, surface
@@ -1646,17 +1700,17 @@ _ADD_FEATURES_GUIDE = """Apply a list of document ops to build/edit the part (th
         model-free `structural_findings`; add_features never calls a model. Call regen_diagnose
         only when you want a proposed repair (it calls a model and returns a fix-preview card).
 
-        SKETCH MUTATIONS: any batch that includes sketch_add_entity / sketch_add_constraint /
-        sketch_set_dim / sketch_fillet / … auto-appends one readback per touched sketch under
-        `sketch_readbacks[]`: `ascii_ruled` (the ruled ASCII picture, the only copy), `summary`
-        (closure / dof / hints), `grid` + `index` (the cell<->world contract
-        apply_ascii_edits resolves cell addresses against) and `findings`. READ that readback
-        before the next sketch edit. Auto-definition results arrive in `sketch_definitions[]`
+        SKETCH MUTATIONS. Check `sketch_readbacks[]` for the summary, dof and findings
+        before editing again. A batch reports up to four sketches and names any omitted ids.
+        Use render_sketch(sketch) to see the profile in its own plane. Check the caption
+        for omitted entities or a rejected solve. Auto-definition results arrive in `sketch_definitions[]`
         (notes, dof_before/dof_after, rounded) and parametric/delete ops in `op_reports[]`.
         Relations first, then only critical dimensions (never `fix` your own profile);
         sketch_probe a driving dimension before adding it; compare authored_dimensions with
-        auto_dimensions. Before declaring a sketch done, call
-        render_sketch_ascii(sketch) + sketch_health(sketch) (or check_sketch) and require dof 0.
+        auto_dimensions. Confirm dof 0 with sketch_health(sketch) or check_sketch.
+        After building a solid, use measure_between for critical distances and measure_part for
+        volume and mass. Inspect the annotated render_part() grid. X-ray tiles show hidden geometry
+        through translucent context. Confirm a unique face match with query_geometry before edits.
         Full sketch reference (ops table, rounding rule, face-sketch frame): cad_guide('sketch').
 
         HEAVY OPS: a costly op (a global fillet/chamfer/shell/boolean on a many-edged body) is
@@ -1785,12 +1839,18 @@ _MATERIAL_GUIDE = """\
 MATERIAL — engineering identity + appearance for a part or one body.
 For directional plies and layup analysis see cad_guide('composites').
 
-set_material(material, body=None, doc_id=None, faces=None)  (the tool takes `material`)
+set_material(material, body=None, doc_id=None, faces=None, component=None)
   material  a registry name/designation ("6061-T6", "A36", "PETG", ...) or an explicit
             appearance {"color":[r,g,b], "metallic"?, "roughness"?} (visual only).
   body      "b1", "b2", ... (or the ordinal) for one body; omitted = the whole part, which
             also clears earlier per-body overrides.
   faces     face SIDs/selectors for a visual-only colour on those faces (needs body).
+  component on an ASSEMBLY: the component id ("k3") or name. An assembly has no material
+            of its own (set_material on one without component= is refused, listing the
+            components). A component material overrides its source part's for mass, FEA and
+            look: the way to give a plain STEP/mesh stand-in (battery, board, motor) a
+            material, e.g. set_material("LiPo", component="k3") or
+            set_material({"name":"LiPo 4S 850mAh","mass_g":107}, component="k3").
 Read the reply: material_key and engineering_material_set say whether an engineering
 identity was stored; material_registry_resolved=false with a warning means the designation
 is stored but the registry has no property row (analysis needs explicit properties). A
@@ -1804,8 +1864,11 @@ Inside add_features the op reads `key`, not `material`:
 Give every part you build a material for its function as soon as it has a solid: a new
 part only carries a placeholder 6061, reported as material_unset by add_features, save_part
 and measure_part (on an assembly: components_without_material). The material also sets the
-matching look (aluminium grey, carbon fiber and TPU black, PETG/PLA light), so assemblies
-render true colours. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
+look by itself (aluminium bright metallic, steel darker, stainless lighter, brass gold,
+FR-4 green, carbon fibre near-black satin, TPU/rubber black, nylon off-white, PLA light,
+wood tan, glass pale glossy), so parts and assemblies render true colours in the viewport
+and render_part with no colour call. An explicit colour on a body wins and is kept when its
+material changes; set_material({"color": None}, body=...) returns it to the material look. Common hobby/engineering rows include PETG-CF, PAHT-CF (CF nylon),
 FR-4 (PCB), carbon fiber plate (quasi-isotropic sheet), TPU and LiPo (effective pack density).
 A bought-part stand-in (motor, battery, board) takes a CUSTOM material with its catalog mass:
   set_material({"name":"LiPo 4S 850mAh", "mass_g":107, "color":[0.1,0.1,0.11]})
@@ -1814,7 +1877,9 @@ save, reopen and assemblies), and measure_part warns if the geometry later stops
 that mass. Add "E_mpa","nu","yield_mpa" (all three) for a custom material FEA may solve; a
 density-only material is refused by FEA. measure_part's mass.mass_known is false whenever a
 density is a fallback (no material, placeholder, or a key with no density): do not report
-that mass as the part's. measure_part weighs each body with its applied material; run_fea_* without
+that mass as the part's. A body or component with no material density is NOT weighed (no
+steel is assumed): mass.unweighed and warnings name it, mass.mass_complete is false, and
+mass_g covers the rest; give it a material (component= on an assembly) and measure again. measure_part weighs each body with its applied material; run_fea_* without
 material= solve with it (the result's interpreted notes name it), so pass material= only to
 compare an alternative. The table below is typical values for early sizing, not a datasheet.
 """
@@ -2084,6 +2149,11 @@ def cad_guide_text(topic: str = "") -> str:
             "Read both faces of each ply in local 1,2,12 axes. Utilization >=1 reaches a "
             "maximum-stress limit. This section screen excludes delamination, buckling, "
             "stress concentrations and progressive failure. Never use isotropic CFRP as proof.\n"
+            "For solid FEA deflection of a cut carbon plate whose laminate is unknown, "
+            "material='quasi-isotropic carbon epoxy' (cfrp_quasi_iso_ud55_clt) is the in-plane "
+            "equivalent of a [0/+45/-45/90]s stack of ud_carbon_epoxy_55: E 50.3 GPa, nu 0.31, "
+            "first-ply failure 219 MPa. Bending stiffness depends on ply order; state the "
+            "assumption and confirm against the supplier.\n"
             "Optional panel uses per-edge trim and flange beyond trim. For wet_layup or "
             "infusion also give dry_g_m2 per ply and panel.resin (compatible mixed system "
             "search term). Pair peak_c with tool_limit_c and tool_cte_ppm_k with tool_delta_c "
@@ -2249,15 +2319,13 @@ def cad_guide_text(topic: str = "") -> str:
             "ecad_new_schematic or ecad_new_pcb. Use ecad_kicad_status() to inspect "
             "the installation and ecad_find_footprint(query='', limit=30) to find "
             "installed footprints. Respect KiCad locks and external-change conflicts.\n"
-            "describe_board, render_board_ascii, render_schematic_ascii, "
-            "apply_ascii_edits, ecad_thermal_handoff, ecad_airflow_handoff and "
+            "describe_board, ecad_thermal_handoff, ecad_airflow_handoff and "
             "ecad_vibe_check accept a KiCad file path as doc_id as well as a "
-            "bound session id; accepted ASCII edits persist to the file.\n"
-            "render_part(doc_id=<board id or .kicad_pcb path>) draws the board as an "
-            "image: A top (copper under mask, exposed pads, drills, silkscreen, refs), "
-            "B bottom seen from below, C 3D iso with courtyard-box components, D all "
-            "copper layers overlaid; view='top'|'bottom'|'iso'|'copper' gives one large "
-            "view. Unfilled pours show hatched. It needs no KiCad.\n"
+            "bound session id; accepted ASCII edits persist to the file. Check "
+            "board_readback and schematic_readback for findings. "
+            "render_part(doc_id=<board id or .kicad_pcb path>) draws the board (top, "
+            "bottom, 3D iso and all copper; view='top'|'bottom'|'iso'|'copper' for one "
+            "view; unfilled pours hatched) without KiCad; ecad_plot plots a schematic.\n"
             "board_from_schematic and ecad_make_board create the sibling KiCad "
             "board by default; if it exists, open it with ecad_open and use "
             "ecad_update_from_sch. pcb_name or pcb_path selects a separate "
@@ -2270,6 +2338,13 @@ def cad_guide_text(topic: str = "") -> str:
             "Chudware retains circuit and bus simulation, "
             "autorouting, placement, AI design and engineering analyses. "
             "Recovery snapshots count toward the time budget for routing and simulation. "
+            "PLACEMENT: ecad_autoplace and board_from_schematic seat every part clear of the "
+            "others' courtyards as it sits (turned or flipped), keeping through-hole parts "
+            "and mounting holes on both sides; the placement report's off_board names parts the board "
+            "had no room for and fill gives the courtyard share of each side: above ~60% "
+            "enlarge the outline before routing. A footprint edit that lands a part on "
+            "another returns a 'now overlaps' warning naming both, and DRC reports "
+            "courtyard_overlap: move one apart, as an overlap can never be routed.\n"
             "AUTOROUTE: place parts and add pours (ecad_add_zone) first, then "
             "ecad_autoroute(clear_existing=True). Pour nets (GND) are stitched to their pour "
             "with a short track and via instead of being routed as traces; power nets "
@@ -3437,8 +3512,8 @@ def cad_guide_text(topic: str = "") -> str:
             "  (Editing later: change a length constraint via edit_feature \u2014 the path\n"
             "   re-solves and the sweep follows parametrically.)\n\n"
             "\u2500\u2500 2D SKETCH PREVIEW \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\n"
-            "  render_sketch(sketch)            multi-view PNG + health caption (2D sketches;\n"
-            "                                   falls back to a wireframe pre-extrude).\n"
+            "  render_sketch(sketch)            sketch-plane PNG with ids, scale and solver status.\n"
+            "                                   Named views show the surrounding solid.\n"
             "  sketch_preview_text(sketch)      no-vision text: plane/entities/constraints/\n"
             "                                   DOF/regions + health schedule (2D).\n"
             "  doc_sketch_contact_sheet()       whole-doc render + health table covering\n"
