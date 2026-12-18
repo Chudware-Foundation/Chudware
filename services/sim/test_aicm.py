@@ -69,6 +69,16 @@ def test_golden_parse() -> None:
     print("test_golden_parse: PASS")
 
 
+def test_packet_arrays_are_independent_and_writable() -> None:
+    packet = bytearray(_FIXTURE.read_bytes())
+    body = read_aicm(packet)["bodies"][0]
+    indices = body["idx"].copy()
+    packet.clear()
+    np.testing.assert_array_equal(body["idx"], indices)
+    for name in ("pos", "nrm", "idx", "edge_pts"):
+        assert body[name].flags.writeable
+
+
 # ---------------------------------------------------------------------------
 # Test 2: golden regenerates byte-identical
 # ---------------------------------------------------------------------------
@@ -325,6 +335,47 @@ def test_unknown_chunk_skip() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Test 7a: instanced bodies (contract §6) read as ordinary placed bodies
+# ---------------------------------------------------------------------------
+def test_instanced_bodies() -> None:
+    """A PROT mesh placed by two INST chunks reads as two bodies, each transformed."""
+    golden = _FIXTURE.read_bytes()
+    mesh = golden[12:]  # the box's BODY, FACE, EDGE and VERT chunks
+
+    def chunk(fourcc: bytes, payload: bytes) -> bytes:
+        return fourcc + struct.pack("<Q", len(payload)) + payload
+
+    def inst(body_id: int, name: str, m: list[float]) -> bytes:
+        raw = name.encode()
+        return chunk(b"INST", struct.pack("<IH", body_id, len(raw)) + raw
+                     + struct.pack("<5f", 0.9, 0.1, 0.2, 0.25, 0.75)
+                     + struct.pack("<I", 7) + struct.pack("<12d", *m))
+
+    identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+    turned = [0, -1, 0, 100, 1, 0, 0, 200, 0, 0, 1, 300]  # quarter turn about Z, then moved
+    chunks = [chunk(b"PROT", struct.pack("<I", 7) + mesh),
+              inst(11, "A", identity), inst(12, "B", turned)]
+    doc = read_aicm(b"AICM" + struct.pack("<II", 1, len(chunks)) + b"".join(chunks))
+
+    box = read_aicm(golden)["bodies"][0]
+    assert [b["body_id"] for b in doc["bodies"]] == [11, 12]  # the prototype is not a body
+    a, b = doc["bodies"]
+    assert a["name"] == "A" and b["name"] == "B"
+    assert a["metallic"] == 0.25 and a["roughness"] == 0.75
+    assert np.array_equal(a["pos"], box["pos"]) and np.array_equal(a["nrm"], box["nrm"])
+    assert np.array_equal(a["idx"], box["idx"]) and np.array_equal(b["idx"], box["idx"])
+    assert a["faces"] == box["faces"] and b["edges"] == box["edges"]
+    want = np.stack([-box["pos"][:, 1] + 100, box["pos"][:, 0] + 200, box["pos"][:, 2] + 300], axis=1)
+    assert np.allclose(b["pos"], want)
+    assert np.allclose(b["nrm"], np.stack([-box["nrm"][:, 1], box["nrm"][:, 0], box["nrm"][:, 2]], axis=1))
+    assert len(b["edge_pts"]) == len(box["edge_pts"])
+    x, y, z = box["verts"][0]["xyz"]
+    assert np.allclose(b["verts"][0]["xyz"], (-y + 100, x + 200, z + 300))
+    assert b["verts"][0]["vertex_id"] == box["verts"][0]["vertex_id"]
+    print("test_instanced_bodies: PASS")
+
+
+# ---------------------------------------------------------------------------
 # Test 7b: seam / degenerate edges are NOT drawn (a cylinder has no vertical line)
 # ---------------------------------------------------------------------------
 def test_seam_edges_not_drawn() -> None:
@@ -368,6 +419,7 @@ def test_seam_edges_not_drawn() -> None:
 def main() -> None:
     print("=== engine.doc.test_aicm ===")
     test_golden_parse()
+    test_packet_arrays_are_independent_and_writable()
     test_golden_byte_stable()
     test_box_tessellation()
     test_complex_shape()

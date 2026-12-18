@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 import sqlite3
 import uuid
@@ -201,6 +202,45 @@ def __getattr__(name: str) -> Path:
     if root is None:
         root = active_root()
     return root / _PATH_SUFFIXES[name]
+
+
+def owned_tmp_dir() -> str | None:
+    """``/tmp/chudware-<uid>``, created if absent, or None when it cannot be trusted.
+
+    /tmp is shared, so another local user can create this directory first and listen in it
+    under the daemon's socket name. It is used only when it is a real directory, owned by
+    this user and closed to everyone else: the test ``ipc_discovery.cpp`` applies.
+    """
+    path = f"/tmp/chudware-{os.getuid()}"
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        return None
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return None
+    return path
+
+
+_scratch_dir: str | None = None
+
+
+def scratch_file(name: str) -> str:
+    """A path for a throwaway file, in a directory only this user can enter.
+
+    A fixed or guessable name directly in the shared temp directory lets another local user
+    put a symlink there first and have the file written wherever they point it.
+    """
+    global _scratch_dir
+    if _scratch_dir is None or not os.path.isdir(_scratch_dir):
+        import tempfile
+        _scratch_dir = tempfile.mkdtemp(prefix="chudware_")
+    return os.path.join(_scratch_dir, name)
 
 
 def parts_library_dir() -> Path:

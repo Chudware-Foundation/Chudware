@@ -5,7 +5,6 @@
 #ifdef __EMSCRIPTEN__
 #include "core/web_fetch.h"
 #include <nlohmann/json.hpp>
-#include <stdexcept>
 #endif
 
 #include <algorithm>
@@ -15,6 +14,8 @@
 #include <cstring>
 #include <list>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <utility>
 #include <string>
 #include <unordered_map>
@@ -59,6 +60,7 @@ struct Cursor {
     uint32_t u32() { uint32_t v = 0; read(&v, 4); return v; }
     uint64_t u64() { uint64_t v = 0; read(&v, 8); return v; }
     float f32() { float v = 0; read(&v, 4); return v; }
+    double f64() { double v = 0; read(&v, 8); return v; }
 
     std::string str() {
         uint16_t blen = u16();
@@ -91,6 +93,28 @@ struct Cursor {
         if (count) read(dst.data(), static_cast<size_t>(count) * sizeof(uint32_t));
     }
 };
+
+// Place a prototype mesh with the row-major 3x4 rigid transform of its INST. The same
+// arithmetic as the engine's geom::transform_body_rigid, so an instanced body equals the
+// world-space body the engine would otherwise have written.
+void placeBody(BodyMesh& body, const double m[12]) {
+    auto point = [&](float* a) {
+        const double x = a[0], y = a[1], z = a[2];
+        a[0] = static_cast<float>(m[0] * x + m[1] * y + m[2] * z + m[3]);
+        a[1] = static_cast<float>(m[4] * x + m[5] * y + m[6] * z + m[7]);
+        a[2] = static_cast<float>(m[8] * x + m[9] * y + m[10] * z + m[11]);
+    };
+    for (size_t i = 0; i + 2 < body.pos.size(); i += 3) point(&body.pos[i]);
+    for (size_t i = 0; i + 2 < body.edge_pts.size(); i += 3) point(&body.edge_pts[i]);
+    for (size_t i = 0; i + 2 < body.nrm.size(); i += 3) {
+        float* a = &body.nrm[i];
+        const double x = a[0], y = a[1], z = a[2];
+        a[0] = static_cast<float>(m[0] * x + m[1] * y + m[2] * z);
+        a[1] = static_cast<float>(m[4] * x + m[5] * y + m[6] * z);
+        a[2] = static_cast<float>(m[8] * x + m[9] * y + m[10] * z);
+    }
+    for (BrepVertex& v : body.brep_verts) point(v.xyz);
+}
 
 void prepareDerivedMesh(DocMesh& doc) {
     size_t faceCount = 0, edgeCount = 0;
@@ -182,14 +206,8 @@ void prepareDerivedMesh(DocMesh& doc) {
             b.vertexIds.push_back((b.body_id << 20) | (3u << 18) | v.vertex_id);
         }
         if (!b.pos.empty()) {
-            b.shadedMesh.positions = b.pos;
-            b.shadedMesh.normals = b.nrm;
-            b.shadedMesh.indices = b.idx;
-            b.shadedMesh.edgeLines = b.edgeLines;
-            b.shadedMesh.bbMin = mn;
-            b.shadedMesh.bbMax = mx;
-            b.shadedMesh.center = (mn + mx) * 0.5f;
-            b.shadedMesh.radius = std::max(0.001f, length(mx - mn) * 0.5f);
+            b.bbMin = mn;
+            b.bbMax = mx;
         }
     }
     for (auto& field : doc.scalars) field.valueCount = field.values.size();
@@ -199,7 +217,8 @@ void prepareDerivedMesh(DocMesh& doc) {
 
 }  // namespace
 
-bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {
+static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err,
+                       bool thumbnail) try {
     out = DocMesh{};
     err.clear();
     if (!data || size > size_t(std::numeric_limits<std::ptrdiff_t>::max())) {
@@ -223,8 +242,16 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
     // FACE/EDGE/VERT bind to the most recent preceding BODY.
     BodyMesh* current = nullptr;
     std::unordered_map<uint32_t, std::vector<AppearanceRegion>> appearances;
+    // PROT meshes by prototype id. A PROT payload nests its mesh's BODY/FACE/EDGE/VERT
+    // chunks: they are read by this same loop, `prototype_chunks` counting those still
+    // to come and `prototype_end` marking the end of the enclosing payload.
+    std::unordered_map<uint32_t, BodyMesh> prototypes;
+    BodyMesh* prototype = nullptr;
+    int prototype_chunks = 0;
+    const uint8_t* prototype_end = nullptr;
+    uint64_t chunks_left = chunk_count;
 
-    for (uint32_t ci = 0; ci < chunk_count; ++ci) {
+    while (chunks_left--) {
         char fourcc[4];
         c.read(fourcc, 4);
         uint64_t payload_len = c.u64();
@@ -239,7 +266,60 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
 
         auto fcc = [&](const char* s) { return std::memcmp(fourcc, s, 4) == 0; };
 
-        if (fcc("BODY")) {
+        if (prototype_chunks) {
+            static const char* const kNested[] = {"BODY", "FACE", "EDGE", "VERT"};
+            if (!fcc(kNested[4 - prototype_chunks]) ||
+                payload_len > static_cast<size_t>(prototype_end - payload_start)) {
+                err = "invalid PROT payload";
+                return false;
+            }
+        }
+        if (fcc("PROT")) {
+            const uint32_t id = c.u32();
+            const auto inserted = prototypes.emplace(id, BodyMesh{});
+            if (!c.ok || !inserted.second) {
+                err = "invalid or duplicate PROT id";
+                return false;
+            }
+            prototype = &inserted.first->second;
+            prototype_chunks = 4;
+            prototype_end = payload_start + static_cast<size_t>(payload_len);
+            chunks_left += 4;
+            current = nullptr;
+            c.end = file_end;
+            continue;  // the mesh's four chunks follow inside this payload
+        } else if (fcc("INST")) {
+            BodyMesh head;
+            head.body_id = c.u32();
+            head.name = c.str();
+            for (float& channel : head.color) channel = c.f32();
+            head.metallic = c.f32();
+            head.roughness = c.f32();
+            const auto source = prototypes.find(c.u32());
+            double m[12];
+            bool finite = true;
+            for (double& value : m) {
+                value = c.f64();
+                finite = finite && std::isfinite(value);
+            }
+            if (!c.ok || c.remaining() != 0 || !finite) {
+                err = "invalid INST payload";
+                return false;
+            }
+            if (source == prototypes.end()) {
+                err = "INST references unknown PROT";
+                return false;
+            }
+            BodyMesh body = source->second;
+            body.body_id = head.body_id;
+            body.name = std::move(head.name);
+            std::copy(head.color, head.color + 3, body.color);
+            body.metallic = head.metallic;
+            body.roughness = head.roughness;
+            placeBody(body, m);
+            mesh.bodies.push_back(std::move(body));
+            current = nullptr;
+        } else if (fcc("BODY")) {
             BodyMesh body;
             body.body_id = c.u32();
             body.name = c.str();
@@ -259,8 +339,13 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid BODY payload length or count";
                 return false;
             }
-            mesh.bodies.push_back(std::move(body));
-            current = &mesh.bodies.back();
+            if (prototype_chunks) {
+                *prototype = std::move(body);
+                current = prototype;
+            } else {
+                mesh.bodies.push_back(std::move(body));
+                current = &mesh.bodies.back();
+            }
             c.floats(current->pos, vertices);
             c.floats(current->nrm, vertices);
             c.uints(current->idx, indices);
@@ -379,17 +464,21 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid VERT payload length";
                 return false;
             }
-            std::vector<BrepVertex> verts;
-            verts.reserve(n);
-            for (uint32_t i = 0; i < n; ++i) {
-                BrepVertex v;
-                v.vertex_id = c.u32();
-                v.xyz[0] = c.f32();
-                v.xyz[1] = c.f32();
-                v.xyz[2] = c.f32();
-                verts.push_back(v);
+            // Thumbnails validate the same lengths and ranges as the viewport.
+            // The chunk boundary check below skips unused picking and field data.
+            if (!thumbnail) {
+                std::vector<BrepVertex> verts;
+                verts.reserve(n);
+                for (uint32_t i = 0; i < n; ++i) {
+                    BrepVertex v;
+                    v.vertex_id = c.u32();
+                    v.xyz[0] = c.f32();
+                    v.xyz[1] = c.f32();
+                    v.xyz[2] = c.f32();
+                    verts.push_back(v);
+                }
+                current->brep_verts = std::move(verts);
             }
-            current->brep_verts = std::move(verts);
         } else if (fcc("SCLR")) {
             ScalarField sf;
             sf.body_id = c.u32();
@@ -402,8 +491,10 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid SCLR payload length";
                 return false;
             }
-            c.floats(sf.values, n);
-            mesh.scalars.push_back(std::move(sf));
+            if (!thumbnail) {
+                c.floats(sf.values, n);
+                mesh.scalars.push_back(std::move(sf));
+            }
         } else if (fcc("DISP")) {
             DispField df;
             df.body_id = c.u32();
@@ -415,8 +506,10 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid DISP payload length";
                 return false;
             }
-            c.floats(df.vec, elements);
-            mesh.displacements.push_back(std::move(df));
+            if (!thumbnail) {
+                c.floats(df.vec, elements);
+                mesh.displacements.push_back(std::move(df));
+            }
         } else if (fcc("LINS")) {
             LineSet ls;
             ls.name = c.str();
@@ -444,12 +537,14 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
                 err = "invalid LINS scalar payload length";
                 return false;
             }
-            c.uints(ls.pts_per_line, n_lines);
-            c.u32(); // total_pts was validated above.
-            c.floats(ls.pts, elements);
-            ls.has_scalar = c.u8() != 0;
-            if (ls.has_scalar) c.floats(ls.scalar, total_pts);
-            mesh.lines.push_back(std::move(ls));
+            if (!thumbnail) {
+                c.uints(ls.pts_per_line, n_lines);
+                c.u32(); // total_pts was validated above.
+                c.floats(ls.pts, elements);
+                ls.has_scalar = c.u8() != 0;
+                if (ls.has_scalar) c.floats(ls.scalar, total_pts);
+                mesh.lines.push_back(std::move(ls));
+            }
         }
         // else: unknown fourcc — fall through and skip by payload_len below.
 
@@ -459,6 +554,11 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
         // skips unknown chunks and guards against any per-chunk parse drift (spec requirement).
         c.p = payload_start + static_cast<size_t>(payload_len);
         c.end = file_end;
+        if (prototype_chunks && --prototype_chunks == 0) {
+            if (c.p != prototype_end) { err = "invalid PROT payload"; return false; }
+            prototype = nullptr;
+            current = nullptr;
+        }
     }
 
     std::unordered_map<uint32_t, BodyMesh*> appearance_bodies;
@@ -506,9 +606,25 @@ bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err)
         body->appearance_regions = std::move(regions);
     }
 
-    prepareDerivedMesh(mesh);
+    if (!thumbnail) prepareDerivedMesh(mesh);
     out = std::move(mesh);
     return true;
+} catch (const std::bad_alloc&) {
+    // The loader also runs on a background thread. Let the caller recover
+    // without publishing a partially prepared mesh or terminating the GUI.
+    err = "out of memory";
+    return false;
+} catch (const std::length_error&) {
+    err = "mesh too large";
+    return false;
+}
+
+bool parseAicm(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {
+    return decodeAicm(data, size, out, err, false);
+}
+
+bool parseAicmThumbnail(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {
+    return decodeAicm(data, size, out, err, true);
 }
 
 bool loadAicmBytes(const uint8_t* data, size_t size, DocMesh& out, std::string& err) {
@@ -633,10 +749,16 @@ bool loadAicmFile(const std::string& path, DocMesh& out, std::string& err) {
     // aicm-shm:// URIs (and same-process cache) via aicm_handoff. File paths
     // still use the handoff map_file path so one code path covers both.
     chudware::aicm_handoff::Mapping m;
-    if (!chudware::aicm_handoff::map(path, m, err)) return false;
-    const bool ok = loadAicmBytes(m.data, m.size, out, err);
-    chudware::aicm_handoff::unmap(m);
-    return ok;
+    try {
+        if (!chudware::aicm_handoff::map(path, m, err)) return false;
+    } catch (const std::bad_alloc&) {
+        err = "out of memory";
+        return false;
+    } catch (const std::filesystem::filesystem_error& e) {
+        err = e.what();
+        return false;
+    }
+    return loadAicmBytes(m.data, m.size, out, err);
 }
 
 #endif  // __EMSCRIPTEN__

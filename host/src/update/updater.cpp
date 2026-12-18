@@ -56,6 +56,71 @@ constexpr auto kMaxBackoff = std::chrono::hours(6);
 constexpr std::string_view kReleaseManifestBase =
     "https://github.com/Chudware-Foundation/Chudware/releases/latest/download/";
 
+// The updater runs inside the app: its checks on a background thread, and
+// applyStagedBeforeWindow on the main thread before any window exists. A file
+// that cannot be deleted, a directory that cannot be made or a path that cannot
+// be read must leave a stale file or a reported error behind, never an uncaught
+// filesystem_error, which ends the whole process. So no throwing
+// std::filesystem overload is used in this file.
+void removeQuietly(const std::filesystem::path& path) {
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+}
+
+void createDirectoriesQuietly(const std::filesystem::path& path) {
+    // The file opened inside it next reports the failure.
+    std::error_code ignored;
+    std::filesystem::create_directories(path, ignored);
+}
+
+bool isRegularFile(const std::filesystem::path& path) {
+    std::error_code ignored;
+    return std::filesystem::is_regular_file(path, ignored);
+}
+
+#if defined(_WIN32)
+// Antivirus opens a file for scanning when its writer or reader closes it, and
+// holds it without delete sharing while it scans. A rename straight after a
+// download or its verification read then fails for a moment, and for longer
+// when the file is installer-sized.
+bool heldByAnotherProcess(DWORD code) {
+    return code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION ||
+           code == ERROR_ACCESS_DENIED;
+}
+constexpr auto kHeldFilePause = std::chrono::milliseconds(100);
+#endif
+// How long a rename waits for a file another process holds: the small metadata
+// file, which the main thread also writes before the window exists, and the
+// downloaded artifact, which only the background check renames.
+constexpr auto kMetadataHeldWait = std::chrono::seconds(5);
+constexpr auto kArtifactHeldWait = std::chrono::seconds(30);
+
+// Rename `from` over `to`, replacing it. On Windows a source or target that
+// another process holds is tried again until `heldWait` has passed or `giveUp`
+// (the updater's stop request) says to end the wait.
+template <typename GiveUp>
+std::error_code replaceFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                            std::chrono::milliseconds heldWait, GiveUp&& giveUp) {
+#if defined(_WIN32)
+    const auto deadline = Clock::now() + heldWait;
+    while (true) {
+        if (MoveFileExW(from.c_str(), to.c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            return {};
+        const DWORD code = GetLastError();
+        if (!heldByAnotherProcess(code) || Clock::now() >= deadline || giveUp())
+            return std::error_code(static_cast<int>(code), std::system_category());
+        std::this_thread::sleep_for(kHeldFilePause);
+    }
+#else
+    (void)heldWait;
+    (void)giveUp;
+    std::error_code ec;
+    std::filesystem::rename(from, to, ec);
+    return ec;
+#endif
+}
+
 struct SemVer {
     std::uint64_t major = 0, minor = 0, patch = 0;
     std::vector<std::string> prerelease;
@@ -430,11 +495,11 @@ bool runExtractor(const std::filesystem::path& artifact,
 
 bool verifyInnerPayload(const std::filesystem::path& artifact, const Manifest& outer,
                         std::string& error) {
-    const auto base = std::filesystem::temp_directory_path() /
+    std::error_code ec;
+    const auto base = std::filesystem::temp_directory_path(ec) /
         ("chudware-update-inspect-" + std::to_string(static_cast<long long>(::getpid())) +
          "-" + std::to_string(Clock::now().time_since_epoch().count()));
-    std::error_code ec;
-    if (!std::filesystem::create_directory(base, ec)) {
+    if (ec || !std::filesystem::create_directory(base, ec)) {
         error = "could not create private update inspection directory: " + ec.message();
         return false;
     }
@@ -466,9 +531,8 @@ bool verifyInnerPayload(const std::filesystem::path& artifact, const Manifest& o
 #endif
     const auto manifest = root / "payload-manifest.v1.json";
     const auto signature = root / "payload-manifest.v1.sig";
-    if (!std::filesystem::is_directory(root) ||
-        !std::filesystem::is_regular_file(manifest) ||
-        !std::filesystem::is_regular_file(signature)) {
+    if (!std::filesystem::is_directory(root, ec) ||
+        !isRegularFile(manifest) || !isRegularFile(signature)) {
         error = "update artifact does not contain a signed payload manifest";
         return false;
     }
@@ -565,7 +629,7 @@ struct Updater::Impl {
         const std::string fingerprint = manifest.keyId + ":" + manifest.sha256 + ":" + manifest.signature;
         std::lock_guard<std::mutex> lock(mutex);
         if (!reported.insert(fingerprint).second) return false;
-        std::filesystem::create_directories(updateDir());
+        createDirectoriesQuietly(updateDir());
         std::ofstream out(reportsPath(), std::ios::app);
         out << fingerprint << '\n';
         ++status.reportSerial;
@@ -630,21 +694,16 @@ struct Updater::Impl {
             out << value.dump();
             if (!out) {
                 error = "could not persist verified update metadata";
-                std::filesystem::remove(temporary);
+                removeQuietly(temporary);
                 return false;
             }
         }
-        std::error_code ec;
-#if defined(_WIN32)
-        if (!MoveFileExW(std::filesystem::path(temporary).c_str(), stagedMetadata().c_str(),
-                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
-        }
-#else
-        std::filesystem::rename(temporary, stagedMetadata(), ec);
-#endif
+        // configure() calls this with the mutex held, so the wait is bounded by
+        // time alone and never asks stopRequested().
+        const std::error_code ec = replaceFile(temporary, stagedMetadata(), kMetadataHeldWait,
+                                               [] { return false; });
         if (ec) {
-            std::filesystem::remove(temporary);
+            removeQuietly(temporary);
             error = "could not atomically persist update metadata: " + ec.message();
             return false;
         }
@@ -668,7 +727,7 @@ struct Updater::Impl {
         const auto target = parseVersion(manifest.version);
         if (!current || !target || compareParsed(*target, *current) <= 0) {
             error = "update target must be a strict semantic-version upgrade";
-            std::filesystem::remove(downloaded);
+            removeQuietly(downloaded);
             reportOnce(manifest, error);
             return false;
         }
@@ -683,26 +742,24 @@ struct Updater::Impl {
         constexpr bool requireInnerPayload = true;
 #endif
         if (requireInnerPayload && !verifyInnerPayload(downloaded, manifest, error)) {
-            std::filesystem::remove(downloaded);
+            removeQuietly(downloaded);
             reportOnce(manifest, error);
             return false;
         }
 #endif
-        std::filesystem::create_directories(updateDir());
+        createDirectoriesQuietly(updateDir());
         const auto staged = updateDir() / artifactName(manifest.version);
-        std::error_code ec;
         if (downloaded != staged) {
-            std::filesystem::remove(staged, ec);
-            ec.clear();
-            std::filesystem::rename(downloaded, staged, ec);
+            const std::error_code ec = replaceFile(downloaded, staged, kArtifactHeldWait,
+                                                   [this] { return stopRequested(); });
             if (ec) {
                 error = "could not atomically stage verified update: " + ec.message();
-                std::filesystem::remove(downloaded);
+                removeQuietly(downloaded);
                 return false;
             }
         }
         if (!writeStagedMetadata(manifest, staged, error)) {
-            std::filesystem::remove(staged);
+            removeQuietly(staged);
             return false;
         }
         setStatus(State::Staged, &manifest,
@@ -737,7 +794,7 @@ struct Updater::Impl {
 
     bool download(const Manifest& manifest, const std::filesystem::path& destination,
                   std::string& error) {
-        std::filesystem::create_directories(destination.parent_path());
+        createDirectoriesQuietly(destination.parent_path());
         std::ofstream out(destination, std::ios::binary | std::ios::trunc);
         if (!out) {
             error = "could not create temporary update download";
@@ -838,14 +895,14 @@ struct Updater::Impl {
                 : rc != CURLE_OK ? curl_easy_strerror(rc)
                                  : "update download returned HTTP " + std::to_string(status);
             out.close();
-            std::filesystem::remove(destination);
+            removeQuietly(destination);
             return false;
         }
 #endif
         out.close();
         if (!out) {
             error = "writing temporary update download failed";
-            std::filesystem::remove(destination);
+            removeQuietly(destination);
             return false;
         }
         return true;
@@ -901,7 +958,7 @@ struct Updater::Impl {
     bool downloadAndStagePublic(const Manifest& manifest, std::string& error) {
         const auto part = updateDir() / (artifactName(manifest.version) + ".part");
         if (!download(manifest, part, error)) {
-            std::filesystem::remove(part);
+            removeQuietly(part);
             if (error.rfind("integrity: ", 0) == 0)
                 reportOnce(manifest, error.substr(std::strlen("integrity: ")));
             setStatus(State::Error, &manifest, "Update download failed: " + error,
@@ -927,7 +984,16 @@ struct Updater::Impl {
                 status.state = State::Checking;
                 status.message = "Checking for updates";
             }
-            const bool ok = checkOnce();
+            // A failed check is reported and tried again later. It never ends
+            // the app the user is working in.
+            bool ok = false;
+            try {
+                ok = checkOnce();
+            } catch (const std::exception& e) {
+                setStatus(State::Error, nullptr, std::string("Update check failed: ") + e.what());
+            } catch (...) {
+                setStatus(State::Error, nullptr, "Update check failed");
+            }
             const auto delay = ok
                 ? std::chrono::duration_cast<std::chrono::seconds>(kCheckInterval)
                 : backoff;
@@ -954,14 +1020,14 @@ void Updater::configure(std::string currentVersion, std::filesystem::path dataDi
     impl_->currentVersion = std::move(currentVersion);
     impl_->dataDir = std::move(dataDir);
     impl_->executablePath = std::move(executablePath);
-    std::filesystem::create_directories(impl_->updateDir());
+    createDirectoriesQuietly(impl_->updateDir());
     impl_->loadReports();
     impl_->configured = true;
     impl_->stopping = false;
     impl_->status = {};
     // A verified replacement launch finalizes the transaction left by the old
     // process. Cleanup happens only after the new executable has started.
-    if (std::filesystem::is_regular_file(impl_->stagedMetadata())) {
+    if (isRegularFile(impl_->stagedMetadata())) {
         try {
             auto value = json::parse(std::ifstream(impl_->stagedMetadata()));
             if (value.value("state", "staged") == "applying" &&
@@ -982,13 +1048,18 @@ void Updater::configure(std::string currentVersion, std::filesystem::path dataDi
     }
 }
 
+bool Updater::hasStagedUpdate() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->configured && isRegularFile(impl_->stagedMetadata());
+}
+
 ApplyResult Updater::applyStagedBeforeWindow() {
     Manifest manifest;
     std::filesystem::path artifact;
     json metadata;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        if (!impl_->configured || !std::filesystem::is_regular_file(impl_->stagedMetadata()))
+        if (!impl_->configured || !isRegularFile(impl_->stagedMetadata()))
             return ApplyResult::NothingStaged;
         try {
             metadata = json::parse(std::ifstream(impl_->stagedMetadata()));
@@ -1016,7 +1087,7 @@ ApplyResult Updater::applyStagedBeforeWindow() {
             manifest.url = metadata.value("url", std::string());
             artifact = impl_->updateDir() / metadata.at("artifact").get<std::string>();
         } catch (const std::exception&) {
-            std::filesystem::remove(impl_->stagedMetadata());
+            removeQuietly(impl_->stagedMetadata());
             return ApplyResult::Rejected;
         }
     }
@@ -1026,7 +1097,7 @@ ApplyResult Updater::applyStagedBeforeWindow() {
     if (!current || !target || compareParsed(*target, *current) <= 0 ||
         manifest.platform != platformName() || manifest.arch != architectureName() ||
         !impl_->verifyFile(manifest, artifact, error, true)) {
-        std::filesystem::remove(impl_->stagedMetadata());
+        removeQuietly(impl_->stagedMetadata());
         return ApplyResult::Rejected;
     }
     metadata["state"] = "applying";
@@ -1142,7 +1213,7 @@ Updater& globalUpdater() {
 namespace chudware::update::testing {
 
 StagedTransactionState stagedTransactionState(const std::filesystem::path& metadata) {
-    if (!std::filesystem::is_regular_file(metadata)) return StagedTransactionState::Missing;
+    if (!isRegularFile(metadata)) return StagedTransactionState::Missing;
     try {
         const std::string state = nlohmann::json::parse(std::ifstream(metadata)).value("state", "staged");
         if (state == "staged") return StagedTransactionState::Staged;

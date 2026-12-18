@@ -13,6 +13,7 @@
 #include <fstream>
 #include <sstream>
 #include <filesystem>
+#include <functional>
 
 #include "cam/geometry.h"
 #include "cam/feeds.h"
@@ -272,7 +273,7 @@ TEST_CASE("feeds: registry cam fold-in reproduces the in-code table byte-identic
     int folded = 0;
     for (auto it = doc["materials"].begin(); it != doc["materials"].end(); ++it)
         if (it.value().is_object() && it.value().contains("cam")) ++folded;
-    CHECK(folded == 12);
+    CHECK(folded == 14);
 
     CuttingDB pure;              // in-code baseline
     CuttingDB merged;           // in-code + registry cam fold-in
@@ -698,10 +699,12 @@ Built build_mill_job() {
 }
 }  // namespace
 
-TEST_CASE("post: dialect registry has all eight controllers") {
+TEST_CASE("post: dialect registry has the mill, cut-head and lathe controllers") {
     auto ids = post_dialect_ids();
-    CHECK(ids.size() == 8);
-    for (const char* id : {"grbl", "linuxcnc", "fanuc", "haas", "mach3", "marlin", "siemens", "centroid"})
+    CHECK(ids.size() == 15);
+    for (const char* id : {"grbl", "linuxcnc", "fanuc", "haas", "mach3", "marlin", "siemens", "centroid",
+                           "grbl_laser", "qtplasmac", "mach3_plasma", "waterjet",
+                           "linuxcnc_lathe", "fanuc_lathe", "haas_lathe"})
         CHECK(std::find(ids.begin(), ids.end(), std::string(id)) != ids.end());
     CHECK(post_dialect("fanuc").name == "Fanuc");
     CHECK(post_dialect("unknown_dialect").id == "grbl");  // graceful fallback
@@ -1613,10 +1616,10 @@ TEST_CASE("session: stale-doc + reference data RPCs") {
     bool threw = false;
     try { cam_tree("nonexistent_doc"); } catch (const OpError& e) { threw = (e.code == "unknown_doc"); }
     CHECK(threw);
-    CHECK(cam_post_dialects()["dialects"].size() == 8);
+    CHECK(cam_post_dialects()["dialects"].size() == 15);
     CHECK(cam_materials()["materials"].size() >= 20);
     CHECK(cam_tool_types()["tool_types"].size() > 10);
-    CHECK(cam_op_types()["op_types"].size() == 28);
+    CHECK(cam_op_types()["op_types"].size() == 32);
 }
 
 TEST_CASE("session: inline generate + post (stateless)") {
@@ -2209,4 +2212,830 @@ TEST_CASE("CAM lifecycle retains an applied edit when a later batch op refuses")
     REQUIRE(dirty_document_count(count));
     CHECK(count == before + 1);
     REQUIRE(cam_close(id));
+}
+
+// ───────────────────────────────────────────────────────────── 4/5-axis ──
+#include "cam/audit.h"
+#include "cam/kinematics.h"
+
+namespace {
+Machine trunnion_ac(bool tcp = true) {
+    Machine m;
+    m.kind = MachineKind::Mill5;
+    m.name = "test trunnion";
+    m.kinematics.type = KinematicsType::TableTable;
+    m.kinematics.primary = RotaryAxis{"A", {1, 0, 0}, {0, 0, 0}, -120, 120, false};
+    m.kinematics.secondary = RotaryAxis{"C", {0, 0, 1}, {0, 0, 0}, -360, 360, true};
+    m.kinematics.tcp = tcp;
+    return m;
+}
+Vec3 unit(double x, double y, double z) { return normalized({x, y, z}); }
+double dist3(const Vec3& a, const Vec3& b) { return std::hypot(std::hypot(a.x - b.x, a.y - b.y), a.z - b.z); }
+double dot3(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// closed cylinder of radius r about the X axis from x0 to x1
+TriMesh cylinder_x(double r, double x0, double x1, int n = 72) {
+    TriMesh m;
+    for (int i = 0; i < n; ++i) {
+        const double t = 2 * M_PI * i / n;
+        m.verts.push_back({x0, r * std::sin(t), r * std::cos(t)});
+        m.verts.push_back({x1, r * std::sin(t), r * std::cos(t)});
+    }
+    for (int i = 0; i < n; ++i) {
+        const int a = 2 * i, b = 2 * ((i + 1) % n);
+        m.tris.push_back({a, b, a + 1});
+        m.tris.push_back({b, b + 1, a + 1});
+    }
+    return m;
+}
+// UV sphere
+TriMesh sphere(const Vec3& c, double r, int nu = 48, int nv = 24) {
+    TriMesh m;
+    for (int j = 0; j <= nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            const double v = M_PI * j / nv, u = 2 * M_PI * i / nu;
+            m.verts.push_back({c.x + r * std::sin(v) * std::cos(u), c.y + r * std::sin(v) * std::sin(u),
+                               c.z + r * std::cos(v)});
+        }
+    for (int j = 0; j < nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            const int a = j * nu + i, b = j * nu + (i + 1) % nu, c2 = a + nu, d = b + nu;
+            m.tris.push_back({a, c2, b});
+            m.tris.push_back({b, c2, d});
+        }
+    return m;
+}
+OpContext multi_ctx(const Machine& m, ToolType type = ToolType::EndmillFlat, double dia = 6) {
+    OpContext ctx;
+    ctx.machine = m;
+    ctx.tool.number = 1;
+    ctx.tool.type = type;
+    ctx.tool.diameter = dia;
+    ctx.tool.corner_radius = type == ToolType::EndmillBall ? dia / 2 : 0;
+    ctx.tool.flute_length = 25;
+    ctx.tool.shoulder_length = 30;
+    ctx.tool.shank_diameter = dia;
+    ctx.tool.holder_diameter = 30;
+    ctx.tool.holder_length = 40;
+    ctx.stock.type = StockType::Box;
+    ctx.stock.min = {-30, -30, -20};
+    ctx.stock.max = {30, 30, 0};
+    return ctx;
+}
+bool any_tilted(const Toolpath& tp) {
+    for (const Move& m : tp.moves) if (!axis_is_vertical(m.axis)) return true;
+    return false;
+}
+}  // namespace
+
+TEST_CASE("kinematics: every layout reproduces the tool axis and tip") {
+    const std::vector<Vec3> axes{unit(0, 0, 1), unit(1, 0, 1), unit(0, -1, 1), unit(-1, 1, 0.3),
+                                 unit(0.2, 0.9, 0.1), unit(-0.5, -0.5, 0.7)};
+    const Vec3 tip{12, -7, 4};
+    Kinematics tt = trunnion_ac().kinematics;
+    tt.primary.point = {0, 0, -50};      // A centre below program zero
+    tt.secondary.point = {3, -2, 0};     // C off-centre
+    Kinematics hh;
+    hh.type = KinematicsType::HeadHead;
+    hh.primary = RotaryAxis{"C", {0, 0, 1}, {0, 0, 150}, -360, 360, true};
+    hh.secondary = RotaryAxis{"B", {0, 1, 0}, {0, 0, 150}, -110, 110, false};
+    Kinematics ht;
+    ht.type = KinematicsType::HeadTable;
+    ht.primary = RotaryAxis{"B", {0, 1, 0}, {0, 0, 200}, -100, 100, false};
+    ht.secondary = RotaryAxis{"C", {0, 0, 1}, {0, 0, 0}, -360, 360, true};
+    for (const Kinematics* k : {&tt, &hh, &ht})
+        for (const Vec3& a : axes)
+            for (bool tcp : {true, false}) {
+                CAPTURE(to_string(k->type));
+                CAPTURE(a.x); CAPTURE(a.y); CAPTURE(a.z);
+                IkResult ik = inverse_kinematics(*k, tip, a, nullptr, tcp, 90);
+                REQUIRE(ik.ok);
+                Vec3 t2, a2;
+                forward_kinematics(*k, ik.joints, tcp, 90, t2, a2);
+                CHECK(dot3(a2, a) == doctest::Approx(1).epsilon(1e-9));
+                CHECK(dist3(t2, tip) < 1e-7);
+            }
+}
+
+TEST_CASE("kinematics: singular C keeps the previous angle; limits refuse") {
+    const Kinematics k = trunnion_ac().kinematics;
+    Joints prev;
+    prev.a1 = -30;
+    prev.a2 = 77;
+    IkResult v = inverse_kinematics(k, {0, 0, 0}, {0, 0, 1}, &prev, true);
+    REQUIRE(v.ok);
+    CHECK(v.singular);
+    CHECK(v.joints.a1 == doctest::Approx(0));
+    CHECK(v.joints.a2 == doctest::Approx(77));
+    // continuous C unwinds next to the previous angle instead of jumping back
+    prev = {{0, 0, 0}, -45, 350};
+    IkResult w = inverse_kinematics(k, {0, 0, 0}, unit(0.1, 0.05, 1), &prev, true);
+    REQUIRE(w.ok);
+    CHECK(std::fabs(w.joints.a2 - 350) < 180);
+    // A is limited to [-120, 120]; an axis pointing down needs 180
+    IkResult down = inverse_kinematics(k, {0, 0, 0}, {0, 0, -1}, nullptr, true);
+    CHECK_FALSE(down.ok);
+    // one A rotary cannot tilt the tool about Y
+    Machine m4;
+    m4.kind = MachineKind::Mill4;
+    const Kinematics k4 = effective_kinematics(m4);
+    REQUIRE(has_rotary(k4));
+    CHECK_FALSE(is_five_axis(k4));
+    CHECK(inverse_kinematics(k4, {0, 0, 0}, unit(0, 1, 1), nullptr, true).ok);
+    CHECK_FALSE(inverse_kinematics(k4, {0, 0, 0}, unit(1, 0, 1), nullptr, true).ok);
+}
+
+TEST_CASE("model: kinematics and tool axes round-trip through JSON") {
+    const Machine m = trunnion_ac();
+    const Machine back = Machine::from_json(json::parse(m.to_json().dump()));
+    CHECK(back.kinematics.type == KinematicsType::TableTable);
+    CHECK(back.kinematics.secondary.letter == "C");
+    CHECK(back.kinematics.secondary.continuous);
+    CHECK(back.kinematics.primary.min_deg == doctest::Approx(-120));
+    CHECK(back.kinematics.tcp);
+    Move mv;
+    CHECK_FALSE(mv.to_json().contains("axis"));
+    mv.axis = unit(0, 1, 1);
+    CHECK(Move::from_json(mv.to_json()).axis.y == doctest::Approx(std::sqrt(0.5)));
+    CHECK(op_type_from_string("swarf") == OpType::Swarf);
+    CHECK(op_type_from_string("multiaxis_finish") == OpType::MultiAxisFinish);
+}
+
+TEST_CASE("3+2: a pocket on a tilted work plane is cut along the plane normal") {
+    Operation op;
+    op.id = "side_pocket";
+    op.type = OpType::Pocket2D;
+    op.stepdown = 2;
+    op.heights.top = 0;
+    op.heights.bottom = -4;
+    op.heights.clearance = 10;
+    op.heights.retract = 3;
+    op.geometry["regions"] = json::array({to_json(square(0, 0, 8))});
+    WCS w;
+    w.origin = {0, -30, -10};        // the -Y face of the stock
+    w.z_dir = {0, -1, 0};
+    w.x_dir = {1, 0, 0};
+    op.wcs = w;
+    GenResult r = generate(op, multi_ctx(trunnion_ac()));
+    REQUIRE_MESSAGE(r.ok, r.error);
+    double ymin = 1e9, ymax = -1e9;
+    for (const Move& m : r.path.moves) {
+        CHECK(dot3(m.axis, {0, -1, 0}) == doctest::Approx(1));
+        if (m.kind == MoveKind::Cut || m.kind == MoveKind::Arc) {
+            ymin = std::min(ymin, m.to.y);
+            ymax = std::max(ymax, m.to.y);
+            CHECK(std::fabs(m.to.z + 10) <= 8 + 1e-6);   // inside the face's square
+        }
+    }
+    CHECK(ymin >= -30 - 1e-6);                             // never outside the face
+    CHECK(ymax == doctest::Approx(-26).epsilon(1e-6));   // floor 4 mm into it
+    // a 3-axis machine refuses instead of cutting along the wrong axis
+    GenResult flat = generate(op, multi_ctx(Machine{}));
+    CHECK_FALSE(flat.ok);
+    CHECK(has(flat.error, "4- or 5-axis"));
+}
+
+TEST_CASE("5-axis drilling: each hole is drilled along its own axis") {
+    Operation op;
+    op.id = "angled_holes";
+    op.type = OpType::Drill;
+    op.cycle = "peck";
+    op.peck = 3;
+    op.heights.top = 0;
+    op.heights.bottom = -10;
+    op.heights.retract = 2;
+    op.heights.clearance = 15;
+    op.geometry["points"] = json::array({to_json(Vec3{10, 0, 0}), to_json(Vec3{-10, 0, 0})});
+    op.geometry["axes"] = json::array({to_json(unit(1, 0, 1)), to_json(unit(0, 1, 1))});
+    GenResult r = generate(op, multi_ctx(trunnion_ac(), ToolType::Drill, 5));
+    REQUIRE_MESSAGE(r.ok, r.error);
+    // the deepest point of each hole lies 10 mm down its axis
+    bool hole1 = false, hole2 = false;
+    for (const Move& m : r.path.moves) {
+        if (dist3(m.to, {10 - 10 * std::sqrt(0.5), 0, -10 * std::sqrt(0.5)}) < 1e-6) hole1 = true;
+        if (dist3(m.to, {-10, -10 * std::sqrt(0.5), -10 * std::sqrt(0.5)}) < 1e-6) hole2 = true;
+    }
+    CHECK(hole1);
+    CHECK(hole2);
+    GenResult flat = generate(op, multi_ctx(Machine{}, ToolType::Drill, 5));
+    CHECK_FALSE(flat.ok);
+}
+
+TEST_CASE("rotary wrap: a line drawn on the unrolled cylinder wraps around it") {
+    Machine m4;
+    m4.kind = MachineKind::Mill4;
+    Operation op;
+    op.id = "wrap";
+    op.type = OpType::RotaryWrap;
+    op.heights.top = 0;
+    op.heights.bottom = -1;
+    op.heights.clearance = 5;
+    op.heights.retract = 2;
+    op.extra["wrap_radius"] = 20.0;
+    // a quarter turn around the cylinder at x = 5
+    op.geometry["contours"] = json::array({json::array({json::array({5, 0}), json::array({5, M_PI * 10})})});
+    GenResult r = generate(op, multi_ctx(m4, ToolType::EndmillFlat, 2));
+    REQUIRE_MESSAGE(r.ok, r.error);
+    double last_th = -1;
+    for (const Move& m : r.path.moves) {
+        if (m.kind != MoveKind::Cut) continue;
+        CHECK(std::hypot(m.to.y, m.to.z) == doctest::Approx(19));      // 1 mm deep
+        CHECK(m.to.x == doctest::Approx(5));
+        CHECK(dot3(m.axis, normalized({0, m.to.y, m.to.z})) == doctest::Approx(1));
+        last_th = std::atan2(m.to.y, m.to.z);
+    }
+    CHECK(last_th == doctest::Approx(M_PI / 2));
+}
+
+TEST_CASE("rotary 4-axis: a cylinder is finished at its radius from every angle") {
+    Machine m4;
+    m4.kind = MachineKind::Mill4;
+    Operation op;
+    op.id = "rot4";
+    op.type = OpType::Rotary4;
+    op.stepover = 4;
+    op.geometry["mesh"] = to_json(cylinder_x(15, -20, 20, 120));
+    OpContext ctx = multi_ctx(m4, ToolType::EndmillBall, 6);
+    GenResult r = generate(op, ctx);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    int cuts = 0;
+    for (const Move& m : r.path.moves) {
+        if (m.kind != MoveKind::Cut) continue;
+        const double rr = std::hypot(m.to.y, m.to.z);
+        if (std::fabs(m.to.x) < 15 && rr < 16) {
+            CHECK(rr == doctest::Approx(15).epsilon(0.004));   // never inside the part
+            CHECK(rr >= 15 - 1e-6 - 15 * (1 - std::cos(M_PI / 120)));
+            ++cuts;
+        }
+    }
+    CHECK(cuts > 100);
+    // roughing steps down from the stock radius
+    op.extra["strategy"] = "rough";
+    op.extra["stock_radius"] = 22.0;
+    op.stepdown = 3;
+    GenResult rough = generate(op, ctx);
+    REQUIRE(rough.ok);
+    CHECK(rough.path.moves.size() > r.path.moves.size());
+}
+
+TEST_CASE("swarf: the tool flank rides a slanted wall on the chosen side") {
+    Operation op;
+    op.id = "flank";
+    op.type = OpType::Swarf;
+    op.comp_side = CompSide::Left;
+    op.heights.clearance = 30;
+    // a wall along +X leaning 30 degrees toward -Y
+    const double lean = std::tan(M_PI / 6) * 10;
+    op.geometry["rails"] = json::array({json{{"bottom", json::array({json::array({0, 0, -10}), json::array({40, 0, -10})})},
+                                             {"top", json::array({json::array({0, -lean, 0}), json::array({40, -lean, 0})})}}});
+    OpContext ctx = multi_ctx(trunnion_ac(), ToolType::EndmillFlat, 8);
+    GenResult r = generate(op, ctx);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const Vec3 ruling = unit(0, -lean, 10);
+    bool cut = false;
+    for (const Move& m : r.path.moves) {
+        if (m.kind != MoveKind::Cut) continue;
+        cut = true;
+        CHECK(dot3(m.axis, ruling) == doctest::Approx(1));
+        // the tip is one radius off the wall's foot, on its left (+Y of travel along +X),
+        // square to the leaning wall
+        CHECK(m.to.y == doctest::Approx(4 * std::cos(M_PI / 6)));
+        CHECK(m.to.z == doctest::Approx(-10 + 4 * std::sin(M_PI / 6)));
+    }
+    CHECK(cut);
+    op.comp_side = CompSide::On;
+    CHECK_FALSE(generate(op, ctx).ok);
+    CHECK_FALSE(generate(op, multi_ctx(Machine{})).ok);
+}
+
+TEST_CASE("multi-axis finish: a ball mill follows a dome with the axis on its normal") {
+    Operation op;
+    op.id = "dome";
+    op.type = OpType::MultiAxisFinish;
+    op.stepover = 3;
+    op.heights.clearance = 40;
+    const Vec3 c{0, 0, -10};
+    op.geometry["mesh"] = to_json(sphere(c, 20, 96, 48));
+    op.extra["max_tilt_deg"] = 60.0;
+    OpContext ctx = multi_ctx(trunnion_ac(), ToolType::EndmillBall, 6);
+    GenResult r = generate(op, ctx);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(any_tilted(r.path));
+    int cuts = 0;
+    for (const Move& m : r.path.moves) {
+        if (m.kind != MoveKind::Cut) continue;
+        ++cuts;
+        // ball centre = tip + R*axis sits R off the sphere (facet error allowed)
+        const Vec3 ctr{m.to.x + 3 * m.axis.x, m.to.y + 3 * m.axis.y, m.to.z + 3 * m.axis.z};
+        CHECK(dist3(ctr, c) == doctest::Approx(23).epsilon(0.01));
+        CHECK(std::acos(std::min(1.0, m.axis.z)) <= M_PI / 3 + 1e-6);
+    }
+    CHECK(cuts > 50);
+    // a flat end mill's contact would move with the axis: refused
+    CHECK_FALSE(generate(op, multi_ctx(trunnion_ac(), ToolType::EndmillFlat, 6)).ok);
+}
+
+TEST_CASE("post: 5-axis output in TCP, joint and 3+2 work-plane modes") {
+    Job job;
+    Tool t;
+    t.number = 1;
+    t.type = ToolType::EndmillFlat;
+    t.diameter = 8;
+    t.overall_length = 80;
+    job.tools.tools.push_back(t);
+    Setup su;
+    su.machine = trunnion_ac();
+    su.stock.type = StockType::Box;
+    su.stock.min = {-30, -30, -20};
+    su.stock.max = {30, 30, 0};
+    Operation op;
+    op.id = "flank";
+    op.type = OpType::Swarf;
+    op.comp_side = CompSide::Left;
+    op.rpm = 8000;
+    op.feed = 600;
+    op.heights.clearance = 30;
+    op.geometry["rails"] = json::array({json{{"bottom", json::array({json::array({-20, -20, -10}), json::array({20, -20, -10}), json::array({20, 20, -10})})},
+                                             {"top", json::array({json::array({-20, -25, 0}), json::array({25, -25, 0}), json::array({25, 20, 0})})}}});
+    su.operations.push_back(op);
+    OpContext ctx = multi_ctx(su.machine, ToolType::EndmillFlat, 8);
+    ctx.tool = t;
+    GenResult g = generate(op, ctx);
+    REQUIRE_MESSAGE(g.ok, g.error);
+    job.setups.push_back(su);
+
+    // Fanuc: TCP on, tip coordinates and A/C words; the audit maps it back cleanly
+    PostResult fan = post_setup(su, job.tools, "fanuc", {g.path});
+    REQUIRE_MESSAGE(fan.ok, fan.error);
+    CHECK(has(fan.gcode, "G43.4 H1"));
+    CHECK(has(fan.gcode, " A"));
+    CHECK(has(fan.gcode, " C"));
+    CHECK(has(fan.gcode, "G28"));          // lifted clear before the rotaries turn
+    json aud = audit_program(job, fan.gcode, "fanuc", su.machine, {g.path}, "cam_post");
+    CHECK_MESSAGE(aud["errors"].empty(), aud.dump());
+
+    // LinuxCNC has no TCP: joint positions and inverse-time feed
+    PostResult lcnc = post_setup(su, job.tools, "linuxcnc", {g.path});
+    REQUIRE_MESSAGE(lcnc.ok, lcnc.error);
+    CHECK(has(lcnc.gcode, "G93"));
+    CHECK_FALSE(has(lcnc.gcode, "G43.4"));
+    json aud2 = audit_program(job, lcnc.gcode, "linuxcnc", su.machine, {g.path}, "cam_post");
+    CHECK_MESSAGE(aud2["errors"].empty(), aud2.dump());
+
+    // GRBL has no rotary output; a 3-axis machine cannot tilt at all
+    CHECK_FALSE(post_setup(su, job.tools, "grbl", {g.path}).ok);
+    Setup flat = su;
+    flat.machine = Machine{};
+    CHECK_FALSE(post_setup(flat, job.tools, "fanuc", {g.path}).ok);
+
+    // 3+2: a fixed tilted plane posts through G68.2 / G53.1 on Fanuc
+    Operation side;
+    side.id = "side";
+    side.type = OpType::Contour2D;
+    side.rpm = 8000;
+    side.feed = 600;
+    side.heights.top = 0;
+    side.heights.bottom = -2;
+    side.heights.clearance = 10;
+    side.heights.retract = 3;
+    side.geometry["contours"] = json::array({to_json(square(0, 0, 6).outer)});
+    WCS w;
+    w.origin = {0, -30, -10};
+    w.z_dir = {0, -1, 0};
+    side.wcs = w;
+    Setup su2 = su;
+    su2.operations = {side};
+    GenResult gs = generate(side, ctx);
+    REQUIRE_MESSAGE(gs.ok, gs.error);
+    PostResult plane = post_setup(su2, job.tools, "fanuc", {gs.path});
+    REQUIRE_MESSAGE(plane.ok, plane.error);
+    CHECK(has(plane.gcode, "G68.2 X0.000 Y-30.000 Z-10.000"));
+    CHECK(has(plane.gcode, "G53.1"));
+    CHECK(has(plane.gcode, "G69"));
+    Job job2 = job;
+    job2.setups = {su2};
+    json aud3 = audit_program(job2, plane.gcode, "fanuc", su2.machine, {gs.path}, "cam_post");
+    CHECK_MESSAGE(aud3["errors"].empty(), aud3.dump());
+    // without a work-plane cycle the same op goes out as joint positions
+    PostOptions mo;
+    mo.multiaxis_mode = "machine";
+    PostResult joint = post_setup(su2, job.tools, "fanuc", {gs.path}, mo);
+    REQUIRE_MESSAGE(joint.ok, joint.error);
+    CHECK_FALSE(has(joint.gcode, "G68.2"));
+    CHECK(has(joint.gcode, "A-90.000"));
+}
+
+TEST_CASE("simulate: tilted moves remove stock and say how they were modelled") {
+    Setup su;
+    su.machine = trunnion_ac();
+    su.stock.type = StockType::Box;
+    su.stock.min = {-30, -30, -20};
+    su.stock.max = {30, 30, 0};
+    ToolLibrary lib;
+    Tool t;
+    t.number = 1;
+    t.diameter = 6;
+    t.flute_length = 20;
+    lib.tools.push_back(t);
+    Toolpath tp;
+    tp.op_id = "tilted";
+    tp.tool_number = 1;
+    const Vec3 a = unit(0, -1, 1);
+    tp.moves.push_back(Move{MoveKind::Rapid, {-20, 0, 10}, false, {}, 0, 8000, 0, a});
+    tp.moves.push_back(Move{MoveKind::Plunge, {-20, 0, -3}, false, {}, 300, 0, 0, a});
+    tp.moves.push_back(Move{MoveKind::Cut, {20, 0, -3}, false, {}, 600, 0, 0, a});
+    tp.moves.push_back(Move{MoveKind::Retract, {20, 0, 10}, false, {}, 0, 0, 0, a});
+    SimResult r = simulate_setup(su, lib, {tp}, TriMesh{}, SimOptions{});
+    CHECK(r.removed_volume_mm3 > 100);
+    bool said = false;
+    for (const auto& w : r.warnings) said = said || has(w, "ball-ended capsule");
+    CHECK(said);
+}
+
+// ── router job regressions (GRBL, 2 mm end mill, 3 mm carbon fibre sheet) ─────────────
+namespace {
+Region circle_region(double cx, double cy, double r, int n = 96) {
+    Region reg;
+    for (int i = 0; i < n; ++i) {
+        const double a = 2 * M_PI * i / n;
+        reg.outer.push_back({cx + r * std::cos(a), cy + r * std::sin(a)});
+    }
+    return reg;
+}
+double max_radius_from(const Toolpath& tp, double cx, double cy, double z_below) {
+    double m = 0;
+    for (const Move& mv : tp.moves)
+        if (mv.kind != MoveKind::Rapid && mv.kind != MoveKind::Retract && mv.to.z < z_below)
+            m = std::max(m, std::hypot(mv.to.x - cx, mv.to.y - cy));
+    return m;
+}
+std::string op_error_text(const std::function<void()>& f, std::string* code = nullptr) {
+    try {
+        f();
+    } catch (const OpError& e) {
+        if (code) *code = e.code;
+        return e.what();
+    }
+    FAIL("expected OpError");
+    return {};
+}
+// A GRBL router job on carbon fibre: a 2 mm tool (and a 3 mm one), one setup, one op.
+std::string router_job(const json& op, const std::string& kind = "router", int tools = 1) {
+    std::string doc = cam_new(json{{"name", "Plates"}, {"post", "grbl"}})["doc_id"].get<std::string>();
+    json setup = json{{"name", "S1"},
+                      {"machine", json{{"kind", kind}, {"max_rpm", 24000}, {"rapid_xy", 4000}, {"rapid_z", 1500}}},
+                      {"stock", json{{"type", "box"}, {"min", {-40, -40, -3}}, {"max", {40, 40, 0}},
+                                     {"material", "carbon_fiber"}}}};
+    json ops = json::array({json{{"op", "add_tool"}, {"tool", json{{"number", 1}, {"type", "endmill_flat"},
+                                                                   {"diameter", 2}, {"flutes", 2}}}},
+                            json{{"op", "add_setup"}, {"ref", "S"}, {"setup", setup}}});
+    if (tools > 1)
+        ops.push_back(json{{"op", "add_tool"}, {"tool", json{{"number", 2}, {"type", "endmill_flat"},
+                                                             {"diameter", 3}, {"flutes", 2}}}});
+    json a = cam_apply_ops(doc, -1, ops);
+    const std::string sid = a["id_map"]["S"].get<std::string>();
+    try {
+        cam_apply_ops(doc, -1, json::array({json{{"op", "add_operation"}, {"setup_id", sid}, {"operation", op}}}));
+    } catch (...) {
+        cam_close(doc);
+        throw;
+    }
+    return doc;
+}
+json plate_contour(const json& extra = json::object()) {
+    json op = json{{"type", "contour2d"}, {"tool_number", 1}, {"comp_side", "outside"},
+                   {"direction", "climb"}, {"stepdown", 1.5}, {"tab_count", 0},
+                   {"heights", json{{"top", 0}, {"bottom", -3}}},
+                   {"geometry", json{{"regions", json::array({to_json(square(0, 0, 10))})}}}};
+    op.update(extra);
+    return op;
+}
+}  // namespace
+
+TEST_CASE("feeds: carbon fibre and G10 have routing data and keep chipload under the rpm clamp") {
+    const CuttingDB& db = CuttingDB::builtin();
+    REQUIRE(db.find("carbon_fiber"));
+    REQUIRE(db.find("g10"));
+    CHECK(db.find("carbon_fiber")->sfm_mill == doctest::Approx(600));
+    CHECK(db.find("g10")->sfm_mill == doctest::Approx(500));
+    Tool t; t.type = ToolType::EndmillFlat; t.diameter = 2; t.flutes = 2;
+    Operation op; op.type = OpType::Contour2D;
+    Machine free_spindle;  free_spindle.max_rpm = 0;
+    Machine router;        router.max_rpm = 24000;
+    const Feeds a = compute_feeds(free_spindle, t, op, "carbon_fiber");
+    const Feeds b = compute_feeds(router, t, op, "carbon_fiber");
+    REQUIRE(a.rpm > 24000);  // 600 SFM on 2 mm asks for ~29000 rpm
+    CHECK(b.rpm == doctest::Approx(24000));
+    // The clamp lowers the feed with the rpm, so the chip per tooth is unchanged (it was
+    // 0.006 mm/tooth on the demo job: rubbing, not cutting).
+    CHECK(b.feed / (b.rpm * 2) == doctest::Approx(a.feed / (a.rpm * 2)).epsilon(1e-6));
+    CHECK(b.feed / (b.rpm * 2) >= 0.015);
+    // An unknown material never borrows aluminium's numbers.
+    const Feeds u = compute_feeds(router, t, op, "unobtanium");
+    CHECK(u.rpm == 0);
+    CHECK(u.feed == 0);
+}
+
+TEST_CASE("generate: an operation on a material with no cutting data is refused") {
+    OpContext ctx = mill_ctx(6.0);
+    ctx.material_id = "unobtanium";
+    Operation op;
+    op.type = OpType::Contour2D;
+    op.heights.top = 0; op.heights.bottom = -2;
+    op.geometry["regions"] = json::array({to_json(square(0, 0, 10))});
+    const GenResult r = generate(op, ctx);
+    CHECK_FALSE(r.ok);
+    CHECK(r.error.find("unobtanium") != std::string::npos);
+    CHECK(r.error.find("carbon_fiber") != std::string::npos);  // lists the valid ids
+}
+
+TEST_CASE("contour2d: comp_side outside/inside are honoured, unknown values refused") {
+    const std::pair<const char*, double> cases[] = {{"outside", 11.0}, {"left", 11.0}, {"inside", 9.0},
+                                                    {"right", 9.0}, {"on", 10.0}};
+    for (const auto& [side, half] : cases) {
+        CAPTURE(side);
+        const std::string doc = router_job(plate_contour(json{{"comp_side", side}, {"lead_in", "none"},
+                                                              {"lead_out", "none"}}));
+        const json gen = cam_generate(doc, json::object());
+        REQUIRE(gen["toolpaths"].size() == 1);
+        const Toolpath tp = Toolpath::from_json(gen["toolpaths"][0]);
+        double lo = 1e300, hi = -1e300;
+        for (const Move& m : tp.moves)
+            if (m.kind == MoveKind::Cut) { lo = std::min(lo, m.to.x); hi = std::max(hi, m.to.x); }
+        CHECK(hi == doctest::Approx(half).epsilon(1e-3));
+        CHECK(lo == doctest::Approx(-half).epsilon(1e-3));
+        cam_close(doc);
+    }
+    std::string code;
+    const std::string msg = op_error_text([] { router_job(plate_contour(json{{"comp_side", "outsde"}})); }, &code);
+    CHECK(code == "invalid_op");
+    CHECK(msg.find("outside") != std::string::npos);
+}
+
+TEST_CASE("contour2d: an outside climb profile leads in from the waste side") {
+    // Demo bug: comp left (outside) + climb started the lead-in arc 0.48 mm inside the part.
+    for (const char* dir : {"climb", "conventional"}) {
+        CAPTURE(dir);
+        OpContext ctx = mill_ctx(2.0);
+        ctx.material_id = "carbon_fiber";
+        Operation op = Operation::from_json(json{{"type", "contour2d"}, {"comp_side", "outside"},
+                                                 {"direction", dir}, {"stepdown", 1.5},
+                                                 {"lead_in", json{{"type", "arc"}, {"radius", 1.5}}},
+                                                 {"lead_out", json{{"type", "arc"}, {"radius", 1.5}}},
+                                                 {"heights", json{{"top", 0}, {"bottom", -3}}}});
+        op.geometry["regions"] = json::array({to_json(square(0, 0, 10))});
+        const GenResult r = gen_contour2d(op, ctx);
+        REQUIRE(r.ok);
+        int leads = 0;
+        for (const Move& m : r.path.moves) {
+            if (m.kind == MoveKind::Rapid || m.kind == MoveKind::Retract || m.to.z > -1e-9) continue;
+            // Tool centre never closer to the 20x20 part than its 1 mm radius.
+            const double dx = std::max(std::fabs(m.to.x) - 10.0, 0.0);
+            const double dy = std::max(std::fabs(m.to.y) - 10.0, 0.0);
+            CHECK(std::hypot(dx, dy) >= 1.0 - 1e-3);
+            if (m.kind == MoveKind::Lead) ++leads;
+        }
+        CHECK(leads > 0);
+    }
+    // A hole cut inside: its leads stay inside the hole.
+    OpContext ctx = mill_ctx(2.0);
+    ctx.material_id = "carbon_fiber";
+    Region plate = square(0, 0, 20);
+    plate.holes.push_back(square(0, 0, 5).outer);
+    Operation op = Operation::from_json(json{{"type", "contour2d"}, {"comp_side", "outside"},
+                                             {"direction", "climb"},
+                                             {"heights", json{{"top", 0}, {"bottom", -1}}}});
+    op.geometry["regions"] = json::array({to_json(plate)});
+    const GenResult r = gen_contour2d(op, ctx);
+    REQUIRE(r.ok);
+    for (const Move& m : r.path.moves) {
+        if (m.kind == MoveKind::Rapid || m.kind == MoveKind::Retract || m.to.z > -1e-9) continue;
+        const double d = std::max(std::fabs(m.to.x), std::fabs(m.to.y));
+        const double ox = std::max(std::fabs(m.to.x) - 20.0, 0.0), oy = std::max(std::fabs(m.to.y) - 20.0, 0.0);
+        CHECK((d <= 4.0 + 1e-6 || std::hypot(ox, oy) >= 1.0 - 1e-3));  // in the hole, or off the plate
+    }
+}
+
+TEST_CASE("lead: none, 0, false and a bare radius are accepted; nonsense is refused") {
+    CHECK(Lead::from_json("none").type == LeadType::None);
+    CHECK(Lead::from_json(0).type == LeadType::None);
+    CHECK(Lead::from_json(false).type == LeadType::None);
+    CHECK(Lead::from_json(nullptr).type == LeadType::None);
+    const Lead l = Lead::from_json(1.5);
+    CHECK(l.type == LeadType::Arc);
+    CHECK(l.radius == doctest::Approx(1.5));
+    CHECK(Lead::from_json(json{{"type", "none"}}).type == LeadType::None);
+    CHECK_THROWS_AS(Lead::from_json("spiral"), OpError);
+    // Through the session, without a raw json type_error.
+    for (const json& v : {json("none"), json(0), json(false)}) {
+        const std::string doc = router_job(plate_contour(json{{"lead_in", v}, {"lead_out", v}}));
+        const json gen = cam_generate(doc, json::object());
+        REQUIRE(gen["toolpaths"].size() == 1);
+        CHECK(count_kind(Toolpath::from_json(gen["toolpaths"][0]), MoveKind::Lead) == 0);
+        cam_close(doc);
+    }
+}
+
+TEST_CASE("bore2d: cuts the requested diameter with a helix") {
+    OpContext ctx = mill_ctx(2.0);
+    ctx.material_id = "carbon_fiber";
+    Operation op = Operation::from_json(json{{"type", "bore2d"}, {"stepdown", 1.5},
+                                             {"heights", json{{"top", 0}, {"bottom", -3}}}});
+    op.extra["diameter"] = 7.0;
+    op.geometry["points"] = json::array({json::array({5.0, -4.0, 0.0})});
+    GenResult r = gen_bore2d(op, ctx);
+    REQUIRE(r.ok);
+    // A 7 mm hole with a 2 mm tool: the centre runs at r = 2.5 (it was 1.0, a 4 mm hole).
+    CHECK(max_radius_from(r.path, 5, -4, -1e-9) == doctest::Approx(2.5).epsilon(1e-6));
+    bool helical = false;
+    Vec3 prev{0, 0, 0};
+    for (const Move& m : r.path.moves) {
+        if (m.kind == MoveKind::Arc && std::fabs(m.to.z - prev.z) > 1e-9) helical = true;
+        prev = m.to;
+    }
+    CHECK(helical);
+    CHECK(r.path.bbox_min.z == doctest::Approx(-3));
+
+    // Per-hole diameters from cam_extract(kind="holes").
+    Operation holes = op;
+    holes.extra = json::object();
+    holes.geometry = json{{"holes", json::array({json{{"x", 0}, {"y", 0}, {"dia", 3.2}},
+                                                 json{{"x", 20}, {"y", 0}, {"dia", 9.0}}})}};
+    r = gen_bore2d(holes, ctx);
+    REQUIRE(r.ok);
+    double m0 = 0, m20 = 0;
+    for (const Move& m : r.path.moves) {
+        if (m.kind == MoveKind::Rapid || m.kind == MoveKind::Retract || m.to.z > -1e-9) continue;
+        if (m.to.x > 10) m20 = std::max(m20, std::hypot(m.to.x - 20, m.to.y));
+        else m0 = std::max(m0, std::hypot(m.to.x, m.to.y));
+    }
+    CHECK(m0 == doctest::Approx(0.6).epsilon(1e-6));
+    CHECK(m20 == doctest::Approx(3.5).epsilon(1e-6));
+
+    // No diameter, or a tool that does not fit: refused, never a tool-sized hole.
+    Operation bare = op;
+    bare.extra = json::object();
+    r = gen_bore2d(bare, ctx);
+    CHECK_FALSE(r.ok);
+    CHECK(r.error.find("diameter") != std::string::npos);
+    Operation small = op;
+    small.extra["diameter"] = 1.5;
+    r = gen_bore2d(small, ctx);
+    CHECK_FALSE(r.ok);
+}
+
+TEST_CASE("pocket2d: the helical entry fits the pocket and its diameter is configurable") {
+    OpContext ctx = mill_ctx(2.0);
+    ctx.material_id = "carbon_fiber";
+    Operation op = Operation::from_json(json{{"type", "pocket2d"}, {"stepdown", 1.5},
+                                             {"heights", json{{"top", 0}, {"bottom", -3}}}});
+    op.geometry["regions"] = json::array({to_json(circle_region(3, 2, 1.1))});
+    GenResult r = gen_pocket2d(op, ctx);
+    REQUIRE(r.ok);
+    // A 2.2 mm hole with a 2 mm tool: nothing may run further than 0.1 mm off centre
+    // (the fixed 0.6 mm helix cut it to 3.2 mm).
+    CHECK(max_radius_from(r.path, 3, 2, -1e-9) <= 0.1 + 0.01);
+
+    op.ramp.diameter = 6.0;  // fits a 12 mm pocket with a 2 mm tool
+    op.geometry["regions"] = json::array({to_json(circle_region(0, 0, 6))});
+    r = gen_pocket2d(op, ctx);
+    REQUIRE(r.ok);
+    bool helix3 = false;
+    for (const Move& m : r.path.moves)
+        if (m.to.z < -1e-9 && m.to.z > -1.5 + 1e-9 &&
+            std::fabs(std::hypot(m.to.x, m.to.y) - 3.0) < 0.05) helix3 = true;
+    CHECK(helix3);  // the helix runs on the requested 6 mm diameter
+
+    op.ramp.diameter = 20.0;  // cannot fit: clamped with a warning
+    r = gen_pocket2d(op, ctx);
+    REQUIRE(r.ok);
+    CHECK(max_radius_from(r.path, 0, 0, -1e-9) <= 5.0 + 0.01);
+    bool warned = false;
+    for (const auto& w : r.warnings) if (w.find("helix diameter") != std::string::npos) warned = true;
+    CHECK(warned);
+}
+
+TEST_CASE("operations: unknown parameters are refused with the valid names") {
+    std::string code;
+    std::string msg = op_error_text([] { router_job(plate_contour(json{{"plunge_feed", 100}})); }, &code);
+    CHECK(code == "invalid_op");
+    CHECK(msg.find("plunge_feed") != std::string::npos);
+    CHECK(msg.find("did you mean plunge") != std::string::npos);
+    msg = op_error_text([] { router_job(plate_contour(json{{"helix_radius", 1}})); });
+    CHECK(msg.find("ramp.diameter") != std::string::npos);
+    msg = op_error_text([] { router_job(plate_contour(json{{"ramp", json{{"radius", 1}}}})); });
+    CHECK(msg.find("ramp") != std::string::npos);
+    // Op-specific names given at the top level are kept (bore2d diameter used to vanish).
+    const std::string doc = router_job(json{{"type", "bore2d"}, {"tool_number", 1}, {"diameter", 7},
+                                           {"heights", json{{"top", 0}, {"bottom", -3}}},
+                                           {"geometry", json{{"points", json::array({json::array({0, 0, 0})})}}}});
+    const json tree = cam_tree(doc);
+    CHECK(tree["tree"]["setups"][0]["operations"][0]["extra"]["diameter"] == 7);
+    const json gen = cam_generate(doc, json::object());
+    REQUIRE(gen["toolpaths"].size() == 1);
+    CHECK(max_radius_from(Toolpath::from_json(gen["toolpaths"][0]), 0, 0, -1e-9) ==
+          doctest::Approx(2.5).epsilon(1e-6));
+    // ...and through update_operation, merged into extra.
+    const std::string oid = tree["tree"]["setups"][0]["operations"][0]["id"].get<std::string>();
+    cam_apply_ops(doc, -1, json::array({json{{"op", "update_operation"}, {"op_id", oid},
+                                             {"operation", json{{"diameter", 6}}}}}));
+    CHECK(cam_tree(doc)["tree"]["setups"][0]["operations"][0]["extra"]["diameter"] == 6);
+    CHECK_THROWS_AS(cam_apply_ops(doc, -1, json::array({json{{"op", "update_operation"}, {"op_id", oid},
+                                                             {"operation", json{{"dia", 6}}}}})),
+                    OpError);
+    cam_close(doc);
+    // The schema names them.
+    const json types = cam_op_types();
+    CHECK(types["common_params"].contains("plunge"));
+    CHECK(types["common_params"].contains("comp_side"));
+    bool bore_documented = false;
+    for (const json& t : types["op_types"])
+        if (t["id"] == "bore2d") bore_documented = t["specific_params"].contains("diameter");
+    CHECK(bore_documented);
+}
+
+TEST_CASE("post: GRBL router program has no coolant, names its tool and waits for the spindle") {
+    const json op = plate_contour(json{{"coolant", "flood"}});
+    std::string doc = router_job(op);
+    json post = cam_post(doc, json::object());
+    REQUIRE(post["ok"].get<bool>());
+    std::string g = post["gcode"].get<std::string>();
+    CHECK(g.find("M8") == std::string::npos);
+    CHECK(g.find("M9") == std::string::npos);
+    CHECK(g.find("\nT1\n") != std::string::npos);
+    const size_t m3 = g.find("M3");
+    REQUIRE(m3 != std::string::npos);
+    CHECK(g.find("G4 P3", m3) != std::string::npos);
+    CHECK(post["tool_changes"].get<int>() == 1);
+    bool warned = false;
+    for (const auto& w : post["warnings"])
+        if (w.get<std::string>().find("coolant") != std::string::npos) warned = true;
+    CHECK(warned);
+    cam_close(doc);
+
+    // A mill keeps its coolant.
+    doc = router_job(op, "mill3");
+    g = cam_post(doc, json::object())["gcode"].get<std::string>();
+    CHECK(g.find("M8") != std::string::npos);
+    CHECK(g.find("M9") != std::string::npos);
+    cam_close(doc);
+
+    // Two tools on GRBL: stop and pause for the manual change.
+    doc = router_job(op, "router", 2);
+    const json tree = cam_tree(doc);
+    const std::string sid = tree["tree"]["setups"][0]["id"].get<std::string>();
+    const json second = plate_contour(json{{"tool_number", 2}});
+    cam_apply_ops(doc, -1, json::array({json{{"op", "add_operation"}, {"setup_id", sid}, {"operation", second}}}));
+    post = cam_post(doc, json::object());
+    g = post["gcode"].get<std::string>();
+    REQUIRE(g.find("\nT2\n") != std::string::npos);
+    CHECK(g.find("M0") != std::string::npos);
+    CHECK(g.find("M0") < g.find("\nT2\n"));
+    CHECK(post["tool_changes"].get<int>() == 2);
+    const json a = cam_audit(doc, json::object());
+    CHECK(a["stats"]["tool_changes"].get<int>() == 2);
+    CHECK(a["stats"]["tools_used"] == json::array({1, 2}));
+    cam_close(doc);
+}
+
+TEST_CASE("estimate: cam_post, cam_simulate, cam_audit and the setup sheet agree") {
+    const std::string doc = router_job(plate_contour(json{{"lead_in", json{{"type", "arc"}, {"radius", 1}}}}));
+    const json post = cam_post(doc, json::object());
+    REQUIRE(post["ok"].get<bool>());
+    const double t_post = post["est_time_s"].get<double>();
+    const double t_sim = cam_simulate(doc, json::object())["results"][0]["cycle_time_s"].get<double>();
+    const json audit = cam_audit(doc, json::object());
+    const double t_audit = audit["stats"]["est_time_s"].get<double>();
+    CHECK(t_post > 3.0);  // includes the GRBL spindle dwell
+    CHECK(t_sim == doctest::Approx(t_post).epsilon(1e-9));
+    CHECK(t_audit == doctest::Approx(t_post).epsilon(1e-9));
+    CHECK(audit["stats"]["tools_used"] == json::array({1}));
+    CHECK(audit["stats"]["tool_changes"].get<int>() == 1);
+    // The audit's own parse of the posted program (arcs by sweep) lands close too.
+    const json supplied = cam_audit(doc, json{{"gcode", post["gcode"]}});
+    CHECK(supplied["stats"]["est_time_s"].get<double>() == doctest::Approx(t_post).epsilon(0.02));
+    // Setup sheet: rpm/feed columns and the same total.
+    const json sheet = cam_setup_sheet(doc, json::object());
+    const std::string text = sheet["text"].get<std::string>();
+    CHECK(text.find("RPM") != std::string::npos);
+    CHECK(text.find("24000") != std::string::npos);
+    CHECK(sheet["html"].get<std::string>().find("<th>Feed (mm/min)</th>") != std::string::npos);
+    const int mm = (int)(t_post / 60), ss = (int)t_post % 60;
+    CHECK(text.find("time: " + std::to_string(mm) + "m " + std::to_string(ss) + "s") != std::string::npos);
+    cam_close(doc);
+}
+
+TEST_CASE("session: a job records the part it machines") {
+    json nw = cam_new(json{{"name", "Bound"}, {"part", json{{"doc_id", "doc-part-1"}}}});
+    const std::string doc = nw["doc_id"].get<std::string>();
+    CHECK(nw["tree"]["part"]["doc_id"] == "doc-part-1");
+    cam_apply_ops(doc, -1, json::array({json{{"op", "set_job"}, {"part", json{{"doc_id", "doc-part-2"}}}}}));
+    CHECK(cam_tree(doc)["tree"]["part"]["doc_id"] == "doc-part-2");
+    const auto path = std::filesystem::temp_directory_path() / "chudware_test_bound.cam+";
+    cam_save(doc, path.string());
+    const json opened = cam_open(path.string());
+    CHECK(opened["tree"]["part"]["doc_id"] == "doc-part-2");
+    cam_close(opened["doc_id"].get<std::string>());
+    cam_close(doc);
+    std::filesystem::remove(path);
 }

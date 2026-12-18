@@ -291,6 +291,42 @@ def test_the_app_sets_everything_up_by_itself(world, prepared):
     assert tool_setup.status()["state"] == "ready"
 
 
+def test_setup_loads_the_tool_registry_before_its_thread_starts(world, prepared, monkeypatch):
+    """The Store version hung at its first start when the setup thread and the prompt warm-up
+    loaded the registry's DLLs at once. The caller loads them before the thread exists, and the
+    status file says setup started before anything else happens."""
+    import importlib.abc
+    import importlib.util
+    import types
+
+    import services.mcp
+
+    loaded_on: list[threading.Thread] = []
+
+    class Registry(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+        def find_spec(self, name, path=None, target=None):
+            return importlib.util.spec_from_loader(name, self) if name == "services.mcp.server" else None
+
+        def create_module(self, spec):
+            return types.ModuleType(spec.name)
+
+        def exec_module(self, module):
+            loaded_on.append(threading.current_thread())
+
+    monkeypatch.delitem(sys.modules, "services.mcp.server", raising=False)
+    if hasattr(services.mcp, "server"):
+        monkeypatch.setattr(services.mcp, "server", services.mcp.server)
+    monkeypatch.setattr(sys, "meta_path", [Registry(), *sys.meta_path])
+    from services.agent import omp_runtime
+
+    seen: list[str] = []
+    monkeypatch.setattr(omp_runtime, "prepare", lambda: seen.append(tool_setup.status()["state"]) or {"state": "ready"})
+    world.add("alpha")
+    _background()
+    assert loaded_on == [threading.current_thread()]
+    assert seen == ["starting"] and tool_setup.status()["state"] == "ready"
+
+
 @pytest.mark.parametrize("second", ["ready", "failed"])
 def test_setup_is_not_ready_while_the_copilot_is_missing(world, monkeypatch, second):
     """A copilot install that fails beside the tools is tried again after them, and setup

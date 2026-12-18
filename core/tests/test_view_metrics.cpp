@@ -338,6 +338,17 @@ TEST_CASE("view metrics: a section through the middle yields cap pixels and remo
     const json shared = metrics(id, json::array({three_quarter()}), 320, 240,
                                 json{{"section", middle_section()}});
     CHECK(shared.at("views")[0].at("cap_px").get<long>() == cut.at("cap_px").get<long>());
+
+    // Reused worker scratch must not carry depth or cut caps into later views.
+    json batch = json::array(), sections = json::array();
+    for (int i = 0; i < 24; ++i) {
+        batch.push_back(three_quarter());
+        sections.push_back(i % 2 ? json(nullptr) : middle_section());
+    }
+    const json mixed = metrics(id, batch, 320, 240, json{{"sections", sections}});
+    REQUIRE(mixed.at("views").size() == batch.size());
+    for (std::size_t i = 0; i < batch.size(); ++i)
+        CHECK(mixed.at("views")[i] == (i % 2 ? whole : cut));
 }
 
 TEST_CASE("view metrics: bad input is refused by name") {
@@ -439,7 +450,7 @@ TEST_CASE("doc_render_view section: caps and ghosts the cut, absent section stay
 // doc_compile_cpp hands its mesh to another process as a shared-memory object it can open
 // only after the reply; no document owns the object, so old ones must not pile up.
 TEST_CASE("doc_compile_cpp keeps its recent meshes and releases old ones") {
-    const json params{{"features", json::array({json{
+    json params{{"features", json::array({json{
         {"id", "f1"}, {"type", "box"}, {"name", "Box"}, {"suppressed", false},
         {"params", {{"length", 5}, {"width", 5}, {"height", 5}, {"at", {0, 0, 0}}}},
         {"refs", json::object()}}})}};
@@ -448,12 +459,20 @@ TEST_CASE("doc_compile_cpp keeps its recent meshes and releases old ones") {
         return uri.rfind(scheme, 0) == 0 ? fs::exists("/dev/shm" + uri.substr(scheme.size()))
                                          : fs::exists(uri);
     };
+    // Identical replies share one backing. A reader of the second reply
+    // must still be able to open it after the first key has expired.
+    const auto first = rpc("doc_compile_cpp", params).at("aicm_path").get<std::string>();
+    REQUIRE(published(first));
     std::vector<std::string> uris;
     for (int i = 0; i < 40; ++i) {
+        params["features"][0]["params"]["length"] = 5 + i;
         const json result = rpc("doc_compile_cpp", params);
         uris.push_back(result.value("aicm_path", std::string()));
         REQUIRE_FALSE(uris.back().empty());
         REQUIRE(published(uris.back()));
+        if (i == 0) CHECK(uris.front() == first);
+        if (i == 15) CHECK(published(first));
+        if (i == 16) CHECK_FALSE(published(first));
     }
     CHECK_FALSE(published(uris.front()));
     CHECK(published(uris[uris.size() - 2]));  // a reply still being read

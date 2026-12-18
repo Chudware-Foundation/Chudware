@@ -134,7 +134,7 @@ def _render_mesh(card: dict[str, Any], out: Path) -> None:
         colors = np.tile(np.asarray(DEFAULT_COLOR), (len(tris), 1))
         render_mesh_png(verts, tris, colors, out)
         return
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     with file_lock.open_shared(card["file"]) as stream, zipfile.ZipFile(stream) as zf:
         if "cache.aicm" not in zf.namelist():

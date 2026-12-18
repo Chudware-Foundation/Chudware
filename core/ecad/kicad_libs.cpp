@@ -1,5 +1,6 @@
 #include "ecad/kicad_libs.h"
 
+#include "ecad/catalog_search.h"
 #include "ecad/kicad.h"
 #include "util/platform_paths.h"
 #include "util/subprocess.h"
@@ -11,12 +12,16 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 #ifndef _WIN32
@@ -255,15 +260,23 @@ Stamp stamp(const fs::path& path) {
     const fs::directory_entry file(path, ec);
     return ec ? Stamp{} : stamp(file);
 }
-std::optional<json> parse_file(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
+std::optional<std::string> read_file(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return std::nullopt;
-    std::ostringstream text;
-    text << in.rdbuf();
-    if (in.bad()) return std::nullopt;
-    try { return kicad::sexpr_parse(text.str()); }
+    const std::streamoff size = in.tellg();
+    if (size < 0 || static_cast<std::uintmax_t>(size) > kicad::kMaxInputBytes) return std::nullopt;
+    in.seekg(0);
+    std::string text(static_cast<std::size_t>(size), '\0');
+    if (!in.read(text.data(), static_cast<std::streamsize>(text.size()))) return std::nullopt;
+    return text;
+}
+std::optional<json> parse_file(const fs::path& path) {
+    const auto text = read_file(path);
+    if (!text) return std::nullopt;
+    try { return kicad::sexpr_parse(*text); }
     catch (const std::exception&) { return std::nullopt; }
 }
+
 std::string atom(const json& node, std::size_t index) {
     return node.is_array() && node.size() > index && node[index].is_string()
                ? node[index].get<std::string>() : std::string();
@@ -275,65 +288,90 @@ int count_tag(const json& node, const char* tag) {
     for (const auto& item : node) if (item.is_array()) count += count_tag(item, tag);
     return count;
 }
-enum class SymbolRead { Catalog, Full };
-// The KiCad parser deliberately bounds a single tree. Installed symbol libraries
-// can exceed that budget, so parse each top-level symbol independently using the
-// same parser instead of enlarging the import limit or retaining every library.
-std::optional<json> parse_symbol_file(const fs::path& path, SymbolRead mode) {
+struct SymbolRange {
+    std::streamoff start;
+    std::size_t length;
+};
+struct SymbolNode { json node; SymbolRange range; };
+using SymbolNodes = std::map<std::string, SymbolNode>;
+
+// Installed libraries can exceed the importer's per-tree budget. Scan the
+// outer list in chunks and feed one symbol at a time to the bounded parser.
+// Only a declaration crossing a chunk boundary needs a temporary copy.
+std::optional<SymbolNodes> parse_symbol_file(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return std::nullopt;
-    std::ostringstream stream;
-    stream << in.rdbuf();
-    if (in.bad()) return std::nullopt;
-    const std::string text = stream.str();
-    const auto root = text.find_first_not_of(" \t\r\n");
-    const std::string header = "(kicad_symbol_lib";
-    if (root == std::string::npos || text.compare(root, header.size(), header) != 0)
-        return std::nullopt;
-    json tree = json::array({"kicad_symbol_lib"});
-    int depth = 0;
-    bool quoted = false, escaped = false, closed = false;
-    std::size_t start = 0;
-    for (std::size_t i = root; i < text.size(); ++i) {
-        const char c = text[i];
-        if (quoted) {
-            if (escaped) escaped = false;
-            else if (c == '\\') escaped = true;
-            else if (c == '"') quoted = false;
-            continue;
-        }
-        if (c == '"') { quoted = true; continue; }
-        if (c == '(') {
-            if (depth == 1) start = i;
-            ++depth;
-        } else if (c == ')') {
-            if (--depth < 0) return std::nullopt;
-            if (depth == 1 && text.compare(start, 7, "(symbol") == 0 &&
-                start + 7 < text.size() &&
-                std::isspace(static_cast<unsigned char>(text[start + 7]))) {
-                try {
-                    json node = kicad::sexpr_parse(text.substr(start, i - start + 1));
-                    if (!tagged(node, "symbol")) return std::nullopt;
-                    // In the search index, retain only each unit's name (for
-                    // inheritance/overrides) and pin count. Don't keep graphics
-                    // for entire libraries in memory while indexing in parallel.
-                    if (mode == SymbolRead::Catalog) {
-                        for (auto& unit : node)
-                            if (tagged(unit, "symbol"))
-                                unit = json::array({"symbol", atom(unit, 1), count_tag(unit, "pin")});
-                    }
-                    tree.push_back(std::move(node));
-                } catch (const std::exception&) { return std::nullopt; }
+    SymbolNodes nodes;
+    constexpr std::string_view header = "(kicad_symbol_lib";
+    std::size_t prefix = 0, depth = 0;
+    bool quoted = false, escaped = false, block = false, bare = false, closed = false;
+    std::streamoff offset = 0;
+    std::string partial;
+    std::vector<char> buffer(64 * 1024);
+    while (in.read(buffer.data(), buffer.size()) || in.gcount() > 0) {
+        const std::string_view text(buffer.data(), static_cast<std::size_t>(in.gcount()));
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            const char c = text[i];
+            if (prefix < header.size()) {
+                if (!prefix && kicad::sexpr_space(c)) continue;
+                if (c != header[prefix++]) return std::nullopt;
+                depth = 1;
+                continue;
             }
-            if (depth == 0) {
+            if (closed) {
+                if (!kicad::sexpr_space(c)) return std::nullopt;
+                continue;
+            }
+            if (quoted) {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') quoted = false;
+                continue;
+            }
+            if (block) {
+                if (c == '|') block = false;
+                continue;
+            }
+            if (c == '"') { quoted = true; bare = false; continue; }
+            if (c == '|' && !bare) { block = true; continue; }
+            if (c != '(' && c != ')') {
+                bare = !kicad::sexpr_space(c);
+                continue;
+            }
+            bare = false;
+            if (c == '(') {
+                if (depth++ == 1) start = i;
+            } else if (--depth == 0) {
                 closed = true;
-                if (text.find_first_not_of(" \t\r\n", i + 1) != std::string::npos)
-                    return std::nullopt;
-                break;
+            } else if (depth == 1) {
+                auto slice = text.substr(start, i - start + 1);
+                const auto pos = offset + static_cast<std::streamoff>(start) -
+                                 static_cast<std::streamoff>(partial.size());
+                if (!partial.empty()) {
+                    partial.append(slice);
+                    slice = partial;
+                }
+                if (slice.size() > 7 && slice.substr(0, 7) == "(symbol" &&
+                    kicad::sexpr_space(slice[7])) {
+                    try {
+                        json node = kicad::library_metadata(slice).node;
+                        if (!tagged(node, "symbol")) return std::nullopt;
+                        auto name = atom(node, 1);
+                        if (!name.empty()) nodes[name] = {std::move(node), {pos, slice.size()}};
+                    } catch (const std::exception&) { return std::nullopt; }
+                }
+                partial.clear();
             }
         }
+        if (depth > 1) {
+            if (text.size() - start > kicad::kMaxInputBytes - partial.size()) return std::nullopt;
+            partial.append(text.substr(start));
+        }
+        offset += in.gcount();
     }
-    return closed && !quoted ? std::optional<json>(std::move(tree)) : std::nullopt;
+    if (in.bad() || !in.eof() || !closed) return std::nullopt;
+    return nodes;
 }
 const json* child(const json& node, const char* tag) {
     if (node.is_array()) for (const auto& item : node) if (tagged(item, tag)) return &item;
@@ -403,22 +441,91 @@ fs::path config_dir() {
 #endif
 }
 struct Lib { std::string nickname, uri, scope; };
-struct TableCache { Stamp stamp; std::vector<std::pair<std::string, std::string>> entries; };
-struct SymbolCache { Stamp stamp; std::map<std::string, json> entries; };
-struct FootprintCache { Stamp stamp; json entry; };
-std::mutex cache_mutex;
-std::map<std::string, TableCache> table_cache;
-std::map<std::string, std::shared_ptr<const SymbolCache>> symbol_cache;
-std::map<std::string, FootprintCache> footprint_cache;
-struct RawCache { std::string path; Stamp stamp; json tree; } raw_cache;
+// All three file caches use the same mutex. An active search keeps a
+// shared reference, so invalidating a file never invalidates a reader.
+template<class T>
+class FileCache {
+    struct Entry {
+        std::string path;
+        Stamp stamp;
+        std::shared_ptr<const T> value;
+        std::size_t bytes;
+    };
+    using List = std::list<Entry>;
+    List files_;
+    // The list owns the keys. Moving a node to the front preserves its address.
+    std::unordered_map<std::string_view, typename List::iterator> index_;
+    std::size_t bytes_ = 0;
+    const std::size_t limit_;
 
-const std::vector<std::pair<std::string, std::string>>& table_entries(const fs::path& path) {
+    void remove(typename List::iterator entry) {
+        bytes_ -= entry->bytes;
+        index_.erase(entry->path);
+        files_.erase(entry);
+    }
+
+public:
+    explicit FileCache(std::size_t limit) : limit_(limit) {}
+    FileCache(const FileCache&) = delete;
+    FileCache& operator=(const FileCache&) = delete;
+
+    std::shared_ptr<const T> get(const std::string& path, const Stamp& stamp) {
+        auto it = index_.find(path);
+        if (it == index_.end()) return {};
+        if (!(it->second->stamp == stamp)) {
+            remove(it->second);
+            return {};
+        }
+        files_.splice(files_.begin(), files_, it->second);
+        return it->second->value;
+    }
+
+    void put(const std::string& path, const Stamp& stamp, const std::shared_ptr<const T>& value,
+             std::size_t payload) {
+        // Include the path and a conservative allowance for list/map nodes.
+        const auto bytes = sizeof(Entry) + 128 + path.size() + payload;
+        if (bytes > limit_) return;
+        auto it = index_.find(path);
+        if (it != index_.end()) remove(it->second);
+        while (bytes_ > limit_ - bytes) remove(std::prev(files_.end()));
+        files_.push_front({path, stamp, value, bytes});
+        try { index_.emplace(files_.front().path, files_.begin()); }
+        catch (...) { files_.pop_front(); throw; }
+        bytes_ += bytes;
+    }
+};
+
+using Table = std::vector<std::pair<std::string, std::string>>;
+struct SymbolFile {
+    Stamp stamp;
+    std::vector<SymbolSummary> symbols;
+    std::vector<SymbolRange> ranges;  // same order as symbols, sorted by name
+
+    std::size_t bytes() const {
+        std::size_t n = sizeof(*this) + symbols.capacity() * sizeof(SymbolSummary) +
+                        ranges.capacity() * sizeof(SymbolRange);
+        for (const auto& s : symbols) {
+            n += s.name.capacity() + s.description.capacity() + s.prefix.capacity() +
+                 s.footprint.capacity() + s.keywords.capacity() * sizeof(std::string);
+            for (const auto& word : s.keywords) n += word.capacity();
+        }
+        return n;
+    }
+};
+struct FootprintInfo {
+    std::string description, tags;
+    int pads = -1;
+};
+std::mutex cache_mutex;
+FileCache<Table> table_cache(2u << 20);
+FileCache<SymbolFile> symbol_cache(32u << 20);
+FileCache<FootprintInfo> footprint_cache(16u << 20);
+
+std::shared_ptr<const Table> table_entries(const fs::path& path) {
     const std::string key = path.u8string();
     const Stamp current = stamp(path);
-    auto it = table_cache.find(key);
-    if (it != table_cache.end() && it->second.stamp == current) return it->second.entries;
-    TableCache entry;
-    entry.stamp = current;
+    if (auto cached = table_cache.get(key, current)) return cached;
+    auto entries = std::make_shared<Table>();
     if (current.exists) {
         const auto tree = parse_file(path);
         if (tree && (tagged(*tree, "sym_lib_table") || tagged(*tree, "fp_lib_table")))
@@ -428,11 +535,15 @@ const std::vector<std::pair<std::string, std::string>>& table_entries(const fs::
                 if (!type.empty() && lower(type) != "kicad") continue;
                 const std::string name = child_atom(node, "name");
                 const std::string uri = child_atom(node, "uri");
-                if (!name.empty() && !uri.empty()) entry.entries.emplace_back(name, uri);
+                if (!name.empty() && !uri.empty()) entries->emplace_back(name, uri);
             }
     }
-    return table_cache.insert_or_assign(key, std::move(entry)).first->second.entries;
+    std::size_t bytes = sizeof(Table) + entries->capacity() * sizeof(Table::value_type);
+    for (const auto& [name, uri] : *entries) bytes += name.capacity() + uri.capacity();
+    table_cache.put(key, current, entries, bytes);
+    return entries;
 }
+
 std::vector<Lib> collect_libraries(bool symbols) {
     const Install install = detect();
     const char* filename = symbols ? "sym-lib-table" : "fp-lib-table";
@@ -444,7 +555,8 @@ std::vector<Lib> collect_libraries(bool symbols) {
     }
     std::map<std::string, Lib> merged;
     auto add_table = [&](const fs::path& path, const std::string& source) {
-        for (const auto& [nickname, raw_uri] : table_entries(path)) {
+        const auto entries = table_entries(path);
+        for (const auto& [nickname, raw_uri] : *entries) {
             std::string uri = expanded(raw_uri, install);
             fs::path p = fs::u8path(uri);
             if (p.is_relative() && uri.find("${") == std::string::npos &&
@@ -461,16 +573,8 @@ std::vector<Lib> collect_libraries(bool symbols) {
 
 // Child properties override same-named parent properties; graphic units retain the
 // parent's geometry but are renamed for the derived symbol before embedding.
-std::optional<json> flatten_symbol(const std::map<std::string, const json*>& nodes,
-                                   const std::string& name, std::set<std::string>& visiting) {
-    const auto it = nodes.find(name);
-    if (it == nodes.end() || !visiting.insert(name).second) return std::nullopt;
-    const json& derived = *it->second;
-    const std::string parent_name = child_atom(derived, "extends");
-    if (parent_name.empty()) { visiting.erase(name); return derived; }
-    auto parent = flatten_symbol(nodes, parent_name, visiting);
-    visiting.erase(name);
-    if (!parent) return std::nullopt;
+json derive_symbol(json parent, const std::string& parent_name,
+                   const json& derived, const std::string& name) {
     json result = json::array({"symbol", name});
     std::set<std::string> properties, singleton, units;
     for (std::size_t i = 2; i < derived.size(); ++i) {
@@ -483,8 +587,8 @@ std::optional<json> flatten_symbol(const std::map<std::string, const json*>& nod
             units.insert(unit);
         } else if (!tag.empty() && tag != "extends") singleton.insert(tag);
     }
-    for (std::size_t i = 2; i < parent->size(); ++i) {
-        json node = (*parent)[i];
+    for (std::size_t i = 2; i < parent.size(); ++i) {
+        json& node = parent[i];
         const std::string tag = atom(node, 0);
         if (tag == "property" && properties.count(atom(node, 1))) continue;
         if (tag == "symbol") {
@@ -499,15 +603,31 @@ std::optional<json> flatten_symbol(const std::map<std::string, const json*>& nod
         if (!tagged(derived[i], "extends")) result.push_back(derived[i]);
     return result;
 }
-std::map<std::string, const json*> symbol_nodes(const json& tree) {
-    std::map<std::string, const json*> result;
-    if (tagged(tree, "kicad_symbol_lib"))
-        for (const auto& node : tree)
-            if (tagged(node, "symbol") && !atom(node, 1).empty()) result[atom(node, 1)] = &node;
+
+// A long or cyclic extends chain in an external file must not exhaust
+// the call stack. Resolve the chain once, then apply overrides base first.
+std::optional<json> flatten_symbol(const SymbolNodes& nodes, const std::string& name) {
+    std::vector<const SymbolNodes::value_type*> chain;
+    std::set<const SymbolNode*> visiting;
+    std::string current = name;
+    while (!current.empty()) {
+        const auto it = nodes.find(current);
+        // KiCad itself allows a single level of `extends`.
+        if (it == nodes.end() || chain.size() >= 32 || !visiting.insert(&it->second).second)
+            return std::nullopt;
+        chain.push_back(&*it);
+        current = child_atom(it->second.node, "extends");
+    }
+    if (chain.empty()) return std::nullopt;
+    json result = chain.back()->second.node;
+    for (auto i = chain.size() - 1; i > 0; --i)
+        result = derive_symbol(std::move(result), chain[i]->first, chain[i - 1]->second.node,
+                               chain[i - 1]->first);
     return result;
 }
-json words(const std::string& text) {
-    json result = json::array();
+
+std::vector<std::string> words(const std::string& text) {
+    std::vector<std::string> result;
     std::string word;
     for (char c : text) {
         if (std::isspace(static_cast<unsigned char>(c)) || c == ',') {
@@ -517,113 +637,131 @@ json words(const std::string& text) {
     if (!word.empty()) result.push_back(word);
     return result;
 }
-json symbol_summary(const json& node, const std::string& name) {
+SymbolSummary symbol_summary(const json& node, const std::string& name) {
     std::string description = property(node, "Description");
     if (description.empty()) description = property(node, "ki_description");
     std::string keywords = property(node, "ki_keywords");
     if (keywords.empty()) keywords = property(node, "Keywords");
-    const std::string prefix = property(node, "Reference");
     int pins = 0;
     for (const auto& field : node)
         pins += tagged(field, "symbol") ? field.at(2).get<int>() : count_tag(field, "pin");
-    return json{{"name", name}, {"description", description}, {"keywords", words(keywords)},
-                {"pin_count", pins}, {"footprint", property(node, "Footprint")},
-                {"prefix", prefix}, {"power", child(node, "power") != nullptr}};
+    return {name, std::move(description), words(keywords), property(node, "Reference"),
+            static_cast<std::size_t>(pins), property(node, "Footprint"), child(node, "power") != nullptr};
 }
-std::shared_ptr<const SymbolCache> symbols_in_file(const std::string& path) {
+std::shared_ptr<const SymbolFile> symbols_in_file(const std::string& path) {
     const Stamp current = stamp(fs::u8path(path));
     {
         std::lock_guard<std::mutex> lock(cache_mutex);
-        auto it = symbol_cache.find(path);
-        if (it != symbol_cache.end() && it->second->stamp == current) return it->second;
+        if (auto cached = symbol_cache.get(path, current)) return cached;
     }
-    auto entry = std::make_shared<SymbolCache>();
-    entry->stamp = current;
+    auto file = std::make_shared<SymbolFile>();
+    file->stamp = current;
     if (current.exists) {
-        const auto tree = parse_symbol_file(fs::u8path(path), SymbolRead::Catalog);
-        if (tree) {
-            const auto nodes = symbol_nodes(*tree);
-            for (const auto& [name, node] : nodes) {
-                if (child(*node, "extends")) {
-                    std::set<std::string> visiting;
-                    const auto flat = flatten_symbol(nodes, name, visiting);
-                    if (flat) entry->entries[name] = symbol_summary(*flat, name);
-                } else entry->entries[name] = symbol_summary(*node, name);
+        if (const auto nodes = parse_symbol_file(fs::u8path(path))) {
+            file->symbols.reserve(nodes->size());
+            file->ranges.reserve(nodes->size());
+            for (const auto& [name, entry] : *nodes) {
+                if (child(entry.node, "extends")) {
+                    const auto flat = flatten_symbol(*nodes, name);
+                    if (!flat) continue;
+                    file->symbols.push_back(symbol_summary(*flat, name));
+                } else file->symbols.push_back(symbol_summary(entry.node, name));
+                file->ranges.push_back(entry.range);
             }
         }
     }
+    const auto bytes = file->bytes();
     std::lock_guard<std::mutex> lock(cache_mutex);
-    symbol_cache[path] = entry;
-    return entry;
+    symbol_cache.put(path, current, file, bytes);
+    return file;
 }
+
 // Resolve thread-local project overrides here, then read independent libraries
 // without holding the cache lock. Visit immutable results in table order.
 std::vector<Lib> search_libraries(bool symbols) {
     std::lock_guard<std::mutex> lock(cache_mutex);
     return collect_libraries(symbols);
 }
-template<class F>
-void visit_symbols(F&& visit) {
-    const auto libs = search_libraries(true);
-    std::vector<std::shared_ptr<const SymbolCache>> indexes(libs.size());
-    pool::shared().parallel_for(static_cast<int>(libs.size()), [&](int i) {
-        indexes[i] = symbols_in_file(libs[i].uri);
-    });
-    for (std::size_t i = 0; i < libs.size(); ++i)
-        for (const auto& [name, summary] : indexes[i]->entries)
-            visit(libs[i], name, summary);
-}
-const json* raw_symbol_tree(const std::string& path) {
-    const Stamp current = stamp(fs::u8path(path));
-    if (!current.exists) return nullptr;
-    if (raw_cache.path != path || !(raw_cache.stamp == current)) {
-        auto tree = parse_symbol_file(fs::u8path(path), SymbolRead::Full);
-        if (!tree) { raw_cache = {}; return nullptr; }
-        raw_cache = RawCache{path, current, std::move(*tree)};
+// Fetch complete geometry only for the requested symbol and its ancestors.
+// Byte offsets belong to this exact file stamp. Check the selected name
+// before using each slice and reject a file changed during the read.
+std::optional<json> read_symbol(const std::string& path, const std::string& name) {
+    const auto file = symbols_in_file(path);
+    const auto& symbols = file->symbols;
+    if (symbols.empty()) return std::nullopt;
+    std::ifstream in(fs::u8path(path), std::ios::binary);
+    if (!in) return std::nullopt;
+    SymbolNodes nodes;
+    std::string next = name;
+    while (!next.empty()) {
+        const auto it = std::lower_bound(symbols.begin(), symbols.end(), next,
+            [](const SymbolSummary& s, const std::string& key) { return s.name < key; });
+        if (it == symbols.end() || it->name != next || nodes.count(next)) return std::nullopt;
+        const auto range = file->ranges[it - symbols.begin()];
+        in.seekg(range.start);
+        std::string text(range.length, '\0');
+        if (!in.read(text.data(), static_cast<std::streamsize>(range.length))) return std::nullopt;
+        json node;
+        try { node = kicad::sexpr_parse(text); }
+        catch (const std::exception&) { return std::nullopt; }
+        if (!tagged(node, "symbol") || atom(node, 1) != next) return std::nullopt;
+        std::string parent = child_atom(node, "extends");
+        nodes.emplace(next, SymbolNode{std::move(node), range});
+        next = std::move(parent);
     }
-    return &raw_cache.tree;
+    if (!(stamp(fs::u8path(path)) == file->stamp)) return std::nullopt;
+    return flatten_symbol(nodes, name);
 }
-json footprint_info(const fs::directory_entry& file) {
+
+std::shared_ptr<const FootprintInfo> footprint_info(const fs::directory_entry& file) {
     const std::string key = file.path().u8string();
     const Stamp current = stamp(file);
     {
         std::lock_guard<std::mutex> lock(cache_mutex);
-        auto it = footprint_cache.find(key);
-        if (it != footprint_cache.end() && it->second.stamp == current) return it->second.entry;
+        if (auto cached = footprint_cache.get(key, current)) return cached;
     }
-    FootprintCache entry;
-    entry.stamp = current;
+    auto info = std::make_shared<FootprintInfo>();
     if (current.exists) {
-        const auto tree = parse_file(file.path());
-        if (tree && tagged(*tree, "footprint")) {
-            entry.entry = json{{"description", child_atom(*tree, "descr")},
-                               {"tags", child_atom(*tree, "tags")},
-                               {"pad_count", count_tag(*tree, "pad")}};
+        if (const auto text = read_file(file.path())) {
+            try {
+                const auto data = kicad::library_metadata(*text);
+                if (tagged(data.node, "footprint")) {
+                    info->description = child_atom(data.node, "descr");
+                    info->tags = child_atom(data.node, "tags");
+                    info->pads = static_cast<int>(data.pads);
+                }
+            } catch (const std::exception&) {
+                // As with imports, malformed footprints are not searchable.
+            }
         }
     }
+    const auto bytes = sizeof(*info) + info->description.capacity() + info->tags.capacity();
     std::lock_guard<std::mutex> lock(cache_mutex);
-    return footprint_cache.insert_or_assign(key, std::move(entry)).first->second.entry;
+    footprint_cache.put(key, current, info, bytes);
+    return info;
 }
+
 std::pair<std::string, std::string> split_id(const std::string& id) {
     const auto colon = id.find(':');
     if (colon == std::string::npos || colon == 0 || colon + 1 == id.size()) return {};
     return {id.substr(0, colon), id.substr(colon + 1)};
 }
-int score(const std::string& query, const std::string& id, const std::string& name,
+int score(const catalog_search::Lowercase& fold, const std::string& query,
+          const std::string& id, const std::string& name,
           const std::string& keywords, const std::string& description) {
     if (query.empty()) return 1;
-    if (lower(id) == query) return 500;
-    if (lower(name) == query) return 450;
-    if (lower(id).find(query) != std::string::npos) return 400;
-    if (lower(keywords).find(query) != std::string::npos) return 200;
-    return lower(description).find(query) != std::string::npos ? 100 : 0;
+    const auto folded = fold(id);
+    if (folded == query) return 500;
+    if (fold(name) == query) return 450;
+    if (folded.find(query) != std::string::npos) return 400;
+    if (fold(keywords).find(query) != std::string::npos) return 200;
+    return fold(description).find(query) != std::string::npos ? 100 : 0;
 }
 struct Hit { int score; std::string id; json entry; };
 json ranked(std::vector<Hit>& hits, int limit) {
-    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+    catalog_search::rank(hits, limit, [](const Hit& a, const Hit& b) {
         return a.score != b.score ? a.score > b.score : a.id < b.id;
     });
-    if (limit > 0 && hits.size() > static_cast<std::size_t>(limit)) hits.resize(limit);
     json result = json::array();
     for (auto& hit : hits) {
         result.push_back(std::move(hit.entry));
@@ -643,6 +781,7 @@ Install detect() {
     if (it != cache.end()) return it->second;
     Install install = detect_uncached();
     if (install.cli.empty()) return install;  // setup may still be installing it
+    if (cache.size() >= 8) cache.clear();
     return cache.emplace(key, std::move(install)).first->second;
 }
 void set_project_dir(const std::string& dir) {
@@ -651,80 +790,102 @@ void set_project_dir(const std::string& dir) {
 std::optional<json> symbol_sexpr(const std::string& libid) {
     const auto [nickname, name] = split_id(libid);
     if (nickname.empty()) return std::nullopt;
-    std::lock_guard<std::mutex> lock(cache_mutex);
-    for (const auto& lib : collect_libraries(true)) if (lib.nickname == nickname) {
-        const json* tree = raw_symbol_tree(lib.uri);
-        if (!tree) return std::nullopt;
-        const auto nodes = symbol_nodes(*tree);
-        std::set<std::string> visiting;
-        return flatten_symbol(nodes, name, visiting);
-    }
+    for (const auto& lib : search_libraries(true))
+        if (lib.nickname == nickname) return read_symbol(lib.uri, name);
     return std::nullopt;
 }
 std::optional<json> footprint_sexpr(const std::string& fpid) {
     const auto [nickname, name] = split_id(fpid);
     if (nickname.empty() || name == "." || name == ".." ||
         name.find_first_of("/\\") != std::string::npos) return std::nullopt;
-    std::lock_guard<std::mutex> lock(cache_mutex);
-    for (const auto& lib : collect_libraries(false)) if (lib.nickname == nickname) {
+    for (const auto& lib : search_libraries(false)) if (lib.nickname == nickname) {
         auto tree = parse_file(fs::u8path(lib.uri) / fs::u8path(name + ".kicad_mod"));
         if (tree && tagged(*tree, "footprint")) return tree;
         return std::nullopt;
     }
     return std::nullopt;
 }
-json search_symbols(const std::string& query, int limit) {
-    const std::string needle = lower(trim(query));
-    std::vector<Hit> hits;
-    visit_symbols([&](const Lib& lib, const std::string& name, const json& summary) {
-        const std::string id = lib.nickname + ":" + name;
-        std::string keywords;
-        for (const auto& word : summary["keywords"]) if (word.is_string()) keywords += word.get<std::string>() + " ";
-        const int ranking = score(needle, id, name, keywords, summary.value("description", std::string()));
-        if (!ranking) return;
-        json entry = summary;
-        entry.erase("name");
-        entry.erase("prefix");
-        entry.erase("power");
-        entry["libid"] = id;
-        hits.push_back({ranking, id, std::move(entry)});
+std::vector<SymbolLibrary> symbol_libraries() {
+    const auto libs = search_libraries(true);
+    std::vector<SymbolLibrary> results(libs.size());
+    pool::shared().parallel_for(static_cast<int>(libs.size()), [&](int i) {
+        const auto file = symbols_in_file(libs[i].uri);
+        results[i] = {libs[i].nickname,
+                      std::shared_ptr<const std::vector<SymbolSummary>>(file, &file->symbols)};
     });
+    return results;
+}
+json search_symbols(const std::string& query, int limit) {
+    const catalog_search::Lowercase fold;
+    const std::string needle = fold(trim(query));
+    std::vector<Hit> hits;
+    for (const auto& lib : symbol_libraries()) {
+        for (const auto& item : *lib.symbols) {
+            const std::string id = lib.nickname + ":" + item.name;
+            std::string keywords;
+            for (const auto& word : item.keywords) keywords += word + " ";
+            const int ranking = score(fold, needle, id, item.name, keywords, item.description);
+            if (!ranking) continue;
+            hits.push_back({ranking, id, json{{"libid", id}, {"description", item.description},
+                {"keywords", item.keywords}, {"pin_count", item.pin_count}, {"footprint", item.footprint}}});
+        }
+    }
     return ranked(hits, limit);
 }
 json symbol_catalog() {
     json result = json::array();
-    visit_symbols([&](const Lib& lib, const std::string& name, const json& summary) {
-        json entry = summary;
-        entry["libid"] = lib.nickname + ":" + name;
-        result.push_back(std::move(entry));
-    });
+    for (const auto& lib : symbol_libraries()) {
+        for (const auto& item : *lib.symbols)
+            result.push_back({{"libid", lib.nickname + ":" + item.name}, {"name", item.name},
+                              {"description", item.description}, {"keywords", item.keywords},
+                              {"pin_count", item.pin_count}, {"footprint", item.footprint},
+                              {"prefix", item.prefix}, {"power", item.power}});
+    }
     return result;
 }
-json search_footprints(const std::string& query, int limit) {
-    const std::string needle = lower(trim(query));
+std::vector<FootprintMatch> footprint_matches(const std::string& query) {
+    const catalog_search::Lowercase fold;
+    const std::string needle = fold(trim(query));
     const auto libs = search_libraries(false);
-    std::vector<std::vector<Hit>> results(libs.size());
+    std::vector<std::vector<FootprintMatch>> results(libs.size());
     pool::shared().parallel_for(static_cast<int>(libs.size()), [&](int i) {
         const auto& lib = libs[i];
         std::error_code ec;
         for (fs::directory_iterator it(fs::u8path(lib.uri), ec), end; !ec && it != end; it.increment(ec)) {
-            const fs::path path = it->path();
+            const auto& path = it->path();
             if (path.extension() != ".kicad_mod" || !it->is_regular_file(ec)) continue;
-            const json info = footprint_info(*it);
-            if (!info.is_object()) continue;
+            const auto info = footprint_info(*it);
+            if (info->pads < 0) continue;
             const std::string name = path.stem().u8string();
-            const std::string id = lib.nickname + ":" + name;
-            const int ranking = score(needle, id, name, info.value("tags", std::string()),
-                                      info.value("description", std::string()));
+            std::string id = lib.nickname + ":" + name;
+            const int ranking = score(fold, needle, id, name, info->tags, info->description);
             if (!ranking) continue;
-            results[i].push_back({ranking, id, json{{"fpid", id}, {"description", info["description"]},
-                                                   {"pad_count", info["pad_count"]}}});
+            results[i].push_back({ranking, std::move(id), info->description,
+                                  static_cast<std::size_t>(info->pads)});
         }
     });
-    std::vector<Hit> hits;
+    std::size_t count = 0;
+    for (const auto& group : results) count += group.size();
+    std::vector<FootprintMatch> hits;
+    hits.reserve(count);
     for (auto& group : results)
         for (auto& hit : group) hits.push_back(std::move(hit));
-    return ranked(hits, limit);
+    return hits;
+}
+
+json ranked_footprints(std::vector<FootprintMatch>& hits, int limit) {
+    catalog_search::rank(hits, limit, [](const FootprintMatch& a, const FootprintMatch& b) {
+        return a.score != b.score ? a.score > b.score : a.id < b.id;
+    });
+    json result = json::array();
+    for (const auto& hit : hits)
+        result.push_back({{"fpid", hit.id}, {"description", hit.description}, {"pad_count", hit.pads}});
+    return result;
+}
+
+json search_footprints(const std::string& query, int limit) {
+    auto hits = footprint_matches(query);
+    return ranked_footprints(hits, limit);
 }
 json libraries() {
     std::lock_guard<std::mutex> lock(cache_mutex);

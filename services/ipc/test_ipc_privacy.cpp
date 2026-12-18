@@ -1,6 +1,7 @@
 // Standalone regressions, compiled by services/mcp/test_hostd_privacy.py.
 #include "ipc_private.h"
 #include "ipc_transport.h"
+#include "line_buffer.h"
 #include "ipc_discovery.h"
 #include "ipc_windows_local.h"
 #include "../../core/hostd/hostd_log.h"
@@ -97,6 +98,22 @@ int main(int argc, char** argv) {
     }
 #endif
     assert(argc == 2);
+    {
+        // A read can include the tail of a large message plus entire
+        // subsequent messages. The input buffer must shed the large frame.
+        std::string buffer(2 * 1024 * 1024, 'x');
+        buffer += "\nnext\n\nunfinished";
+        std::string line;
+        takeLine(buffer, buffer.find('\n'), line);
+        assert(line == std::string(2 * 1024 * 1024, 'x'));
+        assert(buffer.capacity() <= kRetainedLineBytes);
+        clearLineBuffer(line);
+        assert(line.empty() && line.capacity() <= kRetainedLineBytes);
+        takeLine(buffer, buffer.find('\n'), line);
+        assert(line == "next");
+        takeLine(buffer, buffer.find('\n'), line);
+        assert(line.empty() && buffer == "unfinished");
+    }
     const fs::path root = fs::u8path(argv[1]);
 #ifndef _WIN32
     ::umask(0022);
@@ -395,6 +412,22 @@ int main(int argc, char** argv) {
     assert(!unsupported.adoptListeningFd(3, err));
 #else
     assertMode(state, 0700);
+    {
+        int stream[2];
+        assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, stream) == 0);
+        IpcConn tx(stream[0]), rx(stream[1]);
+        const std::string large(3 * 1024 * 1024, 'x');
+        std::thread writer([&] {
+            assert(tx.writeLine(large));
+            assert(tx.writeLine(""));
+            assert(tx.writeLine("after"));
+        });
+        std::string line;
+        assert(rx.readLine(line, 10000) && line == large);
+        assert(rx.readLine(line, 10000) && line.empty());
+        assert(rx.readLine(line, 10000) && line == "after");
+        writer.join();
+    }
     assertMode(logs, 0700);
     assertMode(logs / "secret.json", 0600);
     assertMode(logs / "copy.json", 0600);

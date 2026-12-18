@@ -81,20 +81,6 @@ nlohmann::json parseMember(mz_zip_archive& z, const char* name) {
     return nlohmann::json::parse(p, p + m.size, nullptr, /*allow_exceptions=*/false);
 }
 
-// Drop the loader's upload payloads: the thumbnail pass reads only pos/nrm/idx/faces/edges.
-void slim(render::DocMesh& mesh) {
-    for (auto& b : mesh.bodies) {
-        b.brep_verts = {};
-        b.faceIds = {};
-        b.edgeLines = {};
-        b.edgeIds = {};
-        b.vertexPoints = {};
-        b.vertexIds = {};
-        b.shadedMesh = Mesh{};
-    }
-    mesh.faceBBoxCache.clear();
-}
-
 // Row-major rotation + translation (contracts/doc_schema.md §6).
 void placeBody(const render::BodyMesh& b, const double m[16], render::BodyMesh& o) {
     o.body_id = b.body_id;
@@ -153,11 +139,10 @@ struct Composer {
             HeapMember aicm;
             std::string err;
             const bool ok = readMember(z, "cache.aicm", kMaxAicmBytes, aicm) &&
-                            render::parseAicm(static_cast<const uint8_t*>(aicm.data), aicm.size,
-                                              *mesh, err);
+                            render::parseAicmThumbnail(static_cast<const uint8_t*>(aicm.data),
+                                                       aicm.size, *mesh, err);
             mz_zip_reader_end(&z);
             if (!ok) return memo[key] = nullptr;
-            slim(*mesh);
             return memo[key] = mesh;
         }
 

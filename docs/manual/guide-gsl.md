@@ -11,6 +11,9 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          6 blade faces collapsed to one line), the bores/holes and flat faces by
                          side, and a revision-scoped `sid` for every addressable face/edge.
                          Token cost scales with DISTINCT roles, not the raw face count.
+                         Its digest holds the counts, bbox and symmetry; detail=True adds the
+                         structured lists (feature_groups, instances with every sid, bores,
+                         planar_caps) for code that walks them.
   describe_sketch(id)    a sketch's plane placement, entity roster (line/circle/arc + dims),
                          constraint roster with driving-dimension values, closed-region count/
                          area, and the DOF (fully/under/over-defined) verdict — the sketch
@@ -107,7 +110,13 @@ add_features returns `changes` readback, but volume and its delta are approximat
 statistics, and no delta is reported without a revision-correct baseline. bore_faces_delta
 counts cylindrical bore faces, not physical holes. body_count counts physical solids;
 logical_member_count counts compiled entries. `changes.bbox_mm` is the whole part's size.
-Separate newly introduced warnings from old ones. `overlap_warnings` describes raw
-pre-boolean tool intersections, not measured material removal; inspect geometry/history.
+Separate newly introduced warnings from old ones. `overlap_warnings` lists only feature
+pairs whose pre-boolean tools make one feature moot (concern: boss_removed, cut_filled,
+boss_redundant, cut_redundant); ordinary boss/cut overlaps are expected and only
+check_feature_overlap lists them. `attachment_warnings` flags floating, edge-touching and
+overhanging features; a foot wider than its support on opposite sides (a cap on a shaft
+end, a knuckle across a link end) is a head, not an overhang. `model_history` shows warning lines once each and counts info-level suggestions
+(info_findings); check_model_history has them all. ops_file= reads the ops list from a JSON
+file inside the fs_read project root instead of inline ops.
 ```
 

@@ -343,6 +343,7 @@ add_library(chudware_cam STATIC
   cam/model.cpp
   cam/geometry.cpp
   cam/feeds.cpp
+  cam/library.cpp
   cam/toolpath.cpp
   cam/operations.cpp
   cam/op_milling.cpp
@@ -352,12 +353,17 @@ add_library(chudware_cam STATIC
   cam/op_3d.cpp
   cam/op_cut.cpp
   cam/op_turn.cpp
+  cam/op_multiaxis.cpp
+  cam/kinematics.cpp
   cam/post.cpp
   cam/stock_sim.cpp
   cam/audit.cpp
   cam/session.cpp
+  cam/sheet_metal.cpp               # flat blank -> cutting setup + press-brake plan
   cam/turn/process.cpp              # single-spindle XZ turning process model
-  cam/cut/process.cpp)              # laser / plasma / waterjet process profiles
+  cam/turn/plan.cpp                 # turning geometry: profiles, insert reach, thread plan
+  cam/cut/process.cpp               # laser / plasma / waterjet process profiles
+  cam/cut/nest.cpp)                 # true-shape sheet nesting (Clipper2 no-fit polygons)
 target_include_directories(chudware_cam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_cam PUBLIC
   chudware_clipper2 chudware_miniz nlohmann_json::nlohmann_json)
@@ -381,6 +387,7 @@ add_library(chudware_ecad STATIC
   ecad/erc.cpp
   ecad/drc.cpp
   ecad/autoroute.cpp
+  ecad/hand_route.cpp
   ecad/dfm.cpp
   ecad/impedance.cpp
   ecad/zonefill.cpp
@@ -475,6 +482,14 @@ add_test(NAME firmware COMMAND test_firmware)
 # buys a deterministic gate; a gate that fails a third of the time is worth nothing.
 # Do not drop RUN_SERIAL without re-running that 3x comparison.
 set_tests_properties(firmware PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
+
+# util::run_process and firmware::run_capture; the test program is its own child.
+add_executable(test_subprocess tests/test_subprocess.cpp)
+target_include_directories(test_subprocess PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_subprocess PRIVATE chudware_firmware)
+set_target_properties(test_subprocess PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME subprocess COMMAND test_subprocess)
 
 # fw_cli: manual debugging CLI — reads {"method","params"} and prints the
 # firmware::call result as one JSON line. Built for hand diagnosis; no test or
@@ -650,14 +665,17 @@ add_test(NAME spice_sweep COMMAND test_spice_sweep)
 # the post-processor dialects, and the material-removal sim. OCCT-free; links
 # chudware_cam (which pulls in Clipper2 + miniz). Grows with each CAM wave.
 add_executable(test_cam
-  tests/test_cam.cpp)
+  tests/test_cam.cpp
+  tests/test_cam_library.cpp)
 target_include_directories(test_cam PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_cam PRIVATE chudware_cam)
 # The byte-identical feeds test reads the source-tree registry.json (the CAM fold-in
 # ground truth); pass its absolute path so the test runs from the build dir.
 target_compile_definitions(test_cam PRIVATE
   CHUDWARE_TEST_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json"
-  CHUDWARE_TEST_MACHINES="${CMAKE_CURRENT_SOURCE_DIR}/../services/research/data/machines.json")
+  CHUDWARE_TEST_MACHINES="${CMAKE_CURRENT_SOURCE_DIR}/../services/research/data/machines.json"
+  CHUDWARE_TEST_CAM_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/data/cam/library.json"
+  CHUDWARE_TOOL_LIBRARY_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/fixtures/mfg/tool_library")
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cam COMMAND test_cam)
@@ -863,6 +881,20 @@ set_target_properties(test_agent_auth PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_auth COMMAND test_agent_auth)
 
+# Non-ASCII file and user-folder names through code that takes plain-string paths.
+add_executable(test_unicode_paths
+  tests/test_unicode_paths.cpp)
+target_include_directories(test_unicode_paths PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_unicode_paths PRIVATE chudware_agent chudware_aicm)
+if(WIN32)
+  target_sources(test_unicode_paths PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_discovery_win.cpp)
+  target_link_libraries(test_unicode_paths PRIVATE advapi32)
+endif()
+set_target_properties(test_unicode_paths PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME unicode_paths COMMAND test_unicode_paths)
+
 # Credentials in config.json (util/config_secrets.cpp). The same binary reveals or seals a
 # file for services/agent/test_config_secrets.py, which checks the Python twin against it.
 add_executable(test_config_secrets
@@ -991,7 +1023,8 @@ target_link_libraries(chudware_materials PUBLIC nlohmann_json::nlohmann_json)
 target_compile_definitions(chudware_materials PRIVATE
   CHUDWARE_BUNDLED_MATERIALS_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
 target_compile_definitions(chudware_cam PRIVATE
-  CHUDWARE_BUNDLED_MATERIALS_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
+  CHUDWARE_BUNDLED_MATERIALS_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json"
+  CHUDWARE_BUNDLED_CAM_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/data/cam/library.json")
 
 add_library(chudware_dfm STATIC
   dfm/process_profiles.cpp)
@@ -1234,12 +1267,7 @@ if(CHUDWARE_WITH_OCCT)
       sim/vtu_writer.cpp)
     target_include_directories(chudware_mesh
       PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-      # hostd_gen/version_info.h: CHUDWARE_HOSTD_BUILD_ID, the engine build id a
-      # study result stamps into its provenance (same value libchudware exports).
-      PRIVATE ${OpenCASCADE_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/hostd_gen)
-    # chudware_version_info is defined further down; a forward dependency is fine and
-    # keeps a rebuilt mesh layer stamping the CURRENT build id rather than a stale one.
-    add_dependencies(chudware_mesh chudware_version_info)
+      PRIVATE ${OpenCASCADE_INCLUDE_DIR})
     target_compile_definitions(chudware_mesh PRIVATE CHUDWARE_WITH_POLYMESH
       "CHUDWARE_POLYMESH_COMMIT=\"${POLYMESH_COMMIT}\"")
     target_compile_features(chudware_mesh PRIVATE cxx_std_20)
@@ -1751,7 +1779,8 @@ if(CHUDWARE_WITH_OCCT)
     doc/annot_draw.cpp
     doc/export2d.cpp
     doc/drawing_session.cpp
-    cam/extract.cpp)
+    cam/extract.cpp
+    cam/sheet_extract.cpp)
   if(WIN32)
     target_sources(chudware_doc PRIVATE util/scad_process_windows.cpp)
     target_compile_definitions(chudware_doc PRIVATE _WIN32_WINNT=0x0A00)
@@ -1785,6 +1814,7 @@ if(CHUDWARE_WITH_OCCT)
     chudware_miniz
     chudware_parts
     chudware_materials  # doc_eval_mass: registry density of the applied material
+    chudware_cam        # cam/extract.cpp: turned-profile chaining (cam/turn/plan.h)
     nlohmann_json::nlohmann_json)
   if(WIN32)
     target_link_libraries(chudware_doc PUBLIC advapi32)
@@ -1886,7 +1916,7 @@ if(CHUDWARE_WITH_OCCT)
   add_executable(test_cam_extract tests/test_cam_extract.cpp)
   target_include_directories(test_cam_extract PRIVATE
     ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_cam_extract PRIVATE chudware_doc chudware_geom_occt)
+  target_link_libraries(test_cam_extract PRIVATE chudware_doc chudware_geom_occt chudware_cam)
   set_target_properties(test_cam_extract PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME cam_extract COMMAND test_cam_extract)
@@ -1922,6 +1952,10 @@ if(CHUDWARE_WITH_OCCT)
   # retired Python engine's list_formats + detect_format. ---------------------------
   chudware_doc_test(formats_registry chudware_util)
   set_tests_properties(formats_registry PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+
+  # --- Siemens NX .prt import: detection, native lane on corpora/nx_fixtures ----
+  chudware_doc_test(nx_import chudware_util)
+  set_tests_properties(nx_import PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- sketch3d document layer: wire chaining, sweep spine/guide from a 3D
   # free-space sketch, and the sketch3d_health/drag session RPCs. --------------
@@ -2207,7 +2241,9 @@ if(CHUDWARE_WITH_OCCT)
     COMMENT "Refreshing build id (git describe)")
 
   add_library(chudware SHARED
-    api/libchudware.cpp)
+    api/libchudware.cpp
+    api/build_id.cpp
+    ecad/board3d.cpp)
   target_include_directories(chudware PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(chudware PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/hostd_gen)
   add_dependencies(chudware chudware_version_info)
@@ -2446,14 +2482,25 @@ add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
   add_executable(test_hostd_worker_bridge_win
-    tests/test_hostd_worker_bridge_win.cpp util/platform_paths.cpp)
+    tests/test_hostd_worker_bridge_win.cpp util/platform_paths.cpp util/resource_governor.cpp)
   target_include_directories(test_hostd_worker_bridge_win PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(test_hostd_worker_bridge_win PRIVATE
     CHUDWARE_DEVELOPER_BUILD=1 _WIN32_WINNT=0x0A00)
-  target_link_libraries(test_hostd_worker_bridge_win PRIVATE nlohmann_json::nlohmann_json advapi32)
+  target_link_libraries(test_hostd_worker_bridge_win PRIVATE nlohmann_json::nlohmann_json advapi32 psapi)
   set_target_properties(test_hostd_worker_bridge_win PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME hostd_worker_bridge_windows COMMAND test_hostd_worker_bridge_win)
+
+  # The agent child supervisor, with the test program as the agent.
+  add_executable(test_hostd_child_supervisor_win
+    tests/test_hostd_child_supervisor_win.cpp util/platform_paths.cpp)
+  target_include_directories(test_hostd_child_supervisor_win PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${doctest_SOURCE_DIR})
+  target_compile_definitions(test_hostd_child_supervisor_win PRIVATE _WIN32_WINNT=0x0A00)
+  target_link_libraries(test_hostd_child_supervisor_win PRIVATE nlohmann_json::nlohmann_json advapi32)
+  set_target_properties(test_hostd_child_supervisor_win PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME hostd_child_supervisor_windows COMMAND test_hostd_child_supervisor_win)
 
   add_executable(test_ipc_transport_win tests/test_ipc_transport_win.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../services/ipc/ipc_transport_win.cpp)
@@ -2722,8 +2769,12 @@ set_target_properties(test_fea_buckling PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME fea_buckling COMMAND test_fea_buckling)
 
-# Mixed-interface evidence/refusal regressions exercise the real study glue.
-target_link_libraries(test_fea_contact PRIVATE chudware_mesh)
+# The standalone contact solver also builds without OCCT or the mesher.
+# Exercise the full mixed-interface study whenever its implementation is built.
+if(TARGET chudware_mesh)
+  target_link_libraries(test_fea_contact PRIVATE chudware_mesh)
+  target_compile_definitions(test_fea_contact PRIVATE CHUDWARE_WITH_POLYMESH)
+endif()
 
 # Topology problem geometry, boundary validation and design-variable mappings.
 target_sources(chudware_sim PRIVATE
@@ -2879,6 +2930,15 @@ if(TARGET chudware-shape-build-worker)
     endif()
   endforeach()
 endif()
+
+# Windows: UTF-8 as the code page of every program defined above.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareUtf8Manifest.cmake)
+if(CHUDWARE_WITH_OCCT AND CHUDWARE_WITH_POLYMESH)
+  chudware_apply_utf8_manifest(polymesh)
+else()
+  chudware_apply_utf8_manifest()
+endif()
+chudware_add_utf8_manifest_test(utf8_manifest chudware-hostd chudware-shape-build-worker polymesh)
 
 # Label registered tests and expose suite-specific build targets.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)

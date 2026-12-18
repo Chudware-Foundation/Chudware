@@ -289,6 +289,14 @@
   $('leave').addEventListener('click', leave);
   setInterval(renderEta, 1000);
   const claimToken = location.hash.startsWith('#claim=') ? location.hash.slice(7) : '';
-  if (claimToken) claim(claimToken).then((ok) => { if (ok) follow(); });
-  else follow();
+  // A link somebody else sent would otherwise quietly swap this browser onto their workspace,
+  // where they can read whatever is saved next. Ask first.
+  if (claimToken && confirm('Open the workspace from this link in this browser?\n\n'
+      + 'It replaces any workspace this browser already has. Only continue if the link is '
+      + 'your own.')) {
+    claim(claimToken).then((ok) => { if (ok) follow(); });
+  } else {
+    if (claimToken) history.replaceState(null, '', location.pathname);
+    follow();
+  }
 })();

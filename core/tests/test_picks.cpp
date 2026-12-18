@@ -36,6 +36,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>  // near: flange bolt holes
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -1353,6 +1354,79 @@ TEST_CASE("geom query near: ranks by distance to the geometry, ties to the neare
     CHECK(back.selectors.at(0)["sid"] == holes.selectors.at(px)["sid"]);
 }
 
+TEST_CASE("cached queries filter the whole shape and count shared SIDs before restriction") {
+    using namespace chudware::doc;
+    BRep_Builder builder;
+    TopoDS_Compound pair;
+    builder.MakeCompound(pair);
+    const auto left = geom::make_box(10, 20, 30);
+    const auto right = geom::make_box(10, 20, 30);
+    builder.Add(pair, left);
+    builder.Add(pair, right);  // distinct shapes, coincident faces
+    QueryCache cache;
+    auto compare = [&](const TopoDS_Shape& shape, const json& q, const std::set<int>* indices) {
+        const auto fresh = resolve_geom_query(shape, q, indices, true);
+        const auto cached = resolve_geom_query(shape, q, indices, true, &cache);
+        REQUIRE(fresh.error.empty());
+        CHECK(cached.error.empty());
+        CHECK(cached.selectors == fresh.selectors);
+        CHECK(cached.shared_sids == fresh.shared_sids);
+        REQUIRE(cached.faces.size() == fresh.faces.size());
+        REQUIRE(cached.edges.size() == fresh.edges.size());
+        for (size_t i = 0; i < fresh.faces.size(); ++i)
+            CHECK(cached.faces[i].IsEqual(fresh.faces[i]));
+        for (size_t i = 0; i < fresh.edges.size(); ++i)
+            CHECK(cached.edges[i].IsEqual(fresh.edges[i]));
+        return cached;
+    };
+    const std::set<int> only_first{0};
+    const json within{{"of", "face"}, {"within", {{1, 1}}}};
+    const auto restricted = compare(pair, within, &only_first);
+    REQUIRE(restricted.faces.size() == 1);
+    REQUIRE(restricted.shared_sids.size() == 1);
+    CHECK(restricted.shared_sids.begin()->second == 2);
+    const auto faces = cache.faces;
+    CHECK(compare(pair, {{"of", "face"}}, nullptr).faces.size() == 12);
+    compare(pair, {{"of", "edge"}, {"parallel", "x"}}, nullptr);
+    compare(pair, {{"side", "top"}, {"near", {1, 2, 30}}}, nullptr);
+    TopoDS_Compound wrapper, swapped;
+    builder.MakeCompound(wrapper);
+    builder.Add(wrapper, left);
+    builder.Add(wrapper, right);
+    compare(wrapper, within, &only_first);
+    CHECK(cache.faces == faces);
+    builder.MakeCompound(swapped);
+    builder.Add(swapped, right);
+    builder.Add(swapped, left);
+    compare(swapped, within, &only_first);
+    CHECK(cache.faces != faces);
+    compare(pair, within, &only_first);
+    const auto unplaced = cache.faces;
+    gp_Trsf move;
+    move.SetTranslation(gp_Vec(70, 0, 0));
+    compare(pair.Moved(TopLoc_Location(move)), {{"side", "top"}}, nullptr);
+    CHECK(cache.faces != unplaced);
+    compare(pair.Reversed(), {{"of", "edge"}}, nullptr);
+}
+
+TEST_CASE("viewport pick reuse respects owner, orientation, location and invalid IDs") {
+    using namespace chudware::doc;
+    const TopoDS_Shape sphere = BRepPrimAPI_MakeSphere(5).Shape();
+    gp_Trsf move;
+    move.SetTranslation(gp_Vec(7, 11, 13));
+    PickCache cache;
+    for (const auto& body : {sphere, sphere.Moved(TopLoc_Location(move)), sphere.Reversed(),
+                             geom::make_box(30, 40, 50)}) {
+        for (const std::string kind : {"face", "edge", "vertex"}) {
+            for (int id : {1, 2, 0, 50, 1}) {
+                const std::string owner = "feature" + std::to_string(id);
+                CHECK(make_pick_selector(body, kind, id, owner, &cache) ==
+                      make_pick_selector(body, kind, id, owner));
+            }
+        }
+    }
+}
+
 TEST_CASE("fastener geometry reports trimmed world-space bore and seat evidence") {
     using chudware::doc::add_fastener_geometry;
     using chudware::doc::resolve_geom_query;
@@ -1572,4 +1646,55 @@ TEST_CASE("edge polylines: a line is two points, a circle a closed loop on its r
     }
     CHECK(lines == 1);
     CHECK(circles == 2);
+}
+
+TEST_CASE("doc_query: a written owner_feature narrows to that feature's faces") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "BoredTube").at("doc_id");
+    auto add = [&](double radius, const char* mode) {
+        const json params{{"radius", radius}, {"height", 30.0}, {"at", {0, 0, 0}},
+                          {"centered", false}, {"mode", mode}};
+        const json feature{{"type", "cylinder"}, {"params", params}};
+        doc_apply_ops(id, -1, json::array({{{"op", "add_feature"}, {"feature", feature}}}),
+                      false);
+    };
+    add(20.0, "new");
+    add(12.0, "cut");
+    const json all = doc_query(id, {{"of", "face"}});
+    const json walls = doc_query(id, {{"of", "face"}, {"surf", "cylinder"}});
+    REQUIRE(walls.at("matches").size() == 2);
+    std::string bore_owner;
+    for (const json& m : walls.at("matches"))
+        if (m.at("radius").get<double>() < 15.0) bore_owner = m.value("owner_feature", "");
+    REQUIRE_FALSE(bore_owner.empty());
+
+    // The cut made only the bore: the owner filter must not fall back to every face.
+    const json owned = doc_query(id, {{"of", "face"}, {"owner_feature", bore_owner}});
+    REQUIRE(owned.at("matches").size() == 1);
+    CHECK(owned.at("matches").at(0).at("radius").get<double>() == doctest::Approx(12.0));
+    CHECK(owned.at("matches").size() < all.at("matches").size());
+    // Positional predicates act inside the owned set: the extreme face of the cut's own
+    // faces is still the bore, never the tube's top annulus.
+    const json top = doc_query(id, {{"of", "face"}, {"owner_feature", bore_owner},
+                                    {"side", "top"}});
+    REQUIRE(top.at("matches").size() == 1);
+    CHECK(top.at("matches").at(0).at("radius").get<double>() == doctest::Approx(12.0));
+    // A feature that owns nothing, or a bad value, is refused rather than ignored.
+    CHECK_THROWS_AS(doc_query(id, {{"of", "face"}, {"owner_feature", "f99"}}), OpError);
+    CHECK_THROWS_AS(doc_query(id, {{"of", "face"}, {"owner_feature", 3}}), OpError);
+    CHECK_THROWS_AS(doc_query(id, {{"of", "face"}, {"owner_feature", bore_owner},
+                                   {"within", json::array()}}),
+                    OpError);
+    // A readback (it names its element by sid / centroid) keeps owner_feature as description.
+    const json echoed = walls.at("matches").at(0);
+    CHECK_NOTHROW(doc_query(id, echoed));
+    doc_close(id);
+}
+
+TEST_CASE("geom query: a written owner_feature outside doc_query is refused") {
+    using namespace chudware::doc;
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    const QueryPicks qp = resolve_geom_query(box, json{{"of", "face"}, {"owner_feature", "f1"}});
+    CHECK(qp.faces.empty());
+    CHECK(qp.error.find("owner_feature") != std::string::npos);
 }

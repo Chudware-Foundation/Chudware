@@ -5,6 +5,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from mcp.server.fastmcp import Image
 from typing import Callable, Optional
 from typing import Union
+from contextlib import contextmanager
 import difflib
 import hashlib
 import json
@@ -17,6 +18,7 @@ from services.agent.request_context import root_value
 from . import cad_viewpoint as _vp
 from . import shot_planner as _sp
 from .cad_common import (
+    _err,
     render_failure_reason,
     coerce_json_or_repr,
     COMPONENT_KEY_RE,
@@ -74,6 +76,7 @@ from .cad_sim_tools import (
     _reject_fully_constrained_loads,
     _sim_face_points,
 )
+from .core_bridge import CoreError
 from .tool_registry import RISK_WRITE, is_risk_denied
 
 def _study_face_refs(study: dict):
@@ -1034,8 +1037,19 @@ _RENDER_SAVE_ANYWHERE = "CHUDWARE_RENDER_SAVE_ANYWHERE"
 # resolves them for every plm_* tool. A render is a deliverable of the CURRENT project;
 # writing one into an arbitrary directory is how an agent scatters files a user never
 # finds (and is a path-traversal surface when the doc_id came from a remote client).
+# With NO root configured (a standalone MCP client, which cannot set server environment
+# variables) there is no project to contain the file in, so an absolute path is accepted
+# under the same rule save_part and export_part apply: `_sanitize_output_path`.
 _RENDER_SAVE_ROOT_VARS = ("CHUDWARE_PROJECT_SAVE_DIR", "CHUDWARE_PROJECT_DIR",
                           "CHUDWARE_FS_ROOT")
+
+
+class RenderSaveRefused(CoreError, ValueError):
+    """A save_path / frames_dir the render tools refuse; every render tool reports it as
+    the same ``{ok: false, code: "save_path_refused"}`` reply, before any engine work."""
+
+    def __init__(self, message: str):
+        super().__init__(message, code="save_path_refused")
 
 
 def _render_save_roots() -> list:
@@ -1053,38 +1067,44 @@ def _render_save_target(save_path, *, directory: bool = False,
     """Validate a file or frame directory before rendering and resolve its destination.
 
     A relative path is project-root relative (`resolve_agent_path`, the same rule as
-    save_part and asm_add_component); with no project root it is refused. A supplied path
-    needs write permission under the active tool policy. The destination and configured
-    roots are resolved through symlinks before containment is checked. PNG files gain a
-    .png suffix when omitted; films and directories retain theirs.
+    save_part and asm_add_component); with no project root it is refused and an absolute
+    path is needed. A supplied path needs write permission under the active tool policy.
+    When a project/workspace root is configured the destination (resolved through
+    symlinks) must lie inside it; with none configured any absolute path that
+    `_sanitize_output_path` accepts is used, exactly as save_part/export_part do. PNG
+    files gain a .png suffix when omitted; films and directories retain theirs.
+    Refusals raise RenderSaveRefused.
     """
     if save_path is None:
         return None
     if not isinstance(save_path, str) or not save_path.strip():
-        raise ValueError("save_path must be a non-empty path, absolute or relative to the "
-                         "project root, e.g. 'figures/fixture-setup.png'")
+        raise RenderSaveRefused(
+            "save_path must be a non-empty path, absolute or relative to the project root, "
+            "e.g. 'figures/fixture-setup.png'")
     if is_risk_denied(RISK_WRITE):
-        raise ValueError("save_path is denied by the active write-risk policy")
-    expanded = resolve_agent_path(save_path, "save_path")
-    if not directory and not film and not expanded.lower().endswith(".png"):
-        expanded += ".png"
-    out = _sanitize_output_path(expanded)
+        raise RenderSaveRefused("save_path is denied by the active write-risk policy")
+    try:
+        expanded = resolve_agent_path(save_path, "save_path")
+        if not directory and not film and not expanded.lower().endswith(".png"):
+            expanded += ".png"
+        out = _sanitize_output_path(expanded)
+    except RenderSaveRefused:
+        raise
+    except ValueError as exc:
+        raise RenderSaveRefused(str(exc)) from exc
     if (os.environ.get(_RENDER_SAVE_ANYWHERE) or "").strip().lower() in (
             "1", "true", "yes", "on"):
         return out
     roots = _render_save_roots()
     if not roots:
-        raise ValueError(
-            "save_path needs a project/workspace directory to save INTO, and none is "
-            f"configured ({' / '.join(_RENDER_SAVE_ROOT_VARS)} are all unset). Set one for "
-            f"this session, or set {_RENDER_SAVE_ANYWHERE}=1 to allow any absolute path.")
+        return out
     for _var, root in roots:
         try:
             if os.path.commonpath((out, root)) == root:
                 return out
         except ValueError:  # different drives on Windows
             continue
-    raise ValueError(
+    raise RenderSaveRefused(
         f"save_path {out!r} is outside this session's project/workspace directory "
         f"({', '.join(r for _v, r in roots)}). Save the figure under the project root so it "
         f"ships with the deliverable, or set {_RENDER_SAVE_ANYWHERE}=1 to override.")
@@ -1364,6 +1384,31 @@ def _load_resultant(load_specs: list, groups: list) -> tuple:
     return total, terms, entries
 
 
+
+@contextmanager
+def _exploded_view(doc_id: str, tool: str):
+    """Render the assembly's exploded view for the duration of the block.
+
+    The explode offsets (authored asm_explode_step steps, else the automatic plan) apply on
+    top of the solved poses; mates, the document and the app's explode toggle are untouched."""
+    try:
+        state = cb.call("doc_set_render_explode", {"doc_id": doc_id, "on": True}) or {}
+    except Exception as e:  # noqa: BLE001 — a part is refused by name, anything else re-raised
+        if "not an assembly" not in str(e):
+            raise
+        raise ValueError(f"{tool}(exploded=True): this document is not an assembly; only an "
+                         "assembly has an exploded view.") from e
+    try:
+        if not state.get("components"):
+            raise ValueError(
+                f"{tool}(exploded=True): nothing moves in the exploded view. Author steps with "
+                "add_features asm_explode_step / asm_explode_auto; the automatic plan needs two "
+                "or more components and one that is not grounded.")
+        yield state
+    finally:
+        cb.call("doc_set_render_explode", {"doc_id": doc_id, "on": False})
+
+
 def register_cad_render_tools(mcp: FastMCP) -> None:
     """CAD render + close-up inspection MCP tools (split out of cad_tools.py): render_part, contact_sheet, render_views, inspect_part, look_around, inspect_feature."""
 
@@ -1379,78 +1424,58 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     display_quality: Optional[str] = None,
                     background: Optional[Union[list, str]] = None,
                     save_path: Optional[str] = None,
-                    section: Optional[Union[str, dict]] = None) -> list:
-        """Render the part (or a PCB board) and return [image, caption] so you can SEE it.
+                    section: Optional[Union[str, dict]] = None,
+                    exploded: bool = False) -> list:
+        """Render one annotated four-view image with a caption, or pass view for one shot.
 
-        BOARDS: give a board's doc_id (or omit doc_id while a board is the active ECAD doc and
-        no part is open) to get a 2x2 grid A top (F.Cu under mask, exposed pads, drills,
-        silkscreen, refs) / B bottom (seen from below) / C 3D iso (courtyard boxes at
-        estimated heights) / D all copper layers overlaid with a legend. view= "top",
-        "bottom", "iso" or "copper" gives one large view. Unfilled pours are drawn hatched;
-        ecad_fill_zones computes their copper. No KiCad needed.
+        A PCB board doc_id (or the active board when no part is open) renders top, bottom,
+        3D iso and all-copper views; view="top"|"bottom"|"iso"|"copper" gives one. Unfilled
+        pours are hatched (ecad_fill_zones computes them). No KiCad needed.
 
-        DEFAULT (no `view`): ONE image holding the FOUR most useful complementary shots, a
-        2x2 grid of 512x384 perspective tiles lettered A-D. The shot planner measures ~200
-        candidate cameras in the engine (exact visible area, edge contrast, occlusion) and
-        picks the SET that together shows the most — so the back, the underside or a cut
-        through an internal feature is in the grid when that is where the information is.
-        Each tile carries SID tags on its most important visible faces (the same sids
-        query_geometry / add_features refs accept) and a world X/Y/Z triad. The caption
-        lists per tile the camera direction, whether it is a SECTION (cut face hatched,
-        removed half ghosted), how much of the target it shows and which faces/features read
-        best there; the union coverage; every face NO tile sees, by sid; the tag legend
-        ("F58db6d — plane, +Z, 40x20 mm, f3 Boss"); and the ranking model used.
-        Persisted simulation fixture/load faces and assembly-mate contact faces contribute
-        boundary-condition coverage to the ranking; a target also includes its adjacent
-        faces as surrounding context. Documents without studies or mates need no setup.
+        The planner picks complementary views A–D with face IDs and world axes. Read the
+        caption for sections, X-rays, target visibility, the face legend and unseen faces.
+        Verify critical dimensions with measure_between. Confirm ambiguous IDs with query_geometry.
 
-        target: frame the grid on ONE thing — a feature id or name ("f5", "Rib"), an assembly
-        component id ("k9"), a face/edge sid or geometry query ({"of":"face","side":"top"}),
-        [x, y, z] / {"point": [x, y, z], "radius": mm}. The target is painted (shading kept),
-        the rest dimmed, occluded parts of it ghosted; an attachment defect found by
-        eval_feature_attachment gets tile A aimed at it with its evidence painted.
-        emphasize is an alias of target — pass ONE of them; both together is an error (give
-        target a list to frame several things, or highlight= to paint without reframing).
-        emphasis_mode "per_face" colours each face distinctly.
-        Structured target, emphasize and highlight values also accept JSON-encoded strings.
+        target frames and paints a feature ID/name, component ID, face/edge SID, geometry query,
+        [x,y,z] or {"point":[x,y,z],"radius":mm}. A list frames several targets. emphasize
+        is an alias, so pass only one. highlight paints without reframing. Structured targets
+        also accept JSON strings. Use emphasis_mode="per_face" for distinct face colours.
 
-        view: ONE single shot instead of the grid — "auto" (the planner's best single view),
-        "front"/"back"/"top"/"bottom"/"left"/"right"/"iso", or a dict: {"azimuth": deg,
-        "elevation": deg} (az 0 = front, 90 = right) or {"dir": [x, y, z]} (scene -> camera),
-        plus optional "distance" (mm, camera to target; 0 or null auto-fits), "fov" (deg, default 30) and
-        "projection" ("perspective" default for close-ups, "ortho" for a drawing-like framed
-        view; {"projection": "perspective"} alone gives a perspective shot of the whole part).
-        highlight: paint + label targets WITHOUT reframing (same vocabulary, list allowed).
-        annotate=False: clean product shots (no edges, tags or scale bar). display_quality
-        "draft"|"standard"|"fine" re-tessellates the display mesh (persists on the doc).
-        background: [r,g,b] or "#rrggbb". save_path: also write the exact PNG to this path
-        inside the project. A relative path is project-root relative. The caption gives the
-        absolute saved path.
+        view selects one camera. Use "auto", "front", "back", "top", "bottom", "left",
+        "right", "iso", {"azimuth":deg,"elevation":deg} (0 front, 90 right), or
+        {"dir":[x,y,z]} (scene to camera). Optional camera keys are distance in mm
+        (0/null auto-fits), fov in degrees (default 30) and projection ("ortho" or "perspective").
 
-        An unknown view name is an error that lists the valid ones — it never renders some
-        other camera under that label. view="auto" with no target is the planner's best single
-        camera for the whole part.
+        section cuts every requested view. Use "top"/"front"/"right" (XY/XZ/YZ through
+        world origin), {"plane":name,"offset":mm} or {"origin":[x,y,z],"normal":[nx,ny,nz]}.
+        The positive side is ghosted and the cut hatched. Add "flip":true to reverse.
+        The caption includes the plane and section area.
 
-        section: cut the part open on ONE plane instead of letting the planner choose —
-        "top"/"front"/"right" (also XY/XZ/YZ) or {"plane": name, "offset": mm} or
-        {"origin": [x, y, z], "normal": [nx, ny, nz]}, with optional "flip": true. The half on
-        the +normal side is removed and drawn as a ghost outline, the cut face is hatched
-        (top removes the upper half; a datum plane passes through the WORLD ORIGIN unless
-        offset moves it, as in inspect_section). No view = the 4-tile grid, every tile cut
-        on that plane; with a view the single shot is cut on it. The caption names the plane
-        and gives the section area computed on that same plane. A bad plane or normal is an
-        error.
-
-        Result: you see the image. Eval code (tool.render_part()) gets one mapping in details:
-        {"ok": true, "caption": str, "images": [{"path", "mime", "width", "height"}],
-        "saved_path": str (only with save_path)}. All image tools give this shape.
-
-        Check numbers first (verify_battery, measure_*); render when a number is off or a
-        shape needs judging — one call already gives four angles, so do not render after
-        every mutation."""
+        annotate=False suppresses edges, tags, scale, tile letters and axis triads, and the
+        planner picks only uncut exterior views (an explicit section= still cuts). background accepts [r,g,b] or "#rrggbb".
+        display_quality ("draft"/"standard"/"fine") changes the saved document setting.
+        save_path writes the PNG: inside the project (relative paths from its root) when one
+        is configured, else any absolute path as for save_part. A refused path returns
+        {ok:false, code:"save_path_refused"} before rendering.
+        Returns [image, caption]. Eval gets {ok, caption, images:[{path,mime,width,height}],
+        saved_path?}.
+        exploded=True (assemblies) renders the exploded view: the authored explode steps
+        (asm_explode_step / asm_explode_auto), else the automatic plan, on top of the solved
+        poses. Mates and the document are unchanged."""
+        if exploded:
+            d = _doc(doc_id)
+            with _exploded_view(d, "render_part"):
+                return render_part(doc_id=d, view=view, target=target, emphasize=emphasize,
+                                   emphasis_mode=emphasis_mode, highlight=highlight,
+                                   annotate=annotate, display_quality=display_quality,
+                                   background=background, save_path=save_path,
+                                   section=section)
         # Validate the destination BEFORE any engine work: a refused path must not cost a
         # render (and must be reported as the argument error it is, not as a render failure).
-        save_to = _render_save_target(save_path)
+        try:
+            save_to = _render_save_target(save_path)
+        except RenderSaveRefused as e:
+            return [_err(e)]
         board = _board_render_session(doc_id)
         if board is not None:
             return _render_board(board, view, save_to,
@@ -1500,7 +1525,7 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             sec_pins = _section_pins(sec) if sec is not None else None
             if emp_spec is None:
                 plan = _sp.plan_shots(d, k=4, part_bbox=part_bb, roles=_planning_roles(d),
-                                      pinned=sec_pins)
+                                      pinned=sec_pins, sections=bool(annotate))
                 png, caption = _shot_grid(d, plan, stem=_render_stem(d, "shots"),
                                           highlight=highlight, emphasis_mode=None,
                                           annotate=bool(annotate), background=bg)
@@ -1524,7 +1549,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
             plan = _sp.plan_shots(d, target={"matches": resolved["matches"], "label": label,
                                              "bbox": target_bb, "kind": resolved.get("kind")},
                                   k=4, pinned=pinned, part_bbox=part_bb,
-                                  roles=_planning_roles(d, resolved["matches"]))
+                                  roles=_planning_roles(d, resolved["matches"]),
+                                  sections=bool(annotate))
             png, caption = _shot_grid(d, plan, stem=_render_stem(d, f"shots-{label}"),
                                       highlight=highlight,
                                       emphasis_mode=emphasis_mode or "emphasis",
@@ -1621,8 +1647,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     view_dir = _section_cameras(sec)[0]
                     auto_note = " Auto view: looking at the cut face."
                 else:
-                    best = _sp.plan_shots(d, k=1, part_bbox=part_bb,
-                                          roles=_planning_roles(d))["views"][0]
+                    best = _sp.plan_shots(d, k=1, part_bbox=part_bb, roles=_planning_roles(d),
+                                          sections=bool(annotate))["views"][0]
                     view_dir = _vnorm(tuple(best["dir"]))
                     auto_note = (f" Auto view: the shot planner's best single camera "
                                  f"({best.get('label') or 'auto'}), dir "
@@ -1718,15 +1744,18 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         save_path (optional): ALSO write the finished SHEET to this .png path —
         the tiled multi-view image with its per-tile labels and overlays, byte-identical to
         the image returned inline (one flat RGB PNG, not one file per tile). Same rules as
-        render_part: a relative path is project-root relative, the file must be inside the
-        project/workspace dir unless CHUDWARE_RENDER_SAVE_ANYWHERE=1, and the caption gains
+        render_part (absolute, or project-root relative; inside the project/workspace dir
+        when one is configured), and the caption gains
         `saved: <absolute path> (<bytes> B, sha256 <first 12>)`.
 
         Returns [image, caption]: the tiled PNG followed by a SELF-SUFFICIENT text caption —
         what each tile shows, part name and bbox, what is highlighted and in what colour, and
         what no tile could see.
         """
-        save_to = _render_save_target(save_path)
+        try:
+            save_to = _render_save_target(save_path)
+        except RenderSaveRefused as e:
+            return [_err(e)]
         highlight = _normalize_target(highlight)
         sec, sec_desc = _parse_section(section, tool="contact_sheet")
         bg = render_background(background)
@@ -1782,7 +1811,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                      highlight: Optional[Union[str, dict, list]] = None,
                      annotate: bool = True,
                      background: Optional[Union[list, str]] = None,
-                     save_path: Optional[str] = None) -> list:
+                     save_path: Optional[str] = None,
+                     exploded: bool = False) -> list:
         """Multi-view sheet — by default the planner's 7 most useful complementary views.
 
         Default (no `views`): the shot planner measures ~200 candidate cameras in the engine
@@ -1818,14 +1848,24 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
 
         save_path (optional): ALSO write the finished GRID to this .png path —
         byte-identical to the image returned inline (one flat RGB PNG, not one file per
-        view). Same rules as render_part: a relative path is project-root relative, the file
-        must be inside the project/workspace dir unless CHUDWARE_RENDER_SAVE_ANYWHERE=1, and
-        the caption gains `saved: <absolute path> (<bytes> B, sha256 <first 12>)`.
+        view). Same rules as render_part (absolute, or project-root relative; inside the
+        project/workspace dir when one is configured), and the caption gains `saved: <absolute path> (<bytes> B, sha256 <first 12>)`.
+
+        exploded=True (assemblies): every tile shows the exploded view, as in render_part.
 
         Returns [image, caption]. The caption is self-sufficient: what each tile shows, what
         is highlighted and in what colour, and what no view could see plus the tool for it.
         """
-        save_to = _render_save_target(save_path)
+        if exploded:
+            d = _doc(doc_id)
+            with _exploded_view(d, "render_views"):
+                return render_views(doc_id=d, views=views, target=target, highlight=highlight,
+                                    annotate=annotate, background=background,
+                                    save_path=save_path)
+        try:
+            save_to = _render_save_target(save_path)
+        except RenderSaveRefused as e:
+            return [_err(e)]
         target, highlight = map(_normalize_target, (target, highlight))
         bg = render_background(background)
         d = _doc(doc_id)
@@ -1969,16 +2009,18 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
           part with the fixture/load paint, glow outlines, per-face labels, the load arrows,
           the burned-in resultant band, the B-rep edge outline, feature callouts and scale
           bar already burned in (no layers, no alpha, no metadata), ready to embed in a
-          report. Same rules as render_part: a relative path is project-root relative, and
-          the file must be inside the project/workspace dir unless
-          CHUDWARE_RENDER_SAVE_ANYWHERE=1.
+          report. Same rules as render_part (absolute, or project-root relative; inside the
+          project/workspace dir when one is configured).
 
         Returns [image, caption]. The caption carries the legend in words —
         `FIXTURE (magenta): <sids + areas>` and `LOAD (violet): <resultant N, direction,
         sids + areas>` — plus which of those faces this camera can actually see, so a
         non-vision reader (and the document itself) can quote the setup without the picture.
         """
-        save_to = _render_save_target(save_path)
+        try:
+            save_to = _render_save_target(save_path)
+        except RenderSaveRefused as e:
+            return [_err(e)]
         d = _doc(doc_id)
         notes: list = []
         fix_queries = _norm_bc_list(

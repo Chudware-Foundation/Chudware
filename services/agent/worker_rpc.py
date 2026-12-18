@@ -2211,12 +2211,16 @@ def _omp_provider_list(params: dict, _emit: Callable) -> dict:
         except demo_lane.LaneError as exc:
             return {"ok": False, "reason": str(exc)}
         return {"ok": True, "providers": demo_lane.provider_descriptors(rows)}
+    # One failed read is the answer: the other two would only repeat it.
     login = _omp_transient_call("get_login_providers", {})
+    if not login.get("ok"):
+        return login
     models = _omp_transient_call("get_available_models", {})
+    if not models.get("ok"):
+        return models
     setup = _omp_auth_call("setup_providers", {}, _emit)
-    failed = next((item for item in (login, models, setup) if not item.get("ok")), None)
-    if failed is not None:
-        return failed
+    if not setup.get("ok"):
+        return setup
     for result, key in ((login, "providers"), (models, "models"), (setup, "providers")):
         if not isinstance(result.get(key), list):
             return {"ok": False, "reason": f"Agent service returned an invalid {key} list"}
@@ -3336,9 +3340,9 @@ def _ctx_render_ref(index: int, ref: Mapping[str, Any], resolver: _ContextRefRes
 
 _CONTEXT_TARGETING = (
     "HOW TO TARGET PICKED ITEMS: to LOOK at one, render_part(doc_id=…, target=\"<sid or "
-    "feature id>\") gives a single framed close-up of it; render_part(doc_id=…, "
-    "highlight=\"<sid>\") shows it in the context of the whole part; inspect_feature(target=…) "
-    "is a 4-panel sheet — use it only if one close-up is ambiguous. A face/edge sid (F…/E…) "
+    "feature id>\") frames four views of it. Add view=\"auto\" for a single close-up. "
+    "Use render_part(doc_id=…, highlight=\"<sid>\") for whole-part context or "
+    "render_sketch(doc_id=…, sketch=\"<sketch id>\") for a 2D profile. A face/edge sid (F…/E…) "
     "goes wherever a face/edge ref is accepted (e.g. add_features refs.faces:[\"<sid>\"]); "
     "feature/sketch ids (f4) go to feature edit ops; component ids (k2) name assembly "
     "components for asm_* tools and mates. Always pass the doc_id listed on the item. "

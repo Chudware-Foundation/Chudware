@@ -44,6 +44,7 @@ constexpr int MAX_MEANDER_TEETH = 200;
 constexpr double DEFAULT_TIME_BUDGET_S = 60.0;
 constexpr double DEFAULT_POWER_WIDTH = 0.4;
 constexpr int STITCH_ROUNDS = 3;
+constexpr double MIN_FINE_PITCH = 0.08;  // the fine pass stops halving below this
 constexpr int STALE_ROUNDS = 5;  // negotiation rounds without a better legal state before stopping
 
 // Floor applied on top of net-class / rules clearance (opts min_clearance /
@@ -1865,7 +1866,9 @@ json route_diff_pair_into(Ctx& ctx, const std::vector<Air>& airwires, const std:
         }
     }
     if (!have_gn) {
-        stats["length_p"] = round4(polyline_length(poly_p));
+        // half a pair is not a pair: both nets go back to be routed one by one
+        ctx.reg.pop(net_p);
+        used.erase(ip);
         return stats;
     }
     used.insert(in);
@@ -2256,7 +2259,13 @@ json autoroute(const json& board, const json& opts_in) {
         return out;
     }
     std::vector<Air> airwires;
-    for (const auto& a : airwires_j) airwires.push_back(air_of(a));
+    std::set<std::string> only;  // internal: the fine pass routes just these nets
+    if (opts.contains("only_nets") && opts["only_nets"].is_array())
+        for (const auto& n : opts["only_nets"])
+            if (n.is_string()) only.insert(n.get<std::string>());
+    for (const auto& a : airwires_j)
+        if (only.empty() || only.count(a["net"].get<std::string>())) airwires.push_back(air_of(a));
+    if (airwires.empty()) return out;
 
     Rules rules(board);
     Grid grid(board, rules, grid_pitch(board, opts));
@@ -2267,8 +2276,9 @@ json autoroute(const json& board, const json& opts_in) {
 
     Ctx ctx(board, rules, grid, opts.contains("via_cost") ? getf(opts["via_cost"]) : VIA_COST,
             opts.contains("bend_cost") ? getf(opts["bend_cost"]) : BEND_COST);
-    ctx.dl.set(opts.contains("time_budget_s") ? getf(opts["time_budget_s"])
-                                              : DEFAULT_TIME_BUDGET_S);
+    const double budget_s =
+        opts.contains("time_budget_s") ? getf(opts["time_budget_s"]) : DEFAULT_TIME_BUDGET_S;
+    ctx.dl.set(budget_s);
     const int ripup_passes = std::max(
         0, opts.contains("ripup_passes") ? (int)getf(opts["ripup_passes"]) : DEFAULT_RIPUP_PASSES);
     const double power_width =
@@ -2408,51 +2418,60 @@ json autoroute(const json& board, const json& opts_in) {
     }
     // 3b) targeted rip-up: for each net still open, rip the nets in the way it would take
     // if it could push through, route it, then reroute them. A change is kept only when it
-    // leaves fewer connections open.
-    for (int pass = 0; pass < ripup_passes && !failed.empty() && !ctx.dl.expired(); ++pass) {
-        bool improved = false;
-        std::vector<std::string> open_nets;
-        for (const auto& [net, f] : failed)
-            if (!fixed.count(net)) open_nets.push_back(net);
-        for (const auto& net : open_nets) {
-            if (ctx.dl.expired()) break;
-            if (!failed.count(net)) continue;
-            const size_t before = unrouted(failed);
-            Registry saved = ctx.reg;
-            auto saved_failed = failed;
-            ctx.reg.pop(net);
-            route_net_best(ctx, net, all_by_net[net], power_width, true, 20.0);
-            auto victims = conflicting_nets(ctx, net);
-            ctx.reg.pop(net);
-            bool touches_fixed = false;
-            for (const auto& v : victims) touches_fixed = touches_fixed || fixed.count(v);
-            if (touches_fixed) {
-                ctx.reg = std::move(saved);
-                continue;
+    // leaves fewer connections open. A pour net keeps its stitches and routes just its open
+    // connections; it is never ripped for another net.
+    auto targeted_ripup = [&]() {
+        for (int pass = 0; pass < ripup_passes && !failed.empty() && !ctx.dl.expired(); ++pass) {
+            bool improved = false;
+            std::vector<std::string> open_nets;
+            for (const auto& [net, f] : failed)
+                if (!fixed.count(net)) open_nets.push_back(net);
+            for (const auto& net : open_nets) {
+                if (ctx.dl.expired()) break;
+                if (!failed.count(net)) continue;
+                const bool pour = pours.count(net) > 0;
+                std::vector<Air> open_airs;
+                for (const auto& [a, why] : failed[net]) open_airs.push_back(a);
+                const auto& airs = pour ? open_airs : all_by_net[net];
+                const size_t before = unrouted(failed);
+                Registry saved = ctx.reg;
+                auto saved_failed = failed;
+                if (!pour) ctx.reg.pop(net);
+                Registry pushed_from = ctx.reg;
+                route_net_best(ctx, net, airs, power_width, true, 20.0);
+                auto victims = conflicting_nets(ctx, net);
+                ctx.reg = std::move(pushed_from);
+                bool untouchable = false;
+                for (const auto& v : victims)
+                    untouchable = untouchable || fixed.count(v) || pours.count(v);
+                if (untouchable || victims.empty()) {
+                    ctx.reg = std::move(saved);
+                    continue;
+                }
+                ++iterations;
+                for (const auto& v : victims) ctx.reg.pop(v);
+                auto reroute = [&](const std::string& n, const std::vector<Air>& a) {
+                    auto f = route_net_best(ctx, n, a, power_width, false, 0.0);
+                    failed.erase(n);
+                    if (!f.empty()) failed[n] = std::move(f);
+                };
+                reroute(net, airs);
+                std::stable_sort(victims.begin(), victims.end(),
+                                 [&](const std::string& a, const std::string& b) {
+                                     return span[a] < span[b];
+                                 });
+                for (const auto& v : victims) reroute(v, all_by_net[v]);
+                if (unrouted(failed) < before) {
+                    improved = true;
+                } else {
+                    ctx.reg = std::move(saved);
+                    failed = std::move(saved_failed);
+                }
             }
-            ++iterations;
-            for (const auto& v : victims) ctx.reg.pop(v);
-            auto reroute = [&](const std::string& n) {
-                auto f = route_net_best(ctx, n, all_by_net[n], power_width, false, 0.0);
-                failed.erase(n);
-                if (!f.empty()) failed[n] = std::move(f);
-            };
-            reroute(net);
-            std::stable_sort(victims.begin(), victims.end(),
-                             [&](const std::string& a, const std::string& b) {
-                                 return span[a] < span[b];
-                             });
-            for (const auto& v : victims) reroute(v);
-            if (unrouted(failed) < before) {
-                improved = true;
-            } else {
-                ctx.reg = std::move(saved);
-                failed = std::move(saved_failed);
-            }
+            if (!improved) break;
         }
-        if (!improved) break;
-    }
-    out["report"]["ripup_iterations"] = iterations;
+    };
+    targeted_ripup();
 
     // 4) pour nets: stitch their pads to the pour, then route what the pour cannot reach
     int stitches = 0;
@@ -2483,6 +2502,46 @@ json autoroute(const json& board, const json& opts_in) {
         }
     }
     out["report"]["pour_stitches"] = stitches;
+    if (!pours.empty() && !failed.empty() && !ctx.dl.expired()) {
+        targeted_ripup();
+        routed_board = with_routing(board, ctx.reg);
+        if (has_zones) routed_board = fill_zones(routed_board);
+    }
+    out["report"]["ripup_iterations"] = iterations;
+
+    // 5) what is still open gets one more try on a grid twice as fine, with everything routed
+    // so far held as board copper: it can thread between tracks where the coarse grid cannot.
+    // A net that stays open keeps the reason the coarse pass found.
+    json fine_tracks = json::array(), fine_vias = json::array();
+    const auto crowded = crowded_pads(grid);
+    json fine_nets = json::array();  // a net whose pad sits on another net's copper stays out
+    for (const auto& [net, f] : failed)
+        if (!crowded.count(net)) fine_nets.push_back(net);
+    if (!fine_nets.empty() && opts.value("fine_pass", true) &&
+        grid.pitch >= 2.0 * MIN_FINE_PITCH && !ctx.dl.expired()) {
+        json fine_opts = opts;
+        fine_opts["only_nets"] = fine_nets;
+        fine_opts["pitch"] = grid.pitch / 2.0;
+        fine_opts["max_grid_cells"] = 4.0 * (double)grid.cells() + 64.0;
+        fine_opts["fine_pass"] = false;
+        fine_opts["no_auto_diff"] = true;
+        fine_opts.erase("diff_pairs");
+        fine_opts["stitch_pours"] = false;
+        fine_opts["ripup_passes"] = 0;
+        if (budget_s > 0) fine_opts["time_budget_s"] = std::max(0.05, budget_s - ctx.dl.elapsed());
+        json base = with_routing(board, ctx.reg);
+        if (has_zones) base = fill_zones(base);
+        const json fine = autoroute(base, fine_opts);
+        fine_tracks = fine["tracks"];
+        fine_vias = fine["vias"];
+        if (fine["report"].value("timed_out", false)) ctx.dl.hit = true;
+        if (!fine_tracks.empty() || !fine_vias.empty()) {
+            json all = with_routing(board, ctx.reg);
+            for (const auto& t : fine_tracks) all["tracks"].push_back(t);
+            for (const auto& v : fine_vias) all["vias"].push_back(v);
+            routed_board = has_zones ? fill_zones(all) : all;
+        }
+    }
 
     // why each failed connection failed: would it route on a board with nothing else routed?
     for (auto& [net, f] : failed)
@@ -2499,6 +2558,8 @@ json autoroute(const json& board, const json& opts_in) {
 
     std::vector<json> out_tracks = ctx.reg.all_tracks();
     std::vector<json> out_vias = ctx.reg.all_vias();
+    for (const auto& t : fine_tracks) out_tracks.push_back(t);
+    for (const auto& v : fine_vias) out_vias.push_back(v);
     const json after = ratsnest(routed_board);
     out["report"]["airwires_after"] = (int)after.size();
 
@@ -2521,7 +2582,6 @@ json autoroute(const json& board, const json& opts_in) {
     out["report"]["routed"] = routed_nets;
     json failed_names = json::array();
     json detail = json::array();
-    const auto crowded = crowded_pads(grid);
     for (const auto& [net, n] : open_count) {
         failed_names.push_back(net);
         Fail why = ctx.dl.hit ? Fail::time_budget : Fail::congested;

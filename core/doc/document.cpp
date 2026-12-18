@@ -67,6 +67,7 @@
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
 #include <BRepGProp.hxx>
+#include <OSD_Parallel.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>  // hole world_points: does the bore axis hit the face?
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -87,6 +88,7 @@
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>  // seam-aware open-shell test (S2)
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
+#include <NCollection_DataMap.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <Bnd_Box.hxx>
 #include <Precision.hxx>
@@ -144,6 +146,7 @@
 #include "geom/sheetmetal.h"
 #include "geom/weldment.h"
 #include "geom/surfacing.h"
+#include "util/thread_pool.h"  // in_forked_child: body volume and area integrate concurrently
 #include "geom/curves.h"
 #include "geom/thread.h"
 #include "geom/text.h"
@@ -643,6 +646,7 @@ static std::atomic<uint64_t> g_cc_features_reused{0};
 static std::atomic<uint64_t> g_cc_features_executed{0};
 static std::atomic<uint64_t> g_cc_bodies_reused{0};    // tessellation+stats served from body cache
 static std::atomic<uint64_t> g_cc_bodies_tessellated{0};
+static std::atomic<uint64_t> g_cc_volume_integrals{0};  // exact volumes VolumeMemo had to measure
 
 }  // namespace (hop out: CompileCache is the chudware::doc::CompileCache the header
    // forward-declares — inside the anonymous namespace it would be a DIFFERENT,
@@ -715,7 +719,8 @@ nlohmann::json compile_cache_stats() {
             {"features_reused", g_cc_features_reused.load(std::memory_order_relaxed)},
             {"features_executed", g_cc_features_executed.load(std::memory_order_relaxed)},
             {"bodies_reused", g_cc_bodies_reused.load(std::memory_order_relaxed)},
-            {"bodies_tessellated", g_cc_bodies_tessellated.load(std::memory_order_relaxed)}};
+            {"bodies_tessellated", g_cc_bodies_tessellated.load(std::memory_order_relaxed)},
+            {"volume_integrals", g_cc_volume_integrals.load(std::memory_order_relaxed)}};
 }
 
 namespace {  // hop back into the file-local helpers
@@ -1175,6 +1180,35 @@ double heal_volume(const TopoDS_Shape& shape) {
         return 0.0;
     }
 }
+
+// Exact signed volumes measured during one compile. The same body is measured as one
+// feature's result and again as the next one's target, by the material guards, the
+// inverted-solid check and the cut warnings; the integral walks every face each time.
+class VolumeMemo {
+public:
+    double mass(const TopoDS_Shape& shape) {
+        if (const double* known = known_.Seek(shape)) return *known;
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        g_cc_volume_integrals.fetch_add(1, std::memory_order_relaxed);
+        known_.Bind(shape, props.Mass());
+        return props.Mass();
+    }
+
+    // heal_volume's contract: 0.0 for a null shape or a failed integral.
+    double mass_or_zero(const TopoDS_Shape& shape) {
+        if (shape.IsNull()) return 0.0;
+        try {
+            return mass(shape);
+        } catch (const Standard_Failure&) {
+            return 0.0;
+        }
+    }
+
+private:
+    // Keyed by geometry, location and orientation; holding the shape keeps the key valid.
+    NCollection_DataMap<TopoDS_Shape, double> known_;
+};
 
 // Total surface area of a shape. Unlike the volume integral this is INDEPENDENT of
 // face orientation, which makes it the only trustworthy "did the heal rebuild
@@ -2308,9 +2342,11 @@ json normalize_feature(const json& raw) {
 constexpr std::chrono::seconds kDressValidityBudget{20};
 
 // `brep_checked`: the caller already found `shape` valid with a default BRepCheck_Analyzer,
-// which is all heal_brep_issues would re-run.
+// which is all heal_brep_issues would re-run. With `source`, the body `shape` was made from,
+// only the faces the two do not share are checked for self-intersection (geom::changed_faces).
 std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out = nullptr,
-                                     bool brep_checked = false) {
+                                     bool brep_checked = false,
+                                     const TopoDS_Shape* source = nullptr) {
     if (timed_out) *timed_out = false;
     const std::vector<std::string> issues =
         brep_checked ? std::vector<std::string>() : heal_brep_issues(shape);
@@ -2334,8 +2370,9 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
         if (solids.IsEmpty()) return "result contains no solid";
         const auto deadline = std::chrono::steady_clock::now() + kDressValidityBudget;
         for (int si = 1; si <= solids.Extent(); ++si) {
-            const ::geom::SelfCheckResult check =
-                ::geom::check_self_intersection(solids(si), deadline);
+            const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                solids(si), deadline,
+                source ? ::geom::changed_faces(solids(si), *source) : ::geom::FaceFocus());
             if (check.status == ::geom::SelfCheckStatus::incomplete) {
                 if (timed_out) *timed_out = true;
                 return "self-intersection validation incomplete (20 s budget exceeded)";
@@ -2369,12 +2406,13 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
 
 }  // namespace
 
-::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape) {
+::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape,
+                                                    const TopoDS_Shape& source) {
     if (!::geom::is_watertight(shape))
         return {::geom::FilletValidationStatus::rejected, "result is not a closed solid"};
     bool timed_out = false;
     // fillet_edges calls this only on a result that already passed BRepCheck_Analyzer.
-    std::string reason = dress_geometry_rejection(shape, &timed_out, true);
+    std::string reason = dress_geometry_rejection(shape, &timed_out, true, &source);
     if (timed_out)
         return {::geom::FilletValidationStatus::timed_out, std::move(reason)};
     if (!reason.empty())
@@ -2715,9 +2753,23 @@ void cc_index_body_cache(CompileCache& cache, const json& doc, ::geom::DisplayQu
 
 // Write mixed live and restored bodies, copying cached wire-format chunks directly.
 // Only the body ordinal/name and APRG ordinal can change when a body moves in order.
-std::vector<uint8_t> cc_write_bodies(
+::aicm::CowVec<uint8_t> cc_write_bodies(
     const std::vector<aicm::AicmBody>& bodies,
     const std::vector<std::shared_ptr<const CachedBody>>& encoded) {
+    // A datum or sketch edit often leaves every displayed body untouched. Only
+    // reuse a complete packet if it is still in its original order, including
+    // the body names and any per-body appearance chunks.
+    const auto* previous = !encoded.empty() && encoded.front() ? encoded.front()->encoded.get() : nullptr;
+    if (previous && previous->bodies_info.size() == bodies.size()) {
+        std::size_t pos = 12;
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            const auto& c = encoded[i];
+            if (!c || c->encoded.get() != previous || c->begin != pos ||
+                bodies[i].body_id != i + 1 || bodies[i].name != c->info.name) break;
+            pos = c->end;
+        }
+        if (pos == previous->aicm.size()) return previous->aicm;
+    }
     std::size_t bytes = 12;
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         const auto& b = bodies[i];
@@ -2726,11 +2778,7 @@ std::vector<uint8_t> cc_write_bodies(
             bytes += encoded[i]->end - encoded[i]->begin -
                      (encoded[i]->name_end - encoded[i]->begin - 18) + name_size;
         } else {
-            bytes += 48 + 4 + 2 + name_size + 12 + 8 + 8 +
-                     4 * (b.pos.size() + b.nrm.size() + b.idx.size()) +
-                     4 + 13 * b.faces.size() + 8 + 13 * b.edges.size() +
-                     4 * b.edge_pts.size() + 4 + 16 * b.verts.size();
-            if (!b.appearance_regions.empty()) bytes += 20 + 28 * b.appearance_regions.size();
+            bytes += aicm::body_chunk_bytes(b);
         }
     }
     std::vector<uint8_t> out;
@@ -2742,9 +2790,7 @@ std::vector<uint8_t> cc_write_bodies(
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         const auto& b = bodies[i];
         if (!encoded[i]) {
-            const auto packet = aicm::write_aicm({b});
-            chunks += cc_u32(packet, 8);
-            out.insert(out.end(), packet.begin() + 12, packet.end());
+            chunks += aicm::append_body_chunks(out, b);
             continue;
         }
         const CachedBody& c = *encoded[i];
@@ -2766,7 +2812,7 @@ std::vector<uint8_t> cc_write_bodies(
         }
     }
     for (unsigned i = 0; i < 4; ++i) out[8 + i] = static_cast<uint8_t>(chunks >> (8 * i));
-    return out;
+    return ::aicm::CowVec<uint8_t>(std::move(out));
 }
 
 // Keep the copy and unifier histories local as well as recording them for owner
@@ -2839,8 +2885,9 @@ std::vector<int> refine_fingerprint_matches(const TopoDS_Shape& shape,
                 if (matches(item.second)) found.push_back(static_cast<int>(item.first));
     } else {
         const auto& shapes = output ? topology.after : topology.before;
+        PickCache picks;
         for (int i = 1; i <= shapes.Extent(); ++i) {
-            const json candidate = make_pick_selector(shape, kind, i, std::nullopt);
+            const json candidate = make_pick_selector(shape, kind, i, std::nullopt, &picks);
             if (candidate.is_object() && matches(candidate)) found.push_back(i);
         }
     }
@@ -3769,6 +3816,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         return best;
     };
 
+    VolumeMemo volumes;
+
     // --- post-compile solid sanity (Bug N2) -------------------------------------
     // A deep feature tree could silently commit a B-rep with INVERTED shell
     // orientation: VolumeProperties returns a NEGATIVE mass, mass/CoM/inertia all
@@ -3799,11 +3848,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
         TopoDS_Shape& shape = std::get<SolidResult>(*rit->second).shape;
         if (shape.IsNull()) return false;
 
-        auto signed_vol = [](const TopoDS_Shape& s) -> double {
-            GProp_GProps gp;
-            BRepGProp::VolumeProperties(s, gp);
-            return gp.Mass();
-        };
+        auto signed_vol = [&](const TopoDS_Shape& s) { return volumes.mass(s); };
         const double v0 = signed_vol(shape);
         // A finite, non-negative volume is healthy. (A zero-volume body is its own
         // problem handled by the producing branch; we only police NEGATIVE here.)
@@ -5264,6 +5309,22 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     } else {
                         if ((!kind.empty() && kind != "region") || selector_owner_id(s).empty())
                             throw std::runtime_error(slot + ": select a sketch region or planar face");
+                        // A sketch drawn as one closed loop has one region, and the
+                        // section is that region whatever centroid the pick carries.
+                        // Lofts before 2026-12-16 never read the centroid, and the loft
+                        // guide's template pick is {"centroid":[0,0],"hint_index":0},
+                        // so saved airfoil sections far from the origin must still build.
+                        const std::string sk = selector_owner_id(s);
+                        const SketchResult& src = require_sketch(results, sk, sk.c_str());
+                        if (src.faces.size() == 1 && !(s.is_object() && s.contains("index"))) {
+                            int loops = 0;
+                            for (TopExp_Explorer ex(src.faces.front(), TopAbs_WIRE); ex.More(); ex.Next())
+                                ++loops;
+                            if (loops == 1) {
+                                sections.push_back(src.faces.front());
+                                continue;
+                            }
+                        }
                         const auto faces = resolve_profile_faces(results, json{{"profile", s}});
                         if (faces.size() != 1)
                             throw std::runtime_error(slot + ": select one closed region in the sketch");
@@ -5296,12 +5357,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (out.IsNull())
                         throw std::runtime_error("loft " + mode + " produced an empty shape");
                     if (mode == "cut") {
-                        GProp_GProps before, after;
-                        BRepGProp::VolumeProperties(targets.shape, before);
-                        BRepGProp::VolumeProperties(out, after);
-                        if (std::abs(before.Mass() - after.Mass()) < 1e-9)
+                        const double before = volumes.mass(targets.shape);
+                        const double after = volumes.mass(out);
+                        if (std::abs(before - after) < 1e-9)
                             throw std::runtime_error("loft cut removed no material");
-                        require_cut_removed_material("loft cut", before.Mass(), after.Mass());
+                        require_cut_removed_material("loft cut", before, after);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
                     source_of[id] = targets.ids.front();
@@ -5538,10 +5598,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error("primitive boolean " + pmode +
                                                  " produced an empty shape");
                     if (pmode == "cut") {
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (std::abs(ga.Mass() - gb.Mass()) < 1e-9) {
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (std::abs(ga - gb) < 1e-9) {
                             // Bare "primitive cut removed no material" told the model
                             // WHAT happened and nothing about WHY. Live 2026-08-04
                             // (replay repro-holster-2) it re-aimed the same drain cut
@@ -5571,7 +5630,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                 "the tool long enough to pass through. Move the tool "
                                 "before changing its size.");
                         }
-                        require_cut_removed_material(type + " cut", gb.Mass(), ga.Mass());
+                        require_cut_removed_material(type + " cut", gb, ga);
                         warn_cut_line_contact(st, type + " cut", target, out);
                     } else {
                         // Symmetric buried-boss guard: a primitive boss merged into a body
@@ -5580,10 +5639,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // them as fact (same lesson as the extrude-boss guard below, live
                         // run run-42508173312214: a single-cause message sent the model
                         // three calls deep fixing something that was never wrong).
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (ga.Mass() <= gb.Mass() + 1e-9)
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (ga <= gb + 1e-9)
                             throw std::runtime_error(
                                 type + " boss added no material — the fuse with the current "
                                 "body gained zero volume, so this primitive lies entirely "
@@ -6253,11 +6311,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     TopoDS_Shape out = ::geom::cut_unify(tgt, solid);
                     if (out.IsNull())
                         throw std::runtime_error("extrude cut produced an empty shape");
-                    GProp_GProps gb, ga;
-                    BRepGProp::VolumeProperties(tgt, gb);
-                    BRepGProp::VolumeProperties(out, ga);
-                    const double base_mass = gb.Mass();
-                    double cut_mass = ga.Mass();
+                    const double base_mass = volumes.mass(tgt);
+                    double cut_mass = volumes.mass(out);
                     // BLIND-CUT DIRECTION FALLBACK (Bug J5): a blind cut whose sketch sits
                     // ON a body face extrudes along the face's OUTWARD normal by default,
                     // so the prism leaves the body and removes nothing. When the direction
@@ -6283,11 +6338,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         if (!flipped.IsNull()) {
                             TopoDS_Shape out2 = ::geom::cut_unify(tgt, flipped);
                             if (!out2.IsNull()) {
-                                GProp_GProps ga2;
-                                BRepGProp::VolumeProperties(out2, ga2);
-                                if (std::abs(ga2.Mass() - base_mass) >= 1e-9) {
+                                const double flipped_mass = volumes.mass(out2);
+                                if (std::abs(flipped_mass - base_mass) >= 1e-9) {
                                     out = out2;
-                                    cut_mass = ga2.Mass();
+                                    cut_mass = flipped_mass;
                                     solid = flipped;  // the patternable tool follows the flip
                                 }
                             }
@@ -6327,10 +6381,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // and LIST the causes — keeping the mid-plane hint, which is still
                         // the right diagnosis for the centred-primitive case it was written
                         // for (see session.cpp's plane.top guidance).
-                        GProp_GProps gbb, gab;
-                        BRepGProp::VolumeProperties(tgt, gbb);
-                        BRepGProp::VolumeProperties(out, gab);
-                        if (gab.Mass() <= gbb.Mass() + 1e-9) {
+                        const double gbb = volumes.mass(tgt);
+                        const double gab = volumes.mass(out);
+                        if (gab <= gbb + 1e-9) {
                             // FIRST earlier feature that consumed this same sketch as its
                             // profile — the one that placed the material already there.
                             std::string prior;
@@ -6381,9 +6434,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         // yet shows up in the viewport. Reject it loudly (parity with the
                         // loft/revolve/sweep zero-volume guards). (cut and boss-merge are
                         // already covered by their "removed/added no material" checks.)
-                        GProp_GProps gnew;
-                        BRepGProp::VolumeProperties(solid, gnew);
-                        if (!(std::abs(gnew.Mass()) > 1e-7))
+                        if (!(std::abs(volumes.mass(solid)) > 1e-7))
                             throw std::runtime_error(
                                 "extrude produced a zero-volume solid — the profile is "
                                 "self-intersecting or encloses no area (a 'bowtie' / "
@@ -6540,11 +6591,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     if (!inner.IsNull()) {
                         TopoDS_Shape hollow = ::geom::cut(tool, inner);
                         if (!hollow.IsNull()) {
-                            GProp_GProps gh, gt;
-                            BRepGProp::VolumeProperties(hollow, gh);
-                            BRepGProp::VolumeProperties(tool, gt);
+                            const double gh = volumes.mass(hollow);
+                            const double gt = volumes.mass(tool);
                             // Accept only if material was actually removed (a wall remains).
-                            if (gh.Mass() > 1e-9 && gh.Mass() < gt.Mass() - 1e-9)
+                            if (gh > 1e-9 && gh < gt - 1e-9)
                                 tool = hollow;
                         }
                     }
@@ -6568,12 +6618,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error(
                             std::string("revolve boolean ") + rmode + " produced an empty shape");
                     if (rmode == "cut") {
-                        GProp_GProps gb, ga;
-                        BRepGProp::VolumeProperties(target, gb);
-                        BRepGProp::VolumeProperties(out, ga);
-                        if (std::abs(ga.Mass() - gb.Mass()) < 1e-9)
+                        const double gb = volumes.mass(target);
+                        const double ga = volumes.mass(out);
+                        if (std::abs(ga - gb) < 1e-9)
                             throw std::runtime_error("revolve cut removed no material");
-                        require_cut_removed_material("revolve cut", gb.Mass(), ga.Mass());
+                        require_cut_removed_material("revolve cut", gb, ga);
                         warn_cut_line_contact(st, "revolve cut", target, out);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
@@ -6788,9 +6837,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             on_body = on_body || where.State() == TopAbs_ON;
                         }
                         if (on_body) {
-                            GProp_GProps gt;
-                            BRepGProp::VolumeProperties(tgt, gt);
-                            out = ::geom::fuse_touching(tgt, solid, gt.Mass(), sweep_volume);
+                            out = ::geom::fuse_touching(tgt, solid, volumes.mass(tgt), sweep_volume);
                         }
                     }
                     if (out.IsNull())
@@ -6800,12 +6847,11 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         throw std::runtime_error(
                             std::string("sweep ") + smode + " produced an empty shape");
                     if (smode == "cut") {
-                        GProp_GProps gsb, gsa;
-                        BRepGProp::VolumeProperties(tgt, gsb);
-                        BRepGProp::VolumeProperties(out, gsa);
-                        if (std::abs(gsa.Mass() - gsb.Mass()) < 1e-9)
+                        const double gsb = volumes.mass(tgt);
+                        const double gsa = volumes.mass(out);
+                        if (std::abs(gsa - gsb) < 1e-9)
                             throw std::runtime_error("sweep cut removed no material");
-                        require_cut_removed_material("sweep cut", gsb.Mass(), gsa.Mass());
+                        require_cut_removed_material("sweep cut", gsb, gsa);
                     }
                     consumed.insert(targets.ids.begin(), targets.ids.end());
                     source_of[id] = stgt;  // owner-map: result derives from the body
@@ -7515,7 +7561,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     }
                     if (!src_is_surface && !sub_tolerance &&
                         !(fillet_result && fillet_result->document_validated)) {
-                        const std::string rejection = dress_geometry_rejection(out);
+                        const std::string rejection =
+                            dress_geometry_rejection(out, nullptr, false, &body);
                         if (!rejection.empty())
                             throw std::runtime_error(
                                 type + " at " + std::to_string(blend_size) +
@@ -9142,13 +9189,12 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // MATERIAL-REMOVED GUARD (mirror hole.py): a cut that removed nothing
                 // means the positions miss the face/body or the drill went the wrong
                 // way — surface it as a clear per-feature error, not a silent no-op.
-                GProp_GProps gp_before, gp_after;
-                BRepGProp::VolumeProperties(body, gp_before);
-                BRepGProp::VolumeProperties(out, gp_after);
-                if (std::abs(gp_after.Mass() - gp_before.Mass()) < 1e-9)
+                const double gp_before = volumes.mass(body);
+                const double gp_after = volumes.mass(out);
+                if (std::abs(gp_after - gp_before) < 1e-9)
                     throw std::runtime_error(
                         "hole removed no material (positions may fall outside the face/body)");
-                require_cut_removed_material("hole", gp_before.Mass(), gp_after.Mass());
+                require_cut_removed_material("hole", gp_before, gp_after);
 
                 // BLIND-DEPTH-EXCEEDS-STOCK warning (Bug B1): a blind hole whose requested
                 // depth runs PAST the far face of the stock is silently clamped by the
@@ -9188,8 +9234,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                             BRepGProp::VolumeProperties(thru_out, gp_thru);
                             // Both cuts removed the same material => the blind bore already
                             // ran clean through the stock (clamped).
-                            const double removed_blind = gp_before.Mass() - gp_after.Mass();
-                            const double removed_thru = gp_before.Mass() - gp_thru.Mass();
+                            const double removed_blind = gp_before - gp_after;
+                            const double removed_thru = gp_before - gp_thru.Mass();
                             if (removed_thru > 1e-9 &&
                                 std::abs(removed_blind - removed_thru) < 1e-6 * removed_thru) {
                                 char buf[200];
@@ -9356,13 +9402,12 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 TopoDS_Shape out = ::geom::cut(body, tool_union);
                 if (out.IsNull())
                     throw std::runtime_error("bolt_circle: boolean cut produced an empty shape");
-                GProp_GProps gp_before, gp_after;
-                BRepGProp::VolumeProperties(body, gp_before);
-                BRepGProp::VolumeProperties(out, gp_after);
-                if (std::abs(gp_after.Mass() - gp_before.Mass()) < 1e-9)
+                const double gp_before = volumes.mass(body);
+                const double gp_after = volumes.mass(out);
+                if (std::abs(gp_after - gp_before) < 1e-9)
                     throw std::runtime_error(
                         "bolt_circle removed no material (the ring may fall outside the face)");
-                require_cut_removed_material("bolt_circle", gp_before.Mass(), gp_after.Mass());
+                require_cut_removed_material("bolt_circle", gp_before, gp_after);
                 consumed.insert(body_id);
                 source_of[id] = body_id;
                 results[id] = SolidResult{out};
@@ -9434,9 +9479,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // part. An impossible shell (thickness >= the wall) and the remove-all case
                 // both make BRepOffsetAPI_MakeThickSolid return the ORIGINAL shape (a valid
                 // solid) with ok=true — the volume is the tell-tale (Bug A2/A3).
-                GProp_GProps gp_in;
-                BRepGProp::VolumeProperties(body, gp_in);
-                const double vol_in = gp_in.Mass();
+                const double vol_in = volumes.mass(body);
 
                 std::string shell_diag;
                 TopoDS_Shape out = ::geom::shell_solid(body, t, outward, remove, &shell_diag);
@@ -9466,9 +9509,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 // A2/A3). The check is volume-essentially-unchanged within a tiny relative
                 // epsilon so a real, material-moving shell is never wrongly rejected.
                 {
-                    GProp_GProps gp_out;
-                    BRepGProp::VolumeProperties(out, gp_out);
-                    const double vol_out = gp_out.Mass();
+                    const double vol_out = volumes.mass(out);
                     const double eps = 1e-6 * std::max(1.0, std::abs(vol_in));
                     // Inward (default): the result must be SMALLER than the input. Outward:
                     // it must be LARGER. Both reduce to "the volume essentially changed".
@@ -9890,10 +9931,9 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 for (TopExp_Explorer sx(fused, TopAbs_SOLID); sx.More(); sx.Next()) ++nsolids;
                 if (nsolids > 1)
                     throw std::runtime_error(type + ": result is not connected to the sheet");
-                GProp_GProps gb, ga;
-                BRepGProp::VolumeProperties(sheet, gb);
-                BRepGProp::VolumeProperties(fused, ga);
-                if (ga.Mass() <= gb.Mass() + 1e-9)
+                const double gb = volumes.mass(sheet);
+                const double ga = volumes.mass(fused);
+                if (ga <= gb + 1e-9)
                     throw std::runtime_error(type + ": added no material (degenerate placement?)");
 
                 for (::geom::BendRecord& r : new_recs) {
@@ -9954,10 +9994,24 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         bls.push_back(json::array(
                             {json::array({seg[0].x(), seg[0].y(), seg[0].z()}),
                              json::array({seg[1].x(), seg[1].y(), seg[1].z()})}));
+                    // Per developed bend, the manufacturing data CAM needs (cam_sheet_metal_flat).
+                    json bends_out = json::array();
+                    for (std::size_t i = 0; i < fpat.bend_centres.size() && i < bends.size(); ++i) {
+                        const auto& c = fpat.bend_centres[i];
+                        const auto& b = bends[i];
+                        bends_out.push_back(
+                            {{"feature_id", b.feature_id}, {"angle_deg", b.angle},
+                             {"inner_radius", b.radius}, {"bend_allowance", std::abs(b.bend_allowance)},
+                             {"up", c.up},
+                             {"line", json::array({json::array({c.p0.x(), c.p0.y(), c.p0.z()}),
+                                                   json::array({c.p1.x(), c.p1.y(), c.p1.z()})})}});
+                    }
                     result.sheet_metal_flat[id] =
                         json{{"n_base", json::array({fpat.n_base.x(), fpat.n_base.y(),
                                                      fpat.n_base.z()})},
-                             {"bend_lines", bls}};
+                             {"bend_lines", bls},
+                             {"thickness", sheet->second.thickness},
+                             {"bends", bends_out}};
                 }
 
                 // A developed blank can be bent again, starting from its flat outline.
@@ -11476,9 +11530,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                                         "divide that body");
                     // "Barely": against the smaller of body and tool, so a small hole in a
                     // large plate is not flagged, but a tool that only grazes the body is.
-                    const double vb = heal_volume(before), va = heal_volume(after);
+                    const double vb = volumes.mass_or_zero(before);
+                    const double va = volumes.mass_or_zero(after);
                     double vt = 0.0;
-                    for (const TopoDS_Shape& t : cut_tools) vt += heal_volume(t);
+                    for (const TopoDS_Shape& t : cut_tools) vt += volumes.mass_or_zero(t);
                     if (vb > 0.0 && vt > 0.0 && vb - va < 1e-4 * std::min(vb, vt)) {
                         std::ostringstream os;
                         os.precision(4);
@@ -11505,7 +11560,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                         BRepBndLib::Add(other, ob);
                         if (ob.IsVoid() || tool_box.IsOut(ob)) continue;
                         ++candidates;
-                        const double ov_tol = 1e-6 * std::max(1.0, heal_volume(other));
+                        const double ov_tol = 1e-6 * std::max(1.0, volumes.mass_or_zero(other));
                         for (const TopoDS_Shape& t : cut_tools) {
                             if (booleans >= 6) break;
                             Bnd_Box tb;
@@ -11532,6 +11587,31 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                 }
             } catch (...) {
                 // A diagnostic boolean that throws leaves the feature's result untouched.
+            }
+        }
+
+        // NON-MANIFOLD EDGES from any solid feature (holes, patterns, bosses, sweeps, …; the
+        // primitive/extrude/revolve cuts already say it via warn_cut_line_contact). Two
+        // exactly tangent bores or two boxes meeting on one edge leave an edge shared by four
+        // faces: a valid B-rep that STEP keeps, but no mesh export (STL/3MF/OBJ/…) can write
+        // it as a closed surface, so say it on the feature that made it.
+        if (st.ok && results.count(id) && std::holds_alternative<SolidResult>(*results.at(id)) &&
+            st.warning.find("non-manifold") == std::string::npos) {
+            int before = 0;
+            if (auto src = source_of.find(id); src != source_of.end()) {
+                auto it = results.find(src->second);
+                if (it != results.end() && std::holds_alternative<SolidResult>(*it->second))
+                    before = count_non_manifold_edges(std::get<SolidResult>(*it->second).shape);
+            }
+            const int added =
+                count_non_manifold_edges(std::get<SolidResult>(*results.at(id)).shape) - before;
+            if (added > 0) {
+                const std::string w = type + " leaves " + std::to_string(added) +
+                    " non-manifold edge(s): material meets itself along a line with zero "
+                    "thickness (e.g. exactly tangent bores, or solids touching on one edge). "
+                    "STL/3MF/OBJ export refuses this body. Overlap or separate the touching "
+                    "geometry by ~0.05 mm.";
+                st.warning = st.warning.empty() ? w : st.warning + "; " + w;
             }
         }
 
@@ -11743,20 +11823,34 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
             if (bsit != body_stats_cache.end()) {
                 std::tie(vol, area, nf, ne) = bsit->second;  // shared geometry — reuse
             } else {
-                if (!is_surface) {
-                    GProp_GProps gp;
-                    // Prefer triangulation written by tessellate_body just above:
-                    // ~3× faster than exact Gauss VolumeProperties on meshed solids.
-                    // Falls back to exact geometry
-                    // when no triangulation is attached. Relative error ≪ 0.1% —
-                    // display/stats only; mass eval still uses exact VolumeProperties.
-                    BRepGProp::VolumeProperties(shape, gp,
-                                                /*OnlyClosed=*/Standard_False,
-                                                /*SkipShared=*/Standard_False,
-                                                /*UseTriangulation=*/Standard_True);
-                    vol = gp.Mass();
-                }
-                area = ::geom::shape_area(shape);
+                // Volume and area each walk every triangle of the body (about 0.7 s apiece
+                // on a 1,600-face filleted plate); they only read the shape, so they run
+                // side by side. Same calls as before, so the figures are unchanged.
+                std::exception_ptr stat_error[2];
+                OSD_Parallel::For(0, 2, [&](int which) {
+                    try {
+                        if (which == 0) {
+                            if (is_surface) return;
+                            GProp_GProps gp;
+                            // Prefer triangulation written by tessellate_body just above:
+                            // ~3× faster than exact Gauss VolumeProperties on meshed solids.
+                            // Falls back to exact geometry
+                            // when no triangulation is attached. Relative error ≪ 0.1% —
+                            // display/stats only; mass eval still uses exact VolumeProperties.
+                            BRepGProp::VolumeProperties(shape, gp,
+                                                        /*OnlyClosed=*/Standard_False,
+                                                        /*SkipShared=*/Standard_False,
+                                                        /*UseTriangulation=*/Standard_True);
+                            vol = gp.Mass();
+                        } else {
+                            area = ::geom::shape_area(shape);
+                        }
+                    } catch (...) {
+                        stat_error[which] = std::current_exception();
+                    }
+                }, is_surface || chudware::pool::in_forked_child());
+                for (const std::exception_ptr& e : stat_error)
+                    if (e) std::rethrow_exception(e);
                 nf = ::geom::shape_face_count(shape);
                 ne = ::geom::shape_edge_count(shape);
                 body_stats_cache.emplace(bkey, std::make_tuple(vol, area, nf, ne));
@@ -11803,9 +11897,10 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
 
     result.body_count = static_cast<int>(with_display ? bodies.size() : result.shapes.size());
     const auto _write_t0 = std::chrono::steady_clock::now();
-    if (with_display)
-        result.aicm = has_encoded_body ? cc_write_bodies(bodies, encoded_bodies)
-                                       : aicm::write_aicm(bodies);
+    if (with_display) {
+        if (has_encoded_body) result.aicm = cc_write_bodies(bodies, encoded_bodies);
+        else result.aicm = aicm::write_aicm(bodies);
+    }
     result.tess_write_ms = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - _write_t0).count();
     result.tess_ms = std::chrono::duration<double, std::milli>(
@@ -11993,7 +12088,7 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
 // Overload over an ALREADY-compiled document — lets a caller that holds a cached CompileResult
 // (e.g. an open session) resolve a pick without recompiling the whole feature tree per click.
 nlohmann::json resolve_pick(const CompileResult& r, int body_id,
-                            const std::string& kind, int topo_id) {
+                            const std::string& kind, int topo_id, PickCache* cache) {
     if (body_id < 1 || body_id > static_cast<int>(r.shapes.size()))
         return json(nullptr);
     const TopoDS_Shape& shape = r.shapes[body_id - 1];
@@ -12021,7 +12116,7 @@ nlohmann::json resolve_pick(const CompileResult& r, int body_id,
                 }
         }
     }
-    return chudware::doc::make_pick_selector(shape, kind, topo_id, owner);
+    return chudware::doc::make_pick_selector(shape, kind, topo_id, owner, cache);
 }
 
 nlohmann::json resolve_pick(const json& doc, const json& env, int body_id,

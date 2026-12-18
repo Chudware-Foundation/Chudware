@@ -15,6 +15,7 @@
 #include <set>
 #include <vector>
 
+#include "ecad/dfm.h"
 #include "ecad/kicad.h"
 #include "ecad/kicad_frame.h"
 #include "ecad/schema.h"
@@ -30,11 +31,6 @@ namespace {
 OpError invalid(int index, const std::string& reason) {
     return OpError("invalid_op", "op[" + std::to_string(index) + "]: " + reason,
                    {{"index", index}, {"reason", reason}});
-}
-
-// next_id seeded from the working doc (ids already appended -> distinct per batch).
-std::string next_id(const json& doc, const std::string& prefix) {
-    return schema::next_id(doc, prefix);
 }
 
 // Resolve a "$N" placeholder to its assigned id; non-placeholders pass through.
@@ -282,7 +278,7 @@ std::string next_ref(const json& doc, const std::string& prefix) {
 }
 
 // ----------------------------------------------------------------- schematic ops
-void op_sch_add_symbol(json& doc, const json& op, int index, json& id_map, json& warnings) {
+void op_sch_add_symbol(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map, json& warnings) {
     require_sch(doc, index);
     if (!op.contains("libid") || !op["libid"].is_string() ||
         op["libid"].get<std::string>().empty())
@@ -318,7 +314,7 @@ void op_sch_add_symbol(json& doc, const json& op, int index, json& id_map, json&
     if (!schema::sym_mirror().count(mirror))
         throw invalid(index, "mirror must be one of [none, x, y]");
 
-    const std::string sid = next_id(doc, "s");
+    const std::string sid = ids.next("s");
     const std::string ref =
         op.contains("ref") && op["ref"].is_string() && !op["ref"].get<std::string>().empty()
             ? op["ref"].get<std::string>()
@@ -431,7 +427,7 @@ void op_sch_delete_symbol(json& doc, const json& op, int index, json& id_map) {
     doc["symbols"] = kept;
 }
 
-void op_sch_add_wire(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_wire(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     const json pts = require_points(op, "pts", 2, index);
     std::vector<std::array<double, 2>> raw;
@@ -442,7 +438,7 @@ void op_sch_add_wire(json& doc, const json& op, int index, json& id_map) {
         throw invalid(index, "sch_add_wire: degenerate (all points coincident)");
     if (op.contains("bus") && !op["bus"].is_boolean())
         throw invalid(index, "'bus' must be boolean");
-    const std::string wid = next_id(doc, "w");
+    const std::string wid = ids.next("w");
     doc["wires"].push_back(
         {{"id", wid},
          {"sheet", require_sheet(doc, op.contains("sheet") ? op["sheet"] : json("sh1"),
@@ -491,9 +487,9 @@ void op_sch_delete_wire(json& doc, const json& op, int index, json& id_map) {
     doc["wires"] = kept;
 }
 
-void op_sch_add_junction(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_junction(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
-    const std::string jid = next_id(doc, "j");
+    const std::string jid = ids.next("j");
     doc["junctions"].push_back(
         {{"id", jid},
          {"sheet", require_sheet(doc, op.contains("sheet") ? op["sheet"] : json("sh1"),
@@ -524,7 +520,7 @@ void op_sch_delete_junction(json& doc, const json& op, int index, json& id_map) 
                       {{"index", index}, {"reason", "unknown junction " + id}});
 }
 
-void op_sch_add_label(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_label(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     if (!op.contains("text") || !op["text"].is_string() || op["text"].get<std::string>().empty())
         throw invalid(index, "sch_add_label requires a non-empty 'text'");
@@ -537,7 +533,7 @@ void op_sch_add_label(json& doc, const json& op, int index, json& id_map) {
     if (op.contains("angle") &&
         (!op["angle"].is_number() || op["angle"].is_boolean()))
         throw invalid(index, "sch_add_label.angle must be numeric");
-    const std::string lid = next_id(doc, "l");
+    const std::string lid = ids.next("l");
     doc["labels"].push_back(
         {{"id", lid},
          {"sheet", require_sheet(doc, op.contains("sheet") ? op["sheet"] : json("sh1"),
@@ -586,7 +582,7 @@ void op_sch_delete_label(json& doc, const json& op, int index, json& id_map) {
     doc["labels"] = kept;
 }
 
-void op_sch_add_power(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_power(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     if (!op.contains("net") || !op["net"].is_string() ||
         op["net"].get<std::string>().empty())
@@ -594,7 +590,7 @@ void op_sch_add_power(json& doc, const json& op, int index, json& id_map) {
     if (op.contains("symbol") && !op["symbol"].is_string())
         throw invalid(index, "sch_add_power.symbol must be a string");
     const std::string net = op["net"];
-    const std::string pid = next_id(doc, "p");
+    const std::string pid = ids.next("p");
     doc["power"].push_back(
         {{"id", pid},
          {"sheet", require_sheet(doc, op.contains("sheet") ? op["sheet"] : json("sh1"),
@@ -636,9 +632,9 @@ void op_sch_delete_power(json& doc, const json& op, int index, json& id_map) {
                       {{"index", index}, {"reason", "unknown power port " + id}});
 }
 
-void op_sch_add_no_connect(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_no_connect(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
-    const std::string nid = next_id(doc, "nc");
+    const std::string nid = ids.next("nc");
     doc["no_connect"].push_back(
         {{"id", nid},
          {"sheet", require_sheet(doc, op.contains("sheet") ? op["sheet"] : json("sh1"),
@@ -676,7 +672,7 @@ void require_bus_name(const json& doc, const json& value, int index) {
                       {{"index", index}, {"reason", "unknown bus"}});
 }
 
-void op_sch_add_bus(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_bus(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     if (!op.contains("name") || !op["name"].is_string() ||
         op["name"].get<std::string>().empty())
@@ -686,7 +682,7 @@ void op_sch_add_bus(json& doc, const json& op, int index, json& id_map) {
         throw OpError("duplicate_ref",
                       "op[" + std::to_string(index) + "]: bus '" + name + "' already exists",
                       {{"index", index}, {"reason", "duplicate bus " + name}});
-    const std::string id = next_id(doc, "b");
+    const std::string id = ids.next("b");
     doc["buses"].push_back(
         {{"id", id},
          {"name", name},
@@ -748,14 +744,14 @@ void op_sch_delete_bus(json& doc, const json& op, int index, json& id_map) {
     }
 }
 
-void op_sch_add_bus_entry(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_bus_entry(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     if (op.contains("bus") && !op["bus"].is_null())
         require_bus_name(doc, op["bus"], index);
     if (op.contains("member") && !op["member"].is_null() &&
         !op["member"].is_string())
         throw invalid(index, "sch_add_bus_entry.member must be a string");
-    const std::string id = next_id(doc, "be");
+    const std::string id = ids.next("be");
     json entry{
         {"id", id},
         {"pos", require_xy(op, "pos", index)},
@@ -779,7 +775,7 @@ void op_sch_delete_bus_entry(json& doc, const json& op, int index, json& id_map)
                       {{"index", index}, {"reason", "unknown bus entry " + id}});
 }
 
-void op_sch_add_text(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_text(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     if (!op.contains("text") || !op["text"].is_string())
         throw invalid(index, "sch_add_text requires a 'text' string");
@@ -790,7 +786,7 @@ void op_sch_add_text(json& doc, const json& op, int index, json& id_map) {
     if (op.contains("angle") &&
         (!op["angle"].is_number() || op["angle"].is_boolean()))
         throw invalid(index, "sch_add_text.angle must be numeric");
-    const std::string id = next_id(doc, "tx");
+    const std::string id = ids.next("tx");
     doc["texts"].push_back(
         {{"id", id},
          {"pos", require_xy(op, "pos", index)},
@@ -862,10 +858,10 @@ void validate_graphic(json& graphic, int index) {
         throw invalid(index, "graphic filled must be boolean");
 }
 
-void op_sch_add_graphic(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_graphic(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     json graphic{
-        {"id", next_id(doc, "g")},
+        {"id", ids.next("g")},
         {"kind", op.contains("kind") ? op["kind"] : json()},
         {"pts", op.contains("pts") ? op["pts"] : json()},
         {"width", op.contains("width") ? op["width"] : json(0.25)},
@@ -1279,7 +1275,7 @@ void append_candidate(std::vector<std::vector<RoutePoint>>& candidates,
     candidates.push_back(std::move(candidate));
 }
 
-void op_sch_connect(json& doc, const json& op, int index, json& id_map,
+void op_sch_connect(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map,
                     json& warnings) {
     require_sch(doc, index);
     if (!op.contains("from") || !op["from"].is_object() || !op.contains("to") ||
@@ -1380,7 +1376,7 @@ void op_sch_connect(json& doc, const json& op, int index, json& id_map,
     json points = json::array();
     for (const RoutePoint& point : chosen)
         points.push_back(json::array({point[0], point[1]}));
-    const std::string wid = next_id(doc, "w");
+    const std::string wid = ids.next("w");
     doc["wires"].push_back(
         {{"id", wid}, {"sheet", sheet}, {"pts", std::move(points)}, {"bus", false}});
     id_map["$" + std::to_string(index)] = wid;
@@ -1481,13 +1477,13 @@ void op_sch_set_title_block(json& doc, const json& op, int index) {
     }
 }
 
-void op_sch_add_sheet(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_sheet(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     if (!doc.contains("sheets") || !doc["sheets"].is_array()) doc["sheets"] = json::array();
     json parent = resolve_placeholder(op.contains("parent") ? op["parent"] : json("sh1"),
                                       id_map, index);
     if (!parent.is_null()) parent = require_sheet(doc, parent, index, "parent");
-    const std::string shid = next_id(doc, "sh");
+    const std::string shid = ids.next("sh");
     if (op.contains("name") &&
         (!op["name"].is_string() || op["name"].get<std::string>().empty()))
         throw invalid(index, "sch_add_sheet.name must be non-empty");
@@ -1577,12 +1573,12 @@ json checked_sheet_pin(const json& source, int index, const std::string& context
                 {"shape", shape}};
 }
 
-void op_sch_add_sheet_symbol(json& doc, const json& op, int index, json& id_map) {
+void op_sch_add_sheet_symbol(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_sch(doc, index);
     const json child =
         resolve_placeholder(op.contains("child") ? op["child"] : json(), id_map, index);
     const std::string child_id = require_sheet(doc, child, index, "child");
-    const std::string id = next_id(doc, "ss");
+    const std::string id = ids.next("ss");
     json pins = json::array();
     std::set<std::string> names;
     if (op.contains("pins")) {
@@ -1796,13 +1792,11 @@ void op_sch_import_kicad(json& doc, const json& op, int index, json& id_map,
         {"bus_entries", "be"}, {"power", "p"},         {"no_connect", "nc"},
         {"texts", "tx"},       {"graphics", "g"},      {"sheet_symbols", "ss"},
     }};
-    json allocator = doc;
+    schema::IdAllocator allocator(doc);
     std::map<std::string, std::string> remap;
     for (const EntitySpec& spec : specs) {
         if (!imported.contains(spec.key) || !imported[spec.key].is_array())
             imported[spec.key] = json::array();
-        if (!allocator.contains(spec.key) || !allocator[spec.key].is_array())
-            allocator[spec.key] = json::array();
         for (json& item : imported[spec.key]) {
             if (!item.is_object()) continue;
             if (mode == "merge") {
@@ -1811,8 +1805,7 @@ void op_sch_import_kicad(json& doc, const json& op, int index, json& id_map,
                     std::string(spec.key) == "sheet_symbols") item["kicad_copy"] = true;
             }
             const std::string old_id = item.value("id", std::string());
-            const std::string new_id = next_id(allocator, spec.prefix);
-            allocator[spec.key].push_back({{"id", new_id}});
+            const std::string new_id = allocator.next(spec.prefix);
             item["id"] = new_id;
             if (!old_id.empty()) {
                 remap[old_id] = new_id;
@@ -1973,7 +1966,7 @@ void swap_sides(json& items, const char* key) {
     }
 }
 
-void op_pcb_add_footprint(json& doc, const json& op, int index, json& id_map) {
+void op_pcb_add_footprint(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_pcb(doc, index);
     if (!op.contains("fpid") || !op["fpid"].is_string() || op["fpid"].get<std::string>().empty())
         throw invalid(index, "pcb_add_footprint requires an 'fpid' string");
@@ -1981,7 +1974,7 @@ void op_pcb_add_footprint(json& doc, const json& op, int index, json& id_map) {
     std::string side = op.value("side", std::string("top"));
     if (!schema::fp_sides().count(side)) throw invalid(index, "side must be one of [bottom, top]");
     json fpdef = resolve_fp_def(doc, fpid, op.contains("def") ? op["def"] : json());
-    std::string fid = next_id(doc, "fp");
+    std::string fid = ids.next("fp");
     json pads = (op.contains("pads") && !op["pads"].is_null())
                     ? op["pads"]
                     : (fpdef.contains("pads") ? fpdef["pads"] : json::array());
@@ -2061,7 +2054,7 @@ void check_copper_layer(const json& doc, const json& layer, int index, const cha
                       {{"index", index}, {"reason", "layer '" + l + "' not a copper layer"}});
 }
 
-void op_pcb_add_track(json& doc, const json& op, int index, json& id_map) {
+void op_pcb_add_track(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_pcb(doc, index);
     check_copper_layer(doc, op.contains("layer") ? op["layer"] : json(), index, "track");
     json net = op.contains("net") ? op["net"] : json(nullptr);
@@ -2070,7 +2063,7 @@ void op_pcb_add_track(json& doc, const json& op, int index, json& id_map) {
     if (!schema::track_kinds().count(kind)) throw invalid(index, "kind must be one of [arc, segment]");
     double width = (op.contains("width") && !op["width"].is_null()) ? op["width"].get<double>()
                                                                     : default_track_width(doc, net);
-    std::string tid = next_id(doc, "t");
+    std::string tid = ids.next("t");
     json track = {{"id", tid}, {"net", net}, {"layer", op["layer"]}, {"width", width}, {"kind", kind},
                   {"p1", require_xy(op, "p1", index)}, {"p2", require_xy(op, "p2", index)}};
     if (kind == "arc") {
@@ -2082,7 +2075,7 @@ void op_pcb_add_track(json& doc, const json& op, int index, json& id_map) {
     id_map["$" + std::to_string(index)] = tid;
 }
 
-void op_pcb_add_tracks(json& doc, const json& op, int index, json& id_map) {
+void op_pcb_add_tracks(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_pcb(doc, index);
     check_copper_layer(doc, op.contains("layer") ? op["layer"] : json(), index, "track");
     json net = op.contains("net") ? op["net"] : json(nullptr);
@@ -2097,17 +2090,12 @@ void op_pcb_add_tracks(json& doc, const json& op, int index, json& id_map) {
     for (const json& p : pts) raw.push_back({p[0].get<double>(), p[1].get<double>()});
     json clean = orthogonalize(raw);
     if (clean.size() < 2) throw invalid(index, "pcb_add_tracks: degenerate (all points coincident)");
-    std::vector<std::string> new_ids;
+    const auto key = "$" + std::to_string(index);
     for (size_t i = 0; i + 1 < clean.size(); ++i) {
-        std::string tid = next_id(doc, "t");
-        new_ids.push_back(tid);
+        std::string tid = ids.next("t");
+        id_map[i == 0 ? key : key + "#" + std::to_string(i)] = tid;
         doc["tracks"].push_back({{"id", tid}, {"net", net}, {"layer", op["layer"]}, {"width", width},
                                  {"kind", "segment"}, {"p1", clean[i]}, {"p2", clean[i + 1]}});
-    }
-    if (!new_ids.empty()) {
-        id_map["$" + std::to_string(index)] = new_ids[0];
-        for (size_t k = 1; k < new_ids.size(); ++k)
-            id_map["$" + std::to_string(index) + "#" + std::to_string(k)] = new_ids[k];
     }
 }
 
@@ -2124,7 +2112,7 @@ void op_pcb_delete_track(json& doc, const json& op, int index, json& id_map) {
     doc["tracks"] = kept;
 }
 
-void op_pcb_add_via(json& doc, const json& op, int index, json& id_map) {
+void op_pcb_add_via(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map) {
     require_pcb(doc, index);
     json net = op.contains("net") ? op["net"] : json(nullptr);
     require_net(doc, net, index);
@@ -2148,7 +2136,7 @@ void op_pcb_add_via(json& doc, const json& op, int index, json& id_map) {
                           "op[" + std::to_string(index) + "]: via layer '" + l + "' is not a copper layer",
                           {{"index", index}, {"reason", "layer '" + l + "' not a copper layer"}});
     }
-    std::string vid = next_id(doc, "v");
+    std::string vid = ids.next("v");
     json cls = (doc.contains("net_classes") && doc["net_classes"].is_object() &&
                 doc["net_classes"].contains("default"))
                    ? doc["net_classes"]["default"]
@@ -2195,7 +2183,8 @@ void settle_priority(json& doc, const std::string& zone_id, bool given, int inde
     }
 }
 
-void op_pcb_add_zone(json& doc, const json& op, int index, json& id_map, json& warnings) {
+void op_pcb_add_zone(json& doc, const json& op, int index, schema::IdAllocator& ids, json& id_map,
+                     json& warnings) {
     require_pcb(doc, index);
     if (!op.contains("net") || !op["net"].is_string() || op["net"].get<std::string>().empty())
         throw invalid(index, "pcb_add_zone requires a 'net' name");
@@ -2206,7 +2195,7 @@ void op_pcb_add_zone(json& doc, const json& op, int index, json& id_map, json& w
     bool ok = poly.is_array() && poly.size() >= 3;
     if (ok) for (const json& p : poly) ok = ok && p.is_array() && p.size() == 2;
     if (!ok) throw invalid(index, "pcb_add_zone requires 'polygon': >=3 [x,y] points");
-    std::string zid = next_id(doc, "z");
+    std::string zid = ids.next("z");
     json polyout = json::array();
     for (const json& p : poly) polyout.push_back(json::array({p[0].get<double>(), p[1].get<double>()}));
     json zone = {{"id", zid}, {"net", net}, {"layer", op["layer"]}, {"polygon", polyout},
@@ -2395,18 +2384,24 @@ void op_set_field(json& doc, const json& op, int index, json& id_map) {
 }
 
 // ----------------------------------------------------------------- dispatch
-void apply_one(json& doc, const json& op, int index, json& id_map, json& warnings) {
+void apply_one(json& doc, const json& op, int index, schema::IdAllocator& ids,
+               json& id_map, json& warnings) {
     if (!op.is_object()) throw invalid(index, "op must be an object");
     if (!op.contains("op") || !op["op"].is_string())
         throw invalid(index, "op.op (the op name) is required");
     std::string k = op["op"];
 
+    // Only consecutive appends can reuse a maximum. A delete may free
+    // the last ID, and an import or sync can replace a whole collection.
+    if (k.rfind("sch_add_", 0) && k.rfind("pcb_add_", 0) && k != "sch_connect" && k != "nop")
+        ids.reset();
+
     if (k == "nop") { /* transactional no-op */ }
-    else if (k == "pcb_add_footprint")    op_pcb_add_footprint(doc, op, index, id_map);
-    else if (k == "pcb_add_track")        op_pcb_add_track(doc, op, index, id_map);
-    else if (k == "pcb_add_tracks")       op_pcb_add_tracks(doc, op, index, id_map);
-    else if (k == "pcb_add_via")          op_pcb_add_via(doc, op, index, id_map);
-    else if (k == "pcb_add_zone")         op_pcb_add_zone(doc, op, index, id_map, warnings);
+    else if (k == "pcb_add_footprint")    op_pcb_add_footprint(doc, op, index, ids, id_map);
+    else if (k == "pcb_add_track")        op_pcb_add_track(doc, op, index, ids, id_map);
+    else if (k == "pcb_add_tracks")       op_pcb_add_tracks(doc, op, index, ids, id_map);
+    else if (k == "pcb_add_via")          op_pcb_add_via(doc, op, index, ids, id_map);
+    else if (k == "pcb_add_zone")         op_pcb_add_zone(doc, op, index, ids, id_map, warnings);
     else if (k == "pcb_assign_net")       op_pcb_assign_net(doc, op, index, id_map);
     else if (k == "pcb_autoplace")        op_pcb_autoplace(doc, op, index, warnings);
     else if (k == "pcb_delete_footprint") op_pcb_delete_footprint(doc, op, index, id_map);
@@ -2420,21 +2415,21 @@ void apply_one(json& doc, const json& op, int index, json& id_map, json& warning
     else if (k == "pcb_set_stackup")      op_pcb_set_stackup(doc, op, index);
     else if (k == "pcb_update_from_sch")  op_pcb_update_from_sch(doc, op, index, warnings);
     else if (k == "rename_doc")           op_rename_doc(doc, op, index);
-    else if (k == "sch_add_bus")          op_sch_add_bus(doc, op, index, id_map);
-    else if (k == "sch_add_bus_entry")    op_sch_add_bus_entry(doc, op, index, id_map);
-    else if (k == "sch_add_graphic")      op_sch_add_graphic(doc, op, index, id_map);
-    else if (k == "sch_add_junction")     op_sch_add_junction(doc, op, index, id_map);
-    else if (k == "sch_add_label")        op_sch_add_label(doc, op, index, id_map);
-    else if (k == "sch_add_no_connect")   op_sch_add_no_connect(doc, op, index, id_map);
-    else if (k == "sch_add_power")        op_sch_add_power(doc, op, index, id_map);
-    else if (k == "sch_add_sheet")        op_sch_add_sheet(doc, op, index, id_map);
+    else if (k == "sch_add_bus")          op_sch_add_bus(doc, op, index, ids, id_map);
+    else if (k == "sch_add_bus_entry")    op_sch_add_bus_entry(doc, op, index, ids, id_map);
+    else if (k == "sch_add_graphic")      op_sch_add_graphic(doc, op, index, ids, id_map);
+    else if (k == "sch_add_junction")     op_sch_add_junction(doc, op, index, ids, id_map);
+    else if (k == "sch_add_label")        op_sch_add_label(doc, op, index, ids, id_map);
+    else if (k == "sch_add_no_connect")   op_sch_add_no_connect(doc, op, index, ids, id_map);
+    else if (k == "sch_add_power")        op_sch_add_power(doc, op, index, ids, id_map);
+    else if (k == "sch_add_sheet")        op_sch_add_sheet(doc, op, index, ids, id_map);
     else if (k == "sch_add_sheet_pin")    op_sch_add_sheet_pin(doc, op, index, id_map);
-    else if (k == "sch_add_sheet_symbol") op_sch_add_sheet_symbol(doc, op, index, id_map);
-    else if (k == "sch_add_symbol")       op_sch_add_symbol(doc, op, index, id_map, warnings);
-    else if (k == "sch_add_text")         op_sch_add_text(doc, op, index, id_map);
-    else if (k == "sch_add_wire")         op_sch_add_wire(doc, op, index, id_map);
+    else if (k == "sch_add_sheet_symbol") op_sch_add_sheet_symbol(doc, op, index, ids, id_map);
+    else if (k == "sch_add_symbol")       op_sch_add_symbol(doc, op, index, ids, id_map, warnings);
+    else if (k == "sch_add_text")         op_sch_add_text(doc, op, index, ids, id_map);
+    else if (k == "sch_add_wire")         op_sch_add_wire(doc, op, index, ids, id_map);
     else if (k == "sch_annotate")         op_sch_annotate(doc, op, index);
-    else if (k == "sch_connect")          op_sch_connect(doc, op, index, id_map, warnings);
+    else if (k == "sch_connect")          op_sch_connect(doc, op, index, ids, id_map, warnings);
     else if (k == "sch_delete_bus")       op_sch_delete_bus(doc, op, index, id_map);
     else if (k == "sch_delete_bus_entry") op_sch_delete_bus_entry(doc, op, index, id_map);
     else if (k == "sch_delete_graphic")   op_sch_delete_graphic(doc, op, index, id_map);
@@ -2469,6 +2464,47 @@ void apply_one(json& doc, const json& op, int index, json& id_map, json& warning
                        {"suggestions", suggest_ecad_ops(k, 5)}});
 }
 
+// Footprints the batch added, moved, turned or flipped, by id.
+std::set<std::string> placed_footprints(const json& before, const json& after) {
+    std::map<std::string, const json*> old;
+    if (before.contains("footprints") && before["footprints"].is_array())
+        for (const auto& fp : before["footprints"]) old[fp.value("id", std::string())] = &fp;
+    std::set<std::string> out;
+    if (!after.contains("footprints") || !after["footprints"].is_array()) return out;
+    for (const auto& fp : after["footprints"]) {
+        const std::string id = fp.value("id", std::string());
+        auto it = old.find(id);
+        if (it == old.end()) {
+            out.insert(id);
+            continue;
+        }
+        for (const char* k : {"pos", "angle", "side"})
+            if (fp.value(k, json()) != it->second->value(k, json())) {
+                out.insert(id);
+                break;
+            }
+    }
+    return out;
+}
+
+// A warning per courtyard overlap the batch created: a part placed on another one can
+// never be routed legally, so the agent learns it while the move is fresh.
+void warn_new_overlaps(const json& before, const json& after, json& warnings) {
+    const std::set<std::string> moved = placed_footprints(before, after);
+    if (moved.empty()) return;
+    std::set<std::pair<std::string, std::string>> had;
+    for (const auto& o : courtyard_overlaps(before, &moved)) had.insert({o.id_a, o.id_b});
+    for (const auto& o : courtyard_overlaps(after, &moved)) {
+        if (had.count({o.id_a, o.id_b})) continue;
+        const bool a_moved = moved.count(o.id_a) > 0;
+        const std::string& mover = a_moved ? o.ref_a : o.ref_b;
+        const std::string& other = a_moved ? o.ref_b : o.ref_a;
+        warnings.push_back("footprint " + mover + " now overlaps " + other + " (" + o.layer +
+                           " courtyards intersect): move one of them apart; a placement "
+                           "overlap can never be routed or fabricated");
+    }
+}
+
 std::string join_errs(const std::vector<std::string>& errs, size_t n) {
     std::string out;
     for (size_t i = 0; i < errs.size() && i < n; ++i) {
@@ -2489,12 +2525,13 @@ json apply_ops(const json& doc, const json& ops) {
                       {{"index", -1}, {"reason", "unknown doc kind"}});
 
     json working = doc;  // deep copy
+    schema::IdAllocator ids(working);
     json id_map = json::object();
     json warnings = json::array();
 
     int index = 0;
     for (const json& op : ops) {
-        apply_one(working, op, index, id_map, warnings);
+        apply_one(working, op, index, ids, id_map, warnings);
         ++index;
     }
 
@@ -2506,7 +2543,12 @@ json apply_ops(const json& doc, const json& ops) {
                       {{"index", -1}, {"reason", errs.empty() ? "invalid document" : errs[0]},
                        {"all_errors", all}});
     }
-    return json{{"id_map", id_map}, {"warnings", warnings}, {"doc", working}};
+    if (schema::is_board(working)) warn_new_overlaps(doc, working, warnings);
+    json result;
+    result["id_map"] = std::move(id_map);
+    result["warnings"] = std::move(warnings);
+    result["doc"] = std::move(working);
+    return result;
 }
 
 }  // namespace chudware::ecad

@@ -49,6 +49,8 @@ _DECAP_MAX_RADIUS_MM = 5.0      # acceptance radius used by tests / report
 _SPIRAL_STEP_MM = 0.5
 _SPIRAL_MAX_RINGS = 80
 _CLEARANCE_PAD_MM = 0.15        # extra gap beyond courtyard AABB
+_DENSE_FILL = 0.6               # courtyard share of a board side that warns as too dense
+_EDGE_CLEARANCE_MM = 0.3        # pad copper to board edge when the rules set none
 _GRID_PITCH = 12.7              # matches sync.py baseline for comparison helpers
 _GRID_COLS = 8
 
@@ -107,26 +109,111 @@ def _fp_extent_local(fp: dict) -> tuple[float, float, float, float]:
         elif gtype == "poly" and g.get("points"):
             for p in g["points"]:
                 xs.append(float(p[0])); ys.append(float(p[1]))
-    if not xs:
-        for pad in fp.get("pads", []) or []:
-            px, py = float(pad["pos"][0]), float(pad["pos"][1])
-            hx, hy = schema.pad_local_half(pad)
-            xs.extend([px - hx, px + hx])
-            ys.extend([py - hy, py + hy])
+    # the pads too: a courtyard drawn smaller than the copper must not let pads touch
+    pads = _pad_extent_local(fp)
+    if pads is not None:
+        xs.extend([pads[0], pads[2]])
+        ys.extend([pads[1], pads[3]])
     if not xs:
         return (-1.0, -1.0, 1.0, 1.0)
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+def _pad_extent_local(fp: dict) -> tuple[float, float, float, float] | None:
+    """Local-frame AABB of the footprint's pad copper, or None without pads."""
+    xs: list[float] = []
+    ys: list[float] = []
+    for pad in fp.get("pads", []) or []:
+        pos = pad.get("pos")
+        if not pos or len(pos) < 2:
+            continue
+        px, py = float(pos[0]), float(pos[1])
+        hx, hy = schema.pad_local_half(pad)
+        xs.extend([px - hx, px + hx])
+        ys.extend([py - hy, py + hy])
+    if not xs:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _to_board_box(fp: dict, local: tuple[float, float, float, float], grow: float
+                  ) -> tuple[float, float, float, float]:
+    """A local box turned and mirrored as the part sits, relative to its position, grown."""
+    xmin, ymin, xmax, ymax = local
+    mirror = "y" if fp.get("side") == "bottom" else "none"
+    angle = float(fp.get("angle") or 0.0)
+    pts = [schema.local_to_world((x, y), (0.0, 0.0), angle, mirror)
+           for x, y in ((xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax))]
+    xs = [q[0] for q in pts]
+    ys = [q[1] for q in pts]
+    return (min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow)
+
+
+def _fp_box_rel(fp: dict) -> tuple[float, float, float, float]:
+    """Board-frame box of the courtyard and pads relative to the footprint position, turned
+    and mirrored as the part sits, grown by the placement clearance."""
+    return _to_board_box(fp, _fp_extent_local(fp), _CLEARANCE_PAD_MM)
+
+
+def _pad_box_rel(fp: dict) -> tuple[float, float, float, float] | None:
+    """Board-frame box of the pad copper relative to the footprint position."""
+    pads = _pad_extent_local(fp)
+    return None if pads is None else _to_board_box(fp, pads, 0.0)
+
+
+def _edge_clearance(board: dict) -> float:
+    rules = board.get("rules") or {}
+    try:
+        return max(0.0, float(rules.get("edge_clearance", _EDGE_CLEARANCE_MM)))
+    except (TypeError, ValueError):
+        return _EDGE_CLEARANCE_MM
+
+
+def _fits(fp_boxes: tuple, x: float, y: float, bbox: tuple[float, float, float, float],
+          edge: float, overhang: bool) -> bool:
+    """Whether the part at (x, y) is on the board: its pad copper the edge clearance inside
+    the edge and, unless it is an edge connector, its courtyard inside too."""
+    rel, pad_rel = fp_boxes
+    xmin, ymin, xmax, ymax = bbox
+    if pad_rel is not None:
+        q = _box_at(pad_rel, x, y)
+        if q[0] < xmin + edge or q[1] < ymin + edge or q[2] > xmax - edge or q[3] > ymax - edge:
+            return False
+    if overhang:
+        if pad_rel is not None:
+            return True
+        b = _box_at(rel, x, y)
+        mx, my = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+        return xmin <= mx <= xmax and ymin <= my <= ymax
+    b = _box_at(rel, x, y)
+    return xmin <= b[0] and b[2] <= xmax and ymin <= b[1] and b[3] <= ymax
+
+
 def _fp_half_size(fp: dict) -> tuple[float, float]:
-    xmin, ymin, xmax, ymax = _fp_extent_local(fp)
-    return ((xmax - xmin) / 2.0 + _CLEARANCE_PAD_MM,
-            (ymax - ymin) / 2.0 + _CLEARANCE_PAD_MM)
+    x0, y0, x1, y1 = _fp_box_rel(fp)
+    return ((x1 - x0) / 2.0, (y1 - y0) / 2.0)
 
 
-def _aabb_overlap(ax: float, ay: float, ahx: float, ahy: float,
-                  bx: float, by: float, bhx: float, bhy: float) -> bool:
-    return (abs(ax - bx) < (ahx + bhx)) and (abs(ay - by) < (ahy + bhy))
+def _fp_sides(fp: dict) -> frozenset:
+    """Board sides the part occupies: its own, or both for a through-hole part or a hole."""
+    side = "bottom" if fp.get("side") == "bottom" else "top"
+    if _is_mounting_hole(fp):
+        return frozenset(("top", "bottom"))
+    for pad in fp.get("pads") or []:
+        layers = [str(x) for x in (pad.get("layers") or [])]
+        if pad.get("drill") or "*.Cu" in layers or ("F.Cu" in layers and "B.Cu" in layers):
+            return frozenset(("top", "bottom"))
+    return frozenset((side,))
+
+
+def _box_at(rel: tuple[float, float, float, float], x: float, y: float
+            ) -> tuple[float, float, float, float]:
+    return (x + rel[0], y + rel[1], x + rel[2], y + rel[3])
+
+
+def _boxes_overlap(a: tuple[float, float, float, float],
+                   b: tuple[float, float, float, float]) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
 def _ratsnest_len_mm(board: dict) -> float:
@@ -363,12 +450,13 @@ def _set_pos(fp: dict, xy: list[float]) -> None:
 
 def _spiral_candidates(cx: float, cy: float, seed: int, key: str,
                        step: float = _SPIRAL_STEP_MM,
-                       rings: int = _SPIRAL_MAX_RINGS):
+                       rings: int = _SPIRAL_MAX_RINGS, first_ring: int = 1):
     """Yield candidate positions in a deterministic spiral around (cx, cy)."""
-    yield (cx, cy)
+    if first_ring <= 1:
+        yield (cx, cy)
     # Phase offset from seed+key so different parts don't all try the same ray first.
     phase = ((_stable_hash(seed, key) & 0xFFFF) / 0xFFFF) * 2.0 * math.pi
-    for ring in range(1, rings + 1):
+    for ring in range(max(1, first_ring), rings + 1):
         r = ring * step
         n = max(6, int(round(2.0 * math.pi * ring)))
         for k in range(n):
@@ -376,36 +464,45 @@ def _spiral_candidates(cx: float, cy: float, seed: int, key: str,
             yield (cx + r * math.cos(ang), cy + r * math.sin(ang))
 
 
-def _collides(xy: tuple[float, float], hx: float, hy: float,
-              placed: list[tuple[float, float, float, float]]) -> bool:
-    x, y = xy
-    for px, py, phx, phy in placed:
-        if _aabb_overlap(x, y, hx, hy, px, py, phx, phy):
+def _collides(box: tuple[float, float, float, float], sides: frozenset,
+              placed: list[tuple[tuple[float, float, float, float], frozenset]]) -> bool:
+    for other, other_sides in placed:
+        if sides & other_sides and _boxes_overlap(box, other):
             return True
     return False
 
 
-def _find_free(cx: float, cy: float, hx: float, hy: float,
-               placed: list[tuple[float, float, float, float]],
+def _find_free(cx: float, cy: float, rel: tuple[float, float, float, float],
+               sides: frozenset,
+               placed: list[tuple[tuple[float, float, float, float], frozenset]],
                seed: int, key: str,
                bbox: tuple[float, float, float, float] | None = None,
-               prefer_inside: bool = True) -> tuple[float, float]:
+               prefer_inside: bool = True, overhang: bool = False,
+               pad_rel: tuple[float, float, float, float] | None = None,
+               edge: float = 0.0) -> tuple[float, float]:
+    """The free position nearest (cx, cy) on a spiral: inside the board when there is room,
+    else the nearest free one outside it. Never a spot where the part lands on another.
+    With `overhang` (an edge connector) the part may hang over the edge up to its middle."""
     xmin, ymin, xmax, ymax = bbox if bbox else (-1e9, -1e9, 1e9, 1e9)
     best_outside: tuple[float, float] | None = None
-    for (x, y) in _spiral_candidates(cx, cy, seed, key):
-        if _collides((x, y), hx, hy, placed):
-            continue
-        inside = (xmin + hx <= x <= xmax - hx) and (ymin + hy <= y <= ymax - hy)
-        if prefer_inside and not inside:
-            if best_outside is None:
-                best_outside = (x, y)
-            continue
-        return (x, y)
-    if best_outside is not None:
-        return best_outside
-    # Last resort: push far along +x by part index hash (still deterministic).
-    off = 5.0 + (_stable_hash(seed, key) & 0xFF) * 0.1
-    return (cx + off, cy)
+    # search out to the far side of the board, then past it until a free spot turns up
+    span = max(xmax - xmin, ymax - ymin) if bbox else 0.0
+    rings = max(_SPIRAL_MAX_RINGS, int(math.ceil(2.0 * span / _SPIRAL_STEP_MM)) + 4)
+    first = 1
+    while True:
+        for (x, y) in _spiral_candidates(cx, cy, seed, key, rings=rings, first_ring=first):
+            box = _box_at(rel, x, y)
+            if _collides(box, sides, placed):
+                continue
+            inside = _fits((rel, pad_rel), x, y, (xmin, ymin, xmax, ymax), edge, overhang)
+            if prefer_inside and not inside:
+                if best_outside is None:
+                    best_outside = (x, y)
+                continue
+            return (x, y)
+        if best_outside is not None:
+            return best_outside
+        first, rings = rings + 1, rings * 2
 
 
 def _edge_slot(bbox: tuple[float, float, float, float], index: int, n_edge: int,
@@ -440,20 +537,16 @@ def _edge_slot(bbox: tuple[float, float, float, float], index: int, n_edge: int,
 
 
 def _count_courtyard_overlaps(board: dict) -> int:
-    """AABB courtyard overlap count (fast local check; DFM is used in tests)."""
+    """Courtyard box overlap count on a shared side (fast local check; DFM is used in tests)."""
     fps = board.get("footprints") or []
-    boxes: list[tuple[float, float, float, float, str]] = []
+    boxes = []
     for fp in fps:
         pos = fp.get("pos") or [0.0, 0.0]
-        hx, hy = _fp_half_size(fp)
-        boxes.append((float(pos[0]), float(pos[1]), hx, hy,
-                      str(fp.get("id") or fp.get("ref") or "")))
+        boxes.append((_box_at(_fp_box_rel(fp), float(pos[0]), float(pos[1])), _fp_sides(fp)))
     n = 0
     for i in range(len(boxes)):
-        ax, ay, ahx, ahy, _ = boxes[i]
         for j in range(i + 1, len(boxes)):
-            bx, by, bhx, bhy, _ = boxes[j]
-            if _aabb_overlap(ax, ay, ahx, ahy, bx, by, bhx, bhy):
+            if boxes[i][1] & boxes[j][1] and _boxes_overlap(boxes[i][0], boxes[j][0]):
                 n += 1
     return n
 
@@ -564,6 +657,8 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
 
     holes.sort(key=_ref_key)
     connectors.sort(key=_ref_key)
+    connector_ids = {id(fp) for fp in connectors}
+    edge_clear = _edge_clearance(work)
     ics.sort(key=_ref_key)
     decaps.sort(key=_ref_key)
     others.sort(key=_ref_key)
@@ -574,20 +669,28 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
     cluster_ids = _cluster_order(movable, seed) if movable else []
     cluster_rank = {k: i for i, k in enumerate(cluster_ids)}
 
-    placed_boxes: list[tuple[float, float, float, float]] = []  # x,y,hx,hy
+    placed_boxes: list[tuple[tuple[float, float, float, float], frozenset]] = []
     placed_keys: set[str] = set()
     decap_targets: dict[str, tuple[float, float]] = {}  # cap key -> target pad world
 
     def _seat(fp: dict, xy: tuple[float, float], *, force: bool = False) -> None:
         key = id_of[id(fp)]
-        hx, hy = _fp_half_size(fp)
+        rel = _fp_box_rel(fp)
+        sides = _fp_sides(fp)
         if force:
             x, y = xy
         else:
-            x, y = _find_free(xy[0], xy[1], hx, hy, placed_boxes, seed, key, bbox)
+            x, y = _find_free(xy[0], xy[1], rel, sides, placed_boxes, seed, key, bbox,
+                              overhang=id(fp) in connector_ids, pad_rel=_pad_box_rel(fp),
+                              edge=edge_clear)
         _set_pos(fp, [x, y])
-        placed_boxes.append((x, y, hx, hy))
+        placed_boxes.append((_box_at(rel, x, y), sides))
         placed_keys.add(key)
+
+    def _centred(fp: dict, xy: tuple[float, float]) -> tuple[float, float]:
+        """The position that puts the part's box centre at xy."""
+        x0, y0, x1, y1 = _fp_box_rel(fp)
+        return (xy[0] - (x0 + x1) / 2.0, xy[1] - (y0 + y1) / 2.0)
 
     # 1) Locked / hinted first — honour exact position (force seat).
     for fp in locked_fps:
@@ -606,7 +709,8 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
     for i, fp in enumerate(holes):
         hx, hy = _fp_half_size(fp)
         x, y = spots[i] if i < len(spots) else (cx, cy)
-        _seat(fp, (min(max(x, xmin + hx), xmax - hx), min(max(y, ymin + hy), ymax - hy)))
+        _seat(fp, _centred(fp, (min(max(x, xmin + hx), xmax - hx),
+                                min(max(y, ymin + hy), ymax - hy))))
 
     # 2) ICs near centre, ordered by cluster rank then ref.
     ics_ordered = sorted(ics, key=lambda f: (
@@ -681,9 +785,11 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
         target = _edge_slot(bbox, i, n_edge, hx, hy, seed)
         # Soft-force: try free near the edge first; if spiral drifts inside, snap
         # back to the closest edge of the bbox after seating.
-        _seat(fp, target)
+        _seat(fp, _centred(fp, target))
+        rel = _fp_box_rel(fp)
         pos = fp.get("pos") or [target[0], target[1]]
-        x, y = float(pos[0]), float(pos[1])
+        x = float(pos[0]) + (rel[0] + rel[2]) / 2.0
+        y = float(pos[1]) + (rel[1] + rel[3]) / 2.0
         # Snap to nearest edge if collision resolution pushed the part inland.
         d_left, d_right = abs(x - xmin), abs(x - xmax)
         d_bot, d_top = abs(y - ymin), abs(y - ymax)
@@ -704,7 +810,7 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
             if placed_boxes:
                 placed_boxes.pop()
             placed_keys.discard(id_of[id(fp)])
-            _seat(fp, snap, force=False)
+            _seat(fp, _centred(fp, snap), force=False)
 
     # 5) Remaining passives / other — near best already-placed neighbour by net weight.
     others_ordered = sorted(others, key=lambda f: (
@@ -760,6 +866,24 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
     # Report metrics.
     rn_len = _ratsnest_len_mm(work)
     overlaps = _dfm_courtyard_overlaps(work)
+    # parts the board had no room for, seated clear of the others but past its edge
+    off_board = []
+    loose = (xmin - 1e-6, ymin - 1e-6, xmax + 1e-6, ymax + 1e-6)
+    locked_ids = {id(f) for f in locked_fps}
+    for fp in fps:
+        if id(fp) in locked_ids:
+            continue  # a part held in place is where the user put it
+        pos = fp.get("pos") or [0.0, 0.0]
+        if not _fits((_fp_box_rel(fp), _pad_box_rel(fp)), float(pos[0]), float(pos[1]), loose,
+                     edge_clear, id(fp) in connector_ids):
+            off_board.append(str(fp.get("ref") or fp.get("id") or ""))
+    # share of each side the parts' courtyards cover: past ~60% placement and routing jam
+    area = max((xmax - xmin) * (ymax - ymin), 1e-9)
+    fill = {"top": 0.0, "bottom": 0.0}
+    for fp in fps:
+        x0, y0, x1, y1 = _fp_box_rel(fp)
+        for side in _fp_sides(fp):
+            fill[side] += (x1 - x0) * (y1 - y0) / area
 
     # Decap proximity stats (for report / debugging).
     decap_ok = 0
@@ -785,6 +909,8 @@ def place_board(doc: dict, opts: dict | None = None) -> dict:
         "ratsnest_len_mm": float(rn_len),
         "moved": int(moved),
         "overlaps": int(overlaps),
+        "off_board": sorted(off_board),
+        "fill": {k: round(v, 3) for k, v in fill.items()},
         "n_footprints": int(n_fp),
         "n_ics": len(ics),
         "n_decaps": len(decaps),
@@ -835,6 +961,26 @@ def grid_place_board(doc: dict, opts: dict | None = None) -> dict:
     }
 
 
+def too_dense(report: dict) -> bool:
+    """Whether a placement report says the board is too small for its parts."""
+    return bool(report.get("off_board")) or any(
+        v > _DENSE_FILL for v in (report.get("fill") or {}).values())
+
+
+def room_warnings(report: dict, who: str) -> list[str]:
+    """Warnings for a board too small for its parts: a crowded side, parts left off it."""
+    out: list[str] = []
+    dense = {k: v for k, v in (report.get("fill") or {}).items() if v > _DENSE_FILL}
+    if dense:
+        out.append(f"{who}: the parts' courtyards cover " + ", ".join(
+            f"{round(v * 100)}% of the {k}" for k, v in sorted(dense.items()))
+            + " of the board; above ~60% routing jams: enlarge the outline")
+    if report.get("off_board"):
+        out.append(f"{who}: no room on the board for " + ", ".join(report["off_board"])
+                   + ": they sit past the board edge; enlarge the outline before routing")
+    return out
+
+
 def autoplace(session: Any, opts: dict | None = None) -> dict:
     """Run :func:`place_board` on ``session.doc`` and write back via ``session.swap_doc``.
 
@@ -861,6 +1007,7 @@ def autoplace(session: Any, opts: dict | None = None) -> dict:
         f"footprints; ratsnest={report.get('ratsnest_len_mm', 0):.2f} mm; "
         f"overlaps={report.get('overlaps', 0)}"
     ]
+    warnings += room_warnings(report, "autoplace")
     resp = esess.swap_doc(session, placed, base_revision=base_rev, warnings=warnings)
     # Surface the placer report alongside the ops-response.
     resp = dict(resp)

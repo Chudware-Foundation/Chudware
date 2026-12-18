@@ -637,6 +637,33 @@ TEST_CASE("eval_feature_overlap: a cut that fully engulfs an earlier boss report
                   << ov.at("dead_features").dump());
 }
 
+// Ordinary unions and cuts overlap their tools by design; only a pair where one tool lies
+// wholly inside the other carries a `concern` (add_features shows only those).
+TEST_CASE("eval_feature_overlap: concern marks only tools that make another feature moot") {
+    Built b = build("OverlapConcern", json::array({
+        box("Link", 40, 10, 10, {0, 0, 0}),
+        cyl("Knuckle", 6, 10, {40, 0, 5}, json{{"axis", {0, 1, 0}}}),   // boss across the end
+        cyl("Bore", 1.5, 10, {40, 0, 5}, json{{"axis", {0, 1, 0}}, {"mode", "cut"}}),
+        box("Slot", 10, 4, 20, {35, 3, -5}, json{{"mode", "cut"}}),
+        box("Nub", 2, 2, 2, {10, 4, 10}),                                // boss on the top
+        box("Pocket", 4, 4, 4, {9, 3, 9}, json{{"mode", "cut"}}),        // takes all of Nub
+    }));
+    const std::string nub = fid(b, 4), pocket = fid(b, 5);
+    const json ov = doc_eval_feature_overlap(b.id);
+    INFO(ov.dump(2));
+    std::size_t concerns = 0;
+    for (const json& p : ov.at("pairs")) {
+        if (!p.contains("concern")) continue;
+        ++concerns;
+        CHECK(p.at("a") == nub);
+        CHECK(p.at("b") == pocket);
+        CHECK(p.at("concern") == "boss_removed");
+    }
+    CHECK(concerns == 1);
+    CHECK(ov.at("pairs").size() > 3);  // the ordinary overlaps are still listed
+    chudware::doc::doc_close(b.id);
+}
+
 // (3) Two overlapping hole cuts (drilled into the same base) -> a cut_overlap pair between
 // the two cut tool cylinders. Cyl1 axis at (20,30), Cyl2 axis at (25,30), both r=5 (centre
 // distance 5 < 2r=10 -> the two r=5 circles overlap) and height 30 (taller than the 20mm
@@ -825,12 +852,19 @@ TEST_CASE("eval_interference: threshold classifies every pair without inventing 
     CHECK(classified.at("pair_failures").empty());
     CHECK(classified.at("geometry_failures").empty());
     REQUIRE(classified.at("clearances").size() == 3);
-    for (const auto& pair : classified.at("clearances")) {
-        CHECK(pair.at("distance_status") == "lower_bound");
-        CHECK(pair.at("distance_lower_bound_mm").get<double>() >= 0);
+    for (const auto& pair : classified.at("clearances"))
         CHECK_FALSE(pair.contains("distance"));
+    // Overlapping boxes bound the close pair's gap by 0 mm, which says nothing: it is
+    // reported unmeasured, never as a "0 mm" lower bound. Far pairs keep a real bound.
+    const json& close = classified.at("clearances")[0];
+    CHECK(close.at("distance_status") == "not_measured");
+    CHECK_FALSE(close.contains("distance_lower_bound_mm"));
+    for (std::size_t k = 1; k < 3; ++k) {
+        const json& apart = classified.at("clearances")[k];
+        CHECK(apart.at("distance_status") == "lower_bound");
+        CHECK(apart.at("distance_lower_bound_mm").get<double>() > 50.0);
     }
-    CHECK(classified.at("clearances")[0].at("distance_lower_bound_mm") == 0.0);
+    CHECK(classified.at("summary").get<std::string>().find("see warnings") == std::string::npos);
 
     // Omitted mode and explicit exact both retain all minimum distances.
     const json exact = doc_eval_interference(b.id);
@@ -1240,7 +1274,7 @@ TEST_CASE("cached assembly activation does not hide a deleted descendant source"
     const json activated = doc_activate(reopened);
     REQUIRE(activated["rebuild"]["components"].size() == 1);
     CHECK(activated["rebuild"]["components"][0]["ok"] == false);
-    CHECK(activated["rebuild"]["converged"] == false);
+    CHECK(activated["rebuild"]["complete"] == false);
     CHECK(activated["tess"]["bodies"].empty());
     doc_close(reopened);
     doc_close(source.id);
@@ -1765,6 +1799,26 @@ TEST_CASE("eval_feature_attachment: floating, overhanging and edge-touching feat
 // A post set INTO a plate, flush with its far side, has no seated foot: both its ends are free
 // and only the buried half of its side wall is backed. It is held all round. A post that the
 // plate's rim only half surrounds is not.
+// A foot that straddles its support is a head or span, the shape asked for: a cap wider
+// than the shaft end it sits flush on or is sunk into, a pad centred over a narrower bar, a
+// knuckle across a link end longer than the link is wide. One-sided overhangs (the rim post
+// and rib cases) stay flagged.
+TEST_CASE("eval_feature_attachment: heads and knuckles wider than their support do not overhang") {
+    const Built b = build("attach_heads", json::array({
+        box("Shaft", 40, 8, 8, {0, -4, -4}),
+        cyl("Cap", 6, 10, {40, 0, 0}, json{{"axis", {1, 0, 0}}}),        // flush on the end
+        cyl("Knob", 6, 10, {-9, 0, 0}, json{{"axis", {1, 0, 0}}}),       // 1 mm into the end
+        box("Pad", 14, 14, 2, {13, -7, 4}),                               // centred on the top
+        box("Link", 40, 8, 8, {0, 30, -4}),
+        cyl("Knuckle", 4, 12, {40, 28, 0}, json{{"axis", {0, 1, 0}}}),   // across its end
+    }));
+    const json res = chudware::doc::doc_eval_feature_attachment(b.id);
+    INFO(res.dump(2));
+    CHECK(res.at("ok") == true);
+    CHECK(res.at("features").empty());
+    chudware::doc::doc_close(b.id);
+}
+
 TEST_CASE("eval_feature_attachment: a post sunk through a plate is attached") {
     const Built b = build("attach_sunk", json::array({
         box("Plate", 40, 40, 2.5, {0, 0, 0}),

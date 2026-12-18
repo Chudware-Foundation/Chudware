@@ -18,6 +18,7 @@
 #ifdef _WIN32
 
 #include "ipc_transport.h"
+#include "line_buffer.h"
 #include "ipc_windows_local.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -196,14 +197,13 @@ bool IpcConn::readLine(std::string& line, int timeoutMs) {
         const size_t nl = readBuf_.find('\n', scanFrom);
         if ((nl != std::string::npos && nl > kMaxLine) ||
             (nl == std::string::npos && readBuf_.size() > kMaxLine)) {
-            readBuf_.clear();
+            clearLineBuffer(readBuf_);
             shutdown();
             return false;
         }
         scanFrom = readBuf_.size();
         if (nl != std::string::npos) {
-            line.assign(readBuf_.data(), nl);
-            readBuf_.erase(0, nl + 1);
+            takeLine(readBuf_, nl, line);
             return true;
         }
         if (eof_) return false;

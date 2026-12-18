@@ -47,6 +47,10 @@ double mesh_area(const ThicknessMesh& mesh);
 // through both ends: exact for planes, second-order for curved faces.
 ThicknessMesh refine_mesh(const ThicknessMesh& mesh, double spacing);
 
+// Choose a spacing within the wall study's sample budget (<= 0 requests auto).
+// Trial subdivisions only count vertices. The returned spacing describes the final mesh.
+ThicknessMesh refine_to_budget(ThicknessMesh base, double requested, double& spacing);
+
 // Area attributed to each vertex: one third of every incident triangle.
 std::vector<double> vertex_areas(const ThicknessMesh& mesh);
 
@@ -91,6 +95,15 @@ struct ThinRegion {
 // at least the refinement spacing so mesh edges link — the link also joins patches across
 // B-rep face seams, whose vertices are not shared). Sorted thinnest first.
 std::vector<ThinRegion> thin_regions(const ThicknessMesh& mesh,
+                                     const std::vector<float>& thickness,
+                                     const std::vector<double>& areas, double threshold,
+                                     double link_mm);
+
+// The display mesh can own the refined arrays after measurement. Pass the
+// arrays directly so a regional report doesn't require a duplicate mesh.
+std::vector<ThinRegion> thin_regions(const std::vector<float>& pos,
+                                     const std::vector<uint32_t>& idx,
+                                     const std::vector<uint32_t>& tri_group,
                                      const std::vector<float>& thickness,
                                      const std::vector<double>& areas, double threshold,
                                      double link_mm);

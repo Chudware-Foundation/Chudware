@@ -30,7 +30,12 @@ WHAT A NEW DRAWING CONTAINS (Make Drawing in the app, make_drawing for agents)
 EDITING
   - Sections: chain cutting plane with thick ends, viewing arrows and letters on the parent,
     hatched cut faces, "SECTION A-A" caption. Details: boundary circle + letter on the parent,
-    "DETAIL B  SCALE 2:1" caption.
+    "DETAIL B  SCALE 2:1" caption. A detail keeps the circles it wholly encloses, and a
+    section's cut-plane lines name the face they cut, so both dimension associatively.
+  - set_view(view_id, x, y, scale): x/y are the centre of the view's drawn geometry for every
+    view type; a rescale without x/y keeps the centre and keeps a fitting view on the sheet.
+  - make_drawing(model_items=false) leaves out automatic dimensions and hole notes
+    (hole_callouts=true keeps the notes).
   - arrange_drawing(doc_id, projection?, scale?, size?) re-lays a sheet (switch first/third
     angle, force a standard scale, change paper) and moves dimensions and cuts with their views.
   - Dimensions, tolerances (symmetric / deviation / limit / basic), GD&T frames, datums, surface
@@ -85,7 +90,7 @@ DRAWING — a controlled 2D manufacturing document for the CURRENT part or assem
 
 AUTHORING ORDER
 1. For a manufacturing release, read the ledger/specification and create a coverage plan: critical annotation rows need `{view_id, annotation_id, value, tolerance, source}`.
-2. `make_drawing` with `model_items:false` for shop drawings. Native model-items are envelope/circle hints, not a manufacturing dimension scheme.
+2. `make_drawing` with `model_items:false` for shop drawings (it also leaves out the automatic hole notes; `hole_callouts:true` keeps them). Native model-items are envelope/circle hints, not a manufacturing dimension scheme.
 3. Add the views that expose each feature, then semantic dimensions/callouts and controlled notes.
 4. `review_drawing` after the last mutation for pixels/layout. A requested draft may be exported without a release audit; label it as a draft, not certified.
 5. For release, `audit_drawing` against real requirements. Export as release only when `verdict:"release_ready"` and `missing_critical` is empty. Never invent requirements or use an empty spec.
@@ -107,9 +112,10 @@ STARTING SHEET
 
 VIEWS
 - `add_drawing_view` adds base/projected views and supports hidden-line visibility/orientation controls.
-- `set_view` moves/scales a view and can change hidden-line/orientation state.
+- `set_view` moves/scales a view and can change hidden-line/orientation state. `x`/`y` are the centre of the view's drawn geometry for every view type (base, section, detail); a rescale without `x`/`y` keeps that centre and keeps a view that fits on the sheet.
 - `add_section_view` supports centre-axis cuts plus explicit plane/offset/depth and multipoint cut lines; use sections for blind bores, threads, internal steps and weld details.
-- `add_detail_view` magnifies a local region. Load lower-frequency drawing siblings with `enable_tools(categories=["drawing"])`.
+- `add_detail_view` magnifies a local region; circles wholly inside it stay circles, so diameters and hole callouts work there as on the parent. Load lower-frequency drawing siblings with `enable_tools(categories=["drawing"])`.
+- Dimensions follow the model wherever they touch it: on base, section (including the cut-plane lines) and detail views. A note's or GD&T symbol's leader that points at a model line or circle moves with it.
 
 DIMENSIONS AND CALLOUTS
 - `add_dimension` places linear/aligned/radius/diameter/angular/centre/note annotations. Supply tolerance data at creation (`tol_type` plus the live schema's upper/lower values); do not ship nominal-only functional sizes and do not hide tolerances in detached prose.

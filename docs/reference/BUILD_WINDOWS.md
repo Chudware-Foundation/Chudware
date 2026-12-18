@@ -92,8 +92,10 @@ cmake --build --preset windows-occt
 ```
 
 The presets build without LTO: an MSVC LTCG relink of `libchudware.dll` takes ~9 minutes
-and each doc-level test exe ~6, versus 5-35 seconds without it. `release.yml` ships the
-same non-LTO build; `-DCHUDWARE_LTO=ON` remains available for local builds. An existing tree keeps its cached value until reconfigured with
+and each doc-level test exe ~6, versus 5-35 seconds without it. `release.yml`
+turns LTO on when it builds on the owner's machine and off on hosted runners (Microsoft
+Store tags and SignPath-signed releases). `-DCHUDWARE_LTO=ON` remains available for local
+builds. An existing tree keeps its cached value until reconfigured with
 `cmake --preset windows-occt`.
 
 The first configure downloads OCCT 7.9.3 (`core/cmake/ProvisionOCCT.cmake`) and the pinned
@@ -152,8 +154,9 @@ qualification of an installed release.
   layouts), and sets the DLL directory to the chosen file's folder so OCCT's DLLs resolve.
   Non-developer (release) builds load only the signed-manifest-verified `libchudware.dll`
   beside the exe.
-- **Worker fallback.** `AppState::tryStartWorker()` tries the managed worker first on every
-  desktop platform; if it cannot start, it falls back to the in-process
+- **Worker fallback.** On the in-process backend `AppState::tryStartWorker()` tries the
+  managed worker first on every desktop platform (the shared daemon serves worker calls
+  itself, so the GUI starts none there); if it cannot start, it falls back to the in-process
   `cpp_core().ensureLoaded()` engine, whether or not a managed runtime is installed. CI's
   Windows GUI smoke forces that path (`CHUDWARE_WORKER_BIN` pointed at a missing file,
   `CHUDWARE_ENGINE_DAEMON=0`, `CHUDWARE_LIBCHUDWARE` = the job's
@@ -184,9 +187,16 @@ qualification of an installed release.
 - **Text encoding.** Python's Windows default text encoding is the ANSI code page
   (cp1252), not UTF-8. Service code must pass `encoding="utf-8"` to `open()`,
   `Path.read_text()` and `Path.write_text()`; a role card with one non-cp1252 byte
-  otherwise fails every agent turn with `UnicodeDecodeError: 'charmap' codec`. The host
+  otherwise fails every agent turn with `UnicodeDecodeError: 'charmap' codec`. Output of
+  outside programs takes `encoding="utf-8", errors="replace"`, not `text=True`: an MCP
+  server that another client starts has no UTF-8 mode. The host
   and hostd also start Python workers with `PYTHONUTF8=1`, so subprocess text pipes and
   the Python children those workers start use UTF-8 as well.
+- **Code page.** Every Chudware executable, tests included, embeds
+  `cmake/chudware.utf8.manifest`, which makes UTF-8 the process code page on Windows 10
+  1903 and later. UTF-8 strings therefore work in `fopen`, `std::ifstream`,
+  `std::filesystem::path`, `getenv` and Win32 `A` calls. `libchudware.dll` uses the code page
+  of the program that loads it, so load it only from a program that has the manifest.
 - **glad** lives at `extern/glad` (vendored, compiled directly into the target).
 
 ## 5. Python runtime and tests

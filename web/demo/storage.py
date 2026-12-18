@@ -38,90 +38,137 @@ OMP_PRUNABLE = ("cache", "logs", "debug")
 SCRATCH = ("tmp", "run")
 
 
-def _size(path: str) -> int:
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+# Every path below a workspace is reached one component at a time through directory
+# descriptors opened with O_NOFOLLOW. The visitor's container can write most of the tree,
+# and this runs with the host's authority over all workspaces: a symlink planted at or
+# above an internal directory must never redirect a size or, worse, a delete.
+Parts = tuple[str, ...]
+
+
+def _open(workspace: str, parts: Parts = ()) -> int | None:
+    """A descriptor for ``workspace/parts``, or None if any component is not a real directory."""
     try:
-        info = os.lstat(path)
+        fd = os.open(workspace, _DIR)
     except OSError:
-        return 0
-    return info.st_size if stat.S_ISREG(info.st_mode) else 0
+        return None
+    for part in parts:
+        try:
+            child = os.open(part, _DIR, dir_fd=fd)
+        except OSError:
+            child = None
+        os.close(fd)
+        if child is None:
+            return None
+        fd = child
+    return fd
 
 
-def _tree(path: str) -> int:
-    total = 0
-    for dirpath, _dirs, files in os.walk(path):
-        for name in files:
-            total += _size(os.path.join(dirpath, name))
-    return total
-
-
-def _children(path: str) -> list[str]:
+def _walk(workspace: str, parts: Parts):
+    """(directory parts, file name, lstat) of every regular file below ``workspace/parts``."""
+    fd = _open(workspace, parts)
+    if fd is None:
+        return
     try:
-        return sorted(e.name for e in os.scandir(path) if e.is_dir(follow_symlinks=False))
+        for dirpath, _dirs, files, dirfd in os.fwalk(".", dir_fd=fd):
+            sub = tuple(p for p in dirpath.split(os.sep) if p not in ("", "."))
+            for name in files:
+                try:
+                    info = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    yield parts + sub, name, info
+    finally:
+        os.close(fd)
+
+
+def _tree(workspace: str, parts: Parts) -> int:
+    return sum(info.st_size for _dir, _name, info in _walk(workspace, parts))
+
+
+def _children(workspace: str, parts: Parts) -> list[str]:
+    fd = _open(workspace, parts)
+    if fd is None:
+        return []
+    try:
+        with os.scandir(fd) as entries:
+            return sorted(e.name for e in entries if e.is_dir(follow_symlinks=False))
     except OSError:
         return []
+    finally:
+        os.close(fd)
 
 
-def internal_roots(workspace: str) -> dict[str, list[str]]:
-    """Internal directories of a workspace, by category (paths need not exist)."""
-    roots: dict[str, list[str]] = {"scratch": [], "cache": [], "agent": [], "spool": [], "turn": []}
-    actors = os.path.join(workspace, "actors")
-    for actor in _children(actors):
-        base = os.path.join(actors, actor)
-        roots["scratch"] += [os.path.join(base, name) for name in SCRATCH]
-        roots["cache"].append(os.path.join(base, "cache"))
-        roots["agent"].append(os.path.join(base, "home", ".omp"))
-        data = os.path.join(base, "data")
-        for owner in _children(data):
-            roots["spool"].append(os.path.join(data, owner, "sim_jobs"))
-            roots["turn"] += [os.path.join(data, owner, name)
-                              for name in _children(os.path.join(data, owner))
+def internal_roots(workspace: str) -> dict[str, list[Parts]]:
+    """Internal directories of a workspace, by category, as path parts below it.
+
+    They need not exist.
+    """
+    roots: dict[str, list[Parts]] = {"scratch": [], "cache": [], "agent": [], "spool": [],
+                                     "turn": []}
+    for actor in _children(workspace, ("actors",)):
+        base = ("actors", actor)
+        roots["scratch"] += [base + (name,) for name in SCRATCH]
+        roots["cache"].append(base + ("cache",))
+        roots["agent"].append(base + ("home", ".omp"))
+        data = base + ("data",)
+        for owner in _children(workspace, data):
+            roots["spool"].append(data + (owner, "sim_jobs"))
+            roots["turn"] += [data + (owner, name)
+                              for name in _children(workspace, data + (owner,))
                               if name.startswith("chudware-demo-")]
     return roots
 
 
 def measure(workspace: str) -> dict[str, object]:
     """``{"total": bytes, "user": bytes, "internal": bytes, "by_kind": {...}}``."""
-    total = sum(_tree(os.path.join(workspace, sub)) for sub in USER_MOUNTS)
-    by_kind = {kind: sum(_tree(p) for p in paths)
+    total = sum(_tree(workspace, (sub,)) for sub in USER_MOUNTS)
+    by_kind = {kind: sum(_tree(workspace, p) for p in paths)
                for kind, paths in internal_roots(workspace).items()}
     internal = sum(by_kind.values())
     return {"total": total, "user": max(0, total - internal), "internal": internal,
             "by_kind": by_kind}
 
 
-def _clear(path: str) -> None:
-    """Remove everything beneath ``path`` (kept itself); symlinks are never followed."""
-    for entry in _entries(path):
-        full = os.path.join(path, entry.name)
-        if entry.is_dir(follow_symlinks=False):
-            shutil.rmtree(full, ignore_errors=True)
-        else:
-            try:
-                os.unlink(full)
-            except OSError:
-                pass
-
-
-def _entries(path: str) -> list[os.DirEntry]:
+def _remove(workspace: str, parts: Parts, name: str, *, tree: bool = False) -> bool:
+    """Delete ``name`` inside ``workspace/parts``; a symlink is unlinked, never entered."""
+    fd = _open(workspace, parts)
+    if fd is None:
+        return False
     try:
-        return list(os.scandir(path))
+        if tree:
+            shutil.rmtree(name, dir_fd=fd)
+        else:
+            os.unlink(name, dir_fd=fd)
+        return True
     except OSError:
-        return []
+        return False
+    finally:
+        os.close(fd)
 
 
-def _files(path: str) -> list[tuple[float, int, str]]:
-    """(last use, size, path) of the regular files below ``path``."""
-    out = []
-    for dirpath, _dirs, files in os.walk(path):
-        for name in files:
-            full = os.path.join(dirpath, name)
-            try:
-                info = os.lstat(full)
-            except OSError:
-                continue
-            if stat.S_ISREG(info.st_mode):
-                out.append((max(info.st_atime, info.st_mtime), info.st_size, full))
-    return out
+def _clear(workspace: str, parts: Parts) -> None:
+    """Remove everything beneath ``workspace/parts`` (kept itself)."""
+    fd = _open(workspace, parts)
+    if fd is None:
+        return
+    try:
+        with os.scandir(fd) as entries:
+            found = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
+    except OSError:
+        found = []
+    finally:
+        os.close(fd)
+    for name, is_dir in found:
+        _remove(workspace, parts, name, tree=is_dir)
+
+
+def _files(workspace: str, parts: Parts) -> list[tuple[float, int, Parts, str]]:
+    """(last use, size, directory parts, name) of the regular files below ``workspace/parts``."""
+    return [(max(info.st_atime, info.st_mtime), info.st_size, where, name)
+            for where, name, info in _walk(workspace, parts)]
 
 
 def prune(workspace: str, budget: int, *, fresh: bool, now: float | None = None) -> dict[str, object]:
@@ -136,29 +183,26 @@ def prune(workspace: str, budget: int, *, fresh: bool, now: float | None = None)
     now = time.time() if now is None else now
     roots = internal_roots(workspace)
     if fresh:
-        for path in roots["scratch"]:
-            _clear(path)
-        for path in roots["turn"]:
-            shutil.rmtree(path, ignore_errors=True)
+        for parts in roots["scratch"]:
+            _clear(workspace, parts)
+        for parts in roots["turn"]:
+            _remove(workspace, parts[:-1], parts[-1], tree=True)
     usage = measure(workspace)
     excess = int(usage["internal"]) - budget * 3 // 4
     if excess > 0:
         candidates = []
-        for path in roots["cache"]:
-            candidates += _files(path)
-        for path in roots["agent"]:
+        for parts in roots["cache"]:
+            candidates += _files(workspace, parts)
+        for parts in roots["agent"]:
             for name in OMP_PRUNABLE:
-                candidates += _files(os.path.join(path, name))
-        for path in roots["scratch"]:
-            candidates += [c for c in _files(path) if now - c[0] >= TMP_MIN_AGE]
-        for _used, size, path in sorted(candidates):
+                candidates += _files(workspace, parts + (name,))
+        for parts in roots["scratch"]:
+            candidates += [c for c in _files(workspace, parts) if now - c[0] >= TMP_MIN_AGE]
+        for _used, size, where, name in sorted(candidates):
             if excess <= 0:
                 break
-            try:
-                os.unlink(path)
-            except OSError:
-                continue
-            excess -= size
+            if _remove(workspace, where, name):
+                excess -= size
         usage = measure(workspace)
     return usage
 

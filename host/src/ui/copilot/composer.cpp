@@ -25,6 +25,7 @@
 #include <climits>                        // INT_MAX saturation in activityCharsOf()
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>                        // std::exchange: one-shot model-picker request
 #include "core/jobs.h"
 #include "engine_backend.h"          // engine::daemonMode: role poll waits for bootstrap
 
@@ -360,6 +361,12 @@ bool drawChatInput(const char* id, std::vector<char>& buf, const char* placehold
         cb.completion = &composerSpellGhost();
         flags |= ImGuiInputTextFlags_CallbackCompletion;
     }
+    // ImGui sizes its working copy of an active field once, when the field is activated, but
+    // takes the capacity from this call every frame. A caller that grew `buf` meanwhile (an
+    // image pasted into a nearly full composer) would let the edit callback insert past the
+    // end of that copy, so grow the copy with it.
+    if (ImGuiInputTextState* live = ImGui::GetInputTextState(ImGui::GetID(id)))
+        if (live->TextA.Size < (int)buf.size() + 1) live->TextA.resize((int)buf.size() + 1);
     const bool edited = ImGui::InputTextMultiline(id, buf.data(), buf.size(),
         ImVec2(rightReserve > 0.0f ? -rightReserve : -1.0f, h),
         flags, chatInputEditCallback, &cb);
@@ -451,6 +458,9 @@ static bool startupComposerMetadataReady(const AppState& st) {
 // Composer pins are sent only for a manually selected model. Following assignments omits
 // them on ordinary online turns so the worker can resolve the configured chat role.
 // Use only the exact selected model's authoritative effort metadata.
+static bool s_openModelPicker = false;
+void requestModelPicker() { s_openModelPicker = true; }
+
 const char* reasoningEffortLabel(const std::string& id) {
     // Catalog values are wire ids ("xhigh"); the controls show words. Unknown ids show as sent.
     static const std::pair<const char*, const char*> kLabels[] = {
@@ -3564,7 +3574,8 @@ static void drawComposerToolbar(AppState& st, bool busy, bool embedded = false) 
         }
     }
     // Empty button: mark + name are painted into its rect so the icon sits inline with the text.
-    if (ImGui::Button("##model", ImVec2(modelW, segH))) ImGui::OpenPopup("##modeldropdown");
+    if (ImGui::Button("##model", ImVec2(modelW, segH)) || std::exchange(s_openModelPicker, false))
+        ImGui::OpenPopup("##modeldropdown");
     // Capture the model chip rect so the drop-up popup can anchor fixed above it.
     const ImVec2 modelBtnMin = ImGui::GetItemRectMin();
     const ImVec2 modelBtnMax = ImGui::GetItemRectMax();

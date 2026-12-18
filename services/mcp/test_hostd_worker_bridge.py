@@ -231,6 +231,9 @@ for raw in sys.stdin:
                                     "name": "drain-session-" + run_id,
                                     "internal": bool(params.get("_test_internal"))})
                                 target = result.get("doc_id")
+                                if params.get("_test_discard"):
+                                    result["discard"] = conn.call(
+                                        "doc_discard", {"doc_id": target})
                             job_result = None
                             if params.get("_test_job_doc"):
                                 from services.mcp.cad_common import _solve_sync_or_handoff
@@ -306,12 +309,15 @@ for raw in sys.stdin:
                 landed = "timeout"
             active.clear()
         active_path.unlink(missing_ok=True)
+        failure = ({"ok": False, "reason": params["fail_reason"], "stop_reason": "runtime_error"}
+                   if params.get("fail_reason") else {})
         send(sys.stdout.buffer, {"id": rid, "ok": True, "result": {
             "done": True,
             "control": landed,
             **turn_info,
             "finished": time.monotonic(),
             "events": [{"kind": "must_not_replay"}],
+            **failure,
         }})
         continue
     if method == "omp_login":
@@ -574,10 +580,10 @@ def test_live_runs_hold_touched_docs_after_tool_disconnect(
     outcomes = {}
     threads = []
     try:
+        gui.client_kind = "gui"
         for client in clients:
             client.connect()
         worker_daemon["pids"].append(_pid(observer))
-        gui.call("hello", {"client": "gui", "pid": os.getpid(), "proto": 1})
         existing = gui.call("doc_new", {"name": "gui-owned"})["doc_id"]
         edited = gui.call("doc_apply_ops", {"doc_id": existing, "ops": [{
             "op": "add_feature", "feature": {"type": "box", "name": "authored",
@@ -690,6 +696,37 @@ def test_live_runs_hold_touched_docs_after_tool_disconnect(
             thread.join(timeout=10)
         for client in clients:
             client.close()
+
+
+def test_run_discards_its_own_document(worker_daemon, monkeypatch):
+    """close_part(discard=True) inside an agent turn returned closed:false: the turn's own
+    run scope held the document it was discarding."""
+    monkeypatch.setenv("CHUDWARE_TEST_WORKER_MODE", "drain_tools")
+    monkeypatch.setenv("CHUDWARE_ENGINE_DAEMON", "1")
+    runner, observer = DaemonClient(), DaemonClient()
+    outcomes = {}
+    thread = None
+    try:
+        runner.connect()
+        observer.connect()
+        worker_daemon["pids"].append(_pid(observer))
+        thread = threading.Thread(target=lambda: outcomes.update(own=runner.call(
+            "agent_admin_turn", {"session_id": "own", "run_id": "own", "request": "work",
+                                 "_test_discard": True})), daemon=True)
+        thread.start()
+        before = worker_daemon["turn_dir"] / "tools-before-own.json"
+        _wait_for(before, timeout=60)
+        record = json.loads(before.read_text())
+        discard = record["result"]["discard"]
+        assert discard.get("discarded") is True and discard.get("detached") is False, record
+        ids = {row["doc_id"] for row in observer.call("doc_list")["docs"]}
+        assert record["doc_id"] not in ids
+    finally:
+        (worker_daemon["turn_dir"] / "tools-done-own").touch()
+        if thread:
+            thread.join(timeout=10)
+        runner.close()
+        observer.close()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="continuity requires Linux peer pidfds")
@@ -1791,3 +1828,179 @@ def test_a_turn_nobody_reattaches_to_is_stopped(worker_daemon, monkeypatch: pyte
     outcome = controller.call("agent_turn_attach", {"run_id": "orphan-1"})
     assert outcome["control"] == "cancel"
     controller.close()
+
+
+def _full_cgroup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fake cgroup whose limit is already committed: no room for another turn."""
+    root = tmp_path / "cgroup"
+    root.mkdir()
+    (root / "memory.max").write_text("1073741824\n")
+    (root / "memory.stat").write_text("anon 1073741824\nfile 0\nshmem 0\n")
+    monkeypatch.setenv("CHUDWARE_CGROUP_ROOT", str(root))
+    return root
+
+
+def test_turns_queue_for_memory_and_start_when_one_finishes(
+    worker_daemon, monkeypatch, tmp_path
+):
+    # 2026-12-17 demo: three chats and an FEA job in a 3.67 GB container; the kernel
+    # OOM-killed workers mid-turn. With no room left, a second turn now waits, says why,
+    # and starts once the running one ends; a lone turn is always admitted.
+    cgroup = _full_cgroup(tmp_path, monkeypatch)
+    first, second, controller = DaemonClient(), DaemonClient(), DaemonClient()
+    first.connect()
+    worker_daemon["pids"].append(_pid(first))
+    second.connect()
+    controller.connect()
+    outcomes: dict = {}
+    a = threading.Thread(target=_run_turn, args=(first, "chat-a", "mem-a", outcomes), daemon=True)
+    b = threading.Thread(target=_run_turn, args=(second, "chat-b", "mem-b", outcomes), daemon=True)
+    try:
+        a.start()
+        _wait_for(worker_daemon["turn_dir"] / "run-mem-a.json")
+        b.start()
+        time.sleep(1.0)
+        assert not (worker_daemon["turn_dir"] / "run-mem-b.json").exists()
+        assert b.is_alive()
+        notices = [e for e in _turn_events(second)
+                   if e.get("kind") == "status" and e.get("phase") == "notice"]
+        assert notices and "low on memory" in notices[0]["text"], _turn_events(second)
+        assert notices[0]["run_id"] == "mem-b"
+        assert "1 agent is already running" in notices[0]["text"]
+        assert _worker_count(worker_daemon["counter"]) == 1  # no worker spawned for it
+
+        # Memory freed elsewhere (a solve ended) admits it without waiting for chat-a.
+        (cgroup / "memory.stat").write_text("anon 0\nfile 0\nshmem 0\n")
+        _wait_for(worker_daemon["turn_dir"] / "run-mem-b.json", timeout=8.0)
+        assert a.is_alive()
+    finally:
+        for run_id in ("mem-a", "mem-b"):
+            controller.call("agent_cancel", {"run_id": run_id})
+        a.join(timeout=5.0)
+        b.join(timeout=10.0)
+        for client in (first, second, controller):
+            client.close()
+    assert outcomes["mem-a"]["control"] == "cancel"
+
+
+def test_a_queued_turn_starts_when_the_running_one_finishes(worker_daemon, monkeypatch, tmp_path):
+    _full_cgroup(tmp_path, monkeypatch)
+    first, second, controller = DaemonClient(), DaemonClient(), DaemonClient()
+    first.connect()
+    worker_daemon["pids"].append(_pid(first))
+    second.connect()
+    controller.connect()
+    outcomes: dict = {}
+    a = threading.Thread(target=_run_turn, args=(first, "chat-a", "q-a", outcomes), daemon=True)
+    b = threading.Thread(target=_run_turn, args=(second, "chat-b", "q-b", outcomes), daemon=True)
+    try:
+        a.start()
+        _wait_for(worker_daemon["turn_dir"] / "run-q-a.json")
+        b.start()
+        time.sleep(0.5)
+        assert not (worker_daemon["turn_dir"] / "run-q-b.json").exists()
+        assert controller.call("agent_cancel", {"run_id": "q-a"})["cancelled"]
+        a.join(timeout=5.0)
+        # Alone now, it is admitted even though the machine is still short of memory.
+        _wait_for(worker_daemon["turn_dir"] / "run-q-b.json", timeout=5.0)
+    finally:
+        for run_id in ("q-a", "q-b"):
+            controller.call("agent_cancel", {"run_id": run_id})
+        a.join(timeout=5.0)
+        b.join(timeout=5.0)
+        for client in (first, second, controller):
+            client.close()
+    assert outcomes["q-b"]["control"] == "cancel"
+
+
+def test_compaction_refuses_for_memory_instead_of_queueing(
+    worker_daemon, monkeypatch, tmp_path
+):
+    _full_cgroup(tmp_path, monkeypatch)
+    first, other, controller = DaemonClient(), DaemonClient(), DaemonClient()
+    first.connect()
+    worker_daemon["pids"].append(_pid(first))
+    other.connect()
+    controller.connect()
+    outcomes: dict = {}
+    a = threading.Thread(target=_run_turn, args=(first, "chat-a", "z-a", outcomes), daemon=True)
+    try:
+        a.start()
+        _wait_for(worker_daemon["turn_dir"] / "run-z-a.json")
+        refused = other.call("agent_admin_turn", {"session_id": "chat-c", "run_id": "z-c",
+                                                  "compact": {"strategy": "summary"}})
+        assert refused["code"] == "memory_low", refused
+        assert "low on memory" in refused["message"]
+    finally:
+        controller.call("agent_cancel", {"run_id": "z-a"})
+        a.join(timeout=5.0)
+        for client in (first, other, controller):
+            client.close()
+
+
+def test_reserve_zero_turns_memory_admission_off(worker_daemon, monkeypatch, tmp_path):
+    _full_cgroup(tmp_path, monkeypatch)
+    monkeypatch.setenv("CHUDWARE_AGENT_MEMORY_RESERVE_MB", "0")
+    first, second, controller = DaemonClient(), DaemonClient(), DaemonClient()
+    first.connect()
+    worker_daemon["pids"].append(_pid(first))
+    second.connect()
+    controller.connect()
+    outcomes: dict = {}
+    a = threading.Thread(target=_run_turn, args=(first, "chat-a", "r-a", outcomes), daemon=True)
+    b = threading.Thread(target=_run_turn, args=(second, "chat-b", "r-b", outcomes), daemon=True)
+    try:
+        a.start()
+        _wait_for(worker_daemon["turn_dir"] / "run-r-a.json")
+        b.start()
+        _wait_for(worker_daemon["turn_dir"] / "run-r-b.json")
+    finally:
+        for run_id in ("r-a", "r-b"):
+            controller.call("agent_cancel", {"run_id": run_id})
+        a.join(timeout=5.0)
+        b.join(timeout=5.0)
+        for client in (first, second, controller):
+            client.close()
+
+
+def test_a_turn_failing_during_an_oom_kill_says_the_machine_ran_out_of_memory(
+    worker_daemon, monkeypatch, tmp_path
+):
+    root = tmp_path / "cgroup"
+    root.mkdir()
+    (root / "memory.events").write_text("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n")
+    monkeypatch.setenv("CHUDWARE_CGROUP_ROOT", str(root))
+    client, controller = DaemonClient(), DaemonClient()
+    client.connect()
+    worker_daemon["pids"].append(_pid(client))
+    controller.connect()
+    outcomes: dict = {}
+
+    def turn(run_id, reason):
+        outcomes[run_id] = client.call("agent_admin_turn", {
+            "session_id": "chat-oom", "run_id": run_id, "request": "work",
+            "fail_reason": reason})
+
+    try:
+        quiet = threading.Thread(target=turn, args=("oom-quiet", "provider said no"), daemon=True)
+        quiet.start()
+        _wait_for(worker_daemon["turn_dir"] / "run-oom-quiet.json")
+        controller.call("agent_cancel", {"run_id": "oom-quiet"})
+        quiet.join(timeout=5.0)
+        assert outcomes["oom-quiet"]["reason"] == "provider said no"
+        assert "out_of_memory" not in outcomes["oom-quiet"]
+
+        killed = threading.Thread(target=turn, args=("oom-killed", "daemon connection closed"),
+                                  daemon=True)
+        killed.start()
+        _wait_for(worker_daemon["turn_dir"] / "run-oom-killed.json")
+        (root / "memory.events").write_text("low 0\nhigh 0\nmax 9\noom 2\noom_kill 2\n")
+        controller.call("agent_cancel", {"run_id": "oom-killed"})
+        killed.join(timeout=5.0)
+        result = outcomes["oom-killed"]
+        assert result["out_of_memory"] is True
+        assert "ran out of memory" in result["reason"]
+        assert "daemon connection closed" in result["reason"]
+    finally:
+        for client_ in (client, controller):
+            client_.close()

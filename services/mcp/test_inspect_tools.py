@@ -1273,25 +1273,42 @@ class TestRenderSavePath:
         assert out.exists(), caption
         assert f"saved: {out} (" in caption
 
-    def test_save_path_needs_a_root_and_must_stay_inside_the_project(
+    def test_save_path_must_stay_inside_a_configured_project(
             self, monkeypatch, tmp_path):
         self._seams(monkeypatch, tmp_path)
         render_part = self._tool("render_part")
         monkeypatch.delenv("CHUDWARE_PROJECT_DIR", raising=False)
         monkeypatch.delenv("CHUDWARE_FS_ROOT", raising=False)
-        with pytest.raises(ValueError, match="no project root.*Pass an ABSOLUTE save_path"):
-            render_part(doc_id="doc-test", save_path="figures/iso.png")
+        # A relative path needs a project root to resolve against (SAVE_DIR is not one).
+        refused = json.loads(render_part(doc_id="doc-test", save_path="figures/iso.png")[0])
+        assert refused["ok"] is False and refused["code"] == "save_path_refused"
+        assert "Pass an ABSOLUTE save_path" in refused["error"]
         outside = tmp_path.parent / "elsewhere" / "iso.png"
-        with pytest.raises(ValueError, match="outside this session's project"):
-            render_part(doc_id="doc-test", save_path=str(outside))
-        # The traversal spelling of the same destination is refused too (the containment
-        # test runs on the canonicalised path, not the string).
-        with pytest.raises(ValueError, match="outside this session's project"):
-            render_part(doc_id="doc-test",
-                        save_path=str(tmp_path / ".." / "elsewhere" / "iso.png"))
+        for spelling in (str(outside), str(tmp_path / ".." / "elsewhere" / "iso.png")):
+            # The traversal spelling is refused too: containment runs on the canonical path.
+            refused = json.loads(render_part(doc_id="doc-test", save_path=spelling)[0])
+            assert refused["code"] == "save_path_refused", refused
+            assert "outside this session's project" in refused["error"]
+        assert not outside.exists()
         monkeypatch.setenv("CHUDWARE_RENDER_SAVE_ANYWHERE", "1")
         _img, caption = render_part(doc_id="doc-test", save_path=str(outside))
         assert outside.exists() and f"saved: {outside}" in caption
+
+    def test_without_a_project_an_absolute_save_path_is_accepted(
+            self, monkeypatch, tmp_path):
+        """A standalone MCP client cannot set server env vars: with no project root an
+        absolute path is accepted, as save_part/export_part accept it (issue #1)."""
+        self._seams(monkeypatch, tmp_path)
+        for key in ("CHUDWARE_PROJECT_SAVE_DIR", "CHUDWARE_PROJECT_DIR", "CHUDWARE_FS_ROOT"):
+            monkeypatch.delenv(key, raising=False)
+        out = tmp_path / "anywhere" / "iso.png"
+        img, caption = self._tool("render_part")(doc_id="doc-test", save_path=str(out))
+        assert out.read_bytes() == open(getattr(img, "path", img), "rb").read()
+        assert f"saved: {out}" in caption
+        # A credential location stays refused, in the shared reply shape.
+        refused = json.loads(self._tool("render_part")(
+            doc_id="doc-test", save_path=str(tmp_path / ".ssh" / "id_rsa"))[0])
+        assert refused["code"] == "save_path_refused" and "credential" in refused["error"]
 
     def test_render_views_and_contact_sheet_save_the_finished_sheet(
             self, monkeypatch, tmp_path):

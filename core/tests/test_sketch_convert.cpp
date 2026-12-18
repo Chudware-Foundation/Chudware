@@ -1358,12 +1358,56 @@ TEST_CASE("bulk sketch constraints supersede auto dimensions without losing unre
     json deleted = json::array();
     for (const auto& c : annotation)
         if (c.at("id") != unrelated) deleted.push_back(c);
-    const auto removed = doc_apply_ops(doc, -1, json::array({
+    // Dropping a constraint through the list is a deliberate rewrite: replace:true.
+    CHECK_THROWS(doc_apply_ops(doc, -1, json::array({
         json{{"op", "edit_feature"}, {"id", sketch}, {"params", {{"constraints", deleted}}}}
+    }), false));
+    const auto removed = doc_apply_ops(doc, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", sketch}, {"replace", true},
+             {"params", {{"constraints", deleted}}}}
     }), false);
     CHECK(feature_of(removed.at("tree"), sketch).at("params").at("constraints") == deleted);
     CHECK(feature_of(chudware::doc::doc_undo(doc).at("tree"), sketch)
               .at("params").at("constraints") == annotation);
+    chudware::doc::doc_close(doc);
+}
+
+TEST_CASE("edit_feature refuses a partial sketch list that would drop existing items") {
+    // Live 2026-12-17: an edit_feature that sent one constraint replaced the whole list,
+    // the sketch lost its constraints and the part went empty, with no error.
+    const std::string doc = doc_new("part", "PartialList").at("doc_id");
+    const auto created = doc_apply_ops(doc, -1, json::array({
+        json{{"op", "add_feature"}, {"feature", {{"type", "sketch"},
+            {"params", {{"entities", rect_entities(40, 30)}, {"constraints", json::array()}}},
+            {"refs", {{"plane", "plane.top"}}}}}},
+        json{{"op", "sketch_fully_define"}, {"sketch", "$0"}}}), false);
+    const std::string sketch = created.at("id_map").at("$0");
+    const json before = feature_of(created.at("tree"), sketch).at("params");
+    REQUIRE(before.at("constraints").size() > 1);
+    json one = json::array({before.at("constraints").at(0)});
+    one[0]["id"] = "c900";
+    std::string message;
+    try {
+        doc_apply_ops(doc, -1, json::array({
+            json{{"op", "edit_feature"}, {"id", sketch}, {"params", {{"constraints", one}}}}
+        }), false);
+    } catch (const std::exception& e) { message = e.what(); }
+    CHECK_MESSAGE(message.find("would drop") != std::string::npos, message);
+    CHECK_MESSAGE(message.find("replace") != std::string::npos, message);
+    json entities_only = json::array({before.at("entities").at(0)});
+    CHECK_THROWS(doc_apply_ops(doc, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", sketch}, {"params", {{"entities", entities_only}}}}
+    }), false));
+    CHECK_THROWS(doc_apply_ops(doc, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", sketch}, {"params", {{"constraints", nullptr}}}}
+    }), false));
+    // Nothing changed, and a complete list (here: unchanged) still applies.
+    const json tree = chudware::doc::doc_tree(doc).at("tree");
+    CHECK(feature_of(tree, sketch).at("params").at("constraints") == before.at("constraints"));
+    CHECK_NOTHROW(doc_apply_ops(doc, -1, json::array({
+        json{{"op", "edit_feature"}, {"id", sketch},
+             {"params", {{"constraints", before.at("constraints")}}}}
+    }), false));
     chudware::doc::doc_close(doc);
 }
 

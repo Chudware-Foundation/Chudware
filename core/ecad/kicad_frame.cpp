@@ -105,6 +105,7 @@ void swap_text_mirror(json& part) {
 }
 
 void set_at_angle(json& at, double angle) {
+    if (!at.is_array() || at.size() < 3) return;  // no position to turn
     if (at.size() > 3 && at[3].is_number()) at[3] = angle;
     else if (angle != 0.0) at.insert(at.begin() + 3, angle);
 }

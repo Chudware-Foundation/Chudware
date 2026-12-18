@@ -1436,6 +1436,19 @@ def test_catalog_failure_is_not_reported_as_empty(online_lane, monkeypatch):
     assert not worker_rpc._omp_provider_list({}, lambda _: None)["ok"]
 
 
+def test_provider_list_stops_at_its_first_failed_read(online_lane, monkeypatch):
+    """A service that cannot start is asked once per poll, not three times."""
+    asked = []
+    def unavailable(command, params=None, emit=None):
+        asked.append(command)
+        raise RuntimeError("RPC process exited with code 1")
+    monkeypatch.setattr(online_lane.host, "transient_call", unavailable)
+    monkeypatch.setattr(online_lane.host, "auth_call", unavailable)
+    result = worker_rpc._omp_provider_list({}, lambda _: None)
+    assert not result["ok"] and "get_login_providers" in result["reason"]
+    assert asked == ["get_login_providers"]
+
+
 def test_provider_auth_failures_are_isolated_and_recover(online_lane, monkeypatch):
     ids = ["healthy", "broken", "signed-out", "keyless"]
     def transient(command, params=None, emit=None):

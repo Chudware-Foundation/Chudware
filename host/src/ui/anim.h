@@ -68,6 +68,13 @@ void requestFrames();
 // Renew while visible, just like requestFrames(); the earliest requested deadline wins.
 void requestFramesAt(float hz);
 
+// Clock for the always-on brand marks (title bar, copilot header). It runs, and asks for 30 Hz
+// frames, while `working` or for kBrandRest seconds after the last input; otherwise the marks
+// hold their pose so an unattended window stops redrawing. Call once per mark per frame.
+double brandTime(bool working);
+// Frame loop only: input arrived this iteration.
+void noteInput();
+
 // Thread-safe result/event notification. Safe before GUI startup and during/after teardown.
 void wakeLoop();
 
@@ -79,6 +86,13 @@ void setLoopWakeEnabled(bool enabled);
 // events have been processed. Early input wakes preserve an outstanding ambient deadline.
 bool consumeFrameRequest();
 double consumeAmbientWait(double maxWaitSeconds = 0.05);
+
+// The longest an idle loop may sleep when nothing has requested a frame. Every wake rebuilds and
+// presents the whole UI, so a window the user has left, with no work running, uses the cadence of
+// a hidden one. Input, events and wakeLoop() still end the wait at once.
+inline double idleWaitSeconds(bool background, bool active, double secondsSinceInput) {
+    return background && !active && secondsSinceInput > 1.0 ? 0.25 : 0.05;
+}
 void beginFrame();
 
 // Frame delta in seconds, clamped to [0, 0.05]. Use this instead of raw ImGui DeltaTime so a

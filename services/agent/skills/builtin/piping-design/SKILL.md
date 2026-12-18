@@ -135,6 +135,16 @@ How to run it:
 - **Vessel:** run `vessel_size(...)` (ASME VIII-1 UG-27/UG-32). Use the returned
   `t_nominal_mm` for shell and heads, `mawp_kpa`, `hydrotest_kpa`, and masses. Then model
   it with a revolve at those thicknesses, add nozzles, and route to the nozzle faces.
+  Vacuum or external pressure: pass `external_pressure_kpa` (full vacuum 101.3) and,
+  with stiffening rings, `stiffener_spacing_mm`; that runs UG-28 (`external_code="VIII-2"`
+  for the Division 2 rules). If it refuses with `external_pressure_needs_factor_b_chart`, pass
+  `factor_b_chart` read from the II-D Subpart 3 chart for the material, or ask for it; never
+  make up chart points. Pass every nozzle as `nozzles=[...]`
+  and fix each one that is not `ok` (pad from `suggested_pad`, or a heavier neck).
+- **Vessel by FEA:** for junctions the rules do not cover (nozzle loads, supports,
+  unusual heads), solve a symmetric slice with `run_fea_static` (symmetry fixtures
+  `{faces, dofs}`, internal pressure, `vtu_path`) and check each critical section with
+  `fea_linearize(..., allowable_mpa=<material.allowable_mpa>, category=...)`.
 - **Ducts:** run `duct_size(segments=[...parent tree...])` with equal friction. Size the
   fan from `fan_static_pa` and the `critical_path`. No lengths given: assume a
   representative layout (segment lengths, K for elbows/take-offs), state it, and quote

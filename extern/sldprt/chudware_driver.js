@@ -21,11 +21,15 @@
  * "saved" also lists, as "mass", the mass properties SolidWorks cached for each configuration
  * ({volume_mm3, area_mm2, com_mm}); a configuration it never measured is left out.
  *
- * The exit code is 0 only when the STEP was written. Upstream code under src/ is used unmodified
- * (see SLDPRT_ARTIFACT.lock); runs under Node 18+ or Bun (omp with BUN_BE_BUN=1).
+ * A Siemens NX part (.prt, SPLMSSTR container) is read by chudware_nx.js: "format":"nx_prt" for a
+ * part, "nx_assembly" for an assembly (see nxConvert below).
+ *
+ * The exit code is 0 only when the STEP was written. Upstream code under src/ carries the small
+ * changes SLDPRT_ARTIFACT.lock lists; runs under Node 18+ or Bun (omp with BUN_BE_BUN=1).
  */
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 function emit(obj, code) {
   process.stdout.write(JSON.stringify(obj) + '\n');
@@ -48,11 +52,11 @@ function main(argv) {
     const stepExport = require('./src/step/export');
     const parsed = xt.parse(bytes, ext === '.x_b');
     if (parsed.error) throw Error('Parasolid ' + format + ' not fully read: ' + parsed.error);
-    ({ text, report } = stepExport.toSTEP(parsed, {}));
+    ({ text, report } = exactSTEP(o => stepExport.toSTEP(parsed, o)));
   } else if (ext === '.sldprt') {
     format = 'sldprt';
     const sldprt = require('./src/index');
-    ({ text, report } = sldprt.toSTEP(bytes, { mode: 'exact' }));
+    ({ text, report } = exactSTEP(o => sldprt.toSTEP(bytes, { mode: 'exact', ...o })));
     if (provOut) {
       try {
         const prov = require('./chudware_provenance');
@@ -75,8 +79,10 @@ function main(argv) {
         mass: savedMass(sldprt, bytes),
       };
     } catch (_) { /* provenance is informative only */ }
+  } else if (ext === '.prt') {
+    return nxConvert(input, output).then(r => emit(r, 0), e => emit({ ok: false, error: String(e && e.message || e) }, 1));
   } else {
-    return emit({ ok: false, error: 'unsupported extension ' + ext + ' (expected .sldprt, .x_t or .x_b)' }, 2);
+    return emit({ ok: false, error: 'unsupported extension ' + ext + ' (expected .sldprt, .prt, .x_t or .x_b)' }, 2);
   }
   fs.writeFileSync(output, text);
   const res = { ok: true, step: output, format, report, saved };
@@ -158,6 +164,143 @@ function inPartFlags(q) {
     if (v) out.push(v.values.values[0]);
   }
   return out;
+}
+
+// Exact STEP, held to the reader's 0.001 mm fit limit. A part whose fitted curves or surfaces
+// (intersections, blends) the reader cannot bring that close is written at 0.01 mm instead, the
+// order of the modelling tolerance CAD systems default to (NX 0.0254 mm), rather than refused;
+// report.fitLimitMM says which limit held and report.uncertaintyMM the achieved fit.
+function exactSTEP(run) {
+  try { return withLimit(run({ maxError: 1e-6 }), 1e-3); }
+  catch (e) {
+    if (!/fitted geometry is/.test(String(e && e.message))) throw e;
+    return withLimit(run({ maxError: 1e-5 }), 1e-2);
+  }
+}
+function withLimit(r, mm) { r.report = { ...r.report, fitLimitMM: mm }; return r; }
+
+// Siemens NX part (.prt, chudware_nx.js). A part's bodies are written as exact STEP to `output`.
+// An assembly writes each distinct component part to <output dir>/<k>.step and returns the placed
+// occurrences, nested assemblies flattened with their composed placements:
+//   {"ok":true, "format":"nx_assembly", "components":[{part, path, label, step, rotation,
+//    translation, scale}], "missing":[...], "failed":[{part, error}]}
+// Assembly translations are in the assembly part's length unit, taken as millimetres
+// ("units_assumed"): the unit record of an NX part is not decoded. The assembly tree is read
+// first; then every distinct component part is converted in its own driver process, several at a
+// time (a fastener can take half a minute on its own).
+async function nxConvert(input, output) {
+  const nx = require('./chudware_nx');
+  const xt = require('./src/parasolid/xt');
+  const stepExport = require('./src/step/export');
+  const files = nx.directory(fs.readFileSync(input));
+  const asm = nx.assembly(files);
+  if (!asm) return Object.assign({ ok: true, step: output, format: 'nx_prt' }, nxPart(files, output, nx, xt, stepExport));
+
+  const outDir = path.dirname(output), converted = new Map(), missing = new Set(), failed = [];
+  const components = [];
+  const compose = (P, c) => {  // placement P (outer) after c (inner): x -> P(c(x))
+    const R = P.rotation.map(row => [0, 1, 2].map(j => row[0] * c.rotation[0][j] + row[1] * c.rotation[1][j] + row[2] * c.rotation[2][j]));
+    const t = [0, 1, 2].map(i => P.rotation[i][0] * c.translation[0] * P.scale + P.rotation[i][1] * c.translation[1] * P.scale +
+      P.rotation[i][2] * c.translation[2] * P.scale + P.translation[i]);
+    return { rotation: R, translation: t, scale: P.scale * c.scale };
+  };
+  const locate = (dir, occ) => {
+    for (const d of [dir, occ.folder]) {
+      if (!d) continue;
+      const p = path.join(d, occ.part);
+      if (fs.existsSync(p)) return p;
+    }
+    return null;
+  };
+  const walk = (file, occs, outer, prefix, depth) => {
+    for (const occ of occs) {
+      const place = outer ? compose(outer, occ) : occ;
+      // occ.label is the reference-set tag (" inherited", "MODEL"), not a name
+      const label = prefix + occ.part.replace(/\.prt$/i, '');
+      const child = locate(path.dirname(file), occ);
+      if (!child) { missing.add(occ.part); continue; }
+      let entry = converted.get(child);
+      if (!entry) {
+        try {
+          const sub = nx.assembly(nx.directory(fs.readFileSync(child)));
+          entry = sub ? { assembly: sub } : { step: path.join(outDir, converted.size + '.step') };
+        } catch (e) {
+          entry = { error: String(e && e.message || e) };
+        }
+        entry.part = occ.part;
+        converted.set(child, entry);
+      }
+      if (entry.error) continue;
+      if (entry.assembly) {
+        if (depth > 32) throw Error('NX assembly nesting deeper than 32 levels at ' + child);
+        walk(child, entry.assembly, place, label + '/', depth + 1);
+        continue;
+      }
+      components.push({ part: occ.part, path: child, label, step: entry.step, rotation: place.rotation,
+        translation: place.translation, scale: place.scale, entry });
+    }
+  };
+  walk(input, asm, null, '', 0);
+  const leaves = [...converted].filter(([, e]) => e.step);
+  const workers = Math.max(1, Math.min(6, (os.availableParallelism ? os.availableParallelism() : os.cpus().length) - 1));
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(workers, leaves.length) }, async () => {
+    while (next < leaves.length) {
+      const [child, entry] = leaves[next++];
+      const r = await convertPart(child, entry.step);
+      if (r.ok) entry.report = r.report;
+      else entry.error = r.error || 'conversion failed';
+    }
+  }));
+  for (const [child, e] of converted) if (e.error) failed.push({ part: e.part, path: child, error: e.error });
+  for (let i = components.length - 1; i >= 0; --i) {
+    if (components[i].entry.error) components.splice(i, 1);
+    else delete components[i].entry;
+  }
+  if (!components.length)
+    throw Error('NX assembly: no component part could be read (' +
+      [...[...missing].map(m => m + ': file not found'), ...failed.map(f => f.part + ': ' + f.error)].join('; ') + ')');
+  return { ok: true, format: 'nx_assembly', units_assumed: 'mm', components, missing: [...missing], failed };
+}
+
+// Runs this driver on one NX part in a child process (same runtime and environment).
+function convertPart(input, output) {
+  return new Promise(resolve => {
+    const child = require('child_process').spawn(process.execPath, [__filename, input, output],
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let out = '', err = '';
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { err += d; });
+    child.on('error', e => resolve({ ok: false, error: String(e.message || e) }));
+    child.on('close', code => {
+      const line = out.trim().split('\n').pop();
+      try { return resolve(JSON.parse(line)); } catch (_) { /* fall through */ }
+      resolve({ ok: false, error: 'converter exited ' + code + (err ? ': ' + err.trim().slice(-400) : '') });
+    });
+  });
+}
+
+// One NX part's kept bodies as exact STEP at `output`. A fit the reader cannot hold to 0.001 mm
+// is retried at 0.01 mm, the order of NX's default distance tolerance, and reported as such.
+function nxPart(files, output, nx, xt, stepExport) {
+  const ug = files[nx.UG_PART];
+  if (!ug) throw Error('NX part file has no UG_PART model stream');
+  const sel = nx.selectBodies(nx.transmits(ug), xt);
+  const r = exactSTEP(o => stepExport.toSTEP(sel.parsed, o));
+  fs.writeFileSync(output, r.text);
+  const count = t => sel.census.filter(b => b.type === t && b.faces > 0).length;
+  return {
+    report: r.report,
+    nx: {
+      transmit: sel.transmit.kind,
+      title: sel.transmit.title,
+      bodies_kept: sel.keep.length,
+      body_type: sel.solid ? 'solid' : 'sheet',
+      bodies_skipped: sel.census.length - sel.keep.length,
+      sheets_skipped: sel.solid ? count(3) : 0,
+      display_areas_mm2: nx.displayAreas(files[nx.FASTLOAD_JT]),
+    },
+  };
 }
 
 try {

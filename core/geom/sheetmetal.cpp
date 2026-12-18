@@ -927,6 +927,11 @@ FlatPattern sm_flat_pattern(const TopoDS_Shape& body, const TopoDS_Shape& base,
         const Eigen::Vector3d bend_start = rec.p_start + along * x0;
         const Eigen::Vector3d start = on_flat(rotation * bend_start + translation);
         const Eigen::Vector3d wall_start = start + flat_along * ba;
+        {
+            const Eigen::Vector3d centre = start + flat_along * (ba / 2.0);
+            fp.bend_centres.push_back({centre, centre + flat_edge * width,
+                                       (rotation * fold).dot(n_base) > 0.0});
+        }
 
         try {
             // A jog runs on flat for one thickness past the sheet before it bends. Develop

@@ -68,15 +68,33 @@ jobs:
           & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      # The release's sidecar jobs read this cache (release.yml); only a run on master
+      # can save one they are allowed to read.
+      - name: Restore Nuitka's compiler cache
+        if: inputs.runner == 'windows-2025'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\nuitka-cache
+          key: nuitka-windows-${{ github.run_id }}
+          restore-keys: nuitka-windows-
+
       - name: Compile the sidecars
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          if ('${{ inputs.runner }}' -eq 'windows-2025') { $env:NUITKA_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'nuitka-cache' }
           $out = Join-Path $env:RUNNER_TEMP 'smoke-sidecars'
           if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
           foreach ($name in 'chudware-worker', 'chudware-mcp') {
             powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
               -OutputDir $out -CompileOnly $name -Version 0.0.1
           }
+
+      - name: Save Nuitka's compiler cache
+        if: inputs.runner == 'windows-2025' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\nuitka-cache
+          key: nuitka-windows-${{ github.run_id }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

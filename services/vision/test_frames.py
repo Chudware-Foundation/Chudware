@@ -442,7 +442,7 @@ def test_variable_frame_rate_uses_display_timestamps(tmp_path):
     video = tmp_path / "variable.mp4"
     encoded = subprocess.run(
         [ffmpeg, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
-         "-vsync", "vfr", "-c:v", "mpeg4", "-threads", "1", str(video)], capture_output=True)
+         "-fps_mode", "vfr", "-c:v", "mpeg4", "-threads", "1", str(video)], capture_output=True)
     if encoded.returncode:
         pytest.skip("VFR MPEG-4 encoder unavailable")
     raw = subprocess.run(

@@ -935,11 +935,11 @@ def _gap_feature_attachment(doc_id: str = None, **_) -> str:
 
 def _gap_round_trip(doc_id: str = None, threshold: float = 99.0, **_) -> str:
     """Export STEP → re-import → compare_parts. match_pct >= threshold + eval_check clean."""
-    import tempfile
     import os
     from services.mcp import core_bridge as cb
     d = doc_id or _cur_doc()
-    step = tempfile.mktemp(suffix=".step")  # noqa: S306 — same pattern as cad_tools._tmp
+    from services.paths import scratch_file
+    step = scratch_file(f"round_trip_{os.urandom(4).hex()}.step")
     try:
         cb.call("doc_export_step", {"doc_id": d, "path": step})
         # doc_open is the engine's import path (same op import_part / recover_parts use)

@@ -18,7 +18,7 @@ from pathlib import Path
 
 _CAD_EXTS = {
     ".step+", ".step", ".stp", ".stl", ".3mf", ".iges", ".igs",
-    ".brep", ".dxf", ".dwg", ".sldprt", ".sldasm", ".scad",
+    ".brep", ".dxf", ".dwg", ".sldprt", ".sldasm", ".prt", ".scad",
 }
 _SKIP_DIRS = {".plm", ".chudware"}
 _MAX_CHARS = 1500

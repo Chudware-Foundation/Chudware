@@ -33,6 +33,36 @@ def test_missing_solve_verdict_is_not_converged():
     assert report["reason"] == "solve_verdict_missing"
 
 
+def test_component_rebuild_failure_is_not_reported_as_non_convergence():
+    # Quadcopter demo: one prop failed to rebuild; the solve met its tolerance but the
+    # reply said "did not converge".
+    report = asm._solve_report({
+        "converged": True, "complete": False, "max_residual": 6.9e-13, "tolerance": 1e-9,
+        "worst_mate": "m1",
+        "components": [{"id": "k1", "ok": True},
+                       {"id": "k22", "ok": False, "error": "feature 'f13' failed to rebuild"}],
+        "mates": [{"id": "m1", "type": "concentric", "status": "ok", "residual": 6.9e-13},
+                  {"id": "m7", "type": "coincident", "status": "unresolved",
+                   "on_failed_component": True, "residual": 0.0,
+                   "reason": "refs[1] component 'k22' is not in the solve"}]})
+    assert report["converged"] is True and report["complete"] is False
+    assert report["reason"] == "component_rebuild_failed"
+    assert "did not converge" not in report["message"]
+    assert "k22" in report["message"] and "converged" in report["message"]
+    assert report["source_problems"] == [
+        {"component": "k22", "error": "feature 'f13' failed to rebuild"}]
+
+
+def test_mate_unresolved_on_intact_geometry_still_blocks_convergence():
+    report = asm._solve_report({
+        "converged": False, "complete": False, "max_residual": 0.0, "tolerance": 1e-9,
+        "components": [{"id": "k1", "ok": True}],
+        "mates": [{"id": "m1", "type": "coincident", "status": "unresolved",
+                   "residual": 0.0, "reason": "refs[0] face 'F1' did not resolve"}]})
+    assert report["converged"] is False and report["reason"] == "mate_unresolved"
+    assert report["message"].startswith("mate 'm1' is unresolved")
+
+
 def test_internal_source_open_is_closed_even_on_failure(monkeypatch, tmp_path):
     path = str(tmp_path / "part.step+")
     events = []

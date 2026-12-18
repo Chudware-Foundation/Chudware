@@ -236,7 +236,7 @@ def test_dry_run_prints_the_exact_run_mission_command(monkeypatch, capsys, tmp_p
                       "--replicates", "2", "--hostd-bin", "/opt/hostd", "--dry-run"])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "scripts/run_mission.py --workspace" in out
+    assert f"{runner._shell_quote(str(runner.RUN_MISSION))} --workspace" in out
     assert "--provider openai-codex --model gpt-5.5 --reasoning-effort xhigh" in out
     assert "--provider anthropic --model claude-opus-5-5 --mode agent" in out
     assert "--instance-key avbench-dry-TBOX-" in out and "--hostd-bin /opt/hostd" in out

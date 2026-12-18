@@ -10,6 +10,8 @@ against the shared composition rather than merely checking internal consistency.
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 
@@ -496,7 +498,10 @@ def test_warm_composes_the_online_prompt_in_process(isolated_cache):
     t.join(timeout=120)
     assert not t.is_alive(), "warm thread did not finish"
     assert "general_agent" in pc._online_mem
-    assert not list(isolated_cache.glob("*.json")), "the online prompt has no disk entry"
+    # Only the baseline estimate (token counts) is stored, never the prompt itself.
+    stored = list(isolated_cache.glob("*.json"))
+    assert [path.name.startswith("online-baseline-") for path in stored] == [True]
+    assert pc._online_mem["general_agent"].system[:200] not in stored[0].read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- reporting
@@ -536,6 +541,76 @@ def test_baseline_never_raises_when_composition_fails(isolated_cache, monkeypatc
     assert b["ok"] is False
     assert b["tokens"] == 0
     assert "boom" in b["error"]
+
+
+def _fake_online(calls, *, delay=0.0):
+    def compose(*, role="general_agent"):
+        calls.append(role)
+        time.sleep(delay)
+        return pc.OnlinePrompt(
+            role=role, system="S" * 4000, allowed=["tool"],
+            host_tools=[{"name": "tool", "description": "D" * 400, "parameters": {}}],
+            fingerprint=pc.fingerprint())
+    return compose
+
+
+def test_baseline_answers_from_the_stored_estimate_until_this_process_composes(
+        isolated_cache, monkeypatch):
+    """A new worker answers the context meter at once instead of composing for seconds."""
+    calls: list[str] = []
+    monkeypatch.setattr(pc, "compose_online", _fake_online(calls))
+    composed = pc.baseline()
+    assert composed["ok"] and "cached" not in composed and calls == ["general_agent"]
+
+    pc._online_mem.clear()  # a new process: nothing composed yet
+    release = threading.Event()
+    slow = _fake_online(calls)
+    monkeypatch.setattr(pc, "compose_online",
+                        lambda **kw: release.wait(30) and slow(**kw))
+    stored = pc.baseline()  # answers while the composition is still running
+    assert stored.pop("cached") is True
+    assert stored == composed
+
+    release.set()
+    deadline = time.monotonic() + 30
+    while pc._online_hit("general_agent") is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "cached" not in pc.baseline() and len(calls) == 2
+
+
+@pytest.mark.parametrize("change", ["inputs", "build", "tier"])
+def test_a_stored_estimate_for_other_inputs_is_not_reused(
+        isolated_cache, monkeypatch, tmp_path, change):
+    calls: list[str] = []
+    monkeypatch.setattr(pc, "compose_online", _fake_online(calls))
+    assert pc.baseline()["ok"]
+    pc._online_mem.clear()
+    if change == "inputs":
+        monkeypatch.setattr(pc, "fingerprint", lambda **kw: "another-fingerprint")
+    elif change == "build":
+        other = tmp_path / "worker.exe"
+        other.write_bytes(b"another build")
+        monkeypatch.setattr(pc.sys, "executable", str(other))
+    else:
+        monkeypatch.setenv("CHUDWARE_TIER", "local_small")
+    again = pc.baseline()
+    assert again["ok"] and "cached" not in again
+    assert len(calls) == 2, "a mismatched estimate must be recomposed"
+
+
+def test_concurrent_callers_compose_the_online_prompt_once(isolated_cache, monkeypatch):
+    """The start-up warm and the meter's first question share one composition."""
+    calls: list[str] = []
+    monkeypatch.setattr(pc, "compose_online", _fake_online(calls, delay=0.3))
+    results: list[dict] = []
+    warm = pc.warm(background=True)
+    asker = threading.Thread(target=lambda: results.append(pc.baseline()))
+    asker.start()
+    warm.join(timeout=30)
+    asker.join(timeout=30)
+    assert not warm.is_alive() and not asker.is_alive()
+    assert calls == ["general_agent"]
+    assert results[0]["ok"] and results[0]["tokens"] > 0
 
 
 # --------------------------------------------------------------------------- wiring

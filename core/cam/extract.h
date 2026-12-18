@@ -8,6 +8,8 @@
 // in the chudware_doc lib (which links the OCCT data-exchange toolkits).
 #pragma once
 
+#include <string>
+
 #include <nlohmann/json.hpp>
 
 namespace chudware {
@@ -30,6 +32,16 @@ namespace cam {
 // params.deflection (mm, default 0.1). Never throws across the boundary (returns
 // {"error":...} on failure).
 nlohmann::json cam_extract(const nlohmann::json& params);
+
+// cam_sheet_metal_flat_extract {tolerance?} for the open part `doc_id` -> the developed
+// blank as aicad.sheet_flat/1 raw data (contracts/cam.md): outline CCW and holes CW in a
+// flat frame with its origin at the blank's lower-left corner and the sheet on
+// Z = 0..thickness, one bend record per developed bend (centreline, up/down, angle, inner
+// radius, allowance), the material and its tensile strength from the registry, and the
+// flat -> model `frame`. Uses the part's latest flat pattern, or develops one from a copy
+// of the history. Implementation: cam/sheet_extract.cpp. Returns {error, code} on failure.
+nlohmann::json cam_sheet_metal_flat_extract(const std::string& doc_id,
+                                            const nlohmann::json& params);
 
 }  // namespace cam
 }  // namespace chudware

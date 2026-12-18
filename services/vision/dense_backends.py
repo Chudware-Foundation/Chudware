@@ -49,7 +49,7 @@ def _run(cmd: list[str], *, cwd: Optional[str] = None) -> tuple[bool, str]:
             cmd,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8", errors="replace",
             cwd=cwd,
         )
         return True, ""

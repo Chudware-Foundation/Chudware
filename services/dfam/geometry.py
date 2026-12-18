@@ -12,6 +12,7 @@ are capped without constructing a triangle-by-sample matrix.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 import math
 import numpy as np
 from numpy.typing import ArrayLike
@@ -42,6 +43,20 @@ class BuildGeometry:
 
     def model_points(self, points: ArrayLike) -> np.ndarray:
         return (np.asarray(points, dtype=float) + [0., 0., self.z_min]) @ self.rotation
+
+    @cached_property
+    def welded_vertices(self) -> np.ndarray:
+        """Vertex IDs in lexicographic position order for raw-mesh adjacency."""
+        # Weld the rotated vertices once. The smooth-group and axial-patch
+        # passes can share IDs even when they visit different triangle subsets.
+        xyz = np.round(self.vertices / 1e-4).astype(np.int64)
+        order = np.lexsort((xyz[:, 2], xyz[:, 1], xyz[:, 0]))
+        ordered = xyz[order]
+        changed = np.any(ordered[1:] != ordered[:-1], axis=1)
+        ids = np.empty(len(order), dtype=np.intp)
+        ids[order[0]] = 0
+        ids[order[1:]] = np.cumsum(changed, dtype=np.intp)
+        return ids
 
 
 def _pitch_shape(extent, cell, max_cells, padding=0):

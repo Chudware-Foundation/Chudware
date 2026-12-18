@@ -185,7 +185,7 @@ TEST_CASE("autoroute: the LED demo board routes within its CPU bound, DRC clean"
     CHECK(rep["pour_stitches"].get<int>() > 0);
     const double before = rep["airwires_before"].get<double>();
     const double after = rep["airwires_after"].get<double>();
-    CHECK_MESSAGE(after <= 0.15 * before, after << " of " << before << " connections left open");
+    CHECK_MESSAGE(after <= 0.1 * before, after << " of " << before << " connections left open");
 
     // every net left open says why
     std::set<std::string> explained;

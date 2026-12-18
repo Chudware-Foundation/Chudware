@@ -90,6 +90,7 @@ void PathBuilder::feed_to(const Vec2& p, double z) {
     m.kind = MoveKind::Cut;
     m.to = {p.x, p.y, z};
     m.feed = feed_;
+    m.mark = mark_;
     tp_.moves.push_back(m);
     cur_ = m.to;
     at_clear_ = false;
@@ -120,6 +121,7 @@ void PathBuilder::lead(const Path2& pts, double z, double feed) {
         m.kind = MoveKind::Lead;
         m.to = {p.x, p.y, z};
         m.feed = feed > 0 ? feed : feed_;
+        m.mark = mark_;
         tp_.moves.push_back(m);
         cur_ = m.to;
     }
@@ -134,15 +136,41 @@ void PathBuilder::dwell(double seconds) {
 }
 
 void PathBuilder::cut_loop(const Path2& loop, double z, const Lead& in, const Lead& out,
-                           CompSide side, bool climb, int tab_count, double tab_w, double tab_h,
+                           bool away_left, int tab_count, double tab_w, double tab_h,
                            double top_z) {
+    if (loop.size() < 2) return;
+    if (in.type != LeadType::None || out.type != LeadType::None) {
+        // Enter and leave at the middle of the longest edge, never at a corner: an arc lead
+        // at an inside corner swings through the neighbouring wall.
+        size_t best = 0;
+        double best_len = -1;
+        for (size_t i = 0; i < loop.size(); ++i) {
+            const Vec2& a = loop[i];
+            const Vec2& b = loop[(i + 1) % loop.size()];
+            const double len = std::hypot(b.x - a.x, b.y - a.y);
+            if (len > best_len) { best_len = len; best = i; }
+        }
+        const Vec2& a = loop[best];
+        const Vec2& b = loop[(best + 1) % loop.size()];
+        Path2 rotated;
+        rotated.reserve(loop.size() + 1);
+        rotated.push_back({(a.x + b.x) * 0.5, (a.y + b.y) * 0.5});
+        for (size_t k = 1; k <= loop.size(); ++k) rotated.push_back(loop[(best + k) % loop.size()]);
+        return cut_loop_from_start(rotated, z, in, out, away_left, tab_count, tab_w, tab_h, top_z);
+    }
+    cut_loop_from_start(loop, z, in, out, away_left, tab_count, tab_w, tab_h, top_z);
+}
+
+void PathBuilder::cut_loop_from_start(const Path2& loop, double z, const Lead& in, const Lead& out,
+                                      bool away_left, int tab_count, double tab_w, double tab_h,
+                                      double top_z) {
     if (loop.size() < 2) return;
     Vec2 p0 = loop.front();
     Vec2 p1 = loop[1];
     Vec2 dir{p1.x - p0.x, p1.y - p0.y};
 
     // lead-in
-    Path2 lin = geo::lead_in_path(p0, dir, in, side, climb);
+    Path2 lin = geo::lead_in_path(p0, dir, in, away_left);
     Vec2 approach = lin.empty() ? p0 : lin.front();
     rapid_xy(approach);
     plunge_to(z);
@@ -189,7 +217,7 @@ void PathBuilder::cut_loop(const Path2& loop, double z, const Lead& in, const Le
 
     // lead-out
     Vec2 lastDir{loop[1].x - loop[0].x, loop[1].y - loop[0].y};
-    Path2 lout = geo::lead_out_path(p0, lastDir, out, side, climb);
+    Path2 lout = geo::lead_out_path(p0, lastDir, out, away_left);
     if (!lout.empty()) lead(lout, z, out.feed_scale * feed_);
     rapid_to_clearance();
 }
@@ -253,9 +281,79 @@ void PathBuilder::zigzag_entry(const Vec2& a, const Vec2& b, double top_z, doubl
     feed_ = save;
 }
 
-// Toolpath statistics: cut/rapid lengths, bbox, and a feed-limited cycle-time
-// estimate (rapid moves use the machine's rapid rates; accel is ignored here —
-// stock_sim::estimate_time refines it when machine.accel > 0).
+// ── the one machining-time model ──
+// Every time the CAM tools report (toolpath stats, cam_post, cam_simulate, cam_audit,
+// the setup sheet) comes from move_time_s / program_time_s, so they agree.
+double move_time_s(const Move& mv, const Vec3& from, const Machine& m) {
+    if (mv.kind == MoveKind::Dwell) return mv.dwell_s;
+    if (mv.kind == MoveKind::ToolChange) return m.tool_change_s;
+    const double rapid_xy = m.rapid_xy > 0 ? m.rapid_xy : 5000;
+    const double rapid_z = m.rapid_z > 0 ? m.rapid_z : 3000;
+    if (mv.kind == MoveKind::Rapid || mv.kind == MoveKind::Retract) {
+        const double dxy = std::hypot(mv.to.x - from.x, mv.to.y - from.y);
+        const double dz = std::fabs(mv.to.z - from.z);
+        return 60.0 * std::max(dxy / rapid_xy, dz / rapid_z);
+    }
+    const double len = move_length(mv, from);
+    const double feed_mm_min = mv.feed > 0 ? mv.feed : 600;
+    const double v = feed_mm_min / 60.0;  // mm/s
+    const double accel = m.accel;          // mm/s^2; 0 = feed-limited only
+    if (accel > 0 && v > 0) {
+        const double d_acc = v * v / accel;  // accel + decel distance
+        if (len >= d_acc) return (len - d_acc) / v + 2.0 * v / accel;
+        return 2.0 * std::sqrt(len / accel);
+    }
+    return 60.0 * len / feed_mm_min;
+}
+
+double move_length(const Move& mv, const Vec3& from) {
+    if (mv.kind == MoveKind::Arc) {
+        const double r = std::hypot(from.x - mv.center.x, from.y - mv.center.y);
+        const double a0 = std::atan2(from.y - mv.center.y, from.x - mv.center.x);
+        const double a1 = std::atan2(mv.to.y - mv.center.y, mv.to.x - mv.center.x);
+        double sweep = a1 - a0;
+        if (mv.ccw) { while (sweep <= 0) sweep += 2 * M_PI; }
+        else { while (sweep >= 0) sweep -= 2 * M_PI; sweep = -sweep; }
+        const double dz = mv.to.z - from.z;  // helical arcs climb or descend
+        return std::sqrt((r * sweep) * (r * sweep) + dz * dz);
+    }
+    return dist3(from, mv.to);
+}
+
+double path_time_s(const Toolpath& tp, const Machine& m) {
+    double t = 0;
+    Vec3 prev{0, 0, 0};
+    bool have = false;
+    for (const Move& mv : tp.moves) {
+        if (mv.kind == MoveKind::Dwell || mv.kind == MoveKind::ToolChange) { t += move_time_s(mv, prev, m); continue; }
+        if (!have) { prev = mv.to; have = true; continue; }
+        t += move_time_s(mv, prev, m);
+        prev = mv.to;
+    }
+    return t;
+}
+
+double program_time_s(const std::vector<Toolpath>& paths, const Machine& m, double spindle_dwell_s) {
+    const bool head = m.kind == MachineKind::Laser || m.kind == MachineKind::Plasma ||
+                      m.kind == MachineKind::Waterjet;
+    double t = 0;
+    int last_tool = -999, last_rpm = -1;
+    for (const Toolpath& tp : paths) {
+        if (tp.tool_number != last_tool) {
+            t += m.tool_change_s;
+            last_tool = tp.tool_number;
+            last_rpm = -1;
+        }
+        int rpm = 0;
+        for (const Move& mv : tp.moves) if (mv.spindle_rpm > 0) { rpm = mv.spindle_rpm; break; }
+        if (!head && spindle_dwell_s > 0 && rpm > 0 && rpm != last_rpm) t += spindle_dwell_s;
+        if (rpm > 0) last_rpm = rpm;
+        t += path_time_s(tp, m);
+    }
+    return t;
+}
+
+// Toolpath statistics: cut/rapid lengths, bbox and cycle time (move_time_s).
 void Toolpath::update_stats(const Machine& m) {
     cut_length = 0;
     rapid_length = 0;
@@ -270,36 +368,17 @@ void Toolpath::update_stats(const Machine& m) {
         bbox_max.x = std::max(bbox_max.x, p.x); bbox_max.y = std::max(bbox_max.y, p.y);
         bbox_max.z = std::max(bbox_max.z, p.z);
     };
-    double rapid_xy = m.rapid_xy > 0 ? m.rapid_xy : 5000;
-    double rapid_z = m.rapid_z > 0 ? m.rapid_z : 3000;
     for (const Move& mv : moves) {
-        if (mv.kind == MoveKind::Dwell) { cycle_time_s += mv.dwell_s; continue; }
-        if (mv.kind == MoveKind::ToolChange) { cycle_time_s += m.tool_change_s; continue; }
+        if (mv.kind == MoveKind::Dwell || mv.kind == MoveKind::ToolChange) {
+            cycle_time_s += move_time_s(mv, prev, m);
+            continue;
+        }
         bump(mv.to);
         if (!have_prev) { prev = mv.to; have_prev = true; bump(prev); continue; }
-        double len;
-        if (mv.kind == MoveKind::Arc) {
-            double r = std::hypot(prev.x - mv.center.x, prev.y - mv.center.y);
-            double a0 = std::atan2(prev.y - mv.center.y, prev.x - mv.center.x);
-            double a1 = std::atan2(mv.to.y - mv.center.y, mv.to.x - mv.center.x);
-            double sweep = a1 - a0;
-            if (mv.ccw) { while (sweep <= 0) sweep += 2 * M_PI; }
-            else { while (sweep >= 0) sweep -= 2 * M_PI; sweep = -sweep; }
-            double dz = mv.to.z - prev.z;
-            len = std::sqrt((r * sweep) * (r * sweep) + dz * dz);
-        } else {
-            len = dist3(prev, mv.to);
-        }
-        if (mv.kind == MoveKind::Rapid || mv.kind == MoveKind::Retract) {
-            rapid_length += len;
-            double dxy = std::hypot(mv.to.x - prev.x, mv.to.y - prev.y);
-            double dz = std::fabs(mv.to.z - prev.z);
-            cycle_time_s += 60.0 * std::max(dxy / rapid_xy, dz / rapid_z);
-        } else {
-            cut_length += len;
-            double f = mv.feed > 0 ? mv.feed : 600;
-            cycle_time_s += 60.0 * len / f;
-        }
+        const double len = move_length(mv, prev);
+        if (mv.kind == MoveKind::Rapid || mv.kind == MoveKind::Retract) rapid_length += len;
+        else cut_length += len;
+        cycle_time_s += move_time_s(mv, prev, m);
         prev = mv.to;
     }
     if (!have_prev) { bbox_min = {0, 0, 0}; bbox_max = {0, 0, 0}; }

@@ -1,10 +1,12 @@
-// SolidWorks / Parasolid source resolution — see sldprt_native.h.
+// SolidWorks / Parasolid / Siemens NX source resolution — see sldprt_native.h.
 #include "doc/sldprt_native.h"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -115,9 +117,11 @@ fs::path find_driver() {
     return {};
 }
 
-std::chrono::milliseconds converter_timeout() {
+// An NX .prt may be an assembly whose every part converts in the same run, hence its longer
+// default.
+std::chrono::milliseconds converter_timeout(bool nx) {
     const std::string v = env_or_empty("CHUDWARE_SLDPRT_TIMEOUT_S");
-    long s = 300;
+    long s = nx ? 1800 : 300;
     if (!v.empty()) {
         try { s = std::stol(v); } catch (...) {}
     }
@@ -177,7 +181,7 @@ json sldprt_native_export_step(const std::string& src_path) {
     const fs::path out = fresh_output(fs::u8path(src_path).stem().u8string());
 
     util::ProcessOptions opts;
-    opts.timeout = converter_timeout();
+    opts.timeout = converter_timeout(is_nx_part_file(src_path));
     if (rt->bun_be_bun) opts.env["BUN_BE_BUN"] = "1";
     std::vector<std::string> argv = {rt->exe.u8string(), driver.u8string(), src_path,
                                      out.u8string()};
@@ -192,26 +196,31 @@ json sldprt_native_export_step(const std::string& src_path) {
     }
     const util::ProcessResult r = util::run_process(argv, opts);
     const json detail = {{"path", src_path}, {"runtime", rt->exe.u8string()}};
+    const std::string reader =
+        lower_ext(src_path) == ".prt" ? "native NX reader" : "native SolidWorks reader";
     if (!r.error.empty())
-        throw OpError("import_failed", "native SolidWorks reader could not start: " + r.error, detail);
+        throw OpError("import_failed", reader + " could not start: " + r.error, detail);
     if (r.timed_out)
         throw OpError("import_failed",
-                      "native SolidWorks reader timed out after " +
+                      reader + " timed out after " +
                           std::to_string(opts.timeout.count() / 1000) +
                           " s (raise CHUDWARE_SLDPRT_TIMEOUT_S)",
                       detail);
     const std::optional<json> res = last_json_line(r.output);
     if (!res)
         throw OpError("import_failed",
-                      "native SolidWorks reader returned no result (exit " +
+                      reader + " returned no result (exit " +
                           std::to_string(r.exit_code) + "): " + tail(r.output),
                       detail);
-    if (!res->value("ok", false) || r.exit_code != 0 || !is_file(out))
+    // An NX assembly writes its component STEP files beside `out` and returns a manifest of
+    // them instead of writing `out` itself.
+    const bool manifest = res->value("format", std::string()) == "nx_assembly";
+    if (!res->value("ok", false) || r.exit_code != 0 || (!manifest && !is_file(out)))
         throw OpError("import_failed",
-                      "native SolidWorks reader: " + res->value("error", std::string("failed")),
-                      detail);
+                      reader + ": " + res->value("error", std::string("failed")), detail);
     json result = *res;
-    result["step"] = out.u8string();
+    if (!manifest) result["step"] = out.u8string();
+    else result["manifest_dir"] = out.parent_path().u8string();
     return result;
 }
 
@@ -261,6 +270,230 @@ SolidWorksSource resolve_solidworks_source(const std::string& path, const std::s
     src.format = fmt;
     src.fidelity = "saved_display_tessellation";
     return src;
+}
+
+// ------------------------------------------------------------------------- Siemens NX (.prt)
+
+bool is_nx_part_file(const std::string& path) {
+    std::ifstream in(fs::u8path(path), std::ios::binary);
+    char magic[8] = {};
+    return in.read(magic, sizeof magic) && std::string(magic, sizeof magic) == "SPLMSSTR";
+}
+
+namespace {
+
+// An NX Open Python journal. run_journal passes "-args" through as sys.argv[1:]:
+//   export <src.prt> <out.step>   AP242 STEP of the part or assembly, read straight from the file
+//   import <in.step> <out.prt>    a new millimetre part holding the STEP's bodies, saved
+constexpr const char* kNxJournal = R"PY(import sys
+import NXOpen
+
+
+def export_step(src, out):
+    s = NXOpen.Session.GetSession()
+    sc = s.DexManager.CreateStepCreator()
+    try:
+        sc.ExportAs = NXOpen.StepCreator.ExportAsOption.Ap242
+        sc.ExportFrom = NXOpen.StepCreator.ExportFromOption.ExistingPart
+        sc.InputFile = src
+        sc.OutputFile = out
+        sc.ObjectTypes.Solids = True
+        sc.ObjectTypes.Surfaces = True
+        sc.LayerMask = "1-256"
+        sc.FileSaveFlag = False
+        sc.ProcessHoldFlag = True
+        sc.Commit()
+    finally:
+        sc.Destroy()
+
+
+def import_step(src, out):
+    s = NXOpen.Session.GetSession()
+    part = s.Parts.NewDisplay(out, NXOpen.Part.Units.Millimeters)
+    imp = s.DexManager.CreateStep242Importer()
+    try:
+        imp.InputFile = src
+        imp.ImportTo = NXOpen.Step242Importer.ImportToOption.WorkPart
+        imp.ObjectTypes.Solids = True
+        imp.ObjectTypes.Surfaces = True
+        imp.FileOpenFlag = False
+        imp.ProcessHoldFlag = True
+        imp.Commit()
+    finally:
+        imp.Destroy()
+    part.Save(NXOpen.BasePart.SaveComponents.TrueValue, NXOpen.BasePart.CloseAfterSave.TrueValue)
+
+
+mode, src, out = sys.argv[1:4]
+(export_step if mode == "export" else import_step)(src, out)
+print("CHUDWARE_NX_OK")
+)PY";
+
+std::vector<fs::path> nx_install_globs() {
+    std::vector<fs::path> roots;
+#ifdef _WIN32
+    for (const char* var : {"ProgramW6432", "ProgramFiles"})
+        if (const std::string v = env_or_empty(var); !v.empty())
+            roots.push_back(fs::u8path(v) / "Siemens");
+#else
+    roots.push_back("/opt/Siemens");
+    roots.push_back("/usr/Siemens");
+#endif
+    return roots;
+}
+
+fs::path nx_journal_exe() {
+    const std::string exe = std::string("run_journal") + kExeSuffix;
+    if (const std::string v = env_or_empty("CHUDWARE_NX_RUN_JOURNAL"); !v.empty())
+        return is_file(fs::u8path(v)) ? fs::u8path(v) : fs::path();
+    for (const char* var : {"UGII_BASE_DIR", "UGII_ROOT_DIR"}) {
+        const std::string v = env_or_empty(var);
+        if (v.empty()) continue;
+        for (const fs::path& c : {fs::u8path(v) / "NXBIN" / exe, fs::u8path(v) / exe})
+            if (is_file(c)) return c;
+    }
+    // <Siemens>/<NX release>/NXBIN/run_journal: the newest release folder name sorts last.
+    std::vector<fs::path> found;
+    for (const fs::path& root : nx_install_globs()) {
+        std::error_code ec;
+        for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+            const fs::path c = it->path() / "NXBIN" / exe;
+            if (is_file(c)) found.push_back(c);
+        }
+    }
+    std::sort(found.begin(), found.end());
+    return found.empty() ? fs::path() : found.back();
+}
+
+std::chrono::milliseconds nx_timeout() {
+    const std::string v = env_or_empty("CHUDWARE_NX_TIMEOUT_S");
+    long s = 600;
+    if (!v.empty()) {
+        try { s = std::stol(v); } catch (...) {}
+    }
+    return std::chrono::milliseconds(std::max(1L, s) * 1000L);
+}
+
+void run_nx_journal(const std::string& mode, const std::string& src, const std::string& out,
+                    const char* code) {
+    const fs::path exe = nx_journal_exe();
+    if (exe.empty())
+        throw OpError(code,
+                      "Siemens NX is not installed on this machine (no run_journal found in "
+                      "CHUDWARE_NX_RUN_JOURNAL, UGII_BASE_DIR or the Siemens install folders)",
+                      {{"path", src}});
+    const fs::path journal = fs::u8path(out).parent_path() / "chudware_nx_journal.py";
+    {
+        std::ofstream j(journal, std::ios::binary);
+        j << kNxJournal;
+        if (!j) throw OpError(code, "could not write the NX journal", {{"path", journal.u8string()}});
+    }
+    util::ProcessOptions opts;
+    opts.timeout = nx_timeout();
+    // run_journal needs the same environment as an interactive NX session; UGII_BASE_DIR is the
+    // install root (the parent of NXBIN) when the caller did not set it.
+    if (env_or_empty("UGII_BASE_DIR").empty() && exe.parent_path().filename() == "NXBIN")
+        opts.env["UGII_BASE_DIR"] = exe.parent_path().parent_path().u8string();
+    opts.cwd = exe.parent_path().u8string();
+    const util::ProcessResult r = util::run_process(
+        {exe.u8string(), journal.u8string(), "-args", mode, src, out}, opts);
+    std::error_code ec;
+    fs::remove(journal, ec);
+    const json detail = {{"path", src}, {"run_journal", exe.u8string()}};
+    if (!r.error.empty()) throw OpError(code, "NX run_journal could not start: " + r.error, detail);
+    if (r.timed_out)
+        throw OpError(code,
+                      "NX run_journal timed out after " + std::to_string(opts.timeout.count() / 1000) +
+                          " s (raise CHUDWARE_NX_TIMEOUT_S)",
+                      detail);
+    if (r.output.find("CHUDWARE_NX_OK") == std::string::npos || !is_file(fs::u8path(out)))
+        throw OpError(code, "NX journal failed (exit " + std::to_string(r.exit_code) + "): " +
+                                tail(r.output), detail);
+}
+
+}  // namespace
+
+std::string nx_run_journal() { return nx_journal_exe().u8string(); }
+
+std::string nx_export_step(const std::string& src_path) {
+    const fs::path out = fresh_output(fs::u8path(src_path).stem().u8string());
+    run_nx_journal("export", fs::absolute(fs::u8path(src_path)).u8string(), out.u8string(),
+                   "import_failed");
+    return out.u8string();
+}
+
+void nx_save_part_from_step(const std::string& step_path, const std::string& prt_path) {
+    // NX refuses to create a part over an existing file; write beside it and move into place.
+    const fs::path tmp = fresh_output(fs::u8path(prt_path).stem().u8string()).replace_extension(".prt");
+    run_nx_journal("import", fs::absolute(fs::u8path(step_path)).u8string(), tmp.u8string(),
+                   "export_failed");
+    std::error_code ec;
+    fs::remove(fs::u8path(prt_path), ec);
+    fs::rename(tmp, fs::u8path(prt_path), ec);
+    if (ec) {
+        ec.clear();
+        fs::copy_file(tmp, fs::u8path(prt_path), fs::copy_options::overwrite_existing, ec);
+        if (ec)
+            throw OpError("export_failed", "could not move the NX part into place: " + ec.message(),
+                          {{"path", prt_path}});
+    }
+}
+
+SolidWorksSource resolve_nx_source(const std::string& path) {
+    if (!is_nx_part_file(path))
+        throw OpError("import_failed",
+                      "not a Siemens NX part file (no SPLMSSTR signature). A Creo/Pro/ENGINEER "
+                      ".prt is not read here: export STEP (.step) from it instead",
+                      {{"path", path}, {"format", "nx"}});
+    SolidWorksSource src;
+    try {
+        json r = sldprt_native_export_step(path);
+        src.fidelity = "exact_native_brep";
+        src.provenance = {{"reader", "chudware_nx (vendored sldprt Parasolid reader)"}};
+        if (r.value("format", std::string()) == "nx_assembly") {
+            const fs::path manifest = fs::u8path(r.at("manifest_dir").get<std::string>()) /
+                                      "nx_assembly.json";
+            std::ofstream m(manifest, std::ios::binary);
+            m << r.dump();
+            if (!m) throw OpError("import_failed", "could not write the NX assembly manifest");
+            src.path = manifest.u8string();
+            src.format = "nx_assembly";
+            src.provenance["units_assumed"] = r.value("units_assumed", std::string("mm"));
+            src.provenance["components"] = r.at("components").size();
+            for (const char* k : {"missing", "failed"})
+                if (r.contains(k) && !r[k].empty()) src.provenance[k] = r[k];
+            if (r.contains("missing") && !r["missing"].empty())
+                src.notes.push_back("NX assembly: component part files not found: " +
+                                    r["missing"].dump());
+            if (r.contains("failed") && !r["failed"].empty())
+                src.notes.push_back("NX assembly: component parts not read: " + r["failed"].dump());
+        } else {
+            src.path = r.at("step").get<std::string>();
+            src.format = "step";
+            if (r.contains("report") && r["report"].is_object())
+                for (const char* k : {"uncertaintyMM", "faces", "bodies", "surfaces"})
+                    if (r["report"].contains(k)) src.provenance[k] = r["report"][k];
+            if (r.contains("nx")) src.provenance["nx"] = r["nx"];
+        }
+        return src;
+    } catch (const OpError& e) {
+        src.notes.push_back(std::string("native NX reader: ") + e.what());
+    }
+    if (!nx_run_journal().empty()) {
+        try {
+            src.path = nx_export_step(path);
+            src.format = "step";
+            src.fidelity = "nx_journal_step";
+            return src;
+        } catch (const OpError& e) {
+            src.notes.push_back(std::string("Siemens NX: ") + e.what());
+        }
+    } else {
+        src.notes.push_back("Siemens NX: NX is not installed on this machine");
+    }
+    std::string why;
+    for (const std::string& n : src.notes) why += (why.empty() ? "" : "; ") + n;
+    throw OpError("import_failed", "NX part import failed — " + why, {{"path", path}});
 }
 
 }  // namespace chudware::doc

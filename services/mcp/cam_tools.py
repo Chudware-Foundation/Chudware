@@ -13,10 +13,11 @@ from __future__ import annotations
 import html
 import os
 import re
-import tempfile
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
+
+from services.paths import scratch_file
 
 from . import core_bridge as cb
 from ._envelopes import dumps as _dumps, error_payload
@@ -38,27 +39,37 @@ _CAM: dict = {"doc_id": None}
 _wire_materials_registry()
 
 
+def _cam_material_ids() -> list[str]:
+    """The engine CuttingDB ids (cam_materials): the one list of machinable materials."""
+    rows = cb.call("cam_materials", {}).get("materials") or []
+    return [str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("id")]
+
+
 def _resolve_cam_material(material: str) -> tuple[str, Optional[str]]:
     """Map a material id/alias to the CuttingDB group id the feeds calculator resolves.
 
-    Accepts any registry material ID (DoD): a registry id/alias that carries a ``cam`` fold-in is
-    translated to its cutting-group id; a bare CuttingDB group id (or an unknown id) passes through
-    unchanged. Returns (resolved_id, note) — ``note`` is a non-fatal advisory when the material has
-    no cam correspondence (feeds will use the calculator's defaults). Resolution goes through the
-    C++ core's ``material_cam_id`` / ``material_resolve_key`` methods."""
+    Accepts a CuttingDB id (``cam_materials``: aluminum, carbon_fiber, g10, ...) or any
+    registry material ID/alias that folds onto one ("6061", "CFRP plate", "FR4"). Anything
+    else is REFUSED with the valid ids: machining one material with another's cutting data
+    (the old silent fallback) is how a carbon-fibre job got aluminium-derived numbers.
+    Returns (resolved_id, note); note is always None now and kept for callers."""
     m = str(material or "").strip() or "aluminum"
-    try:
-        gid = cb.call("material_cam_id", {"name": m}).get("result")
-        if gid:
-            return gid, None
-        # Not a cam-annotated registry material. If it is a known registry material at all, keep the
-        # user's id but flag that it has no dedicated feeds row; else pass through (may be a raw
-        # CuttingDB group id the core knows).
-        if cb.call("material_resolve_key", {"name": m}).get("result") is not None:
-            return m, f"material '{m}' has no CAM feeds data in the registry; using calculator defaults"
-    except Exception:  # noqa: BLE001
-        pass
-    return m, None
+    # A registry cam fold-in always names a CuttingDB group (the core refuses any other).
+    gid = cb.call("material_cam_id", {"name": m}).get("result")
+    if gid:
+        return gid, None
+    ids = _cam_material_ids()
+    if m in ids:
+        return m, None
+    low = m.lower().replace("-", "_").replace(" ", "_")
+    for i in ids:
+        if low == i or low.replace("fibre", "fiber") == i:
+            return i, None
+    known = cb.call("material_resolve_key", {"name": m}).get("result")
+    why = (f"registry material '{known}' has no cutting data" if known
+           else f"unknown material '{m}'")
+    raise ValueError(f"{why}; nothing was changed. Use a cam_materials id: {', '.join(ids)} "
+                     "(or a registry alias of one, e.g. 6061, CFRP, FR4)")
 
 
 def _err(e: Exception) -> str:
@@ -302,18 +313,43 @@ def _resolve_extract_kind(value: Any) -> str:
 
 #: Geometry containers `cam_add_operation` forwards to the engine. An operation whose
 #: geometry dict carries ONLY empty ones cannot generate a single move.
-_GEOMETRY_SLOTS = ("regions", "contours", "points", "profile", "mesh")
+_GEOMETRY_SLOTS = ("regions", "contours", "open_paths", "points", "profile", "mesh")
+
+
+def _job_part_doc() -> Optional[str]:
+    """The part document the current CAM job machines: its bound part, else (for a job
+    with no binding, or no job yet) the current part."""
+    d = _CAM.get("doc_id")
+    if d:
+        try:
+            part = (cb.call("cam_tree", {"doc_id": d}).get("tree") or {}).get("part") or {}
+        except Exception:  # noqa: BLE001
+            part = {}
+        bound = part.get("doc_id") if isinstance(part, dict) else None
+        if bound:
+            return str(bound)
+    return _CUR.get("doc_id")
 
 
 def _current_part_step() -> Optional[str]:
-    """Export the current part to a temp STEP for the cam_extract RPC, or None when there
-    is no current part. Same export cam_extract itself performs."""
-    doc = _CUR.get("doc_id")
+    """Export the CAM job's part to a temp STEP for the cam_extract RPC, or None when there
+    is no part. Same export cam_extract itself performs."""
+    doc = _job_part_doc()
     if not doc:
         return None
-    p = os.path.join(tempfile.gettempdir(), f"chudware_cam_stock_{os.getpid()}.step")
+    p = scratch_file("cam_stock.step")
     cb.call("export_file", {"doc_id": doc, "path": p, "format": "step"})
     return p
+
+
+def _step_from_document_file(path: str) -> str:
+    """A .step+ (Chudware document) exported to a temp STEP the extractor reads. The file
+    is opened privately (internal, detached: no GUI tab, no claim on its save path)."""
+    from .cad_asm_tools import open_component_part  # noqa: PLC0415 - avoid an import cycle
+    out = scratch_file("cam_doc.step")
+    with open_component_part(path) as did:
+        cb.call("export_file", {"doc_id": did, "path": out, "format": "step"})
+    return out
 
 
 def _materialize_offset_stock(st: dict) -> tuple[dict, Optional[str]]:
@@ -591,14 +627,22 @@ def register_cam_tools(mcp: FastMCP) -> None:
 
     # ------------------------------------------------------------------ job lifecycle
     @mcp.tool()
-    def cam_new_job(name: str = "CAM Job", post: str = "grbl") -> str:
+    def cam_new_job(name: str = "CAM Job", post: str = "grbl", part_doc_id: str = "") -> str:
         """Create a new CAM machining job and make it current. `post` is the default
         controller dialect (grbl|linuxcnc|fanuc|haas|mach3|marlin|siemens|centroid;
-        see cam_post_dialects). Returns the job tree + doc_id."""
+        see cam_post_dialects). The job is BOUND to the part it machines: `part_doc_id`,
+        or the current part when omitted. cam_extract (without path=) and cam_simulate's
+        gouge check read that part, whichever part is current later. Returns the job tree
+        + doc_id."""
         try:
-            r = cb.call("cam_new", {"name": name, "post": post})
+            part = str(part_doc_id or "").strip() or _CUR.get("doc_id") or ""
+            params: dict = {"name": name, "post": post}
+            if part:
+                params["part"] = {"doc_id": part}
+            r = cb.call("cam_new", params)
             _CAM["doc_id"] = r.get("doc_id")
-            r["changes"] = f"created CAM job '{name}' (post={post}, doc_id={r.get('doc_id')})"
+            r["changes"] = (f"created CAM job '{name}' (post={post}, doc_id={r.get('doc_id')}"
+                             + (f", part={part}" if part else ", no part bound") + ")")
             return _dumps(r)
         except Exception as e:  # noqa: BLE001
             return _err(e)
@@ -645,12 +689,17 @@ def register_cam_tools(mcp: FastMCP) -> None:
     def cam_add_tool(number: int, type: str = "endmill_flat", diameter: float = 6.0,
                      flutes: int = 2, corner_radius: float = 0.0, name: str = "",
                      tool_material: str = "carbide", tip_angle: float = 0.0,
-                     thread_pitch: float = 0.0) -> str:
+                     thread_pitch: float = 0.0, lead_angle: float = 0.0) -> str:
         """Add (or replace by number) a tool in the library. type: endmill_flat|endmill_ball|
         endmill_bull|chamfer_mill|face_mill|vbit|slot_mill|dovetail_mill|thread_mill|drill|
         spot_drill|center_drill|tap|reamer|boring_bar|boring_bar_id|turning_general|
         grooving_tool|threading_tool|parting_tool|laser_head|plasma_torch|waterjet_head|
         probe (cam_tool_types lists all, with each one's cutting-data class).
+
+        Turning inserts: corner_radius = nose radius, tip_angle = the insert's included angle
+        (80 C, 55 D, 35 V; default 80) and lead_angle = the main edge's approach angle (default
+        95). Together they set how steeply the insert can dive into a profile; a grooving or
+        parting tool's diameter is its insert width.
 
         An unknown type is REJECTED, naming the vocabulary: the engine would otherwise
         substitute a flat endmill without a word, and every feed/speed derived from the
@@ -659,7 +708,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
         try:
             tool = {"number": number, "type": type, "diameter": diameter, "flutes": flutes,
                     "corner_radius": corner_radius, "name": name,
-                    "tool_material": tool_material, "tip_angle": tip_angle, "thread_pitch": thread_pitch}
+                    "tool_material": tool_material, "tip_angle": tip_angle, "thread_pitch": thread_pitch,
+                    "lead_angle": lead_angle}
             return _dumps(add_tool_from_dict(tool))
         except Exception as e:  # noqa: BLE001
             return _err(e)
@@ -667,19 +717,34 @@ def register_cam_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def cam_add_setup(name: str = "Setup1", machine: str = "mill3", material: str = "aluminum",
                       stock: Optional[dict] = None, wcs: Optional[dict] = None,
-                      machine_profile: str = "") -> str:
+                      machine_profile: str = "", kinematics: Optional[dict] = None,
+                      has_coolant: Optional[bool] = None,
+                      workholding: Optional[dict] = None) -> str:
         """Add a machining setup (a stock + WCS + machine/platform). machine: mill3|mill4|mill5|
         router|lathe|millturn|laser|plasma|waterjet. `material` accepts any engine materials
-        registry ID/alias (e.g. "aluminum_6061_t6", "6061") or a CuttingDB group id ("aluminum",
-        "steel_mild") — a registry id is translated to the group whose feeds/speeds the calculator
-        uses. `stock` is a stock dict (e.g. from cam_extract(kind="stock")["stock"]["box"]
+        registry ID/alias (e.g. "aluminum_6061_t6", "6061", "CFRP plate", "FR4") or a CuttingDB id
+        from cam_materials ("aluminum", "steel_mild", "carbon_fiber", "g10") — a registry id is
+        translated to the group whose feeds/speeds the calculator uses. A material with no cutting
+        data is REFUSED with the valid ids (never machined with another material's numbers). `stock` is a stock dict (e.g. from cam_extract(kind="stock")["stock"]["box"]
         -> {"type":"box","min":[...],"max":[...]}), defaulting to a box-offset of the model bbox.
         `wcs` {"origin":[x,y,z]} is the point, in part coordinates, that the posted program calls
         zero; it does not move the stock, geometry or heights, which stay in part coordinates.
         `machine_profile` (optional): id from cam_machines() (e.g. "haas_vf2") — merges the full
         machine envelope (travel, rapids, rpm/feed clamps, tool_change_s, accel) into the setup
-        machine payload. Returns the new setup_id (+ a material_note when the id has no dedicated
-        feeds row)."""
+        machine payload, including a 4/5-axis profile's rotary `kinematics` (vmc_4th_a,
+        trunnion_5ax). `kinematics` (optional) describes the machine's rotaries directly:
+        {"type":"table_table"|"head_table"|"head_head", "primary":{letter,direction,point,min_deg,
+        max_deg,continuous}, "secondary":{...} (omit for a 4th axis), "tcp":bool} — table axis
+        points are in program coordinates, head axis points relative to the spindle gauge point.
+        `has_coolant`: whether the machine has flood/mist coolant. Routers, lasers,
+        plasma and waterjets default to none, mills and lathes to yes; operation coolant is posted
+        only when the machine has it (cam_post warns when it drops one).
+        `workholding` (lathes, optional): {"kind": "three_jaw_chuck"|
+        "four_jaw_chuck"|"collet"|"between_centers", "body_face_z", "jaw_length", "grip_radius",
+        "safety_margin", "tailstock", "tailstock_z", "tailstock_radius"} in part Z; turning
+        toolpaths that would enter the jaws or the tailstock centre are refused (roughing stops
+        short with a warning).
+        Returns the new setup_id (+ a material_note when the id has no dedicated feeds row)."""
         try:
             resolved, note = _resolve_cam_material(material)
             # LIVE-DIALECT guard: `dict(stock or {...})` crashes on a stringified stock dict.
@@ -687,6 +752,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
             st = dict(stock or {"type": "box_offset", "off_ztop": 1.0})
             st["material"] = resolved
             mach: dict = {"kind": machine}
+            if has_coolant is not None:
+                mach["has_coolant"] = bool(has_coolant)
             mp = str(machine_profile or "").strip()
             if mp:
                 try:
@@ -738,12 +805,21 @@ def register_cam_tools(mcp: FastMCP) -> None:
                 ):
                     if src in hit and dst not in mach:
                         mach[dst] = hit[src]
+                if isinstance(hit.get("kinematics"), dict):
+                    mach["kinematics"] = hit["kinematics"]
+            if kinematics:
+                mach["kinematics"] = require_mapping(
+                    kinematics, "kinematics",
+                    "a kinematics dict, e.g. {'type':'table_table','primary':{'letter':'A'}}")
             st, stock_note = _materialize_offset_stock(st)
             setup = {"name": name, "machine": mach, "stock": st}
             if wcs:
                 # LIVE-DIALECT guard: a stringified `wcs` would otherwise pass through
                 # untouched to the engine and produce a contentless engine-side rejection.
                 setup["wcs"] = require_mapping(wcs, "wcs", "a WCS dict, e.g. {'origin':[x,y,z]}")
+            if workholding:
+                setup["workholding"] = require_mapping(
+                    workholding, "workholding", "a workholding dict, e.g. {'kind':'three_jaw_chuck'}")
             r = _apply([{"op": "add_setup", "setup": setup, "ref": "_s"}])
             r["setup_id"] = r.get("id_map", {}).get("_s")
             if note:
@@ -786,12 +862,26 @@ def register_cam_tools(mcp: FastMCP) -> None:
         """Add a machining operation to a setup. type: face|contour2d|pocket2d|slot|chamfer2d|
         bore2d|engrave|adaptive2d|drill|thread_mill|parallel3d|contour3d|scallop3d|pencil3d|
         pocket3d|adaptive_clear3d|radial3d|spiral_finish3d|turn_face|turn_rough|turn_finish|
-        turn_groove|turn_thread|turn_part|turn_drill|cut2d|probe (cam_op_types lists all).
-        `geometry`: {regions|contours|points|profile|mesh} (use cam_extract to get it).
+        turn_groove|turn_thread|turn_part|turn_drill|cut2d|probe|rotary_wrap|rotary4|swarf|
+        multiaxis_finish (cam_op_types lists all).
+        `geometry`: {regions|contours|open_paths|points|profile|mesh} (use cam_extract to get it;
+        cam_nest for nested cut2d sheets); drill also
+        takes `axes` (one per point, out of the material) for 5-axis holes, swarf `rails`
+        [{"bottom":[[x,y,z]...],"top":[...]}]. 3+2: put params.wcs={"origin","z_dir","x_dir"} with
+        a tilted z_dir on a mill4/mill5 setup; that op's regions/contours and heights are then in
+        the tilted plane (meshes and points stay in part coordinates).
         `heights`: {clearance,retract,top,bottom}, absolute Z in PART coordinates, like the stock
         and the cam_extract geometry: an 8 mm pocket in a part whose top is Z20 is top=20,
-        bottom=12, retract=25, clearance=35, wherever the WCS origin is. `params`: any extra op fields (stepover,
-        stepdown, stock_to_leave, direction, lead_in/out, cycle, peck, comp_side, ...).
+        bottom=12, retract=25, clearance=35, wherever the WCS origin is. `params`: op fields
+        (cam_op_types lists every name, per type, with units). Common ones: stepover, stepdown,
+        stock_to_leave, direction (climb|conventional), rpm, feed, plunge (Z feed), ramp_feed,
+        comp_side (outside|inside|on: outside keeps the part, cutting a region's boundary outside
+        it and its holes inside them), lead_in/lead_out ({type:arc|line|tangent|none, radius,
+        length}, or "none"/0/false, or a number = arc radius), ramp ({type:helix|zigzag|plunge,
+        angle, diameter}: the helix diameter is clamped to fit the pocket), tab_count/tab_width/
+        tab_height. bore2d takes `diameter` (or geometry.holes [{x,y,dia}] from
+        cam_extract(kind="holes")) and helixes out to it. An unknown name is REFUSED with the
+        valid ones (plunge_feed -> plunge, helix_radius -> ramp.diameter, ...), never dropped.
         `params.extra` may carry `datum` and `fixture_notes`; cam_setup_sheet prints them beside
         this operation's effective WCS. Feeds/speeds auto-resolve from material+tool unless you
         pin rpm/feed/etc in params.
@@ -834,7 +924,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
             r = _apply([o])
             r["op_id"] = r.get("id_map", {}).get("_o")
             stats = r.get("job_stats") or {}
-            geo_kinds = sorted(k for k in ("regions", "contours", "points", "profile", "mesh")
+            geo_kinds = sorted(k for k in _GEOMETRY_SLOTS
                                 if geometry and geometry.get(k)) if geometry else []
             r["changes"] = (f"{type} operation added (tool #{tool_number}"
                              + (f", geometry={'+'.join(geo_kinds)}" if geo_kinds else "")
@@ -845,7 +935,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def cam_update_operation(op_id: str, params: dict) -> str:
-        """Update fields on an existing operation (merge). e.g. {"stepover":2,"feed":900}."""
+        """Update fields on an existing operation (merge). e.g. {"stepover":2,"feed":900}.
+        Same names as cam_add_operation params (cam_op_types); an unknown one is refused."""
         try:
             # LIVE-CRASH guard: `params.keys()` blows up on a stringified params dict.
             params = require_mapping(params, "params", "an op-params dict, e.g. {'stepover':2}")
@@ -873,7 +964,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
     def cam_extract(kind: str = "all", z: Optional[float] = None,
                     z_levels: Optional[list] = None, path: Optional[str] = None,
                     deflection: float = 0.1) -> str:
-        """Extract CAM geometry FROM THE CURRENT PART (or a `path` to a STEP/IGES/BREP/STL).
+        """Extract CAM geometry FROM THE CAM JOB'S PART (the part bound by cam_new_job, else the
+        current part), or from a `path` to a STEP/IGES/BREP/STL or a Chudware .step+ document.
         kind: all | stock | mesh | section (at z) | sections (at z_levels) | pockets | holes | profile.
         "pockets" gives each enclosed pocket open to +Z as a region plus its floor `z` (use it as
         heights.bottom). "holes" describes round bores. Only "points" and holes with
@@ -887,12 +979,15 @@ def register_cam_tools(mcp: FastMCP) -> None:
             # Validate BEFORE the STEP export below: a bad kind should cost nothing.
             kind = _resolve_extract_kind(kind)
             p = path
-            if not p:
-                # export the current part to a temp STEP, then extract
-                doc = _CUR.get("doc_id")
+            if p and str(p).lower().endswith(".step+"):
+                p = _step_from_document_file(str(p))
+            elif not p:
+                # export the job's part to a temp STEP, then extract
+                doc = _job_part_doc()
                 if not doc:
-                    raise ValueError("No current part and no path=. Build/open a part first, or pass path=.")
-                p = os.path.join(tempfile.gettempdir(), f"chudware_cam_extract_{os.getpid()}.step")
+                    raise ValueError("No CAM job part, no current part and no path=. Build/open a "
+                                     "part first, or pass path=.")
+                p = scratch_file("cam_extract.step")
                 cb.call("export_file", {"doc_id": doc, "path": p, "format": "step"})
             params: dict = {"path": p, "kind": kind, "deflection": deflection}
             if z is not None:
@@ -900,6 +995,87 @@ def register_cam_tools(mcp: FastMCP) -> None:
             if z_levels is not None:
                 params["z_levels"] = z_levels
             return _dumps(cb.call("cam_extract", params))
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    # ------------------------------------------------------------------ sheet metal
+    @mcp.tool()
+    def cam_sheet_metal(process: str = "laser", etch_bends: bool = False, margin: float = 10.0,
+                        kerf: Optional[float] = None, new_job: bool = False,
+                        tolerance: float = 0.01, flat: Optional[dict] = None) -> str:
+        """Cut a SHEET-METAL part on a laser / plasma / waterjet (process=). Develops the
+        current part's flat pattern (its Flatten feature, or one developed from a copy of the
+        history; the part is not changed) into closed contours (outline CCW, holes CW, mm, flat
+        frame with the sheet on Z=0..thickness) plus bend lines with up/down, angle, inner
+        radius, allowance, deduction and k-factor, and adds a cutting setup to the current
+        CAM job (a new job when there is none or new_job=True): holes cut inside-compensated
+        first, then the outline outside-compensated, then an optional low-power bend-line etch
+        (etch_bends=True, needs a head with power control). `kerf` overrides the process
+        default. Pass `flat` (an aicad.sheet_flat/1 dict) instead of using the current part.
+        Then cam_generate -> cam_post. For the press brake call cam_bend_plan."""
+        try:
+            setup: dict = {"process": process, "margin": margin, "etch_bends": etch_bends}
+            if kerf is not None:
+                setup["kerf"] = kerf
+            if _CAM["doc_id"] and not new_job:
+                setup["cam_doc_id"] = _CAM["doc_id"]
+            if flat is not None:
+                r = {"flat": require_mapping(flat, "flat")}
+                r["setup"] = cb.call("cam_sheet_setup", {**setup, "flat": r["flat"]})
+            else:
+                doc = _CUR.get("doc_id")
+                if not doc:
+                    raise ValueError("No current part. Open or build a sheet-metal part, or pass flat=.")
+                r = cb.call("cam_sheet_metal_flat", {"doc_id": doc, "tolerance": tolerance,
+                                                     "setup": setup})
+                r = {"flat": r, "setup": r.pop("setup")}
+            out_setup = r["setup"]
+            _CAM["doc_id"] = out_setup.get("doc_id")
+            stats = _job_stats(out_setup.pop("tree", None))
+            if stats is not None:
+                out_setup["job_stats"] = stats
+            f = r["flat"]
+            r["changes"] = (f"{process} setup {out_setup.get('setup_id')} with "
+                            f"{len(out_setup.get('op_ids') or [])} cut operation(s) for a "
+                            f"{f.get('thickness')} mm blank with {len(f.get('holes') or [])} hole(s) "
+                            f"and {len(f.get('bends') or [])} bend line(s); CAM job "
+                            f"{out_setup.get('doc_id')}")
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_bend_plan(punch: Optional[dict] = None, die: Optional[dict] = None,
+                      press: Optional[dict] = None, uts_mpa: Optional[float] = None,
+                      min_flange_factor: Optional[float] = None,
+                      flat: Optional[dict] = None) -> str:
+        """Press-brake BEND PLAN for the current sheet-metal part (or an aicad.sheet_flat/1
+        `flat`): bend sequence (short flanges first, part flips minimized, each step checked
+        for flange collisions with the punch, punch holder, die and lower beam in 2D cross
+        section), per step the part orientation, back-gauge distance and direction, flange
+        lengths, air-bend force F = 1.33*UTS*L*T^2/V (kN and t), and `refused` bends with a
+        reason (flange shorter than min_flange_factor*V, acute angle beyond the tooling,
+        collision in every order, force above the press). punch={height, tip_angle_deg,
+        body_width, profile?}, die={v_opening, angle_deg, width, height, profile?} (V is
+        picked from 6..12 x thickness when omitted), press={max_force_kn, max_length,
+        backgauge_min, backgauge_max}. UTS comes from the part material; uts_mpa overrides."""
+        try:
+            params: dict = {}
+            for key, value in (("punch", punch), ("die", die), ("press", press)):
+                if value is not None:
+                    params[key] = require_mapping(value, key)
+            if uts_mpa is not None:
+                params["uts_mpa"] = uts_mpa
+            if min_flange_factor is not None:
+                params["min_flange_factor"] = min_flange_factor
+            if flat is not None:
+                params["flat"] = require_mapping(flat, "flat")
+            else:
+                doc = _CUR.get("doc_id")
+                if not doc:
+                    raise ValueError("No current part. Open or build a sheet-metal part, or pass flat=.")
+                params["doc_id"] = doc
+            return _dumps(cb.call("cam_bend_plan", params))
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
@@ -943,7 +1119,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
                      check_gouge: bool = True, check_rapid: bool = True,
                      check_holder: bool = False) -> str:
         """Material-removal simulation and cycle time per setup. Gouge comparison uses a
-        mesh extracted from the current part in model coordinates; inspect gouge_evaluated
+        mesh of the CAM job's part (bound by cam_new_job; the current part only for a job
+        with no binding) in model coordinates; inspect gouge_evaluated
         and gouge_reason before interpreting counts. The engine uses a top-down heightfield,
         not a complete 3D collision test. check_holder requires holder/shank geometry."""
         try:
@@ -990,9 +1167,12 @@ def register_cam_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def cam_post(dialect: Optional[str] = None, setup_id: Optional[str] = None,
                  program_name: str = "Chudware", program_number: int = 1000,
-                 sequence_numbers: bool = False) -> str:
+                 sequence_numbers: bool = False, multiaxis_mode: str = "") -> str:
         """Post-process to controller G-code. `dialect` overrides the job default. Returns the
         NC program text + line count, MOTION line count, tool changes, and estimated time.
+        `multiaxis_mode` (4/5-axis only): "" = the dialect's default, "tcp" (tool tip + angles
+        under tool-centre-point control), "machine" (joint positions from the kinematics with
+        G93 inverse-time feed) or "plane" (G68.2 tilted work plane for a fixed 3+2 axis).
 
         A program with no motion at all is reported as a FAILURE, not a success: the posted
         text would be a header and an M30 with nothing between them."""
@@ -1001,6 +1181,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
                             "options": {"program_name": program_name,
                                         "program_number": program_number,
                                         "sequence_numbers": sequence_numbers}}
+            if multiaxis_mode:
+                params["options"]["multiaxis_mode"] = multiaxis_mode
             if dialect:
                 params["dialect"] = dialect
             if setup_id:
@@ -1095,6 +1277,71 @@ def register_cam_tools(mcp: FastMCP) -> None:
         except Exception as e:  # noqa: BLE001
             return _err(e)
 
+    # ------------------------------------------------------------------ sheet nesting
+    @mcp.tool()
+    def cam_nest(sheets: list, parts: Optional[list] = None, contours: Optional[list] = None,
+                 open_paths: Optional[list] = None, quantity: int = 1, spacing: float = 0.0,
+                 margin: float = 0.0, rotation_step_deg: float = 90.0, allow_mirror: bool = False,
+                 part_in_part: bool = True, tolerance: float = 0.05, add_cut_ops: bool = False,
+                 tool_number: int = 1, setup_id: Optional[str] = None,
+                 op_params: Optional[dict] = None) -> str:
+        """True-shape nest flat parts on sheets for laser / plasma / waterjet cutting.
+
+        `sheets`: [{id?, width, height, quantity?, origin?:[x,y]} | {id?, contour:[[x,y]...]}],
+        optional `exclusions` (defect loops) per sheet; filled in order. Parts: either
+        `parts` [{id, contours:[outline, holes...], open_paths?, quantity?, rotation_step_deg?,
+        allow_mirror?}] or a plain `contours` list (every outline with its holes becomes a part,
+        `quantity` copies each; `open_paths` mark lines go with the part they lie in).
+        `spacing` is the part-to-part gap (make it >= kerf), `margin` the gap to the sheet edge,
+        `rotation_step_deg` 90 tries 0/90/180/270 (0 = keep orientation), `part_in_part` puts
+        small parts in the holes of big ones. Deterministic.
+
+        Returns placements (part, sheet, rotation, mirror, translate), per-sheet utilization,
+        used bbox and the reusable remnant right of the parts, and `unplaced` with reasons.
+        With `add_cut_ops=True` it adds one cut2d operation per sheet to the current CAM job
+        (geometry = that sheet's placed contours, comp_side left = kerf outside outlines /
+        inside holes; `op_params` merges extra op fields such as feed_rate, lead_in or extra)
+        and leaves the raw contours out of the reply."""
+        try:
+            sheets = coerce_json_or_repr(sheets)
+            params: dict = {"sheets": sheets, "spacing": spacing, "margin": margin,
+                            "rotation_step_deg": rotation_step_deg, "allow_mirror": allow_mirror,
+                            "part_in_part": part_in_part, "tolerance": tolerance}
+            if parts:
+                params["parts"] = coerce_json_or_repr(parts)
+            if contours:
+                params["contours"] = coerce_json_or_repr(contours)
+                params["quantity"] = quantity
+                if open_paths:
+                    params["open_paths"] = coerce_json_or_repr(open_paths)
+            op_params = require_mapping(op_params, "op_params", "an op-params dict") if op_params else {}
+            r = cb.call("cam_nest", params)
+            if not r.get("ok") or not add_cut_ops:
+                return _dumps(r)
+            ops = []
+            for sheet in r.get("sheets", []):
+                geometry = {"contours": sheet.get("contours", [])}
+                if sheet.get("open_paths"):
+                    geometry["open_paths"] = sheet["open_paths"]
+                op = {"type": "cut2d", "tool_number": tool_number, "comp_side": "left",
+                      "name": f"Sheet {sheet.get('index', len(ops)) + 1}", "geometry": geometry}
+                op.update(op_params)
+                o = {"op": "add_operation", "operation": op, "ref": f"_s{len(ops)}"}
+                if setup_id:
+                    o["setup_id"] = setup_id
+                ops.append(o)
+            applied = _apply(ops) if ops else {}
+            id_map = applied.get("id_map", {})
+            for i, sheet in enumerate(r.get("sheets", [])):
+                sheet.pop("contours", None)
+                sheet.pop("open_paths", None)
+                sheet["op_id"] = id_map.get(f"_s{i}")
+            r["job_stats"] = applied.get("job_stats")
+            r["changes"] = f"{len(ops)} cut2d operation(s) added, one per nested sheet"
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
     # ------------------------------------------------------------------ reference data
     @mcp.tool()
     def cam_post_dialects() -> str:
@@ -1165,7 +1412,11 @@ def register_cam_tools(mcp: FastMCP) -> None:
         if min_rpm  is not None: lim["min_rpm"]  = min_rpm
         if max_feed is not None: lim["max_feed"] = max_feed
         if min_feed is not None: lim["min_feed"] = min_feed
-        mat, note = _resolve_cam_material(material)
+        try:
+            mat, note = _resolve_cam_material(material)
+        except Exception as e:  # noqa: BLE001
+            return _dumps({"schema": "aicad.calc/1", "calc": "feeds_speeds", "ok": False,
+                           "error": str(e)})
         result = _m.feeds_speeds(
             mat, tool_type, tool_dia, operation, lim or None,
             thread=thread or "", machine=machine or "",
@@ -1204,7 +1455,10 @@ def register_cam_tools(mcp: FastMCP) -> None:
         if min_rpm  is not None: lim["min_rpm"]  = min_rpm
         if max_feed is not None: lim["max_feed"] = max_feed
         if min_feed is not None: lim["min_feed"] = min_feed
-        mat, _note = _resolve_cam_material(material)
+        try:
+            mat, _note = _resolve_cam_material(material)
+        except Exception as e:  # noqa: BLE001
+            return _dumps({"ok": False, "error": str(e)})
         adv = _m.check_envelope(
             mat, tool_type, tool_dia, operation, lim or None,
             rpm=rpm, feed=feed, stepdown=stepdown, stepover=stepover,
@@ -1238,8 +1492,167 @@ def register_cam_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def cam_op_types() -> str:
-        """List the operation types the CAM engine supports for cam_add_operation."""
+        """The operation types for cam_add_operation and every parameter they take: per type
+        its geometry and specific params (e.g. bore2d `diameter`), plus `common_params` (name,
+        type/unit, meaning) shared by all. Any other parameter name is refused."""
         try:
             return _dumps(cb.call("cam_op_types", {}))
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    # ------------------------------------------------------------------ machining library
+    @mcp.tool()
+    def cam_library_search(query: str = "", kind: str = "", type: str = "",
+                           diameter: float = 0.0, diameter_min: float = 0.0,
+                           diameter_max: float = 0.0, material: str = "", origin: str = "",
+                           limit: int = 25) -> str:
+        """Find reusable tools, holders, operation templates and machines in the machining
+        library (the shipped starter library plus the user's own). All filters combine:
+        query = words that must all appear (name, tags, ISO insert code, ...); kind = tool |
+        holder | template | machine; type = a tool type or operation type; diameter (±0.01)
+        or diameter_min/max in mm; material = a cam_materials() id (entries with cutting data
+        for it or its group); origin = starter | user | builtin. No filters lists everything
+        (up to limit). Pick from here instead of inventing tool geometry, then
+        cam_library_apply."""
+        try:
+            params: dict = {"limit": int(limit)}
+            for key, value in (("query", query), ("kind", kind), ("material", material),
+                               ("origin", origin)):
+                if value:
+                    params[key] = value
+            if type:
+                try:
+                    params["type"] = _resolve_tool_type(type)
+                except ValueError:
+                    params["type"] = str(type).strip().lower()  # an operation type
+            for key, value in (("diameter", diameter), ("diameter_min", diameter_min),
+                               ("diameter_max", diameter_max)):
+                if value:
+                    params[key] = float(value)
+            return _dumps(cb.call("cam_library_search", params))
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_get(id: str, kind: str = "tool") -> str:
+        """Full record of one machining-library entry: a tool's geometry, insert/head detail
+        and per-material cutting data, a holder envelope, a template's operation preset, or
+        a machine profile. `origin` says whether it is a starter, user or builtin entry."""
+        try:
+            return _dumps(cb.call("cam_library_get", {"kind": kind, "id": id}))
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_save(entry: dict, kind: str = "tool", replace: bool = True) -> str:
+        """Save an entry to the user's machining library (aicad.cam_library/1). A tool entry
+        is {id?, name, tags?, holder_id?, tool:{type, diameter, flutes, corner_radius,
+        tip_angle, thread_pitch, flute_length, overall_length, shank_diameter, insert?,
+        head?}, cutting_data?:{<material id|group|"default">:{vc|sfm, fz, fpr, stepover,
+        stepdown, feed}}}; a holder {id?, name, interface, diameter, length}; a template
+        {id?, name, tool_id? | tool_type?, operation:{type, ...preset fields}, cutting_data?};
+        a machine an aicad.machines/1 record. The id defaults to a slug of the name. Saving
+        a starter id stores a user copy that overrides it. Invalid data is refused, never
+        silently substituted."""
+        try:
+            e = dict(require_mapping(entry, "entry", "a library entry dict, e.g. {'name':..., 'tool':{...}}"))
+            if str(kind).strip().lower() in ("tool", "tools") and isinstance(e.get("tool"), dict):
+                tool = dict(e["tool"])
+                tool["type"] = _resolve_tool_type(tool.get("type") or "")
+                e["tool"] = tool
+            r = cb.call("cam_library_save", {"kind": kind, "entry": e, "replace": bool(replace)})
+            r["changes"] = (f"{r.get('kind')} '{r.get('id')}' "
+                            f"{'updated' if r.get('replaced') else 'saved'} in {r.get('path')}")
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_delete(id: str, kind: str = "tool") -> str:
+        """Delete an entry from the user's machining library. Starter and builtin entries
+        are read-only (deleting a user copy that shadowed one makes the original visible
+        again)."""
+        try:
+            r = cb.call("cam_library_delete", {"kind": kind, "id": id})
+            r["changes"] = f"{r.get('kind')} '{id}' deleted from the user library"
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_import(path: str, format: str = "auto", units: str = "mm",
+                           save: bool = True, replace: bool = False,
+                           id_prefix: str = "") -> str:
+        """Import an existing tool library into the user's machining library. Formats:
+        fusion360 (Fusion 360 tool library .json or zipped .tools), linuxcnc (.tbl tool
+        table; units = mm | inch), freecad (.fctb toolbit or .fctl library, bits found next
+        to it or in ../Bit), chudware (aicad.cam_library/1 .json). format="auto" detects it.
+        save=False previews without writing. Fields without a Chudware equivalent are listed
+        in `warnings`, never guessed; clashing ids get a numeric suffix unless replace=True."""
+        try:
+            in_path = _sanitize_output_path(path)
+            r = cb.call("cam_library_import", {
+                "path": in_path, "format": format or "auto", "units": units or "mm",
+                "save": bool(save), "replace": bool(replace), "id_prefix": id_prefix or ""})
+            n = len(r.get("imported") or [])
+            r["changes"] = (f"{n} entr{'y' if n == 1 else 'ies'} imported from {in_path} "
+                            f"({r.get('format')})" + ("" if r.get("saved") else " — preview only, nothing saved"))
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_export(path: str, format: str = "", ids: Optional[list] = None,
+                           origin: str = "") -> str:
+        """Export machining-library tools to another program. format: chudware (default for
+        .json; tools + their holders + templates + machines), fusion360 (.json or .tools),
+        linuxcnc (.tbl), freecad (.fctl library + one .fctb per tool beside it, or a single
+        .fctb). The extension picks the format when it is omitted. ids limits the export;
+        origin = user exports only the user's own entries. Tools a format cannot represent
+        are listed in `warnings`."""
+        try:
+            out_path = _sanitize_output_path(path)
+            params: dict = {"path": out_path}
+            if format:
+                params["format"] = format
+            if ids:
+                params["ids"] = [str(i) for i in ids]
+            if origin:
+                params["origin"] = origin
+            r = cb.call("cam_library_export", params)
+            r["changes"] = f"{r.get('count')} entr{'y' if r.get('count') == 1 else 'ies'} written to {out_path}"
+            return _dumps(r)
+        except Exception as e:  # noqa: BLE001
+            return _err(e)
+
+    @mcp.tool()
+    def cam_library_apply(id: str, kind: str = "tool", number: int = 0,
+                          setup_id: Optional[str] = None, replace: bool = False,
+                          consumable: str = "", operation: Optional[dict] = None) -> str:
+        """Copy a machining-library entry into the current CAM job. tool: adds it (holder
+        envelope and per-material cutting data included) as T`number`, or the library's own
+        number / the next free one; an identical tool already in the job is reused.
+        holder: sets the holder envelope on job tool `number`. machine: sets the setup's
+        machine (and the job post). template: adds the preset operation to the setup, adding
+        its library tool if needed (or pass `number` of a job tool), with feeds resolved for
+        the setup's material from the template's cutting data; `operation` merges extra
+        fields such as geometry/heights from cam_extract, `consumable` picks a
+        laser/plasma/waterjet consumable (kerf, pierce and cut heights)."""
+        try:
+            params: dict = {"doc_id": _job(), "kind": kind, "id": id, "number": int(number or 0),
+                            "replace": bool(replace)}
+            if setup_id:
+                params["setup_id"] = setup_id
+            if consumable:
+                params["consumable"] = consumable
+            if operation:
+                params["operation"] = dict(require_mapping(operation, "operation",
+                                                           "operation fields, e.g. {'geometry': {...}}"))
+            r = cb.call("cam_library_apply", params)
+            notes = list(r.get("notes") or [])
+            if r.get("op_id"):
+                notes.append(f"operation {r['op_id']} added on T{r.get('tool_number')}")
+            r["changes"] = "; ".join(notes) or f"{kind} '{id}' applied"
+            return _dumps(r)
         except Exception as e:  # noqa: BLE001
             return _err(e)

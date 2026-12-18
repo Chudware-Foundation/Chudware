@@ -87,8 +87,11 @@ struct FilletValidationResult {
 // than silently ignoring it. A timeout fails the search as timed_out; it is never a
 // radius bound, and no earlier candidate is returned in its place.
 enum class FilletValidationPolicy { basic_solid, document_solid };
-// Called only on a closed solid that already passed a default BRepCheck_Analyzer.
-using FilletValidationFn = FilletValidationResult (*)(const TopoDS_Shape&);
+// Called only on a closed solid that already passed a default BRepCheck_Analyzer, with the
+// body it was built from: faces the two share are untouched by the fillet, so a validator may
+// confine its self-intersection check to the others (geom::changed_faces).
+using FilletValidationFn = FilletValidationResult (*)(const TopoDS_Shape& candidate,
+                                                      const TopoDS_Shape& source);
 struct FilletValidation {
     FilletValidationPolicy policy = FilletValidationPolicy::basic_solid;
     FilletValidationFn in_process = nullptr;

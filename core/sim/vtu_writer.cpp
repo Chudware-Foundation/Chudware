@@ -74,9 +74,9 @@ bool write_vtu(const std::string &path, const std::vector<double> &points,
       error = "vtu: point field requires a name";
       return false;
     }
-    if (field.components != 1 && field.components != 3) {
+    if (field.components != 1 && field.components != 3 && field.components != 6) {
       error = "vtu: point field '" + field.name +
-              "' must have 1 or 3 components";
+              "' must have 1, 3 or 6 components";
       return false;
     }
     if (field.values.size() !=

@@ -15,6 +15,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "util/capture_pipe_win.h"
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -158,15 +160,15 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
     if (!options.cwd.empty() && cwd.empty()) { result.error = "invalid UTF-8 working directory"; return result; }
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    Handle read_pipe, write_pipe, input;
-    if (!CreatePipe(&read_pipe.value, &write_pipe.value, &sa, 0) ||
-        !SetHandleInformation(read_pipe.value, HANDLE_FLAG_INHERIT, 0)) {
-        result.error = "CreatePipe failed: " + std::to_string(GetLastError()); return result;
+    CapturePipe pipe;
+    Handle input;
+    if (!pipe.create()) {
+        result.error = "Creating the output pipe failed: " + std::to_string(GetLastError()); return result;
     }
     input.value = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                               &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (input.value == INVALID_HANDLE_VALUE) { result.error = "opening NUL failed"; return result; }
-    HANDLE handles[] = {input.value, write_pipe.value};
+    HANDLE handles[] = {input.value, pipe.writer()};
     Attributes attributes;
     if (!attributes.init(handles, 2)) {
         result.error = "Cannot restrict inherited process handles"; return result;
@@ -175,8 +177,8 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = input.value;
-    startup.StartupInfo.hStdOutput = write_pipe.value;
-    startup.StartupInfo.hStdError = write_pipe.value;
+    startup.StartupInfo.hStdOutput = pipe.writer();
+    startup.StartupInfo.hStdError = pipe.writer();
     startup.lpAttributeList = attributes.list;
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
@@ -203,28 +205,36 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
         WaitForSingleObject(child.value, INFINITE);
         return result;
     }
-    CloseHandle(write_pipe.value); write_pipe.value = nullptr;
-    bool exited = false;
+    pipe.close_writer();
+    auto append = [&](DWORD count) {
+        append_output(result, pipe.data(), count, options.max_output_bytes);
+    };
     for (;;) {
-        DWORD available = 0;
-        if (PeekNamedPipe(read_pipe.value, nullptr, 0, nullptr, &available, nullptr)) {
-            while (available) {
-                char buf[8192]; DWORD n = 0;
-                if (!ReadFile(read_pipe.value, buf, std::min<DWORD>(available, sizeof(buf)), &n, nullptr) || !n)
-                    break;
-                append_output(result, buf, n, options.max_output_bytes);
-                available -= n;
+        const bool open = pipe.begin();
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        const HANDLE ready[] = {child.value, pipe.readable()};
+        const DWORD wait = WaitForMultipleObjects(open ? 2 : 1, ready, FALSE,
+            static_cast<DWORD>(std::clamp<long long>(left, 0, INFINITE - 1)));
+        if (wait == WAIT_OBJECT_0) {
+            // Everything the child wrote is in the pipe by now. Take that much and stop: a
+            // descendant may hold the pipe open, and closing the job below ends it.
+            append(pipe.cancel());
+            for (DWORD rest = pipe.buffered(); rest && pipe.begin();) {
+                const DWORD count = pipe.take(true);
+                append(count);
+                rest -= std::min(rest, count);
             }
-        }
-        exited = WaitForSingleObject(child.value, 0) == WAIT_OBJECT_0;
-        if (exited && available == 0) break;
-        if (std::chrono::steady_clock::now() >= deadline) {
-            result.timed_out = true;
-            TerminateJobObject(job.value, 1);
-            WaitForSingleObject(child.value, INFINITE);
             break;
         }
-        Sleep(10);
+        if (wait == WAIT_OBJECT_0 + 1) append(pipe.take());
+        if (wait == WAIT_FAILED)
+            result.error = "Waiting for the process failed: " + std::to_string(GetLastError());
+        else if (std::chrono::steady_clock::now() < deadline) continue;
+        else result.timed_out = true;
+        TerminateJobObject(job.value, 1);
+        WaitForSingleObject(child.value, INFINITE);
+        break;
     }
     DWORD code = 0;
     if (GetExitCodeProcess(child.value, &code) && code != STILL_ACTIVE)

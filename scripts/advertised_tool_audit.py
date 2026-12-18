@@ -350,10 +350,8 @@ def reachable_tools() -> set[str]:
 
 
 # ------------------------------------------------------------------------------ extraction
-def advertisement_strings(path: str) -> list[tuple[str, str, int]]:
-    """``(key, text, lineno)`` for every model-facing advertisement string in *path*."""
-    with open(os.path.join(REPO, path), encoding="utf-8") as fh:
-        tree = ast.parse(fh.read())
+def advertisement_strings(tree: ast.Module) -> list[tuple[str, str, int]]:
+    """``(key, text, lineno)`` for every model-facing advertisement string in *tree*."""
     out: list[tuple[str, str, int]] = []
 
     def collect(key: str, node: ast.AST, lineno: int) -> None:
@@ -371,7 +369,7 @@ def advertisement_strings(path: str) -> list[tuple[str, str, int]]:
     return out
 
 
-def all_strings(path: str) -> list[tuple[str, int, str | None]]:
+def all_strings(tree: ast.Module) -> list[tuple[str, int, str | None]]:
     """``(text, lineno, owner)`` for every string literal that could reach a model.
 
     Two kinds of prose are excluded because they are provably NOT advertisements:
@@ -387,8 +385,7 @@ def all_strings(path: str) -> list[tuple[str, int, str | None]]:
     "then call X" advertisement, and the docstring IS the tool description the model
     reads.
     """
-    with open(os.path.join(REPO, path), encoding="utf-8") as fh:
-        tree = ast.parse(fh.read())
+    literals: list[ast.Constant] = []
     skip: set[int] = set()
     owner_of: dict[int, str] = {}
     mod_doc = ast.get_docstring(tree, clean=False)
@@ -397,6 +394,8 @@ def all_strings(path: str) -> list[tuple[str, int, str | None]]:
         if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
             skip.add(id(first.value))
     for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) >= 8:
+            literals.append(node)
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if not node.body:
@@ -414,12 +413,14 @@ def all_strings(path: str) -> list[tuple[str, int, str | None]]:
                             and isinstance(kw.value.value, str)):
                         tool_name = kw.value.value
         owner_of[id(first.value)] = tool_name
-    return [
-        (n.value, n.lineno, owner_of.get(id(n)))
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Constant) and isinstance(n.value, str)
-        and len(n.value) >= 8 and id(n) not in skip
-    ]
+    return [(n.value, n.lineno, owner_of.get(id(n))) for n in literals if id(n) not in skip]
+
+
+def file_strings(path: str) -> tuple[list[tuple[str, int, str | None]], list[tuple[str, str, int]]]:
+    """Parse once for both tiers and release the tree before processing the next file."""
+    with open(os.path.join(REPO, path), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), filename=path)
+    return all_strings(tree), advertisement_strings(tree)
 
 
 def mentions(text: str, *, tight: bool) -> set[str]:
@@ -481,7 +482,8 @@ def main() -> int:
 
     for path in files:
         try:
-            for text, lineno, owner in all_strings(path):
+            strings, advertisements = file_strings(path)
+            for text, lineno, owner in strings:
                 for name in mentions(text, tight=False):
                     if name not in callable_names or name == owner:
                         continue
@@ -489,7 +491,7 @@ def main() -> int:
                         confirmed += 1
                     else:
                         unreachable.setdefault(name, []).append(f"{path}:{lineno}")
-            for key, text, lineno in advertisement_strings(path):
+            for key, text, lineno in advertisements:
                 for name in mentions(text, tight=True):
                     if name in callable_names:
                         continue
@@ -536,4 +538,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # The source scan includes legacy-only prompts and readback hints. Exercise
+    # their real pack expansion too, before the worker settings are imported.
+    os.environ["CHUDWARE_LEGACY_ASCII"] = "1"
     sys.exit(main())

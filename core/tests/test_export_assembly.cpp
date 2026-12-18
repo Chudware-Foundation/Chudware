@@ -22,8 +22,11 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,10 +37,12 @@
 #endif
 
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Pnt.hxx>
@@ -59,8 +64,18 @@ using nlohmann::json;
 namespace fs = std::filesystem;
 
 namespace {
+// Separate processes can share TEMP. Never reuse or clean up another run's files.
+struct ExportTempDir {
+    fs::path path = fs::temp_directory_path() /
+                    ("cw-asmexp-" + std::to_string(std::random_device{}()));
+
+    ExportTempDir() { REQUIRE(fs::create_directory(path)); }
+    ~ExportTempDir() { std::error_code ec; fs::remove_all(path, ec); }
+};
+
 fs::path tmp(const std::string& name) {
-    return fs::temp_directory_path() / ("chudware_asmexp_" + name);
+    static const ExportTempDir dir;
+    return dir.path / name;
 }
 
 // A just-replaced source can still be under a transient Windows sharing
@@ -287,6 +302,95 @@ TEST_CASE("doc_save embeds geometry.step for an assembly as flattened placed bod
     fs::remove(a); fs::remove(b); fs::remove(out); fs::remove(scratch);
 }
 
+// --- A part placed several times is written once and placed per occurrence. -------------
+// 1000 components of three parts used to write 1000 solids' worth of geometry (71 MB). The
+// reader must still recover every placed solid, where it sits.
+TEST_CASE("an assembly's geometry.step writes a repeated part once and places it") {
+    const fs::path part = tmp("repeat.step");
+    const fs::path out = tmp("asm_repeat.step+");
+    const fs::path scratch = tmp("asm_repeat_extract.step");
+    fs::remove(out);
+    // Off-centre and with three different edge lengths, so a wrong rotation moves the box.
+    chudware::doc::export_bodies({BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 30.0, 20.0, 10.0).Shape()},
+                              part.string(), "step");
+    const std::string did = chudware::doc::doc_new("assembly", "asm_repeat").at("doc_id");
+    const json source = {{"path", part.string()}};
+    chudware::doc::doc_apply_ops(did, -1, json::array({
+        {{"op", "asm_insert_component"}, {"source", source}, {"fixed", true}},
+        {{"op", "asm_insert_component"}, {"source", source}, {"fixed", true},
+         {"transform", {1, 0, 0, 100, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}},
+        // Quarter turn about Z, then moved: x' = -y + 0, y' = x + 200, z' = z + 50.
+        {{"op", "asm_insert_component"}, {"source", source}, {"fixed", true},
+         {"transform", {0, -1, 0, 0, 1, 0, 0, 200, 0, 0, 1, 50, 0, 0, 0, 1}}},
+    }), false);
+    chudware::doc::doc_save(did, out.string());
+
+    const std::string bytes = geometry_step_of(out);
+    REQUIRE_FALSE(bytes.empty());
+    auto count = [&](const char* entity) {
+        std::size_t n = 0;
+        for (std::size_t at = bytes.find(entity); at != std::string::npos;
+             at = bytes.find(entity, at + 1)) ++n;
+        return n;
+    };
+    CHECK(count("MANIFOLD_SOLID_BREP(") == 1);            // the geometry, once
+    CHECK(count("NEXT_ASSEMBLY_USAGE_OCCURRENCE(") == 3); // and three placements of it
+    CHECK(bytes.find("AUTOMOTIVE_DESIGN") != std::string::npos);
+
+    const std::vector<TopoDS_Shape> solids = reimport_geometry_step(bytes, scratch);
+    REQUIRE(solids.size() == 3);
+    CHECK(total_volume(solids) == doctest::Approx(3 * 6000.0).epsilon(0.001));
+    const double expected[3][6] = {{0, 0, 0, 30, 20, 10},
+                                   {100, 0, 0, 130, 20, 10},
+                                   {-20, 200, 50, 0, 230, 60}};
+    for (const auto& want : expected) {
+        bool found = false;
+        for (const TopoDS_Shape& solid : solids) {
+            Bnd_Box box;
+            BRepBndLib::AddOptimal(solid, box, false, false);
+            double lo[3], hi[3];
+            box.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+            bool same = true;
+            for (int i = 0; i < 3; ++i)
+                same = same && std::abs(lo[i] - want[i]) < 1e-6 &&
+                       std::abs(hi[i] - want[i + 3]) < 1e-6;
+            found = found || same;
+        }
+        CHECK_MESSAGE(found, "no solid at ", want[0], ",", want[1], ",", want[2]);
+    }
+
+    // The display cache holds the mesh once too, and the file reopens from it.
+    std::size_t prototypes = 0, instances = 0, plain = 0;
+    for (const ZipEntry& e : container_entries(out)) {
+        if (e.name != "cache.aicm") continue;
+        CHECK(e.stored);
+        REQUIRE(e.data.size() >= 12);
+        std::uint32_t chunks = 0;
+        std::memcpy(&chunks, e.data.data() + 8, 4);
+        std::size_t at = 12;
+        for (std::uint32_t i = 0; i < chunks; ++i) {
+            REQUIRE(at + 12 <= e.data.size());
+            std::uint64_t len = 0;
+            std::memcpy(&len, e.data.data() + at + 4, 8);
+            if (e.data.compare(at, 4, "PROT") == 0) ++prototypes;
+            if (e.data.compare(at, 4, "INST") == 0) ++instances;
+            if (e.data.compare(at, 4, "BODY") == 0) ++plain;
+            at += 12 + static_cast<std::size_t>(len);
+        }
+        CHECK(at == e.data.size());
+    }
+    CHECK(prototypes == 1);
+    CHECK(instances == 3);
+    CHECK(plain == 0);
+    chudware::doc::doc_close(did);
+    const json reopened = chudware::doc::doc_open(out.string());
+    CHECK(reopened.value("cache_hit", false));
+    CHECK(reopened.at("tess").at("bodies").size() == 3);
+    chudware::doc::doc_close(reopened.at("doc_id").get<std::string>());
+
+    fs::remove(part); fs::remove(out); fs::remove(scratch);
+}
+
 // --- A document that has NOT rebuilt successfully must omit the member, not ship stale ---
 // bytes: the one omission contracts/stepplus.md §1 allows. An empty part (no features) has
 // never rebuilt to any geometry, so its container carries no geometry.step at all.
@@ -327,7 +431,7 @@ TEST_CASE("failed native child is diagnosed but never exported as complete geome
     REQUIRE(response["rebuild"]["components"].size() == 2);
     CHECK(response["rebuild"]["components"][0]["ok"] == false);
     CHECK(response["rebuild"]["components"][1]["ok"] == true);
-    CHECK(response["rebuild"]["converged"] == false);
+    CHECK(response["rebuild"]["complete"] == false);
     const std::string error = response["rebuild"]["components"][0]["error"].get<std::string>();
     CHECK(error.find("broken_child_feature") != std::string::npos);
     const json report = doc_eval_model_integrity(id, json::object());
@@ -401,7 +505,7 @@ TEST_CASE("nested unresolved mate preserves provisional bodies and prevents clea
     stepplus_save(child, nested.string(), {});
 
     const auto [id, response] = insert_native_source(nested);
-    CHECK(response["rebuild"]["converged"] == false);
+    CHECK(response["rebuild"]["complete"] == false);
     REQUIRE(response["rebuild"]["components"].size() == 1);
     CHECK(response["rebuild"]["components"][0]["ok"] == false);
     CHECK(response["rebuild"]["components"][0]["error"].get<std::string>().find(
@@ -490,7 +594,7 @@ TEST_CASE("assembly pattern failure retains earlier instances and reports author
         assembly["features"][1]["refs"]["components"] = json::array({"seed", "missing_seed"});
     }
     const AssemblyResult result = compile_assembly(assembly);
-    CHECK_FALSE(result.converged);
+    CHECK_FALSE(result.complete);
     REQUIRE(result.feature_status.size() == 2);
     CHECK(result.feature_status[0].ok);
     CHECK_FALSE(result.feature_status[1].ok);
@@ -714,7 +818,7 @@ TEST_CASE("parallel cyclic native roots report failure and recover after descend
     })}};
     for (int warm = 0; warm < 2; ++warm) {
         const auto broken = compile_assembly(root);
-        CHECK_FALSE(broken.converged);
+        CHECK_FALSE(broken.complete);
         REQUIRE(broken.component_status.size() == 2);
         for (const auto& status : broken.component_status) {
             CHECK_FALSE(status.ok);
@@ -1019,7 +1123,43 @@ TEST_CASE("a fused cable keeps its volume through STEP export and the saved geom
                 CHECK(volume(back[0].second) == doctest::Approx(expected).epsilon(1e-3));
                 CHECK(volume(body) == doctest::Approx(expected));
             }
+            // Both placements in one file: the second copy reuses what was decided for the first.
+            const std::vector<TopoDS_Shape> pair = {cable, cable.Moved(TopLoc_Location(placement))};
+            const double expected = volume(cable);
+            chudware::doc::export_bodies(pair, out.string(), "step");
+            auto both = chudware::doc::import_bodies(out.string(), "step");
+            REQUIRE(both.size() == 2);
+            for (const auto& body : both)
+                CHECK(volume(body.second) == doctest::Approx(expected).epsilon(1e-3));
+            std::ofstream(out, std::ios::binary) << chudware::doc::stepplus_geometry_step_bytes(pair);
+            both = chudware::doc::import_bodies(out.string(), "step");
+            REQUIRE(both.size() == 2);
+            for (const auto& body : both)
+                CHECK(volume(body.second) == doctest::Approx(expected).epsilon(1e-3));
         }
     }
     fs::remove(out);
+}
+
+TEST_CASE("DXF import: counts taken from the file never index past what the file holds") {
+    auto read = [](const std::string& entities) {
+        const fs::path in = tmp("hostile.dxf");
+        std::ofstream(in, std::ios::binary)
+            << "0\nSECTION\n2\nENTITIES\n" << entities << "0\nENDSEC\n0\nEOF\n";
+        try {
+            chudware::doc::import_bodies(in.string(), "dxf");
+        } catch (const std::exception&) {
+            // nothing usable in the file: a refusal is the right answer
+        }
+        fs::remove(in);
+    };
+    // A spline with four X values, no Y values and a matching knot count.
+    std::string spline = "0\nSPLINE\n8\n0\n71\n3\n";
+    for (int i = 0; i < 4; ++i) spline += "10\n" + std::to_string(i) + "\n";
+    for (int i = 0; i < 8; ++i) spline += std::string("40\n") + (i < 4 ? "0" : "1") + "\n";
+    read(spline);
+    // A polygon mesh whose M x N wraps to zero in 64 bits, and in 32 bits, with one vertex.
+    for (const char* mn : {"71\n8589934592\n72\n2147483648\n", "71\n65536\n72\n65536\n"})
+        read(std::string("0\nPOLYLINE\n8\n0\n66\n1\n70\n16\n") + mn +
+             "0\nVERTEX\n8\n0\n10\n0\n20\n0\n30\n0\n70\n64\n0\nSEQEND\n");
 }

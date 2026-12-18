@@ -220,7 +220,7 @@ def test_missing_target_root_transitive_extra_or_gate_closure_is_rejected(inputs
 
 
 @pytest.mark.parametrize("failure", ["absent", "tampered", "duplicate-identity", "unreviewed-extra", "wheel-symlink", "ancestor-symlink", "incompatible-tag", "archive-traversal", "archive-duplicate", "archive-symlink", "overlapping-payload", "wheel-header-tags"])
-def test_unapproved_ambiguous_unsafe_and_incompatible_wheel_inputs_fail_atomically(inputs, tmp_path, failure):
+def test_unapproved_ambiguous_unsafe_and_incompatible_wheel_inputs_fail_atomically(inputs, tmp_path, failure, make_test_link):
     args, manifest = inputs
     sdk_wheel = manifest["target"]["wheels"][0]
     path = args.wheel_directory / sdk_wheel["filename"]
@@ -236,10 +236,15 @@ def test_unapproved_ambiguous_unsafe_and_incompatible_wheel_inputs_fail_atomical
     elif failure == "wheel-symlink":
         moved = tmp_path / "outside.whl"
         path.rename(moved)
-        path.symlink_to(moved)
+        try:
+            path.symlink_to(moved)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            pytest.skip("file symlinks need a privilege this Windows account lacks")
     elif failure == "ancestor-symlink":
         linked = tmp_path / "linked-input"
-        linked.symlink_to(args.wheel_directory, target_is_directory=True)
+        make_test_link(linked, args.wheel_directory)
         args.wheel_directory = linked
     elif failure == "incompatible-tag":
         path.unlink()
@@ -277,7 +282,7 @@ def test_unapproved_ambiguous_unsafe_and_incompatible_wheel_inputs_fail_atomical
 
 
 @pytest.mark.parametrize("failure", ["existing-output", "output-parent-symlink", "filename-traversal", "output-traversal"])
-def test_writes_do_not_replace_or_traverse_operator_paths(inputs, tmp_path, failure):
+def test_writes_do_not_replace_or_traverse_operator_paths(inputs, tmp_path, failure, make_test_link):
     args, manifest = inputs
     sentinel = tmp_path / "retained"
     sentinel.mkdir()
@@ -286,7 +291,7 @@ def test_writes_do_not_replace_or_traverse_operator_paths(inputs, tmp_path, fail
         args.output = sentinel
     elif failure == "output-parent-symlink":
         linked = tmp_path / "output-link"
-        linked.symlink_to(sentinel, target_is_directory=True)
+        make_test_link(linked, sentinel)
         args.output = linked / "new-output"
     elif failure == "filename-traversal":
         manifest["target"]["wheels"][0]["filename"] = "../retained/user-file"

@@ -169,6 +169,12 @@ def main() -> None:
         from services.worker_main import serve
 
         if "__compiled__" in globals():
+            # Start OpenSSL before any thread does. Its first use resolves delay-loaded Windows
+            # functions under the loader lock, and the Store version's first-start setup hung
+            # for good when that met a thread running OpenBLAS's start-up code in the same lock.
+            import ssl
+
+            ssl.create_default_context()
             tool_setup.start_background()
         serve()
         return

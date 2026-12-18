@@ -110,6 +110,9 @@ _METHODS = {
 
 _STRUCTURED_ERROR_METHODS: set[str] = set()
 
+# Calls that leave large freed heaps behind; the worker trims them once the reply is out.
+_RELEASE_MEMORY_AFTER = frozenset({"agent_admin_turn"})
+
 
 def _register(
     label: str,
@@ -196,6 +199,33 @@ def _emit(obj: dict) -> None:
         sys.stdout.flush()
 
 
+def _request_stream():
+    """The stream ``serve`` reads requests from.
+
+    On Windows a pending read on the standard-input pipe holds every other use of that
+    pipe until the next request arrives, and loading a DLL that initialises its own C
+    runtime (numpy's BLAS is the first one the tool registry imports) queries the standard
+    handles. A background thread doing such an import therefore stood still for as long as
+    the worker was idle: the start-up prompt warm made no progress until the first message
+    arrived to pay for it. Read the pipe through a private descriptor and leave standard
+    input on NUL, which also keeps child processes off the request pipe.
+    """
+    if os.name != "nt":
+        return sys.stdin
+    try:
+        if sys.stdin.fileno() != 0:
+            return sys.stdin
+        private = os.dup(0)
+        nul = os.open(os.devnull, os.O_RDONLY)
+        try:
+            os.dup2(nul, 0)
+        finally:
+            os.close(nul)
+    except (AttributeError, OSError, ValueError):  # no descriptor behind it (a test's stream)
+        return sys.stdin
+    return open(private, encoding=sys.stdin.encoding, errors=sys.stdin.errors)
+
+
 def _warm_prompt_cache() -> None:
     """Pre-compose the system prompt on a background thread at worker start.
 
@@ -227,6 +257,15 @@ def _warm_omp_service() -> None:
             log.debug("omp service warm skipped: %s", exc)
 
     threading.Thread(target=run, name="omp-service-warm", daemon=True).start()
+
+
+def _release_freed_memory() -> None:
+    try:
+        from services.agent.worker_memory import release_freed_memory
+
+        release_freed_memory()
+    except Exception as exc:  # noqa: BLE001 — trimming is an optimisation only
+        log.debug("heap trim skipped: %s", exc)
 
 
 def _drain_box_mirror_on_exit() -> None:
@@ -375,7 +414,7 @@ def serve() -> None:
             gui_on_hostd = lane == "" and os.environ.get("CHUDWARE_ENGINE_DAEMON") == "1"
             if lane in ("", "service") and not gui_on_hostd and not in_cell():
                 _warm_omp_service()
-        for line in sys.stdin:
+        for line in _request_stream():
             line = line.strip()
             if not line:
                 continue
@@ -432,6 +471,9 @@ def serve() -> None:
                             "error": f"{type(e).__name__}: {e}\n\n{traceback.format_exc()}",
                         }
                     )
+            # A refused call (the `continue` above) leaves nothing worth trimming.
+            if method in _RELEASE_MEMORY_AFTER:
+                _release_freed_memory()
     finally:
         _CONTROL_SERVER = None
         stop_services()

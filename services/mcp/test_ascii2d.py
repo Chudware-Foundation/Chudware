@@ -865,6 +865,49 @@ def test_attach_schematic_readback():
 # ------------------------------------------------- highlight / legend / scale
 
 
+def test_modern_readbacks_keep_checks_without_building_a_grid(monkeypatch):
+    from services.agent import tool_categories
+    from services.mcp import ascii2d, ecad_common
+
+    board, sheet, sketch = _crossing_board(), _divider_schematic(), _open_sketch()
+    baseline = ascii2d.board_mutation_readback(board)
+    original_sheet = ascii2d.schematic_mutation_readback(sheet)
+    original_sketch = ascii2d.sketch_mutation_readback(sketch)
+    monkeypatch.setattr(tool_categories, "LEGACY_ASCII_VIEWS", False)
+    monkeypatch.setattr(ascii2d, "_load_board", lambda _: board)
+    monkeypatch.setattr(ascii2d, "_load_schematic", lambda _: sheet)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("a normal edit rasterized a text grid")
+
+    for name in ("render_board_layer_ascii", "render_schematic_ascii", "render_sketch_ascii"):
+        monkeypatch.setattr(ascii2d, name, unexpected)
+    pcb = ecad_common._attach_board_ascii_readback({"ok": True}, "pcb")
+    sch = ecad_common._attach_schematic_ascii_readback({"ok": True}, "sch")
+    profile = ascii2d.sketch_mutation_readback(sketch, include_ascii=False)
+    assert "ascii_readback" not in pcb and "ascii_readback" not in sch
+    assert pcb["board_readback"]["net_delta"] == baseline["net_delta"]
+    assert profile["summary"] == original_sketch["summary"]
+    for rb, old in ((pcb["board_readback"], baseline),
+                    (sch["schematic_readback"], original_sheet), (profile, original_sketch)):
+        assert rb["ok"] and rb["findings"] == old["findings"]
+        assert rb["findings_total"] == old["findings_total"]
+        assert not {"grid", "index", "ascii", "ascii_ruled"}.intersection(rb)
+
+
+def test_legacy_board_and_schematic_edits_still_include_cell_addresses(monkeypatch):
+    from services.agent import tool_categories
+    from services.mcp import ascii2d, ecad_common
+
+    monkeypatch.setattr(tool_categories, "LEGACY_ASCII_VIEWS", True)
+    monkeypatch.setattr(ascii2d, "_load_board", lambda _: _crossing_board())
+    monkeypatch.setattr(ascii2d, "_load_schematic", lambda _: _divider_schematic())
+    for attach in (ecad_common._attach_board_ascii_readback,
+                   ecad_common._attach_schematic_ascii_readback):
+        rb = attach({"ok": True}, "test")["ascii_readback"]
+        assert rb["ok"] and rb["ascii_ruled"] and rb["grid"] and rb["index"]
+
+
 def _hl_sketch() -> dict:
     """Closed rectangle + two circles, so a highlight has something to pick out."""
     return {

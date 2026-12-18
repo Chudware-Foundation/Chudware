@@ -430,6 +430,7 @@ def cell_payload(tmp_path_factory):
         source.write_text(content)
         sources[name] = source
     subprocess.run([*flags, str(sources["harness"]), str(sources["stubs"]),
+                    str(ROOT / "core" / "util" / "resource_governor.cpp"),
                     "-o", str(bindir / "harness")], check=True)
     for name, filename in (("launcher", "chudware-actor-sandbox"), ("worker", "chudware-worker"),
                            ("activate", "activate")):

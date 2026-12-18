@@ -50,6 +50,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Cone.hxx>
@@ -199,15 +200,21 @@ std::vector<nlohmann::json> as_selector_list(const nlohmann::json& selectors) {
 
 // --------------------------------------------------------------------------- bbox_diag
 
-double bbox_diag(const TopoDS_Shape& shape) {
+static double shape_bounds(const TopoDS_Shape& shape, Eigen::Vector3d* center) {
     Bnd_Box box;
     BRepBndLib::Add(shape, box);
     if (box.IsVoid()) return 1.0;
     double xmin, ymin, zmin, xmax, ymax, zmax;
     box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    if (center)
+        *center = Eigen::Vector3d((xmin + xmax) * 0.5, (ymin + ymax) * 0.5, (zmin + zmax) * 0.5);
     double dx = xmax - xmin, dy = ymax - ymin, dz = zmax - zmin;
     double d = std::sqrt(dx * dx + dy * dy + dz * dz);
     return d > 1e-12 ? d : 1.0;
+}
+
+double bbox_diag(const TopoDS_Shape& shape) {
+    return shape_bounds(shape, nullptr);
 }
 
 // ----------------------------------------------------------- resolve_with_hint_fallback
@@ -567,17 +574,6 @@ std::string q_surf_type(GeomAbs_SurfaceType t) {
     }
 }
 
-// I3 — the body's axis-aligned bbox CENTER (the outward-direction origin for sphere/torus/
-// bspline faces, which carry no kernel axis). Computed once per query.
-Eigen::Vector3d query_bbox_center(const TopoDS_Shape& shape) {
-    Bnd_Box box;
-    BRepBndLib::Add(shape, box);
-    if (box.IsVoid()) return Eigen::Vector3d(0, 0, 0);
-    double xmin, ymin, zmin, xmax, ymax, zmax;
-    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
-    return Eigen::Vector3d((xmin + xmax) * 0.5, (ymin + ymax) * 0.5, (zmin + zmax) * 0.5);
-}
-
 // I3 — REPRESENTATIVE OUTWARD DIRECTION at a face centroid (mirrors selectors.cpp). plane:
 // the signed outward normal; cylinder/cone: radial-outward at the centroid (centroid minus
 // its projection onto the surface axis through `axis_loc`); sphere/torus/bspline (no
@@ -907,7 +903,8 @@ std::string unknown_query_keys_error(const std::string& where,
     }
     out += ". A key the engine does not know narrows NOTHING and therefore silently matched "
            "every candidate. Real narrowing keys are side, surf, parallel, perpendicular, "
-           "pick, near, index, count, body_id (doc_query alone also takes within). For "
+           "pick, near, index, count, body_id (doc_query alone also takes within and "
+           "owner_feature). For "
            "curved-style intent, use 'surf': "
            "'curved'/'round' means any non-planar face, and 'cylindrical', 'conical', "
            "'spherical', or 'toroidal' select a specific curved type (exact 'cylinder', "
@@ -921,53 +918,38 @@ bool is_geom_query(const nlohmann::json& v) {
     return v.is_object() && (v.value("kind", std::string()) == "query" || v.contains("of"));
 }
 
-QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q,
-                              const std::set<int>* admitted, bool collect_shared_sids) {
-    QueryPicks out;
-    if (q.contains("fastener_geometry") && !collect_shared_sids) {
-        out.error = "fastener_geometry is only available through doc_query";
-        return out;
-    }
-    // `of` DEFAULTS TO "face". A live model called query_geometry with {"side":"+x"} and hit
-    // the dead end `'of' must be "edge" or "face" (got '')` — nothing in that message says
-    // the fix is to add of:"face". Faces are what a query overwhelmingly means (side / surf /
-    // pick / parallel all read as face predicates), and is_geom_query already accepts an
-    // of-less {"kind":"query"} object, so the of-less form reached here only to be rejected.
-    // Absent / null / empty `of` -> faces; a PRESENT value that isn't face|edge (matched
-    // case-insensitively) is still an error, now carrying the whole grammar.
-    std::string of_raw;
-    if (q.contains("of") && !q["of"].is_null()) {
-        if (!q["of"].is_string()) {
-            out.error = std::string("geom query: 'of' must be the string \"face\" or \"edge\"") +
-                        kQueryGrammar;
-            return out;
-        }
-        of_raw = q["of"].get<std::string>();
-    }
-    const std::string of = of_raw.empty() ? std::string("face") : lc(of_raw);
-    const bool want_face = (of == "face");
-    if (of != "edge" && of != "face") {
-        out.error = "geom query: 'of' must be \"edge\" or \"face\" (got '" + clip_echo(of_raw) +
-                    "')" + kQueryGrammar;
-        return out;
-    }
-    const TopAbs_ShapeEnum kind = want_face ? TopAbs_FACE : TopAbs_EDGE;
-    const double diag = bbox_diag(shape);
-    const double tol = std::max(diag * 1e-3, 1e-6);
-    if (q.contains("within") && !admitted) {
-        out.error = "geom query: 'within' restricts a query to the elements of a document and "
-                    "is only available through doc_query / query_geometry(owner=…)";
-        return out;
-    }
-    std::map<std::string, int> sid_count;  // every element of this kind, admitted or not
+bool same_query_shape(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    if (a.IsEqual(b)) return true;
+    if (a.IsNull() || b.IsNull() ||
+        a.ShapeType() != TopAbs_COMPOUND || b.ShapeType() != TopAbs_COMPOUND) return false;
+    // Topology indices depend on child order. Compare each placed, oriented
+    // child by identity, even for two geometrically coincident components.
+    TopoDS_Iterator ia(a), ib(b);
+    for (; ia.More() && ib.More(); ia.Next(), ib.Next())
+        if (!ia.Value().IsEqual(ib.Value())) return false;
+    return !ia.More() && !ib.More();
+}
 
-    // 1) enumerate UNIQUE sub-shapes + fingerprint each.
-    // I3 — body bbox center, the outward-direction origin for sphere/torus/bspline faces.
-    const Eigen::Vector3d body_center = want_face ? query_bbox_center(shape)
-                                                  : Eigen::Vector3d(0, 0, 0);
+struct QueryGeometry {
+    TopoDS_Shape root;
+    double diag;
+    std::vector<QCand> cands;
+    std::map<std::string, int> sid_count;
+
+    QueryGeometry(const TopoDS_Shape& shape, const std::string& of, bool collect_shared_sids);
+};
+
+// 1) Fingerprint every unique sub-shape, including those excluded by a
+// particular 'within' filter. SID multiplicity is a whole-shape property.
+QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
+                             bool collect_shared_sids) : root(shape) {
+    const bool want_face = of == "face";
+    const TopAbs_ShapeEnum kind = want_face ? TopAbs_FACE : TopAbs_EDGE;
+    Eigen::Vector3d body_center(0, 0, 0);
+    diag = shape_bounds(shape, &body_center);
     TopTools_IndexedMapOfShape uniq;
     TopExp::MapShapes(shape, kind, uniq);
-    std::vector<QCand> cands;
+    cands.reserve(uniq.Extent());
     for (int i = 1; i <= uniq.Extent(); ++i) {
         QCand c;
         c.shp = uniq(i);
@@ -1059,9 +1041,60 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
             c.sid = selector_sid(sid_info);
             ++sid_count[c.sid];
         }
-        if (admitted && !admitted->count(c.index)) continue;
         cands.push_back(std::move(c));
     }
+}
+
+QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q,
+                              const std::set<int>* admitted, bool collect_shared_sids,
+                              QueryCache* cache) {
+    QueryPicks out;
+    if (q.contains("fastener_geometry") && !collect_shared_sids) {
+        out.error = "fastener_geometry is only available through doc_query";
+        return out;
+    }
+    // `of` DEFAULTS TO "face". A live model called query_geometry with {"side":"+x"} and hit
+    // the dead end `'of' must be "edge" or "face" (got '')` — nothing in that message says
+    // the fix is to add of:"face". Faces are what a query overwhelmingly means (side / surf /
+    // pick / parallel all read as face predicates), and is_geom_query already accepts an
+    // of-less {"kind":"query"} object, so the of-less form reached here only to be rejected.
+    // Absent / null / empty `of` -> faces; a PRESENT value that isn't face|edge (matched
+    // case-insensitively) is still an error, now carrying the whole grammar.
+    std::string of_raw;
+    if (q.contains("of") && !q["of"].is_null()) {
+        if (!q["of"].is_string()) {
+            out.error = std::string("geom query: 'of' must be the string \"face\" or \"edge\"") +
+                        kQueryGrammar;
+            return out;
+        }
+        of_raw = q["of"].get<std::string>();
+    }
+    const std::string of = of_raw.empty() ? std::string("face") : lc(of_raw);
+    const bool want_face = (of == "face");
+    if (of != "edge" && of != "face") {
+        out.error = "geom query: 'of' must be \"edge\" or \"face\" (got '" + clip_echo(of_raw) +
+                    "')" + kQueryGrammar;
+        return out;
+    }
+    if (q.contains("within") && !admitted) {
+        out.error = "geom query: 'within' restricts a query to the elements of a document and "
+                    "is only available through doc_query / query_geometry(owner=…)";
+        return out;
+    }
+    // Keep only the most recent modest-sized domain for each kind.
+    auto* slot = cache && collect_shared_sids ? &(want_face ? cache->faces : cache->edges) : nullptr;
+    std::shared_ptr<const QueryGeometry> geometry;
+    if (slot && *slot && same_query_shape((*slot)->root, shape)) {
+        geometry = *slot;
+    } else {
+        if (slot) slot->reset();
+        geometry = std::make_shared<QueryGeometry>(shape, of, collect_shared_sids);
+        if (slot && geometry->cands.size() <= 4096) *slot = geometry;
+    }
+    const auto& cands = geometry->cands;
+    const auto& sid_count = geometry->sid_count;
+    const double diag = geometry->diag;
+    const double tol = std::max(diag * 1e-3, 1e-6);
 
     // 2) boolean filters: surf, parallel, perpendicular.
     std::vector<const QCand*> keep;
@@ -1107,8 +1140,18 @@ QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& q
             if (!q["radius"].is_number()) { fail("'radius' must be a number in mm"); return out; }
             radius = q["radius"].get<double>();
         }
+        // owner_feature is likewise a condition in a written query, but only a document
+        // knows which feature made which face: doc_query turns it into `within` before it
+        // gets here. Anywhere else, dropping it matched every face of every feature.
+        if (q.contains("owner_feature") && !q["owner_feature"].is_null()) {
+            fail("'owner_feature' restricts a query to the faces or edges one feature made, "
+                 "which only doc_query (query_geometry, FEA fixtures and loads) can resolve; "
+                 "here name the element by side/surf/pick or by its sid");
+            return out;
+        }
     }
     for (const QCand& c : cands) {
+        if (admitted && !admitted->count(c.index)) continue;
         if (normal && (!c.rep_dir || c.rep_dir->normalized().dot(*normal) < 1.0 - 1e-6)) continue;
         if (axis && (!c.axis || std::abs(std::abs(c.axis->dot(*axis)) - 1.0) > 1e-6)) continue;
         if (radius && (!c.radius || std::abs(*c.radius - *radius) > 1e-3)) continue;

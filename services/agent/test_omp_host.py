@@ -2747,6 +2747,128 @@ def test_dead_service_process_is_replaced_on_the_next_transient_call():
     assert factory.clients[1].stop_count == 0
 
 
+def test_service_process_needs_no_signed_in_model_and_loads_no_user_tooling(monkeypatch, tmp_path):
+    factory = FakeFactory()
+    host = OmpSessionHost(client_factory=factory)
+    monkeypatch.setattr(host, "_resolve_binary", lambda *, required: "/fake/omp")
+    try:
+        assert host.transient_call("get_login_providers")["providers"]
+        service = factory.clients[0].kwargs
+        # Without a model omp exits before it is ready on a profile with no provider signed in.
+        assert service["model"] == omp_host_module._SERVICE_MODEL_SELECTORS
+        assert service["no_session"] and service["no_skills"] and service["no_rules"]
+        args = service["extra_args"]
+        assert "--no-lsp" in args
+        assert args[args.index("--only-mcp") + 1] == "chudware-no-mcp-servers"
+        # The selected model is never asked anything: every call on this process is a
+        # catalog, sign-in or settings read.
+        host.transient_call("get_available_models")
+        host.auth_call("auth_states", {"providers": ["anthropic"]})
+        assert len(factory.clients) == 1 and factory.clients[0].model_prompt_count == 0
+        assert "prompt" not in call_names(factory.clients[0])
+        # Project memory runs a model of the user's choosing: it keeps omp's own default.
+        memory = host._make_client({"workspace_dir": str(tmp_path)}, no_session=True)
+        try:
+            assert "model" not in memory.kwargs and "no_skills" not in memory.kwargs
+        finally:
+            omp_host_module._stop_client(memory)
+    finally:
+        host.shutdown()
+
+
+def test_service_process_starts_without_selectors_when_omp_refuses_them():
+    factory = FakeFactory()
+
+    class SelectorRefusingClient(FakeClient):
+        def start(self):
+            if "model" in self.kwargs:
+                raise RuntimeError(
+                    'RPC process exited with code 1. Stderr: Model one of "sonnet", "opus" not found')
+            return super().start()
+
+    def make_client(**kwargs):
+        client = SelectorRefusingClient(factory, **kwargs)
+        factory.clients.append(client)
+        return client
+
+    host = OmpSessionHost(client_factory=make_client)
+    try:
+        assert host.transient_call("get_login_providers")["providers"]
+        refused, started = factory.clients
+        assert "model" in refused.kwargs and refused.stop_count == 1
+        assert "model" not in started.kwargs and started.started
+        # The refusal is remembered: the replacement process is not offered them again.
+        started._closed_error = RuntimeError("process exited")
+        assert host.transient_call("get_login_providers")["providers"]
+        assert len(factory.clients) == 3 and "model" not in factory.clients[2].kwargs
+    finally:
+        host.shutdown()
+
+
+def test_failed_service_start_is_not_repeated_for_polled_reads():
+    factory = FakeFactory()
+    now = [100.0]
+    broken = [True]
+
+    class UnstartableClient(FakeClient):
+        def start(self):
+            if broken[0]:
+                raise RuntimeError("RPC process exited with code 1. Stderr: broken runtime")
+            return super().start()
+
+    def make_client(**kwargs):
+        client = UnstartableClient(factory, **kwargs)
+        factory.clients.append(client)
+        return client
+
+    host = OmpSessionHost(client_factory=make_client, clock=lambda: now[0])
+    reads = (
+        lambda: host.transient_call("get_available_models"),
+        lambda: host.transient_call("get_login_providers"),
+        lambda: host.auth_call("auth_states", {"providers": ["anthropic"]}),
+        lambda: host.auth_call("setup_providers", {}),
+        lambda: host.config_call("config_list", {"sources": []}),
+    )
+
+    def poll():
+        for read in reads:
+            with pytest.raises(RuntimeError, match="broken runtime"):
+                read()
+
+    try:
+        poll()
+        assert len(factory.clients) == 1  # five reads, one process
+        assert factory.clients[0].stop_count == 1
+        now[0] += 9.0
+        poll()
+        assert len(factory.clients) == 1
+        now[0] += 1.0
+        poll()
+        assert len(factory.clients) == 2  # the first wait is 10 s, the next 20 s
+        now[0] += 19.0
+        poll()
+        assert len(factory.clients) == 2
+        # Something the user just did is tried at once, whatever the wait.
+        with pytest.raises(RuntimeError, match="broken runtime"):
+            host.transient_call("login", {"providerId": "anthropic"})
+        assert len(factory.clients) == 3
+        broken[0] = False
+        assert host.auth_call("set_api_key", {"provider": "anthropic", "api_key": "fixture"})
+        assert len(factory.clients) == 4
+        assert host.transient_call("get_login_providers")["providers"]
+        assert len(factory.clients) == 4
+        # A later failure starts from the short wait again.
+        factory.clients[3]._closed_error = RuntimeError("process exited")
+        broken[0] = True
+        poll()
+        assert len(factory.clients) == 5
+        now[0] += 10.0
+        poll()
+        assert len(factory.clients) == 6
+    finally:
+        host.shutdown()
+
+
 
 
 
@@ -5296,6 +5418,7 @@ def test_demo_quota_refusal_cancels_omp_retry_and_reports_the_lanes_message():
         assert result["ok"] is False
         assert result["stop_reason"] == "provider_error"
         assert result["reason"] == _QUOTA_TEXT
+        assert result["error_type"] == "demo_quota_exhausted"
     finally:
         host.shutdown()
 
@@ -5330,6 +5453,7 @@ def test_other_provider_failures_keep_omp_retry_and_their_own_error(message):
         assert not factory.aborted.wait(0.3)
         assert result["stop_reason"] == "provider_error"
         assert result["reason"] == f"provider retry exhausted: {message}"
+        assert "error_type" not in result
     finally:
         host.shutdown()
 
@@ -5719,6 +5843,57 @@ def test_official_omp_helper_completion_starts_with_no_tools(tmp_path):
     assert "tools" in seen, seen["outcome"]  # the runtime started and the extension answered
     assert [tool["name"] for tool in seen["tools"] if tool["available"]] == []
     assert "RpcProcessExitError" not in seen["outcome"], seen["outcome"]
+
+
+_SIGNED_OUT_SERVICE_RUNNER = r'''
+import json
+from services.agent import omp_host
+
+host = omp_host.OmpSessionHost()
+seen = {}
+try:
+    seen["login"] = len(host.transient_call("get_login_providers")["providers"])
+    seen["models"] = isinstance(host.transient_call("get_available_models")["models"], list)
+    seen["setup"] = len(host.auth_call("setup_providers", {})["providers"])
+    seen["auth"] = host.auth_call("auth_states", {"providers": ["anthropic"]})["providers"]
+    seen["settings"] = sorted(host.config_call("config_list", {"sources": []}))
+except Exception as exc:
+    seen["outcome"] = f"{type(exc).__name__}: {exc}"
+finally:
+    host.shutdown()
+print(json.dumps(seen))
+'''
+
+
+def test_official_omp_service_process_starts_with_nobody_signed_in(tmp_path):
+    """A new profile must be able to list providers and sign in: omp alone refuses to start."""
+    configured = os.environ.get("CHUDWARE_OMP_TEST_BIN")
+    if not configured:
+        pytest.skip("set CHUDWARE_OMP_TEST_BIN to an official OMP binary")
+    pytest.importorskip("omp_rpc")
+    binary = Path(configured).expanduser().resolve(strict=True)
+    repo = Path(__file__).resolve().parents[2]
+    home = tmp_path / "home"
+    home.mkdir()
+    environment = {key: os.environ[key] for key in (
+        "PATH", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL",
+    ) if key in os.environ}
+    environment.update({
+        "HOME": str(home), "USERPROFILE": str(home),
+        "APPDATA": str(tmp_path / "appdata"), "LOCALAPPDATA": str(tmp_path / "local"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"), "PYTHONPATH": str(repo),
+        "CHUDWARE_OMP_BIN": str(binary),  # and no provider key of any kind
+    })
+    completed = subprocess.run(
+        [sys.executable, "-c", _SIGNED_OUT_SERVICE_RUNNER], cwd=tmp_path, env=environment,
+        capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=150)
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    seen = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert "outcome" not in seen, seen["outcome"]
+    assert seen["login"] > 0 and seen["setup"] > 0 and "settings" in seen["settings"]
+    assert seen["models"]
+    assert [row["configured"] for row in seen["auth"]] == [False]
 
 
 def test_carried_steers_outlive_close_but_are_capped_per_owner(monkeypatch):

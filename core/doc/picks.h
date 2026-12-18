@@ -30,6 +30,7 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -179,12 +180,30 @@ struct QueryPicks {
     std::map<std::string, int> shared_sids;
     std::string error;  // non-empty => malformed query; no geometry touched
 };
+// Lazy per-body data for consecutive viewport picks. Face enumeration stays
+// in explorer order. Edges and vertices use the tessellator's unique order.
+struct PickCache {
+    TopoDS_Shape root;
+    std::optional<Eigen::Vector3d> center;
+    std::vector<TopoDS_Shape> edges, vertices;
+};
+
+// Only doc_query retains these fingerprints, under its document lock. Filtering,
+// sorting, ambiguity reporting and selector construction always run per request.
+struct QueryGeometry;
+struct QueryCache {
+    std::shared_ptr<const QueryGeometry> faces, edges;
+};
+
+// Whole-document queries may rebuild the wrapper around unchanged bodies.
+bool same_query_shape(const TopoDS_Shape& a, const TopoDS_Shape& b);
+
 // `admitted`, when non-null, is the set of 0-based unique-sub-shape indices (the `index` of
 // the whole-shape TopExp::MapShapes map) the query may consider — doc_query derives it from
 // `within`. A query that carries `within` without `admitted` is an error.
 QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& query,
                               const std::set<int>* admitted = nullptr,
-                              bool collect_shared_sids = false);
+                              bool collect_shared_sids = false, QueryCache* cache = nullptr);
 
 // Add read-only, world-space finite cylinder and annular-seat evidence to selected
 // face rows. Unsupported or ambiguous trim/topology is reported as unknown.
@@ -202,7 +221,7 @@ bool is_geom_query(const nlohmann::json& v);
 constexpr const char* kQueryGrammar =
     " | query keys: of(face|edge, default face), side(top|bottom|left|right|front|back|"
     "+x|-x|+y|-y|+z|-z), surf, parallel, perpendicular, normal, axis, radius, pick, near, "
-    "count, index. Example: "
+    "count, index, owner_feature (doc_query only). Example: "
     "{\"of\":\"face\",\"side\":\"top\"}. For a free-text description call describe_part / "
     "hover(sid) instead.";
 // Return every key the engine does not understand, sorted for deterministic diagnostics.
