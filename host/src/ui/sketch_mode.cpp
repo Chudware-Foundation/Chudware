@@ -5829,17 +5829,15 @@ void SketchMode::refreshGhosts(AppState& st) {
         const std::string fid = f.value("id", std::string());
         if (fid.empty()) continue;
         if (!f.contains("params") || !f["params"].is_object()) continue;
-        const auto& ents = f["params"].value("entities", nlohmann::json::array());
-        if (!ents.is_array() || ents.empty()) continue;
+        const auto ents = f["params"].find("entities");
+        if (ents == f["params"].end() || !ents->is_array() || ents->empty()) continue;
         if (consumerCounts(fid)) continue;
         ghosts_.push_back(GhostSketch{});
         ghosts_.back().fid = fid;
         // Carry over the previous snapshot (stale-but-visible) while the refresh is in flight.
         for (auto& o : old) {
             if (o.fid != fid || !o.loaded) continue;
-            std::memcpy(ghosts_.back().frame, o.frame, sizeof(o.frame));
-            ghosts_.back().ents = std::move(o.ents);
-            ghosts_.back().loaded = true;
+            ghosts_.back() = std::move(o);
             break;
         }
         // Fetch the solved coords + plane frame asynchronously; the callback runs on the GL
@@ -5858,9 +5856,111 @@ void SketchMode::refreshGhosts(AppState& st) {
                                 for (int i = 0; i < 16; ++i)
                                     g.frame[i] = r.result["plane_frame"][i].get<float>();
                             parseEntities(r.result, g.ents);
+                            sampleGhost(g);
                             g.loaded = true;
                         }
                     });
+    }
+}
+
+// World-space outline of a ghost's non-construction entities. Curves are sampled here, once per
+// fetched sketch, so a frame only projects and strokes the points.
+void SketchMode::sampleGhost(GhostSketch& g) {
+    g.strokeXyz.clear();
+    g.strokeEnd.clear();
+    g.crossXyz.clear();
+    // Sketch (u,v) through this ghost's own plane frame (no shared basis).
+    auto toWorld = [&](std::vector<float>& out, float u, float v) {
+        out.push_back(g.frame[0] * u + g.frame[1] * v + g.frame[3]);
+        out.push_back(g.frame[4] * u + g.frame[5] * v + g.frame[7]);
+        out.push_back(g.frame[8] * u + g.frame[9] * v + g.frame[11]);
+    };
+    auto poly = [&](auto pointAt, int seg) {     // sample pointAt(t) for t in [0,1]
+        for (int i = 0; i <= seg; ++i) {
+            float u, v; pointAt(i / (float)seg, u, v);
+            toWorld(g.strokeXyz, u, v);
+        }
+        g.strokeEnd.push_back((int)(g.strokeXyz.size() / 3));
+    };
+    const float D2R = 3.14159265f / 180.0f;
+    for (const auto& e : g.ents) {
+        if (e.construction) continue;   // ghost view: skip construction geometry
+        if (e.type == "line") {
+            poly([&](float t, float& u, float& v) {
+                u = e.p1[0] + (e.p2[0] - e.p1[0]) * t;
+                v = e.p1[1] + (e.p2[1] - e.p1[1]) * t;
+            }, 1);
+        } else if (e.type == "slot") {
+            // Closed capsule: two side lines (tangent, offset by half-width) + two end-cap
+            // half-circles — the same profile the engine extrudes.
+            float dx = e.p2[0] - e.p1[0], dy = e.p2[1] - e.p1[1];
+            float L = std::hypot(dx, dy);
+            float hw = e.width * 0.5f;
+            float nx = L > 1e-6f ? -dy / L : 0.0f, ny = L > 1e-6f ? dx / L : 0.0f;
+            for (float s : {1.0f, -1.0f})
+                poly([&](float t, float& u, float& v) {
+                    u = (e.p1[0] + nx * hw * s) + (e.p2[0] - e.p1[0]) * t;
+                    v = (e.p1[1] + ny * hw * s) + (e.p2[1] - e.p1[1]) * t;
+                }, 1);
+            if (hw > 0.0f) {
+                float ax1 = std::atan2(-dy, -dx), ax2 = std::atan2(dy, dx);
+                for (auto pr : {std::make_pair(e.p1, ax1), std::make_pair(e.p2, ax2)}) {
+                    const float* c = pr.first; float axis = pr.second;
+                    poly([&](float t, float& u, float& v) {
+                        float a = axis - 1.5707963f + 3.14159265f * t;
+                        u = c[0] + hw * std::cos(a);
+                        v = c[1] + hw * std::sin(a);
+                    }, 24);
+                }
+            }
+        } else if (e.type == "circle") {
+            poly([&](float t, float& u, float& v) {
+                float a = t * 6.2831853f;
+                u = e.center[0] + e.radius * std::cos(a);
+                v = e.center[1] + e.radius * std::sin(a);
+            }, 48);
+        } else if (e.type == "arc" || e.type == "arc_slot") {
+            float a0 = e.start, a1 = e.end;
+            if (e.type == "arc" && !e.ccw) { float t = a0; a0 = a1; a1 = t; }
+            if (a1 < a0) a1 += 360.0f;
+            auto arcAt = [&](float rad, float t, float& u, float& v) {
+                float a = (a0 + (a1 - a0) * t) * D2R;
+                u = e.center[0] + rad * std::cos(a);
+                v = e.center[1] + rad * std::sin(a);
+            };
+            if (e.type == "arc") {
+                poly([&](float t, float& u, float& v) { arcAt(e.radius, t, u, v); }, 40);
+            } else {
+                float hw = e.width * 0.5f;
+                poly([&](float t, float& u, float& v) { arcAt(e.radius + hw, t, u, v); }, 40);
+                poly([&](float t, float& u, float& v) { arcAt(e.radius - hw, t, u, v); }, 40);
+                for (float aDeg : {e.start, e.end}) {
+                    float sa = aDeg * D2R;
+                    float cx = e.center[0] + e.radius * std::cos(sa);
+                    float cy = e.center[1] + e.radius * std::sin(sa);
+                    poly([&](float t, float& u, float& v) {
+                        float a = t * 6.2831853f;
+                        u = cx + hw * std::cos(a);
+                        v = cy + hw * std::sin(a);
+                    }, 24);
+                }
+            }
+        } else if (e.type == "ellipse") {
+            // C42: rotated parametric sample (rot in degrees).
+            float ca = std::cos(e.rot * D2R), sa = std::sin(e.rot * D2R);
+            poly([&](float t, float& u, float& v) {
+                float a = t * 6.2831853f;
+                float lx = e.rx * std::cos(a), ly = e.ry * std::sin(a);
+                u = e.center[0] + lx * ca - ly * sa;
+                v = e.center[1] + lx * sa + ly * ca;
+            }, 48);
+        } else if (e.pts.size() >= 2) {
+            for (const ImVec2& p : e.pts) toWorld(g.strokeXyz, p.x, p.y);
+            g.strokeEnd.push_back((int)(g.strokeXyz.size() / 3));
+        } else if (e.type == "point") {
+            toWorld(g.crossXyz, e.p1[0], e.p1[1]);   // C42: small ghost cross
+        }
+        // conic-family ghosts: not yet sampled (rare as standalone profiles).
     }
 }
 
@@ -5876,118 +5976,46 @@ void SketchMode::drawGhosts(AppState& st, const ImVec2& imgMin, const ImVec2& im
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->PushClipRect(imgMin, imgMax, true);
     const auto& pal = ui::palette;
+    const ImU32 ink = col(pal.sketchInk, 0.55f);
+    const float inkW = 1.5f * ui::uiScale, crossR = 4.0f * ui::uiScale;
+    const float minStep2 = 2.25f * ui::uiScale * ui::uiScale;
     for (const auto& g : ghosts_) {
         if (!g.loaded) continue;
         if (active_ && g.fid == fid_) continue;   // the live overlay owns the active sketch
         if (st.hiddenFeatures.count(g.fid)) continue;   // FeatureManager eye toggled this sketch off
-        // Project sketch (u,v) through this ghost's own plane frame (no shared basis).
-        auto uv2s = [&](float u, float v, ImVec2& o) -> bool {
-            float wx = g.frame[0] * u + g.frame[1] * v + g.frame[3];
-            float wy = g.frame[4] * u + g.frame[5] * v + g.frame[7];
-            float wz = g.frame[8] * u + g.frame[9] * v + g.frame[11];
-            return worldToScreen(cam, imgMin, vw, vh, wx, wy, wz, o);
-        };
-        auto poly = [&](auto pointAt, int seg) {     // sample pointAt(t) for t in [0,1]
-            ImVec2 prev; bool havePrev = false;
-            for (int i = 0; i <= seg; ++i) {
-                float u, v; pointAt(i / (float)seg, u, v);
+        // One polyline per sampled stroke. A point behind the eye ends the run it is in, and a
+        // point within a pixel and a half of the last one drawn is skipped: a small or distant
+        // circle does not need all of its segments.
+        int begin = 0;
+        for (int end : g.strokeEnd) {
+            ImVec2 last;
+            bool haveLast = false;
+            for (int i = begin; i < end; ++i) {
+                const float* w = &g.strokeXyz[(size_t)i * 3];
                 ImVec2 p;
-                if (!uv2s(u, v, p)) { havePrev = false; continue; }
-                if (havePrev)
-                    dl->AddLine(prev, p, col(pal.sketchInk, g.fid == fid_ ? 0.9f : 0.55f),
-                                1.5f * ui::uiScale);
-                prev = p; havePrev = true;
+                if (!worldToScreen(cam, imgMin, vw, vh, w[0], w[1], w[2], p)) {
+                    dl->PathStroke(ink, 0, inkW);
+                    haveLast = false;
+                    continue;
+                }
+                if (haveLast && i + 1 < end) {
+                    const float dx = p.x - last.x, dy = p.y - last.y;
+                    if (dx * dx + dy * dy < minStep2) continue;
+                }
+                dl->PathLineTo(p);
+                last = p;
+                haveLast = true;
             }
-        };
-        const float D2R = 3.14159265f / 180.0f;
-        for (const auto& e : g.ents) {
-            if (e.construction) continue;   // ghost view: skip construction geometry
-            if (e.type == "line") {
-                poly([&](float t, float& u, float& v) {
-                    u = e.p1[0] + (e.p2[0] - e.p1[0]) * t;
-                    v = e.p1[1] + (e.p2[1] - e.p1[1]) * t;
-                }, 1);
-            } else if (e.type == "slot") {
-                // Closed capsule: two side lines (tangent, offset by half-width) + two end-cap
-                // half-circles — the same profile the engine extrudes.
-                float dx = e.p2[0] - e.p1[0], dy = e.p2[1] - e.p1[1];
-                float L = std::hypot(dx, dy);
-                float hw = e.width * 0.5f;
-                float nx = L > 1e-6f ? -dy / L : 0.0f, ny = L > 1e-6f ? dx / L : 0.0f;
-                for (float s : {1.0f, -1.0f})
-                    poly([&](float t, float& u, float& v) {
-                        u = (e.p1[0] + nx * hw * s) + (e.p2[0] - e.p1[0]) * t;
-                        v = (e.p1[1] + ny * hw * s) + (e.p2[1] - e.p1[1]) * t;
-                    }, 1);
-                if (hw > 0.0f) {
-                    float ax1 = std::atan2(-dy, -dx), ax2 = std::atan2(dy, dx);
-                    for (auto pr : {std::make_pair(e.p1, ax1), std::make_pair(e.p2, ax2)}) {
-                        const float* c = pr.first; float axis = pr.second;
-                        poly([&](float t, float& u, float& v) {
-                            float a = axis - 1.5707963f + 3.14159265f * t;
-                            u = c[0] + hw * std::cos(a);
-                            v = c[1] + hw * std::sin(a);
-                        }, 24);
-                    }
-                }
-            } else if (e.type == "circle") {
-                poly([&](float t, float& u, float& v) {
-                    float a = t * 6.2831853f;
-                    u = e.center[0] + e.radius * std::cos(a);
-                    v = e.center[1] + e.radius * std::sin(a);
-                }, 48);
-            } else if (e.type == "arc" || e.type == "arc_slot") {
-                float a0 = e.start, a1 = e.end;
-                if (e.type == "arc" && !e.ccw) { float t = a0; a0 = a1; a1 = t; }
-                if (a1 < a0) a1 += 360.0f;
-                auto arcAt = [&](float rad, float t, float& u, float& v) {
-                    float a = (a0 + (a1 - a0) * t) * D2R;
-                    u = e.center[0] + rad * std::cos(a);
-                    v = e.center[1] + rad * std::sin(a);
-                };
-                if (e.type == "arc") {
-                    poly([&](float t, float& u, float& v) { arcAt(e.radius, t, u, v); }, 40);
-                } else {
-                    float hw = e.width * 0.5f;
-                    poly([&](float t, float& u, float& v) { arcAt(e.radius + hw, t, u, v); }, 40);
-                    poly([&](float t, float& u, float& v) { arcAt(e.radius - hw, t, u, v); }, 40);
-                    for (float aDeg : {e.start, e.end}) {
-                        float sa = aDeg * D2R;
-                        float cx = e.center[0] + e.radius * std::cos(sa);
-                        float cy = e.center[1] + e.radius * std::sin(sa);
-                        poly([&](float t, float& u, float& v) {
-                            float a = t * 6.2831853f;
-                            u = cx + hw * std::cos(a);
-                            v = cy + hw * std::sin(a);
-                        }, 24);
-                    }
-                }
-            } else if (e.type == "ellipse") {
-                // C42: rotated parametric sample (rot in degrees).
-                float ca = std::cos(e.rot * D2R), sa = std::sin(e.rot * D2R);
-                poly([&](float t, float& u, float& v) {
-                    float a = t * 6.2831853f;
-                    float lx = e.rx * std::cos(a), ly = e.ry * std::sin(a);
-                    u = e.center[0] + lx * ca - ly * sa;
-                    v = e.center[1] + lx * sa + ly * ca;
-                }, 48);
-            } else if (e.pts.size() >= 2) {
-                for (size_t i = 1; i < e.pts.size(); ++i) {
-                    ImVec2 a, b;
-                    if (uv2s(e.pts[i - 1].x, e.pts[i - 1].y, a) && uv2s(e.pts[i].x, e.pts[i].y, b))
-                        dl->AddLine(a, b, col(pal.sketchInk, 0.55f), 1.5f * ui::uiScale);
-                }
-            } else if (e.type == "point") {
-                // C42: small ghost cross.
-                ImVec2 p;
-                if (uv2s(e.p1[0], e.p1[1], p)) {
-                    const ImU32 gc = col(pal.sketchInk, 0.55f);
-                    const float gx = 4.0f * ui::uiScale, gw = 1.5f * ui::uiScale;
-                    dl->AddLine(ImVec2(p.x - gx, p.y), ImVec2(p.x + gx, p.y), gc, gw);
-                    dl->AddLine(ImVec2(p.x, p.y - gx), ImVec2(p.x, p.y + gx), gc, gw);
-                }
-            }
-            // conic-family ghosts: not yet sampled (rare as standalone profiles).
+            dl->PathStroke(ink, 0, inkW);
+            begin = end;
+        }
+        for (size_t i = 0; i + 2 < g.crossXyz.size(); i += 3) {
+            ImVec2 p;
+            if (!worldToScreen(cam, imgMin, vw, vh, g.crossXyz[i], g.crossXyz[i + 1],
+                               g.crossXyz[i + 2], p))
+                continue;
+            dl->AddLine(ImVec2(p.x - crossR, p.y), ImVec2(p.x + crossR, p.y), ink, inkW);
+            dl->AddLine(ImVec2(p.x, p.y - crossR), ImVec2(p.x, p.y + crossR), ink, inkW);
         }
     }
 
