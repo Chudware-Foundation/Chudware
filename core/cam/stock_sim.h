@@ -21,6 +21,9 @@ struct SimOptions {
     // >0: snapshot the remaining field at this many equal time intervals
     // (clamped to 64; large grids downsampled in the frames payload only).
     int frames = 0;
+    // Spindle spin-up dwell the post emits per spindle start (cycle-time parity
+    // with cam_post; the session sets it from the job's post dialect).
+    double spindle_dwell_s = 0;
 };
 
 struct SimResult {

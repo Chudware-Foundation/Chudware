@@ -3,6 +3,7 @@
 #include "cam/session.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <unordered_map>
 
@@ -20,6 +21,30 @@ template <typename E>
 E lookup_rev(const std::vector<std::pair<E, const char*>>& tbl, const std::string& s, E dflt) {
     for (auto& e : tbl) if (s == e.second) return e.first;
     return dflt;
+}
+// User-facing enum fields are refused, never silently defaulted: a misspelled value would
+// otherwise machine something other than what was asked for.
+template <typename E>
+E lookup_strict(const std::vector<std::pair<E, const char*>>& tbl, const std::string& s,
+                const char* field, const char* extra_note = "") {
+    for (auto& e : tbl) if (s == e.second) return e.first;
+    std::string valid;
+    json names = json::array();
+    for (auto& e : tbl) {
+        valid += (valid.empty() ? "" : "|") + std::string(e.second);
+        names.push_back(e.second);
+    }
+    throw OpError("invalid_op", std::string("unknown ") + field + " '" + s + "'; use " + valid +
+                                    extra_note,
+                  json{{"field", field}, {"value", s}, {"valid", names}});
+}
+std::string enum_word(const json& j, const char* field) {
+    if (!j.is_string())
+        throw OpError("invalid_op", std::string(field) + " must be a string, got " + j.dump(),
+                      json{{"field", field}, {"value", j}});
+    std::string s = j.get<std::string>();
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
 }
 
 const std::vector<std::pair<StockType, const char*>> kStock = {
@@ -81,8 +106,14 @@ const std::vector<std::pair<CutPattern, const char*>> kPattern = {
 const std::vector<std::pair<CutDirection, const char*>> kDir = {
     {CutDirection::Climb, "climb"}, {CutDirection::Conventional, "conventional"}};
 
+// Left/Right are the engine's historical names for outside/inside; to_string writes the
+// descriptive names and every spelling below reads back.
 const std::vector<std::pair<CompSide, const char*>> kComp = {
-    {CompSide::On, "on"}, {CompSide::Left, "left"}, {CompSide::Right, "right"}};
+    {CompSide::On, "on"}, {CompSide::Left, "outside"}, {CompSide::Right, "inside"}};
+const std::vector<std::pair<CompSide, const char*>> kCompRead = {
+    {CompSide::On, "on"}, {CompSide::On, "center"}, {CompSide::On, "centre"},
+    {CompSide::Left, "outside"}, {CompSide::Left, "left"},
+    {CompSide::Right, "inside"}, {CompSide::Right, "right"}};
 }  // namespace
 
 const char* to_string(StockType v) { return lookup(kStock, v); }
@@ -105,7 +136,12 @@ LeadType lead_type_from_string(const std::string& s) { return lookup_rev(kLead, 
 RampType ramp_type_from_string(const std::string& s) { return lookup_rev(kRamp, s, RampType::Helix); }
 CutPattern cut_pattern_from_string(const std::string& s) { return lookup_rev(kPattern, s, CutPattern::Zigzag); }
 CutDirection cut_direction_from_string(const std::string& s) { return lookup_rev(kDir, s, CutDirection::Climb); }
-CompSide comp_side_from_string(const std::string& s) { return lookup_rev(kComp, s, CompSide::On); }
+CompSide comp_side_from_string(const std::string& s) {
+    return lookup_strict(kCompRead, s, "comp_side",
+                         " (outside keeps the material: a region's outer boundary is cut "
+                         "outside it and its holes inside them; left/right are synonyms of "
+                         "outside/inside)");
+}
 
 std::string tool_class(ToolType t) {
     switch (t) {
@@ -267,9 +303,13 @@ Machine Machine::from_json(const json& j) {
     m.max_feed = num(j.value("max_feed", json(m.max_feed)), m.max_feed);
     m.tool_change_s = num(j.value("tool_change_s", json(m.tool_change_s)), m.tool_change_s);
     m.accel = num(j.value("accel", json(0.0)));
-    m.has_coolant = j.value("has_coolant", true);
-    m.has_flood = j.value("has_flood", true);
-    m.has_mist = j.value("has_mist", true);
+    // Coolant is opt-in on routers and cutting heads: most have none, and an M8 there
+    // switches whatever relay is wired to it.
+    const bool coolant_default = m.kind != MachineKind::Router && m.kind != MachineKind::Laser &&
+                                 m.kind != MachineKind::Plasma && m.kind != MachineKind::Waterjet;
+    m.has_coolant = j.value("has_coolant", coolant_default);
+    m.has_flood = j.value("has_flood", m.has_coolant);
+    m.has_mist = j.value("has_mist", m.has_coolant);
     m.has_through = j.value("has_through", false);
     m.kerf = num(j.value("kerf", json(0.0)));
     m.rotary_axis = j.value("rotary_axis", std::string("A"));
@@ -346,7 +386,27 @@ json Lead::to_json() const {
 }
 Lead Lead::from_json(const json& j) {
     Lead l;
-    l.type = lead_type_from_string(j.value("type", std::string("arc")));
+    // Shorthands: "none"/0/false/null switch the lead off, a type name keeps the default
+    // size, a positive number is an arc lead of that radius.
+    if (j.is_null() || (j.is_boolean() && !j.get<bool>())) { l.type = LeadType::None; return l; }
+    if (j.is_boolean()) return l;
+    if (j.is_number()) {
+        const double r = j.get<double>();
+        if (!(r >= 0))
+            throw OpError("invalid_op", "lead radius must be >= 0", json{{"lead", j}});
+        if (r == 0) l.type = LeadType::None;
+        else l.radius = r;
+        return l;
+    }
+    if (j.is_string()) {
+        l.type = lookup_strict(kLead, enum_word(j, "lead type"), "lead type");
+        return l;
+    }
+    if (!j.is_object())
+        throw OpError("invalid_op", "lead_in/lead_out must be an object, a type name, a radius "
+                                    "or false; got " + j.dump(), json{{"lead", j}});
+    l.type = lookup_strict(kLead, enum_word(j.value("type", json("arc")), "lead type"),
+                           "lead type");
     l.radius = num(j.value("radius", json(l.radius)), l.radius);
     l.length = num(j.value("length", json(l.length)), l.length);
     l.angle = num(j.value("angle", json(l.angle)), l.angle);
@@ -359,7 +419,8 @@ json Ramp::to_json() const {
 }
 Ramp Ramp::from_json(const json& j) {
     Ramp r;
-    r.type = ramp_type_from_string(j.value("type", std::string("helix")));
+    r.type = lookup_strict(kRamp, enum_word(j.value("type", json("helix")), "ramp type"),
+                           "ramp type");
     r.angle = num(j.value("angle", json(r.angle)), r.angle);
     r.diameter = num(j.value("diameter", json(0.0)));
     r.clearance = num(j.value("clearance", json(r.clearance)), r.clearance);
@@ -398,7 +459,8 @@ Operation Operation::from_json(const json& j) {
     Operation o;
     o.id = j.value("id", std::string());
     o.name = j.value("name", std::string());
-    o.type = op_type_from_string(j.value("type", std::string("contour2d")));
+    o.type = lookup_strict(kOp, enum_word(j.value("type", json("contour2d")), "operation type"),
+                           "operation type");
     o.suppressed = j.value("suppressed", false);
     o.tool_number = j.value("tool_number", 1);
     if (j.contains("wcs")) o.wcs = WCS::from_json(j["wcs"]);
@@ -408,14 +470,21 @@ Operation Operation::from_json(const json& j) {
     o.stock_to_leave = num(j.value("stock_to_leave", json(0.0)));
     o.stock_to_leave_axial = num(j.value("stock_to_leave_axial", json(0.0)));
     o.tolerance = num(j.value("tolerance", json(o.tolerance)), o.tolerance);
-    o.pattern = cut_pattern_from_string(j.value("pattern", std::string("zigzag")));
-    o.direction = cut_direction_from_string(j.value("direction", std::string("climb")));
+    o.pattern = lookup_strict(kPattern, enum_word(j.value("pattern", json("zigzag")), "pattern"),
+                              "pattern");
+    o.direction = lookup_strict(kDir, enum_word(j.value("direction", json("climb")), "direction"),
+                                "direction");
     o.angle = num(j.value("angle", json(0.0)));
     o.multi_depth = j.value("multi_depth", true);
     o.arc_blend_linking = j.value("arc_blend_linking", true);
     if (j.contains("lead_in")) o.lead_in = Lead::from_json(j["lead_in"]);
     if (j.contains("lead_out")) o.lead_out = Lead::from_json(j["lead_out"]);
-    if (j.contains("ramp")) o.ramp = Ramp::from_json(j["ramp"]);
+    if (j.contains("ramp")) {
+        if (!j["ramp"].is_object())
+            throw OpError("invalid_op", "ramp must be an object such as {\"type\":\"helix\","
+                                        "\"diameter\":1.5}", json{{"ramp", j["ramp"]}});
+        o.ramp = Ramp::from_json(j["ramp"]);
+    }
     o.rpm = num(j.value("rpm", json(0.0)));
     if (o.rpm < 0)
         throw OpError("invalid_op", "operation rpm must be non-negative; use spindle_dir for direction",
@@ -427,7 +496,7 @@ Operation Operation::from_json(const json& j) {
     o.spindle_dir = j.value("spindle_dir", 1);
     o.coolant = j.value("coolant", std::string("flood"));
     o.surface_speed_mode = j.value("surface_speed_mode", std::string("rpm"));
-    o.comp_side = comp_side_from_string(j.value("comp_side", std::string("on")));
+    o.comp_side = comp_side_from_string(enum_word(j.value("comp_side", json("on")), "comp_side"));
     o.comp_in_control = j.value("comp_in_control", false);
     o.tab_count = j.value("tab_count", 0);
     o.tab_height = num(j.value("tab_height", json(0.0)));
@@ -524,7 +593,7 @@ json Job::to_json() const {
     json sj = json::array();
     for (auto& s : setups) sj.push_back(s.to_json());
     return json{{"id", id}, {"name", name}, {"units", units}, {"tools", tools.to_json()},
-                {"setups", sj}, {"post", post}, {"post_options", post_options}};
+                {"setups", sj}, {"post", post}, {"post_options", post_options}, {"part", part}};
 }
 Job Job::from_json(const json& j) {
     Job job;
@@ -535,6 +604,7 @@ Job Job::from_json(const json& j) {
     if (j.contains("setups")) for (auto& s : j["setups"]) job.setups.push_back(Setup::from_json(s));
     job.post = j.value("post", std::string("grbl"));
     if (j.contains("post_options") && j["post_options"].is_object()) job.post_options = j["post_options"];
+    if (j.contains("part") && j["part"].is_object()) job.part = j["part"];
     return job;
 }
 

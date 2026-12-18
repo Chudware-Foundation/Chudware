@@ -666,7 +666,18 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
                                "titanium", "copper", "acrylic", "abs", "mdf", "wood"})
             if (has(mt)) { material = mt; break; }
     }
-    if (material == "aluminium") material = "aluminum";
+    if (material.empty()) {
+        // Composite sheet, as routed on hobby and production routers.
+        for (const auto& [word, id] : std::initializer_list<std::pair<const char*, const char*>>{
+                 {"carbon fib", "carbon_fiber"}, {"cfrp", "carbon_fiber"}, {"g10", "g10"},
+                 {"fr4", "g10"}, {"fr-4", "g10"}})
+            if (has(word)) { material = id; break; }
+    }
+    // Request words -> CuttingDB ids (cam_materials); an unknown id is refused at generate.
+    static const std::map<std::string, std::string> kWordToCam = {
+        {"aluminium", "aluminum"}, {"stainless", "stainless_304"}, {"steel", "steel_mild"},
+        {"abs", "plastic"}, {"wood", "wood_hard"}};
+    if (auto it = kWordToCam.find(material); it != kWordToCam.end()) material = it->second;
     if (material.empty()) material = "aluminum";
 
     // --- strategy + which operations the request asks for --------------------------
@@ -885,7 +896,8 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     if (partName.empty()) partName = "Part";
     std::string cam_id;
     try {
-        json nj = chudware::cam::cam_new(json{{"name", partName + " CAM"}, {"post", dialect}});
+        json nj = chudware::cam::cam_new(json{{"name", partName + " CAM"}, {"post", dialect},
+                                              {"part", json{{"doc_id", part_doc_id}}}});
         cam_id = nj.value("doc_id", std::string());
     } catch (const std::exception& e) {
         return json{{"ok", false}, {"error", std::string("cam_new: ") + e.what()}};
