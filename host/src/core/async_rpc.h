@@ -14,11 +14,13 @@
 //     (GL thread), so they may touch AppState / GL / the renderer freely.
 //   - Calls dispatch FIFO on a single thread — the same serialization WorkerClient::callMtx_
 //     enforces anyway, without parking the UI on it. Queue order is preserved.
-//   - Exception: document-free catalog/status queries (EngineClient::isBackgroundQuery —
-//     ai_prompt_baseline, subscription_usage, omp_models_list, …) run FIFO on a second
-//     background lane, so a multi-second provider/worker poll never delays a doc_open or
-//     an edit queued behind it. They may complete before earlier document calls; callers
-//     that read after a write already queue the read from the write's callback.
+//   - Exception: document-free catalog/status queries (chudware_ipc::isBackgroundQuery —
+//     ai_prompt_baseline, subscription_usage, omp_models_list, …) run on background lanes,
+//     FIFO per hostd worker (chudware_ipc::BackgroundLane), so a multi-second
+//     provider/worker poll never delays a doc_open or an edit queued behind it, nor a
+//     status query another worker answers. They may complete before earlier document
+//     calls, and before earlier queries of another lane; callers that read after a write
+//     already queue the read from the write's callback.
 //   - A SYNC call made from the GL thread while an async call is in flight still blocks on
 //     the WorkerClient mutex until that call finishes. Keep latency-critical sync paths
 //     (sketch_drag) clear of long async work, or check busy() first.
@@ -41,6 +43,8 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "../../../services/ipc/background_query.h"
 
 class WorkerClient;
 
@@ -209,7 +213,7 @@ private:
         uint64_t root = 0;  // seq of the call that started this callback chain (own seq if none)
     };
 
-    void threadMain(bool background);
+    void threadMain(int lane);  // -1: the document lane; else an index into bgQueues_
     void callImpl(std::string method, nlohmann::json params, Done done, Event onEvent,
                   int timeoutMs, std::string coalesceKey, bool primary = false,
                   int debounceMs = 0);
@@ -220,13 +224,14 @@ private:
     WorkerClient& worker_;
     std::thread thread_;
     bool threadStarted_ = false;
-    std::thread bgThread_;                          // background-query lane (see contract)
-    bool bgThreadStarted_ = false;
+    std::thread bgThreads_[chudware_ipc::kBackgroundLanes];  // see contract
+    bool bgThreadStarted_[chudware_ipc::kBackgroundLanes] = {};
 
     std::mutex mtx_;                                // guards queue_ / doneQ_
     std::condition_variable cv_;
     std::deque<std::unique_ptr<Pending>> queue_;    // waiting to run (FIFO)
-    std::deque<std::unique_ptr<Pending>> bgQueue_;  // background queries waiting to run (FIFO)
+    // Background queries waiting to run, one FIFO per hostd worker lane.
+    std::deque<std::unique_ptr<Pending>> bgQueues_[chudware_ipc::kBackgroundLanes];
     Pending* inFlight_ = nullptr;                  // borrowed from dispatch thread, guarded by mtx_
     std::vector<std::unique_ptr<Pending>> doneQ_;   // finished, awaiting drain()
     // Streamed events awaiting drain() (Event copied per entry — the owning Pending may be

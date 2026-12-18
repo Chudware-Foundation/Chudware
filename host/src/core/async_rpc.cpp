@@ -6,22 +6,19 @@
 #include <string_view>
 
 #include "../worker_client.h"
-#include "../../../services/ipc/background_query.h"
 
 namespace {
-bool blocksInteraction(std::string_view method, const nlohmann::json& params) {
+bool blocksInteraction(const std::string& method) {
     // Exact background methods only. Never infer safety from a "get"/"list" prefix:
-    // all other document reads and every unknown method stay blocking.
-    (void)params;
+    // all other document reads and every unknown method stay blocking. The catalog and
+    // status names in background_query.h never block: one of them waiting on a cold worker
+    // or a provider kept the GUI drawing at the display rate for the first minute after
+    // every launch.
+    if (chudware_ipc::backgroundLane(method) != chudware_ipc::BackgroundLane::None)
+        return false;
     static constexpr std::string_view metadata[] = {
-        "fw_projects", "agent_list_models", "subscription_accounts",
-        "subscription_status", "subscription_usage", "omp_auth_state",
-        "omp_models_list", "omp_test_connection", "omp_runtime_status", "omp_config_get", "ai_prompt_baseline", "skills_list",
-        "ai_roles_get",
-        "em_status", "sim_caps", "fw_status",
-        "topology_capabilities", "omp_provider_list", "plm_timeline",
-        "bench_status", "bench_categories", "doc_mesh_ref_list", "doc_mesh_ref_mesh",
-        "ecad_tree", "ecad_kicad_status"
+        "plm_timeline", "bench_status", "bench_categories", "doc_mesh_ref_list",
+        "doc_mesh_ref_mesh", "ecad_tree", "ecad_kicad_status"
     };
     for (const auto name : metadata)
         if (method == name) return false;
@@ -111,7 +108,7 @@ bool AsyncRpc::drainUntilIdle(int maxWaitMs) {
 
 void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Event onEvent,
                         int timeoutMs, std::string coalesceKey, bool primary, int debounceMs) {
-    const bool blocking = blocksInteraction(method, params);
+    const bool blocking = blocksInteraction(method);
     auto p = std::make_unique<Pending>();
     p->blocksInteraction = blocking;
     p->primary = primary;
@@ -137,6 +134,8 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
     const bool background = false;  // the browser build keeps one dispatch thread
 #endif
     p->background = background;
+    // BackgroundLane::General is 1: the background FIFOs are indexed from zero.
+    const int lane = background ? static_cast<int>(chudware_ipc::backgroundLane(p->method)) - 1 : -1;
     p->timeoutMs = timeoutMs;
     p->done = std::move(done);
     p->onEvent = std::move(onEvent);
@@ -162,23 +161,24 @@ void AsyncRpc::callImpl(std::string method, nlohmann::json params, Done done, Ev
                 }
             }
         }
-        (background ? bgQueue_ : queue_).push_back(std::move(p));
+        (background ? bgQueues_[lane] : queue_).push_back(std::move(p));
         pending_.fetch_add(1);
         if (!background) documentPending_.fetch_add(1);
         if (blocking) interactionPending_.fetch_add(1);
         // GL-thread-only by contract, so the lazy start can't race another call().
-        bool& started = background ? bgThreadStarted_ : threadStarted_;
+        bool& started = background ? bgThreadStarted_[lane] : threadStarted_;
         if (!started) {
             started = true;
-            (background ? bgThread_ : thread_) =
-                std::thread([this, background]() { threadMain(background); });
+            (background ? bgThreads_[lane] : thread_) =
+                std::thread([this, lane]() { threadMain(lane); });
         }
     }
     cv_.notify_all();  // both lanes wait on cv_
 }
 
-void AsyncRpc::threadMain(bool background) {
-    auto& queue = background ? bgQueue_ : queue_;
+void AsyncRpc::threadMain(int lane) {
+    const bool background = lane >= 0;
+    auto& queue = background ? bgQueues_[lane] : queue_;
     for (;;) {
         std::unique_ptr<Pending> p;
         {
@@ -289,7 +289,7 @@ void AsyncRpc::shutdown() {
         std::lock_guard<std::mutex> lk(mtx_);
         quit_ = true;
         queue_.clear();   // queued calls never run
-        bgQueue_.clear();
+        for (auto& queue : bgQueues_) queue.clear();
         doneQ_.clear();   // undrained callbacks never run
         eventQ_.clear();  // undelivered events never run
     }
@@ -297,7 +297,8 @@ void AsyncRpc::shutdown() {
     // Unblock a round-trip the dispatch threads may be parked in (readLine poll loop).
     worker_.abortPending();
     if (thread_.joinable()) thread_.join();
-    if (bgThread_.joinable()) bgThread_.join();
+    for (auto& thread : bgThreads_)
+        if (thread.joinable()) thread.join();
     pending_.store(0);
     documentPending_.store(0);
     interactionPending_.store(0);
