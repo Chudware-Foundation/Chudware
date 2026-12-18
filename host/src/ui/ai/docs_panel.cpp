@@ -121,6 +121,12 @@ struct DocsState {
     std::string selectedKind;
 
     char pathBuf[512] = {};
+
+    // collectArtifacts result for the project and transcripts behind `artifactsFor`.
+    std::vector<DocEntry>           artifacts;
+    std::unordered_set<std::string> artifactsSeen;
+    uint64_t                        artifactsFor = 0;
+    bool                            artifactsBuilt = false;
 };
 
 DocsState& DS() {
@@ -259,6 +265,28 @@ void collectArtifacts(const AppState& st, const std::string& projectDir,
             }
         }
     }
+}
+
+// collectArtifacts reads every activity row of every conversation in the project. Its result is
+// kept until one of those transcripts changes (chatContentSignature), a conversation is added,
+// removed or moved to another project, or another project is shown.
+void cachedArtifacts(const AppState& st, DocsState& D, const std::string& projectDir,
+                     std::vector<DocEntry>& out, std::unordered_set<std::string>& seen) {
+    uint64_t signature = std::hash<std::string>{}(projectDir);
+    for (int i = 0; i < (int)st.conversations.size(); ++i) {
+        const Conversation& conv = st.conversations[(size_t)i];
+        signature ^= std::hash<std::string>{}(conv.id) + std::hash<std::string>{}(conv.projectDir);
+        signature = ui::chatContentSignature(i == st.activeConv ? st.chat : conv.msgs, signature);
+    }
+    if (!D.artifactsBuilt || D.artifactsFor != signature) {
+        D.artifactsBuilt = true;
+        D.artifactsFor = signature;
+        D.artifacts.clear();
+        D.artifactsSeen.clear();
+        collectArtifacts(st, projectDir, D.artifacts, D.artifactsSeen);
+    }
+    out = D.artifacts;
+    seen = D.artifactsSeen;
 }
 
 // The agent's DOCUMENTS, not just its files: a part it opened or edited belongs in this list
@@ -1036,7 +1064,7 @@ void drawDocList(AppState& st, DocsState& D, const AdaptiveSurface& surf, float 
     // ---- entries: everything the agent touched first, then the next message's attachments ----
     std::vector<DocEntry> entries;
     std::unordered_set<std::string> seen;
-    collectArtifacts(st, projectDir, entries, seen);
+    cachedArtifacts(st, D, projectDir, entries, seen);
     collectAgentDocs(st, projectDir, entries, seen);
     // The composer's pending attachments (paperclip or this pane) ride the next message, which
     // binds to this project. One already listed as agent output is marked, not duplicated.

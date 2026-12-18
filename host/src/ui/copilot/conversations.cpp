@@ -1266,6 +1266,19 @@ static void seedChatRawSnapshots(const std::string& conversationId,
     } catch (...) {}
 }
 
+uint64_t chatContentSignature(const std::vector<ChatMsg>& messages, uint64_t signature) {
+    auto mix = [&signature](uint64_t value) { signature = (signature ^ value) * 1099511628211ULL; };
+    mix(messages.size());
+    for (const ChatMsg& m : messages) {
+        uint64_t stamp = 0;
+        std::memcpy(&stamp, &m.ts, sizeof(stamp));
+        mix(m.revision);
+        mix(stamp);
+        mix(m.activity.size());
+    }
+    return signature;
+}
+
 ChatRawActivityCapture::ChatRawActivityCapture(ChatMsg& message, bool appendOnly) noexcept
     : message_(message), appendOnly_(appendOnly) {
     ++message_.revision;
