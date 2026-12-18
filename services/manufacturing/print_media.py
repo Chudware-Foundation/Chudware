@@ -195,6 +195,15 @@ def _lexists(path: Path) -> bool:
         return False
 
 
+def _listed(path: Path) -> bool:
+    """Whether the directory lists exactly this name. On a drive that ignores case (FAT, exFAT,
+    Windows) ``_lexists("BASE.GCODE")`` is also true for a new ``base.gcode``."""
+    try:
+        return path.name in os.listdir(path.parent)
+    except FileNotFoundError:
+        return False
+
+
 def _check_components(rootp: Path, rel: str) -> None:
     """Refuse if any existing component of ``rel`` (below the root) is a symlink."""
     current = rootp
@@ -1214,7 +1223,7 @@ def _drive_lock(rootp: Path) -> Iterator[None]:
 
     POSIX: ``flock`` on the mount root directory, so nothing is written to the drive.
     Windows: ``msvcrt.locking`` on ``.chudware_lock``; the scan skips that flat root
-    file, so taking the lock never changes the token.
+    file, so taking the lock never changes the token, and the file is removed with the lock.
     """
     deadline = time.monotonic() + LOCK_WAIT_S
 
@@ -1245,7 +1254,14 @@ def _drive_lock(rootp: Path) -> Iterator[None]:
                        "this platform offers neither fcntl.flock nor msvcrt.locking; publishing "
                        "to removable media is refused")
     _check_components(rootp, LOCK_FILE)
-    fd = os.open(rootp / LOCK_FILE, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
+    while True:
+        try:
+            fd = os.open(rootp / LOCK_FILE, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
+            break
+        except PermissionError:  # the previous holder is removing the file this instant
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
     try:
         while not _msvcrt_try_lock(fd):
             wait_or_refuse()
@@ -1256,6 +1272,10 @@ def _drive_lock(rootp: Path) -> Iterator[None]:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     finally:
         os.close(fd)
+        # Windows refuses to delete an open file, so this never takes the file from a waiter:
+        # the last holder removes it.
+        with contextlib.suppress(OSError):
+            os.unlink(rootp / LOCK_FILE)
 
 
 def inventory_print_media(root: str, offset: int = 0, limit: int = 200) -> dict:
@@ -1322,7 +1342,8 @@ def _rollback(rootp: Path, journal: dict) -> list[str]:
             problems.append(f"{rel}: {exc}")
     for item in reversed(journal.get("place", [])):
         path = rootp / item["path"]
-        previous = next((r for r in journal.get("retire", []) if r["path"] == item["path"]), None)
+        previous = next((r for r in journal.get("retire", [])
+                         if r["path"].lower() == item["path"].lower()), None)
         if previous is not None and not _lexists(rootp / previous["held"]):
             # Stable names can still hold untouched previous bytes before retirement.
             if _hash_or_none(path) == previous["sha256"]:
@@ -1427,7 +1448,7 @@ def _verify_commit(rootp: Path, journal: dict, *, held_required: bool = False) -
             if stray:
                 problems.append(f"non-current printables remain in the project folder: {stray}")
     for item in journal.get("retire", []) + journal.get("delete_archives", []):
-        if item["path"] not in current_paths and _lexists(rootp / item["path"]):
+        if item["path"] not in current_paths and _listed(rootp / item["path"]):
             problems.append(f"retired {item['path']} is still on the drive")
         if held_required and not _lexists(rootp / item["held"]):
             problems.append(f"held copy {item['held']} is missing before commit")
