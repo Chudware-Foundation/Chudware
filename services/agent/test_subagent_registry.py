@@ -152,7 +152,7 @@ def test_legacy_orphan_expires_but_terminal_records_are_untouched():
     assert reg.get_session("dg_done_old")["updated_ts"] == old
 
 
-def test_project_filter_excludes_foreign_and_unscoped_records(tmp_path, monkeypatch):
+def test_project_filter_excludes_foreign_and_unscoped_records(tmp_path, monkeypatch, make_test_link):
     monkeypatch.delenv("CHUDWARE_PROJECT_DIR", raising=False)
     monkeypatch.delenv("CHUDWARE_FS_ROOT", raising=False)
     first = tmp_path / "first"
@@ -160,7 +160,7 @@ def test_project_filter_excludes_foreign_and_unscoped_records(tmp_path, monkeypa
     first.mkdir()
     second.mkdir()
     alias = tmp_path / "alias"
-    alias.symlink_to(first, target_is_directory=True)
+    make_test_link(alias, first)
     reg.register_session("dg_first", role="worker", project_dir=str(first))
     reg.register_session("dg_second", role="worker", project_dir=str(second))
     reg._write_meta("dg_unscoped", {
@@ -748,7 +748,7 @@ _SCOPE_GUARDED_CALLS = (
 )
 
 
-def _scoped_records(tmp_path, monkeypatch) -> dict:
+def _scoped_records(tmp_path, monkeypatch, make_link) -> dict:
     """Four records with fixed ownership and updated_ts (oldest first below).
 
     dg_home      first project, conv_a   (oldest)
@@ -765,7 +765,7 @@ def _scoped_records(tmp_path, monkeypatch) -> dict:
     first.mkdir()
     second.mkdir()
     alias = tmp_path / "alias"
-    alias.symlink_to(first, target_is_directory=True)
+    make_link(alias, first)
     owners = (
         ("dg_home", first, "conv_a"),
         ("dg_sibling", first, "conv_b"),
@@ -838,9 +838,9 @@ def _assert_refused(calls: list, sid: str, scope: dict) -> None:
 
 
 def test_scoped_hub_rpcs_refuse_foreign_project_without_reading_or_writing(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, make_test_link,
 ):
-    dirs = _scoped_records(tmp_path, monkeypatch)
+    dirs = _scoped_records(tmp_path, monkeypatch, make_test_link)
     calls = _guard_registry(monkeypatch)
     _assert_refused(calls, "dg_foreign", {"project_dir": str(dirs["first"])})
     _assert_refused(calls, "dg_foreign", {"project_dir": str(dirs["alias"])})
@@ -852,8 +852,8 @@ def test_scoped_hub_rpcs_refuse_foreign_project_without_reading_or_writing(
     assert foreign["model_override"] == "" and foreign["effort_override"] == ""
 
 
-def test_scoped_hub_rpcs_refuse_foreign_session(tmp_path, monkeypatch):
-    dirs = _scoped_records(tmp_path, monkeypatch)
+def test_scoped_hub_rpcs_refuse_foreign_session(tmp_path, monkeypatch, make_test_link):
+    dirs = _scoped_records(tmp_path, monkeypatch, make_test_link)
     calls = _guard_registry(monkeypatch)
     _assert_refused(calls, "dg_sibling", {"project_dir": str(dirs["first"]),
                                           "session_id": "conv_a"})
@@ -863,9 +863,9 @@ def test_scoped_hub_rpcs_refuse_foreign_session(tmp_path, monkeypatch):
 
 
 def test_scoped_hub_rpcs_fail_closed_on_missing_ownership_and_blank_scope(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, make_test_link,
 ):
-    dirs = _scoped_records(tmp_path, monkeypatch)
+    dirs = _scoped_records(tmp_path, monkeypatch, make_test_link)
     calls = _guard_registry(monkeypatch)
     _assert_refused(calls, "dg_unowned", {"project_dir": str(dirs["first"])})
     _assert_refused(calls, "dg_unowned", {"session_id": "conv_a"})
@@ -878,9 +878,9 @@ def test_scoped_hub_rpcs_fail_closed_on_missing_ownership_and_blank_scope(
 
 
 def test_project_scope_admits_other_session_and_canonical_aliases(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, make_test_link,
 ):
-    dirs = _scoped_records(tmp_path, monkeypatch)
+    dirs = _scoped_records(tmp_path, monkeypatch, make_test_link)
     scope = {"project_dir": "~/alias/"}
 
     display = _rpc("subagent_transcript", {"subagent_id": "dg_sibling", **scope})
@@ -921,8 +921,8 @@ def test_project_scope_admits_other_session_and_canonical_aliases(
     assert unscoped["ok"] and unscoped["session"]["id"] == "dg_foreign"
 
 
-def test_scoped_list_intersects_filters_before_the_limit(tmp_path, monkeypatch):
-    dirs = _scoped_records(tmp_path, monkeypatch)
+def test_scoped_list_intersects_filters_before_the_limit(tmp_path, monkeypatch, make_test_link):
+    dirs = _scoped_records(tmp_path, monkeypatch, make_test_link)
 
     def ids(params):
         listed = _rpc("subagent_list", params)

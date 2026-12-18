@@ -215,7 +215,7 @@ class TestProviderForTier:
         name, cfg = calls[0]
         assert name == "llamacpp"
         assert cfg["llamacpp"]["model"] == "qwen3-4b"
-        assert cfg["llamacpp"]["model_path"] == "/models/qwen3-4b.gguf"
+        assert cfg["llamacpp"]["model_path"] == str(Path("/models/qwen3-4b.gguf"))
 
     def test_chudware_provider_env_override_wins_even_for_local_tier(self, monkeypatch):
         """A human forcing CHUDWARE_PROVIDER (e.g. to point a 'local' tier cell at a

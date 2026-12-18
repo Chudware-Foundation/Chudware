@@ -366,7 +366,7 @@ class TestToolResultSerialization:
 
         safe = _json_safe_result([FakeImage("/tmp/x.png"), "caption"])
         json.dumps(safe)        # must not raise
-        assert safe == [{"kind": "image", "path": "/tmp/x.png",
+        assert safe == [{"kind": "image", "path": str(Path("/tmp/x.png")),
                          "mime": "image/png"}, "caption"]
 
     def test_unknown_object_degrades_to_str_instead_of_raising(self):

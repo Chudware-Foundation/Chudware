@@ -68,7 +68,8 @@ def lane(monkeypatch):
 
 @pytest.fixture
 def short_dir():
-    path = Path(tempfile.mkdtemp(prefix="cw-", dir="/tmp")).resolve()
+    # /tmp keeps Unix socket paths short; Windows has no /tmp and no such limit here.
+    path = Path(tempfile.mkdtemp(prefix="cw-", dir=None if os.name == "nt" else "/tmp")).resolve()
     yield path
     shutil.rmtree(path, ignore_errors=True)
 
