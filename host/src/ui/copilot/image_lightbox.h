@@ -8,7 +8,10 @@ namespace copilot {
 // Image requests never create a worker lazily.
 void initImageLoader();
 // Background decode + bounded GL-thread LRU. Pending images return 0 and schedule another frame.
-ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, int* outH);
+// `outLoading`, when given, tells a first decode that is still running (true) from an image
+// that could not be decoded (false).
+ImTextureID asyncImageTexture(const std::string& path, int maxEdge, int* outW, int* outH,
+                              bool* outLoading = nullptr);
 // Release textures of images not drawn for a while (at most one sweep per second). GL thread;
 // drawImageLightbox runs it every frame.
 void trimImageCache();

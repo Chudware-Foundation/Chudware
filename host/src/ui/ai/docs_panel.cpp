@@ -29,10 +29,10 @@
 #include "core/app_state.h"
 #include "ui/ai/active_work.h" // saved/unsaved agent-tab project ownership
 #include "ui/copilot/copilot_internal.h" // convProjectDir / convProjectKey
+#include "ui/copilot/image_lightbox.h"   // asyncImageTexture (shared decode worker + cache)
 #include "ui/file_dialog.h"   // ui::openFileDialog (native open dialog)
 #include "ui_theme.h"         // ui::palette / uiScale / adaptivePanel / glassPanel / glassRowBackground
 #include "ui/metrics.h"       // cpMenu* rhythm tokens (gutter / row pad / corner)
-#include "gl_compat.h"        // glDeleteTextures for the bounded preview-texture cache
 #include "ui/ai/ai_prefs.h"   // ui::chatShowRenders (chat display prefs)
 #include "ui/widgets/kit.h"   // ui::kit::emptyState / elide — the shared painters
 
@@ -72,18 +72,6 @@ struct DocEntry {
 // pane can tell it apart from a missing file instead of crying "no longer exists on disk".
 const std::string kUnsavedKeyPrefix = "\x1f" "unsaved\x1f";
 
-// One decoded preview/thumbnail image. `tried` remembers a failed decode so a broken path is
-// not re-decoded every frame.
-struct TexSlot {
-    Tex    t;
-    double lastUse = 0.0;
-    bool   tried = false;
-};
-
-// Hard ceiling on resident preview textures. A long session that scrolls through many renders
-// used to keep one GL texture per path forever; past this the least-recently-drawn is deleted.
-constexpr size_t kMaxTexCache = 24;
-
 // How long a cached filesystem-existence answer stays good, in seconds. Out-of-band deletion
 // is rare, so one stat per path per second is plenty to keep the "not found on disk" warning
 // honest without stat-ing every visible row every frame.
@@ -118,9 +106,6 @@ struct DocsState {
     bool           officeAvail = true;   // false once the RPC reports the method is absent
     std::string    officeErr;
     nlohmann::json officeResult;
-
-    // Image texture cache keyed by path, bounded by kMaxTexCache with LRU eviction.
-    std::unordered_map<std::string, TexSlot> tex;
 
     // Low-frequency existence cache keyed by row path, mirroring the preview pane's approach:
     // the list stats a path at most once per kExistsTtl, so steady-state drawing costs no
@@ -219,38 +204,6 @@ bool isImageEntry(const DocEntry& e) {
 // `seen` holds raw paths for file identity plus this prefixed form for display identity, so a
 // doc tab whose file already arrived as an activity artifact is not listed twice.
 std::string nameKey(const std::string& n) { return "\x1f" "name\x1f" + n; }
-
-void releaseTex(Tex& t) {
-    if (!t.id) return;
-    GLuint id = (GLuint)t.id;
-    glDeleteTextures(1, &id);
-    t.id = 0;
-    t.w = t.h = 0;
-}
-
-// Lazy GL upload (same loadTexture path the copilot timeline uses for artifact images) behind
-// the bounded LRU. Returns the slot for `path`; its texture may be 0 when the decode failed.
-const TexSlot& texFor(DocsState& D, const std::string& path) {
-    auto it = D.tex.find(path);
-    if (it == D.tex.end()) {
-        TexSlot s;
-        s.t = loadTexture(path);
-        s.tried = true;
-        it = D.tex.emplace(path, s).first;
-    }
-    it->second.lastUse = ImGui::GetTime();
-    while (D.tex.size() > kMaxTexCache) {
-        auto oldest = D.tex.end();
-        for (auto i = D.tex.begin(); i != D.tex.end(); ++i) {
-            if (i->first == path) continue;   // never evict the entry we just handed out
-            if (oldest == D.tex.end() || i->second.lastUse < oldest->second.lastUse) oldest = i;
-        }
-        if (oldest == D.tex.end()) break;
-        releaseTex(oldest->second.t);
-        D.tex.erase(oldest);   // erase never invalidates `it` (only the erased iterator)
-    }
-    return it->second;
-}
 
 // Cached std::filesystem::exists for a list row. Same answer as a direct stat within kExistsTtl.
 bool pathExists(DocsState& D, const std::string& path) {
@@ -717,12 +670,16 @@ void drawTextPreview(AppState& st, DocsState& D, const std::string& path, bool i
 
 void drawImagePreview(AppState& st, DocsState& D, const std::string& path,
                       const AdaptiveSurface& surf, float S) {
-    const TexSlot& slot = texFor(D, path);
-    const Tex& t = slot.t;
+    // Decoded off the frame, at native size.
+    Tex t;
+    bool loading = false;
+    t.id = (unsigned int)(intptr_t)ui::copilot::asyncImageTexture(path, 1 << 30, &t.w, &t.h,
+                                                                  &loading);
     if (!t.id || t.w <= 0 || t.h <= 0) {
         ImGui::PushStyleColor(ImGuiCol_Text, surf.textTertiary);
-        ImGui::TextUnformatted("could not load image");
+        ImGui::TextUnformatted(loading ? "loading image\xe2\x80\xa6" : "could not load image");
         ImGui::PopStyleColor();
+        if (loading) return;
         // Never a blank pane: show whatever text presentation the file itself supports.
         const DocKind fk = kindForExt(lowerExt(path));
         if (fk == DocKind::Text || fk == DocKind::Csv) {
@@ -969,6 +926,7 @@ bool docRow(DocsState& D, const DocEntry& e, bool selected, const AdaptiveSurfac
     ImGui::PushID(e.key.c_str());
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##hit", ImVec2(rowW, rowH));
+    const bool visible = ImGui::IsItemVisible();
     const bool clicked = ImGui::IsItemClicked();
     const bool hovered = ImGui::IsItemHovered();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -983,13 +941,15 @@ bool docRow(DocsState& D, const DocEntry& e, bool selected, const AdaptiveSurfac
     const float padX = ui::metrics::cpMenuRowPadX();
     const float textY = p0.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
     float nameX = p0.x + padX;
-    if (wantThumb) {
-        const TexSlot& slot = texFor(D, e.path);
-        if (slot.t.id && slot.t.w > 0 && slot.t.h > 0) {
+    // Only rows on screen ask for a thumbnail; it is decoded off the frame and appears when ready.
+    if (wantThumb && visible) {
+        Tex t;
+        t.id = (unsigned int)(intptr_t)ui::copilot::asyncImageTexture(e.path, 256, &t.w, &t.h);
+        if (t.id && t.w > 0 && t.h > 0) {
             const float chipH = lineH * 2.0f - 4.0f * S;
-            const float chipW = std::min(chipH * (float)slot.t.w / (float)slot.t.h, chipH * 2.0f);
+            const float chipW = std::min(chipH * (float)t.w / (float)t.h, chipH * 2.0f);
             const ImVec2 a(nameX, p0.y + (rowH - chipH) * 0.5f);
-            dl->AddImageRounded((ImTextureID)(intptr_t)slot.t.id, a,
+            dl->AddImageRounded((ImTextureID)(intptr_t)t.id, a,
                                 ImVec2(a.x + chipW, a.y + chipH), ImVec2(0, 0), ImVec2(1, 1),
                                 IM_COL32_WHITE, ui::metrics::cpMenuRowRound() * 0.5f);
             nameX = a.x + chipW + padX;
