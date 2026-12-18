@@ -4918,9 +4918,6 @@ def test_mate_queries_refresh_saved_component_sources(tmp_path, nested):
                               "query": after["ref"]["selector"]["sid"]})
         assert by_sid["ref"]["selector"]["centroid"][2] == pytest.approx(10)
     finally:
-        cached = asm_tools._ASM_QUERY_DOCS.pop(source_path, None)
-        if cached:
-            docs.add(cached[0])
         for doc in docs:
             cb.call("doc_close", {"doc_id": doc})
 

@@ -5,7 +5,6 @@ from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from typing import Optional
 from typing import Union
 from contextlib import contextmanager
-import threading
 import os
 import copy
 import hashlib
@@ -15,6 +14,9 @@ import json
 from types import SimpleNamespace
 
 from .cad_common import (
+    _ASM_QUERY_DOCS,
+    _ASM_QUERY_LOCK,
+    _asm_query_key,
     _CUR,
     _autosave,
     _resolve_material_density,
@@ -194,12 +196,6 @@ def resolve_component_source(path: str, base: Optional[str]) -> Optional[str]:
     return os.path.normpath(os.path.join(base, p))
 
 
-# Read-only source snapshots for mate queries, keyed by absolute path and file stamp.
-# Keep a lease through selector resolution so a concurrent refresh cannot close a reader.
-_ASM_QUERY_DOCS: dict = {}
-_ASM_QUERY_LOCK = threading.RLock()
-
-
 def _component_source_path(path: str, asm_doc: Optional[str]) -> str:
     """Absolute path of a component source STORED in the assembly document.
 
@@ -316,15 +312,22 @@ def _asm_component_doc(path: str, asm_doc: Optional[str] = None):
     The assembly compiles from the LIVE open document of a component's file, so when that part
     is open — saved or not — mate operands resolve against it: an unsaved edit is never
     resolved against its stale saved file, and nobody is asked to save. Otherwise a private
-    snapshot of the saved file is leased, keyed on the file's stamp."""
+    snapshot of the saved file is leased until the assembly closes."""
     p = _component_source_path(path, asm_doc)
+    if not asm_doc:
+        with open_component_part(p) as doc:
+            yield doc
+        return
     live = _open_docs_by_path().get(os.path.realpath(p))
     if live is not None:
         yield live["doc_id"]
         return
+    # Hold the lease through selector resolution so refresh or close cannot
+    # release a reader while its geometry is in use.
     with _ASM_QUERY_LOCK:
         stamp = _file_stamp(p)
-        cached = _ASM_QUERY_DOCS.get(p)
+        readers = _ASM_QUERY_DOCS.setdefault(_asm_query_key(asm_doc), {})
+        cached = readers.get(p)
         if cached:
             d, saved_stamp = cached
             try:
@@ -332,7 +335,7 @@ def _asm_component_doc(path: str, asm_doc: Optional[str] = None):
             except cb.CoreError as exc:
                 if exc.code != "unknown_doc":
                     raise
-                _ASM_QUERY_DOCS.pop(p, None)
+                readers.pop(p, None)
             else:
                 # A child assembly can change through its dependencies without its own
                 # file changing. Leave recursive invalidation to the engine on reopen.
@@ -340,11 +343,11 @@ def _asm_component_doc(path: str, asm_doc: Optional[str] = None):
                     yield d
                     return
                 cb.call("doc_close", {"doc_id": d})
-                _ASM_QUERY_DOCS.pop(p, None)
+                readers.pop(p, None)
         # A cached read-only query must not reserve the source's save destination.
         opened = cb.call("doc_open", {"path": p, "internal": True, "detach_path": True})
         d = opened["doc_id"]
-        _ASM_QUERY_DOCS[p] = (d, stamp)
+        readers[p] = (d, stamp)
         yield d
 
 

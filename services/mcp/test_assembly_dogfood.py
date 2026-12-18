@@ -22,14 +22,6 @@ def _tool(name, **args):
     return result
 
 
-def _close_source_readers(directory):
-    with cad_asm_tools._ASM_QUERY_LOCK:
-        for filename in ("base.step+", "moving.step+"):
-            cached = cad_asm_tools._ASM_QUERY_DOCS.pop(str(directory / filename), None)
-            if cached:
-                cb.call("doc_close", {"doc_id": cached[0]})
-
-
 def _box(name, path):
     part = cb.call("doc_new", {"name": name, "kind": "part", "resume_if_open": False})["doc_id"]
     built = cb.call("doc_apply_ops", {"doc_id": part, "ops": [
@@ -168,7 +160,6 @@ def test_mates_survive_proven_source_edits_and_refuse_ambiguity(tmp_path, monkey
         for doc in (reopened, assembly, moving, base):
             if doc:
                 cb.call("doc_close", {"doc_id": doc})
-        _close_source_readers(tmp_path)
 
 
 def test_new_mate_diagnostics_are_visible(tmp_path, monkeypatch):
@@ -197,7 +188,6 @@ def test_new_mate_diagnostics_are_visible(tmp_path, monkeypatch):
         for doc in (assembly, moving, base):
             if doc:
                 cb.call("doc_close", {"doc_id": doc})
-        _close_source_readers(tmp_path)
 
 
 def test_source_repoint_batch_is_kept_when_one_component_fails(tmp_path, monkeypatch):
@@ -234,7 +224,6 @@ def test_source_repoint_batch_is_kept_when_one_component_fails(tmp_path, monkeyp
         for doc in (assembly, other, moving, base):
             if doc:
                 cb.call("doc_close", {"doc_id": doc})
-        _close_source_readers(tmp_path)
 
 
 def test_explode_step_offsets_a_mated_component_in_renders_and_world_boxes(tmp_path, monkeypatch):
@@ -283,4 +272,3 @@ def test_explode_step_offsets_a_mated_component_in_renders_and_world_boxes(tmp_p
         for doc in (assembly, moving, base):
             if doc:
                 cb.call("doc_close", {"doc_id": doc})
-        _close_source_readers(tmp_path)
