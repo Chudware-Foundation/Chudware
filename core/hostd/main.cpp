@@ -179,6 +179,34 @@ static void reportPreviousCrashes(const std::string& logDir) {
     }
 }
 
+// A daemon the GUI started has no console, so its stderr, which every worker inherits,
+// went to NUL and a worker's Python traceback was lost: the log only said "child lost".
+// Keep a console; anything else goes to <logs>/worker-stderr.log (previous run kept as .1).
+static void captureDetachedStderr(const std::string& logDir) {
+    const HANDLE current = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD mode = 0;
+    if (current && current != INVALID_HANDLE_VALUE) {
+        const DWORD type = GetFileType(current);
+        if (type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE) return;  // someone collects it
+        if (type == FILE_TYPE_CHAR && GetConsoleMode(current, &mode)) return;  // a console
+    }
+    const std::string path = logDir + "\\worker-stderr.log";
+    std::error_code ec;
+    if (std::filesystem::exists(std::filesystem::u8path(path), ec))
+        std::filesystem::rename(std::filesystem::u8path(path),
+                                std::filesystem::u8path(path + ".1"), ec);
+    FILE* file = chudware_ipc::privateFile(path, true);
+    if (!file) return;
+    const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+    if (handle == INVALID_HANDLE_VALUE || !SetStdHandle(STD_ERROR_HANDLE, handle)) {
+        std::fclose(file);
+        return;
+    }
+    // The CRT's stderr too, so the daemon's own diagnostics land beside its workers'.
+    if (_dup2(_fileno(file), 2) == 0) setvbuf(stderr, nullptr, _IONBF, 0);
+    // Never closed: it is this process's stderr until it exits.
+}
+
 static void installCrashReport(const std::string& logDir) {
     reportPreviousCrashes(logDir);
     const std::wstring dir = std::filesystem::path(logDir).wstring();
@@ -762,6 +790,7 @@ int main(int argc, char** argv) {
 
     hostd::log().open(state + "/logs");
 #ifdef _WIN32
+    captureDetachedStderr(state + "/logs");
     installCrashReport(state + "/logs");
 #endif
 
