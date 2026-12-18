@@ -110,6 +110,9 @@ _METHODS = {
 
 _STRUCTURED_ERROR_METHODS: set[str] = set()
 
+# Calls that leave large freed heaps behind; the worker trims them once the reply is out.
+_RELEASE_MEMORY_AFTER = frozenset({"agent_admin_turn"})
+
 
 def _register(
     label: str,
@@ -227,6 +230,15 @@ def _warm_omp_service() -> None:
             log.debug("omp service warm skipped: %s", exc)
 
     threading.Thread(target=run, name="omp-service-warm", daemon=True).start()
+
+
+def _release_freed_memory() -> None:
+    try:
+        from services.agent.worker_memory import release_freed_memory
+
+        release_freed_memory()
+    except Exception as exc:  # noqa: BLE001 — trimming is an optimisation only
+        log.debug("heap trim skipped: %s", exc)
 
 
 def _drain_box_mirror_on_exit() -> None:
@@ -432,6 +444,9 @@ def serve() -> None:
                             "error": f"{type(e).__name__}: {e}\n\n{traceback.format_exc()}",
                         }
                     )
+            # A refused call (the `continue` above) leaves nothing worth trimming.
+            if method in _RELEASE_MEMORY_AFTER:
+                _release_freed_memory()
     finally:
         _CONTROL_SERVER = None
         stop_services()

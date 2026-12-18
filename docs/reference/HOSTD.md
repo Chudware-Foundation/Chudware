@@ -83,6 +83,15 @@ rather than reopening on ordinary registry or change events.
   `service` worker (`WorkerBridge::isServiceMethod`), so they answer live while a turn holds
   its worker. While an interactive `omp_login` holds the service worker, its other calls fail
   fast with `worker_lane_busy` (sign-in in progress). Cell actors keep their per-actor lanes.
+- **Agent memory admission.** While other agent turns run, a turn starts only when the
+  machine can still hold it: the cgroup limit minus its anon + shmem (else `MemAvailable`)
+  must cover `CHUDWARE_AGENT_MEMORY_RESERVE_MB` (default 768) for a new `agent-turn` worker,
+  half that on a running one. Otherwise the turn waits (one `status`/`notice` event says
+  why, re-checked every 3 s and whenever a turn ends) or, past its timeout, fails with
+  `memory_low`; a compaction is refused at once. A lone turn is always admitted. `0`
+  turns admission off. A turn that fails while the cgroup's `oom_kill` count rises reports
+  `out_of_memory: true` and says the machine ran out of memory. Extras idle 10 minutes are
+  also stopped by the daemon's cache janitor (every minute), not only at the next turn.
 - **CLI**:
   - `chudware-hostd --foreground` — run serving in the current terminal (dev).
   - `chudware-hostd --status` — JSON status of the running instance (`state`,

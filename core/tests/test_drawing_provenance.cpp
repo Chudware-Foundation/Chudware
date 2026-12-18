@@ -857,3 +857,41 @@ TEST_CASE("racing standalone save and drawing close cannot expose saved source h
         CHECK(history_safe(source) == (!saved && !cleaned));
     }
 }
+
+TEST_CASE("drawings restored with a part close with it unless a client holds them") {
+    HistoryDrawingSource source;
+    const std::string drawing =
+        doc::drawing_new(json::object(), json::object(), "", source.id)
+            .at("doc_id").get<std::string>();
+    source.drawings.push_back(drawing);
+    const fs::path part = source.archive.parent_path() / (source.archive.stem().string() + ".step+");
+    struct RemovePart {
+        fs::path path;
+        ~RemovePart() { std::error_code ec; fs::remove(path, ec); }
+    } remove_part{part};
+    doc::doc_save(source.id, part.string());
+    CHECK(doc::drawing_close(drawing));
+    source.drawings.clear();
+    const std::size_t baseline = doc::drawing_list().at("drawings").size();
+
+    // Opening and closing the part restores and drops its drawing every time: before,
+    // each cycle left one more session with a frozen copy of the part and its views.
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        const json opened = doc::doc_open(part.string());
+        REQUIRE(opened.at("drawings").size() == 1);
+        CHECK(doc::drawing_list().at("drawings").size() == baseline + 1);
+        CHECK(doc::doc_close(opened.at("doc_id").get<std::string>()));
+        CHECK(doc::drawing_list().at("drawings").size() == baseline);
+    }
+
+    // A drawing a client has used (any RPC naming it) survives with its stale view.
+    const json opened = doc::doc_open(part.string());
+    const std::string held = opened.at("drawings").at(0).at("doc_id").get<std::string>();
+    doc::drawing_note_client_use(held);
+    CHECK(doc::doc_close(opened.at("doc_id").get<std::string>()));
+    REQUIRE(doc::drawing_list().at("drawings").size() == baseline + 1);
+    const json frozen = doc::drawing_get(held);
+    CHECK(frozen.at("source_state") == "closed");
+    CHECK(frozen.at("source_missing") == true);
+    CHECK(doc::drawing_close(held));
+}

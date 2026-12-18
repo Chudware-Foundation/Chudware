@@ -2619,11 +2619,17 @@ int Server::engineInflightCount() const {
 // Agent turns end on their caller's optional budget, Stop, or worker death, not this tier.
 void Server::cacheJanitorLoop() {
     constexpr long long kCacheTrimPeriodMs = 15000;
+    constexpr long long kWorkerReapPeriodMs = 60000;
     long long last = monoMs();
+    long long lastReap = last;
     while (!stopping_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         if (stopping_.load() || monoMs() - last < kCacheTrimPeriodMs) continue;
         last = monoMs();
+        if (last - lastReap >= kWorkerReapPeriodMs) {
+            lastReap = last;
+            WorkerBridge::reapIdleWorkers();
+        }
         // Never load the engine just to trim it; an engine that predates the method
         // answers unknown-method, which is harmless.
         if (!core::cpp_core().available()) continue;

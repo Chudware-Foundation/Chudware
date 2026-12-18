@@ -27409,7 +27409,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
     for (const auto& [name, data] : drawing_entries) {
         try {
             json ddoc = json::parse(data);
-            drawings.push_back(register_restored_drawing(ddoc, opened_doc_id));
+            drawings.push_back(register_restored_drawing(ddoc, opened_doc_id, true));
         } catch (const std::exception&) {
             // skip a malformed drawing entry (mirrors stepplus.restore_drawings)
         }

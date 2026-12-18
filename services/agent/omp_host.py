@@ -40,6 +40,12 @@ from services.agent import request_context as tenancy
 
 _DEFAULT_MAX_SESSIONS = 8
 _MAX_MAX_SESSIONS = 32
+# A conversation's runtime (an `omp --mode rpc` process, 200-300 MB) is stopped once it has
+# been idle this long; its next turn resumes the persisted session file. Matches hostd's
+# idle-extra-worker limit. CHUDWARE_OMP_IDLE_SECONDS overrides it; 0 keeps runtimes alive.
+_DEFAULT_IDLE_SECONDS = 600.0
+# How long a turn waits for an idle runtime it raced to finish stopping before resuming it.
+_IDLE_DISPOSAL_WAIT_SECONDS = 30.0
 _MAX_OPEN_URL_CHARS = 16_384
 _MAX_UI_TEXT_CHARS = 4_096
 
@@ -494,6 +500,10 @@ class _Session:
     owner: tuple[str, str] | None = field(default_factory=tenancy.owner_key)
     registry_key: str = ""
     sandbox_class: str = "rw"
+    # Clock time of the last claim or release; the idle reaper measures from it.
+    last_active: float = 0.0
+    # Set while the idle reaper stops this runtime; a turn that raced it waits on it.
+    idle_disposal: threading.Event | None = None
 
 
 @dataclass
@@ -824,6 +834,9 @@ class OmpSessionHost:
         self._helper_clients: set[Any] = set()
         self._activity_probes: dict[Any, _ActivityProbe] = {}
         self._shutdown = False
+        self._idle_seconds = _idle_limit_from_env()
+        self._reaper: threading.Thread | None = None
+        self._reaper_stop = threading.Event()
 
     def run_turn(self, params, emit) -> dict:
         """Schedule a prompt and block until a terminal ``agent_end`` is observed."""
@@ -2677,6 +2690,7 @@ class OmpSessionHost:
             if self._shutdown:
                 return
             self._shutdown = True
+            self._reaper_stop.set()
             sessions = tuple(self._sessions.values())
             service_client = self._service_client
             self._sessions.clear()
@@ -3129,11 +3143,13 @@ class OmpSessionHost:
             if session is None or session.closed or not _control_allowed(session):
                 return None
             session.active_turns += 1
+            session.last_active = self._clock()
             self._sessions.move_to_end(tenancy.scoped_key(key))
             return session
 
     def _release_session_locked(self, session: _Session) -> bool:
         session.active_turns -= 1
+        session.last_active = self._clock()
         return self._dispose_if_idle_locked(session)
 
     def _dispose_if_idle_locked(self, session: _Session) -> bool:
@@ -3184,6 +3200,7 @@ class OmpSessionHost:
             with guard.lock:
                 reserved = False
                 try:
+                    self._await_idle_disposal(session_key)
                     with self._lock:
                         if self._shutdown:
                             raise RuntimeError("omp session host is shut down")
@@ -3228,8 +3245,10 @@ class OmpSessionHost:
                                 launch_params=_client_launch_params(params),
                                 registry_key=session_key,
                                 sandbox_class=_sandbox_class(params),
+                                last_active=self._clock(),
                             )
                             self._sessions[session_key] = session
+                            self._start_idle_reaper_locked()
                             self._reserved_creations[owner] -= 1
                             reserved = False
                         return session
@@ -3246,6 +3265,82 @@ class OmpSessionHost:
                 if not guard.users:
                     self._creating.pop(session_key, None)
 
+    def _await_idle_disposal(self, session_key: str) -> None:
+        """Let a runtime the idle reaper is stopping finish, so this turn resumes its file."""
+        with self._lock:
+            existing = self._sessions.get(session_key)
+            pending = existing.idle_disposal if existing is not None else None
+        if pending is not None and not pending.wait(_IDLE_DISPOSAL_WAIT_SECONDS):
+            raise RuntimeError("agent RPC session is closing")
+
+    def _start_idle_reaper_locked(self) -> None:
+        if not self._idle_seconds or self._shutdown:
+            return
+        if self._reaper is not None and self._reaper.is_alive():
+            return
+        # Not a registered background writer: an idle reaper is not work the worker census
+        # must wait for, and it holds no tenant context (it only stops idle runtimes).
+        self._reaper = threading.Thread(target=self._idle_reaper_loop,
+                                        name="omp-idle-reaper", daemon=True)
+        self._reaper.start()
+
+    def _idle_reaper_loop(self) -> None:
+        interval = min(60.0, max(1.0, self._idle_seconds / 4))
+        while not self._reaper_stop.wait(interval):
+            try:
+                self.reap_idle_sessions()
+            except Exception as exc:  # noqa: BLE001 - the reaper must outlive one bad stop
+                _LOG.warning("Idle agent runtime reaping failed: %s", type(exc).__name__)
+
+    def _reapable_locked(self, session: _Session, now: float) -> bool:
+        key = session.registry_key or session.session_id
+        return (not self._shutdown
+                and not session.closed
+                and session.active_turns == 0
+                and self._sessions.get(key) is session
+                and now - session.last_active >= self._idle_seconds
+                and not any(run.session_key == key for run in self._runs.values()))
+
+    def reap_idle_sessions(self) -> int:
+        """Stop runtimes idle past the limit; their next turn resumes the persisted session.
+
+        Only a runtime that attests it is settled, with no queued messages, async work,
+        dictation or pending calls, is stopped, through the same flush-and-stop path as
+        ``release_session``. Returns how many were stopped.
+        """
+        if not self._idle_seconds:
+            return 0
+        with self._lock:
+            now = self._clock()
+            candidates = [s for s in self._sessions.values() if self._reapable_locked(s, now)]
+        reaped = 0
+        for session in candidates:
+            if not _attested_idle(session.client):
+                continue
+            with self._lock:
+                if not self._reapable_locked(session, self._clock()):
+                    continue
+                session.closed = True
+                session.dispose_started = True
+                session.idle_disposal = disposal = threading.Event()
+            try:
+                self._finish_session_disposal(session)
+                reaped += 1
+            except Exception as exc:  # noqa: BLE001 - keep reaping the others
+                # A failed stop keeps the closing tombstone, as release_session does: no
+                # turn may resume the file while the old runtime could still write it.
+                with self._lock:
+                    session.idle_disposal = None
+                _LOG.warning("Stopping an idle agent runtime failed: %s", type(exc).__name__)
+            finally:
+                disposal.set()
+        if reaped:
+            _LOG.info("Stopped %d idle agent runtime(s)", reaped)
+            from services.agent.worker_memory import release_freed_memory
+
+            release_freed_memory()
+        return reaped
+
     def _claim_existing_session_locked(
         self, session_id: str, resume_file: str | None, workspace_dir: str | None,
         credential_identity: str | None,
@@ -3255,6 +3350,9 @@ class OmpSessionHost:
         if existing is None:
             return None
         if existing.closed:
+            if existing.idle_disposal is not None:
+                # Being stopped for idleness: the caller resumes its file once it is stopped.
+                return None
             raise RuntimeError("agent RPC session is closing")
         if not tenancy.owns(existing.owner) or existing.credential_identity != credential_identity:
             raise KeyError("not_found")
@@ -3270,6 +3368,7 @@ class OmpSessionHost:
             existing.workspace_dir = workspace_dir
         self._sessions.move_to_end(session_key)
         existing.active_turns += 1
+        existing.last_active = self._clock()
         return existing
 
     def _evict_for_new_session(self) -> _Session | None:
@@ -4394,6 +4493,15 @@ def _bounded_string(value: Any, limit: int) -> str | None:
     return value[:limit] if value else None
 
 
+def _idle_limit_from_env() -> float:
+    raw = os.environ.get("CHUDWARE_OMP_IDLE_SECONDS", "")
+    try:
+        value = float(raw) if raw else _DEFAULT_IDLE_SECONDS
+    except ValueError:
+        value = _DEFAULT_IDLE_SECONDS
+    return value if math.isfinite(value) and value > 0 else 0.0
+
+
 def _session_limit_from_env() -> int:
     raw = os.environ.get("CHUDWARE_OMP_MAX_SESSIONS", "")
     try:
@@ -5275,6 +5383,16 @@ def _live_sdk_activity(client: Any, probe: _ActivityProbe) -> tuple[dict[str, in
         complete = False
     evidence["sdk_pending_calls"] = pending
     return evidence, complete
+
+
+def _attested_idle(client: Any) -> bool:
+    """Whether a runtime proves it is settled with nothing queued, pending or capturing."""
+    probe = _ActivityProbe()
+    _probe_sdk_activity(client, probe)
+    if not probe.complete or any((probe.result or {}).values()):
+        return False
+    evidence, complete = _live_sdk_activity(client, probe)
+    return complete and not any(evidence.values())
 
 
 def _probe_sdk_activity(client: Any, probe: _ActivityProbe) -> None:

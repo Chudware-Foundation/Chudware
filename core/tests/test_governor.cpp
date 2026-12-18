@@ -512,3 +512,40 @@ TEST_CASE("measured wheel slice forecasts retain a nonmonotone count trend") {
     }
     CHECK(model.predict(2.84) < model.elems);
 }
+
+TEST_CASE("uncommitted_bytes is the limit minus anon and shmem, else host available") {
+#if defined(_WIN32) || defined(__APPLE__)
+    std::printf("[governor] uncommitted: not a cgroup platform (SKIP)\n");
+#else
+    const auto previous_probe = set_host_memory_probe(
+        +[] { return HostMem{32 * kGiB, 24 * kGiB}; });
+    struct RestoreProbe {
+        HostMemoryProbe previous;
+        ~RestoreProbe() { set_host_memory_probe(previous); }
+    } restore_probe{previous_probe};
+    // The hosted demo's shape: a 3.67 GB container whose page cache is reclaimable.
+    const FakeCgroup demo("uncommitted_demo");
+    demo.put("memory.max", "3670016000\n");
+    demo.put("memory.stat", "anon 2656358400\nfile 437239808\nshmem 327512064\n");
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", demo.dir.string().c_str());
+    const uint64_t left = uncommitted_bytes();
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", nullptr);
+    const uint64_t expected = 3670016000ull - 2656358400ull - 327512064ull;
+    // Our own anon rss is part of the cgroup's anon when it lives there; the fake
+    // directory does not hold it, so it may be subtracted once more.
+    CHECK(left <= expected);
+    CHECK(left + 512ull * 1024 * 1024 >= expected);
+
+    const FakeCgroup full("uncommitted_full");
+    full.put("memory.max", "1073741824\n");
+    full.put("memory.stat", "anon 1073741824\nshmem 0\n");
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", full.dir.string().c_str());
+    CHECK(uncommitted_bytes() == 0);
+
+    const FakeCgroup uncapped("uncommitted_uncapped");
+    uncapped.put("memory.max", "max\n");
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", uncapped.dir.string().c_str());
+    CHECK(uncommitted_bytes() == 24 * kGiB);
+    chudware::test::setOrUnsetEnvironment("CHUDWARE_CGROUP_ROOT", nullptr);
+#endif
+}

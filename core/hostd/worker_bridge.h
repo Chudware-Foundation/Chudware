@@ -92,6 +92,11 @@ public:
     // Stop every lazily-created child without constructing an unused lane.
     static void shutdownIfCreated();
 
+    // Stop extra agent-turn workers idle past the pool's limit, in every pool. Turn
+    // selection already does this; the daemon also calls it on a timer, so an idle
+    // worker's memory is returned without waiting for the next turn.
+    static void reapIdleWorkers();
+
     struct Activity {
         std::uint64_t busy = 0, background = 0, unknown = 0;
     };
