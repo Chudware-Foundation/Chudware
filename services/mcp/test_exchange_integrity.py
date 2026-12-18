@@ -296,7 +296,8 @@ def test_detached_native_import_is_reproducible_and_edits_save_separately(
     assert detached_path.is_file()
     assert destination.read_bytes() == before
 
-    # Authoring a detached import creates another file; provenance remains read-only.
+    # Editing a detached import is scratch: no new workspace file, provenance read-only.
+    # An explicit save keeps it as another file.
     again, _ = _call("import_part", {"path": str(destination), "copy": True})
     edited = again["doc_id"]
     docs.append(edited)
@@ -304,9 +305,13 @@ def test_detached_native_import_is_reproducible_and_edits_save_separately(
     moved, _ = _call("add_features", {"doc_id": edited, "ops": [
         {"type": "transform", "body": "f1", "translate": [40, 0, 0]}]})
     assert moved["ok"], moved
-    authored_path = Path(moved["saved_path"])
-    assert authored_path != destination
-    assert authored_path != detached_path
+    assert moved["scratch"] is True and "saved_path" not in moved, moved
+    assert list(tmp_path.glob("*.step+")) == [detached_path]
+    assert destination.read_bytes() == before
+    authored_path = tmp_path / "authored.step+"
+    kept, _ = _call("save_part", {"doc_id": edited, "path": str(authored_path)})
+    assert kept["ok"], kept
+    assert authored_path.is_file()
     assert destination.read_bytes() == before
     reopened = cb.call("doc_open", {"path": str(authored_path)})["doc_id"]
     docs.append(reopened)

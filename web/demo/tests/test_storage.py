@@ -86,6 +86,43 @@ def test_a_fresh_start_wipes_scratch_and_stale_turn_dirs_but_nothing_of_the_visi
     assert got["by_kind"]["scratch"] == 0 and got["by_kind"]["spool"] == KIB
 
 
+def test_planted_symlinks_never_redirect_a_measure_or_a_delete(tmp_path):
+    """The visitor's container can write below actors/<actor>; the pruner runs on the host."""
+    root = tmp_path / "workspaces"
+    victim = put(root / "victim" / "work" / "part.step", 8 * KIB)
+    outside = put(tmp_path / "state" / "spend.json", 8 * KIB)
+    ws = root / "attacker"
+    base = actor(ws)
+    (base / "home").mkdir(parents=True)
+    (base / "data").mkdir()
+    (base / "tmp").symlink_to(root, target_is_directory=True)            # scratch -> all workspaces
+    (base / "run").symlink_to(tmp_path / "state", target_is_directory=True)
+    (base / "cache").symlink_to(root / "victim", target_is_directory=True)
+    (base / "home" / ".omp").symlink_to(tmp_path / "state", target_is_directory=True)
+    (base / "data" / OWNER).symlink_to(root, target_is_directory=True)   # owner -> all workspaces
+    (ws / "actors" / ("c" * 32)).symlink_to(root / "victim", target_is_directory=True)
+
+    assert storage.measure(str(ws))["internal"] == 0
+    storage.prune(str(ws), budget=0, fresh=True)
+    storage.prune(str(ws), budget=0, fresh=False, now=time.time() + 10 * storage.TMP_MIN_AGE)
+
+    assert victim.exists() and outside.exists()
+    assert (root / "victim" / "work").is_dir()
+
+
+def test_a_symlink_inside_scratch_is_removed_not_followed(tmp_path):
+    ws = tmp_path / "ws"
+    kept = put(tmp_path / "elsewhere" / "keep.bin", KIB)
+    scratch = actor(ws) / "tmp"
+    scratch.mkdir(parents=True)
+    (scratch / "link").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    put(scratch / "sub" / "junk.bin", KIB)
+
+    storage.prune(str(ws), budget=10 ** 9, fresh=True)
+
+    assert kept.exists() and scratch.is_dir() and not any(scratch.iterdir())
+
+
 def test_live_pruning_drops_least_recently_used_caches_and_never_young_scratch(tmp_path):
     ws = tmp_path / "ws"
     base = actor(ws)
