@@ -17,6 +17,7 @@
 #endif
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -52,6 +53,13 @@ Socket bindLoopback(int& port) {
     REQUIRE(getsockname(s, reinterpret_cast<sockaddr*>(&address), &size) == 0);
     port = ntohs(address.sin_port);
     return s;
+}
+
+// A loopback port with no listener: bound once so the system chose it, then released.
+int closedPort() {
+    int port = 0;
+    closeSocket(bindLoopback(port));
+    return port;
 }
 
 // Answers every request with 200 and the body "ok", and keeps what each request said.
@@ -100,7 +108,8 @@ private:
                 if (got <= 0) break;
                 request.append(buffer, static_cast<size_t>(got));
             }
-            // A connection that sends nothing, such as the destructor's wake-up, gets no answer.
+            // A connection that sends nothing gets no answer: the destructor's wake-up, or the
+            // client finding out which loopback address accepts.
             const size_t headersEnd = request.find("\r\n\r\n");
             if (headersEnd != std::string::npos) {
                 // Take the whole body before answering: closing on unread bytes resets the
@@ -138,6 +147,13 @@ std::string url(const char* host, int port) {
     return std::string("http://") + host + ":" + std::to_string(port) + "/v1/models";
 }
 
+template <class Call>
+double secondsFor(const Call& call) {
+    const auto start = std::chrono::steady_clock::now();
+    call();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
 }  // namespace
 
 using chudware::agent::HttpResponse;
@@ -170,4 +186,50 @@ TEST_CASE("a POST reports the status and body the server sent, and carries its h
     CHECK(requests[0].find("Authorization: Bearer test\r\n") != std::string::npos);
     CHECK(requests[0].size() >= body.size());
     CHECK(requests[0].compare(requests[0].size() - body.size(), body.size(), body) == 0);
+}
+
+TEST_CASE("a loopback port nobody listens on is refused without a long wait") {
+    const int port = closedPort();
+    HttpResponse byName;
+    // Windows used to take 4 to 5 s here: about 2 s for each of localhost's two addresses.
+    const double seconds = secondsFor([&] { byName = http_get(url("localhost", port), {}, 15000); });
+    CHECK(byName.status == 0);
+    CHECK_FALSE(byName.error.empty());
+    CHECK(seconds < 2.5);
+
+    const HttpResponse byAddress = http_get(url("127.0.0.1", port), {}, 15000);
+    CHECK(byAddress.status == 0);
+    CHECK_FALSE(byAddress.error.empty());
+
+    const HttpResponse posted = http_post(url("localhost", port), {}, "{}", 15000);
+    CHECK(posted.status == 0);
+    CHECK_FALSE(posted.error.empty());
+}
+
+TEST_CASE("a listener on 127.0.0.1 answers a request addressed to localhost as fast as one "
+          "addressed to 127.0.0.1") {
+    Listener listener;
+    HttpResponse byAddress, byName;
+    const double addressSeconds =
+        secondsFor([&] { byAddress = http_get(url("127.0.0.1", listener.port()), {}, 15000); });
+    const double nameSeconds =
+        secondsFor([&] { byName = http_get(url("localhost", listener.port()), {}, 15000); });
+    CHECK(byAddress.status == 200);
+    CHECK(byName.error == "");
+    CHECK(byName.status == 200);
+    CHECK(byName.body == "ok");
+    // Windows used to wait about 2 s on localhost's IPv6 address before trying this one.
+    CHECK(nameSeconds < addressSeconds + 1.5);
+
+    // The server still sees the name the URL used.
+    const std::vector<std::string> requests = listener.requests();
+    REQUIRE(requests.size() == 2);
+    const std::string port = std::to_string(listener.port());
+    CHECK(requests[0].find("Host: 127.0.0.1:" + port + "\r\n") != std::string::npos);
+    CHECK(requests[1].find("Host: localhost:" + port + "\r\n") != std::string::npos);
+
+    const HttpResponse posted = http_post(url("localhost", listener.port()), {}, "{}", 15000);
+    CHECK(posted.status == 200);
+    CHECK(listener.requests().back().find("Host: localhost:" + port + "\r\n") !=
+          std::string::npos);
 }
