@@ -2139,6 +2139,18 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             sizes = {p: os.path.getsize(p) for p in written if os.path.isfile(p)}
             _ECAD["out_dir"] = os.path.dirname(written[0])
         except OpError as e:
+            if e.code == "kicad_unavailable":
+                return _err("ecad_plot draws the schematic with KiCad 10, which is not "
+                            "installed here", reason=e.code,
+                            hint="render_schematic_ascii() shows the schematic natively; "
+                                 "boards render natively with render_part(doc_id).",
+                            next_actions=["render_schematic_ascii()", "ecad_run_erc()"])
+            board = _ECAD.get("current_pcb")
+            if board and (not doc_id or doc_id == board):
+                return _err(e.message, reason=e.code,
+                            hint="ecad_plot is for schematics. Show a board with "
+                                 f"render_part('{board}') (top, bottom, 3D iso and copper).",
+                            next_actions=[f"render_part('{board}')"])
             return _err(e.message, reason=e.code, hint="Open a schematic first.",
                         next_actions=["ecad_new_schematic('mydesign')"])
         except Exception as e:  # noqa: BLE001
@@ -2466,11 +2478,35 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def ecad_run_erc(doc_id: str = "") -> str:
-        """Run KiCad's authoritative electrical rules check on the active schematic."""
+        """Run the electrical rules check on the active schematic.
+
+        KiCad's own ERC when KiCad 10 is installed (``source: "kicad-cli"``); otherwise
+        Chudware's native ERC on the same netlist (``source: "native"``: unconnected pins,
+        pin-type conflicts, undriven and single-pin nets, power-flag checks)."""
         try:
             session = _get_sch(doc_id or None)
             result = _rpc("ecad_kicad_check", {"doc_id": session.doc_id})
         except OpError as e:
+            if e.code == "kicad_unavailable":
+                compiled = _compile_of(session)
+                violations = [v for v in (compiled.get("erc") or []) if isinstance(v, dict)]
+                summary = _erc_summary(violations)
+                errors, warnings = summary["errors"], summary["warnings"]
+                lines = _erc_lines(violations)
+                verdict = (f"Native ERC: {errors} error(s), {warnings} warning(s)."
+                           + (" worst: " + " | ".join(lines[:5]) if lines else " Clean."))
+                first = next((v for v in violations if v.get("severity") == "error"), None)
+                return _dumps({
+                    "ok": True, "doc_id": session.doc_id, "revision": session.revision,
+                    "source": "native", "errors": errors, "warnings": warnings,
+                    "violations": violations, "violation_lines": lines,
+                    "by_rule": summary["groups"],
+                    "counts": {"error": errors, "warning": warnings}, "verdict": verdict,
+                    "hint": verdict + " KiCad 10 is not installed, so this is Chudware's native "
+                                      "ERC; install KiCad to cross-check with KiCad's own.",
+                    "next_actions": ([f"Address {first.get('message', 'the ERC error')}"]
+                                     if first else ["ecad_simulate('op')"]),
+                })
             return _err(e.message, reason=e.code, detail=e.detail,
                         hint="Open a schematic and ensure KiCad is installed. "
                              "Without KiCad 10, ecad_status(detail='full') runs Chudware's own checks on it.")

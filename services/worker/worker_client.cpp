@@ -568,6 +568,7 @@ bool routeEcadToCpp(const std::string &method, const json &params) {
       "ecad_tree",            "ecad_rebuild",       "ecad_swap_doc",
       "ecad_close",           "ecad_describe",      "ecad_resolve_pick",
       "ecad_dfm",             "ecad_autoroute",     "ecad_route_diff_pair",
+      "ecad_route_connection",
       "ecad_fill_zones",      "ecad_simulate",      "ecad_to_3d",
       "ecad_export",          "ecad_save",          "ecad_update_from_sch",
       "ecad_reload",          "ecad_kicad_check",   "ecad_symbols",

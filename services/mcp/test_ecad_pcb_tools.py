@@ -186,38 +186,41 @@ def test_route_across_two_nets_is_refused_and_board_unchanged() -> None:
           f"+5V/GND refused, revision still {before_rev}")
 
 
-def test_manual_trace_is_visible_to_drc() -> None:
-    """AC3: a hand route that violates clearance IS reported by ecad_run_drc.
+def test_manual_trace_keeps_clearance_drc_confirms() -> None:
+    """AC3: a hand route never crosses another net's copper, and DRC agrees.
 
-    R2 is placed on the far side of R1, so the straight MID-to-MID trace runs directly over
-    R1's OTHER pad (+5V) — zero clearance between two different nets. If the tool wrote into
-    a side structure instead of board['tracks'], DRC would stay clean and this fails.
+    R2 is placed on the far side of R1, so the straight MID-to-MID line would run directly
+    over R1's OTHER pad (+5V). The tool must route around it (the tracks still land in
+    board['tracks'], which is what DRC reads) and DRC must find no clearance problem on them.
     """
     tools = _tools()
     pcb = _divider_board(tools, r1_pos=(20.0, 10.0), r2_pos=(10.0, 10.0))
     a = _pad(pcb, "R1", net="MID")
-    other = _pad(pcb, "R1", not_net="MID")   # the +5V pad the trace will run across
+    other = _pad(pcb, "R1", not_net="MID")   # the +5V pad the straight line would cross
     b = _pad(pcb, "R2", net="MID")
     assert (a["xy"][0] - other["xy"][0]) * (a["xy"][0] - b["xy"][0]) > 0, \
         "fixture must put R1's other pad BETWEEN the two MID pads"
 
-    clean = _call(tools, "ecad_run_drc")
-    assert clean["ok"] and clean["kind"] == "drc"
-
     r = _call(tools, "ecad_route_pad_to_pad",
               from_ref="R1", from_pad=a["number"], to_ref="R2", to_pad=b["number"])
     assert r["ok"], f"route failed: {r.get('error')}"
-    track_id = r["segments"][0]["id"]
+    assert r["mode"] == "routed", r
+    board = ecad_session.get_session(pcb.doc_id).doc
+    ours = [t for t in board["tracks"] if t["id"] in {s["id"] for s in r["segments"]}]
+    assert len(ours) == len(r["segments"]) > 1, "the detour must be real board tracks"
+    marks = {t["id"] for t in ours} | {t.get("uuid") for t in ours if t.get("uuid")}
 
     drc = _call(tools, "ecad_run_drc")
-    assert drc["ok"] and drc["kind"] == "drc"
-    assert any("clearance" in v["type"].lower() or "short" in v["type"].lower()
-               for v in drc["violations"]), drc["violations"]
-    board = ecad_session.get_session(pcb.doc_id).doc
-    track = next(t for t in board["tracks"] if t["id"] == track_id)
-    assert track.get("uuid"), "saved KiCad track must have a UUID"
-    assert any(item.get("uuid") == track["uuid"]
-               for v in drc["violations"] for item in v.get("items", [])), drc
+    assert drc["ok"], drc
+
+    def items(v):
+        return {i if isinstance(i, str) else (i or {}).get("uuid") for i in v.get("items") or []}
+
+    hits = [v for v in drc["violations"]
+            if v.get("severity") == "error" and marks & items(v)
+            and any(k in str(v.get("rule") or v.get("type") or "").lower()
+                    for k in ("clearance", "short"))]
+    assert not hits, hits
 
 
 def test_solved_net_class_width_is_used_when_width_omitted() -> None:
@@ -284,22 +287,33 @@ def test_layer_change_inserts_a_via() -> None:
     a = _pad(pcb, "R1", net="MID")
     b = _pad(pcb, "R2", net="MID")
 
+    # via_at pins the via: the path is pad -> via -> pad, checked rather than searched.
+    mid = [(a["xy"][0] + b["xy"][0]) / 2.0, (a["xy"][1] + b["xy"][1]) / 2.0 + 3.0]
+    r = _call(tools, "ecad_route_pad_to_pad", from_ref="R1", from_pad=a["number"],
+              to_ref="R2", to_pad=b["number"], layer="F.Cu", to_layer="B.Cu", via_at=mid)
+    assert r["ok"] and r["mode"] == "manual", f"pinned via route failed: {r.get('error')}"
+    assert len(r["segments"]) == 2, f"expected two segments around the via: {r['segments']}"
+    assert [s["layer"] for s in r["segments"]] == ["F.Cu", "B.Cu"], r["segments"]
+    via = r["vias"][0]
+    assert abs(via["at"][0] - mid[0]) < 1e-6 and abs(via["at"][1] - mid[1]) < 1e-6, \
+        f"the via must sit at via_at {mid}, got {via['at']}"
+    expect = (math.hypot(mid[0] - a["xy"][0], mid[1] - a["xy"][1])
+              + math.hypot(b["xy"][0] - mid[0], b["xy"][1] - mid[1]))
+    assert abs(r["length_mm"] - expect) < 1e-6, \
+        f"the two halves must total pad -> via -> pad ({r['length_mm']} vs {expect})"
+
+    # Without via_at the via goes wherever one fits.
     r = _call(tools, "ecad_route_pad_to_pad", from_ref="R1", from_pad=a["number"],
               to_ref="R2", to_pad=b["number"], layer="F.Cu", to_layer="B.Cu")
     assert r["ok"], f"layer-change route failed: {r.get('error')}"
-    assert len(r["segments"]) == 2, f"expected two segments around the via: {r['segments']}"
-    assert [s["layer"] for s in r["segments"]] == ["F.Cu", "B.Cu"], r["segments"]
+    assert r["segments"][0]["layer"] == "F.Cu" and r["segments"][-1]["layer"] == "B.Cu", \
+        r["segments"]
     assert len(r["vias"]) == 1, f"expected exactly one via: {r['vias']}"
     via = r["vias"][0]
     assert via["layers"] == ["F.Cu", "B.Cu"], via
-    mid = [(a["xy"][0] + b["xy"][0]) / 2.0, (a["xy"][1] + b["xy"][1]) / 2.0]
-    assert abs(via["at"][0] - mid[0]) < 1e-6 and abs(via["at"][1] - mid[1]) < 1e-6, \
-        f"default via should sit at the midpoint {mid}, got {via['at']}"
-    expect = math.hypot(b["xy"][0] - a["xy"][0], b["xy"][1] - a["xy"][1])
-    assert abs(r["length_mm"] - expect) < 1e-6, \
-        f"the two halves must still total the pad distance ({r['length_mm']} vs {expect})"
     pcb = ecad_session.get_session(_ECAD["current_pcb"])
     assert any(v["id"] == via["id"] for v in pcb.doc["vias"]), "via must be on the board"
+
     print(f"  [layer_change_inserts_a_via] PASS  via {via['id']} at {via['at']}")
 
 

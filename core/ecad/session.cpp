@@ -1929,9 +1929,11 @@ json ecad_route_diff_pair(const std::string& doc_id, const std::string& net_p,
 }
 
 json ecad_fill_zones(const std::string& doc_id, const json& resolution, long base_revision) {
-    // KiCad's pours have priorities, pad settings and island rules our filler does not model,
-    // so KiCad fills a board that came with them. It runs outside the lock.
+    // KiCad's pours have pad settings and island rules our filler does not model, so KiCad
+    // fills a board that came with them when it is installed. It runs outside the lock.
+    // Without KiCad the native filler pours them, so a board never keeps a stale fill.
     json kicad_zones;
+    bool native_for_kicad = false;
     {
         EcadLock lk;
         Session& s = require_session(doc_id);
@@ -1941,8 +1943,13 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
         const json zones = s.doc.value("zones", json::array());
         if (std::any_of(zones.begin(), zones.end(),
                         [](const json& zone) { return zone.contains("kicad_extra"); })) {
-            kicad_zones = zones;
-            if (base_revision < 0) base_revision = s.revision;
+            const auto install = kicad_libs::detect();
+            if (install.found && !install.cli.empty()) {
+                kicad_zones = zones;
+                if (base_revision < 0) base_revision = s.revision;
+            } else {
+                native_for_kicad = true;
+            }
         }
     }
     if (!kicad_zones.is_null()) {
@@ -1986,6 +1993,11 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
     int zones = 0, filled = 0, polys = 0;
     double area = 0.0;
     json warnings = json::array();
+    if (native_for_kicad)
+        warnings.push_back("KiCad CLI is not installed, so Chudware's native filler poured these "
+                           "KiCad zones (clearances, priorities and thermal reliefs). KiCad's island "
+                           "removal and per-pad connection overrides may pour slightly differently; "
+                           "install KiCad 10 to fill with KiCad itself.");
     if (filled_board.contains("zones") && filled_board["zones"].is_array()) {
         zones = (int)filled_board["zones"].size();
         for (const json& z : filled_board["zones"]) {
@@ -2006,7 +2018,8 @@ json ecad_fill_zones(const std::string& doc_id, const json& resolution, long bas
     // round(area, 4) — match Python's round-half-to-even at 4 dp via the JSON repr.
     double rounded = std::round(area * 1e4) / 1e4;
     json summary = {{"zones", zones}, {"zones_filled", filled}, {"polygons", polys},
-                    {"copper_area_mm2", rounded}};
+                    {"copper_area_mm2", rounded},
+                    {"filler", kicad_zones.is_null() ? "native" : "kicad"}};
 
     json resp = swap_doc_locked(s, filled_board, base_revision, warnings, false);
     resp["fill_summary"] = summary;

@@ -89,6 +89,8 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "ecad/schema.h"
 #include "ecad/session.h"
 #include "ecad/kicad_cli.h"
+#include "ecad/hand_route.h"
+#include "ecad/board3d.h"
 #include "ecad/symlib.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/library.h"
@@ -3739,6 +3741,17 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                                         base_rev()),
                             out_json, 0);
             }
+            if (m == "ecad_route_connection") {
+                // One clearance-checked pad-to-pad route (ecad_route_pad_to_pad). Pure: the
+                // caller applies the returned segments and vias as ordinary board ops.
+                const json request = params.value("request", json::object());
+                if (params.contains("board") && params["board"].is_object())
+                    return emit(chudware::ecad::route_connection(params["board"], request),
+                                out_json, 0);
+                const json board =
+                    chudware::ecad::ecad_session_doc(params.value("doc_id", std::string()));
+                return emit(chudware::ecad::route_connection(board, request), out_json, 0);
+            }
             if (m == "ecad_route_diff_pair") {
                 json opts = params.contains("opts") ? params["opts"] : json(nullptr);
                 if (params.contains("board") && params["board"].is_object())
@@ -3775,17 +3788,105 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 return emit(chudware::ecad::ecad_kicad_check(params.value("doc_id", std::string())),
                             out_json, 0);
             if (m == "ecad_to_3d") {
+                // KiCad's STEP export (real component models) when KiCad is installed and the
+                // board is saved; otherwise, or with opts.engine "native", the native board
+                // build (outline, holes, component envelopes). Either way the STEP becomes a
+                // new part document.
                 const json opts = params.value("opts", json::object());
-                json result = chudware::ecad::ecad_kicad_step(
-                    params.value("doc_id", std::string()), opts,
-                    params.value("path", std::string()));
+                const std::string doc_id = params.value("doc_id", std::string());
+                const std::string engine = opts.value("engine", std::string("auto"));
+                if (engine != "auto" && engine != "native" && engine != "kicad")
+                    throw chudware::ecad::OpError("invalid_op",
+                        "ecad_to_3d: engine must be auto, native or kicad, got '" + engine + "'");
+                json result;
+                json warnings = json::array();
+                bool native = engine == "native";
+                if (!native) {
+                    json kicad_opts = opts;
+                    kicad_opts.erase("engine");
+                    try {
+                        result = chudware::ecad::ecad_kicad_step(doc_id, kicad_opts,
+                                                                 params.value("path", std::string()));
+                        result["engine"] = "kicad";
+                    } catch (const chudware::ecad::OpError& error) {
+                        if (engine == "kicad" ||
+                            (error.code != "kicad_unavailable" && error.code != "needs_path"))
+                            throw;
+                        native = true;
+                        warnings.push_back(error.code == "kicad_unavailable"
+                            ? "KiCad 10 is not installed, so the board was built natively: outline, "
+                              "drill holes and a box envelope per component (no vendor 3D models)"
+                            : "the board is not saved as a KiCad file, so it was built natively: "
+                              "outline, drill holes and a box envelope per component");
+                    }
+                }
+                std::vector<std::pair<std::string, std::array<double, 3>>> colours;
+                if (native) {
+                    const json board = chudware::ecad::ecad_session_doc(doc_id);
+                    if (!chudware::ecad::schema::is_board(board))
+                        throw chudware::ecad::OpError("invalid_op", "ecad_to_3d requires a PCB document");
+                    std::string path = params.value("path", std::string());
+                    if (path.empty()) path = opts.value("path", std::string());
+                    if (path.empty()) {
+                        const std::string bound =
+                            chudware::ecad::session_file_info(doc_id, false).value("path", std::string());
+                        if (bound.empty())
+                            throw chudware::ecad::OpError("needs_path",
+                                "ecad_to_3d: pass a STEP path for an unsaved board");
+                        std::filesystem::path sibling = std::filesystem::u8path(bound);
+                        sibling.replace_extension(".step");
+                        path = sibling.u8string();
+                    }
+                    const chudware::ecad::Board3d model = chudware::ecad::build_board_3d(board);
+                    chudware::ecad::write_board_step(model, path);
+                    json bodies = json::array();
+                    for (const auto& body : model.bodies) {
+                        bodies.push_back({{"name", body.name}, {"kind", body.kind}});
+                        colours.push_back({body.name, {body.color[0], body.color[1], body.color[2]}});
+                    }
+                    for (const auto& w : model.warnings) warnings.push_back(w);
+                    result = json{{"step_path", path}, {"engine", "native"}, {"bodies", bodies},
+                                  {"thickness", model.thickness}};
+                }
+                if (result.contains("warnings") && result["warnings"].is_array())
+                    for (const auto& w : result["warnings"]) warnings.push_back(w);
+                result["warnings"] = warnings;
                 const std::string step_path = result.at("step_path").get<std::string>();
                 try {
                     const json imported = chudware::doc::doc_import_file(
                         step_path, params.value("into_doc_id", std::string()),
                         /*as_solid=*/false, "step");
-                    result["part_doc_id"] = imported.at("doc_id");
-                    result["doc_id"] = imported.at("doc_id");
+                    const std::string part = imported.at("doc_id").get<std::string>();
+                    result["part_doc_id"] = part;
+                    result["doc_id"] = part;
+                    if (!colours.empty()) {
+                        // Colour each body by its name (the STEP carries them), else by order.
+                        json names = json::array();
+                        const json tree = chudware::doc::doc_tree(part).value("tree", json::object());
+                        for (const auto& feature : tree.value("features", json::array()))
+                            if (feature.value("type", std::string()) == "import")
+                                names = feature.value("params", json::object())
+                                            .value("embedded_body_names", json::array());
+                        json ops = json::array();
+                        for (std::size_t i = 0; i < colours.size(); ++i) {
+                            std::size_t ordinal = i;
+                            for (std::size_t k = 0; k < names.size(); ++k)
+                                if (names[k].is_string() && names[k] == colours[i].first) ordinal = k;
+                            if (!names.empty() && ordinal >= names.size()) continue;
+                            const auto& c = colours[i].second;
+                            ops.push_back({{"op", "set_appearance"},
+                                           {"id", "b" + std::to_string(ordinal + 1)},
+                                           {"color", {c[0], c[1], c[2]}},
+                                           {"roughness", colours[i].first == "Board" ? 0.55 : 0.4}});
+                        }
+                        if (!ops.empty()) {
+                            try {
+                                chudware::doc::doc_apply_ops(part, -1, ops, /*coalesce=*/true, false);
+                            } catch (const chudware::doc::OpError&) {
+                                result["warnings"].push_back("body colours could not be applied");
+                            }
+                        }
+                    }
                 } catch (const chudware::doc::OpError& error) {
                     return emit(error.envelope(), out_json, 3);
                 }

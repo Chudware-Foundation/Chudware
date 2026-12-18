@@ -640,6 +640,16 @@ class NetRules {
 
 }  // namespace
 
+double shape_gap(const Shape& a, const Shape& b) { return edge_distance(a, b); }
+
+double net_clearance(const json& board, const json& net_a, const json& net_b) {
+    const NetRules rules(board);
+    Shape a, b;
+    a.net = net_a;
+    b.net = net_b;
+    return rules.clearance_between(a, b);
+}
+
 std::vector<PolygonEdge> effective_polygon_edges(const std::vector<Point>& points) {
     std::map<PolygonEdge, size_t> counts;
     for (size_t i = 0; i < points.size(); ++i) {

@@ -381,6 +381,7 @@ add_library(chudware_ecad STATIC
   ecad/erc.cpp
   ecad/drc.cpp
   ecad/autoroute.cpp
+  ecad/hand_route.cpp
   ecad/dfm.cpp
   ecad/impedance.cpp
   ecad/zonefill.cpp
@@ -2207,7 +2208,8 @@ if(CHUDWARE_WITH_OCCT)
     COMMENT "Refreshing build id (git describe)")
 
   add_library(chudware SHARED
-    api/libchudware.cpp)
+    api/libchudware.cpp
+    ecad/board3d.cpp)
   target_include_directories(chudware PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(chudware PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/hostd_gen)
   add_dependencies(chudware chudware_version_info)
