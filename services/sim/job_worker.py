@@ -207,7 +207,31 @@ class _Progress:
 
 
 def _resident_bytes() -> Optional[int]:
-    """This process's resident set (Linux /proc), else None."""
+    """This process's resident set (Linux /proc, the Windows working set), else None."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _Counters(ctypes.Structure):
+                # PROCESS_MEMORY_COUNTERS: two DWORDs, then pointer-sized fields.
+                _fields_ = [("cb", ctypes.c_uint32), ("PageFaultCount", ctypes.c_uint32)] + [
+                    (name, ctypes.c_size_t) for name in (
+                        "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                        "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                        "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+            kernel = ctypes.WinDLL("kernel32")
+            kernel.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel.K32GetProcessMemoryInfo.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(_Counters), ctypes.c_uint32]
+            counters = _Counters()
+            counters.cb = ctypes.sizeof(counters)
+            if kernel.K32GetProcessMemoryInfo(
+                    kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+                return int(counters.WorkingSetSize)
+        except (AttributeError, OSError):
+            pass
+        return None
     try:
         with open("/proc/self/status", encoding="ascii") as handle:
             for line in handle:
