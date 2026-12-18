@@ -110,6 +110,39 @@ bool isMaximized(HWND h) {
     return GetWindowPlacement(h, &wp) && wp.showCmd == SW_SHOWMAXIMIZED;
 }
 
+// Frames during a native move or resize. Windows runs a title-bar drag or an edge resize as
+// a modal loop inside DefWindowProc, which returns only when the button is released; a
+// frame loop that polls events on its own stack would stop for the whole drag. The event
+// pump therefore runs on a second fiber of the GUI thread. While the modal loop is active
+// the WndProc switches back to the frame loop's fiber: pumpEvents() returns there, one
+// ordinary frame runs, and the next pumpEvents() call resumes the modal loop where it
+// stopped. The frame loop is never re-entered, only resumed, and it only ever yields from
+// its own top level, so calls into the window manager stay strictly nested.
+constexpr UINT_PTR kFrameTimer = 0x43574652;  // GLFW and ImGui set no timers on this window
+LPVOID g_loopFiber = nullptr;  // the GUI thread's own stack, where the frame loop runs
+LPVOID g_pumpFiber = nullptr;  // runs GLFW's event pump, and so every WndProc call it makes
+double g_pumpWait = 0.0;       // seconds the next pump may wait; <= 0 polls
+bool g_sizeMove = false;       // between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE
+bool g_nonClient = false;      // the pointer was last seen outside the client hit area
+
+void CALLBACK pumpFiber(void*) {
+    for (;;) {
+        if (g_pumpWait > 0.0)
+            glfwWaitEventsTimeout(g_pumpWait);
+        else
+            glfwPollEvents();
+        SwitchToFiber(g_loopFiber);
+    }
+}
+
+// Lets the frame loop run one frame from inside the modal loop. A message that arrives
+// while a frame is already running (from SwapBuffers, SetWindowPos or a native dialog's own
+// loop) is dispatched on the frame loop's fiber and must not switch.
+void runFrame() {
+    if (g_sizeMove && g_pumpFiber && GetCurrentFiber() == g_pumpFiber)
+        SwitchToFiber(g_loopFiber);
+}
+
 LRESULT CALLBACK proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_NCCALCSIZE:
@@ -175,11 +208,62 @@ LRESULT CALLBACK proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (relY < H) return HTCAPTION;
         return HTCLIENT;
     }
+
+    case WM_SETCURSOR:
+        // Sent for every pointer move over the window, with the hit-test result.
+        g_nonClient = LOWORD(lParam) != HTCLIENT;
+        break;
+
+    case WM_ENTERSIZEMOVE:
+        // A pure move sends nothing a frame could key on, so a timer paces the frames.
+        g_sizeMove = true;
+        SetTimer(hWnd, kFrameTimer, USER_TIMER_MINIMUM, nullptr);
+        break;
+
+    case WM_EXITSIZEMOVE:
+        KillTimer(hWnd, kFrameTimer);
+        g_sizeMove = false;
+        break;
+
+    case WM_TIMER:
+        if (wParam == kFrameTimer) {
+            runFrame();
+            return 0;
+        }
+        break;
+
+    case WM_SIZE: {
+        // Paint each new size as it is set, before the modal loop reads the next position.
+        const LRESULT result = CallWindowProcW(g_prev, hWnd, msg, wParam, lParam);
+        runFrame();
+        return result;
+    }
     }
     return CallWindowProcW(g_prev, hWnd, msg, wParam, lParam);
 }
 
 }  // namespace
+
+void pumpEvents(double waitSeconds) {
+    if (!g_pumpFiber) {
+        g_loopFiber = IsThreadAFiber() ? GetCurrentFiber()
+                                       : ConvertThreadToFiberEx(nullptr, FIBER_FLAG_FLOAT_SWITCH);
+        // Stack size 0: the executable's default, the same reserve as the GUI thread.
+        if (g_loopFiber)
+            g_pumpFiber = CreateFiberEx(0, 0, FIBER_FLAG_FLOAT_SWITCH, pumpFiber, nullptr);
+    }
+    if (!g_pumpFiber) {  // out of memory: pump in place, as every other platform does
+        if (waitSeconds > 0.0)
+            glfwWaitEventsTimeout(waitSeconds);
+        else
+            glfwPollEvents();
+        return;
+    }
+    g_pumpWait = waitSeconds;
+    SwitchToFiber(g_pumpFiber);
+}
+
+bool ownsPointer() { return g_sizeMove || g_nonClient; }
 
 void install(GLFWwindow* win, HitLayout* layout) {
     trackWindow(win);
@@ -335,6 +419,17 @@ void install(GLFWwindow* win, HitLayout* layout) {
     }
 #endif
 }
+
+bool ownsPointer() { return false; }
+
+#ifndef __EMSCRIPTEN__  // the browser build waits in its own frame scheduler
+void pumpEvents(double waitSeconds) {
+    if (waitSeconds > 0.0)
+        glfwWaitEventsTimeout(waitSeconds);
+    else
+        glfwPollEvents();
+}
+#endif
 
 void tick(GLFWwindow* win, HitLayout* layout) {
     if (!win || !layout) return;

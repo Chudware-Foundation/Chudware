@@ -5791,10 +5791,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         waitSeconds = 0.25;
       }
       core::framestats::setIdle(!poll);
-      if (poll || waitSeconds <= 0.0)
-        glfwPollEvents();
-      else
-        glfwWaitEventsTimeout(waitSeconds);
+      // Also returns during a native window drag or resize, so frames keep coming.
+      chrome::pumpEvents(poll ? 0.0 : waitSeconds);
 #endif
       core::framestats::markWait(timing.elapsedMs());
       // Empty events posted by background workers wake delivery, not three vsync frames.
@@ -7803,7 +7801,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 
     core::framestats::Scope newFrameTiming("imgui_new_frame");
     ImGui_ImplOpenGL3_NewFrame();
-    ImGui_ImplGlfw_NewFrame();
+    {
+      // The backend sets its pointer on every frame; over the window's resize border and
+      // through a native drag that would replace the one the OS is showing.
+      const ImGuiConfigFlags configFlags = io.ConfigFlags;
+      if (chrome::ownsPointer())
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+      ImGui_ImplGlfw_NewFrame();
+      io.ConfigFlags = configFlags;
+    }
     static ImVec2 lastDisplaySize;
     ui::keepDisplaySizeWhileMinimized(io, lastDisplaySize);
 #ifdef __EMSCRIPTEN__

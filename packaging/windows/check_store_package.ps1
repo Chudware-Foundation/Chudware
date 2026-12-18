@@ -115,15 +115,26 @@ foreach ($name in $wanted) {
 # copilot runtime and every helper program by itself (AGENTS.md, "Releases").
 $setup = Join-Path $data 'Roaming\Chudware\tools\setup-status.json'
 $deadline = (Get-Date).AddMinutes(75)
+# Setup rewrites the status file as it downloads and unpacks. Twenty minutes without a change
+# means it is stuck, so stop waiting then instead of at the deadline.
+$lastUpdate = $null
+$lastChange = Get-Date
 do {
   Start-Sleep -Seconds 5
   $state = $null
   try { $state = Get-Content -LiteralPath $setup -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
-} until (($state -and $state.state -in 'ready', 'incomplete', 'idle') -or (Get-Date) -gt $deadline)
+  $update = if ($state) { "$($state.state) $($state.number) $($state.received) $($state.updated)" } else { $null }
+  if ($update -ne $lastUpdate) { $lastUpdate = $update; $lastChange = Get-Date }
+  $stalled = ((Get-Date) - $lastChange).TotalMinutes -gt 20
+} until (($state -and $state.state -in 'ready', 'incomplete', 'idle') -or $stalled -or (Get-Date) -gt $deadline)
+$measure.first_start_setup_stalled = $stalled
 $measure.first_start_setup_s = [math]::Round($setupClock.Elapsed.TotalSeconds)
 $measure.first_start_setup_state = if ($state) { $state.state } else { 'missing' }
 $measure.first_start_download_mb = [math]::Round(((Get-ReceivedBytes) - $receivedBefore) / 1MB)
 if (Test-Path $setup) { Copy-Item -LiteralPath $setup -Destination $Out -Force }
+# Setup writes every thread's stack here when it has not finished after ten minutes.
+$stacks = Join-Path (Split-Path $setup) 'setup-stacks.txt'
+if (Test-Path $stacks) { Copy-Item -LiteralPath $stacks -Destination $Out -Force }
 if (-not $state -or $state.state -notin 'ready', 'idle') {
   $failures += "The first start did not finish setup: $($state | ConvertTo-Json -Compress -Depth 5)"
 }
