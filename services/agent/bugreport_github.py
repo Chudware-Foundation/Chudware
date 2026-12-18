@@ -133,7 +133,8 @@ def _version() -> str:
     if git and (repo / ".git").exists():
         try:
             res = subprocess.run([git, "-C", str(repo), "describe", "--always", "--tags", "--dirty"],
-                                 capture_output=True, text=True, timeout=3, **_no_window())
+                                 capture_output=True,
+                                 encoding="utf-8", errors="replace", timeout=3, **_no_window())
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -258,7 +259,8 @@ def _gh_login_token() -> str:
     if gh:
         try:
             res = subprocess.run([gh, "auth", "token", "--hostname", "github.com"],
-                                 capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                 capture_output=True,
+                                 encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
                                  timeout=GH_TIMEOUT_S, **_no_window())
             if res.returncode == 0:
                 token = res.stdout.strip()

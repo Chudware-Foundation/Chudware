@@ -120,7 +120,7 @@ class DesktopChannel:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8", errors="replace",
             timeout=self._timeout_s,
         )
         if completed.returncode != 0:

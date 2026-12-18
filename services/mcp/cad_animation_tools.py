@@ -205,7 +205,8 @@ def _font(bold: bool, px: int):
     pattern = "DejaVu Sans:bold,sans-serif:bold" if bold else "DejaVu Sans Mono,monospace"
     try:
         found = subprocess.run(["fc-match", "-f", "%{file}", pattern],
-                               capture_output=True, text=True, check=True).stdout.strip()
+                               capture_output=True,
+                               encoding="utf-8", errors="replace", check=True).stdout.strip()
         if found and os.path.isfile(found):
             return ImageFont.truetype(found, px)
     except (OSError, subprocess.CalledProcessError):
@@ -342,7 +343,8 @@ def _caption_card(w: int, h: int, lines: list, out_png: str) -> str:
 
 # ------------------------------------------------------------------------------ encode
 def _run(cmd: list, timeout: float = 900.0) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    return subprocess.run(cmd, capture_output=True,
+                          encoding="utf-8", errors="replace", timeout=timeout, check=False)
 
 
 def _ffmpeg() -> str:

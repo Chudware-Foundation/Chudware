@@ -4452,7 +4452,8 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
         text = _PROBE_OUTPUT.get(key)
     if text is None:
         try:
-            proc = subprocess.run([path, *args], capture_output=True, text=True,
+            proc = subprocess.run([path, *args], capture_output=True,
+                                  encoding="utf-8", errors="replace",
                                   timeout=_FLAG_PROBE_TIMEOUT_SECONDS, check=False)
             text = f"{proc.stdout}\n{proc.stderr}"
         except (OSError, subprocess.SubprocessError):

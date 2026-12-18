@@ -96,7 +96,7 @@ def host_target() -> str:
     if sys.platform == "darwin":
         try:
             translated = subprocess.run(["sysctl", "-in", "hw.optional.arm64"], capture_output=True,
-                                        text=True, timeout=10).stdout.strip() == "1"
+                                        encoding="utf-8", errors="replace", timeout=10).stdout.strip() == "1"
         except (OSError, subprocess.SubprocessError):
             translated = False
         arch = "arm64" if translated or machine in {"arm64", "aarch64"} else "x86_64"
@@ -108,7 +108,8 @@ def host_target() -> str:
         musl = Path("/etc/alpine-release").exists()
         if not musl:
             try:
-                ldd = subprocess.run(["ldd", "--version"], capture_output=True, text=True, timeout=10)
+                ldd = subprocess.run(["ldd", "--version"], capture_output=True,
+                                     encoding="utf-8", errors="replace", timeout=10)
                 musl = "musl" in (ldd.stdout + ldd.stderr).lower()
             except (OSError, subprocess.SubprocessError):
                 musl = False
@@ -427,7 +428,8 @@ def update(path: str) -> tuple[bool, str]:
     It replaces the ``omp`` it finds on PATH, where the one Chudware installed may not be."""
     env = {**os.environ, "PATH": os.pathsep.join([os.path.dirname(path), os.environ.get("PATH", "")])}
     try:
-        completed = subprocess.run([path, "update"], capture_output=True, text=True, env=env,
+        completed = subprocess.run([path, "update"], capture_output=True,
+                                   encoding="utf-8", errors="replace", env=env,
                                    timeout=_UPDATE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
                                    **_no_window())
     except (OSError, subprocess.SubprocessError) as exc:

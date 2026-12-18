@@ -184,7 +184,9 @@ qualification of an installed release.
 - **Text encoding.** Python's Windows default text encoding is the ANSI code page
   (cp1252), not UTF-8. Service code must pass `encoding="utf-8"` to `open()`,
   `Path.read_text()` and `Path.write_text()`; a role card with one non-cp1252 byte
-  otherwise fails every agent turn with `UnicodeDecodeError: 'charmap' codec`. The host
+  otherwise fails every agent turn with `UnicodeDecodeError: 'charmap' codec`. Output of
+  outside programs takes `encoding="utf-8", errors="replace"`, not `text=True`: an MCP
+  server that another client starts has no UTF-8 mode. The host
   and hostd also start Python workers with `PYTHONUTF8=1`, so subprocess text pipes and
   the Python children those workers start use UTF-8 as well.
 - **Code page.** Every Chudware executable, tests included, embeds

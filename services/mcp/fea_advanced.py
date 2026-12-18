@@ -212,7 +212,7 @@ def run_ccx(inp_text: str, job: str = "job", timeout: float = 300.0,
         Path(inp_path).write_text(inp_text, encoding="utf-8")
         try:
             proc = subprocess.run(
-                [ccx, "-i", job], cwd=workdir, capture_output=True, text=True,
+                [ccx, "-i", job], cwd=workdir, capture_output=True, encoding="utf-8", errors="replace",
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired:
