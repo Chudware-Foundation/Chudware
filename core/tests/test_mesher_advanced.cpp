@@ -13,11 +13,16 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -674,11 +679,22 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
     scalar_direct = requested_solver &&
         (std::string(requested_solver) == "ldlt" || std::string(requested_solver) == "simplicial");
 #endif
-    // Pin a DIRECT solver: ambient ICCG would bypass the direct-memory refusal.
-    Environment solver("CHUDWARE_FEA_SOLVER", scalar_direct ? "ldlt" : "cholmod");
     bool limited = false;
-    SUBCASE("a 3 GiB study budget refuses the direct solve") { limited = true; }
+    SUBCASE("a 3 GiB study budget is admitted on the mesh's own factor or refused") {
+        limited = true;
+    }
     SUBCASE("an 8 GiB study budget delivers the interface") {}
+    // Pin a DIRECT solver: ambient ICCG would bypass the direct-memory admission.
+    // The limited study keeps the full bore, so it runs the factorization this build
+    // defaults to, which is the one its symbolic admission is sized for. A scalar
+    // LDLT admitted there factors the full bore for more than an hour.
+#if defined(CHUDWARE_WITH_CHOLMOD)
+    const char* const build_direct = "cholmod";
+#else
+    const char* const build_direct = "supernodal";
+#endif
+    Environment solver("CHUDWARE_FEA_SOLVER",
+                       limited ? build_direct : scalar_direct ? "ldlt" : "cholmod");
     Environment cap("CHUDWARE_MEM_CAP_GB", limited ? "3" : "8");
     const uint64_t budget = chudware::governor::budget_bytes();
     REQUIRE(budget == (limited ? 3 : 8) * gib);
@@ -740,37 +756,65 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
                             {"max_iterations", 25},
                             {"penalty_scale", 1.0},
                             {"interface_size_mm", requested}};
-    json r = fea_run_static(study);
+    // A wall-clock bound of its own: the study is cancelled, and the case fails, long
+    // before the one-hour limit CTest gives the whole binary.
+    const double limit_sec = 10.0 * wall_ceiling_sec();
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
+    std::mutex watch_mutex;
+    std::condition_variable watch_wake;
+    bool finished = false;
+    std::thread watchdog([&] {
+        std::unique_lock<std::mutex> lock(watch_mutex);
+        if (!watch_wake.wait_for(lock, std::chrono::duration<double>(limit_sec),
+                                 [&] { return finished; }))
+            cancel->store(true);
+    });
+    json r = chudware::sim::detail::fea_run_static_with_cancel_token(study, cancel);
+    {
+        std::lock_guard<std::mutex> lock(watch_mutex);
+        finished = true;
+    }
+    watch_wake.notify_one();
+    watchdog.join();
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    REQUIRE_MESSAGE(!cancel->load(), "the bore study was still running after "
+                                         << limit_sec << " s and was cancelled");
     MESSAGE("bore contract: compact_scalar=" << compact
             << ", wall " << secs << " s, notes "
             << r.value("notes", json::array()).dump());
     if (limited) {
-        // The direct factorization does not fit 3 GiB. The study either falls back
-        // to ICCG, whose penalty contact on this seat does not carry the load and is
-        // refused with its contact evidence, or is refused before any solve when
-        // even ICCG's storage bound does not fit. Neither delivers a result.
-        REQUIRE_FALSE(r.value("ok", false));
-        CHECK_FALSE(r.contains("summary"));
+        // The solid-calibrated element model does not fit 3 GiB. The study is delivered
+        // only when the factor this mesh's own graph fills does fit, by the same direct
+        // solve as the 8 GiB study. Otherwise it falls back to ICCG, whose penalty
+        // contact on this seat does not carry the load and is refused with its contact
+        // evidence, or it is refused before any solve when even ICCG's storage bound
+        // does not fit.
         const auto& admission = r.at("provenance").at("governor");
         CHECK(admission.at("estimated_elems").get<uint64_t>() > 0);
-        if (admission.value("solver_fallback", "") == "iccg") {
-            CHECK(admission.at("direct_reference_estimate_gb").get<double>() >
-                  static_cast<double>(budget) / gib);
-            CHECK(r.contains("contact"));
-        } else {
-            CHECK(admission.at("reason") == "memory_admission");
-            CHECK(admission.at("estimate_gb").get<double>() >
-                  static_cast<double>(budget) / gib);
-            CHECK_FALSE(r.contains("contact"));
+        const double budget_gb = static_cast<double>(budget) / gib;
+        if (!r.value("ok", false)) {
+            CHECK_FALSE(r.contains("summary"));
+            if (admission.value("solver_fallback", "") == "iccg") {
+                CHECK(admission.at("direct_reference_estimate_gb").get<double>() > budget_gb);
+                CHECK(r.contains("contact"));
+            } else {
+                CHECK(admission.at("reason") == "memory_admission");
+                CHECK(admission.at("estimate_gb").get<double>() > budget_gb);
+                CHECK_FALSE(r.contains("contact"));
+            }
+            return;
         }
-        return;
+        CHECK(admission.at("estimate_gb").get<double>() > budget_gb);
+        CHECK(admission.value("admitted_on", "") == "symbolic_factor");
+        CHECK(admission.at("symbolic_estimate_gb").get<double>() <= budget_gb);
+        CHECK_FALSE(admission.contains("solver_fallback"));
+    } else {
+        REQUIRE_MESSAGE(r.value("ok", false), r.dump());
+        // Unlike the single-factor advanced parts, contact refactors at every
+        // active-set iteration; allow three part ceilings, still far below 3600 s.
+        CHECK(secs < 3.0 * wall_ceiling_sec());
     }
-    REQUIRE_MESSAGE(r.value("ok", false), r.dump());
-    // Unlike the single-factor advanced parts, contact refactors at every
-    // active-set iteration; allow three part ceilings, still far below 3600 s.
-    CHECK(secs < 3.0 * wall_ceiling_sec());
     const json& contact = r.at("contact");
     const json& resolution = contact.at("resolution");
     const double h_interface = resolution.at("h_interface_mm").get<double>();

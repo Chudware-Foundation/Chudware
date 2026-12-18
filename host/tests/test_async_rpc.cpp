@@ -1165,6 +1165,135 @@ void test_sync_human_observers_and_open_mesh_admission() {
     assert(!mirror.lastOpenedMeshUsable() && mirror.lastOpenedAicm().empty());
 }
 
+// Non-blocking undo/redo: presses queued behind a running step apply in the order made, an
+// empty stack is the caller's error to report, and a reply for a document the mirror left (or
+// one a newer revision overtook) is never ingested.
+void test_mirror_async_history_applies_in_order_and_never_revives_stale_replies() {
+    WorkerClient w;
+    core::AsyncRpc rpc(w);
+    core::DocMirror mirror;
+    const json tree = {{"schema", "aicad.part/1"}, {"features", json::array()}};
+    std::string err;
+    assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree}}, err));
+    std::vector<std::pair<std::string, bool>> pending;
+    std::vector<std::pair<std::string, int>> human, superseded;
+    std::vector<bool> accepted;
+    mirror.setPendingOpsObserver([&](const std::string& id, bool begun) {
+        pending.emplace_back(id, begun);
+    });
+    mirror.setHumanMutationObserver([&](const std::string& id, int revision) {
+        human.emplace_back(id, revision);
+    });
+    mirror.setSupersededOpsObserver([&](const std::string& id, int base) {
+        superseded.emplace_back(id, base);
+    });
+    mirror.setAcceptedOpsObserver([&](const core::OpsResponse&, bool advance) {
+        accepted.push_back(advance);
+    });
+    int engineRevision = 1;
+    bool emptyStack = false;
+    std::vector<std::string> served;
+    std::atomic<bool> entered{false}, release{false};
+    g_fakeCall = [&](const std::string& method, const json& params, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        assert((method == "doc_undo" || method == "doc_redo") && params.value("doc_id", "") == "A");
+        entered.store(true);
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        served.push_back(method);
+        if (emptyStack) {
+            result = {{"code", "invalid_op"}, {"message", "nothing to undo"}};
+            return true;
+        }
+        ++engineRevision;
+        result = {{"revision", engineRevision}, {"tree", tree},
+                  {"tess", {{"aicm_path", "A" + std::to_string(engineRevision) + ".aicm"}}}};
+        return true;
+    };
+    const auto waitEntered = [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!entered.load()) {
+            assert(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+
+    // Three presses while the first step is still running in the engine.
+    std::vector<std::string> meshes;
+    int replies = 0;
+    bool allDone = false;
+    const auto step = [&](const core::OpsResponse& r, bool current) {
+        assert(r.ok && current && mirror.revision() == r.revision);
+        meshes.push_back(r.aicm_path);
+        allDone = ++replies == 3;
+    };
+    mirror.undoAsync(rpc, step);
+    mirror.undoAsync(rpc, step);
+    mirror.redoAsync(rpc, step);
+    assert(pending.size() == 3 && mirror.revision() == 1);
+    waitEntered();
+    release.store(true);
+    drainUntil(rpc, allDone);
+    assert(served == (std::vector<std::string>{"doc_undo", "doc_undo", "doc_redo"}));
+    assert(meshes == (std::vector<std::string>{"A2.aicm", "A3.aicm", "A4.aicm"}));
+    assert(mirror.revision() == 4 && accepted == std::vector<bool>({true, true, true}));
+    assert(pending.size() == 6 && !pending.back().second && superseded.empty() && human.empty());
+
+    // An empty stack: an error for the caller, nothing ingested.
+    emptyStack = true;
+    bool done = false;
+    mirror.undoAsync(rpc, [&](const core::OpsResponse& r, bool current) {
+        assert(!r.ok && current && r.error_code == "invalid_op" &&
+               r.error_message == "nothing to undo");
+        done = true;
+    });
+    drainUntil(rpc, done);
+    assert(mirror.revision() == 4 && accepted.size() == 3 && superseded.empty());
+    emptyStack = false;
+
+    // A tree-only pull that already holds the step's revision does not lose its mesh.
+    entered.store(false); release.store(false); done = false;
+    mirror.redoAsync(rpc, [&](const core::OpsResponse& r, bool current) {
+        assert(r.ok && current && r.aicm_path == "A5.aicm");
+        done = true;
+    });
+    waitEntered();
+    assert(mirror.ingestTreeResponse({{"revision", 5}, {"tree", tree}}));
+    release.store(true);
+    drainUntil(rpc, done);
+    assert(mirror.revision() == 5 && accepted.size() == 4 && accepted.back() && superseded.empty());
+
+    // A newer revision arrived first: the step's reply is a hint, not a payload.
+    entered.store(false); release.store(false); done = false;
+    mirror.undoAsync(rpc, [&](const core::OpsResponse& r, bool current) {
+        assert(r.ok && !current && r.revision == 6);
+        done = true;
+    });
+    waitEntered();
+    assert(mirror.ingestOpsResponse({{"revision", 8}, {"tree", tree}}).ok);
+    release.store(true);
+    drainUntil(rpc, done);
+    assert(mirror.revision() == 8);
+    assert(human == (std::vector<std::pair<std::string, int>>{{"A", 6}}));
+    assert(superseded == (std::vector<std::pair<std::string, int>>{{"A", 5}}));
+
+    // The user moved to another document before the reply arrived.
+    engineRevision = 8;
+    entered.store(false); release.store(false); done = false;
+    mirror.undoAsync(rpc, [&](const core::OpsResponse& r, bool current) {
+        assert(r.ok && !current);
+        done = true;
+    });
+    waitEntered();
+    assert(mirror.adoptOpenResponse({{"doc_id", "B"}, {"revision", 2}, {"tree", tree}}, err));
+    const size_t acceptedBefore = accepted.size();
+    release.store(true);
+    drainUntil(rpc, done);
+    assert(mirror.docId() == "B" && mirror.revision() == 2 && accepted.size() == acceptedBefore);
+    assert(human.back() == (std::pair<std::string, int>{"A", 9}));
+    assert(superseded.back() == (std::pair<std::string, int>{"A", 8}));
+    rpc.shutdown();
+}
+
 // workerMethodAbsent is latched for the whole session by its callers (usage rings, provider
 // polls), so it must name an absent RPC and nothing else: a missing hostd binary while a rebuild
 // replaces it, a timeout, or a run holding the agent lane are outages/waits, never "no such method".
@@ -1291,6 +1420,7 @@ int main() {
     test_mirror_build_facts_follow_revisions_and_snapshots();
     test_rejected_open_does_not_replace_the_existing_mirror();
     test_sync_human_observers_and_open_mesh_admission();
+    test_mirror_async_history_applies_in_order_and_never_revives_stale_replies();
     test_worker_method_absent_is_strict_and_separate_from_lane_busy();
     test_settled_through_ignores_later_polls_and_follows_callback_chains();
     std::printf("test_async_rpc: OK\n");

@@ -7859,8 +7859,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     //   - skip Drawing / Schematic / PCB tabs and any moment the live DocMirror
     //   is not the
     //     active tab's doc (tab switch parks the previous part behind the
-    //     sheet; async rebind can lag activeTab). docUndo/docRedo also refuse
-    //     those cases as a second gate.
+    //     sheet; async rebind can lag activeTab). docUndoAsync/docRedoAsync
+    //     also refuse those cases as a second gate.
+    // The engine step and the mesh parse run off this thread; presses made
+    // while one is in flight queue behind it and apply in order.
     {
       core::framestats::Scope timing("input");
       const bool canDoc = st.workerStarted;
@@ -7891,11 +7893,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           !(st.propertyManager && st.propertyManager->active()) &&
           activeCad && (io.KeyCtrl || io.KeySuper)) {
         if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-          st.docRedo();
+          st.docRedoAsync();
         } else if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-          st.docUndo();
+          st.docUndoAsync();
         } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
-          st.docRedo();
+          st.docRedoAsync();
         }
       }
       // While the in-app browser overlay owns the screen it is the "text

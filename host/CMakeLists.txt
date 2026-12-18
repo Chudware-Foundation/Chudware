@@ -452,6 +452,7 @@ else()
   list(APPEND CHUDWARE_NATIVE_SOURCES
     src/ui/scenarios.cpp   # native screenshot/test scenarios
     src/ui/memsoak_scenario.cpp   # CHUDWARE_SHOT=memsoak GUI memory soak
+    src/ui/docstall_scenario.cpp  # CHUDWARE_SHOT=docstall open + undo/redo frame stalls
     ../core/util/randombytes.cpp
     ../core/util/tweetnacl.c
     ../core/security/integrity.cpp
