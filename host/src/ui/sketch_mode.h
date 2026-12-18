@@ -377,6 +377,7 @@ private:
     // sketch vanished. Shares the post-undo/redo refresh path with inSketchUndo.
     void inSketchRedo(AppState& st);
     void historyStep(AppState& st, bool redo);   // one asynchronous doc undo/redo of the session
+    void loadEditMesh(AppState& st, const std::string& aicmPath);   // mesh returned by an edit
     void afterSketchHistory(AppState& st);   // shared: re-solve or close after a doc undo/redo
     // C37-D: confirmation-corner ✗ — revert the whole sketch session via doc_revert(checkpoint),
     // then drop out of sketch mode cleanly (falls back to a plain keep-exit if no checkpoint).

@@ -626,6 +626,19 @@ core::OpsResponse SketchMode::applySketchOps(AppState& st, const nlohmann::json&
     return result;
 }
 
+// The mesh an edit returns. Inside a session the engine builds only up to the sketch, so the
+// solid is the one already on screen: its mesh is read and uploaded off the frame that made the
+// edit, and a newer edit's mesh replaces one still on its way.
+void SketchMode::loadEditMesh(AppState& st, const std::string& aicmPath) {
+    if (aicmPath.empty()) return;
+    if (active_ && sketchSessionId_ != 0) {
+        st.loadDocMeshAsync(aicmPath);
+        return;
+    }
+    std::string le;
+    st.loadDocMesh(aicmPath, le);
+}
+
 void SketchMode::callSketchAsync(AppState& st, const char* method, nlohmann::json params,
                                  bool rebuild,
                                  std::function<void(bool, const nlohmann::json&)> done) {
@@ -1182,7 +1195,7 @@ void SketchMode::commitPasteEntities(AppState& st, float offsetX, float offsetY)
     pastePlacing_ = false;
     pasteBundle_ = nlohmann::json();
     if (!r.ok) { st.toast(ui::ToastLevel::Error, "Paste: " + r.error_message); return; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     st.addLog("[sketch] pasted entities (dx=" + std::to_string(offsetX) +
               ", dy=" + std::to_string(offsetY) + ")");
@@ -1256,7 +1269,7 @@ void SketchMode::commitDrag(AppState& st) {
     if (!st.docMirror.ingestTreeResponse(res)) resyncMirror(st);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
-        if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
+        loadEditMesh(st, aicm);
     }
     resolve(st);   // refresh statuses against the committed doc
 }
@@ -1274,7 +1287,7 @@ bool SketchMode::addEntity(AppState& st, const nlohmann::json& entity,
         st.toast(ui::ToastLevel::Warn, r.error_message);
         return false;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     return true;
 }
@@ -1318,7 +1331,7 @@ std::string SketchMode::emitConstructionEntity(AppState& st, const nlohmann::jso
     if (constraints.is_array() && !constraints.empty()) op["constraints"] = constraints;
     auto r = applySketchOps(st, nlohmann::json::array({op}), /*coalesce=*/true);
     if (!r.ok) { st.addLog("[sketch] construction entity failed: " + r.error_message); return {}; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     return (r.id_map.is_object() && r.id_map.contains("$0"))
          ? r.id_map["$0"].get<std::string>() : std::string();
 }
@@ -1327,7 +1340,7 @@ void SketchMode::emitConstructionConstraint(AppState& st, const nlohmann::json& 
     nlohmann::json op = {{"op", "sketch_add_constraint"}, {"sketch", fid_}, {"constraint", constraint}};
     auto r = applySketchOps(st, nlohmann::json::array({op}), /*coalesce=*/true);
     if (!r.ok) { st.addLog("[sketch] construction constraint failed: " + r.error_message); return; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
 }
 
 void SketchMode::applyRelationOps(AppState& st, const nlohmann::json& ops,
@@ -1337,7 +1350,7 @@ void SketchMode::applyRelationOps(AppState& st, const nlohmann::json& ops,
         st.toast(ui::ToastLevel::Warn, label + ": " + r.error_message);
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
 }
 
@@ -1389,7 +1402,7 @@ void SketchMode::fullyDefine(AppState& st) {
         st.toast(ui::ToastLevel::Warn, "Fully Define Sketch: " + r.error_message);
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     st.toast(dof_ == 0 ? ui::ToastLevel::Info : ui::ToastLevel::Warn,
              "Fully Define Sketch: " + std::to_string(dof_) + " DOF remaining");
@@ -1925,7 +1938,7 @@ std::string SketchMode::addProjectedDimRef(AppState& st, const nlohmann::json& r
         if (!r.ok) { st.addLog("[sketch] project ref failed: " + r.error_message); return std::string(); }
         eid = (r.id_map.is_object() && r.id_map.contains("$0"))
             ? r.id_map["$0"].get<std::string>() : std::string();
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         resolve(st);
         if (eid.empty()) return eid;
         projRefs_[srcKey] = eid;
@@ -2034,7 +2047,7 @@ std::vector<std::string> SketchMode::addQuadLoop(AppState& st, const ImVec2 corn
     const int beforeRevision = st.docMirror.revision();
     auto r = applySketchOps(st, ops);
     if (compoundBatchFailed(st, r, beforeRevision, "Rectangle")) return {};
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     std::vector<std::string> ids;
     ids.reserve(4);
@@ -2089,7 +2102,7 @@ std::vector<std::string> SketchMode::addPolyLoop(AppState& st, const std::vector
     const int beforeRevision = st.docMirror.revision();
     auto r = applySketchOps(st, ops);
     if (compoundBatchFailed(st, r, beforeRevision, "Polygon")) return {};
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     std::vector<std::string> ids;
     ids.reserve(n);
@@ -2146,7 +2159,7 @@ void SketchMode::addDecomposedSlot(AppState& st, const ImVec2& p1, const ImVec2&
     const int beforeRevision = st.docMirror.revision();
     auto r = applySketchOps(st, ops);
     if (compoundBatchFailed(st, r, beforeRevision, "Slot")) return;
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
 }
 
@@ -2739,7 +2752,7 @@ bool SketchMode::onRibbonCommand(AppState& st, const std::string& cmdId) {
         auto r = applySketchOps(st, ops);
         if (!r.ok) st.toast(ui::ToastLevel::Error, "Construction: " + r.error_message);
         else {
-            if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+            loadEditMesh(st, r.aicm_path);
             resolve(st);
         }
         return true;
@@ -3147,7 +3160,7 @@ void SketchMode::addAirfoil(AppState& st, const std::vector<std::array<double, 2
         auto r = applySketchOps(st, nlohmann::json::array({op}), /*coalesce=*/!first);
         first = false;
         if (!r.ok) { st.addLog("[sketch] airfoil part failed: " + r.error_message); return std::string(); }
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         return (r.id_map.is_object() && r.id_map.contains("$0"))
              ? r.id_map["$0"].get<std::string>() : std::string();
     };
@@ -3206,7 +3219,7 @@ void SketchMode::applyCornerOp(AppState& st, const std::string& line2) {
         corner1Id_.clear();   // start a fresh pair (match Offset's reset-on-error UX)
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);              // refresh entities/statuses (same path as trim/extend/offset)
     corner1Id_.clear();       // ready for the next corner; stay in the tool
 }
@@ -3224,7 +3237,7 @@ void SketchMode::applyMirrorOp(AppState& st, const std::string& lineId) {
         st.addLog("[sketch] mirror failed: " + msg);
         st.toast(ui::ToastLevel::Warn, msg);
     } else {
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         resolve(st);
     }
     mpStage_ = 0; mpSel_.clear();   // stay in the tool, ready for another mirror
@@ -3251,7 +3264,7 @@ void SketchMode::applyPatternOp(AppState& st, bool circular) {
         st.addLog("[sketch] pattern failed: " + msg);
         st.toast(ui::ToastLevel::Warn, msg);
     } else {
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         resolve(st);
     }
     mpStage_ = 0; mpSel_.clear();   // stay in the tool, ready for another pattern
@@ -3269,7 +3282,7 @@ void SketchMode::applyConvertRefs(AppState& st, const nlohmann::json& refs) {
         st.toast(ui::ToastLevel::Warn, msg);
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);   // the projected entity appears; stay armed for more converts
 }
 
@@ -3285,7 +3298,7 @@ void SketchMode::applyMoveOp(AppState& st, float dx, float dy, bool copy) {
         st.addLog("[sketch] move failed: " + msg);
         st.toast(ui::ToastLevel::Warn, msg);
     } else {
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         resolve(st);
     }
     mpStage_ = 0; mpSel_.clear();   // stay in the tool, ready for another move
@@ -3344,7 +3357,7 @@ void SketchMode::applyRotateOp(AppState& st, float cx, float cy, float angleDeg,
         mpStage_ = 0; mpSel_.clear();
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);   // refreshes cons_ from the solved sketch
 
     // Diff: which pre-op H/V relations are gone (dropped) vs. flipped type (swapped)?
@@ -3762,7 +3775,7 @@ std::string SketchMode::modelRefEntity(AppState& st, const nlohmann::json& ref) 
         st.toast(ui::ToastLevel::Warn, "Can't reference that model geometry: " + r.error_message);
         return {};
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     return r.id_map.is_object() && r.id_map.contains("$0") ? r.id_map["$0"].get<std::string>()
                                                            : std::string();
@@ -4796,7 +4809,7 @@ void SketchMode::applyDragSnapRelations(AppState& st, bool groupDrag) {
         ops.push_back({{"op", "sketch_add_constraint"}, {"sketch", fid_}, {"constraint", c}});
     auto r = applySketchOps(st, ops);
     if (!r.ok) { st.addLog("[sketch] drag-snap relation failed: " + r.error_message); return; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
 }
 
@@ -5630,7 +5643,7 @@ void SketchMode::dimOpenModify(const ImVec2& at) {
 void SketchMode::applyDimEditOp(AppState& st, const nlohmann::json& op) {
     auto r = applySketchOps(st, nlohmann::json::array({op}));
     if (!r.ok) { st.toast(ui::ToastLevel::Error, "Dimension: " + r.error_message); dimError_ = r.error_message; return; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     // C38 (S3): full pick-buffer cleanup. A double-click edit leaves stale picks otherwise, which
     // dimBuildPending consumes on the next frame.
@@ -5720,7 +5733,7 @@ void SketchMode::overDefCommit(AppState& st, bool driven) {
         dimError_ = r.error_message;
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);   // refreshes conflicting_ + redundant_ + status_ + dof_ + solveRejected_
     // Stay in Smart Dimension; clear the pick buffer for the next dimension.
     overDefPendingCon_ = nullptr;
@@ -8236,7 +8249,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                 auto r = applySketchOps(st, nlohmann::json::array({op}));
                 if (!r.ok) st.toast(ui::ToastLevel::Warn, "Move dimension: " + r.error_message);
                 else { autoPlace_[dimDragCid_] = dimDragPlace_;
-                       if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                       loadEditMesh(st, r.aicm_path);
                        resolve(st); }
                 dimDragging_ = false; dimDragCid_.clear();
             }
@@ -8285,7 +8298,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                 auto r = applySketchOps(st, ops);
                 if (!r.ok) st.toast(ui::ToastLevel::Error, "Delete: " + r.error_message);
                 else {
-                    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                    loadEditMesh(st, r.aicm_path);
                     resolve(st);
                     // Emptied a consumed sketch (select-all + delete, etc.): warn once.
                     // Dependents stay with rebuild errors; don't cascade-delete them.
@@ -8306,7 +8319,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             nlohmann::json op = {{"op", "sketch_delete_constraint"}, {"sketch", fid_}, {"id", dimHoverCid_}};
             auto r = applySketchOps(st, nlohmann::json::array({op}));
             if (!r.ok) st.toast(ui::ToastLevel::Error, "Delete dimension: " + r.error_message);
-            else { if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+            else { loadEditMesh(st, r.aicm_path);
                    autoPlace_.erase(dimHoverCid_); resolve(st); }
             dimHoverCid_.clear();
         }
@@ -8813,7 +8826,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     auto r = applySketchOps(st, ops);
                     if (!r.ok) st.toast(ui::ToastLevel::Error, "Delete: " + r.error_message);
                     else {
-                        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                        loadEditMesh(st, r.aicm_path);
                         resolve(st);
                         if (ents_.empty()) {
                             std::vector<std::string> deps;
@@ -8924,7 +8937,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     st.toast(ui::ToastLevel::Warn, r.error_message);
                     return false;
                 }
-                if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                loadEditMesh(st, r.aicm_path);
                 resolve(st);   // refresh entities/statuses (same path as add_entity)
                 return true;
             };
@@ -8989,7 +9002,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                         st.toast(ui::ToastLevel::Warn, r.error_message);
                     }
                     else {
-                        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                        loadEditMesh(st, r.aicm_path);
                         resolve(st);
                     }
                 }
@@ -9066,7 +9079,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                         st.toast(ui::ToastLevel::Warn, r.error_message);
                     }
                     else {
-                        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                        loadEditMesh(st, r.aicm_path);
                         resolve(st);
                     }
                     // Reset for another offset (stay in the tool), keep the distance default.
@@ -10254,7 +10267,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     st.toast(ui::ToastLevel::Error,
                              std::string(wasCenterline ? "Centerline: " : "Line: ") + r.error_message);
                 } else {
-                    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                    loadEditMesh(st, r.aicm_path);
                     newId = (r.id_map.is_object() && r.id_map.contains("$0"))
                           ? r.id_map["$0"].get<std::string>() : std::string();
                     // Centerline: exaggerated midpoint marker — a construction point pinned to the
