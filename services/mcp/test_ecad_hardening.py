@@ -321,11 +321,13 @@ def test_second_autoroute_on_a_board_is_refused_while_one_runs(monkeypatch) -> N
     """Parallel autoroutes of one board pile up behind each other; the second is refused."""
     tools = _tools()
     _call(tools, "ecad_new_pcb", name="BusyBoard")
+    started = et._threading.Event()
     release = et._threading.Event()
     calls = []
 
     def route(board, method, params):
         calls.append(params)
+        started.set()
         if not release.wait(5):
             raise RuntimeError("the first route was never released")
         return {"ok": True}
@@ -341,6 +343,8 @@ def test_second_autoroute_on_a_board_is_refused_while_one_runs(monkeypatch) -> N
         assert second["code"] == "busy"
         assert second["job_id"] == first["job_id"]
         assert second["board_changed"] is False
+        # "running" only means the time budget ran out; a busy machine may not be routing yet
+        assert started.wait(5)
         assert len(calls) == 1
         assert calls[0]["opts"]["time_budget_s"] == 7
     finally:
@@ -351,6 +355,7 @@ def test_second_autoroute_on_a_board_is_refused_while_one_runs(monkeypatch) -> N
                 break
             time.sleep(0.01)
     # once it is done the board takes a new run
+    monkeypatch.setattr(et, "_ECAD_HEAVY_BUDGET_S", 10.0)
     third = _call(tools, "ecad_autoroute")
     assert third.get("code") != "busy"
     assert len(calls) == 2
