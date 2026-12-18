@@ -47,6 +47,7 @@
 #include "cpp_core.h"  // in-process C++ core (libchudware) — the backend when no Python runtime
 #include "engine_backend.h"
 #include "engine_events.h"
+#include "frame_stats.h"
 #include "payload_gate.h"
 #include "../mesh.h"
 #include "../renderer.h"
@@ -1912,7 +1913,8 @@ void AppState::toast(ui::ToastLevel level, std::string msg) {
     if (toasts.size() > 32) toasts.erase(toasts.begin(), toasts.begin() + (toasts.size() - 32));
 }
 
-// W1-B (item 4): shared undo/redo. Both the tree toolbar and the global keys call these.
+// W1-B (item 4): shared undo/redo. The tree toolbar and the global keys take the non-blocking
+// entries; the sketch editor and scripted scenarios the blocking ones.
 // Multi-document: undo stacks are per-doc and shared across clients — always target the document
 // the user is CURRENTLY viewing (active tab). Drawing/ECAD tabs leave DocMirror pointed at the
 // previous part/asm; async tab switches update activeTab before the mirror rebinds. Refuse those
@@ -1924,57 +1926,76 @@ bool AppState::isActiveMirrorDoc() const {
     return !t.docId.empty() && docMirror.hasDoc() && t.docId == docMirror.docId();
 }
 
-core::OpsResponse AppState::docUndo(uint64_t sketchSession) {
-    if (!isActiveMirrorDoc()) {
+namespace {
+// Log line and confirmation toast for one finished undo/redo step.
+void reportHistoryStep(AppState& st, bool redo, const core::OpsResponse& r) {
+    const std::string verb = redo ? "redo" : "undo";
+    const std::string title = redo ? "Redo" : "Undo";
+    if (r.ok) {
+        st.addLog("[doc] " + verb + "  rev=" + std::to_string(r.revision));
+        st.toast(ui::ToastLevel::Info, title + ": ok");
+        return;
+    }
+    const std::string why = r.error_message.empty() ? r.error_code : r.error_message;
+    // An empty stack is not a failure. The engine reports it as invalid_op with this message.
+    const bool nothing = r.error_code == "nothing_to_" + verb || r.error_code == "no_history" ||
+                         r.error_code == "empty_stack" || r.error_message == "nothing to " + verb;
+    st.addLog("[doc] " + verb + ": " + why);
+    st.toast(nothing ? ui::ToastLevel::Info : ui::ToastLevel::Warn,
+             nothing ? title + ": nothing to " + verb : title + " failed: " + why);
+}
+
+core::OpsResponse docHistoryStep(AppState& st, bool redo, uint64_t sketchSession) {
+    if (!st.isActiveMirrorDoc()) {
         core::OpsResponse r;
         r.error_code = "no_doc";
         r.error_message = "no active CAD document";
         return r;
     }
-    core::OpsResponse r = docMirror.undo(worker, sketchSession);
+    core::OpsResponse r = redo ? st.docMirror.redo(st.worker, sketchSession)
+                               : st.docMirror.undo(st.worker, sketchSession);
     if (r.ok) {
-        addLog("[doc] undo  rev=" + std::to_string(r.revision));
-        if (!r.aicm_path.empty()) { std::string le; loadDocMesh(r.aicm_path, le); }
+        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
         // C38 (T1): the owner map was just rebuilt; re-derive the feature highlight so the tinted
         // faces track the retagged topology instead of pointing at stale face ids.
-        ui::refreshFeatureHighlight(*this);
-        toast(ui::ToastLevel::Info, "Undo: ok");
-    } else {
-        // doc_undo with an empty stack reports a benign error code; treat it as "nothing to undo".
-        bool nothing = r.error_code == "nothing_to_undo" || r.error_code == "no_history" ||
-                       r.error_code == "empty_stack";
-        addLog("[doc] undo: " + (r.error_message.empty() ? r.error_code : r.error_message));
-        toast(nothing ? ui::ToastLevel::Info : ui::ToastLevel::Warn,
-              nothing ? "Undo: nothing to undo"
-                      : ("Undo failed: " + (r.error_message.empty() ? r.error_code : r.error_message)));
+        ui::refreshFeatureHighlight(st);
     }
+    reportHistoryStep(st, redo, r);
     return r;
 }
 
-core::OpsResponse AppState::docRedo(uint64_t sketchSession) {
-    if (!isActiveMirrorDoc()) {
-        core::OpsResponse r;
-        r.error_code = "no_doc";
-        r.error_message = "no active CAD document";
-        return r;
-    }
-    core::OpsResponse r = docMirror.redo(worker, sketchSession);
-    if (r.ok) {
-        addLog("[doc] redo  rev=" + std::to_string(r.revision));
-        if (!r.aicm_path.empty()) { std::string le; loadDocMesh(r.aicm_path, le); }
-        // C38 (T1): re-derive the feature highlight after the rebuild (see docUndo).
-        ui::refreshFeatureHighlight(*this);
-        toast(ui::ToastLevel::Info, "Redo: ok");
-    } else {
-        bool nothing = r.error_code == "nothing_to_redo" || r.error_code == "no_history" ||
-                       r.error_code == "empty_stack";
-        addLog("[doc] redo: " + (r.error_message.empty() ? r.error_code : r.error_message));
-        toast(nothing ? ui::ToastLevel::Info : ui::ToastLevel::Warn,
-              nothing ? "Redo: nothing to redo"
-                      : ("Redo failed: " + (r.error_message.empty() ? r.error_code : r.error_message)));
-    }
-    return r;
+void docHistoryStepAsync(AppState& st, bool redo) {
+    if (!st.isActiveMirrorDoc()) return;
+    // Counted like any other rebuild: the status bar reports it and the frame loop stays awake.
+    ++st.rebuildsInFlight;
+    auto done = [&st, redo](const core::OpsResponse& r, bool current) {
+        --st.rebuildsInFlight;
+        // An accepted step the mirror no longer owns was handed to the catch-up path; the user
+        // is on another document by now. A failed one is still theirs to hear about.
+        if (!current && r.ok) return;
+        if (r.ok && st.isActiveMirrorDoc()) {
+            // A sketch or PropertyManager opened while the step was in flight keeps its mesh;
+            // the tessellation catch-up delivers this one when that edit ends.
+            if (!r.aicm_path.empty()) st.loadDocMeshAsync(r.aicm_path, false, true, false, true);
+            ui::refreshFeatureHighlight(st);
+        }
+        reportHistoryStep(st, redo, r);
+    };
+    if (redo) st.docMirror.redoAsync(st.rpc, std::move(done));
+    else st.docMirror.undoAsync(st.rpc, std::move(done));
 }
+}  // namespace
+
+core::OpsResponse AppState::docUndo(uint64_t sketchSession) {
+    return docHistoryStep(*this, false, sketchSession);
+}
+
+core::OpsResponse AppState::docRedo(uint64_t sketchSession) {
+    return docHistoryStep(*this, true, sketchSession);
+}
+
+void AppState::docUndoAsync() { docHistoryStepAsync(*this, false); }
+void AppState::docRedoAsync() { docHistoryStepAsync(*this, true); }
 
 // Provision (force=false) or repair (force=true) the runtime on a background thread.
 void AppState::startSetup(bool force) {
@@ -2334,6 +2355,7 @@ bool loadParsedMeshSync(const std::string& path, render::DocMesh& doc, std::stri
 #ifdef __EMSCRIPTEN__
     return render::loadAicmFile(path, doc, err);
 #else
+    core::framestats::Scope timing("mesh_parse_wait");   // GL thread blocked on the loader
     ensureMeshLoader();
     auto result = std::make_shared<SyncMeshResult>();
     {
@@ -2608,6 +2630,7 @@ static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::str
         err = "render objects not initialized";
         return false;
     }
+    core::framestats::Scope timing("mesh_commit");   // GPU upload + pick caches
     if (renderOnly) {
         // Render-only (blend live preview): replace ONLY the shaded meshes; leave the id-pass,
         // st.overlays, pick caches, st.selection and st.hasDocMesh as the base-body load left them, so picks

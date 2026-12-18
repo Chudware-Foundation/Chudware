@@ -264,6 +264,14 @@ mkdir -p "$STATE/home" "$STATE/work"
 )
 ```
 
+`CHUDWARE_SHOT=docstall` (`host/src/ui/docstall_scenario.h`) measures document open and
+undo/redo the same way: it saves a plate with a hole grid, reopens the file through the user's
+open path, drives Ctrl+Z / Ctrl+Y singly and in a rapid burst, then opens a second file while
+the first is still loading and closes a tab mid-load. Each part has its own phase, and it
+checks the tree, revision and on-screen mesh after every step. `mesh_parse_wait` is GL-thread
+time blocked on a synchronous mesh parse and `mesh_commit` the GPU upload of a parsed mesh;
+a blocking engine call from the key handler shows up in `input`.
+
 For automated tests, use the isolated suites described in
 [Running tests](../../.github/CONTRIBUTING.md#running-tests).
 
@@ -461,6 +469,15 @@ source geometry changes; a tab switch must not restore an older mesh or tree.
 `AppState::loadDocMesh`/`loadDocMeshAsync` feed the renderer, ID pass and overlays → a click
 reads back an ID → a `render::PickHit` joins `AppState::selection` → PropertyManager and
 feature ops consume it. Background tabs keep their parsed mesh on `DocSession::cachedDocMesh`.
+
+User actions use `loadDocMeshAsync`: the AICM parse runs on the loader thread and only the GPU
+upload happens on the GL thread, in `drainMeshLoads`. The newest request wins, and a result is
+committed only while the mirror still holds the document and revision it was requested for;
+a dropped one is retried by the tessellation catch-up. `loadDocMesh` blocks the frame loop for
+the whole parse (frame-stats section `mesh_parse_wait`); keep it for code that reads the mesh
+on the next line. File open, and undo/redo from the keyboard and the FeatureManager toolbar
+(`AppState::docUndoAsync`/`docRedoAsync`), also keep the engine call off the GL thread;
+`docUndo`/`docRedo` are the blocking forms for the sketch editor and scripted scenarios.
 
 - **Picking is ID-based** (topology IDs from libchudware's tessellation), never a raycast
   against triangles. Anything pickable needs an ID-pass representation.
