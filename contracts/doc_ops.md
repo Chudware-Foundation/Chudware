@@ -1232,3 +1232,18 @@ adhesive → plastic, elastomer → rubber, composite, ceramic). A `custom:` key
 label and returns null when the label names no family. Null for a name that is not a
 material. The renderer has no transparency or procedural texture: glass and clear polymers
 are pale and glossy, carbon fibre a plain near-black satin.
+
+## 41. Assembly convergence vs completeness (append-only, 2026-12-17)
+
+The assembly rebuild (`ops_response` / `doc_solve_mates` `rebuild`) separates two
+verdicts. `converged` is the mate solve's own: residual within `tolerance` and no
+`conflicting`, `unsatisfied` or `unresolved` mate, except a mate unresolved only because
+it references a component that failed to rebuild; such a mate row carries
+`on_failed_component: true`. The new `complete` is false while a component or authored
+assembly feature failed to rebuild or any mate is unresolved. A component rebuild
+failure therefore no longer reports a converged solve as not converged.
+
+The assembly persisted-geometry cache in `doc_save` checks, in order: live sources
+unsaved, empty mesh, `component_failed` (with `failed_components`), `not_converged`,
+then the new `incomplete` (an unresolved mate or failed assembly feature).
+`eval_assembly_dof` still requires both `converged` and `complete`.

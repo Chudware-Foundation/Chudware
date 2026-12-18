@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -1953,7 +1954,20 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             isError = true;
             return json{{"code", "invalid_params"}, {"message", "doc_id required"}};
         }
-        const bool blocked = registry_.closeBlockedBy(docId, c.id);
+        // An agent discarding its own clean document also drops the app's read-only
+        // mirror tab of it: the app closes the tab on doc.closed. Without that, every
+        // agent document shown in the app stayed open and kept its name bound.
+        const bool agentDiscard = method == "doc_discard" &&
+                                  (c.kind == "mcp" || c.kind == "agent") &&
+                                  !registry_.humanDirty(docId);
+        std::set<int> guiClients;
+        if (agentDiscard) {
+            std::lock_guard<std::mutex> lk(clientsMtx_);
+            for (const auto& [id, conn] : clients_)
+                if (conn->kind == "gui") guiClients.insert(id);
+        }
+        const bool blocked = registry_.releaseForClose(
+            docId, c.id, [&](int client) { return guiClients.count(client) > 0; });
         // Discarding means the unsaved changes go, even when another client (an agent's
         // MCP connection) keeps the document open: detaching alone left them live, and the
         // next open of that file showed them again. A file-backed document reverts to its

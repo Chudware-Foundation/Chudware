@@ -99,6 +99,9 @@ struct AsmMateStatus {
     // A ref's SID still names exactly one subshape, but its geometry changed more
     // than a drift: status stays "unresolved" and `reason` gives old and new measures.
     bool needs_review = false;
+    // Unresolved only because a component it references failed to rebuild: a rebuild
+    // failure, not a mate the solve could not satisfy.
+    bool on_failed_component = false;
 };
 
 // One RESOLVED mate reference: which component owns it + the local-frame geometry
@@ -122,7 +125,13 @@ struct AssemblyResult {
     std::vector<FeatureStatus> feature_status;  // authored assembly patterns, not components/mates
     int dof = 0;
     bool over_defined = false;
-    bool converged = true;                  // local mate solve AND complete, solved child sources
+    // The mate solve's own verdict: residual within tolerance and no conflicting,
+    // unsatisfied or unresolved mate. A component that failed to rebuild, and a mate
+    // unresolved only because it references one, do not change it.
+    bool converged = true;
+    // Every component and authored feature rebuilt, every mate resolved, and every
+    // child assembly solved. Rebuild failures are reported here, not as non-convergence.
+    bool complete = true;
     double max_residual = 0.0;               // worst residual over every active mate
     double tolerance = 0.0;                  // the size-scaled threshold `converged` used
     std::string worst_mate;                  // mate id owning max_residual ("" if none)

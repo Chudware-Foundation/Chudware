@@ -766,6 +766,13 @@ GOTCHAS
     offset rigid lock chain does not gain fictitious freedom from model scale.
     Mechanism dof additionally includes explicit angle drives. Neither number proves
     convergence: check converged, residual/tolerance and unresolved mate reasons separately.
+  * converged is the mate solve alone. A component that failed to rebuild sets
+    complete=false (reason component_rebuild_failed, source_problems names it) and its
+    mates report on_failed_component; it never turns a converged solve into "did not
+    converge". add_features keeps an asm_edit_component batch whose re-pointed source
+    fails to build and names it under component_failures, so a copied assembly can be
+    re-pointed one source at a time. Inserting a component whose source fails still
+    rejects the batch.
   * A mate that fails to solve can leave a part shoved aside, and later mates keep it there: a
     concentric allows any slide, an angle or hinge with axis_point locks the part where it
     stands. Delete the failed mate, put the part back (asm_edit_component transform), then
