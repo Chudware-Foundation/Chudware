@@ -761,12 +761,13 @@ void drawTitleBar(AppState& st, bool maximized, float& barHOut) {
                 // The browser build renders on demand: a mark that turns forever keeps the
                 // page's main thread rendering. It turns while work runs, at rest otherwise.
                 const bool turning = st.anyRunActive();
-#else
-                const bool turning = true;
-#endif
                 if (turning) ui::anim::requestFramesAt(30.0f);
+                const double markTime = turning ? ImGui::GetTime() : 0.0;
+#else
+                const double markTime = ui::anim::brandTime(st.anyRunActive());
+#endif
                 ui::drawTesseract(dl, ImVec2(markMin.x + markSz * 0.5f, markMin.y + markSz * 0.5f),
-                                  markSz, turning ? ImGui::GetTime() : 0.0,
+                                  markSz, markTime,
                                   ui::tesseractAnimFromInt(st.settings.brandAnim),
                                   ui::Palette::toU32(ui::palette.accent));
                 ImGui::PushFont(wordFont);

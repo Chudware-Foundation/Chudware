@@ -5798,6 +5798,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
       if (ctx->InputEventsQueue.Size > 0) {
         postInputFrames = 3;
         lastInputAt = glfwGetTime();
+        ui::anim::noteInput();
       } else if (postInputFrames > 0)
         --postInputFrames;
       ui::anim::beginFrame();
