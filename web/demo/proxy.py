@@ -152,6 +152,13 @@ class Proxy:
                              request.scope.get("query_string", b""))
         if target is None:
             return JSONResponse({"error": {"code": "bad_path"}}, status_code=400)
+        # Origin is rewritten below so the inner gateway's same-origin check passes, which
+        # means that check can no longer tell another site's request from the app's own.
+        # Make the decision here, against the host the browser actually addressed.
+        origin = request.headers.get("origin")
+        if (request.method not in _NO_BODY_METHODS and origin is not None
+                and not same_origin(origin, request.headers.get("host", ""))):
+            return JSONResponse({"error": {"code": "cross_origin"}}, status_code=403)
         declared = request.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > self.cfg.max_request_bytes:
             return Response("request body too large", status_code=413)
