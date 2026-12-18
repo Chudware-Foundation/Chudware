@@ -1104,6 +1104,14 @@ set_target_properties(test_background_read PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_background_read COMMAND test_background_read)
 
+# The window layout file is written on another thread (core/latest_file_write.h).
+add_executable(test_latest_file_write tests/test_latest_file_write.cpp)
+target_include_directories(test_latest_file_write PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_latest_file_write PRIVATE Threads::Threads)
+set_target_properties(test_latest_file_write PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_latest_file_write COMMAND test_latest_file_write)
+
 # --- WorkerClient daemon-mode long runs: links the REAL worker_client.cpp + engine_backend.cpp
 # + IPC client/transport + async_rpc.cpp against an in-process fake hostd on a private socket.
 # Guards the 2026-09-27 starvation: an hours-long agent_admin_turn held callMtx_, so a
