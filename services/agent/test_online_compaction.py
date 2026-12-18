@@ -134,7 +134,7 @@ def test_persisted_policy_acknowledges_live_apply(monkeypatch):
             {"session_id": "s", "ok": True, "effective": settings}]}
     ))
     monkeypatch.setattr(worker_rpc, "get_default_omp_host", lambda: host)
-    monkeypatch.setattr(agent_config, "load_config", lambda: _cfg("snapcompact"))
+    monkeypatch.setattr(agent_config, "load_config_readonly", lambda: _cfg("snapcompact"))
     result = worker_rpc._omp_apply_compaction_policy({}, lambda _: None)
     assert result["strategy"] == "snapcompact"
     assert result["sessions"][0]["ok"]
@@ -144,8 +144,9 @@ def test_persisted_policy_acknowledges_live_apply(monkeypatch):
 def test_cell_policy_uses_only_explicit_actor_selection(monkeypatch):
     captured = []
     monkeypatch.setattr(worker_rpc, "in_cell", lambda: True)
-    monkeypatch.setattr(agent_config, "load_config",
-                        lambda: pytest.fail("cell accessed global config"))
+    for reader in ("load_config", "load_config_readonly"):
+        monkeypatch.setattr(agent_config, reader,
+                            lambda: pytest.fail("cell accessed global config"))
     monkeypatch.setattr(worker_rpc, "get_default_omp_host", lambda: SimpleNamespace(
         apply_compaction_policy=lambda settings: captured.append(settings) or
         {"ok": True, "sessions": []}))
