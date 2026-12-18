@@ -33,7 +33,7 @@ from .cad_common import (
 )
 
 _PART_FORMATS = ("step", "step+", "draw+", "stl", "3mf", "iges", "brep", "obj", "ply", "gltf",
-                 "glb", "3dm", "dxf", "dwg", "sat", "scad")
+                 "glb", "3dm", "dxf", "dwg", "sat", "scad", "nx")
 
 # A recognized rebuild of a natively imported SolidWorks part replaces the exact body only when
 # it reproduces the source solid (Recon's match_pct = common volume / max volume, in %).
@@ -42,7 +42,7 @@ _RECOGNIZED_MATCH_PCT = 99.9
 
 def _recover_native_features(payload: dict, ref_doc: str, path: str,
                              com_reason: Optional[str]) -> dict:
-    """Recon feature recognition over an exact native SolidWorks import (no SolidWorks).
+    """Recon feature recognition over an exact native SolidWorks or NX import (no CAD needed).
 
     The exact import stays the reference. A rebuild that matches it becomes current
     (feature_resolved=True); a partial one is reported under ``feature_recovery`` so the
@@ -507,7 +507,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
 
         fmt: "draw+" (standalone native drawing) | "step+" (native part) | "step" | "stl" |
              "3mf" | "iges" | "brep" | "obj" | "ply" | "gltf" | "glb" | "3dm" | "dxf" |
-             "dwg" | "sat" | "scad". Omitted = the extension of `path`, else "step"; an fmt
+             "dwg" | "sat" | "scad" | "nx". Omitted = the extension of `path`, else "step"; an fmt
              that contradicts the extension is refused, and a missing extension is added.
              If `path` is omitted, the file is named from the document in
              CHUDWARE_PROJECT_SAVE_DIR; only clients with no configured project folder fall
@@ -517,6 +517,9 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
              entities, 2D/wire bodies become LINE/ARC/CIRCLE/polylines, one layer per body
              (BODY1..N) when there are 2+. SAT: ACIS 7.0 solids (AutoCAD ACISIN/IMPORT).
              Use dwg to send a revision back to an AutoCAD user.
+             nx (.prt): a Siemens NX part, written by the NX installed on this computer
+             (AP242 STEP imported into a new millimetre part, then re-read here and checked
+             solid by solid: `validated`); without NX it fails - send STEP, which NX opens.
              For a 2D drawing sheet use export_drawing instead.
         units (dxf/dwg/sat only): "mm" | "in" | "ft" | "cm" | "m" | ... Omitted = the drawing
              units of the part's DWG/DXF/SAT import (an inch drawing goes back in inches),
@@ -611,10 +614,11 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                     res["warnings"] = warnings
                 return _dumps(res)
             # The same workspace-relative destination rule applies to interchange files.
+            ext = ".prt" if fmt == "nx" else "." + fmt
             out = (_sanitize_output_path(os.path.expanduser(path)) if path
-                   else _default_deliverable_path(d, "." + fmt))
+                   else _default_deliverable_path(d, ext))
             if resolve_export_format(None, out, _PART_FORMATS, "") != fmt:
-                out += "." + fmt
+                out += ext
             # The engine round-trips B-rep formats (re-reads + BRepCheck) and THROWS if the file is
             # truncated/malformed, so a returned ok:True means it actually re-opens. It echoes real
             # metadata (solid_count, valid_solids, bytes, validated) — surface it so the caller can
@@ -816,6 +820,17 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         (`feature_recovery.match_pct` >= 99.9, `feature_source="recognized"`), else the exact
         body stays current and `feature_recovery` names the rebuilt doc, what it missed and why
         the SolidWorks tree was not used.
+        SIEMENS NX (.prt): read without NX. A part imports its own Parasolid bodies as exact
+        B-rep (`import_fidelity="exact_native_brep"`, provenance in `nx_source`: which transmit,
+        bodies kept, surface census, `uncertaintyMM`); with `resolve_features=True` Recon then
+        recognizes an editable feature tree exactly as for a native SolidWorks part
+        (`feature_recovery`). An NX assembly imports its components from the .prt files beside
+        it (or in the folder NX recorded), placed and named per occurrence
+        (`component_names`); missing or unreadable component files are listed in `warnings` and
+        `nx_source.missing`/`failed`. Assembly positions are taken as millimetres
+        (`nx_source.units_assumed`). A file the native reader rejects is exported to STEP by an
+        installed NX (`import_fidelity="nx_journal_step"`); without NX the import fails with
+        both reasons. A Creo/Pro-E .prt is refused (export STEP from Creo).
         Assemblies without SolidWorks, or parts the native reader rejects, fall back to the
         saved display tessellation (`import_fidelity="saved_display_tessellation"`, sewn into
         baked B-rep bodies, hierarchy/transforms kept; approximate). `resolve_features=False`
@@ -1023,6 +1038,13 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 payload["owner_map_features"] = len(owner_map)
             if portable_fallback_reason and r.get("import_fidelity") == "saved_display_tessellation":
                 payload["feature_fallback_reason"] = portable_fallback_reason
+            if (resolve_features and not into and new_id
+                    and r.get("import_fidelity") == "exact_native_brep"
+                    and path_abs.lower().endswith(".prt")
+                    and "components" not in (r.get("nx_source") or {})):
+                # An NX part has no feature tree Chudware reads: recognize one from the exact
+                # body, kept current only when it matches (same rule as SolidWorks parts).
+                return _dumps(_recover_native_features(payload, new_id, path_abs, None))
             if (resolve_features and not into and new_id
                     and r.get("import_fidelity") == "exact_native_brep"
                     and path_abs.lower().endswith(".sldprt")):

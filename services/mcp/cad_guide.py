@@ -2095,6 +2095,7 @@ _CHEATSHEET_ALIASES = {
     "component_pose": "asm_pose", "pose": "asm_pose",
     "weld_member": "weldment", "weld_members": "weldment", "weldments": "weldment",
     "weld_gusset": "weldment", "weld_end_cap": "weldment",
+    "siemens_nx": "nx", "siemens": "nx", "nx_prt": "nx", "unigraphics": "nx",
 }
 
 
