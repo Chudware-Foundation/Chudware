@@ -157,6 +157,9 @@ public:
     void exitSketchAsync(AppState& st, bool keep = true);
     // An asynchronous finish is with the engine.
     bool closing() const { return closing_; }
+    // A finish, undo or redo of this sketch is with the engine. The sketch is drawn as the
+    // mirror holds it and takes no input until the reply lands; undo and redo presses queue.
+    bool sessionBusy() const { return closing_ || historySteps_ > 0; }
 
     // Tree "Edit Sketch Plane": arm a plane pick that RE-PARENTS an existing sketch onto the picked
     // plane/face (rebuilds the sketch and every feature downstream). Exits the active sketch first if
@@ -373,6 +376,7 @@ private:
     // C50: in-sketch redo (Ctrl+Y / Ctrl+Shift+Z). doc redo + re-solve; closes gracefully if the
     // sketch vanished. Shares the post-undo/redo refresh path with inSketchUndo.
     void inSketchRedo(AppState& st);
+    void historyStep(AppState& st, bool redo);   // one asynchronous doc undo/redo of the session
     void afterSketchHistory(AppState& st);   // shared: re-solve or close after a doc undo/redo
     // C37-D: confirmation-corner ✗ — revert the whole sketch session via doc_revert(checkpoint),
     // then drop out of sketch mode cleanly (falls back to a plain keep-exit if no checkpoint).
@@ -589,6 +593,8 @@ private:
     // Asynchronous session calls (callSketchAsync). A reply is dropped once the session that sent
     // it has ended (sessionGen_) or this editor is gone (alive_).
     bool closing_ = false;          // exitSketchAsync is waiting for its sketch_exit reply
+    int historySteps_ = 0;          // undo/redo steps sent whose re-solve has not landed yet
+    std::function<void()> afterHistory_;   // a Finish asked for while those were in flight
     double closingSince_ = 0.0;     // ImGui time it started
     int sessionGen_ = 0;
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);

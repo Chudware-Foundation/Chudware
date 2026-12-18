@@ -775,7 +775,8 @@ OpsResponse DocMirror::redo(WorkerClient& w, uint64_t sketchSession) {
     return r;
 }
 
-void DocMirror::historyAsync(AsyncRpc& rpc, bool redo, ApplyAsyncDone done) {
+void DocMirror::historyAsync(AsyncRpc& rpc, bool redo, ApplyAsyncDone done,
+                             uint64_t sketchSession) {
     if (docId_.empty()) {
         OpsResponse early;
         early.error_code = "no_doc";
@@ -787,7 +788,9 @@ void DocMirror::historyAsync(AsyncRpc& rpc, bool redo, ApplyAsyncDone done) {
     const int baseRev = revision_;
     const auto pendingObserver = pendingOpsObserver_;
     if (pendingObserver) pendingObserver(docId, true);
-    rpc.call(redo ? "doc_redo" : "doc_undo", {{"doc_id", docId}},
+    nlohmann::json params = {{"doc_id", docId}};
+    if (sketchSession) params["sketch_session_id"] = sketchSession;
+    rpc.call(redo ? "doc_redo" : "doc_undo", std::move(params),
         [this, docId, baseRev, pendingObserver, done = std::move(done)](const RpcResult& rr) {
             struct SettlePending {
                 PendingOpsObserver observer;

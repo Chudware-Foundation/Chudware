@@ -9652,6 +9652,7 @@ void uxQualityTick(AppState& st) {
         return;
     case 21252: {
         ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+        if (st.sketchMode->sessionBusy()) return;   // the sketcher's undo is asynchronous
         if (!uxCheck("sketch_escape_undo_restores_entry_content",
                      st.sketchMode->active() &&
                      st.docMirror.featureContent(s.secondary) == s.baseline["esc_entry"],

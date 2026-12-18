@@ -638,7 +638,8 @@ void sketchStallTick(AppState& st) {
             if (pressCtrl(redo ? ImGuiKey_Y : ImGuiKey_Z)) g.count = 1;
             return;
         }
-        if (st.docMirror.revision() == g.baseRevision || !heldFor(quiet(st))) {
+        if (st.docMirror.revision() == g.baseRevision || sk->sessionBusy() ||
+            !heldFor(quiet(st))) {
             timedOut(redo ? "redo" : "undo");
             return;
         }
@@ -663,7 +664,7 @@ void sketchStallTick(AppState& st) {
             if (pressCtrl(keys[g.count])) ++g.count;
             return;
         }
-        if (!heldFor(quiet(st))) { timedOut("the undo burst"); return; }
+        if (sk->sessionBusy() || !heldFor(quiet(st))) { timedOut("the undo burst"); return; }
         Point p;
         if (!sk->active() || !entityPoint(tree, g.lateFid, g.lateLast, "p2", p) ||
             dist(p, g.dragTo) > 0.01 ||
