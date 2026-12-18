@@ -205,6 +205,12 @@ Reference: [`docs/reference/HOSTD.md`](../reference/HOSTD.md); contract:
   them. A method joins that list only if it never touches an in-memory agent session, and a
   family with in-process state (`subscription_*` login progress) moves as a whole. An
   interactive `omp_login` holds only that worker; its other calls fail fast while it runs.
+- **Worker background threads on Windows.** A pending read on the standard-input pipe holds
+  every other use of that pipe, and a DLL that initialises its own C runtime (numpy's BLAS)
+  queries the standard handles while it loads, so a background import stood still until the
+  next request arrived. `worker_main._request_stream` reads requests through a private
+  descriptor and leaves standard input on NUL; keep it that way, and do not read
+  `sys.stdin` in the worker.
 - **One turn per agent worker.** `WorkerBridge::dispatch` runs each `agent_admin_turn` in a
   pool worker (cap `CHUDWARE_AGENT_WORKERS`, default 4; idle extras reaped after 10 min). A
   conversation is owned by one worker; moving it requires the owner to release its idle

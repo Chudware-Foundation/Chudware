@@ -119,8 +119,9 @@ Domain seams:
   (quantity/tolerance/verdict) shapes; executable form `services/mcp/simhandoff.py`.
 - [composite.md](composite.md) — flat laminate mechanics, material cards and panel tooling (`aicad.composite/1`).
 - [composite_fea.md](composite_fea.md) — 3D orthotropic solids, progressive damage and delamination (`aicad.composite_fea/1`).
-- `cam.md` — CAM simulation frames, G-code audit, machine profiles, job diff
-  (`aicad.cam_sim_frames/1`, `aicad.cam_audit/1`, `aicad.machines/1`, `aicad.cam_job_diff/1`).
+- `cam.md` — CAM simulation frames, G-code audit, machine profiles, job diff, machining library
+  (`aicad.cam_sim_frames/1`, `aicad.cam_audit/1`, `aicad.machines/1`, `aicad.cam_job_diff/1`,
+  `aicad.cam_library/1`).
 - `box_mirror.md` — optional Box.com cloud mirror of saved project files
   (`aicad.box_mirror/1`): config ownership, spool/drain semantics, `box_*` tool and
   worker-RPC envelopes.
@@ -131,7 +132,7 @@ Domain seams:
 - `piping_schema.md` — piping documents (`aicad.piping/1`).
 - `drives_schema.md` — hydraulic motor sizing and pump drive selection RPCs
   (`hydraulic_size_motor`, `pump_drive_size`).
-- `industrial_schema.md` — industrial process sizing RPCs (`vessel_size`, `duct_size`).
+- `industrial_schema.md` — industrial process sizing RPCs (`vessel_size`, `duct_size`); revision 2 adds vessel external pressure (VIII-2 4.4) and UG-37 nozzles (§4).
 - `civil_schema.md` — civil / site / utility infrastructure model (`aicad.civil/1`):
   terrain, alignments, water + gravity networks, hydrology, structures, plant tie-ins.
 - `deliverables.md` — spec-driven deliverable authoring (`deliverables/1`).

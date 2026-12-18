@@ -260,3 +260,54 @@ TEST_CASE("static: a pre-cancelled token aborts before assembly") {
     CHECK_FALSE(result.ok);
     CHECK(result.error.find("cancelled") != std::string::npos);
 }
+
+// Roller / symmetry supports (roller_dofs): a block held only by three orthogonal
+// symmetry planes and pulled along x is in uniform uniaxial tension, so it must
+// contract freely (Poisson) at the held faces, which a full clamp would prevent. A
+// clamp there is exactly the error a symmetry model of a pressure vessel cannot
+// tolerate: it turns membrane hoop stress into bending.
+TEST_CASE("static: roller DOFs act as symmetry planes, not clamps") {
+    BoxMesh m = make_box_tet4(4, 2, 2, 4.0, 2.0, 2.0);
+    const int n_nodes = static_cast<int>(m.points.size() / 3);
+    const double E = 200000.0, nu = 0.3, Ftot = 4000.0;
+    std::vector<int> rollers;
+    std::vector<int> tip;
+    for (int nid = 0; nid < n_nodes; ++nid) {
+        for (int d = 0; d < 3; ++d)
+            if (std::abs(m.points[nid * 3 + d]) < 1e-9) rollers.push_back(nid * 3 + d);
+        if (std::abs(m.points[nid * 3] - m.Lx) < 1e-9) tip.push_back(nid);
+    }
+    std::vector<double> forces(static_cast<size_t>(n_nodes) * 3, 0.0);
+    for (int nid : tip) forces[nid * 3] = Ftot / static_cast<double>(tip.size());
+
+    const FeaStaticResult r = fea_static_solve(m.points, m.tets, E, nu, 250.0, {}, forces, 4,
+                                               {}, {}, {}, rollers);
+    REQUIRE(r.ok);
+    const double sigma = Ftot / (m.Ly * m.Lz);
+    // Equilibrium is carried by the x rollers alone.
+    CHECK(r.reaction_force_n[0] == doctest::Approx(-Ftot).epsilon(1e-6));
+    CHECK(std::abs(r.reaction_force_n[1]) < 1e-6 * Ftot);
+    for (int nid = 0; nid < n_nodes; ++nid) {
+        const double* p = &m.points[nid * 3];
+        const double* u = &r.displacement[static_cast<size_t>(nid) * 3];
+        for (int d = 0; d < 3; ++d)
+            if (std::abs(p[d]) < 1e-9) CHECK(u[d] == 0.0);
+        // The x = 0 face contracts laterally: the far edge of it moves inward by
+        // nu*sigma/E per mm. A clamp would hold it at zero.
+        if (std::abs(p[0]) < 1e-9 && std::abs(p[1] - m.Ly) < 1e-9 &&
+            std::abs(p[2] - m.Lz) < 1e-9) {
+            CHECK(u[1] == doctest::Approx(-nu * sigma / E * m.Ly).epsilon(0.25));
+            CHECK(u[2] == doctest::Approx(-nu * sigma / E * m.Lz).epsilon(0.25));
+        }
+    }
+    // Away from the point-loaded tip the stress is uniform uniaxial tension.
+    for (int nid = 0; nid < n_nodes; ++nid)
+        if (m.points[nid * 3] <= 0.5 * m.Lx + 1e-9)
+            CHECK(r.von_mises[static_cast<size_t>(nid)] == doctest::Approx(sigma).epsilon(0.15));
+
+    // Out-of-range roller DOFs are refused, not ignored.
+    const FeaStaticResult bad = fea_static_solve(m.points, m.tets, E, nu, 250.0, {}, forces,
+                                                 4, {}, {}, {}, {n_nodes * 3});
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.error.find("roller DOF") != std::string::npos);
+}

@@ -61,6 +61,12 @@ const bases={
   // Not in 13006's edit scripts as new types: files that use them say "as in the base", so the
   // layouts come from the XT Format Reference (2006), checked by traversal on EXP-084's parts.
   85:spec('values:v:*'),86:spec('values:v:*'),87:spec('values:v:*'),88:spec('values:d:*'),89:spec('values:v:*'),
+  // Chudware change (not upstream): Parasolid groups (FEATURE, MEMBER_OF_FEATURE) and the value
+  // nodes below. Siemens NX part transmits carry them; layouts from the
+  // XT Format Reference, checked by traversal on NIST CTC/FTC parts saved by NX.
+  90:spec('node_id:d attributes_features:p owner:p next:p previous:p type:u first_member:p'),
+  91:spec('dummy_node_id:d owning_feature:p owner:p next:p previous:p next_member:p previous_member:p'),
+  96:spec('values:n:*'),97:spec('values:b:*'),99:spec('names:p:*'),
   100:spec('node_id:d owner:p next:p previous:p rotation_matrix:f:9 translation_vector:v scale:f flag:d perspective_vector:v'),
   // The reference's table has 163 = curve helix, 184 = surface helix. In SolidWorks files 163 is the
   // SURFACE_DATA analytic_form ('H') with the surface layout, and CURVE_DATA's analytic_form is a 184
@@ -97,6 +103,7 @@ names[141]='GEOMETRIC_OWNER';
 names[101]='WORLD';names[102]='KEY';
 Object.assign(names,{38:'INTERSECTION',40:'CHART',41:'LIMIT',67:'SWEPT_SURF'});
 Object.assign(names,{56:'BLENDED_EDGE',59:'BLEND_BOUND',98:'UNICODE_VALUES'});
+Object.assign(names,{90:'FEATURE',91:'MEMBER_OF_FEATURE',96:'SHORT_VALUES',97:'BOX_VALUES',99:'FIELD_NAMES'});
 Object.assign(names,{85:'POINT_VALUES',86:'VECTOR_VALUES',87:'AXIS_VALUES',88:'TAG_VALUES',89:'DIRECTION_VALUES',100:'TRANSFORM',163:'HELIX_SU_FORM',184:'HELIX_CU_FORM'});
 class Reader {
   constructor(raw,binary){

@@ -247,6 +247,13 @@ json audit_program(const Job& job,
     if (!mat) mat = CuttingDB::builtin().find("aluminum");
 
     const Kinematics kin = effective_kinematics(profile);
+    // Lathe dialects: G7/G8 diameter/radius, G32/G33 spindle-synchronised cuts, and
+    // G70/G71/G76 cycle blocks (the control computes their passes; no position here).
+    // Fanuc/Haas system A select feed per minute/revolution with G98/G99.
+    const PostConfig& post_cfg = post_dialect(dialect);
+    const bool lathe = post_cfg.lathe;
+    const bool system_a = lathe && post_cfg.feed_per_rev == "G99";
+
     std::istringstream iss(gcode);
     std::string raw;
     while (std::getline(iss, raw)) {
@@ -268,6 +275,7 @@ json audit_program(const Job& job,
         bool has_rpm_word = false;
         bool plane_line = false, machine_line = false, has_rot = false;
         double K = 0;
+        bool cycle_block = false;
 
         for (const Word& w : words) {
             int gi = static_cast<int>(std::lround(w.value));
@@ -278,6 +286,14 @@ json audit_program(const Job& job,
                 double frac = gv - g;
                 if (g == 0 || g == 1 || g == 2 || g == 3) {
                     st.motion = g;
+                } else if (lathe && (g == 32 || g == 33)) {
+                    st.motion = 32;  // synchronised: F/K is the lead, not a feed rate
+                } else if (lathe && (g == 70 || g == 71 || g == 76)) {
+                    cycle_block = true;
+                } else if (lathe && (g == 7 || g == 8)) {
+                    // diameter / radius mode
+                } else if (system_a && (g == 98 || g == 99)) {
+                    st.feed_mode = g == 99 ? 95 : 94;
                 } else if (g == 4) {
                     // dwell — P may follow
                 } else if (g == 17 || g == 18 || g == 19) {
@@ -342,6 +358,11 @@ json audit_program(const Job& job,
                 continue;
             }
             if (w.letter == 'T') {
+                // turret words carry station + offset: T0101 / T101 is station 1
+                if (post_cfg.turret_offset_word && gi >= 100) {
+                    gi /= 100;
+                    m6 = true;  // indexing the turret is the tool change
+                }
                 t_word = gi;
                 st.tool = gi;
                 tools_used.insert(gi);
@@ -380,6 +401,7 @@ json audit_program(const Job& job,
             if (w.letter == 'I') { I = w.value; has_I = true; continue; }
             if (w.letter == 'J') { J = w.value; has_J = true; continue; }
             if (w.letter == 'R') { R = w.value; has_R = true; continue; }
+            if (cycle_block) continue;  // cycle words (P/Q/R/U/W/D/K...) are not positions
             if (w.letter == 'K') { K = w.value; continue; }
             if (has_rotary(kin) && w.letter == kin.primary.letter[0]) {
                 st.a1 = w.value; has_rot = true; continue;
@@ -424,7 +446,9 @@ json audit_program(const Job& job,
             if (st.feed <= 0) errors.push_back("inverse-time feed F must be > 0");
             has_feed_word = false;  // 1/min, not a mm/min feed
         }
-        if (has_feed_word) {
+        const bool sync = st.motion == 32;
+        if (cycle_block) continue;
+        if (has_feed_word && !sync) {
             if (st.feed <= 0) {
                 errors.push_back("feed F must be > 0");
             } else if (st.feed_mode == 95 &&
@@ -530,11 +554,11 @@ json audit_program(const Job& job,
         }
         const Vec3 from_tip = st.have_pos ? st.tip : tip;
         bool rapid = (st.motion == 0);
-        bool cut = (st.motion == 1 || st.motion == 2 || st.motion == 3);
+        bool cut = (st.motion == 1 || st.motion == 2 || st.motion == 3 || sync);
 
         if (cut && st.feed_mode == 95 && st.rpm <= 0)
             errors.push_back("G95 cutting move requires positive spindle rpm");
-        if (cut && st.feed_mode == 95 &&
+        if (cut && !sync && st.feed_mode == 95 &&
             (st.feed < 0.001 - 1e-9 || st.feed > 2.0 + 1e-9))
             errors.push_back("G95 cutting feed outside [0.001, 2.0] mm/rev");
         const Tool* active_tool = job.tools.find(st.tool);

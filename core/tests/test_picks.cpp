@@ -1647,3 +1647,54 @@ TEST_CASE("edge polylines: a line is two points, a circle a closed loop on its r
     CHECK(lines == 1);
     CHECK(circles == 2);
 }
+
+TEST_CASE("doc_query: a written owner_feature narrows to that feature's faces") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "BoredTube").at("doc_id");
+    auto add = [&](double radius, const char* mode) {
+        const json params{{"radius", radius}, {"height", 30.0}, {"at", {0, 0, 0}},
+                          {"centered", false}, {"mode", mode}};
+        const json feature{{"type", "cylinder"}, {"params", params}};
+        doc_apply_ops(id, -1, json::array({{{"op", "add_feature"}, {"feature", feature}}}),
+                      false);
+    };
+    add(20.0, "new");
+    add(12.0, "cut");
+    const json all = doc_query(id, {{"of", "face"}});
+    const json walls = doc_query(id, {{"of", "face"}, {"surf", "cylinder"}});
+    REQUIRE(walls.at("matches").size() == 2);
+    std::string bore_owner;
+    for (const json& m : walls.at("matches"))
+        if (m.at("radius").get<double>() < 15.0) bore_owner = m.value("owner_feature", "");
+    REQUIRE_FALSE(bore_owner.empty());
+
+    // The cut made only the bore: the owner filter must not fall back to every face.
+    const json owned = doc_query(id, {{"of", "face"}, {"owner_feature", bore_owner}});
+    REQUIRE(owned.at("matches").size() == 1);
+    CHECK(owned.at("matches").at(0).at("radius").get<double>() == doctest::Approx(12.0));
+    CHECK(owned.at("matches").size() < all.at("matches").size());
+    // Positional predicates act inside the owned set: the extreme face of the cut's own
+    // faces is still the bore, never the tube's top annulus.
+    const json top = doc_query(id, {{"of", "face"}, {"owner_feature", bore_owner},
+                                    {"side", "top"}});
+    REQUIRE(top.at("matches").size() == 1);
+    CHECK(top.at("matches").at(0).at("radius").get<double>() == doctest::Approx(12.0));
+    // A feature that owns nothing, or a bad value, is refused rather than ignored.
+    CHECK_THROWS_AS(doc_query(id, {{"of", "face"}, {"owner_feature", "f99"}}), OpError);
+    CHECK_THROWS_AS(doc_query(id, {{"of", "face"}, {"owner_feature", 3}}), OpError);
+    CHECK_THROWS_AS(doc_query(id, {{"of", "face"}, {"owner_feature", bore_owner},
+                                   {"within", json::array()}}),
+                    OpError);
+    // A readback (it names its element by sid / centroid) keeps owner_feature as description.
+    const json echoed = walls.at("matches").at(0);
+    CHECK_NOTHROW(doc_query(id, echoed));
+    doc_close(id);
+}
+
+TEST_CASE("geom query: a written owner_feature outside doc_query is refused") {
+    using namespace chudware::doc;
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    const QueryPicks qp = resolve_geom_query(box, json{{"of", "face"}, {"owner_feature", "f1"}});
+    CHECK(qp.faces.empty());
+    CHECK(qp.error.find("owner_feature") != std::string::npos);
+}

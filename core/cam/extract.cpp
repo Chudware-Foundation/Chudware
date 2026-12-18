@@ -36,6 +36,7 @@
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 
+#include "cam/turn/plan.h"
 #include "doc/formats.h"
 
 namespace chudware {
@@ -495,9 +496,11 @@ json holes_json(const std::vector<TopoDS_Shape>& shapes, double zmax) {
 }
 
 // +X turning silhouette from a Y=0 section (radius vs axial Z)
-json profile_json(const std::vector<TopoDS_Shape>& shapes, double defl) {
+// The part's XZ section (x >= 0 half), chained into its outside profile from the free end
+// to the chuck-side corner, plus the bore when there is one. Points are [z, radius].
+json profile_json(const std::vector<TopoDS_Shape>& shapes, double defl, json* bore) {
     gp_Pln plane(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0));  // plane normal +Y -> the XZ plane
-    std::vector<std::array<double, 2>> pts;  // (z, x)
+    std::vector<std::vector<std::array<double, 2>>> edges;  // (x, z) polylines
     for (auto& s : shapes) {
         BRepAlgoAPI_Section sec(s, plane, Standard_False);
         sec.Approximation(Standard_True);
@@ -505,14 +508,19 @@ json profile_json(const std::vector<TopoDS_Shape>& shapes, double defl) {
         if (!sec.IsDone()) continue;
         TopExp_Explorer ex(sec.Shape(), TopAbs_EDGE);
         for (; ex.More(); ex.Next()) {
-            auto ep = edge_points(TopoDS::Edge(ex.Current()), defl);
-            for (auto& p : ep) if (p[0] >= -1e-6) pts.push_back({p[2], std::fabs(p[0])});  // x>=0 half
+            std::vector<std::array<double, 2>> poly;
+            for (auto& p : edge_points(TopoDS::Edge(ex.Current()), defl)) poly.push_back({p[0], p[2]});
+            if (poly.size() > 1) edges.push_back(std::move(poly));
         }
     }
-    std::sort(pts.begin(), pts.end(), [](auto& a, auto& b) { return a[0] < b[0]; });
-    json prof = json::array();
-    for (auto& p : pts) prof.push_back(json::array({p[0], p[1]}));
-    return prof;
+    const turn::TurnedProfiles tp = turn::turned_profiles(edges, std::max(1e-3, defl * 0.1));
+    auto to_json = [](const std::vector<turn::ZR>& pts) {
+        json a = json::array();
+        for (const auto& p : pts) a.push_back(json::array({p.z, p.r}));
+        return a;
+    };
+    *bore = to_json(tp.id);
+    return to_json(tp.od);
 }
 
 }  // namespace
@@ -568,7 +576,9 @@ json cam_extract(const json& params) {
             json h = holes_json(L.shapes, zmax);
             out["points"] = h["points"]; out["holes"] = h["holes"];
         } else if (kind == "profile") {
-            out["profile"] = profile_json(L.shapes, defl);
+            json bore;
+            out["profile"] = profile_json(L.shapes, defl, &bore);
+            if (!bore.empty()) out["bore_profile"] = bore;
         } else {  // "all"
             add_stock();
             out["mesh"] = mesh_json(L.shapes, defl);

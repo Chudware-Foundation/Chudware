@@ -319,6 +319,11 @@
     "right": "read",
     "scope": "workspace"
   },
+  "cam_bend_plan": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "cam_close": {
     "cell": "allow",
     "right": "write",
@@ -354,12 +359,57 @@
     "right": "write",
     "scope": "workspace"
   },
+  "cam_library_apply": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_delete": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_export": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_get": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "cam_library_import": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_list": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "cam_library_save": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_search": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "cam_machines": {
     "cell": "allow",
     "right": "read",
     "scope": "workspace"
   },
   "cam_materials": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "cam_nest": {
     "cell": "allow",
     "right": "read",
     "scope": "workspace"
@@ -410,6 +460,16 @@
     "scope": "workspace"
   },
   "cam_setup_sheet": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_sheet_metal_flat": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_sheet_setup": {
     "cell": "allow",
     "right": "write",
     "scope": "workspace"

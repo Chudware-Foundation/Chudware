@@ -2229,7 +2229,7 @@ static bool cmdFlatDxf(AppState &st, const std::string &cmd) {
 
 // Wave-5-fill / F4: File > Export <fmt> — export the ACTIVE part/assembly's
 // bodies to a format export_file accepts ("step"|"iges"|"brep"|"sat"|"stl"|"obj"|
-// "ply"|"3mf"|"gltf"|"glb"|"dxf"|"dwg"; the registry is core/doc/formats.cpp
+// "ply"|"3mf"|"gltf"|"glb"|"dxf"|"dwg"|"nx"; the registry is core/doc/formats.cpp
 // format_registry(), reported by the doc_formats RPC). Picks a path (native
 // Save-As, or a cwd fallback when dialogs are disabled) then calls export_file
 // via DocMirror. Mirrors exportFlatDxf's shape. Called only from the GL-thread
@@ -2279,6 +2279,9 @@ static void exportFile3d(AppState &st, const std::string &fmt) {
   } else if (fmt == "scad") {
     ext = "scad";
     filter = "OpenSCAD (*.scad)\0*.scad\0All files (*.*)\0*.*\0";
+  } else if (fmt == "nx") {
+    ext = "prt";
+    filter = "Siemens NX part (*.prt)\0*.prt\0All files (*.*)\0*.*\0";
   }
 
   // Suggested base name from the doc title (alnum/_/-, spaces -> _).
@@ -2379,7 +2382,7 @@ static bool dropPathHasKnownExt(const std::string &path) {
          ext == ".mkv" || ext == ".avi" ||
          ext == ".sab" || ext == ".sldprt" ||
          ext == ".sldasm" || ext == ".x_t" ||
-         ext == ".x_b" || // experimental (SW COM)
+         ext == ".x_b" || ext == ".prt" || // proprietary lanes (sldprt_native.h)
          ext == ".ecad+" || ext == ".ecad" || ext == ".kicad_sch" ||
          ext == ".kicad_pcb" || ext == ".kicad_pro";
 }

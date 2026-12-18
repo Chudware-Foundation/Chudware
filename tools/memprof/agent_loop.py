@@ -8,7 +8,9 @@ every document it opened. Process memory is sampled after each iteration, once b
 engine tasks have drained. A leak shows as resident memory that keeps climbing instead of
 reaching a plateau after the first iterations.
 
-The engine is always private (CHUDWARE_ENGINE_DAEMON=0); the shared hostd is never used.
+The engine runs in-process by default. --hostd uses a private daemon and samples its
+resident memory. An unavailable or restarted daemon invalidates the growth estimate
+and fails the audit.
 
 Usage:
   CHUDWARE_LIBCHUDWARE=/abs/libchudware.so python tools/memprof/agent_loop.py --iterations 8
@@ -17,8 +19,9 @@ Usage:
 
 Output: one line per iteration (resident and, on glibc, resident after malloc_trim), then a
 summary with the growth per iteration over the second half of the run. --json writes the
-samples and per-step failures. --max-growth-mib makes the run fail when the per-iteration
-growth over the second half exceeds the limit (for CI and regression checks).
+samples and per-step failures. A failed operation or a background task that fails to drain
+makes the run exit nonzero after writing the report. --max-growth-mib also fails the run
+when growth per iteration over the second half exceeds the limit.
 """
 from __future__ import annotations
 
@@ -88,19 +91,22 @@ def _rss_bytes() -> int:
     return int(psutil.Process().memory_info().rss)
 
 
-def _hostd_process():
-    """The private hostd this run started (matched by its instance key), or None."""
+def _hostd_sample() -> tuple[tuple[int, str], int]:
+    """Read RSS for the private daemon without starting a replacement or scanning processes."""
     import psutil  # noqa: PLC0415
 
-    key = os.environ.get("CHUDWARE_INSTANCE_KEY")
-    for proc in psutil.process_iter(["name"]):
-        try:
-            if "chudware-hostd" in (proc.info["name"] or "") and \
-                    proc.environ().get("CHUDWARE_INSTANCE_KEY") == key:
-                return proc
-        except (psutil.Error, OSError):
-            continue
-    return None
+    from services.mcp.daemon_bridge import DaemonClient  # noqa: PLC0415
+
+    probe = DaemonClient()
+    try:
+        probe.connect(spawn=False)
+        pid = probe.server_info["daemon_pid"]
+        start_id = probe.server_info["daemon_start_id"]
+        if not pid or not start_id:
+            raise RuntimeError("private daemon did not report its identity")
+        return (pid, start_id), psutil.Process(pid).memory_info().rss
+    finally:
+        probe.close()
 
 
 def _trimmed_rss_bytes() -> int | None:
@@ -200,6 +206,7 @@ class Session:
             if activity(ctypes.byref(counts)) == 0 and counts[0] == 0:
                 return
             time.sleep(0.2)
+        self._fail("drain", f"engine did not become idle within {timeout_s:g} seconds")
 
 
 # ---------------------------------------------------------------------- part templates
@@ -428,6 +435,7 @@ def main(argv=None) -> int:
     session = Session(workdir)
 
     samples = []
+    daemon_id = None
     python_baseline = None
     if args.tracemalloc:
         import tracemalloc  # noqa: PLC0415
@@ -444,8 +452,14 @@ def main(argv=None) -> int:
         gc.collect()
         if args.hostd:
             time.sleep(2.0)  # no activity census over IPC; let deferred work settle
-            daemon = _hostd_process()
-            rss = daemon.memory_info().rss if daemon else 0
+            try:
+                current_id, rss = _hostd_sample()
+                if daemon_id is not None and current_id != daemon_id:
+                    raise RuntimeError("private daemon restarted during the audit")
+                daemon_id = current_id
+            except Exception as exc:  # noqa: BLE001 - preserve the report and stop the private daemon
+                session._fail("hostd_sample", str(exc)[:300])
+                rss = None
             trimmed = None
         else:
             rss = _rss_bytes()
@@ -460,8 +474,11 @@ def main(argv=None) -> int:
               f"{session.steps:5d}  {sample['failures']:8d}", flush=True)
 
     series = [s["rss_trimmed"] if s["rss_trimmed"] is not None else s["rss"] for s in samples]
-    growth = _growth_per_iteration(series)
-    print(f"growth per iteration (second half): {growth / 1048576.0:.2f} MiB")
+    growth = _growth_per_iteration(series) if None not in series else None
+    if growth is None:
+        print("growth per iteration unavailable due to missing daemon samples")
+    else:
+        print(f"growth per iteration (second half): {growth / 1048576.0:.2f} MiB")
     distinct = {}
     for failure in session.failures:
         distinct.setdefault((failure["step"], failure["detail"][:120]), 0)
@@ -487,10 +504,11 @@ def main(argv=None) -> int:
         subprocess.run([args.hostd, "--stop"], check=False, timeout=60)
     if not args.workdir:
         shutil.rmtree(workdir, ignore_errors=True)
-    if args.max_growth_mib is not None and growth > args.max_growth_mib * 1048576.0:
+    if (growth is not None and args.max_growth_mib is not None
+            and growth > args.max_growth_mib * 1048576.0):
         print(f"FAIL: growth exceeds {args.max_growth_mib} MiB per iteration")
         return 1
-    return 0
+    return 1 if session.failures else 0
 
 
 if __name__ == "__main__":

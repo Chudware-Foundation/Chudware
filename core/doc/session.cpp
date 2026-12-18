@@ -16963,13 +16963,55 @@ static TopoDS_Shape whole_doc_shape(Session& s) {
     return comp;
 }
 
-json doc_query(const std::string& doc_id, const json& query) {
+json doc_query(const std::string& doc_id, const json& query_in) {
     DocLock lk;
     Session& s = require_session(doc_id);
-    const std::vector<std::string> unknown = chudware::doc::unknown_query_keys(query);
+    const std::vector<std::string> unknown = chudware::doc::unknown_query_keys(query_in);
     if (!unknown.empty())
         throw OpError("invalid_op",
                       chudware::doc::unknown_query_keys_error("doc_query", unknown));
+    json query = query_in;
+    // A WRITTEN query (no sid / centroid naming one element) that carries owner_feature
+    // means "the faces/edges that feature made": the same element set query_geometry(owner=…)
+    // sends as `within`. A readback echoes owner_feature as description beside its sid and
+    // keeps it that way. Before this, a written owner_feature narrowed nothing, so an FEA
+    // pressure load on {"of":"face","owner_feature":"f3"} landed on EVERY face of the part.
+    if (query.is_object() && query.contains("owner_feature") &&
+        !query["owner_feature"].is_null() && !query.contains("sid") &&
+        !query.contains("centroid")) {
+        if (!query["owner_feature"].is_string())
+            throw OpError("invalid_op", "owner_feature must be a feature id string such as "
+                                        "\"f3\"", {{"reason", "bad owner_feature"}});
+        if (query.contains("within"))
+            throw OpError("invalid_op", "pass owner_feature or within, not both",
+                          {{"reason", "bad owner_feature"}});
+        if (s.is_assembly())
+            throw OpError("invalid_op",
+                          "owner_feature filtering is for part documents; an assembly's "
+                          "elements are addressed per component",
+                          {{"reason", "bad owner_feature"}});
+        const std::string fid = query["owner_feature"].get<std::string>();
+        const json& owner_map = ensure_compiled(s).owner_map;
+        if (!owner_map.is_object() || !owner_map.contains(fid)) {
+            std::string known;
+            if (owner_map.is_object())
+                for (auto it = owner_map.begin(); it != owner_map.end(); ++it)
+                    known += (known.empty() ? "" : ", ") + it.key();
+            throw OpError("invalid_op",
+                          "owner_feature '" + fid + "' owns no faces or edges in this "
+                          "document" + (known.empty() ? std::string() : " (features that do: " +
+                                                                            known + ")"),
+                          {{"reason", "bad owner_feature"}});
+        }
+        std::string of = query.value("of", std::string("face"));
+        std::transform(of.begin(), of.end(), of.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const json& owned = owner_map[fid];
+        const char* slot = of == "edge" ? "edges" : "faces";
+        query["within"] = owned.contains(slot) && owned[slot].is_array() ? owned[slot]
+                                                                         : json::array();
+        query.erase("owner_feature");
+    }
     // Default: query the WHOLE document — every body of a multi-body/assembly doc (see
     // whole_doc_shape). An optional 1-based "body_id" in the query dict still selects a
     // SPECIFIC surviving solid — the same per-body selection eval_measure/eval_mass/
@@ -18261,6 +18303,76 @@ void doc_flat_export_snapshot(const std::string& doc_id, TopoDS_Shape& shape, js
             return;
         }
     }
+}
+
+json doc_sheet_metal_flat_snapshot(const std::string& doc_id, TopoDS_Shape& shape,
+                                   json& metadata) {
+    DocLock lk;
+    Session& s = require_session(doc_id);
+    shape.Nullify();
+    metadata = nullptr;
+    if (s.is_assembly())
+        throw OpError("invalid_op", "cam_sheet_metal_flat requires a sheet-metal part",
+                      {{"doc_id", doc_id}});
+    auto body_of = [](const CompileResult& r, const std::string& fid) -> std::size_t {
+        for (std::size_t i = 0; i < r.bodies_info.size() && i < r.shapes.size(); ++i)
+            if (r.bodies_info[i].name == fid) return i;
+        return r.shapes.empty() ? std::string::npos : r.shapes.size() - 1;
+    };
+    // Take the developed blank of flat-pattern feature `fid` out of a compile.
+    auto take = [&](const CompileResult& r, const std::string& fid, bool automatic) -> json {
+        for (const auto& st : r.statuses) {
+            if (st.id != fid) continue;
+            if (!st.ok)
+                throw OpError("invalid_op",
+                              "cam_sheet_metal_flat: " + (st.error.empty()
+                                  ? std::string("the part could not be flattened") : st.error),
+                              {{"doc_id", doc_id}, {"reason", "flatten_failed"}});
+            auto found = r.sheet_metal_flat.find(fid);
+            const std::size_t body = body_of(r, fid);
+            if (found == r.sheet_metal_flat.end() || !found->contains("bends") ||
+                body == std::string::npos)
+                break;
+            shape = r.shapes[body];
+            metadata = *found;
+            return {{"auto_flattened", automatic},
+                    {"feature_id", automatic ? json(nullptr) : json(fid)},
+                    {"material", doc_body_material_key(s.doc, static_cast<uint32_t>(body + 1))}};
+        }
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part could not be flattened",
+                      {{"doc_id", doc_id}, {"reason", "flatten_failed"}});
+    };
+    const CompileResult& r = ensure_compiled_full(s);
+    if (!r.ok)
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part does not rebuild",
+                      {{"doc_id", doc_id}});
+    // The most recent flat pattern of the current history. A restored cache from before
+    // the bend data existed is rebuilt (without its cache) rather than trusted.
+    for (auto it = r.statuses.rbegin(); it != r.statuses.rend(); ++it) {
+        if (!it->ok || it->rolled_back || it->type != "sm_flat_pattern") continue;
+        auto found = r.sheet_metal_flat.find(it->id);
+        if (found != r.sheet_metal_flat.end() && found->contains("bends"))
+            return take(r, it->id, false);
+        return take(compile_document(s.doc, env_from_doc(s.doc), nullptr, s.display_quality),
+                    it->id, false);
+    }
+    // Otherwise develop the folded part without touching it: compile a copy of the
+    // history with a flat pattern after the last active feature.
+    static const char* kFlatId = "__cam_sheet_flat";
+    json doc = s.doc;
+    json& features = doc["features"];
+    if (!features.is_array())
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part has no features",
+                      {{"doc_id", doc_id}});
+    std::size_t at = features.size();
+    if (doc.contains("rollback_after") && doc["rollback_after"].is_string()) {
+        const std::size_t bar = history_position(doc, doc["rollback_after"].get<std::string>());
+        if (bar != std::string::npos) at = bar + 1;
+    }
+    features.insert(features.begin() + static_cast<std::ptrdiff_t>(at),
+                    json{{"id", kFlatId}, {"type", "sm_flat_pattern"}});
+    return take(compile_document(doc, env_from_doc(doc), nullptr, s.display_quality),
+                kFlatId, true);
 }
 
 // ----------------------------------------------------------------- Evaluate suite
@@ -24654,7 +24766,9 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
     // the same solids (count, validity, volume) back, so a writer defect fails here rather
     // than in the recipient's AutoCAD. A DWG's solids are re-read natively; a 2D-only DWG
     // needs LibreDWG dwg2dxf, without which the check is reported as skipped.
-    if (acis_fmt) {
+    // Solid round-trip: ACIS formats re-read natively; an NX part NX itself wrote is re-read with
+    // the native NX reader, which checks NX's own file rather than the STEP it was given.
+    if (acis_fmt || fmt == "nx") {
         auto solid_stats = [](const TopoDS_Shape& shape, std::size_t* n, std::size_t* valid,
                               double* volume) {
             for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
@@ -24681,6 +24795,12 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                 for (const auto& nb : import_bodies(out, fmt))
                     if (!nb.second.IsNull()) solid_stats(nb.second, &got, &got_valid, &got_volume);
             } catch (const std::exception& e) {
+                if (fmt == "nx") {
+                    // NX wrote the part; only Chudware's reader of it is missing or failed.
+                    meta["validated"] = false;
+                    meta["validation_skipped"] = std::string("re-reading the NX part: ") + e.what();
+                    return meta;
+                }
                 throw OpError("export_failed",
                               "export_file: " + out + " failed ACIS round-trip validation: " +
                                   e.what(),
@@ -24698,7 +24818,9 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                                   std::to_string(got) + "/" + std::to_string(want) + " solids (" +
                                   std::to_string(got_valid) + " valid, volume " +
                                   std::to_string(got_volume) + " vs " + std::to_string(want_volume) +
-                                  " mm^3) — the ACIS data is malformed",
+                                  " mm^3) — " +
+                                  (fmt == "nx" ? std::string("NX did not keep every solid")
+                                               : std::string("the ACIS data is malformed")),
                               {{"path", out}, {"format", fmt}});
         }
         return meta;
@@ -24991,14 +25113,15 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         return resp;
     }
 
-    // SolidWorks / Parasolid: the most exact lane that works here (sldprt_native.h) — the
-    // part's own Parasolid body read natively, SolidWorks COM -> STEP, or the saved display
-    // tessellation (modern SLDPRT/SLDASM only).
+    // SolidWorks / Parasolid / NX: the most exact lane that works here (sldprt_native.h) — the
+    // part's own Parasolid body read natively, SolidWorks COM or NX -> STEP, or the saved
+    // display tessellation (modern SLDPRT/SLDASM only).
     std::string import_path_ = path;
     bool solidworks_tessellation = false;
     std::optional<SolidWorksSource> sw_source;
-    if (f == "sldprt" || f == "sldasm" || f == "x_t" || f == "x_b") {
-        sw_source = resolve_solidworks_source(path, f);
+    const bool nx_source = f == "nx";
+    if (f == "sldprt" || f == "sldasm" || f == "x_t" || f == "x_b" || f == "nx") {
+        sw_source = f == "nx" ? resolve_nx_source(path) : resolve_solidworks_source(path, f);
         import_path_ = sw_source->path;
         f = sw_source->format;
         solidworks_tessellation = sw_source->fidelity == "saved_display_tessellation";
@@ -25097,7 +25220,10 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         for (const std::string& n : sw_source->notes) import_warnings.push_back(n);
         resp["import_fidelity"] = sw_source->fidelity;
         resp["feature_resolved"] = false;
-        if (!sw_source->provenance.empty()) resp["solidworks_source"] = sw_source->provenance;
+        if (!sw_source->provenance.empty())
+            resp[nx_source ? "nx_source" : "solidworks_source"] = sw_source->provenance;
+        if (nx_source && f == "nx_assembly")
+            resp["component_names"] = params.value("embedded_body_names", json::array());
     }
     if (!import_warnings.empty()) resp["warnings"] = import_warnings;
     if (solidworks_tessellation) {
@@ -25200,8 +25326,9 @@ json doc_vendor_part_insert(const std::string& into, const std::string& supplier
     // Same SolidWorks / Parasolid lane order as doc_import_file (sldprt_native.h).
     std::string import_path_ = cad_path;
     bool solidworks_tessellation = false;
-    if (fmt == "sldprt" || fmt == "sldasm" || fmt == "x_t" || fmt == "x_b") {
-        const SolidWorksSource sw = resolve_solidworks_source(cad_path, fmt);
+    if (fmt == "sldprt" || fmt == "sldasm" || fmt == "x_t" || fmt == "x_b" || fmt == "nx") {
+        const SolidWorksSource sw =
+            fmt == "nx" ? resolve_nx_source(cad_path) : resolve_solidworks_source(cad_path, fmt);
         import_path_ = sw.path;
         fmt = sw.format;
         solidworks_tessellation = sw.fidelity == "saved_display_tessellation";

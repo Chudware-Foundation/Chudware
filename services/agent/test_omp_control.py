@@ -786,6 +786,64 @@ def test_worker_control_info_is_registered_and_served_over_stdio(
     assert frames[1] == {"id": 2, "ok": True, "result": {"bye": True}}
 
 
+_IDLE_WORKER_IMPORT = r"""
+import os, sys, threading, time
+from services import worker_main
+
+requests = worker_main._request_stream()
+assert "numpy" not in sys.modules
+
+
+def load():
+    time.sleep(0.5)  # the main thread is waiting for a request by now
+    import numpy
+    print("loaded", flush=True)
+
+
+threading.Thread(target=load, daemon=True).start()
+for line in requests:
+    print("request " + line.strip(), flush=True)
+print("closed, standard input at end: %r" % (os.read(0, 1) == b""), flush=True)
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a pending pipe read holds other threads on Windows only")
+def test_background_imports_run_while_the_worker_waits_for_a_request():
+    """The start-up prompt warm stood still on Windows until the first request arrived."""
+    pytest.importorskip("numpy")
+    worker = subprocess.Popen(
+        [sys.executable, "-c", _IDLE_WORKER_IMPORT], cwd=Path(__file__).resolve().parents[2],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    lines: list[str] = []
+    seen = threading.Condition()
+
+    def read() -> None:
+        for line in worker.stdout:
+            with seen:
+                lines.append(line.strip())
+                seen.notify_all()
+
+    def wait_for(count: int) -> list[str]:
+        with seen:
+            seen.wait_for(lambda: len(lines) >= count, timeout=60)
+            return list(lines)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        assert wait_for(1) == ["loaded"], "the import waited for a request"
+        worker.stdin.write("ping\n")
+        worker.stdin.flush()
+        assert wait_for(2)[1] == "request ping"
+        worker.stdin.close()
+        assert wait_for(3)[2] == "closed, standard input at end: True"
+        assert worker.wait(timeout=30) == 0
+    finally:
+        worker.kill()
+        worker.wait(timeout=30)
+        reader.join(timeout=30)
+
+
 @pytest.mark.parametrize("max_connections", [1, 4])
 def test_slow_drip_has_absolute_request_deadline(runtime_dir, max_connections):
     calls = []

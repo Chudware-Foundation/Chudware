@@ -28,6 +28,8 @@ Exit code: 0 = clean, 1 = disallowed imports found, 2 = invocation error. Stdlib
 from __future__ import annotations
 
 import ast
+from collections import deque
+from collections.abc import Iterator
 import os
 import sys
 
@@ -84,6 +86,18 @@ def _allowed(target: str, entries: list[str]) -> bool:
     return False
 
 
+def _import_statements(tree: ast.AST) -> Iterator[ast.Import | ast.ImportFrom]:
+    # An import is a statement. Descend through every statement container (including
+    # exception handlers and match cases), but an expression cannot contain one.
+    pending = deque([tree])
+    while pending:
+        node = pending.popleft()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+        elif not isinstance(node, ast.expr):
+            pending.extend(ast.iter_child_nodes(node))
+
+
 def oracle_targets(tree: ast.AST) -> list[tuple[int, str]]:
     """(lineno, canonical target module) for every engine/engine_oracle import in *tree*.
 
@@ -93,7 +107,7 @@ def oracle_targets(tree: ast.AST) -> list[tuple[int, str]]:
     yields ``engine.paths``; a bare ``import engine`` yields ``engine``.
     """
     out: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _import_statements(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name in ORACLE_ROOTS or alias.name.startswith(ORACLE_ROOTS[0] + ".") \
@@ -147,6 +161,7 @@ def main() -> int:
                 violations.append(f"{rel}: {exc.lineno}: SyntaxError: {exc.msg}")
                 continue
             hits = oracle_targets(tree)
+            del tree  # Release this file before parsing the next one.
             # A line passes if ANY of its candidate targets is allowlisted (from-imports
             # yield the module plus each from-name as candidates).
             by_line: dict[int, list[str]] = {}

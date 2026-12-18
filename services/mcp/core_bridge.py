@@ -633,7 +633,7 @@ _HOSTD_READ_EXACT = frozenset({
     "config_list", "sim_study_list", "weld_cut_list", "sketch_health",
     "sketch3d_health", "sketch_probe", "drawing_get", "drawing_bom",
     "drawing_model_items", "drawing_render_png", "cam_describe", "cam_tree",
-    "cam_extract", "ecad_describe", "ecad_tree", "ecad_kicad_status",
+    "cam_extract", "cam_bend_plan", "ecad_describe", "ecad_tree", "ecad_kicad_status",
     "ecad_kicad_check", "ecad_footprints", "ecad_kicad_libraries", "ecad_symbols",
     "piping_route", "piping_edit", "piping_fitting_k",
     "harness_route", "harness_path_check",
@@ -892,8 +892,9 @@ def call(method: str, params: Optional[dict] = None) -> dict:
     if method in ("doc_close", "doc_discard") and doc_id and not result.get("detached"):
         with _INTERNAL_DOCS_LOCK:
             _INTERNAL_DOCS.discard((owner, str(doc_id)))
-        from .cad_common import forget_touched_doc
+        from .cad_common import close_asm_query_docs, forget_touched_doc
         forget_touched_doc(str(doc_id))
+        close_asm_query_docs(str(doc_id))
     if method == "doc_save" and doc_id and not args.get("preserve_path"):
         from .cad_common import note_document_saved
         note_document_saved(str(doc_id), result)

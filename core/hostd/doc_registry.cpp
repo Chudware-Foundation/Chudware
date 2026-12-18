@@ -46,7 +46,7 @@ static bool isDocumentReadOnlyMethod(const std::string& m) {
         "asm_world_bodies", "asm_source_status", "config_list", "sim_study_list", "weld_cut_list",
         "sketch_health", "sketch3d_health", "sketch_probe",
         "drawing_get", "drawing_bom", "drawing_model_items", "drawing_render_png",
-        "cam_describe", "cam_tree", "cam_extract", "ecad_describe", "ecad_tree",
+        "cam_describe", "cam_tree", "cam_extract", "cam_bend_plan", "ecad_describe", "ecad_tree",
         "ecad_kicad_status", "ecad_kicad_check", "ecad_footprints", "ecad_kicad_libraries", "ecad_symbols",
         // Piping RPCs return networks/K without editing the CAD doc; piping_route
         // also reads world body boxes as obstacles. Persistence uses sim_study_*.
@@ -113,6 +113,7 @@ bool DocRegistry::isReadOnlyMethod(const std::string& m) {
         "sketch_health", "sketch3d_health", "sketch_probe",
         "drawing_get", "drawing_bom", "drawing_model_items", "drawing_list_sheets",
         "drawing_render_png", "cam_describe", "cam_tree", "cam_extract", "cam_extract_from_doc",
+        "cam_bend_plan",
         "ecad_describe", "ecad_tree", "ecad_resolve_pick", "ecad_dfm",
         "ecad_kicad_status", "ecad_kicad_check", "ecad_footprints", "ecad_kicad_libraries", "ecad_symbols",
         "eval_assembly_dof",

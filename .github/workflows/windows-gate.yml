@@ -53,9 +53,16 @@ jobs:
           # chudware_version.h is generated from `git describe --tags`.
           fetch-depth: 0
 
+      - name: Configure the core
+        uses: ./.github/actions/windows-core-build
+
+      # Build every target for the full CTest run. Ninja reports independent
+      # compiler failures in one run and still exits unsuccessfully.
       - name: Build the core
         id: core
-        uses: ./.github/actions/windows-core-build
+        run: |
+          cmake --build --preset windows-occt -- -k 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Configure and build host GUI (pinned CEF SDK)
         id: host
@@ -129,7 +136,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Build the core
+      # test_lite builds the selected CTest targets and the Python runtime.
+      - name: Configure the core
         uses: ./.github/actions/windows-core-build
 
       # Use the same file-level scheduling as the Linux gate. Bound both CTest

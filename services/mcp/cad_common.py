@@ -1431,7 +1431,7 @@ def _sanitize_output_path(path: str) -> str:
 
 
 _FORMAT_ALIASES = {"stp": "step", "igs": "iges", "brp": "brep", "stepplus": "step+",
-                   "stp+": "step+", "native": "step+", "drawplus": "draw+"}
+                   "stp+": "step+", "native": "step+", "drawplus": "draw+", "prt": "nx"}
 
 
 def resolve_export_format(fmt: Optional[str], path: Optional[str], formats, default: str) -> str:
@@ -2568,6 +2568,28 @@ def note_drawing_file_written(doc_id: str) -> None:
         record = _TOUCHED_DOCS.get(_touch_scope(), {}).get(doc_id)
         if record is not None:
             record["wrote_drawing_file"] = True
+
+
+# Detached mate readers live only as long as their assembly. Engine document ids
+# can be reused after a daemon restart and are local to the current workspace.
+_ASM_QUERY_LOCK = threading.RLock()
+_ASM_QUERY_DOCS: dict[tuple, dict[str, tuple[str, tuple]]] = {}
+
+
+def _asm_query_key(asm_doc: str) -> tuple:
+    return owner_key(), cb._engine_start_id(), asm_doc
+
+
+def close_asm_query_docs(asm_doc: str) -> None:
+    with _ASM_QUERY_LOCK:
+        if not _ASM_QUERY_DOCS:
+            return
+        readers = _ASM_QUERY_DOCS.pop(_asm_query_key(asm_doc), {})
+    # Closing each reader re-enters document cleanup. Drain all of them even
+    # if one close fails, after releasing the lease lock.
+    with contextlib.ExitStack() as stack:
+        for doc_id, _stamp in readers.values():
+            stack.callback(cb.call, "doc_close", {"doc_id": doc_id})
 
 
 def forget_touched_doc(doc_id: str, run_id=None) -> None:
@@ -8568,7 +8590,7 @@ GEOM_QUERY_VOCAB_HELP = (
     'straight/round/circular/elliptical), parallel/perpendicular ("x"/"y"/"z"), '
     'normal [x,y,z] (faces facing that way), radius (mm), '
     'pick (largest/smallest/longest/shortest/inner/outer), near [x,y,z], '
-    "count, index"
+    "count, index, owner_feature (a feature id such as \"f3\": only the faces/edges it made)"
 )
 
 

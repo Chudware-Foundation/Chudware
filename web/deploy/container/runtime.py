@@ -193,6 +193,7 @@ def clean_environment(source):
         "CHUDWARE_AGENT_PROMPTS_DIR": "/opt/chudware/agent/prompts",
         "CHUDWARE_MATERIALS_REGISTRY": "/opt/chudware/core/data/materials/registry.json",
         "CHUDWARE_MACHINES_REGISTRY": "/opt/chudware/services/research/data/machines.json",
+        "CHUDWARE_BUNDLED_CAM_LIBRARY": "/opt/chudware/core/data/cam/library.json",
         "CHUDWARE_WORKER_PYTHON": "/opt/chudware/venv/bin/python3",
         "CHUDWARE_WEB_CELL_BACKEND": "container", "CHUDWARE_WEB_HOME": "/data",
         "CHUDWARE_WORKSPACE_ROOT": "/work", "CHUDWARE_WEB_APP": "/opt/chudware/app",

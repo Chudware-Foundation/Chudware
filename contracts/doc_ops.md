@@ -1272,3 +1272,20 @@ explodes like any other.
 
 Steps on the same component now accumulate (their offsets add) instead of the last one
 winning. `asm_delete_component` drops the deleted component's steps.
+
+## 43. `owner_feature` in a written query (append-only, 2026-12-18)
+
+A geometry query written as conditions (it has no `sid` or `centroid` naming one element)
+may carry `owner_feature: "<feature id>"`. `doc_query` resolves it to that feature's own
+faces or edges from the owner map, exactly the set `query_geometry(owner=…)` sends as
+`within`, and the other predicates then act inside that set. Before this change the key was
+tolerated as readback and narrowed nothing, so `{"of":"face","owner_feature":"f3"}` used
+as an FEA load or fixture selected every face of the part.
+
+- A feature id that owns no element, a non-string value, `owner_feature` together with
+  `within`, or `owner_feature` on an assembly document is refused (`invalid_op`).
+- A readback (a match handed back with its `sid` / `centroid`) still carries
+  `owner_feature` as description and resolves by its element as before.
+- Outside `doc_query` (a feature parameter's face or edge slot), a written query with
+  `owner_feature` is refused with a message naming the alternatives, since resolving it
+  needs the document.

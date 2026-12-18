@@ -91,6 +91,12 @@ count for `gate.sh`, matching the existing pytest worker count. The gate
 still runs one suite at a time. CTest can overlap independent tests within
 each suite and respects `RUN_SERIAL`.
 
+The native Windows job builds all core targets for the full CTest run.
+The suites job configures the same preset and lets `test_lite.py` build the
+selected `tests-<suite>` targets, engine DLL, hostd and shape build worker.
+It runs the same CTest labels and Python files without rebuilding unrelated
+test executables from the native job.
+
 Both Windows core CTest runs allow two tests at a time. CTest still runs
 `RUN_SERIAL` tests alone. The suites job also installs the same pytest-xdist
 and execnet versions as Linux. `test_lite.py` uses the two-worker limit for
@@ -103,7 +109,9 @@ The core and host CMake projects compile through ccache whenever it is
 installed (`core/cmake/Ccache.cmake`); MSVC targets use `/Z7`, not `/Zi`, so
 their objects are cacheable. `linux-gate.yml` restores the newest
 `linux-gate-ccache-*` entry (ccache plus Emscripten's `EM_CACHE`) before the
-gate and saves a new one after it, even when it failed.
+gate. Only `master` saves a new archive, including after a failed gate.
+Pull requests reuse the shared cache and recompile their own changes on
+subsequent pushes. This leaves more space for both platforms' shared caches.
 
 Both Windows build jobs restore `windows-gate-ccache-*` through
 `.github/actions/windows-core-build`. Only the native `windows` job on
