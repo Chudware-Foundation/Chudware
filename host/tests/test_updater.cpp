@@ -12,6 +12,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 using chudware::update::Manifest;
 using chudware::update::State;
@@ -391,6 +395,74 @@ void windowsRollbackTests(const fs::path& root) {
     require(readFile(install / "unowned.txt") == "leave me",
             "Windows rollback must never alter unowned files");
 }
+
+#ifdef CHUDWARE_DEVELOPER_BUILD
+// Antivirus opens a finished download to scan it and holds it without delete
+// sharing. Staging used to fail its rename at once and then throw from the
+// cleanup delete, which ended the app from the update thread.
+HANDLE holdAsScanner(const fs::path& path) {
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(handle != INVALID_HANDLE_VALUE, "could not hold the test download open");
+    return handle;
+}
+
+void heldDownloadTests(const fs::path& root) {
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const fs::path running = root / "running-app";
+    writeFile(running, "RUNNING APP MUST STAY UNTOUCHED\n");
+    std::string error;
+
+    // Held for a moment: staging waits for the scan and then succeeds.
+    {
+        Updater updater;
+        updater.configure("1.0.0", root / "brief-data", running);
+        const fs::path download = root / "brief.download";
+        writeFile(download, "signed artifact bytes\n");
+        const HANDLE scanner = holdAsScanner(download);
+        std::thread release([scanner] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            CloseHandle(scanner);
+        });
+        const bool staged = updater.verifyAndStageDownloaded(validDomainManifest(), download, &error);
+        release.join();
+        require(staged, "a download another process holds briefly must still stage");
+        require(fs::is_regular_file(root / "brief-data/updates/staged.json"),
+                "a briefly held download must leave staged metadata");
+        require(!fs::exists(download), "a staged download must have moved into the update folder");
+    }
+
+    // Held until the updater is told to stop: staging reports the failure and
+    // returns. Neither the rename nor the cleanup delete may throw.
+    {
+        Updater updater;
+        updater.configure("1.0.0", root / "held-data", running);
+        const fs::path download = root / "held.download";
+        writeFile(download, "signed artifact bytes\n");
+        const HANDLE scanner = holdAsScanner(download);
+        std::thread stop([&updater] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            updater.stop();
+        });
+        bool staged = true;
+        bool threw = false;
+        try {
+            staged = updater.verifyAndStageDownloaded(validDomainManifest(), download, &error);
+        } catch (...) {
+            threw = true;
+        }
+        stop.join();
+        CloseHandle(scanner);
+        require(!threw, "a held download must not throw out of staging");
+        require(!staged, "a download held until stop must not be reported as staged");
+        require(error.find("could not atomically stage verified update") != std::string::npos,
+                "a held download must report the staging failure");
+        require(!fs::exists(root / "held-data/updates/staged.json"),
+                "a held download must leave no staged metadata");
+    }
+}
+#endif
 #endif
 
 void servedSecurityTest(const std::string& kind, const std::string& url,
@@ -635,6 +707,10 @@ int main(int argc, char** argv) {
 #endif
 #if defined(_WIN32)
         windowsRollbackTests(fs::temp_directory_path() / "chudware-updater-test");
+#ifdef CHUDWARE_DEVELOPER_BUILD
+        if (argc == 1)
+            heldDownloadTests(fs::temp_directory_path() / "chudware-updater-held-test");
+#endif
 #endif
     std::cout << "versions: semver+prerelease+beta-order=ok\n";
     std::cout << "manifest-url: github-release-asset per platform/arch, env override=ok\n";
