@@ -61,6 +61,34 @@ int main() {
     expectHit(hwnd, "restored caption", 200, 20, HTCAPTION);
     expectHit(hwnd, "restored content", 200, 200, HTCLIENT);
 
+    // A native move/size loop runs inside the event pump and ends only when the user lets go.
+    // pumpEvents() has to keep returning meanwhile, or the frame loop stops for the whole drag.
+    const auto sizing = [] {
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        return GetGUIThreadInfo(GetCurrentThreadId(), &info) && (info.flags & GUI_INMOVESIZE);
+    };
+    PostMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE, 0);  // keyboard sizing: needs no mouse input
+    int framesWhileSizing = 0;
+    bool sized = false;
+    for (const ULONGLONG giveUp = GetTickCount64() + 5000; GetTickCount64() < giveUp;) {
+        chrome::pumpEvents(0.0);
+        if (sizing()) {
+            sized = true;
+            if (++framesWhileSizing == 5) SendMessageW(hwnd, WM_CANCELMODE, 0, 0);  // "let go"
+        } else if (sized) {
+            break;
+        }
+    }
+    if (!sized) {
+        // Windows starts the loop only on an interactive desktop; a service session has none.
+        std::printf("note: no size loop on this desktop, frames during it not checked\n");
+    } else if (framesWhileSizing < 5 || sizing()) {
+        std::printf("FAIL size loop: frames while sizing %d, still sizing %d\n",
+                    framesWhileSizing, sizing());
+        ++g_failures;
+    }
+
     // Maximize without showing: the style makes the window report itself maximized, and the
     // rectangle overhangs the work area by the frame, as Windows places a maximized window.
     const UINT dpi = GetDpiForWindow(hwnd);
