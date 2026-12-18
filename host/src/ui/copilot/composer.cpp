@@ -26,6 +26,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>                        // std::exchange: one-shot model-picker request
+#include "core/background_read.h"    // the settings file is read off this thread
 #include "core/jobs.h"
 #include "engine_backend.h"          // engine::daemonMode: role poll waits for bootstrap
 
@@ -2889,27 +2890,47 @@ static CtxMeterText contextMeterText(const AppState& st) {
     return {"ctx " + num + "/" + fmtTokens(win.tokens), true};
 }
 
-// Where automatic compaction starts for the meter's model, in tokens (0 = not drawable): the
-// Settings -> AI -> Compaction threshold resolved as the worker resolves it for OMP. The config is
-// re-read at most once a second; the composer draws every frame.
-static int64_t contextMeterCompactionPoint(const AppState& st, int window) {
-    static ui::compaction::Config cfg;
-    static bool off = false;
-    static double nextRead = -1.0;
-    const double now = ImGui::GetTime();
-    if (now >= nextRead) {
-        nextRead = now + 1.0;
-        cfg = {};
-        off = false;
-        try {
-            const nlohmann::json j = readConfigJson();
-            const auto agent = j.value("agent", nlohmann::json::object());
-            if (agent.is_object() && agent.contains("compaction"))
-                cfg = ui::compaction::parseConfig(agent["compaction"]);
-            off = agent.is_object() && agent.contains("compaction_strategy") &&
-                  agent["compaction_strategy"] == "off";
-        } catch (...) {}
+// What the settings file says about automatic compaction. Another process may rewrite the file,
+// so it is read again once a second: on a background thread (core/background_read.h), because the
+// composer draws every frame and a read on this thread froze the window for as long as the disk
+// took (220 and 410 ms measured on a busy machine).
+struct CompactionSetting {
+    ui::compaction::Config cfg;
+    bool off = false;
+    bool operator==(const CompactionSetting& other) const {
+        return off == other.off && cfg.thresholdTokens == other.cfg.thresholdTokens &&
+               cfg.overrides == other.cfg.overrides;
     }
+};
+static CompactionSetting readCompactionSetting() {
+    CompactionSetting setting;
+    try {
+        const nlohmann::json j = readConfigJson();
+        const auto agent = j.value("agent", nlohmann::json::object());
+        if (agent.is_object() && agent.contains("compaction"))
+            setting.cfg = ui::compaction::parseConfig(agent["compaction"]);
+        setting.off = agent.is_object() && agent.contains("compaction_strategy") &&
+                      agent["compaction_strategy"] == "off";
+    } catch (...) {}
+    return setting;
+}
+
+// Where automatic compaction starts for the meter's model, in tokens (0 = not drawable): the
+// Settings -> AI -> Compaction threshold resolved as the worker resolves it for OMP.
+static int64_t contextMeterCompactionPoint(const AppState& st, int window) {
+    static core::BackgroundRead<CompactionSetting> saved(readCompactionSetting,
+                                                         std::chrono::seconds(1),
+                                                         ui::anim::wakeLoop);
+    // A change made in this window is read at once, not at the next period.
+    static unsigned readAtWrite = configWriteGeneration();
+    if (const unsigned writes = configWriteGeneration(); writes != readAtWrite) {
+        readAtWrite = writes;
+        saved.refresh();
+    }
+    const std::shared_ptr<const CompactionSetting> setting = saved.get();
+    static const ui::compaction::Config defaults;
+    const ui::compaction::Config& cfg = setting ? setting->cfg : defaults;
+    const bool off = setting && setting->off;
     if (off || window <= 0) return 0;
     // The meter's model: an explicit pick, else the fixed chat assignment the chip shows, else
     // the model the last run reported (its id alone; the Anthropic default keys on "claude").
