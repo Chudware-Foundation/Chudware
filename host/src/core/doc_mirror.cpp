@@ -775,6 +775,67 @@ OpsResponse DocMirror::redo(WorkerClient& w, uint64_t sketchSession) {
     return r;
 }
 
+void DocMirror::historyAsync(AsyncRpc& rpc, bool redo, ApplyAsyncDone done) {
+    if (docId_.empty()) {
+        OpsResponse early;
+        early.error_code = "no_doc";
+        early.error_message = "no document open";
+        if (done) done(early, true);
+        return;
+    }
+    const std::string docId = docId_;
+    const int baseRev = revision_;
+    const auto pendingObserver = pendingOpsObserver_;
+    if (pendingObserver) pendingObserver(docId, true);
+    rpc.call(redo ? "doc_redo" : "doc_undo", {{"doc_id", docId}},
+        [this, docId, baseRev, pendingObserver, done = std::move(done)](const RpcResult& rr) {
+            struct SettlePending {
+                PendingOpsObserver observer;
+                const std::string& id;
+                ~SettlePending() { if (observer) observer(id, false); }
+            } settle{pendingObserver, docId};
+            OpsResponse r;
+            const bool owned = docId_ == docId;
+            if (!rr.ok) {
+                r.error_code = "transport";
+                r.error_message = rr.err;
+                // The step may have landed; a mirror that moved on is told to look.
+                if (!owned && supersededOpsObserver_) supersededOpsObserver_(docId, baseRev);
+                if (done) done(r, owned);
+                return;
+            }
+            if (rr.result.contains("code")) {
+                r = parseOpsError(rr.result);
+                if (done) done(r, owned);
+                return;
+            }
+            r = parseOpsResponse(rr.result);
+            if (!r.ok) {
+                if (done) done(r, owned);
+                return;
+            }
+            // Each accepted step is a new engine revision and replies arrive in request order,
+            // so a queued second step lands on the first one's revision, not on baseRev. Only a
+            // reply older than what the mirror already holds was overtaken.
+            if (!owned || r.revision < revision_) {
+                if (r.revision > baseRev && humanMutationObserver_)
+                    humanMutationObserver_(docId, r.revision);
+                if (supersededOpsObserver_) supersededOpsObserver_(docId, baseRev);
+                if (done) done(r, false);
+                return;
+            }
+            storeSolidPresence(rr.result, true);
+            revision_ = r.revision;
+            if (!r.tree.is_null()) storeTree(r.tree);
+            if (!r.feature_status.is_null()) storeFeatureStatus(r.feature_status);
+            storeResponseDatums(rr.result);
+            storeOwnerMap(r.owner_map);
+            if (acceptedOpsObserver_) acceptedOpsObserver_(r, r.revision != baseRev);
+            notify();
+            if (done) done(r, true);
+        });
+}
+
 // Instant3D push-pull (doc_push_pull). See the header for the live-drag envelope. -------------
 PushPullResult DocMirror::ingestPushPullResponse(const nlohmann::json& res) {
     PushPullResult r;
