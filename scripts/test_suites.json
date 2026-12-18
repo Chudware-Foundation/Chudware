@@ -286,6 +286,7 @@
       "test_worker_long_run"
     ],
     "gui": [
+      "test_background_read",
       "test_clipboard_image",
       "test_command_capability",
       "test_idle_wait",
