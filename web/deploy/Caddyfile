@@ -15,6 +15,9 @@
 	basic_auth {
 		{$CHUDWARE_AUTH_USER} {$CHUDWARE_AUTH_HASH}
 	}
+	# The password travels with every request: once a browser has seen this site over
+	# TLS it must never fall back to plain HTTP for it.
+	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy chudware:8300 {
 		# Authentication belongs at this proxy. Never send its password-bearing
 		# headers to the gateway or the credential-isolated engine/worker tree.
