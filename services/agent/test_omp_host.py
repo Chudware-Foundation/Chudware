@@ -2760,6 +2760,12 @@ def test_service_process_needs_no_signed_in_model_and_loads_no_user_tooling(monk
         args = service["extra_args"]
         assert "--no-lsp" in args
         assert args[args.index("--only-mcp") + 1] == "chudware-no-mcp-servers"
+        # The selected model is never asked anything: every call on this process is a
+        # catalog, sign-in or settings read.
+        host.transient_call("get_available_models")
+        host.auth_call("auth_states", {"providers": ["anthropic"]})
+        assert len(factory.clients) == 1 and factory.clients[0].model_prompt_count == 0
+        assert "prompt" not in call_names(factory.clients[0])
         # Project memory runs a model of the user's choosing: it keeps omp's own default.
         memory = host._make_client({"workspace_dir": str(tmp_path)}, no_session=True)
         try:
