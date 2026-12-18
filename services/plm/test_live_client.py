@@ -269,7 +269,8 @@ def test_manager_lifecycle_and_local_doc_application(monkeypatch) -> None:
     assert not manager.running
 
 
-def test_worker_and_mcp_parameter_plumbing_is_exact(monkeypatch) -> None:
+def test_worker_and_mcp_parameter_plumbing_is_exact(monkeypatch, tmp_path) -> None:
+    project = str(tmp_path)  # absolute on every platform; "/project" is not on Windows
     recorded = []
     class FakeManager:
         def __getattr__(self, name):
@@ -278,10 +279,10 @@ def test_worker_and_mcp_parameter_plumbing_is_exact(monkeypatch) -> None:
                 return {"ok": True, "method": name}
             return call
     monkeypatch.setattr(live_client, "get_live_manager", lambda: FakeManager())
-    params = {"path": "/project", "remote_id": "live", "item_id": ITEM_ID,
+    params = {"path": project, "remote_id": "live", "item_id": ITEM_ID,
               "participant": PARTICIPANT, "token": "secret", "local_doc_id": "doc-1"}
     assert worker_rpc.WORKER_METHODS["plm_live_join"](params, lambda *_: None)["ok"]
-    assert recorded.pop(0) == ("join", ("/project", "live", ITEM_ID, PARTICIPANT),
+    assert recorded.pop(0) == ("join", (project, "live", ITEM_ID, PARTICIPANT),
                                {"token": "secret", "local_doc_id": "doc-1"})
     from services.mcp.plm_tools import register_plm_tools
     captured = {}
@@ -291,10 +292,10 @@ def test_worker_and_mcp_parameter_plumbing_is_exact(monkeypatch) -> None:
             return decorate
     register_plm_tools(Capture())
     result = json.loads(captured["plm_live_propose"](
-        path="/project", remote_id="live", item_id=ITEM_ID,
+        path=project, remote_id="live", item_id=ITEM_ID,
         participant=PARTICIPANT, ops=[{"op": "x"}], client_op_id="op-1"))
     assert result == {"ok": True, "method": "propose"}
-    assert recorded.pop(0) == ("propose", ("/project", "live", ITEM_ID,
+    assert recorded.pop(0) == ("propose", (project, "live", ITEM_ID,
                                            PARTICIPANT, [{"op": "x"}], "op-1"), {})
 
 

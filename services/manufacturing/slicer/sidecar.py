@@ -24,6 +24,7 @@ from typing import Any, Mapping
 
 from services import child_memory
 
+from ..nofollow import open_nofollow
 from .contract import (
     Artifact,
     ContractValidationError,
@@ -84,7 +85,7 @@ def _absolute_without_symlinks(path: str | Path, *, label: str) -> Path:
 
 def _hash_file(path: Path, *, limit: int, label: str) -> str:
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        fd = open_nofollow(path)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise _SecurePathError(f"{label}_symlink", f"{label} may not use symlinks") from None
@@ -183,7 +184,7 @@ def _atomic_write(path: Path, payload: bytes) -> None:
 def _read_limited(path: Path, *, limit: int, label: str) -> bytes:
     try:
         _absolute_without_symlinks(path, label=label)
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        fd = open_nofollow(path)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise _SecurePathError(f"{label}_symlink", f"{label} may not use symlinks") from None
@@ -209,7 +210,7 @@ def _read_limited(path: Path, *, limit: int, label: str) -> bytes:
 def _stage_binary(resolved: ResolvedBinary, work_dir: Path) -> ResolvedBinary:
     suffix = ".py" if resolved.path.suffix == ".py" else ""
     staged = work_dir / f"slicer-bin{suffix}"
-    source_fd = os.open(resolved.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    source_fd = open_nofollow(resolved.path)
     descriptor, temporary_name = tempfile.mkstemp(prefix=".slicer-bin.", dir=work_dir)
     temporary = Path(temporary_name)
     digest = hashlib.sha256()

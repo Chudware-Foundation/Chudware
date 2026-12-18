@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 import xml.etree.ElementTree as ET
 
+from ..nofollow import open_nofollow
 from .model import JointLimit, RobotChain, RobotJoint, SrdfModel
 
 MAX_XML_BYTES = 4 * 1024 * 1024
@@ -61,7 +62,7 @@ def _bounded_xml_text(source: str | Path, *, root_dir: str | Path | None) -> str
     if isinstance(source, Path) or (isinstance(source, str) and "<" not in source):
         path = _safe_xml_path(source, root_dir=root_dir)
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+            fd = open_nofollow(path)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise RobotXmlRefusal("robot_xml_symlink", "robot XML input may not use symlinks") from None
