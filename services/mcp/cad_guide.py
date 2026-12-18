@@ -1068,6 +1068,9 @@ On a complex/imported part, do NOT page through query_geometry's whole face list
                          6 blade faces collapsed to one line), the bores/holes and flat faces by
                          side, and a revision-scoped `sid` for every addressable face/edge.
                          Token cost scales with DISTINCT roles, not the raw face count.
+                         Its digest holds the counts, bbox and symmetry; detail=True adds the
+                         structured lists (feature_groups, instances with every sid, bores,
+                         planar_caps) for code that walks them.
   describe_sketch(id)    a sketch's plane placement, entity roster (line/circle/arc + dims),
                          constraint roster with driving-dimension values, closed-region count/
                          area, and the DOF (fully/under/over-defined) verdict — the sketch

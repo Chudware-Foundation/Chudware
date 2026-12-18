@@ -215,6 +215,17 @@ export default function (pi) {
           preserved: JSON.stringify({ ...output, tools: [input.tools[0], output.tools[1]] }) === before,
           description: output.tools[0].description });
       }
+      // OMP's own clear_thinking edit gains the server-side tool-result clearing.
+      const contextHook = [];
+      for (const edits of [[{ type: "clear_thinking_20251015", keep: "all" }],
+                           [{ type: "clear_thinking_20251015", keep: "all" }, { type: "compact_20260112" }],
+                           [{ type: "compact_20260112" }]]) {
+        const input = { system: ["system"], messages: [], context_management: { edits } };
+        const before = JSON.stringify(input);
+        const output = await root.extensionRunner.emitBeforeProviderRequest(input, prefixModel);
+        contextHook.push({ originalUnchanged: JSON.stringify(input) === before,
+          edits: output?.context_management?.edits ?? null });
+      }
       const delta = (before, after) => {
         const oldLines = JSON.parse(before.prompt).flatMap(block => block.split("\n"));
         const newLines = JSON.parse(after.prompt).flatMap(block => block.split("\n"));
@@ -545,7 +556,7 @@ export default function (pi) {
         histories.get(session).includes("opaque-fixture-signature") &&
         history(session) === histories.get(session));
       await Bun.write(report, JSON.stringify({ result, activation, concurrentEnable, lazyDevices, unchanged, replacements, separateChanges, disableFromBase,
-        authorization, directDisable, deadlines, deadlineSchemaStable, cancelled, historyUnchanged, providerHook, lostMounts,
+        authorization, directDisable, deadlines, deadlineSchemaStable, cancelled, historyUnchanged, providerHook, contextHook, lostMounts,
         replacementState, pinnedState, childCacheCreated, childCacheInitialized, childCacheBaseline }));
     } catch (error) {
       await Bun.write(report, JSON.stringify({ error: String(error) }));
@@ -767,6 +778,18 @@ def _assert_activation_preserves_prefix(output):
         assert item["docsVisible"] and item["executable"], json.dumps(item)
         assert item["runBlocked"] and not item["heredocBlocked"] and not item["unrelatedBlocked"]
         assert "enabling omp_inactive_probe in this same turn" in item["runReason"]
+    clearing = {"type": "clear_tool_uses_20250919",
+                "trigger": {"type": "input_tokens", "value": 100000},
+                "keep": {"type": "tool_uses", "value": 12},
+                "clear_at_least": {"type": "input_tokens", "value": 25000},
+                "exclude_tools": ["cad_guide", "cad_skill", "todo"]}
+    thinking = {"type": "clear_thinking_20251015", "keep": {"type": "thinking_turns", "value": 1}}
+    context_hook = output["report"]["contextHook"]
+    assert all(item["originalUnchanged"] for item in context_hook)
+    assert context_hook[0]["edits"] == [thinking, clearing]
+    assert context_hook[1]["edits"] == [thinking, clearing, {"type": "compact_20260112"}]
+    # Without OMP's clear_thinking edit (and so its beta header) the request is left alone.
+    assert context_hook[2]["edits"] == [{"type": "compact_20260112"}]
     assert [item["name"] for item in output["report"]["providerHook"]] == ["eval", "_eval"]
     for item in output["report"]["providerHook"]:
         assert item["originalUnchanged"] and item["preserved"]

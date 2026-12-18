@@ -65,7 +65,30 @@ def _doc_location(path: Any, project: str) -> str:
     return "project" if inside else "outside_project"
 
 
-def _turn_snapshot(ts: str) -> dict:
+#: Document-row fields every compact listing keeps.
+_ROW_KEEP = ("doc_id", "name", "kind", "feature_count", "dirty", "path", "location", "revision")
+#: Kept only when they say something (true or nonzero).
+_ROW_FLAGS = ("empty", "component_count", "human_dirty", "other_writer", "presented",
+              "native_source_edited", "mesh_reference_count")
+
+
+def compact_doc_row(row: Any) -> Any:
+    """One open document as an agent needs it to choose a doc_id.
+
+    The engine's row also carries save/metadata revisions, file stamps, writer
+    bookkeeping and presentation order, about 70% of a listing the agent re-reads
+    many times per chat. ``detail=True`` on the listing tools returns full rows.
+    """
+    if not isinstance(row, dict):
+        return row
+    out = {k: row[k] for k in _ROW_KEEP if k in row}
+    out.update({k: row[k] for k in _ROW_FLAGS if row.get(k)})
+    if not row.get("path") and row.get("native_source_path"):
+        out["native_source_path"] = row["native_source_path"]
+    return out
+
+
+def _turn_snapshot(ts: str, detail: bool = True) -> dict:
     """The real workspace of a turn that has no multi-doc session.
 
     GUI chat turns and plain MCP clients never register a WorkspaceSession: only
@@ -103,7 +126,8 @@ def _turn_snapshot(ts: str) -> dict:
     docs = []
     for row in listed.get("docs") or []:
         if isinstance(row, dict) and row.get("doc_id"):
-            docs.append({**row, "location": _doc_location(row.get("path"), project)})
+            full = {**row, "location": _doc_location(row.get("path"), project)}
+            docs.append(full if detail else compact_doc_row(full))
     out.update(ok=True, docs=docs)
     out["note"] = (
         "No multi-doc workspace session is registered. docs lists every document "
@@ -119,8 +143,12 @@ def register_workspace_tools(mcp) -> None:
 
     @mcp.tool()
     @model_selectors("run_id")
-    def workspace_status(run_id: str = "") -> dict:
+    def workspace_status(run_id: str = "", detail: bool = False) -> dict:
         """Return the project directory, open documents and workspace status.
+
+        Turn documents list doc_id, name, kind, feature_count, dirty, path,
+        location and revision (plus flags that are set); detail=True returns
+        the engine's full rows (save revisions, file stamps, writers).
 
         Omit run_id for the turn snapshot, or the session snapshot when exactly
         one multi-doc session is registered. Select a registered session by
@@ -134,7 +162,7 @@ def register_workspace_tools(mcp) -> None:
         rid = (run_id or "").strip()
         if not rid:
             if not reg:
-                return _turn_snapshot(ws._now())
+                return _turn_snapshot(ws._now(), detail=bool(detail))
             if len(reg) > 1:
                 known = sorted(reg.keys())
                 return {
