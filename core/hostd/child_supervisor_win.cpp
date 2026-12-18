@@ -408,7 +408,10 @@ void ChildSupervisor::doSpawn(SpawnReq& req) {
     struct SpawnGuard {
         HANDLE job = nullptr, process = nullptr, thread = nullptr, input = INVALID_HANDLE_VALUE;
         FILE* log = nullptr;
+        std::vector<unsigned char> attributeStorage;  // outlives the delete below
+        LPPROC_THREAD_ATTRIBUTE_LIST attributes = nullptr;
         ~SpawnGuard() {
+            if (attributes) DeleteProcThreadAttributeList(attributes);
             if (process) {
                 TerminateProcess(process, 1);
                 WaitForSingleObject(process, INFINITE);
@@ -447,6 +450,11 @@ void ChildSupervisor::doSpawn(SpawnReq& req) {
     HANDLE hNul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                               &sa, OPEN_EXISTING, 0, nullptr);
     guard.input = hNul;
+    if (hNul == INVALID_HANDLE_VALUE) {
+        isError = true;
+        result = json{{"code", "spawn_failed"}, {"message", lastErr("opening NUL")}};
+        return;
+    }
     guard.log = logPath.empty() ? nullptr : chudware_ipc::privateFile(logPath, true, true);
     HANDLE hLog = guard.log ? reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(guard.log))) :
                              INVALID_HANDLE_VALUE;
@@ -457,18 +465,40 @@ void ChildSupervisor::doSpawn(SpawnReq& req) {
         return;
     }
 
-    STARTUPINFOW si{};
-    si.cb = sizeof si;
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = hNul;
-    si.hStdOutput = hLog;
-    si.hStdError = hLog;
+    // Pass on these handles only. The daemon's other threads open inheritable ones (every
+    // CRT file, for one), and an agent lives long enough to keep such a file undeletable
+    // or a pipe from ever reporting end of file.
+    HANDLE inherited[] = {hNul, hLog};
+    const size_t inheritedCount = hLog == INVALID_HANDLE_VALUE ? 1 : 2;
+    SIZE_T attributeSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeSize);
+    guard.attributeStorage.resize(attributeSize);
+    const auto attributeList =
+        reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(guard.attributeStorage.data());
+    if (InitializeProcThreadAttributeList(attributeList, 1, 0, &attributeSize))
+        guard.attributes = attributeList;
+    if (!guard.attributes ||
+        !UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                   inheritedCount * sizeof(HANDLE), nullptr, nullptr)) {
+        isError = true;
+        result = json{{"code", "spawn_failed"}, {"message", lastErr("restricting child handles")}};
+        return;
+    }
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof si;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = hNul;
+    si.StartupInfo.hStdOutput = hLog;
+    si.StartupInfo.hStdError = hLog;
+    si.lpAttributeList = attributeList;
     PROCESS_INFORMATION pi{};
     const DWORD flags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP |
-                        CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+                        CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
+                        EXTENDED_STARTUPINFO_PRESENT;
     BOOL ok = CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr,
                              /*inherit handles*/ TRUE, flags,
-                             (LPVOID)envBlock.c_str(), nullptr, &si, &pi);
+                             (LPVOID)envBlock.c_str(), nullptr, &si.StartupInfo, &pi);
     guard.process = pi.hProcess;
     guard.thread = pi.hThread;
     const std::string createErr = ok ? "" : lastErr("CreateProcessW");
