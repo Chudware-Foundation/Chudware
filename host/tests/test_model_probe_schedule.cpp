@@ -42,7 +42,7 @@ void testCadence() {
     // One hour of an idle window.
     check(requestsIn(3600, Outcome::Listed, false) == 6, "a cloud provider is asked six times an hour");
     const int local = requestsIn(3600, Outcome::Listed, true);
-    check(local >= 550 && local <= 720, "a server on this machine is asked about every 5 s");
+    check(local >= 55 && local <= 65, "a server on this machine that answers is asked once a minute");
     check(requestsIn(3600, Outcome::Failed, false) == 60, "a failing provider is asked once a minute");
     check(requestsIn(3600, Outcome::Failed, true) == 60, "a missing local server is asked once a minute");
 }
@@ -106,6 +106,50 @@ void testFailureAndBusyLane() {
     check(!schedule.failed, "a listed answer clears the failure");
 }
 
+void testLocalServer() {
+    ModelProbeSchedule schedule;
+    schedule.sent(0.0, kWire, kLocal, "");
+    schedule.answered(0.2, Outcome::Listed, true);
+    check(!schedule.due(5.0, kWire, kLocal, "") && schedule.due(5.3, kWire, kLocal, ""),
+          "a local server's first answer is checked again after 5 s");
+    schedule.sent(5.3, kWire, kLocal, "");
+    schedule.answered(5.5, Outcome::Listed, true);
+    check(!schedule.due(65.0, kWire, kLocal, "") && schedule.due(65.6, kWire, kLocal, ""),
+          "a local server that keeps answering is asked once a minute");
+
+    schedule.sent(65.6, kWire, kLocal, "");
+    schedule.answered(65.7, Outcome::LaneBusy, true);
+    schedule.sent(70.8, kWire, kLocal, "");
+    schedule.answered(71.0, Outcome::Listed, true);
+    check(!schedule.due(130.0, kWire, kLocal, "") && schedule.due(131.1, kWire, kLocal, ""),
+          "a busy lane does not start the fast checks over");
+
+    schedule.sent(131.1, kWire, kLocal, "");
+    schedule.answered(131.2, Outcome::Failed, true);
+    check(!schedule.due(190.0, kWire, kLocal, "") && schedule.due(191.3, kWire, kLocal, ""),
+          "a local server that stopped is asked again after a minute");
+    schedule.sent(191.3, kWire, kLocal, "");
+    schedule.answered(191.5, Outcome::Listed, true);
+    check(schedule.due(196.6, kWire, kLocal, ""),
+          "a local server that came back is checked again after 5 s");
+
+    // The next request goes to another port: that server has not answered yet.
+    const char* otherLocal = "http://127.0.0.1:8080/v1";
+    schedule.sent(196.6, kWire, kLocal, "");
+    schedule.answered(196.8, Outcome::Listed, true);
+    schedule.sent(202.0, kWire, otherLocal, "");
+    schedule.answered(202.1, Outcome::Listed, true);
+    check(schedule.due(207.2, kWire, otherLocal, ""), "a new local endpoint is checked after 5 s");
+
+    schedule.sent(207.2, kWire, otherLocal, "");
+    schedule.answered(207.3, Outcome::Listed, true);
+    schedule.forget();
+    schedule.sent(208.0, kWire, otherLocal, "");
+    schedule.answered(208.1, Outcome::Listed, true);
+    check(schedule.due(213.2, kWire, otherLocal, ""),
+          "a refresh the user asked for starts the fast checks over");
+}
+
 void testForgetAndAdopt() {
     ModelProbeSchedule schedule;
     schedule.sent(0.0, kWire, kCloud, "key");
@@ -123,6 +167,26 @@ void testForgetAndAdopt() {
     check(other.sameRequest(kWire, kLocal, ""), "an adopted answer keeps its request");
     check(!other.due(12.0, kWire, kLocal, "") && other.due(15.3, kWire, kLocal, ""),
           "an adopted answer keeps its interval");
+
+    // Two slots on one local server: the second takes the first's answers, so the server is
+    // asked once per interval, and the adopted slot backs off as the first one does.
+    ModelProbeSchedule first, second;
+    int sent = 0;
+    double answerAt = -1.0;
+    for (double now = 0.0; now < 600.0; now += 1.0) {
+        if (first.inFlight && now >= answerAt) first.answered(answerAt, Outcome::Listed, true);
+        if (first.due(now, kWire, kLocal, "")) {
+            first.sent(now, kWire, kLocal, "");
+            answerAt = now + 0.2;
+            ++sent;
+        }
+        if (second.due(now, kWire, kLocal, "") && first.current(now) &&
+            first.sameRequest(kWire, kLocal, "") && second.answeredAt() != first.answeredAt())
+            second.adopt(first);
+    }
+    check(sent >= 10 && sent <= 12, "one local server is asked about once a minute");
+    check(!second.due(second.answeredAt() + 59.0, kWire, kLocal, ""),
+          "an adopted local answer keeps the once-a-minute interval");
 }
 
 }  // namespace
@@ -132,6 +196,7 @@ int main() {
     testFirstRequest();
     testEditedRequest();
     testFailureAndBusyLane();
+    testLocalServer();
     testForgetAndAdopt();
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);

@@ -395,13 +395,45 @@ static void copyStr(char* dst, size_t cap, const std::string& v) {
 static const char* kGlassGroupKey[] = {"global", "feature_manager", "copilot", "hud"};
 
 namespace {
+// Set by writeConfigJson once it is done with the file: the next read must not trust its cache.
+std::atomic<bool> g_configFileWritten{true};
+
 // Settings pages read this every frame and decrypting costs a system call per credential, so
-// an unchanged file returns the last result. Native callers hold ConfigWriter's mutex.
+// the last result is reused. Opening and reading the whole file on the GUI thread every poll
+// was itself the cost on Windows, so the file is only looked at once a second: a stat of its
+// last-write time and size, and a read only when either moved. Our own writes skip the wait;
+// another process's edit shows within a second. Native callers hold ConfigWriter's mutex.
 nlohmann::json readConfigFile() {
+    struct Stamp {
+        std::filesystem::file_time_type time{};
+        std::uintmax_t size = 0;
+        bool exists = false;
+        bool operator==(const Stamp& o) const {
+            return exists == o.exists && time == o.time && size == o.size;
+        }
+    };
     static std::string lastText;
     static nlohmann::json last;
+    static Stamp lastStamp;
+    static std::chrono::steady_clock::time_point checkedAt{};
+    static bool cached = false;
+    const std::string path = configPath();
+    const auto now = std::chrono::steady_clock::now();
+    const bool written = g_configFileWritten.exchange(false);
+    if (cached && !written && now - checkedAt < std::chrono::seconds(1)) return last;
+    checkedAt = now;
+    Stamp stamp;
+    {
+        std::error_code timeEc, sizeEc;
+        stamp.time = std::filesystem::last_write_time(path, timeEc);
+        stamp.size = std::filesystem::file_size(path, sizeEc);
+        stamp.exists = !timeEc && !sizeEc;
+    }
+    if (cached && !written && stamp == lastStamp) return last;
+    lastStamp = stamp;
+    cached = true;
     try {
-        std::ifstream in(configPath());
+        std::ifstream in(path);
         if (in) {
             std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             if (text == lastText && last.is_object()) return last;
@@ -414,7 +446,12 @@ nlohmann::json readConfigFile() {
         }
     } catch (...) {
     }
-    return nlohmann::json::object();
+    // A file that exists but could not be read or parsed (locked by a scanner, half written
+    // by another program) is tried again at the next check rather than cached as empty.
+    if (stamp.exists) lastStamp = Stamp{};
+    lastText.clear();
+    last = nlohmann::json::object();
+    return last;
 }
 }  // namespace
 
@@ -874,6 +911,10 @@ std::string takeConfigCorruptionWarning() {
 
 static bool writeConfigJson(const std::function<void(nlohmann::json&)>& patch) {
     const std::string path = configPath();
+    // However this returns, readConfigFile looks at the file again on its next call.
+    struct MarkWritten {
+        ~MarkWritten() { g_configFileWritten.store(true); }
+    } markWritten;
     std::error_code ec;
     std::filesystem::create_directories(appdataAppDir(), ec);
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)

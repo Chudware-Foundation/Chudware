@@ -26,8 +26,8 @@ namespace {
 // old flat 5s cadence the worker was busy-failing ~100% of the time. Two rules keep that bounded
 // now that more than one endpoint is probed:
 //   * cooldowns are PER PROVIDER (ModelProbeSchedule: 60s after a failure; after a success 5s
-//     for a server on this machine and 10 minutes for a cloud provider) — a dead local server
-//     must not suppress the cloud probe, nor an unkeyed cloud provider the local one;
+//     then 60s for a server on this machine and 10 minutes for a cloud provider) — a dead local
+//     server must not suppress the cloud probe, nor an unkeyed cloud provider the local one;
 //   * at most ONE agent_list_models is in flight process-wide, so the worker never queues two
 //     connect-fails back to back. The per-provider cooldowns make the probes alternate rather
 //     than stack: whichever is off cooldown when the slot frees up goes next.
@@ -199,11 +199,16 @@ void refreshModelAvailability(AppState& st, bool force) {
     // cloud provider is active, so its base_url isn't the local one — fall back to the default LM
     // Studio endpoint so local discovery still happens. (A non-default local port is only
     // auto-found while the Local provider is the active one; the default covers the common case.)
+    // A cloud-compat slot pointed at this machine sends its own key, so its probe in (1) is the
+    // same request and the two slots share one probe of the endpoint instead of one each. Any
+    // other provider's key never goes to a local server.
     const bool activeLoopback = ui::baseUrlIsLoopback(s.baseUrl);
+    const char* localKey = !activeLoopback ? ""
+                           : s.provider == ui::PROV_CLOUDCOMPAT ? providerKeyBuf(s, s.provider)
+                                                                : s.apiKey;
     dispatch(ui::PROV_LOCAL,
              activeLoopback ? s.baseUrl : "http://localhost:1234/v1",
-             activeLoopback ? s.apiKey : "",
-             {ui::PROV_LOCAL, ui::PROV_LLAMACPP});
+             localKey, {ui::PROV_LOCAL, ui::PROV_LLAMACPP});
 }
 
 

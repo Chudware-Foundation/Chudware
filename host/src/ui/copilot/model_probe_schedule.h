@@ -5,8 +5,10 @@
 // after it succeeded, for as long as it was open: an idle window with a working cloud provider
 // sent 12 requests a minute to it, each one holding the lane a worker call from the GUI thread
 // may be waiting on. A cloud provider's list changes when the provider ships a model, so it is
-// now asked for every 10 minutes; a server on this machine loads and unloads models, so it
-// keeps the 5 s cadence. GUI thread only.
+// now asked for every 10 minutes. A server on this machine loads and unloads models: its
+// first answer is checked again after 5 s, which catches a server that has just started and
+// is still loading, and from then on it is asked once a minute. A failure, or an edited
+// endpoint, starts that over. GUI thread only.
 #pragma once
 
 #include <algorithm>
@@ -26,13 +28,15 @@ struct ModelProbeSchedule {
     bool failed = false;  // the last answer: drives the picker's "unreachable" state
     std::string wire, baseUrl, apiKey;  // the request last sent
 
-    static double waitSeconds(Outcome outcome, bool loopbackEndpoint) {
+    // `listedBefore`: the answer before this one, to the same request, was Listed too.
+    static double waitSeconds(Outcome outcome, bool loopbackEndpoint, bool listedBefore) {
         switch (outcome) {
         case Outcome::LaneBusy: return 5.0;
         case Outcome::Failed: return 60.0;
         case Outcome::Listed: break;
         }
-        return loopbackEndpoint ? 5.0 : 600.0;
+        if (!loopbackEndpoint) return 600.0;
+        return listedBefore ? 60.0 : 5.0;
     }
 
     bool sameRequest(const char* w, const char* base, const char* key) const {
@@ -54,6 +58,7 @@ struct ModelProbeSchedule {
 
     void sent(double now, const char* w, const char* base, const char* key) {
         inFlight = true;
+        if (!sameRequest(w, base, key)) listed_ = false;  // a new endpoint starts fast again
         wire = w;
         baseUrl = base;
         apiKey = key;
@@ -64,12 +69,14 @@ struct ModelProbeSchedule {
         inFlight = false;
         if (outcome != Outcome::LaneBusy) failed = outcome == Outcome::Failed;
         settledAt_ = now;
-        next_ = now + waitSeconds(outcome, loopbackEndpoint);
+        next_ = now + waitSeconds(outcome, loopbackEndpoint, listed_);
+        if (outcome != Outcome::LaneBusy) listed_ = outcome == Outcome::Listed;
     }
 
     // Takes over another slot's current answer to the same request.
     void adopt(const ModelProbeSchedule& other) {
         failed = other.failed;
+        listed_ = other.listed_;
         wire = other.wire;
         baseUrl = other.baseUrl;
         apiKey = other.apiKey;
@@ -80,10 +87,12 @@ struct ModelProbeSchedule {
     // The next call to due() answers yes: the user asked for a refresh.
     void forget() {
         failed = false;
+        listed_ = false;
         next_ = -1e9;
     }
 
 private:
+    bool listed_ = false;      // the last answer to this request listed models
     double next_ = -1e9;       // earliest time the same request may be sent again
     double settledAt_ = -1e9;  // when the last request was sent or answered
 };
