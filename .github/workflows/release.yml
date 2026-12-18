@@ -365,12 +365,15 @@ jobs:
         run: packaging/linux/smoke_distros.sh "${RUNNER_TEMP}/dist"
 
   # The two Python sidecars are compiled by Nuitka. They need only the source tree,
-  # so each is its own job and its artifact feeds the Windows job.
+  # so on GitHub-hosted runners each is its own job, running beside the Windows job,
+  # which waits for both artifacts once its own build and tests are done. The owner's
+  # build machine is one runner, so there the Windows job compiles them itself.
   # Windows jobs run on the owner's own Windows build machine (yakub-pc), behind the
   # same owner-only runner gate as Linux (docs/reference/CI.md).
   windows-sidecars:
     name: Windows sidecar (${{ matrix.sidecar }})
     needs: plan
+    if: vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store'
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
     # clean machine and the two sidecars compile side by side.
@@ -434,7 +437,7 @@ jobs:
 
   windows:
     name: Windows x86_64
-    needs: [plan, windows-sidecars]
+    needs: plan
     # SignPath signs only what GitHub-hosted runners built, so setting its organization id
     # moves the Windows jobs there. Store builds always run there: the package comes from a
     # clean machine and the two sidecars compile side by side.
@@ -450,6 +453,8 @@ jobs:
       CORE_PRESET: windows-occt
       # The LTO link alone takes most of a hosted runner's six hours.
       WINDOWS_LTO: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && needs.plan.outputs.channel != 'store' && 'ON' || 'OFF' }}
+      # Whether the sidecars compile in their own jobs (the windows-sidecars condition).
+      SIDECAR_JOBS: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' || needs.plan.outputs.channel == 'store' }}
       HOST_BUILD_DIR: host/build-win
       WIX_VERSION: 5.0.2
     defaults:
@@ -622,7 +627,32 @@ jobs:
             --core-dir "build/$env:CORE_PRESET/core" --host-dir $env:HOST_BUILD_DIR `
             --out (Join-Path $env:RUNNER_TEMP 'test-results')
 
+      # The sidecar jobs started with this one and take about as long as the build and
+      # tests above. Stop at once if either failed, since nothing can be packaged then.
+      - name: Wait for the compiled sidecars
+        if: env.SIDECAR_JOBS == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $deadline = (Get-Date).AddHours(5)
+          while ($true) {
+            $states = @()
+            $reply = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs?filter=latest&per_page=100"
+            if ($LASTEXITCODE -eq 0) {
+              $states = @(($reply | ConvertFrom-Json).jobs | Where-Object { $_.name -like 'Windows sidecar (*' } |
+                ForEach-Object { if ($_.conclusion) { $_.conclusion } else { $_.status } })
+            }
+            Write-Host "sidecar jobs: $($states -join ', ')"
+            if ($states.Count -eq 2 -and -not ($states | Where-Object { $_ -ne 'success' })) { break }
+            if ($states | Where-Object { $_ -in 'failure', 'cancelled', 'timed_out', 'skipped' }) {
+              throw "A sidecar compile did not succeed: $($states -join ', ')"
+            }
+            if ((Get-Date) -gt $deadline) { throw 'The sidecar compiles did not finish within five hours' }
+            Start-Sleep -Seconds 30
+          }
+
       - name: Download the compiled sidecars
+        if: env.SIDECAR_JOBS == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: sidecar-windows-*
@@ -635,10 +665,12 @@ jobs:
           $sidecars = Join-Path $env:RUNNER_TEMP 'sidecars'
           $hostBin = "$env:HOST_BUILD_DIR/bin/chudware.exe"
           $hostdBin = "build/$env:CORE_PRESET/bin/chudware-hostd.exe"
+          # Without prebuilt sidecars the script compiles them here, at the release version.
+          $source = @('-Version', $env:RELEASE_VERSION)
+          if ($env:SIDECAR_JOBS -eq 'true') { $source = @('-PrebuiltDir', (Join-Path $env:RUNNER_TEMP 'prebuilt-sidecars')) }
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
             -OutputDir $sidecars -HostBinary $hostBin -HostdBinary $hostdBin `
-            -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" `
-            -PrebuiltDir (Join-Path $env:RUNNER_TEMP 'prebuilt-sidecars')
+            -EngineBinary "build/$env:CORE_PRESET/bin/libchudware.dll" @source
 
       - name: Collect the programs for signing
         # Only Chudware's own. Third-party DLLs ship as their authors built them.

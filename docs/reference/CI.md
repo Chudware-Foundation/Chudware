@@ -213,8 +213,10 @@ and use `macos-arm64`. CI runs native-platform tests on its GitHub Actions runne
 local isolated suite runs use testbox.
 
 The gates build Windows without LTO; only `release.yml` links the Windows engine
-with LTO, on the owner's build machine. `release.yml` compiles the two Windows
-Python sidecars as their own jobs, and the Windows job stages them.
+with LTO, on the owner's build machine. On GitHub-hosted runners
+`release.yml` compiles the two Windows Python sidecars as their own jobs beside the
+Windows job, which waits for them after its build and tests and then stages them; on
+the owner's build machine, a single runner, the Windows job compiles them itself.
 Microsoft Store tags (`v*-store.N`) are the exception: their Windows jobs run on
 `windows-2025` without LTO, and `store-check.yml` then tests the package.
 
