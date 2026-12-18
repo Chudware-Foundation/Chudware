@@ -247,10 +247,12 @@ public:
     // stale_revision auto-resyncs through `w` and fires the stale callback.
     // `previewThrough` (a feature id): the property manager's live preview of that feature asks
     // the engine to rebuild only the history up to it; its final edit omits this and rebuilds all.
+    // `sketchSession` as for applyOps.
     using ApplyAsyncDone = std::function<void(const OpsResponse& r, bool current)>;
     void applyOpsAsync(AsyncRpc& rpc, WorkerClient& w, const nlohmann::json& ops,
                        ApplyAsyncDone done, bool coalesce = false, int timeoutMs = 120000,
-                       const std::string& previewThrough = std::string());
+                       const std::string& previewThrough = std::string(),
+                       uint64_t sketchSession = 0);
 
     // Monotonic counter bumped on every applyOpsAsync submission (and reset()). Callers that
     // need their own generation guard can snapshot this before submit.
