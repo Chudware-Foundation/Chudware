@@ -528,6 +528,9 @@ def commands(selection: Selection) -> list[tuple[str, list[str], str | None]]:
             for other in (*native_by_dir, *selection.runtime_builds))
         label = 'core slim build' if slim else f'{area} build'
         build = ['ninja', '-C', build_dir]
+        if selection.suites and build_dir == 'build/windows-occt':
+            # Report independent compile failures together, as in the full Windows gate.
+            build.extend(['-k', '0'])
         if os.environ.get('CMAKE_BUILD_PARALLEL_LEVEL'):
             build.extend(['-j', os.environ['CMAKE_BUILD_PARALLEL_LEVEL']])
         result.append((label, [*build, *targets], None))
@@ -660,6 +663,9 @@ def run_command(command: list[str], root: Path, environment: dict[str, str], tim
                     except ProcessLookupError:
                         pass
             result = 'BUDGET'
+        # Only failures are printed. Avoid decoding a successful build's entire log.
+        if result in {'PASS', 'NO TESTS'}:
+            return result, time.monotonic() - start, ''
         output.seek(0)
         return result, time.monotonic() - start, output.read()
 

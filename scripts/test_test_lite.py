@@ -34,6 +34,14 @@ def isolated_test_environment(monkeypatch):
     monkeypatch.setattr(lite, 'HOST_TREE', 'host/build-linux')
 
 
+@pytest.fixture
+def linux_layout(monkeypatch):
+    # These cases explicitly exercise the two Linux core trees, even on a Windows host.
+    monkeypatch.setattr(lite, 'WINDOWS', False)
+    monkeypatch.setattr(lite, 'CORE_TREES', ('core/build-occt-linux', 'core/build-linux'))
+    monkeypatch.setattr(lite, 'HOST_TREE', 'host/build-linux')
+
+
 def suite_manifest(root: Path, pytest_paths: dict[str, list[str]] | None = None) -> None:
     if pytest_paths is None:
         pytest_paths = {'infra': ['scripts']}
@@ -49,9 +57,10 @@ def suite_manifest(root: Path, pytest_paths: dict[str, list[str]] | None = None)
     put(root, 'scripts/test_suites.json', json.dumps(manifest))
 
 
-def configured_core(root: Path, build_dir: str = 'core/build-linux') -> None:
+def configured_tree(root: Path, build_dir: str | None = None) -> None:
+    build_dir = build_dir or lite.CORE_TREES[-1]
     put(root, f'{build_dir}/build.ninja')
-    put(root, f'{build_dir}/CTestTestfile.cmake')
+    put(root, f'{lite.ctest_dir(build_dir)}/CTestTestfile.cmake')
 
 
 def native_tree(root: Path, area: str, targets: dict[str, list[str]], registrations: dict[str, str],
@@ -69,8 +78,7 @@ def native_tree(root: Path, area: str, targets: dict[str, list[str]], registrati
         for name, target in registrations.items()))
 
 
-def suite_root(root: Path, build_dirs: tuple[str, ...] = (
-        'core/build-occt-linux', 'core/build-linux', 'host/build-linux')) -> None:
+def suite_root(root: Path, build_dirs: tuple[str, ...] | None = None) -> None:
     for path in ('scripts/test_infra.py', 'scripts/test_sketch.py',
                  'services/alpha/test_one.py', 'services/alpha/test_two.py',
                  'services/beta/test_three.py'):
@@ -79,9 +87,10 @@ def suite_root(root: Path, build_dirs: tuple[str, ...] = (
         'sketch': ['scripts/test_sketch.py', 'services/alpha', 'services/beta'],
         'infra': ['scripts'],
     })
+    if build_dirs is None:
+        build_dirs = (*lite.CORE_TREES, lite.HOST_TREE)
     for build_dir in build_dirs:
-        put(root, f'{build_dir}/build.ninja')
-        put(root, f'{build_dir}/CTestTestfile.cmake')
+        configured_tree(root, build_dir)
 
 
 def test_python_imports_and_changed_tests(tmp_path):
@@ -95,7 +104,7 @@ def test_python_imports_and_changed_tests(tmp_path):
     put(tmp_path, 'services/mcp/test_mcp_freshness.py', 'def test_fresh(): pass\n')
     put(tmp_path, 'scripts/test_lite.py', 'from __future__ import annotations\n')
     put(tmp_path, 'scripts/test_test_lite.py', 'from scripts import test_lite as lite\ndef test_runner(): pass\n')
-    configured_core(tmp_path)
+    configured_tree(tmp_path)
     result = lite.select(tmp_path, ['services/mcp/recon_tools.py', 'scripts/test_lite.py',
                                    'services/mcp/test_unrelated.py'])
     assert set(result.python_tests) == {
@@ -121,13 +130,14 @@ def test_nested_module_can_use_parent_package_tests(tmp_path):
     put(tmp_path, 'services/parts/adapters/bolts.py')
     put(tmp_path, 'services/parts/test_bolts.py', 'from services.parts.adapters.bolts import adapter\ndef test_bolts(): pass\n')
     put(tmp_path, 'services/parts/tests/test_more.py', 'from services.parts.adapters import bolts\ndef test_more(): pass\n')
-    configured_core(tmp_path)
+    configured_tree(tmp_path)
     result = lite.select(tmp_path, ['services/parts/adapters/bolts.py'])
     assert set(result.python_tests) == {'services/parts/test_bolts.py', 'services/parts/tests/test_more.py'}
     assert not result.unmatched
 
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_native_target_and_ctest_selection(tmp_path):
     put(tmp_path, 'core/parts/generate.cpp', '#include "parts/parts.h"\n')
     put(tmp_path, 'core/parts/parts.h')
@@ -157,6 +167,33 @@ def test_native_target_and_ctest_selection(tmp_path):
     assert lite.select(tmp_path, ['host/src/ui/widget.inl']).native[0].targets == ['test_widget']
     assert lite.select(tmp_path, ['core/tests/test_parts.cpp']).native[0].tests == ['parts', 'parts_extra']
 
+
+def test_windows_suite_builds_preset_runtime_and_runs_selected_labels(tmp_path, monkeypatch):
+    build = 'build/windows-occt'
+    monkeypatch.setattr(lite, 'WINDOWS', True)
+    monkeypatch.setattr(lite, 'CORE_TREES', (build,))
+    monkeypatch.setattr(lite, 'HOST_TREE', 'host/build-windows')
+    monkeypatch.setattr(lite, 'ROOT', tmp_path)
+    suite_root(tmp_path, (build,))
+    calls = []
+
+    def run(command, root, env, timeout, allow_no_tests):
+        calls.append(command)
+        assert env['CHUDWARE_LIBCHUDWARE'] == str(tmp_path / build / 'bin/libchudware.dll')
+        assert env['CHUDWARE_HOSTD_BIN'] == str(tmp_path / build / 'bin/chudware-hostd.exe')
+        return 'PASS', 0.1, ''
+
+    monkeypatch.setattr(lite, 'run_command', run)
+    assert lite.main(['--suite', 'sketch,infra']) == 0
+    assert calls[0] == ['ninja', '-C', build, '-k', '0', 'tests-sketch', 'tests-infra',
+                        'chudware', 'chudware-hostd', 'chudware-shape-build-worker']
+    assert calls[1] == ['ctest', '--test-dir', f'{build}/core', '-L',
+                        '^(sketch|infra)$', '--output-on-failure']
+    assert [path for cmd in calls[2:] for path in cmd if path.endswith('.py')] == [
+        'scripts/test_infra.py', 'scripts/test_sketch.py', 'services/alpha/test_one.py',
+        'services/alpha/test_two.py', 'services/beta/test_three.py']
+
+
 def test_windows_tree_maps_backslash_objects_and_exe_registrations(tmp_path):
     build = 'build/windows-occt'
     put(tmp_path, 'core/tests/test_parts.cpp')
@@ -171,6 +208,7 @@ def test_windows_tree_maps_backslash_objects_and_exe_registrations(tmp_path):
     assert tests == {'test_parts': {'parts'}}
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_runtime_rebuilds_and_fresh_test_paths(tmp_path, monkeypatch):
     put(tmp_path, 'core/parts/generate.cpp', '#include "parts/parts.h"\n')
     put(tmp_path, 'core/parts/parts.h')
@@ -205,8 +243,10 @@ def test_runtime_rebuilds_and_fresh_test_paths(tmp_path, monkeypatch):
     assert seen[-1][1]['CHUDWARE_HOSTD_BIN'] == str(tmp_path / 'core/build-occt-linux/bin/chudware-hostd')
     assert not any(cmd[:2] == ['./build.sh', 'stage'] for cmd, _ in seen)
 
+
+@pytest.mark.usefixtures('linux_layout')
 @pytest.mark.skipif(os.name == 'nt', reason='fakes a Linux /proc tree with symlinks')
-def test_runtime_guard_detects_executable_and_mapped_engine(tmp_path):
+def test_runtime_guard_detects_executable_and_mapped_engine(tmp_path, monkeypatch):
     proc = tmp_path / 'fake-proc'
     build = 'core/build-occt-linux'
     hostd = put(tmp_path, f'{build}/bin/chudware-hostd')
@@ -214,16 +254,21 @@ def test_runtime_guard_detects_executable_and_mapped_engine(tmp_path):
     worker = put(tmp_path, f'{build}/bin/chudware-shape-build-worker')
     other = put(tmp_path, 'external/chudware')
     noise = put(tmp_path, 'external/python')
+    links = {proc / f'{pid}/exe': exe for pid, exe in enumerate((hostd, other, noise, worker), 10)}
+    if os.name == 'nt':
+        # A simulated /proc on Windows must not require permission to create symlinks.
+        monkeypatch.setattr(os, 'readlink', lambda path: str(links[path]))
+        monkeypatch.chdir(tmp_path)
+        library = library.as_posix().removeprefix(library.drive)
     put(proc, '10/comm', 'chudware-hostd\n')
-    (proc / '10/exe').symlink_to(hostd)
     put(proc, '11/comm', 'chudware\n')
-    (proc / '11/exe').symlink_to(other)
     put(proc, '11/maps', f'1000-2000 r-xp 0 00:00 1 {library} (deleted)\n')
     put(proc, '12/comm', 'python\n')
-    (proc / '12/exe').symlink_to(noise)
     put(proc, '12/maps', f'1000-2000 r-xp 0 00:00 1 {library}\n')
     put(proc, '13/comm', 'chudware-shape-\n')
-    (proc / '13/exe').symlink_to(worker)
+    if os.name != 'nt':
+        for link, target in links.items():
+            link.symlink_to(target)
     assert lite.running_runtime_users(tmp_path, build, proc) == [
         f'chudware pid 11: libchudware mapped from {build}',
         f'chudware-hostd pid 10: executable in {build}',
@@ -232,6 +277,7 @@ def test_runtime_guard_detects_executable_and_mapped_engine(tmp_path):
     assert lite.running_runtime_users(tmp_path, 'core/build-linux', proc) == []
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_busy_runtime_skips_dependent_suites_and_stamp(tmp_path, monkeypatch, capsys):
     put(tmp_path, 'core/parts/generate.cpp', '#include "parts/parts.h"\n')
     put(tmp_path, 'core/parts/parts.h')
@@ -260,6 +306,7 @@ def test_busy_runtime_skips_dependent_suites_and_stamp(tmp_path, monkeypatch, ca
 
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_host_in_process_test_uses_fresh_runtime(tmp_path):
     put(tmp_path, 'core/parts/generate.cpp', '#include "parts/parts.h"\n')
     put(tmp_path, 'core/parts/parts.h')
@@ -287,7 +334,7 @@ def test_no_tests_exit_is_nonfatal_only_for_pytest(tmp_path, monkeypatch, capsys
     put(tmp_path, 'scripts/test_a.py', 'def test_a(): pass\n')
     put(tmp_path, 'scripts/test_b.py', 'def test_b(): pass\n')
     suite_manifest(tmp_path)
-    configured_core(tmp_path)
+    configured_tree(tmp_path)
     monkeypatch.setattr(lite, 'ROOT', tmp_path)
     monkeypatch.setattr(lite, 'default_files', lambda root, now: set())
     monkeypatch.setattr(lite, 'running_runtime_users', lambda root, build: [])
@@ -307,7 +354,7 @@ def test_missing_native_build_is_not_a_green(tmp_path):
 def test_ordering_uses_recorded_times_then_size(tmp_path):
     for name, size in [('test_a.py', 2000), ('test_b.py', 5000), ('test_c.py', 8000)]:
         put(tmp_path, 'scripts/' + name, 'def test_case(): pass\n#' + 'x' * size)
-    configured_core(tmp_path)
+    configured_tree(tmp_path)
     changed = ['scripts/test_a.py', 'scripts/test_b.py', 'scripts/test_c.py']
     assert lite.select(tmp_path, changed, {'scripts/test_c.py': 0.5}).python_tests == [
         'scripts/test_c.py', 'scripts/test_a.py', 'scripts/test_b.py']
@@ -350,7 +397,7 @@ def test_budget_failure_does_not_update_stamp_and_reports_remaining(tmp_path, mo
     put(tmp_path, 'scripts/test_a.py', 'def test_a(): pass\n')
     put(tmp_path, 'scripts/test_b.py', 'def test_b(): pass\n')
     suite_manifest(tmp_path)
-    configured_core(tmp_path)
+    configured_tree(tmp_path)
     monkeypatch.setattr(lite, 'ROOT', tmp_path)
     monkeypatch.setattr(lite, 'default_files', lambda root, now: set())
     monkeypatch.setattr(lite, 'running_runtime_users', lambda root, build: [])
@@ -365,7 +412,7 @@ def test_scoped_success_keeps_other_dirty_files_pending(tmp_path, monkeypatch):
     put(tmp_path, 'scripts/test_a.py', 'def test_a(): pass\n')
     put(tmp_path, 'scripts/test_b.py', 'def test_b(): pass\n')
     suite_manifest(tmp_path)
-    configured_core(tmp_path)
+    configured_tree(tmp_path)
     monkeypatch.setattr(lite, 'ROOT', tmp_path)
     monkeypatch.setattr(lite, 'default_files', lambda root, now: {'scripts/test_a.py', 'scripts/test_b.py'})
     monkeypatch.setattr(lite, 'running_runtime_users', lambda root, build: [])
@@ -374,6 +421,7 @@ def test_scoped_success_keeps_other_dirty_files_pending(tmp_path, monkeypatch):
     assert json.loads((tmp_path / lite.STAMP).read_text())['pending'] == ['scripts/test_b.py']
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_named_suite_union_uses_unit_groups_without_budget_or_stamp(tmp_path, monkeypatch, capsys):
     suite_root(tmp_path)
     stamp = put(tmp_path, str(lite.STAMP), '{"pending": ["keep.py"]}\n')
@@ -411,6 +459,7 @@ def test_named_suite_union_uses_unit_groups_without_budget_or_stamp(tmp_path, mo
     assert (stamp.read_bytes(), stamp.stat().st_mtime_ns) == before
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_named_suite_dry_run_prints_only_its_commands(tmp_path, monkeypatch, capsys):
     suite_root(tmp_path)
     monkeypatch.setattr(lite, 'ROOT', tmp_path)
@@ -461,7 +510,7 @@ def test_change_plan_identifies_each_test_suite(tmp_path, capsys):
 
 @pytest.mark.parametrize('windows', [False, True])
 def test_only_linux_deployment_suites_are_platform_specific(tmp_path, monkeypatch, windows):
-    configured_core(tmp_path)
+    configured_tree(tmp_path, 'core/build-linux')
     files = ['web/test_portable.py', 'web/gateway/tests/test_api.py',
              'web/demo/tests/test_manager.py', 'web/deploy/tests/test_quota.py']
     for path in files:
@@ -473,6 +522,7 @@ def test_only_linux_deployment_suites_are_platform_specific(tmp_path, monkeypatc
     assert selection.python_tests == (files[:1] if windows else sorted(files))
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_suite_builds_honor_parallelism_setting(tmp_path, monkeypatch):
     suite_root(tmp_path, ('core/build-linux',))
     monkeypatch.setenv('CMAKE_BUILD_PARALLEL_LEVEL', '3')
@@ -482,6 +532,7 @@ def test_suite_builds_honor_parallelism_setting(tmp_path, monkeypatch):
         'chudware', 'chudware-hostd', 'chudware-shape-build-worker']
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_suite_keeps_runtime_guard_for_each_core_tree(tmp_path, monkeypatch, capsys):
     suite_root(tmp_path, ('core/build-linux', 'host/build-linux'))
     monkeypatch.setattr(lite, 'ROOT', tmp_path)
@@ -507,7 +558,7 @@ def test_host_can_list_suites_and_preview_without_running_tests(tmp_path, monkey
 
 @pytest.mark.parametrize('args', [['--suite', 'sketch'], ['--files', 'scripts/test_sketch.py']])
 def test_python_selection_builds_runtime_and_honors_explicit_paths(tmp_path, monkeypatch, args):
-    suite_root(tmp_path, ('core/build-linux',))
+    suite_root(tmp_path, (lite.CORE_TREES[-1],))
     monkeypatch.setattr(lite, 'ROOT', tmp_path)
     monkeypatch.setattr(lite, 'default_files', lambda *args: set())
     monkeypatch.setattr(lite, 'running_runtime_users', lambda *args: [])
@@ -535,6 +586,7 @@ def test_python_selection_requires_a_configured_core_tree(tmp_path):
         lite.select_suites(tmp_path, lite.test_suites.load(tmp_path), ('infra',))
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_native_only_suite_does_not_build_python_runtime(tmp_path):
     suite_root(tmp_path, ('core/build-linux',))
     selection = lite.select_suites(tmp_path, lite.test_suites.load(tmp_path), ('agent',))
@@ -543,6 +595,7 @@ def test_native_only_suite_does_not_build_python_runtime(tmp_path):
     assert lite.commands(selection)[0][1] == ['ninja', '-C', 'core/build-linux', 'tests-agent']
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_change_selection_uses_the_only_configured_core_tree(tmp_path):
     # A testbox slot configures core/build-linux alone; nothing may name the OCCT tree.
     put(tmp_path, 'core/parts/generate.cpp', '#include "parts/parts.h"\n')
@@ -566,6 +619,7 @@ def test_change_selection_uses_the_only_configured_core_tree(tmp_path):
     assert lite.select(tmp_path, ['services/mcp/recon_tools.py']).runtime_builds == ['core/build-linux']
 
 
+@pytest.mark.usefixtures('linux_layout')
 def test_change_selection_keeps_occt_tree_first_on_developer_checkouts(tmp_path):
     put(tmp_path, 'core/parts/generate.cpp', '#include "parts/parts.h"\n')
     put(tmp_path, 'core/parts/parts.h')
@@ -602,12 +656,15 @@ def test_parallel_jobs_fall_back_to_the_cpu_count(monkeypatch, level):
     monkeypatch.setattr(lite.os, 'sched_getaffinity', lambda pid: set(range(5)), raising=False)
     monkeypatch.setattr(lite.os, 'cpu_count', lambda: 5)
     assert lite.parallel_jobs() == 5
+    monkeypatch.delattr(lite.os, 'sched_getaffinity')
+    monkeypatch.setattr(lite.os, 'cpu_count', lambda: 3)
+    assert lite.parallel_jobs() == 3
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', '7')
     assert lite.parallel_jobs() == 7
 
 
 def test_suite_units_run_in_parallel_but_change_runs_stay_per_file(tmp_path, monkeypatch):
-    suite_root(tmp_path, ('core/build-linux',))
+    suite_root(tmp_path, (lite.CORE_TREES[-1],))
     monkeypatch.setenv('CTEST_PARALLEL_LEVEL', '4')
     monkeypatch.setattr(lite, 'has_xdist', lambda: True)
     selection = lite.select_suites(tmp_path, lite.test_suites.load(tmp_path), ('sketch',))
@@ -617,11 +674,24 @@ def test_suite_units_run_in_parallel_but_change_runs_stay_per_file(tmp_path, mon
         *prefix, '-n', '2', '--dist', 'loadfile', 'services/alpha/test_one.py', 'services/alpha/test_two.py']
     # A unit of one file stays in-process.
     assert pytests['pytest services/beta'] == [*prefix, 'services/beta/test_three.py']
-    changes = lite.Selection([], ['services/alpha/test_one.py'], [], ['core/build-linux'], False, [])
+    changes = lite.Selection([], ['services/alpha/test_one.py'], [], [lite.CORE_TREES[-1]], False, [])
     assert [command for label, command, _ in lite.commands(changes) if label.startswith('pytest')] == [
         [*prefix, '-x', 'services/alpha/test_one.py']]
 
 
+
+
+@pytest.mark.parametrize('code, allow_no_tests, expected, output', [
+    (0, False, 'PASS', ''),
+    (5, True, 'NO TESTS', ''),
+    (5, False, 'FAIL (5)', 'first\nlast\n'),
+    (1, True, 'FAIL (1)', 'first\nlast\n'),
+])
+def test_command_only_returns_output_for_failures(tmp_path, code, allow_no_tests, expected, output):
+    command = [sys.executable, '-c', f'print("first"); print("last"); raise SystemExit({code})']
+    result, _, log = lite.run_command(command, tmp_path, os.environ.copy(), 3, allow_no_tests)
+    assert result == expected
+    assert log == output
 
 
 def test_unbudgeted_command_waits_without_timeout(tmp_path, monkeypatch):
@@ -649,10 +719,18 @@ def test_actual_process_budget_stops_own_command(tmp_path, monkeypatch):
                                           tmp_path, os.environ.copy(), 0.5)
     assert result == 'BUDGET'
     assert elapsed < 6
+    pid = int(pidfile.read_text())
+    if os.name == 'nt':
+        # TerminateProcess returns before teardown has necessarily finished.
+        deadline = time.monotonic() + 2
+        while lite.windows_process().process_start(pid) is not None:
+            assert time.monotonic() < deadline, f'child {pid} still running'
+            time.sleep(0.01)
+        return
     if not hasattr(os, 'pidfd_open'):
         return
     try:
-        pidfd = os.pidfd_open(int(pidfile.read_text()))
+        pidfd = os.pidfd_open(pid)
     except ProcessLookupError:
         return
     try:
