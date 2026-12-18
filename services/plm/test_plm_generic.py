@@ -209,7 +209,7 @@ def test_carry_forward_law_generic_survives_other_item_commit(tmp_path):
     """A generic item must not be dropped by a whole-tree commit that only
     touches a different (container) item. Regression guard for the commit-tree
     drop-bug the advisor flagged."""
-    (tmp_path / "spec.md").write_text("the spec\n")
+    (tmp_path / "spec.md").write_bytes(b"the spec\n")
     (tmp_path / "Bracket.step+").write_bytes(_container(_part(3.0)))
     v = Vault.open(tmp_path)
     spec = v.add_item("spec.md")
@@ -293,7 +293,7 @@ def test_released_edit_lock_names_new_revision_tool(tmp_path):
 
 
 def test_untrack_keeps_history(tmp_path):
-    (tmp_path / "spec.md").write_text("keep me\n")
+    (tmp_path / "spec.md").write_bytes(b"keep me\n")
     v = Vault.open(tmp_path)
     item = v.add_item("spec.md")
     point = v.history(item["item_id"])[0]["commit"]

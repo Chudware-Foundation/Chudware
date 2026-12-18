@@ -161,7 +161,7 @@ def test_native_invalid_sections_and_corrupt_files(tools, native_file, tmp_path)
     assert _read(tools, path=str(invalid))["code"] == "bad_document_json"
 
 
-def test_native_refuses_paths_outside_project(tools, native_file, tmp_path):
+def test_native_refuses_paths_outside_project(tools, native_file, tmp_path, make_test_link):
     outside = tmp_path.parent / (tmp_path.name + "-outside.step+")
     result = _read(tools, path=str(outside))
     assert result["ok"] is False
@@ -169,8 +169,19 @@ def test_native_refuses_paths_outside_project(tools, native_file, tmp_path):
     relative = _read(tools, path="../" + outside.name)
     assert relative["code"] == "outside_workspace_root"
     link = tmp_path / "link.step+"
-    link.symlink_to(outside)
-    assert _read(tools, path=str(link))["code"] == "outside_workspace_root"
+    try:
+        link.symlink_to(outside)
+    except OSError as exc:  # a file symlink needs Developer Mode or elevation on Windows
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+    else:
+        assert _read(tools, path=str(link))["code"] == "outside_workspace_root"
+    # A linked directory leaves the project the same way and needs no privilege anywhere.
+    elsewhere = tmp_path.parent / (tmp_path.name + "-elsewhere")
+    elsewhere.mkdir()
+    make_test_link(tmp_path / "linked", elsewhere)
+    linked = _read(tools, path=str(tmp_path / "linked" / "part.step+"))
+    assert linked["code"] == "outside_workspace_root"
 
 
 @pytest.fixture()

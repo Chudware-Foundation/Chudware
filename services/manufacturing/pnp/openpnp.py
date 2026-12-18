@@ -12,6 +12,7 @@ import stat
 import tempfile
 import xml.etree.ElementTree as ET
 
+from ..nofollow import open_nofollow
 from .model import (
     Board, CalibrationRecord, Feeder, Fiducial, Nozzle, Package, Panel,
     PanelInstance, Placement, PnpJob,
@@ -65,7 +66,7 @@ def _safe_path(
 
 def _read_xml(path: Path, *, label: str) -> ET.Element:
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        fd = open_nofollow(path)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise OpenPnpRefusal(f"{label}_symlink", f"{label} may not use symlinks") from None

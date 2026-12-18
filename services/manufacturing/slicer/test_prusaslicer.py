@@ -22,6 +22,7 @@ def test_explicit_missing_binary_refuses_instead_of_falling_back(tmp_path):
     assert 'CHUDWARE_SLICER_BIN' in result.missing_prerequisite
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX executable script fixture')
 def test_explicit_binary_identity_changes_with_content(tmp_path):
     executable = tmp_path/'prusa-slicer'
     executable.write_text(f'#!{sys.executable}\nprint("PrusaSlicer-2.9.6 based on Slic3r")\n')
@@ -38,6 +39,7 @@ def test_explicit_binary_identity_changes_with_content(tmp_path):
     assert second.source=='env'
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX executable script fixture')
 def test_deadline_refuses_and_preserves_warning_context(tmp_path):
     script = tmp_path/'warning.py'
     noise = '[2026-10-01 21:48:46.513399] [0x00007fd1acf0a1c0] [warning] Detected missing Voronoi vertex, input polygons will be rotated back and forth.'

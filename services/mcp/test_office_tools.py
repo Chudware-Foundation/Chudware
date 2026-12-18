@@ -202,7 +202,11 @@ def test_office_convert_docx_odt_docx_round_trip(tmp_path):
 
 
 def test_soffice_paths_degrade_to_typed_converter_missing(tmp_path, monkeypatch):
+    from services.installer.tool_setup import not_ready
+
     monkeypatch.setattr("services.deliverables.engines.soffice_bin", lambda: None)
+    # Where first-start setup installs LibreOffice, the hint says it is on its way.
+    hint = not_ready("LibreOffice", "install LibreOffice")
     missing = {}
     for suffix in ("odt", "odp", "ods", "ppt", "xls"):
         path = tmp_path / f"missing.{suffix}"
@@ -211,7 +215,7 @@ def test_soffice_paths_degrade_to_typed_converter_missing(tmp_path, monkeypatch)
     expected = {
         "ok": False,
         "reason": "converter_missing",
-        "hint": "install LibreOffice",
+        "hint": hint,
     }
     assert missing == {suffix: expected for suffix in missing}
     odt = tmp_path / "missing.odt"
@@ -224,7 +228,7 @@ def test_soffice_paths_degrade_to_typed_converter_missing(tmp_path, monkeypatch)
     assert converted == {
         "ok": False,
         "reason": "converter_missing",
-        "hint": "install LibreOffice",
+        "hint": hint,
         "code": "converter_missing",
         "error": "converter_missing",
     }
@@ -334,7 +338,7 @@ def test_preview_engine_classifies_convertible_html():
     assert classify_ext("html") == "text"
 
 
-def test_office_tools_do_not_bypass_the_file_policy(tmp_path, monkeypatch):
+def test_office_tools_do_not_bypass_the_file_policy(tmp_path, monkeypatch, make_test_link):
     """They are reachable with fs_* and shell switched off, so they share fs_*'s rules."""
     mcp = _mcp()
     root = tmp_path / "project"
@@ -342,14 +346,25 @@ def test_office_tools_do_not_bypass_the_file_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("CHUDWARE_FS_ROOT", str(root))
     outside = tmp_path / "config.json"
     outside.write_text('{"api_key": "secret"}', encoding="utf-8")
-    (root / "link.csv").symlink_to(outside)
+    escapes = [str(outside.with_suffix(".csv"))]
+    try:
+        (root / "link.csv").symlink_to(outside)
+        escapes.append(str(root / "link.csv"))
+    except OSError as exc:  # a file symlink needs Developer Mode or elevation on Windows
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+    # A linked directory leaves the root the same way and needs no privilege anywhere.
+    (tmp_path / "elsewhere").mkdir()
+    make_test_link(root / "linked", tmp_path / "elsewhere")
+    (tmp_path / "elsewhere" / "data.csv").write_text("a,b\n", encoding="utf-8")
+    escapes.append(str(root / "linked" / "data.csv"))
     keys = tmp_path / ".ssh"
     keys.mkdir()
     (keys / "notes.pdf").write_bytes(Path(_tiny_pdf(tmp_path)).read_bytes())
 
     # A plain-text reader cannot leave the root, directly or through a symlink.
     for name in ("office_read_csv", "office_extract"):
-        for path in (str(outside.with_suffix(".csv")), str(root / "link.csv")):
+        for path in escapes:
             if path.endswith("config.csv"):
                 Path(path).write_text("a,b\n", encoding="utf-8")
             got = _call(mcp, name, {"path": path})

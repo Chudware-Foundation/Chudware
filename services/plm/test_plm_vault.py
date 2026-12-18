@@ -483,8 +483,8 @@ def test_unreadable_tracked_tree_member_aborts_without_deleting_blob(
     source.mkdir()
     readable = source / "readable.py"
     unreadable = source / "unreadable.py"
-    readable.write_text("print('kept')\n", encoding="utf-8")
-    unreadable.write_text("print('must not vanish')\n", encoding="utf-8")
+    readable.write_bytes(b"print('kept')\n")
+    unreadable.write_bytes(b"print('must not vanish')\n")
 
     v = Vault.open(tmp_path)
     try:
