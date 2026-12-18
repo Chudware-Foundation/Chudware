@@ -373,7 +373,11 @@ def is_kit_declaration(lines: list[str], idx: int) -> bool:
     return False
 
 def lint_file(path: str, atlas: set[str], rules: set[str], findings: list):
-    rel = os.path.relpath(path, REPO).replace(os.sep, "/")
+    try:
+        rel = os.path.relpath(path, REPO)
+    except ValueError:  # Windows: no relative path to a file on another drive than the checkout
+        rel = os.path.abspath(path)
+    rel = rel.replace(os.sep, "/")
     is_ribbon_def = rel.endswith("ribbon_def.cpp")
     # World-space / base-style files report scale findings under the non-gating "scale-ws" rule.
     scale_rule = "scale-ws" if rel in SCALE_WORLDSPACE_FILES else "scale"
