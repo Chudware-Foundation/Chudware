@@ -358,7 +358,7 @@ def test_generated_windows_script_stops_native_failures(tmp_path: Path, monkeypa
                        CHUDWARE_FIXTURE_PYTHON=sys.executable, CHUDWARE_FIXTURE_DRIVER=str(fixture))
     result = subprocess.run([_WINDOWS_POWERSHELL, "-NoProfile", "-NonInteractive",
                              "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                            env=environment, capture_output=True, text=True)
+                            env=environment, capture_output=True, text=True, errors="replace")
     assert (tmp_path / "calls.jsonl").is_file(), result.stdout + result.stderr
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     expected = ["payload-verifier", "exe-builder", "msi-builder"]
@@ -394,7 +394,7 @@ def test_generated_script_rejects_artifact_added_after_preparation(tmp_path: Pat
     retained.write_bytes(b"retained arbitrary bytes")
     result = subprocess.run([_WINDOWS_POWERSHELL, "-NoProfile", "-NonInteractive",
                              "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, errors="replace")
     assert result.returncode != 0
     assert "prepared handoff contains a final artifact" in result.stderr
     assert retained.read_bytes() == b"retained arbitrary bytes"
