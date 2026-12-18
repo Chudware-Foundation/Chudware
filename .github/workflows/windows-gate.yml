@@ -18,13 +18,16 @@
 name: windows-gate
 
 on:
+  # web/ is the Linux browser deployment: nothing here builds or tests it.
   push:
     branches: [master]
     paths-ignore:
       - 'website/**'
+      - 'web/**'
   pull_request:
     paths-ignore:
       - 'website/**'
+      - 'web/**'
   workflow_dispatch:
 
 permissions:
@@ -41,7 +44,8 @@ jobs:
     name: Windows x86_64
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
-    timeout-minutes: 330
+    # Normal is under an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
@@ -101,7 +105,7 @@ jobs:
       # one run reports every failure.
       - name: ctest core
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: ctest --parallel 2 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
+        run: ctest --parallel 2 --timeout 1200 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
 
       - name: ctest host GUI
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
@@ -116,7 +120,8 @@ jobs:
     name: Windows suites (Python)
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
-    timeout-minutes: 330
+    # Normal is under an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
@@ -131,15 +136,39 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      # A pull request runs only the tests of these suites that its changed files
+      # select, and builds nothing when there are none. Master and manual runs run
+      # the suites whole. HEAD is the pull request merged into master, so its first
+      # parent is master.
+      - name: Plan the tests this change selects
+        id: plan
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          $plan = python scripts\test_lite.py --since 'HEAD^1' --python-suites $env:WINDOWS_SUITES --dry-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $plan
+          if ($plan -match '-m pytest') { 'run=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append }
+
       - name: Build the core
+        if: ${{ github.event_name != 'pull_request' || steps.plan.outputs.run == 'true' }}
         uses: ./.github/actions/windows-core-build
 
       # Use the same file-level scheduling as the Linux gate. Bound both CTest
       # and pytest to two workers since each worker can run its own engine.
       - name: Install parallel test workers
+        if: ${{ github.event_name != 'pull_request' || steps.plan.outputs.run == 'true' }}
         run: .venv-mcp\Scripts\python -m pip install --disable-pip-version-check pytest-xdist==3.8.0 execnet==2.1.2
 
+      - name: Run the selected tests
+        if: ${{ github.event_name == 'pull_request' && steps.plan.outputs.run == 'true' }}
+        env:
+          CTEST_PARALLEL_LEVEL: '2'
+        run: |
+          .venv-mcp\Scripts\python scripts\test_lite.py --since 'HEAD^1' --python-suites $env:WINDOWS_SUITES --budget 5400
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run Windows suites
+        if: ${{ github.event_name != 'pull_request' }}
         env:
           CTEST_PARALLEL_LEVEL: '2'
         run: |

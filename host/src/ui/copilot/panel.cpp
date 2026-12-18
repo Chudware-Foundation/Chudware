@@ -986,6 +986,8 @@ struct SessRowStyle {
 struct SessRowResult {
     bool running = false;
     bool del = false, fork = false, archive = false, manage = false;
+    bool pick = false;   // open this session in the chat
+    int pickTab = -1;    // or switch to the document tab its chip names
 };
 
 // One session row at `rowMin`, `g.rowH` tall: leading slot (running spinner), title, one meta line
@@ -1114,21 +1116,17 @@ SessRowResult drawSessionRow(AppState& st, int i, const SessRowStyle& g, const I
 
     // Picking stays live during a run (multi-session): switching parks the viewed conversation;
     // its run keeps streaming into it in the background.
+    // Returned like the other list actions: switching can drop an untouched new conversation
+    // from st.conversations, and this row still reads its own entry below.
     if (picked) {
-        if (chipHit && badgeTab >= 0) {
-            st.switchToTab(badgeTab);
-        } else {
-            // Always land in chat for the chosen session — including re-clicking
-            // the already-active one (switchConversation early-returns on same idx).
-            if (i != st.activeConv) switchConversation(st, i);
-            cpSetTab(st, CpTab::Chat);
-        }
+        if (chipHit && badgeTab >= 0) out.pickTab = badgeTab;
+        else out.pick = true;
     }
 
     // ---- paint
     // Re-read the selection: it may have just changed under the click above, and painting from a
     // stale value left the row you clicked unhighlighted for a frame (and the old row still lit).
-    const bool active = (i == st.activeConv);
+    const bool active = (i == st.activeConv) || out.pick;
     // The wash tracks the whole row rect, not only the two hit items, so crossing the few pixels
     // between the row button and the overflow button never flickers it off.
     const bool overRow = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
@@ -1539,6 +1537,15 @@ void drawSessionsPanel(AppState& st, bool busy) {
             listChanged = true;
         } else if (res.archive) {
             archiveConversation(st, i, !c.archived);
+            listChanged = true;
+        } else if (res.pickTab >= 0) {
+            st.switchToTab(res.pickTab);
+            listChanged = true;
+        } else if (res.pick) {
+            // Always land in chat for the chosen session — including re-clicking
+            // the already-active one (switchConversation early-returns on same idx).
+            if (i != st.activeConv) switchConversation(st, i);
+            cpSetTab(st, CpTab::Chat);
             listChanged = true;
         }
     }

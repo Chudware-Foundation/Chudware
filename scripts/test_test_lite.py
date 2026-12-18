@@ -519,6 +519,23 @@ def test_python_selection_builds_runtime_and_honors_explicit_paths(tmp_path, mon
     assert calls[-1][1]['CHUDWARE_HOSTD_BIN'] == '/custom/chudware-hostd'
 
 
+def test_python_suites_keep_only_their_python_tests_and_plan_without_a_build(tmp_path):
+    put(tmp_path, 'services/mcp/recon_tools.py')
+    put(tmp_path, 'services/mcp/test_mcp_freshness.py', 'def test_ok(): pass\n')
+    put(tmp_path, 'services/mcp/test_recon.py', 'from services.mcp import recon_tools\ndef test_ok(): pass\n')
+    put(tmp_path, 'scripts/test_one.py', 'def test_ok(): pass\n')
+    put(tmp_path, 'core/parts/generate.cpp')
+    suite_manifest(tmp_path)
+    changed = ['core/parts/generate.cpp', 'scripts/test_one.py', 'services/mcp/recon_tools.py']
+    plan = lite.select(tmp_path, changed, python_suites=('infra',), plan_only=True)
+    assert plan.python_tests == ['scripts/test_one.py']
+    assert plan.native == [] and not plan.check
+    assert 'core/parts/generate.cpp' in plan.unmatched
+    assert lite.select(tmp_path, changed, python_suites=('sketch',), plan_only=True).python_tests == []
+    with pytest.raises(ValueError, match='configured core Ninja tree'):
+        lite.select(tmp_path, changed[1:], python_suites=('infra',))
+
+
 def test_python_selection_requires_a_configured_core_tree(tmp_path):
     put(tmp_path, 'scripts/test_one.py', 'def test_one(): pass\n')
     suite_manifest(tmp_path)

@@ -170,6 +170,30 @@ void Server::cacheRefreshThunk(const char* docId, const char* responseJson, void
     }
 }
 
+// True when a request line nests arrays/objects deeper than any real request does. The
+// parser copes with any depth, but copying and serializing the result recurse per level, so
+// a few megabytes of "[[[[..." from any client would overflow the stack and take the
+// daemon, and every other client's session, down with it.
+static bool nestedTooDeep(const std::string& line) {
+    constexpr int kMaxDepth = 256;
+    int depth = 0;
+    bool inString = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (inString) {
+            if (ch == '\\') ++i;
+            else if (ch == '"') inString = false;
+        } else if (ch == '"') {
+            inString = true;
+        } else if (ch == '[' || ch == '{') {
+            if (++depth > kMaxDepth) return true;
+        } else if (ch == ']' || ch == '}') {
+            --depth;
+        }
+    }
+    return false;
+}
+
 static long selfPid() {
 #ifdef _WIN32
     return (long)_getpid();
@@ -464,7 +488,12 @@ void Server::retireActorGeneration(const std::string& actor, long long revokedTh
                 {"data", {{"kind", "run_stopped"}, {"run_id", run}, {"reason", "revoked"},
                           {"actor_key", actor}}}}.dump());
         if (conn->id != controlClient) {
-            registry_.onDisconnect(conn->id, conn->kind);
+            std::string kind;
+            {
+                std::lock_guard<std::mutex> lock(clientsMtx_);
+                kind = conn->kind;
+            }
+            registry_.onDisconnect(conn->id, kind);
             conn->outbox.flush(kFinalEventWait);
             conn->conn.shutdown();
         }
@@ -884,6 +913,9 @@ Server::~Server() {
     // close() after the join reclaims the fd.
     for (auto& c : live) c->conn.shutdown();
     for (auto& t : threads) t.join();
+    // A loop that left before the collection above detached itself and may still be in its
+    // disconnect tail, which uses this object.
+    while (clientTails_.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     for (auto& c : live) c->conn.close();
 }
 
@@ -1126,7 +1158,7 @@ int Server::pinningClients(int idleWindowSecs) {
     for (const auto& c : live) {
         if (c->controlOnly) continue;
         // The app being open is itself the reason this process exists.
-        if (c->kind == "gui") { ++n; continue; }
+        if (c->isGui) { ++n; continue; }
         if (now - c->lastRpcMs.load() <= windowMs) { ++n; continue; }
         {
             std::lock_guard<std::mutex> lk(inflightMtx_);
@@ -1203,7 +1235,8 @@ void Server::acceptClient(chudware_ipc::IpcConn conn, bool gateway, const std::s
     if (cell_ && gateway && cellAdmissionClosed_) {
         lock.unlock();
         if (firstLine.empty() && !conn.readLine(firstLine, 1000)) return;
-        const json request = json::parse(firstLine, nullptr, false);
+        const json request = nestedTooDeep(firstLine) ? json(json::value_t::discarded)
+                                                      : json::parse(firstLine, nullptr, false);
         const bool control = request.is_object() && request.contains("method") &&
             request["method"] == "hello" && request.contains("params") &&
             request["params"].is_object() && request["params"].contains("client") &&
@@ -1472,7 +1505,8 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                 log().line("client #%d: dropped abandoned queued request", c->id);
                 break;
             }
-            json msg = json::parse(line, nullptr, false);
+            json msg = nestedTooDeep(line) ? json(json::value_t::discarded)
+                                           : json::parse(line, nullptr, false);
             if (msg.is_discarded()) continue;
             // The envelope is client-supplied too: msg.value("id", -1) throws on a string id
             // exactly like a bad param does, and we need the id to answer with an error at all.
@@ -1564,6 +1598,11 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
     // it would leak this client's slot and the clients_ count — and a stuck count is itself one
     // of the things that stops the daemon ever idle-exiting. It must not throw out of the thread
     // either, hence the guard around it.
+    struct Tail {
+        std::atomic<int>& n;
+        explicit Tail(std::atomic<int>& count) : n(count) { ++n; }
+        ~Tail() { --n; }
+    } tail(clientTails_);
     c->outbox.stop();
     try {
         {
@@ -1614,7 +1653,11 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
         if (cell_) {
             json result = cellHello(c, params, isError);
             if (isError) return result;
-            c.kind = c.controlOnly ? "control" : c.gateway ? "gui" : "agent";
+            if (c.kind.empty()) {
+                std::lock_guard<std::mutex> lk(clientsMtx_);
+                c.kind = c.controlOnly ? "control" : c.gateway ? "gui" : "agent";
+            }
+            c.isGui = c.kind == "gui";
             if (c.kind == "agent")
                 registry_.joinAgentRun(c.id, params.value("agent_run_scope", std::string()),
                                        c.actorKey);
@@ -1627,7 +1670,13 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             if (c.operatorControl) { hello["operator"] = true; hello["cell_id"] = cellId_; }
             return hello;
         }
-        c.kind = params.value("client", "unknown");
+        if (c.kind.empty()) {  // a later hello cannot change what this connection is
+            std::string kind = params.value("client", "unknown").substr(0, 32);
+            if (kind.empty()) kind = "unknown";
+            std::lock_guard<std::mutex> lk(clientsMtx_);
+            c.kind = std::move(kind);
+        }
+        c.isGui = c.kind == "gui";
         if (c.kind == "control") c.controlOnly = true;
         c.pid = params.value("pid", 0L);
         c.writerGroup = params.value("writer_group", std::string());

@@ -11,6 +11,11 @@
 # against the pinned CEF SDK and runs both CTest trees, which is what the Linux
 # leg of release.yml requires before it packages anything.
 #
+# A pull request does less: it builds the core and the host GUI in full, then runs
+# only the tests its changed files select (scripts/test_lite.py --since), plus the
+# host GUI and web suites. The full gate runs on every push to master and on a
+# manual run of this workflow against any branch.
+#
 # The job runs in a fedora:44 container because the core needs OCCT 7.9.x
 # (Fedora's opencascade-devel); .github/scripts/install-fedora-deps.sh lists
 # every system package.
@@ -52,7 +57,8 @@ jobs:
         - /usr/local/lib/android:/host/android
         - /usr/share/dotnet:/host/dotnet
         - /opt/ghc:/host/ghc
-    timeout-minutes: 345
+    # Normal is about an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     env:
       CHUDWARE_GATE_STRICT: '1'
       CHUDWARE_RUN_MODELING: full
@@ -110,6 +116,7 @@ jobs:
           echo "CEF_ROOT=${cef_root}" >> "$GITHUB_ENV"
 
       - name: Install emsdk ${{ env.EMSDK_VERSION }}
+        if: ${{ github.event_name != 'pull_request' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -135,7 +142,26 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "${venv}/bin" >> "$GITHUB_PATH"
 
+      - name: Build and run the tests this change selects
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CTEST_PARALLEL_LEVEL=$(nproc)
+          export CTEST_PARALLEL_LEVEL
+          # The same trees and flags as gate.sh, so both share one compiler cache.
+          cmake -S core -B core/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHUDWARE_WITH_OCCT=ON
+          cmake --build core/build-linux
+          cmake -S host -B host/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCEF_ROOT=${CEF_ROOT}"
+          cmake --build host/build-linux
+          # A changed web test is selected too, and imports the gateway's packages.
+          "${CHUDWARE_GATE_PYTHON}" -m pip install --disable-pip-version-check -r web/gateway/requirements.txt
+          # HEAD is this pull request merged into master, so its first parent is master.
+          # The budget only stops a runaway: the full gate itself takes about an hour.
+          "${CHUDWARE_GATE_PYTHON}" scripts/test_lite.py --since 'HEAD^1' --budget 5400
+
       - name: Run scripts/gate.sh
+        if: ${{ github.event_name != 'pull_request' }}
         shell: bash
         run: |
           set -euo pipefail

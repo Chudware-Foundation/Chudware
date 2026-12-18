@@ -360,6 +360,12 @@ bool drawChatInput(const char* id, std::vector<char>& buf, const char* placehold
         cb.completion = &composerSpellGhost();
         flags |= ImGuiInputTextFlags_CallbackCompletion;
     }
+    // ImGui sizes its working copy of an active field once, when the field is activated, but
+    // takes the capacity from this call every frame. A caller that grew `buf` meanwhile (an
+    // image pasted into a nearly full composer) would let the edit callback insert past the
+    // end of that copy, so grow the copy with it.
+    if (ImGuiInputTextState* live = ImGui::GetInputTextState(ImGui::GetID(id)))
+        if (live->TextA.Size < (int)buf.size() + 1) live->TextA.resize((int)buf.size() + 1);
     const bool edited = ImGui::InputTextMultiline(id, buf.data(), buf.size(),
         ImVec2(rightReserve > 0.0f ? -rightReserve : -1.0f, h),
         flags, chatInputEditCallback, &cb);

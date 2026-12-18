@@ -108,8 +108,7 @@ def _candidate_bundle_dirs() -> list[Path]:
         REPO / "extern" / "llamacpp",
         Path(sys.executable).resolve().parent / "llamacpp",
         Path(sys.executable).resolve().parent.parent / "llamacpp",
-        Path.cwd() / "llamacpp",
-        Path.cwd().parent / "llamacpp",
+        # Never the working directory: whoever chose it would choose the server that runs.
     ]
 
 

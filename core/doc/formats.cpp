@@ -937,7 +937,7 @@ TopoDS_Edge spline_edge(const Entity& e) {
     std::vector<double> knots_flat = get_all_d(e, 40);
     std::vector<double> weights = get_all_d(e, 41);
     const std::size_t n = xs.size();
-    if (n < 2 || degree < 1 ||
+    if (n < 2 || degree < 1 || ys.size() != n ||
         knots_flat.size() != n + static_cast<std::size_t>(degree) + 1)
         return TopoDS_Edge();
 
@@ -1232,7 +1232,9 @@ void polyline_old_style(const std::vector<dxf::Entity>& entities, std::size_t& i
     }
     if (flags & 16) {
         const long m = dxf::get_i(head, 71, 0), n = dxf::get_i(head, 72, 0);
-        if (m < 2 || n < 2 || verts.size() < static_cast<std::size_t>(m * n)) return;
+        // Divide rather than multiply: m * n from a file can wrap past the check.
+        if (m < 2 || n < 2 || static_cast<std::size_t>(m) > verts.size() / static_cast<std::size_t>(n))
+            return;
         const bool close_m = (flags & 1) != 0, close_n = (flags & 32) != 0;
         auto at = [&](long r, long c) { return vertex_point(*verts[(r % m) * n + (c % n)]); };
         for (long r = 0; r < (close_m ? m : m - 1); ++r)
@@ -4145,6 +4147,17 @@ StepUnit step_unit(const TopoDS_Shape& unit) {
     return {unit, false};
 }
 
+StepUnit StepUnits::get(const TopoDS_Shape& unit) {
+    if (unit.IsNull()) return step_unit(unit);
+    const auto key = std::make_pair(static_cast<const void*>(unit.TShape().get()),
+                                    static_cast<int>(unit.Orientation()));
+    auto it = decided_.find(key);
+    // The map keeps the shape, so the TShape address cannot be reused while it is a key.
+    if (it == decided_.end())
+        it = decided_.emplace(key, step_unit(unit.Located(TopLoc_Location()))).first;
+    return {it->second.shape.Moved(unit.Location()), it->second.pcurves};
+}
+
 std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::string& path,
                           const std::string& fmt, const TessOptions& tess,
                           const ExportProvenance& provenance) {
@@ -4193,8 +4206,9 @@ std::string export_bodies(const std::vector<TopoDS_Shape>& bodies, const std::st
             DESTEP_Parameters params;
             params.InitFromStatic();
             const bool write_pcurves = params.WriteSurfaceCurMode;
+            StepUnits step_units;
             for (std::size_t i = 0; i < units.size(); ++i) {
-                const StepUnit unit = step_unit(units[i]);
+                const StepUnit unit = step_units.get(units[i]);
                 params.WriteSurfaceCurMode = write_pcurves && unit.pcurves;
                 if (w.Transfer(unit.shape, STEPControl_AsIs, params, i + 1 == units.size()) !=
                     IFSelect_RetDone)

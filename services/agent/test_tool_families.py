@@ -47,3 +47,14 @@ def test_missing_config_defaults_enabled(monkeypatch):
     monkeypatch.setattr(cfg, "load_config", lambda: {})
     fams = cfg.get_tool_families()
     assert fams["cad"] is True
+
+
+def test_config_reads_share_the_cache_but_load_config_copies(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text('{"agent": {"tool_options": {"x": {"enabled": false}}}}', encoding="utf-8")
+    monkeypatch.setattr(cfg.paths, "CONFIG", path)
+    cfg.load_config()["agent"]["tool_options"]["x"]["enabled"] = True
+    assert cfg.get_tool_options(None, "x")["enabled"] is False
+    assert cfg.load_config_readonly() is cfg.load_config_readonly()
+    path.write_text('{"agent": {"tool_options": {"x": {"enabled": true}}}}', encoding="utf-8")
+    assert cfg.get_tool_options(None, "x")["enabled"] is True
