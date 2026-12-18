@@ -4398,6 +4398,15 @@ def _resolve_material(material: Union[str, dict, None]) -> dict:
     if model == "orthotropic_plane_stress":
         raise ValueError("Directional ply data requires composite_layup or run_fea_composite with an explicit stack. "
                          "See cad_guide('composites') for loads and material conditions.")
+    if model == "laminate_incomplete":
+        raise ValueError(
+            f"Material {material!r} has constitutive_model={model!r}: the record carries no "
+            "laminate stiffness or strength, and isotropic defaults are not substituted. "
+            "Use material='quasi-isotropic carbon epoxy' (E 50.3 GPa, nu 0.31, first-ply "
+            "failure 219 MPa, derived by lamination theory from a reference carbon/epoxy "
+            "lamina; state it as an assumption), composite_layup with the real ply stack, "
+            "or material={'E_mpa':..., 'nu':..., 'yield_mpa':..., 'density_g_cm3':...} from "
+            "the plate supplier.")
     if model != "isotropic":
         raise ValueError(
             f"Material {material!r} has constitutive_model={model!r}, not a qualified "

@@ -390,6 +390,22 @@ def test_sheet_metal_rows_are_sourced_isotropic_rows(name, key, yield_mpa):
     assert "316l" not in {a.lower() for a in mats["stainless_316_sheet_a240"]["aliases"]}
 
 
+def test_carbon_plate_refusal_names_the_derived_quasi_isotropic_equivalent():
+    # Live: the agent was refused "carbon fiber plate" for FEA and guessed E = 50 GPa.
+    with pytest.raises(ValueError) as refused:
+        cc._resolve_material("carbon fiber plate")
+    assert "quasi-isotropic carbon epoxy" in str(refused.value)
+    assert "composite_layup" in str(refused.value)
+    # The named equivalent resolves to an isotropic row derived from the sourced lamina,
+    # and the plain plate name still carries density only.
+    mat = cc._resolve_material("quasi-isotropic carbon epoxy")
+    assert mat["E_mpa"] == 50300 and mat["nu"] == 0.31 and mat["yield_mpa"] == 219
+    assert cc._resolve_material_density("carbon fibre plate") == 1.6
+    rec = json.loads(_REGISTRY.read_text(encoding="utf-8"))["materials"]["cfrp_quasi_iso_ud55_clt"]
+    assert rec["constitutive_model"] == "isotropic"
+    assert "ud_carbon_epoxy_55" in rec["property_basis"]["E_mpa"]
+
+
 @needs_engine
 def test_set_material_refuses_unknown_designations_but_keeps_look_words():
     doc = _call("new_part", {"name": "unknown_grade_probe", "fresh": True})["doc_id"]
