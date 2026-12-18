@@ -329,19 +329,6 @@ public:
     OpsResponse callConfig(WorkerClient& w, const std::string& method,
                            const nlohmann::json& extraParams);
 
-    // Read-only config listing (config_list): returns the raw result
-    // {configurations:[name...], active, detail:[{name, param_overrides, suppressions}]} or a null
-    // json on error (err filled). Does NOT mutate the mirror.
-    nlohmann::json configList(WorkerClient& w, std::string& err);
-
-    // ---- Weldments cut list (SolidWorks Weldment Cut List) ----
-    // Read-only passthrough of weld_cut_list: returns the raw result
-    // {rows:[{item, profile, description, length_mm, quantity, total_length_mm}],
-    //  total_members, total_length_mm, profiles:[...]} or a null json on error (err filled). A part
-    // with no weld_member features (or an assembly) returns an empty rows list — NOT an error. Does
-    // NOT mutate the mirror.
-    nlohmann::json weldCutList(WorkerClient& w, std::string& err);
-
     // ---- 2D export (DXF / PDF) — drawing sheets + sheet-metal flat patterns (W14) ----
     // Both are read-only passthroughs that DON'T touch the mirror. They forward to the worker and
     // return the written absolute path (empty on error, err filled). `format` is "dxf" or "pdf".
