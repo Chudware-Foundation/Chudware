@@ -2523,6 +2523,9 @@ bool AppState::loadDocMesh(const std::string& aicmPath, std::string& err, bool r
             cacheParsedMesh(*s, std::move(doc));
             docMeshAnalysisOwner = s->cachedDocMesh;
             trimParsedMeshes(*this);
+            // The session now holds this revision's mesh, so a return to the tab binds it at once.
+            if (docTabs[activeTab].docId == docMirror.docId())
+                docTabs[activeTab].meshCacheInvalidated = false;
         }
     }
     return true;
