@@ -16963,13 +16963,55 @@ static TopoDS_Shape whole_doc_shape(Session& s) {
     return comp;
 }
 
-json doc_query(const std::string& doc_id, const json& query) {
+json doc_query(const std::string& doc_id, const json& query_in) {
     DocLock lk;
     Session& s = require_session(doc_id);
-    const std::vector<std::string> unknown = chudware::doc::unknown_query_keys(query);
+    const std::vector<std::string> unknown = chudware::doc::unknown_query_keys(query_in);
     if (!unknown.empty())
         throw OpError("invalid_op",
                       chudware::doc::unknown_query_keys_error("doc_query", unknown));
+    json query = query_in;
+    // A WRITTEN query (no sid / centroid naming one element) that carries owner_feature
+    // means "the faces/edges that feature made": the same element set query_geometry(owner=…)
+    // sends as `within`. A readback echoes owner_feature as description beside its sid and
+    // keeps it that way. Before this, a written owner_feature narrowed nothing, so an FEA
+    // pressure load on {"of":"face","owner_feature":"f3"} landed on EVERY face of the part.
+    if (query.is_object() && query.contains("owner_feature") &&
+        !query["owner_feature"].is_null() && !query.contains("sid") &&
+        !query.contains("centroid")) {
+        if (!query["owner_feature"].is_string())
+            throw OpError("invalid_op", "owner_feature must be a feature id string such as "
+                                        "\"f3\"", {{"reason", "bad owner_feature"}});
+        if (query.contains("within"))
+            throw OpError("invalid_op", "pass owner_feature or within, not both",
+                          {{"reason", "bad owner_feature"}});
+        if (s.is_assembly())
+            throw OpError("invalid_op",
+                          "owner_feature filtering is for part documents; an assembly's "
+                          "elements are addressed per component",
+                          {{"reason", "bad owner_feature"}});
+        const std::string fid = query["owner_feature"].get<std::string>();
+        const json& owner_map = ensure_compiled(s).owner_map;
+        if (!owner_map.is_object() || !owner_map.contains(fid)) {
+            std::string known;
+            if (owner_map.is_object())
+                for (auto it = owner_map.begin(); it != owner_map.end(); ++it)
+                    known += (known.empty() ? "" : ", ") + it.key();
+            throw OpError("invalid_op",
+                          "owner_feature '" + fid + "' owns no faces or edges in this "
+                          "document" + (known.empty() ? std::string() : " (features that do: " +
+                                                                            known + ")"),
+                          {{"reason", "bad owner_feature"}});
+        }
+        std::string of = query.value("of", std::string("face"));
+        std::transform(of.begin(), of.end(), of.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const json& owned = owner_map[fid];
+        const char* slot = of == "edge" ? "edges" : "faces";
+        query["within"] = owned.contains(slot) && owned[slot].is_array() ? owned[slot]
+                                                                         : json::array();
+        query.erase("owner_feature");
+    }
     // Default: query the WHOLE document — every body of a multi-body/assembly doc (see
     // whole_doc_shape). An optional 1-based "body_id" in the query dict still selects a
     // SPECIFIC surviving solid — the same per-body selection eval_measure/eval_mass/

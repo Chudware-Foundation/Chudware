@@ -8568,7 +8568,7 @@ GEOM_QUERY_VOCAB_HELP = (
     'straight/round/circular/elliptical), parallel/perpendicular ("x"/"y"/"z"), '
     'normal [x,y,z] (faces facing that way), radius (mm), '
     'pick (largest/smallest/longest/shortest/inner/outer), near [x,y,z], '
-    "count, index"
+    "count, index, owner_feature (a feature id such as \"f3\": only the faces/edges it made)"
 )
 
 
