@@ -860,9 +860,9 @@ TEST_CASE("eval_interference: threshold classifies every pair without inventing 
     CHECK(close.at("distance_status") == "not_measured");
     CHECK_FALSE(close.contains("distance_lower_bound_mm"));
     for (std::size_t k = 1; k < 3; ++k) {
-        const json& far = classified.at("clearances")[k];
-        CHECK(far.at("distance_status") == "lower_bound");
-        CHECK(far.at("distance_lower_bound_mm").get<double>() > 50.0);
+        const json& apart = classified.at("clearances")[k];
+        CHECK(apart.at("distance_status") == "lower_bound");
+        CHECK(apart.at("distance_lower_bound_mm").get<double>() > 50.0);
     }
     CHECK(classified.at("summary").get<std::string>().find("see warnings") == std::string::npos);
 
