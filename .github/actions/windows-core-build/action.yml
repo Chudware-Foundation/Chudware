@@ -6,11 +6,26 @@
 # Only restores the compiler cache. On master the native job saves it under
 # windows-gate-ccache-<run id>.
 name: Configure the Windows core
-description: Provision a hosted Windows runner and configure build/windows-occt without LTO.
+description: Provision a Windows runner (hosted or self-hosted) and configure build/windows-occt without LTO.
 
 runs:
   using: composite
   steps:
+    # A self-hosted work directory can outlive a change of the runner's service account,
+    # and Git refuses a repository another account owns. Hosted runners skip both checks.
+    - name: Prepare a self-hosted runner
+      if: ${{ runner.environment == 'self-hosted' }}
+      shell: pwsh
+      run: |
+        $workspace = $env:GITHUB_WORKSPACE -replace '\\', '/'
+        git config --global --unset-all safe.directory
+        git config --global --add safe.directory $workspace
+        git config --global --add safe.directory "$workspace/*"
+        # The core, the host and their tests take about 20 GB.
+        $free = [math]::Round((Get-PSDrive (Get-Location).Drive.Name).Free / 1GB, 1)
+        Write-Output "${free} GB free"
+        if ($free -lt 20) { throw "The Windows gate needs 20 GB free on this drive; it has ${free} GB." }
+
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
@@ -50,8 +65,11 @@ runs:
     - name: Install ccache
       shell: pwsh
       run: |
-        choco install ccache --yes --no-progress
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # A self-hosted runner may already have it, and may not run as an administrator.
+        if (-not (Get-Command ccache -ErrorAction SilentlyContinue)) {
+          choco install ccache --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         "CCACHE_DIR=$env:RUNNER_TEMP\ccache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "CCACHE_COMPILERCHECK=content" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "CCACHE_MAXSIZE=4G" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
