@@ -241,7 +241,9 @@ void Autosave::loop() {
         if (state == 1) break;
         if (state == 2) { recoveryDone_ = true; cv_.notify_all(); return; }
         std::unique_lock<std::mutex> lk(mtx_);
-        cv_.wait_for(lk, std::chrono::milliseconds(200));
+        // Short: recovery_list, which every GUI start waits for, cannot answer before
+        // this loop sees the engine, and the wait ends once it has loaded.
+        cv_.wait_for(lk, std::chrono::milliseconds(20));
     }
     if (stopping_) return;
     try {

@@ -2043,12 +2043,18 @@ void AppState::tryStartWorker() {
     workerBootPending = true;
     workerBoot = std::async(std::launch::async, [this] {
         WorkerBootResult result;
-        result.started = worker.start(result.workerError);
-        if (!result.started) {
-            result.daemonBackend = engine::daemonMode();
-            if (!result.daemonBackend)
-                result.coreLoaded = core::cpp_core().ensureLoaded(result.coreError);
+        // Off the GUI thread this waits for the connection verdict. On the shared daemon
+        // every worker-routed call goes to hostd's own workers and nothing ever writes to
+        // a local child's pipe, so starting one only costs its integrity check, two
+        // processes and their memory.
+        result.daemonBackend = engine::daemonMode();
+        if (result.daemonBackend) {
+            ui::anim::wakeLoop();
+            return result;
         }
+        result.started = worker.start(result.workerError);
+        if (!result.started)
+            result.coreLoaded = core::cpp_core().ensureLoaded(result.coreError);
         ui::anim::wakeLoop();
         return result;
     });
@@ -2087,7 +2093,7 @@ bool AppState::pollWorkerStartup() {
         workerStarted = true;
         status = "Ready.";
         statusKind = 0;
-        addLog("[ok] shared engine backend selected (managed worker unavailable)");
+        addLog("[ok] shared engine backend selected");
         return true;
     }
     addLog("[err] worker: " + werr);
