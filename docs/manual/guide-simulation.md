@@ -3,6 +3,12 @@
 ```text
 SIMULATION GUIDE — FEA + CFD on the live part.
 
+"Is it strong enough / will it hold / how far does it bend?" is answered by running FEA on
+the part with real fixtures, loads and material, not by a hand calculation alone: the hand
+calculation is the independent cross-check. If the user gives no load, state an assumed
+load case (what, where, how big) and run it; refine the mesh or use run_fea_adaptive
+before calling the result.
+
 Faces for fixtures and loads are named with the SAME plain-English geometry queries you
 build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","side":"bottom",
 "pick":"largest"}). Use query_geometry(...) first if unsure what faces a part has.
@@ -39,6 +45,16 @@ run_fea_thermal(hot_faces, cold_faces, material) — steady heat conduction on t
   Flux/convection loads are supported; a fixed temperature or convection anchors the
   datum, so a heat source cooled by air needs only loads=[flux, convection]. Returns temperature extrema, flux_max_w_m2, mesh_quality/provenance; vtu_path
   writes the mesh with nodal temperature. No time axis and no external solver.
+  Mesh: mesh_fineness (0..1) OR mesh_size_mm (exact element size, mm), plus optional
+  min_size_mm, as in run_fea_static. Thin fins or a fill-guard refusal: pass a smaller
+  mesh_size_mm (about the fin thickness or less).
+  Loaded area: each flux/convection face's mesh area is checked against its CAD area
+  (mesh_quality.load_area). Past 2 % the load is rescaled so q*A and h*A match the CAD
+  faces and `warnings` names the face and its coverage. A rescale past 1.25x means the
+  mesh is wrong there: that warning leads the list as "UNRELIABLE NEAR ...", the entry
+  has reliable:false and mesh_quality.load_area_unreliable counts them; re-run with a
+  smaller mesh_size_mm before trusting temperatures near that face. Under 25 % or over
+  200 % coverage the run is refused — mesh finer.
 
 run_fea_thermal(..., transient={...}, loads=[...]) — TRANSIENT thermal on the REAL part mesh
   (C++ core, backward Euler). transient={"t_end_s":60, "dt_s":0.5,
@@ -116,10 +132,10 @@ run_cfd_accurate(velocity, aoa, fluid, preset) — HIGH-FIDELITY OpenFOAM RANS (
   layers): STL export → snappyHexMesh body-fit → simpleFoam steady RANS, all via OpenFOAM
   subprocesses (GPL isolation — never linked). The TRUSTWORTHY absolute Cd/Cl path (validated:
   sphere/cube land in the documented ±10-15%-class experiment bands, see tools/foam_validation.py)
-  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — detected automatically on Linux
-  (sourced env / system / user-space conda env), native Windows blueCFD, or WSL; if absent the
-  tool returns an honest {ok:false} with the provisioning command
-  (`python -m tools.provision_openfoam --install` — user-space on Linux, no sudo). Runs for
+  vs run_cfd_flow's coarse LBM estimate. Requires OpenFOAM — Chudware's setup installs it on
+  Windows; on Linux it is detected automatically (sourced env / system / user-space conda env).
+  If absent the tool returns an honest {ok:false} with what to do (on Linux
+  `python -m tools.provision_openfoam --install`, user-space, no sudo). Runs for
   MINUTES, always background → poll get_job(job_id) (live meshing/solve progress, like the LBM
   path). preset coarse|medium|fine|xfine. Use run_cfd_flow first to scan trends fast, then
   run_cfd_accurate to certify the chosen design.

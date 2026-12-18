@@ -3,9 +3,10 @@
 #
 # Run it before pushing; CI runs it with CHUDWARE_GATE_STRICT=1. Stages, in execution order:
 #   check.py           — source/audit gate using the provisioned runtime interpreter. FATAL.
-#   manual regen clean — docs/manual/*.md drift vs tools/manual_gen (advisory).
 #   core build         — libchudware with -DCHUDWARE_WITH_OCCT=ON. Environment SKIP when the
 #                        system OCCT cmake config is not found.
+#   manual regen clean — docs/manual/*.md drift vs tools/manual_gen (advisory). Runs after
+#                        the core build: overview.md lists the live engine vocabulary.
 #   host build         — cmake -S host -B host/build-linux + ninja (GUI + host test binaries).
 #   wasm build         — ./build.sh wasm into a scratch dir (CHUDWARE_WEB_APP override); the
 #                        same host/ tree compiled by Emscripten. FATAL when emsdk is provisioned.
@@ -1128,8 +1129,8 @@ stage_bench_battery_charger() {
 CORE_BUILD_OK=0
 HOST_BUILD_OK=0
 stage_check
-stage_manual_gen
 stage_core_build
+stage_manual_gen
 stage_host_build
 stage_wasm_smoke
 stage_ctest

@@ -745,14 +745,24 @@ TEST_CASE("contact: a sub-mm interface on a tight curved bore is delivered") {
             << ", wall " << secs << " s, notes "
             << r.value("notes", json::array()).dump());
     if (limited) {
+        // The direct factorization does not fit 3 GiB. The study either falls back
+        // to ICCG, whose penalty contact on this seat does not carry the load and is
+        // refused with its contact evidence, or is refused before any solve when
+        // even ICCG's storage bound does not fit. Neither delivers a result.
         REQUIRE_FALSE(r.value("ok", false));
-        const auto& admission = r.at("provenance").at("governor");
-        CHECK(admission.at("reason") == "memory_admission");
-        CHECK(admission.at("estimate_gb").get<double>() >
-              static_cast<double>(budget) / gib);
-        CHECK(admission.at("estimated_elems").get<uint64_t>() > 0);
         CHECK_FALSE(r.contains("summary"));
-        CHECK_FALSE(r.contains("contact"));
+        const auto& admission = r.at("provenance").at("governor");
+        CHECK(admission.at("estimated_elems").get<uint64_t>() > 0);
+        if (admission.value("solver_fallback", "") == "iccg") {
+            CHECK(admission.at("direct_reference_estimate_gb").get<double>() >
+                  static_cast<double>(budget) / gib);
+            CHECK(r.contains("contact"));
+        } else {
+            CHECK(admission.at("reason") == "memory_admission");
+            CHECK(admission.at("estimate_gb").get<double>() >
+                  static_cast<double>(budget) / gib);
+            CHECK_FALSE(r.contains("contact"));
+        }
         return;
     }
     REQUIRE_MESSAGE(r.value("ok", false), r.dump());
