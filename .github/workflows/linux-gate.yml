@@ -52,7 +52,8 @@ jobs:
         - /usr/local/lib/android:/host/android
         - /usr/share/dotnet:/host/dotnet
         - /opt/ghc:/host/ghc
-    timeout-minutes: 345
+    # Normal is about an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     env:
       CHUDWARE_GATE_STRICT: '1'
       CHUDWARE_RUN_MODELING: full

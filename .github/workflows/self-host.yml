@@ -2,9 +2,20 @@
 name: self-host
 
 on:
+  # A pull request builds the image only when it changes what the image adds to the gates:
+  # the deployment, the daemon and worker it starts, and what it installs. Every push to
+  # master still builds and smokes it, and only a smoked image is ever published.
   pull_request:
-    paths-ignore:
-      - 'website/**'
+    paths:
+      - 'web/**'
+      - 'core/hostd/**'
+      - 'services/worker/**'
+      - 'services/ipc/**'
+      - 'services/worker_main.py'
+      - 'requirements.txt'
+      - '.dockerignore'
+      - '.github/workflows/self-host.yml'
+      - '.github/scripts/**'
   push:
     branches: [master]
     tags: ['v*', '!v*-store.*']
@@ -30,7 +41,7 @@ jobs:
     name: Build and exercise complete Linux browser image
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 345
+    timeout-minutes: 120
     outputs:
       commit: ${{ steps.identity.outputs.commit }}
       image_id: ${{ steps.identity.outputs.image_id }}

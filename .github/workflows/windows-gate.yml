@@ -18,13 +18,16 @@
 name: windows-gate
 
 on:
+  # web/ is the Linux browser deployment: nothing here builds or tests it.
   push:
     branches: [master]
     paths-ignore:
       - 'website/**'
+      - 'web/**'
   pull_request:
     paths-ignore:
       - 'website/**'
+      - 'web/**'
   workflow_dispatch:
 
 permissions:
@@ -41,7 +44,8 @@ jobs:
     name: Windows x86_64
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
-    timeout-minutes: 330
+    # Normal is under an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
@@ -101,7 +105,7 @@ jobs:
       # one run reports every failure.
       - name: ctest core
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: ctest --parallel 2 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
+        run: ctest --parallel 2 --timeout 1200 --test-dir build/windows-occt/core --output-on-failure --no-tests=error
 
       - name: ctest host GUI
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
@@ -116,7 +120,8 @@ jobs:
     name: Windows suites (Python)
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'ci-light') }}
     runs-on: windows-2025
-    timeout-minutes: 330
+    # Normal is under an hour; a hung test must not hold a runner all afternoon.
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh
