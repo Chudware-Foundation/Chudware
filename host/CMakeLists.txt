@@ -1197,6 +1197,18 @@ if(CHUDWARE_ENABLE_WEBVIEW2)
 endif()
 # --- end WebView2 backend ---
 
+# --- Windows title-bar hit-testing: the real WndProc on a window that is never shown ---
+if(WIN32)
+  add_executable(test_win_chrome src/win_chrome.cpp tests/test_win_chrome.cpp)
+  target_include_directories(test_win_chrome PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_win_chrome PRIVATE glfw dwmapi)
+  set_target_properties(test_win_chrome PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  add_test(NAME test_win_chrome COMMAND test_win_chrome)
+  set_tests_properties(test_win_chrome PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()
+# --- end title-bar hit-testing ---
+
 add_executable(test_external_open
   tests/test_external_open.cpp
   src/ui/file_dialog.cpp
