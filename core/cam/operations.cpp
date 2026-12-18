@@ -18,6 +18,17 @@ GenResult generate(const Operation& op, const OpContext& ctx) {
         r.warnings.push_back("operation suppressed");
         return r;
     }
+    // Feeds/speeds come from the setup material's cutting data. An unknown material is
+    // refused here rather than machined with another material's numbers.
+    if (op.type != OpType::Probe && !CuttingDB::builtin().find(ctx.material_id)) {
+        GenResult r;
+        r.ok = false;
+        std::string ids;
+        for (const auto& id : CuttingDB::builtin().material_ids()) ids += (ids.empty() ? "" : ", ") + id;
+        r.error = "no cutting data for material '" + ctx.material_id +
+                  "'; set the setup stock material to one of: " + ids;
+        return r;
+    }
     // 3+2: a work plane that tilts the tool axis (turning frames are XZ, not tilts)
     if (op.wcs && !axis_is_vertical(op.wcs->z_dir) && ctx.machine.kind != MachineKind::Lathe &&
         op.type != OpType::RotaryWrap && op.type != OpType::Rotary4 && op.type != OpType::Swarf &&

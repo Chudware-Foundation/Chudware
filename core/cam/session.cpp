@@ -5,6 +5,7 @@
 #include "cam/session.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
@@ -229,7 +230,7 @@ json tree_of(const Job& job) {
                              {"holder_length", t.holder_length},
                              {"tool_material", t.tool_material}});
     return json{{"id", job.id}, {"name", job.name}, {"units", job.units}, {"post", job.post},
-                {"tools", tools}, {"setups", setups}};
+                {"part", job.part}, {"tools", tools}, {"setups", setups}};
 }
 
 Setup* find_setup(Job& job, const std::string& id) {
@@ -300,6 +301,235 @@ bool append_generation_warnings(json& warnings, const json& generated,
     return incomplete;
 }
 
+// ── operation parameter schema ──
+// Every field an operation accepts, so a misspelled or invented parameter is refused
+// with the valid names instead of being dropped (a dropped `diameter` on bore2d, or
+// `plunge_feed` for `plunge`, silently machined something else).
+struct ParamDoc { const char* name; const char* type; const char* doc; };
+
+const std::vector<ParamDoc>& common_params() {
+    static const std::vector<ParamDoc> v = {
+        {"id", "string", "operation id (assigned when omitted)"},
+        {"name", "string", "display name"},
+        {"type", "string", "operation type (see op_types)"},
+        {"tool_number", "int", "tool library number"},
+        {"suppressed", "bool", "skip this operation"},
+        {"wcs", "object", "per-operation work coordinate system {origin, x_dir, z_dir, offset, offset_sub}"},
+        {"heights", "object", "{clearance, retract, top, bottom}: absolute Z in part coordinates"},
+        {"geometry", "object", "machined geometry: regions | contours | points | holes | profile | mesh | axes"},
+        {"stepover", "mm", "radial step (0 = from feeds/tool)"},
+        {"stepdown", "mm", "axial depth per pass (0 = one pass)"},
+        {"stock_to_leave", "mm", "radial finishing allowance"},
+        {"stock_to_leave_axial", "mm", "floor finishing allowance"},
+        {"tolerance", "mm", "chord tolerance"},
+        {"pattern", "string", "zigzag | oneway | spiral | concentric | morphed_spiral | radial"},
+        {"direction", "string", "climb | conventional"},
+        {"angle", "deg", "raster angle"},
+        {"multi_depth", "bool", "step down in stepdown increments"},
+        {"arc_blend_linking", "bool", "adaptive arc-blend ring linking"},
+        {"lead_in", "object|string|number|false", "{type: arc|line|tangent|none, radius, length, angle, feed_scale}; \"none\", 0 or false = no lead, a number = arc radius"},
+        {"lead_out", "object|string|number|false", "same forms as lead_in"},
+        {"ramp", "object", "{type: helix|zigzag|plunge|profile, angle (deg), diameter (helix mm, clamped to fit), clearance}"},
+        {"rpm", "rpm", "spindle speed (0 = from feeds)"},
+        {"feed", "mm/min", "cutting feed (0 = from feeds)"},
+        {"plunge", "mm/min", "Z plunge feed (0 = from feeds)"},
+        {"lead_feed", "mm/min", "lead-in/out feed"},
+        {"ramp_feed", "mm/min", "ramp/helix feed"},
+        {"spindle_dir", "int", "1 = M3, -1 = M4"},
+        {"coolant", "string", "off | flood | mist | air | through (posted only when the machine has it)"},
+        {"surface_speed_mode", "string", "rpm | css (turning)"},
+        {"comp_side", "string", "outside | inside | on (left/right = outside/inside). outside keeps the material: a region's outer boundary is cut outside it and its holes inside them"},
+        {"comp_in_control", "bool", "controller compensation (path on the line)"},
+        {"tab_count", "int", "holding tabs per loop on the last depth"},
+        {"tab_height", "mm", "tab height above the final depth"},
+        {"tab_width", "mm", "tab width along the loop"},
+        {"finish_passes", "int", "spring passes at final depth"},
+        {"roughing_passes_step", "mm", "radial roughing increment"},
+        {"cycle", "string", "drill cycle: drill | peck | chipbreak | tap | rigidtap | ream | bore | spot | backbore"},
+        {"peck", "mm", "peck increment"},
+        {"dwell", "s", "dwell at depth"},
+        {"break_chip", "mm", "chip-break retract"},
+        {"tip_through", "mm", "break-through added to depth"},
+        {"css", "m/min", "constant surface speed (turning)"},
+        {"max_turn_rpm", "rpm", "CSS rpm clamp"},
+        {"turn_clearance", "mm", "turning clearance off the profile"},
+        {"infeed", "mm", "grooving/threading infeed per pass"},
+        {"thread_pitch", "mm", "turning thread pitch"},
+        {"thread_depth", "mm", "total thread depth"},
+        {"thread_passes", "int", "threading passes (0 = auto)"},
+        {"id_op", "bool", "internal (ID) turning"},
+        {"passes", "int", "repeated 2D-head cut passes"},
+        {"pierce_delay", "s", "2D-head pierce dwell"},
+        {"pierce_height", "mm", "2D-head pierce standoff"},
+        {"cut_height", "mm", "2D-head cut standoff"},
+        {"kerf_override", "mm", "2D-head kerf override"},
+        {"power", "0..1", "laser power / plasma amperage scale"},
+        {"feed_rate", "mm/min", "2D-head cut feed"},
+        {"extra", "object", "free-form notes and op-specific values (datum, fixture_notes, feed_mode)"},
+    };
+    return v;
+}
+
+// Op-specific parameters; given at the top level they are stored in `extra`.
+const std::vector<ParamDoc>& specific_params(OpType t) {
+    static const std::vector<ParamDoc> none;
+    static const std::vector<ParamDoc> slot = {{"width", "mm", "slot width (default tool diameter; wider is pocketed)"}};
+    static const std::vector<ParamDoc> engrave = {{"width", "mm", "engrave line width"}};
+    static const std::vector<ParamDoc> chamfer = {{"width", "mm", "chamfer width"},
+                                                  {"tip_offset", "mm", "tool tip offset from the edge"}};
+    static const std::vector<ParamDoc> bore = {{"diameter", "mm", "finished bore diameter for geometry.points (geometry.holes[i].dia overrides per hole)"}};
+    static const std::vector<ParamDoc> thread = {{"diameter", "mm", "thread major diameter"},
+                                                 {"external", "0|1", "external thread"}};
+    static const std::vector<ParamDoc> drill = {{"spot_depth", "mm", "spot drill depth"}};
+    static const std::vector<ParamDoc> probe = {{"probe_dist", "mm", "lateral probe travel"}};
+    static const std::vector<ParamDoc> part = {{"part_x", "mm", "parting position"}};
+    static const std::vector<ParamDoc> wrap = {{"wrap_radius", "mm", "cylinder radius the contours are wrapped onto"}};
+    static const std::vector<ParamDoc> rotary4 = {{"strategy", "string", "finish | rough"},
+                                                  {"stock_radius", "mm", "roughing start radius (default from the stock)"}};
+    static const std::vector<ParamDoc> multiaxis = {
+        {"axis_mode", "string", "normal | toward_point | away_from_point | fixed"},
+        {"lead_deg", "deg", "lead angle along the feed direction"},
+        {"axis_point", "[x,y,z]", "point for toward_point / away_from_point"},
+        {"axis", "[i,j,k]", "tool axis for fixed"},
+        {"max_tilt_deg", "deg", "largest tilt from +Z"}};
+    switch (t) {
+        case OpType::Slot: return slot;
+        case OpType::Engrave: case OpType::Trace: return engrave;
+        case OpType::Chamfer2D: return chamfer;
+        case OpType::Bore2D: return bore;
+        case OpType::ThreadMill: return thread;
+        case OpType::Drill: return drill;
+        case OpType::Probe: return probe;
+        case OpType::TurnPart: return part;
+        case OpType::RotaryWrap: return wrap;
+        case OpType::Rotary4: return rotary4;
+        case OpType::MultiAxisFinish: return multiaxis;
+        default: return none;
+    }
+}
+
+const char* geometry_doc(OpType t) {
+    switch (t) {
+        case OpType::Face: return "regions (optional; default the stock top)";
+        case OpType::Contour2D: case OpType::Chamfer2D: return "regions (outer + holes) and/or closed contours";
+        case OpType::Pocket2D: case OpType::Adaptive2D: return "regions (outer + island holes)";
+        case OpType::Slot: case OpType::Engrave: case OpType::Trace: return "contours (centrelines)";
+        case OpType::Bore2D: return "holes [{x, y, dia}] from cam_extract(kind=\"holes\"), or points [[x,y,z]] with `diameter`";
+        case OpType::Drill: return "points [[x,y,z]]; axes [[i,j,k]] (one per point) for 5-axis holes";
+        case OpType::ThreadMill: return "points [[x,y,z]]";
+        case OpType::RotaryWrap: return "contours on the unrolled cylinder (x along part X, y = arc length)";
+        case OpType::Swarf: return "rails [{bottom: [[x,y,z]...], top: [[x,y,z]...]}]";
+        case OpType::Cut2D: return "contours";
+        case OpType::Probe: return "points";
+        case OpType::TurnFace: case OpType::TurnRough: case OpType::TurnFinish: case OpType::TurnGroove:
+        case OpType::TurnThread: case OpType::TurnPart: case OpType::TurnDrill: return "profile [[z, x]...]";
+        default: return "mesh {verts, tris} (3D ops)";
+    }
+}
+
+const std::set<std::string> kGeometryKeys = {"regions", "contours", "points", "holes", "axes", "rails",
+                                             "profile", "stock_profile", "mesh", "faces", "max_dia"};
+const std::set<std::string> kHeightKeys = {"clearance", "retract", "top", "bottom"};
+const std::set<std::string> kLeadKeys = {"type", "radius", "length", "angle", "feed_scale"};
+const std::set<std::string> kRampKeys = {"type", "angle", "diameter", "clearance"};
+
+// Plausible names for real parameters, offered when an unknown one is refused.
+std::string param_hint(const std::string& k) {
+    static const std::vector<std::pair<const char*, const char*>> hints = {
+        {"plunge_feed", "plunge"}, {"plunge_rate", "plunge"}, {"plungerate", "plunge"},
+        {"z_feed", "plunge"}, {"feedrate", "feed"}, {"cut_feed", "feed"},
+        {"spindle_speed", "rpm"}, {"speed", "rpm"}, {"spindle_rpm", "rpm"}, {"s", "rpm"},
+        {"helix_radius", "ramp.diameter (twice the radius)"},
+        {"helix_diameter", "ramp.diameter"}, {"ramp_diameter", "ramp.diameter"},
+        {"ramp_angle", "ramp.angle"}, {"ramp_type", "ramp.type"},
+        {"depth_per_pass", "stepdown"}, {"step_down", "stepdown"}, {"doc", "stepdown"},
+        {"step_over", "stepover"}, {"woc", "stepover"},
+        {"allowance", "stock_to_leave"}, {"finish_allowance", "stock_to_leave"},
+        {"tabs", "tab_count"}, {"num_tabs", "tab_count"},
+        {"climb", "direction"}, {"cut_direction", "direction"},
+        {"compensation", "comp_side"}, {"comp", "comp_side"}, {"side", "comp_side"},
+        {"offset_side", "comp_side"}, {"hole_diameter", "diameter (bore2d)"},
+        {"bore_diameter", "diameter (bore2d)"}, {"dia", "diameter (bore2d)"},
+        {"radius", "diameter (bore2d, twice the radius)"},
+        {"depth", "heights.bottom"}, {"top", "heights.top"}, {"bottom", "heights.bottom"},
+        {"clearance", "heights.clearance"}, {"retract", "heights.retract"},
+        {"leadin", "lead_in"}, {"lead", "lead_in"}, {"leadout", "lead_out"},
+        {"tool", "tool_number"}, {"t", "tool_number"},
+    };
+    std::string low = k;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (const auto& [from, to] : hints) if (low == from) return to;
+    return {};
+}
+
+void check_object_keys(const json& j, const std::set<std::string>& keys, const char* field) {
+    if (!j.is_object()) return;
+    std::vector<std::string> bad;
+    for (auto it = j.begin(); it != j.end(); ++it)
+        if (!keys.count(it.key())) bad.push_back(it.key());
+    if (bad.empty()) return;
+    std::string valid, unknown;
+    for (const auto& k : keys) valid += (valid.empty() ? "" : ", ") + k;
+    for (const auto& k : bad) unknown += (unknown.empty() ? "" : ", ") + k;
+    throw OpError("invalid_op", std::string("unknown ") + field + " key(s): " + unknown +
+                                    "; valid: " + valid,
+                  json{{"field", field}, {"unknown", bad}});
+}
+
+// Validate an operation payload (or a partial update of one) and move op-specific
+// top-level parameters into `extra`. Throws OpError naming every unknown parameter.
+void normalize_operation(json& opj, OpType type) {
+    if (!opj.is_object())
+        throw OpError("invalid_op", "operation must be an object", json{{"operation", opj}});
+    std::set<std::string> common;
+    for (const auto& p : common_params()) common.insert(p.name);
+    const auto& specific = specific_params(type);
+    std::vector<std::string> unknown;
+    json moved = json::object();
+    for (auto it = opj.begin(); it != opj.end(); ++it) {
+        const std::string& k = it.key();
+        if (common.count(k)) continue;
+        bool is_specific = false;
+        for (const auto& p : specific) if (k == p.name) is_specific = true;
+        if (is_specific) moved[k] = it.value();
+        else unknown.push_back(k);
+    }
+    if (!unknown.empty()) {
+        std::string msg = "unknown parameter(s) for " + std::string(to_string(type)) + ": ";
+        json hints = json::object();
+        for (size_t i = 0; i < unknown.size(); ++i) {
+            msg += (i ? ", " : "") + unknown[i];
+            const std::string h = param_hint(unknown[i]);
+            if (!h.empty()) { msg += " (did you mean " + h + "?)"; hints[unknown[i]] = h; }
+        }
+        std::string valid;
+        json names = json::array();
+        for (const auto& p : common_params()) { valid += (valid.empty() ? "" : ", ") + std::string(p.name); names.push_back(p.name); }
+        for (const auto& p : specific) { valid += ", " + std::string(p.name); names.push_back(p.name); }
+        throw OpError("invalid_op", msg + ". Nothing was changed. Valid parameters: " + valid +
+                                        " (cam_op_types documents each)",
+                      json{{"unknown", unknown}, {"hints", hints}, {"valid", names}});
+    }
+    for (auto it = moved.begin(); it != moved.end(); ++it) {
+        opj["extra"][it.key()] = it.value();
+        opj.erase(it.key());
+    }
+    if (opj.contains("heights")) check_object_keys(opj["heights"], kHeightKeys, "heights");
+    if (opj.contains("lead_in")) check_object_keys(opj["lead_in"], kLeadKeys, "lead_in");
+    if (opj.contains("lead_out")) check_object_keys(opj["lead_out"], kLeadKeys, "lead_out");
+    if (opj.contains("ramp")) check_object_keys(opj["ramp"], kRampKeys, "ramp");
+    if (opj.contains("geometry")) {
+        std::set<std::string> gkeys = kGeometryKeys;
+        for (const auto& p : specific) gkeys.insert(p.name);
+        check_object_keys(opj["geometry"], gkeys, "geometry");
+    }
+}
+
+OpType op_type_of(const json& opj, OpType fallback) {
+    if (!opj.contains("type")) return fallback;
+    return Operation::from_json(json{{"type", opj["type"]}}).type;  // strict: refuses unknown types
+}
+
 // ── ops vocabulary ──
 void apply_one(CamSession& s, const json& op, json& id_map) {
     std::string kind = op.value("op", std::string());
@@ -308,6 +538,11 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         if (op.contains("name")) job.name = op["name"].get<std::string>();
         if (op.contains("units")) job.units = op["units"].get<std::string>();
         if (op.contains("post")) job.post = op["post"].get<std::string>();
+        if (op.contains("part")) {
+            if (!op["part"].is_object() && !op["part"].is_null())
+                throw OpError("invalid_op", "set_job part must be an object {doc_id, path, name}", op);
+            job.part = op["part"].is_object() ? op["part"] : json::object();
+        }
     } else if (kind == "set_post") {
         job.post = op.value("post", job.post);
         if (op.contains("post_options")) job.post_options = op["post_options"];
@@ -374,7 +609,9 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         su.machine = Machine::from_json(op.value("machine", json::object()));
     } else if (kind == "add_operation") {
         Setup& su = first_or(job, op.value("setup_id", std::string()));
-        Operation o = Operation::from_json(op.value("operation", json::object()));
+        json opj = op.value("operation", json::object());
+        normalize_operation(opj, op_type_of(opj, OpType::Contour2D));
+        Operation o = Operation::from_json(opj);
         if (o.id.empty()) o.id = new_id("op");
         if (op.contains("ref")) id_map[op["ref"].get<std::string>()] = o.id;
         su.operations.push_back(o);
@@ -385,7 +622,16 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
             for (auto& o : su.operations)
                 if (o.id == oid) {
                     json merged = o.to_json();
-                    if (op.contains("operation")) merged.update(op["operation"]);
+                    if (op.contains("operation")) {
+                        json patch = op["operation"];
+                        normalize_operation(patch, op_type_of(patch, o.type));
+                        if (patch.contains("extra")) {
+                            json extra = merged["extra"];
+                            extra.update(patch["extra"]);
+                            patch["extra"] = extra;
+                        }
+                        merged.update(patch);
+                    }
                     o = Operation::from_json(merged);
                     o.id = oid;
                     found = true;
@@ -448,6 +694,7 @@ json cam_new(const json& params) {
     s.job.name = params.value("name", std::string("CAM Job"));
     s.job.units = params.value("units", std::string("mm"));
     s.job.post = params.value("post", std::string("grbl"));
+    if (params.contains("part") && params["part"].is_object()) s.job.part = params["part"];
     std::string doc_id = s.job.id;
     g_store[doc_id] = std::move(s);
     return json{{"doc_id", doc_id}, {"revision", g_store[doc_id].revision}, {"tree", tree_of(g_store[doc_id].job)}};
@@ -573,6 +820,7 @@ json cam_simulate(const std::string& doc_id, const json& params) {
         const auto& tps = ensure_setup(s, su);
         TriMesh part;  // optional part mesh for gouge (supplied via params or empty)
         if (params.contains("part_mesh")) part = trimesh_from_json(params["part_mesh"]);
+        so.spindle_dwell_s = post_spindle_dwell_s(post_dialect(s.job.post), su.machine);
         SimResult r = simulate_setup(su, s.job.tools, tps, part, so);
         s.lastRemaining[su.id] = r.remaining;
         json rj = r.to_json(include_field);
@@ -694,9 +942,19 @@ json cam_tool_types() {
 }
 json cam_op_types() {
     json a = json::array();
-    for (int i = 0; i <= (int)OpType::MultiAxisFinish; ++i)
-        a.push_back(json{{"id", to_string((OpType)i)}});
-    return json{{"op_types", a}};
+    for (int i = 0; i <= (int)OpType::MultiAxisFinish; ++i) {
+        const OpType t = (OpType)i;
+        json specific = json::object();
+        for (const auto& p : specific_params(t))
+            specific[p.name] = json{{"type", p.type}, {"doc", p.doc}};
+        a.push_back(json{{"id", to_string(t)}, {"geometry", geometry_doc(t)},
+                         {"specific_params", specific}});
+    }
+    json common = json::object();
+    for (const auto& p : common_params()) common[p.name] = json{{"type", p.type}, {"doc", p.doc}};
+    return json{{"op_types", a}, {"common_params", common},
+                {"note", "Every operation accepts common_params; specific_params apply to that type "
+                         "and may be given at the top level. Any other name is refused."}};
 }
 
 json cam_machines() { return MachineDB::builtin().to_json(); }
@@ -819,6 +1077,7 @@ json cam_audit(const std::string& doc_id, const json& params) {
     }
 
     std::string post_error;
+    double post_est = -1;
     // Empty gcode → run the same post path as cam_post in-memory.
     if (gcode.empty()) {
         PostOptions po;
@@ -838,6 +1097,7 @@ json cam_audit(const std::string& doc_id, const json& params) {
             if (!su) throw OpError("unknown_setup", "no such setup", params);
             PostResult r = post_setup(*su, s.job.tools, dialect, s.cache[su->id], po);
             gcode = r.gcode;
+            post_est = r.est_time_s;
             if (!r.ok)
                 post_error = r.error.empty() ? "post failed" : r.error;
         } else {
@@ -847,6 +1107,7 @@ json cam_audit(const std::string& doc_id, const json& params) {
             jd.post = dialect;
             PostResult r = post_job(jd, per, po);
             gcode = r.gcode;
+            post_est = r.est_time_s;
             if (!r.ok)
                 post_error = r.error.empty() ? "post failed" : r.error;
         }
@@ -863,6 +1124,9 @@ json cam_audit(const std::string& doc_id, const json& params) {
     }
 
     json result = audit_program(audit_job, gcode, dialect, profile, tps, source, profile_id);
+    // The program cam_post wrote is timed by cam_post's estimator, so cam_audit, cam_post
+    // and cam_simulate report one figure (an explicit machine profile re-times it).
+    if (post_est >= 0 && !rec) result["stats"]["est_time_s"] = post_est;
     if (!post_error.empty()) {
         result["errors"].push_back("post: " + post_error);
         result["ok"] = false;

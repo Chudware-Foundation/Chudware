@@ -13,6 +13,7 @@
 
 #include "cam/feeds.h"
 #include "cam/kinematics.h"
+#include "cam/toolpath.h"
 
 namespace chudware {
 namespace cam {
@@ -54,7 +55,10 @@ json PostConfig::to_json() const {
                 {"multiaxis", multiaxis}, {"tcp_on", tcp_on}, {"tcp_off", tcp_off},
                 {"tilt_plane_on", tilt_plane_on}, {"tilt_plane_orient", tilt_plane_orient},
                 {"tilt_plane_off", tilt_plane_off}, {"inverse_time", inverse_time},
-                {"safe_retract", safe_retract}};
+                {"safe_retract", safe_retract},
+                {"manual_tool_change", manual_tool_change}, {"wait_for_spindle", wait_for_spindle},
+                {"spindle_dwell_s", spindle_dwell_s}, {"coolant_flood", coolant_flood},
+                {"coolant_mist", coolant_mist}, {"coolant_off", coolant_off}};
 }
 PostConfig PostConfig::from_json(const json& j) {
     PostConfig c;  // overrides applied field-by-field (only those present)
@@ -78,6 +82,9 @@ PostConfig PostConfig::from_json(const json& j) {
     S("tilt_plane_on", c.tilt_plane_on); S("tilt_plane_orient", c.tilt_plane_orient);
     S("tilt_plane_off", c.tilt_plane_off); S("inverse_time", c.inverse_time);
     S("safe_retract", c.safe_retract);
+    B("manual_tool_change", c.manual_tool_change); B("wait_for_spindle", c.wait_for_spindle);
+    if (j.contains("spindle_dwell_s") && j["spindle_dwell_s"].is_number())
+        c.spindle_dwell_s = std::max(0.0, j["spindle_dwell_s"].get<double>());
     return c;
 }
 
@@ -97,7 +104,11 @@ std::vector<PostConfig> build_dialects() {
     {
         PostConfig c = base_mill("grbl", "GRBL", "Grbl 1.1 router/mill (no ATC, no canned cycles)");
         c.program_numbers = false; c.sequence_numbers = false; c.percent_wrap = false;
-        c.tool_change = "";          // single tool; emit M6 only if multi-tool (handled below)
+        c.tool_change = "";          // no changer: T word + M5/M0 pause between tools
+        c.manual_tool_change = true;
+        // Router spindles (VFD and trim routers) take seconds to reach speed; GRBL does
+        // not wait for them, so dwell before the first cut.
+        c.wait_for_spindle = true; c.spindle_dwell_s = 3.0;
         c.length_offset = false;
         c.canned_drill = false;      // grbl has no G81/G83 -> long-hand
         c.work_offset = true;
@@ -211,6 +222,12 @@ json PostResult::to_json() const {
                 {"tool_changes", tool_changes}, {"est_time_s", est_time_s}, {"warnings", warnings}};
 }
 json SheetResult::to_json() const { return json{{"html", html}, {"text", text}}; }
+
+double post_spindle_dwell_s(const PostConfig& c, const Machine& machine) {
+    const bool head = machine.kind == MachineKind::Laser || machine.kind == MachineKind::Plasma ||
+                      machine.kind == MachineKind::Waterjet;
+    return (!head && c.wait_for_spindle && c.spindle_dwell_s > 0) ? c.spindle_dwell_s : 0.0;
+}
 
 // ───────────────────────────────────────────────────── the NC generator ──
 namespace {
@@ -329,10 +346,23 @@ struct NcGen {
         if (c.wait_for_spindle && c.spindle_dwell_s > 0) blk(c.dwell + " " + c.dwell_word + fmt_num(c.spindle_dwell_s, c.feed));
         last_rpm = rpm;
     }
-    void coolant(const std::string& mode) {
+    // Coolant is posted only when the machine has it (Machine.has_coolant/has_flood/
+    // has_mist); routers default to none, so a job never emits M8 to a dry spindle.
+    bool coolant_used = false;
+    std::vector<std::string> coolant_skipped;
+    void coolant(const std::string& mode, const Machine& mach) {
         if (mode == "off" || mode.empty()) return;
-        if (mode == "mist") blk(c.coolant_mist);
-        else if (mode == "flood" || mode == "through" || mode == "air") blk(c.coolant_flood);
+        const bool mist = mode == "mist";
+        const bool known = mist || mode == "flood" || mode == "through" || mode == "air";
+        if (!known) return;
+        const bool have = mach.has_coolant && (mist ? mach.has_mist : mach.has_flood);
+        if (!have) {
+            if (std::find(coolant_skipped.begin(), coolant_skipped.end(), mode) == coolant_skipped.end())
+                coolant_skipped.push_back(mode);
+            return;
+        }
+        blk(mist ? c.coolant_mist : c.coolant_flood);
+        coolant_used = true;
     }
 };
 
@@ -730,10 +760,8 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
 
     // ── per operation ──
     int last_tool = -999;
-    double est = 0;
     // index operations by id for canned-cycle metadata
     for (const Toolpath& part_tp : toolpaths) {
-        est += part_tp.cycle_time_s;
         const Operation* op = nullptr;
         for (auto& o : setup.operations) if (o.id == part_tp.op_id) { op = &o; break; }
         const WCS& frame = op && op->wcs ? *op->wcs : setup.wcs;
@@ -799,6 +827,16 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                 if (c.tool_word_before_change) { g.blk(tc.str()); g.blk(c.tool_change); }
                 else g.blk(c.tool_change + " " + tc.str());
                 ++g.tool_changes;
+            } else if (c.manual_tool_change) {
+                if (last_tool != -999) {
+                    // Retract is already done by the previous path; stop the spindle and
+                    // pause so the operator changes the tool (and re-zeroes Z).
+                    g.blk(c.spindle_off);
+                    g.comment(" change to T" + std::to_string(tp.tool_number) + ", set Z zero, resume");
+                    g.blk("M0");
+                }
+                g.blk(tc.str());
+                ++g.tool_changes;
             }
             if (c.length_offset) g.blk(c.length_offset_code + " H" + std::to_string(tp.tool_number));
             last_tool = tp.tool_number;
@@ -835,7 +873,7 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
             g.last_rpm = rpm;
         }
         if (!head && rpm > 0 && rpm != g.last_rpm) g.spindle(rpm, op ? op->spindle_dir : 1);
-        if (!head && op) g.coolant(op->coolant);
+        if (!head && op) g.coolant(op->coolant, setup.machine);
         if (multi) {
             if (!emit_multiaxis(g, setup, op, tp, tools.find(tp.tool_number), kin, res)) {
                 res.ok = false;
@@ -967,7 +1005,7 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         setup.machine.kind != MachineKind::Plasma &&
         setup.machine.kind != MachineKind::Waterjet)
         g.blk(g.c.spindle_off);
-    g.blk(c.coolant_off);
+    if (g.coolant_used) g.blk(c.coolant_off);
     if (!c.program_end.empty()) g.blk(c.program_end);
     g.blk(c.program_stop);
     if (c.percent_wrap) g.raw("%");
@@ -993,10 +1031,15 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         }
     }
 
+    for (const std::string& mode : g.coolant_skipped)
+        res.warnings.push_back("coolant '" + mode + "' not posted: machine '" + setup.machine.name +
+                               "' has no " + (mode == "mist" ? "mist" : "flood") +
+                               " coolant (set has_coolant on the machine to enable it)");
+
     res.gcode = g.out.str();
     res.line_count = g.lines;
     res.tool_changes = g.tool_changes;
-    res.est_time_s = est;
+    res.est_time_s = program_time_s(toolpaths, setup.machine, post_spindle_dwell_s(c, setup.machine));
     return res;
 }
 
@@ -1051,26 +1094,35 @@ SheetResult setup_sheet(const Job& job, const std::vector<std::vector<Toolpath>>
     for (size_t i = 0; i < job.setups.size(); ++i) {
         const Setup& su = job.setups[i];
         h << "<h2>" << su.name << " — " << su.machine.name << "</h2>";
-        h << "<table><tr><th>#</th><th>Operation</th><th>Type</th><th>T#</th><th>Cut len (mm)</th><th>Time</th></tr>";
+        h << "<table><tr><th>#</th><th>Operation</th><th>Type</th><th>T#</th><th>RPM</th>"
+             "<th>Feed (mm/min)</th><th>Plunge (mm/min)</th><th>Cut len (mm)</th><th>Time</th></tr>";
         t << "\n" << su.name << " — " << su.machine.name << "\n";
-        t << "  #  Operation          Type          T#  CutLen   Time\n";
+        t << "  #  Operation          Type          T#  RPM     Feed    Plunge  CutLen   Time\n";
         const std::vector<Toolpath>* tps = (i < per_setup.size()) ? &per_setup[i] : nullptr;
         int idx = 1;
         for (const Operation& op : su.operations) {
-            double clen = 0, tsec = 0;
-            if (tps) for (auto& tp : *tps) if (tp.op_id == op.id) { clen = tp.cut_length; tsec = tp.cycle_time_s; }
-            total += tsec;
+            double clen = 0, tsec = 0, cutF = 0, plungeF = 0;
+            int rpm = 0;
+            if (tps) for (auto& tp : *tps) if (tp.op_id == op.id) {
+                clen = tp.cut_length; tsec = tp.cycle_time_s;
+                path_speeds(tp, rpm, cutF, plungeF);
+            }
             int mm = (int)(tsec / 60), ss = (int)tsec % 60;
             h << "<tr><td>" << idx << "</td><td>" << op.name << "</td><td>" << to_string(op.type)
-              << "</td><td>" << op.tool_number << "</td><td>" << (long)clen << "</td><td>"
+              << "</td><td>" << op.tool_number << "</td><td>" << rpm << "</td><td>" << (long)std::lround(cutF)
+              << "</td><td>" << (long)std::lround(plungeF) << "</td><td>" << (long)clen << "</td><td>"
               << mm << "m" << ss << "s</td></tr>";
-            char b[200];
-            std::snprintf(b, sizeof(b), "  %-2d %-18s %-13s %-3d %-8ld %dm%02ds\n", idx, op.name.c_str(),
-                          to_string(op.type), op.tool_number, (long)clen, mm, ss);
+            char b[240];
+            std::snprintf(b, sizeof(b), "  %-2d %-18s %-13s %-3d %-7d %-7ld %-7ld %-8ld %dm%02ds\n", idx,
+                          op.name.c_str(), to_string(op.type), op.tool_number, rpm, (long)std::lround(cutF),
+                          (long)std::lround(plungeF), (long)clen, mm, ss);
             t << b;
             ++idx;
         }
         h << "</table>";
+        // Setup total from the shared estimator (tool changes and spindle dwells included),
+        // the same figure cam_post and cam_simulate report.
+        if (tps) total += program_time_s(*tps, su.machine, post_spindle_dwell_s(post_dialect(dialect_id), su.machine));
     }
     int tm = (int)(total / 60), ts2 = (int)total % 60;
     h << "<p><b>Estimated total machining time: " << tm << "m " << ts2 << "s</b></p></body></html>";

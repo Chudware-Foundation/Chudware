@@ -160,3 +160,36 @@ TEST_CASE("cam extract: islands stay, steps and closed cavities are not pockets"
     REQUIRE(pockets[1]["holes"].size() == 1);
     CHECK(extent(pockets[1]["holes"][0], 0) == doctest::Approx(12).epsilon(1e-2));
 }
+
+TEST_CASE("cam extract: a fine section keeps the whole outline") {
+    // A 72 mm router plate in 3 mm sheet: rounded corners, a bolt circle and a centre
+    // cut-out. At deflection 0.01 and 0.005 the outline used to come back cut off.
+    TopoDS_Shape s = roundUprights(box(-36, -36, 0, 36, 36, 3), 6);
+    s = BRepAlgoAPI_Cut(s, roundUprights(box(-12, -8, -1, 12, 8, 4), 3)).Shape();
+    for (double x : {-28.0, 28.0})
+        for (double y : {-28.0, 28.0}) s = BRepAlgoAPI_Cut(s, cyl(x, y, -1, 1.6, 5)).Shape();
+    const auto path = std::filesystem::temp_directory_path() / "chudware_test_cam_section.brep";
+    REQUIRE(BRepTools::Write(s, path.string().c_str()));
+    for (double defl : {0.05, 0.01, 0.005}) {
+        CAPTURE(defl);
+        const json r = chudware::cam::cam_extract(
+            {{"path", path.string()}, {"kind", "section"}, {"z", 1.5}, {"deflection", defl}});
+        INFO(r.dump().substr(0, 300));
+        REQUIRE_FALSE(r.contains("error"));
+        REQUIRE(r["regions"].size() == 1);
+        const json& reg = r["regions"][0];
+        CHECK(extent(reg["outer"], 0) == doctest::Approx(72).epsilon(1e-3));
+        CHECK(extent(reg["outer"], 1) == doctest::Approx(72).epsilon(1e-3));
+        CHECK(reg["holes"].size() == 5);
+        double a = 0;
+        const json& o = reg["outer"];
+        for (size_t i = 0; i < o.size(); ++i) {
+            const json& p = o[i];
+            const json& q = o[(i + 1) % o.size()];
+            a += p[0].get<double>() * q[1].get<double>() - q[0].get<double>() * p[1].get<double>();
+        }
+        // 72 x 72 less the four r6 corner fillets
+        CHECK(std::fabs(a) * 0.5 == doctest::Approx(72.0 * 72.0 - 4 * (36.0 - 9.0 * M_PI)).epsilon(1e-3));
+    }
+    std::filesystem::remove(path);
+}

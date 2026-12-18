@@ -940,6 +940,166 @@
           }
         }
       }
+    },
+    "carbon_fiber_cfrp": {
+      "name": "Carbon fibre reinforced polymer sheet (CFRP)",
+      "cam_id": "carbon_fiber",
+      "tool_types": {
+        "endmill_flat": {
+          "roughing": {
+            "vc_sfm": [500, 800],
+            "vc_mmin": [152, 244],
+            "chipload_by_dia": {
+              "<=6mm":  [0.020, 0.060],
+              "<=12mm": [0.040, 0.100],
+              "<=25mm": [0.060, 0.140],
+              ">25mm":  [0.080, 0.180]
+            },
+            "stepdown_frac": [0.50, 1.00],
+            "stepover_frac": [0.30, 0.50],
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide/diamond-coated router practice for CFRP sheet (compression and diamond-cut cutters); consistent with core/cam/feeds.cpp carbon_fiber sfm_mill=600, fz_ref=0.05@6mm"
+          },
+          "finishing": {
+            "vc_sfm": [600, 900],
+            "vc_mmin": [183, 274],
+            "chipload_by_dia": {
+              "<=6mm":  [0.012, 0.036],
+              "<=12mm": [0.024, 0.060],
+              "<=25mm": [0.036, 0.084],
+              ">25mm":  [0.048, 0.108]
+            },
+            "stepdown_frac": [0.50, 1.50],
+            "stepover_frac": [0.02, 0.10],
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide/diamond-coated router practice for CFRP sheet (compression and diamond-cut cutters); consistent with core/cam/feeds.cpp carbon_fiber sfm_mill=600, fz_ref=0.05@6mm"
+          },
+          "slotting": {
+            "vc_sfm": [400, 650],
+            "vc_mmin": [122, 198],
+            "chipload_by_dia": {
+              "<=6mm":  [0.016, 0.048],
+              "<=12mm": [0.032, 0.080],
+              "<=25mm": [0.048, 0.112],
+              ">25mm":  [0.064, 0.144]
+            },
+            "stepdown_frac": [0.30, 0.75],
+            "stepover_frac": [0.90, 1.00],
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide/diamond-coated router practice for CFRP sheet (compression and diamond-cut cutters); consistent with core/cam/feeds.cpp carbon_fiber sfm_mill=600, fz_ref=0.05@6mm"
+          }
+        },
+        "endmill_ball": {
+          "finishing": {
+            "vc_sfm": [600, 900],
+            "vc_mmin": [183, 274],
+            "chipload_by_dia": {
+              "<=6mm":  [0.012, 0.036],
+              "<=12mm": [0.024, 0.060],
+              "<=25mm": [0.036, 0.084],
+              ">25mm":  [0.048, 0.108]
+            },
+            "stepdown_frac": [0.05, 0.15],
+            "stepover_frac": [0.05, 0.10],
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide/diamond-coated router practice for CFRP sheet (compression and diamond-cut cutters); consistent with core/cam/feeds.cpp carbon_fiber sfm_mill=600, fz_ref=0.05@6mm"
+          }
+        },
+        "drill": {
+          "drilling": {
+            "vc_sfm": [200, 350],
+            "vc_mmin": [61, 107],
+            "feed_per_rev_mm_by_dia": {
+              "<=3mm":  [0.020, 0.050],
+              "<=6mm":  [0.030, 0.080],
+              "<=12mm": [0.050, 0.120],
+              ">12mm":  [0.080, 0.150]
+            },
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide/diamond-coated router practice for CFRP sheet (compression and diamond-cut cutters); consistent with core/cam/feeds.cpp carbon_fiber sfm_mill=600, fz_ref=0.05@6mm"
+          }
+        }
+      }
+    },
+    "g10_fr4": {
+      "name": "G10/FR4 glass-epoxy laminate",
+      "cam_id": "g10",
+      "tool_types": {
+        "endmill_flat": {
+          "roughing": {
+            "vc_sfm": [400, 650],
+            "vc_mmin": [122, 198],
+            "chipload_by_dia": {
+              "<=6mm":  [0.015, 0.050],
+              "<=12mm": [0.030, 0.080],
+              "<=25mm": [0.050, 0.120],
+              ">25mm":  [0.070, 0.150]
+            },
+            "stepdown_frac": [0.50, 1.00],
+            "stepover_frac": [0.30, 0.50],
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide router practice for glass-epoxy laminate (G10/FR4); consistent with core/cam/feeds.cpp g10 sfm_mill=500, fz_ref=0.04@6mm"
+          },
+          "finishing": {
+            "vc_sfm": [500, 750],
+            "vc_mmin": [152, 229],
+            "chipload_by_dia": {
+              "<=6mm":  [0.009, 0.030],
+              "<=12mm": [0.018, 0.048],
+              "<=25mm": [0.030, 0.072],
+              ">25mm":  [0.042, 0.090]
+            },
+            "stepdown_frac": [0.50, 1.50],
+            "stepover_frac": [0.02, 0.10],
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide router practice for glass-epoxy laminate (G10/FR4); consistent with core/cam/feeds.cpp g10 sfm_mill=500, fz_ref=0.04@6mm"
+          },
+          "slotting": {
+            "vc_sfm": [320, 520],
+            "vc_mmin": [98, 158],
+            "chipload_by_dia": {
+              "<=6mm":  [0.012, 0.040],
+              "<=12mm": [0.024, 0.064],
+              "<=25mm": [0.040, 0.096],
+              ">25mm":  [0.056, 0.120]
+            },
+            "stepdown_frac": [0.30, 0.75],
+            "stepover_frac": [0.90, 1.00],
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide router practice for glass-epoxy laminate (G10/FR4); consistent with core/cam/feeds.cpp g10 sfm_mill=500, fz_ref=0.04@6mm"
+          }
+        },
+        "endmill_ball": {
+          "finishing": {
+            "vc_sfm": [500, 750],
+            "vc_mmin": [152, 229],
+            "chipload_by_dia": {
+              "<=6mm":  [0.009, 0.030],
+              "<=12mm": [0.018, 0.048],
+              "<=25mm": [0.030, 0.072],
+              ">25mm":  [0.042, 0.090]
+            },
+            "stepdown_frac": [0.05, 0.15],
+            "stepover_frac": [0.05, 0.10],
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide router practice for glass-epoxy laminate (G10/FR4); consistent with core/cam/feeds.cpp g10 sfm_mill=500, fz_ref=0.04@6mm"
+          }
+        },
+        "drill": {
+          "drilling": {
+            "vc_sfm": [150, 300],
+            "vc_mmin": [46, 91],
+            "feed_per_rev_mm_by_dia": {
+              "<=3mm":  [0.015, 0.040],
+              "<=6mm":  [0.025, 0.060],
+              "<=12mm": [0.040, 0.100],
+              ">12mm":  [0.060, 0.120]
+            },
+            "coolant": "dry with dust extraction at the cutter; no flood coolant (abrasive fibre, hazardous dust)",
+            "source": "Carbide router practice for glass-epoxy laminate (G10/FR4); consistent with core/cam/feeds.cpp g10 sfm_mill=500, fz_ref=0.04@6mm"
+          }
+        }
+      }
     }
   },
 

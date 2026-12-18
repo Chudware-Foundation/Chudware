@@ -14,6 +14,7 @@
 
 #include "cam/feeds.h"
 #include "cam/post.h"
+#include "cam/toolpath.h"
 
 namespace chudware {
 namespace cam {
@@ -114,22 +115,17 @@ std::vector<Word> tokenize(const std::string& line) {
     return words;
 }
 
-// Shared rate math with stock_sim::move_time_s (feed-limited; accel ignored here
-// so audit matches the plan's "same constants" rule for G0/G1-G3/G4/M6).
-double segment_time_s(bool rapid, const Vec3& from, const Vec3& to, double feed,
-                      const Machine& m) {
-    double rapid_xy = m.rapid_xy > 0 ? m.rapid_xy : 5000;
-    double rapid_z = m.rapid_z > 0 ? m.rapid_z : 3000;
-    if (rapid) {
-        double dxy = std::hypot(to.x - from.x, to.y - from.y);
-        double dz = std::fabs(to.z - from.z);
-        return 60.0 * std::max(dxy / rapid_xy, dz / rapid_z);
-    }
-    double len = std::sqrt((to.x - from.x) * (to.x - from.x) +
-                           (to.y - from.y) * (to.y - from.y) +
-                           (to.z - from.z) * (to.z - from.z));
-    double feed_mm_min = feed > 0 ? feed : 600;
-    return 60.0 * len / feed_mm_min;
+// One parsed motion block timed by the shared model (move_time_s), arcs by their
+// true sweep, so supplied G-code is timed the way cam_post times its own output.
+double segment_time_s(int motion, const Vec3& from, const Vec3& to, const Vec3& center,
+                      double feed, const Machine& m) {
+    Move mv;
+    mv.kind = motion == 0 ? MoveKind::Rapid : (motion == 2 || motion == 3) ? MoveKind::Arc : MoveKind::Cut;
+    mv.to = to;
+    mv.center = center;
+    mv.ccw = motion == 3;
+    mv.feed = feed;
+    return move_time_s(mv, from, m);
 }
 
 void stock_box(const Stock& st, Vec3& lo, Vec3& hi) {
@@ -401,7 +397,6 @@ json audit_program(const Job& job,
                 continue;
             }
             // Other letters (N, H, D, L, Q, A, B, C, …) ignored.
-            (void)has_I; (void)has_J; (void)has_R; (void)R; (void)I; (void)J;
         }
         if (plane_line) {
             // G68.2 X Y Z I J K: the work plane origin and its ZXZ Euler angles
@@ -461,9 +456,11 @@ json audit_program(const Job& job,
                 errors.push_back(buf);
             }
         }
-        if (m6) {
+        // A tool change is a change of the selected tool, whether the dialect posts M6
+        // or (GRBL and other changer-less controllers) only the T word.
+        if ((m6 || t_word >= 0) && st.tool >= 0 && st.tool != last_tool) {
             ++tool_changes;
-            if (st.tool != last_tool) last_tool = st.tool;
+            last_tool = st.tool;
             est_time += profile.tool_change_s;
         }
 
@@ -549,10 +546,27 @@ json audit_program(const Job& job,
         if (st.have_pos) {
             if (!rapid && st.feed_mode == 93 && st.feed > 0) {
                 est_time += 60.0 / st.feed;  // inverse time: the move takes 1/F minutes
+            } else if (st.tcp || st.tilt) {
+                // Tool-tip coordinates: the arc words are in the work plane, so time the chord.
+                double feed_mm_min = st.feed * (st.feed_mode == 95 ? st.rpm : 1.0);
+                est_time += segment_time_s(rapid ? 0 : 1, from_tip, tip, from_tip, feed_mm_min, profile);
             } else {
                 double feed_mm_min = st.feed * (st.feed_mode == 95 ? st.rpm : 1.0);
-                est_time += segment_time_s(rapid, st.tcp || st.tilt ? from_tip : from,
-                                           st.tcp || st.tilt ? tip : target, feed_mm_min, profile);
+                Vec3 center = from;
+                if (st.motion == 2 || st.motion == 3) {
+                    if (has_I || has_J) {
+                        center = {from.x + I, from.y + J, from.z};
+                    } else if (has_R) {
+                        // R form: centre on the chord bisector, minor arc for R > 0.
+                        const double dx = target.x - from.x, dy = target.y - from.y;
+                        const double d = std::hypot(dx, dy);
+                        const double h = std::sqrt(std::max(0.0, R * R - 0.25 * d * d));
+                        const double side = ((st.motion == 3) == (R > 0)) ? 1.0 : -1.0;
+                        if (d > 1e-12)
+                            center = {from.x + 0.5 * dx - side * h * dy / d, from.y + 0.5 * dy + side * h * dx / d, from.z};
+                    }
+                }
+                est_time += segment_time_s(rapid ? 0 : st.motion, from, target, center, feed_mm_min, profile);
             }
         }
         target = tip;  // the part-side checks below see the tool tip
@@ -657,6 +671,9 @@ json audit_program(const Job& job,
     uniq(errors);
     uniq(warnings);
 
+    // Programs that never name a tool (no T word) still used the job's toolpath tools.
+    if (tools_used.empty())
+        for (const Toolpath& tp : toolpaths) tools_used.insert(tp.tool_number);
     json tools_arr = json::array();
     for (int t : tools_used) tools_arr.push_back(t);
 
