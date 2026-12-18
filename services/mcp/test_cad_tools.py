@@ -2335,7 +2335,7 @@ def test_wall_thickness_covers_the_top_of_a_thin_rib():
     """A 2 mm rib top reads its width, not the 20 mm depth of its inward normal ray."""
     import numpy as np
     from services.aicm_handoff import read_handoff
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     r, _ = _call("new_part", {"name": "wt_rib_top"})
     doc = r["doc_id"]
@@ -5941,7 +5941,7 @@ def test_local_thickness_uses_face_field_and_exact_edge_offsets():
     """Each reported value is an actual face vertex of the same native field."""
     import numpy as np
     from services.aicm_handoff import read_handoff
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     part, _ = _call("new_part", {"name": "local_thickness_box"})
     doc = part["doc_id"]

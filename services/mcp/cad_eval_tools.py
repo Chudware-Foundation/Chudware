@@ -697,7 +697,7 @@ def _thinnest_wall_faces(doc_id: str, fields: list, *, metadata: dict | None = N
     import numpy as np
 
     from services.aicm_handoff import read_handoff
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     candidates = []
     for body_no, handle in fields:
