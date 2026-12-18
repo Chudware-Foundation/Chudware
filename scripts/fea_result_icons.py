@@ -145,7 +145,7 @@ def solve_cantilever(cb):
     Returns (aicm_dict, summary, stats) where aicm_dict is services.sim.tessellate
     .read_aicm output (surface pos/idx + von_mises SCLR + displacement DISP).
     """
-    from services.sim.tessellate import read_aicm
+    from services.sim.aicm_read import read_aicm
 
     doc = cb.call("doc_new", {"kind": "part", "name": "ws_simulate_cantilever"})["doc_id"]
     try:

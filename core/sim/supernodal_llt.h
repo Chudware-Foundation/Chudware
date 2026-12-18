@@ -59,6 +59,10 @@ public:
     uint64_t factor_bytes() const;
     // Stored factor entries (the dense supernode blocks), for reporting.
     uint64_t factor_entries() const { return static_cast<uint64_t>(lx_size_); }
+    // Most entries the update matrices hold at once during factorize(), beside the
+    // factor: each front passes a dense square update to its parent, and the fronts of
+    // one tree level are eliminated together.
+    uint64_t update_entries_peak() const;
     int supernodes() const { return static_cast<int>(sfirst_.size()) - 1; }
     // Predicted factorization work, sum over columns of (column count)^2: what the
     // ordering was chosen to minimize, and what a caller should budget time on.

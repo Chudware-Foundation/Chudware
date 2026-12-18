@@ -4068,6 +4068,26 @@ weighed with its key when all its bodies share one; before, it always fell to th
 `material_appearance {name}` → `{ok, result: {color, metallic, roughness, family} | null}`
 (doc_ops §40), read scope like the other `material_*` methods.
 
+## Overlap concerns and mesh export validation (append-only, 2026-12-17)
+
+`eval_feature_overlap` pairs may add `concern: "boss_removed"|"cut_filled"|"boss_redundant"|
+"cut_redundant"` when one pre-boolean tool lies at least 99 % inside the other, so one of the
+two features does nothing in the final part (`a` is the earlier feature: `boss_removed` = a
+later cut contains the whole boss, `cut_filled` = a later boss contains the whole cut).
+Pairs without `concern` are ordinary fuses and cuts; existing fields are unchanged.
+
+`doc_export_file` for `stl`, `3mf`, `obj`, `ply`, `gltf` and `glb` first checks every
+source solid for non-manifold B-rep edges (an edge bounding more than two faces of one
+solid) and refuses with `export_failed`, detail `{format, non_manifold_edge_count,
+non_manifold_edges:[{body, edge_start, edge_end, face_uses, features:[{id, name}]}] (first 8),
+features:[id…]}`; the message names the features. For these formats this amendment
+supersedes the STL paragraph of "Clearance and STL diagnostic metadata": every mesh export
+returns `validation_stages` with `source_solid_manifold_edges` (STL keeps its two facet
+stages) and `brep_round_trip: {status: "not_applicable"}`, and `validated` is true when every
+listed stage passed (false, with `validation_skipped`, when there were no source solids to
+check). Other non-B-rep formats return `validated:false` with `validation_skipped`. `bytes`
+is an integer.
+
 ## Roller and symmetry fixtures in static solves (append-only, 2026-12-18)
 
 A `sim_run_static` fixture may carry `dofs`, a non-empty list of distinct world axes

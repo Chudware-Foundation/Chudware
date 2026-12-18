@@ -13,6 +13,7 @@
 #include <fstream>
 #include <sstream>
 #include <filesystem>
+#include <functional>
 
 #include "cam/geometry.h"
 #include "cam/feeds.h"
@@ -272,7 +273,7 @@ TEST_CASE("feeds: registry cam fold-in reproduces the in-code table byte-identic
     int folded = 0;
     for (auto it = doc["materials"].begin(); it != doc["materials"].end(); ++it)
         if (it.value().is_object() && it.value().contains("cam")) ++folded;
-    CHECK(folded == 12);
+    CHECK(folded == 14);
 
     CuttingDB pure;              // in-code baseline
     CuttingDB merged;           // in-code + registry cam fold-in
@@ -2647,4 +2648,392 @@ TEST_CASE("simulate: tilted moves remove stock and say how they were modelled") 
     bool said = false;
     for (const auto& w : r.warnings) said = said || has(w, "ball-ended capsule");
     CHECK(said);
+}
+
+// ── router job regressions (GRBL, 2 mm end mill, 3 mm carbon fibre sheet) ─────────────
+namespace {
+Region circle_region(double cx, double cy, double r, int n = 96) {
+    Region reg;
+    for (int i = 0; i < n; ++i) {
+        const double a = 2 * M_PI * i / n;
+        reg.outer.push_back({cx + r * std::cos(a), cy + r * std::sin(a)});
+    }
+    return reg;
+}
+double max_radius_from(const Toolpath& tp, double cx, double cy, double z_below) {
+    double m = 0;
+    for (const Move& mv : tp.moves)
+        if (mv.kind != MoveKind::Rapid && mv.kind != MoveKind::Retract && mv.to.z < z_below)
+            m = std::max(m, std::hypot(mv.to.x - cx, mv.to.y - cy));
+    return m;
+}
+std::string op_error_text(const std::function<void()>& f, std::string* code = nullptr) {
+    try {
+        f();
+    } catch (const OpError& e) {
+        if (code) *code = e.code;
+        return e.what();
+    }
+    FAIL("expected OpError");
+    return {};
+}
+// A GRBL router job on carbon fibre: a 2 mm tool (and a 3 mm one), one setup, one op.
+std::string router_job(const json& op, const std::string& kind = "router", int tools = 1) {
+    std::string doc = cam_new(json{{"name", "Plates"}, {"post", "grbl"}})["doc_id"].get<std::string>();
+    json setup = json{{"name", "S1"},
+                      {"machine", json{{"kind", kind}, {"max_rpm", 24000}, {"rapid_xy", 4000}, {"rapid_z", 1500}}},
+                      {"stock", json{{"type", "box"}, {"min", {-40, -40, -3}}, {"max", {40, 40, 0}},
+                                     {"material", "carbon_fiber"}}}};
+    json ops = json::array({json{{"op", "add_tool"}, {"tool", json{{"number", 1}, {"type", "endmill_flat"},
+                                                                   {"diameter", 2}, {"flutes", 2}}}},
+                            json{{"op", "add_setup"}, {"ref", "S"}, {"setup", setup}}});
+    if (tools > 1)
+        ops.push_back(json{{"op", "add_tool"}, {"tool", json{{"number", 2}, {"type", "endmill_flat"},
+                                                             {"diameter", 3}, {"flutes", 2}}}});
+    json a = cam_apply_ops(doc, -1, ops);
+    const std::string sid = a["id_map"]["S"].get<std::string>();
+    try {
+        cam_apply_ops(doc, -1, json::array({json{{"op", "add_operation"}, {"setup_id", sid}, {"operation", op}}}));
+    } catch (...) {
+        cam_close(doc);
+        throw;
+    }
+    return doc;
+}
+json plate_contour(const json& extra = json::object()) {
+    json op = json{{"type", "contour2d"}, {"tool_number", 1}, {"comp_side", "outside"},
+                   {"direction", "climb"}, {"stepdown", 1.5}, {"tab_count", 0},
+                   {"heights", json{{"top", 0}, {"bottom", -3}}},
+                   {"geometry", json{{"regions", json::array({to_json(square(0, 0, 10))})}}}};
+    op.update(extra);
+    return op;
+}
+}  // namespace
+
+TEST_CASE("feeds: carbon fibre and G10 have routing data and keep chipload under the rpm clamp") {
+    const CuttingDB& db = CuttingDB::builtin();
+    REQUIRE(db.find("carbon_fiber"));
+    REQUIRE(db.find("g10"));
+    CHECK(db.find("carbon_fiber")->sfm_mill == doctest::Approx(600));
+    CHECK(db.find("g10")->sfm_mill == doctest::Approx(500));
+    Tool t; t.type = ToolType::EndmillFlat; t.diameter = 2; t.flutes = 2;
+    Operation op; op.type = OpType::Contour2D;
+    Machine free_spindle;  free_spindle.max_rpm = 0;
+    Machine router;        router.max_rpm = 24000;
+    const Feeds a = compute_feeds(free_spindle, t, op, "carbon_fiber");
+    const Feeds b = compute_feeds(router, t, op, "carbon_fiber");
+    REQUIRE(a.rpm > 24000);  // 600 SFM on 2 mm asks for ~29000 rpm
+    CHECK(b.rpm == doctest::Approx(24000));
+    // The clamp lowers the feed with the rpm, so the chip per tooth is unchanged (it was
+    // 0.006 mm/tooth on the demo job: rubbing, not cutting).
+    CHECK(b.feed / (b.rpm * 2) == doctest::Approx(a.feed / (a.rpm * 2)).epsilon(1e-6));
+    CHECK(b.feed / (b.rpm * 2) >= 0.015);
+    // An unknown material never borrows aluminium's numbers.
+    const Feeds u = compute_feeds(router, t, op, "unobtanium");
+    CHECK(u.rpm == 0);
+    CHECK(u.feed == 0);
+}
+
+TEST_CASE("generate: an operation on a material with no cutting data is refused") {
+    OpContext ctx = mill_ctx(6.0);
+    ctx.material_id = "unobtanium";
+    Operation op;
+    op.type = OpType::Contour2D;
+    op.heights.top = 0; op.heights.bottom = -2;
+    op.geometry["regions"] = json::array({to_json(square(0, 0, 10))});
+    const GenResult r = generate(op, ctx);
+    CHECK_FALSE(r.ok);
+    CHECK(r.error.find("unobtanium") != std::string::npos);
+    CHECK(r.error.find("carbon_fiber") != std::string::npos);  // lists the valid ids
+}
+
+TEST_CASE("contour2d: comp_side outside/inside are honoured, unknown values refused") {
+    const std::pair<const char*, double> cases[] = {{"outside", 11.0}, {"left", 11.0}, {"inside", 9.0},
+                                                    {"right", 9.0}, {"on", 10.0}};
+    for (const auto& [side, half] : cases) {
+        CAPTURE(side);
+        const std::string doc = router_job(plate_contour(json{{"comp_side", side}, {"lead_in", "none"},
+                                                              {"lead_out", "none"}}));
+        const json gen = cam_generate(doc, json::object());
+        REQUIRE(gen["toolpaths"].size() == 1);
+        const Toolpath tp = Toolpath::from_json(gen["toolpaths"][0]);
+        double lo = 1e300, hi = -1e300;
+        for (const Move& m : tp.moves)
+            if (m.kind == MoveKind::Cut) { lo = std::min(lo, m.to.x); hi = std::max(hi, m.to.x); }
+        CHECK(hi == doctest::Approx(half).epsilon(1e-3));
+        CHECK(lo == doctest::Approx(-half).epsilon(1e-3));
+        cam_close(doc);
+    }
+    std::string code;
+    const std::string msg = op_error_text([] { router_job(plate_contour(json{{"comp_side", "outsde"}})); }, &code);
+    CHECK(code == "invalid_op");
+    CHECK(msg.find("outside") != std::string::npos);
+}
+
+TEST_CASE("contour2d: an outside climb profile leads in from the waste side") {
+    // Demo bug: comp left (outside) + climb started the lead-in arc 0.48 mm inside the part.
+    for (const char* dir : {"climb", "conventional"}) {
+        CAPTURE(dir);
+        OpContext ctx = mill_ctx(2.0);
+        ctx.material_id = "carbon_fiber";
+        Operation op = Operation::from_json(json{{"type", "contour2d"}, {"comp_side", "outside"},
+                                                 {"direction", dir}, {"stepdown", 1.5},
+                                                 {"lead_in", json{{"type", "arc"}, {"radius", 1.5}}},
+                                                 {"lead_out", json{{"type", "arc"}, {"radius", 1.5}}},
+                                                 {"heights", json{{"top", 0}, {"bottom", -3}}}});
+        op.geometry["regions"] = json::array({to_json(square(0, 0, 10))});
+        const GenResult r = gen_contour2d(op, ctx);
+        REQUIRE(r.ok);
+        int leads = 0;
+        for (const Move& m : r.path.moves) {
+            if (m.kind == MoveKind::Rapid || m.kind == MoveKind::Retract || m.to.z > -1e-9) continue;
+            // Tool centre never closer to the 20x20 part than its 1 mm radius.
+            const double dx = std::max(std::fabs(m.to.x) - 10.0, 0.0);
+            const double dy = std::max(std::fabs(m.to.y) - 10.0, 0.0);
+            CHECK(std::hypot(dx, dy) >= 1.0 - 1e-3);
+            if (m.kind == MoveKind::Lead) ++leads;
+        }
+        CHECK(leads > 0);
+    }
+    // A hole cut inside: its leads stay inside the hole.
+    OpContext ctx = mill_ctx(2.0);
+    ctx.material_id = "carbon_fiber";
+    Region plate = square(0, 0, 20);
+    plate.holes.push_back(square(0, 0, 5).outer);
+    Operation op = Operation::from_json(json{{"type", "contour2d"}, {"comp_side", "outside"},
+                                             {"direction", "climb"},
+                                             {"heights", json{{"top", 0}, {"bottom", -1}}}});
+    op.geometry["regions"] = json::array({to_json(plate)});
+    const GenResult r = gen_contour2d(op, ctx);
+    REQUIRE(r.ok);
+    for (const Move& m : r.path.moves) {
+        if (m.kind == MoveKind::Rapid || m.kind == MoveKind::Retract || m.to.z > -1e-9) continue;
+        const double d = std::max(std::fabs(m.to.x), std::fabs(m.to.y));
+        const double ox = std::max(std::fabs(m.to.x) - 20.0, 0.0), oy = std::max(std::fabs(m.to.y) - 20.0, 0.0);
+        CHECK((d <= 4.0 + 1e-6 || std::hypot(ox, oy) >= 1.0 - 1e-3));  // in the hole, or off the plate
+    }
+}
+
+TEST_CASE("lead: none, 0, false and a bare radius are accepted; nonsense is refused") {
+    CHECK(Lead::from_json("none").type == LeadType::None);
+    CHECK(Lead::from_json(0).type == LeadType::None);
+    CHECK(Lead::from_json(false).type == LeadType::None);
+    CHECK(Lead::from_json(nullptr).type == LeadType::None);
+    const Lead l = Lead::from_json(1.5);
+    CHECK(l.type == LeadType::Arc);
+    CHECK(l.radius == doctest::Approx(1.5));
+    CHECK(Lead::from_json(json{{"type", "none"}}).type == LeadType::None);
+    CHECK_THROWS_AS(Lead::from_json("spiral"), OpError);
+    // Through the session, without a raw json type_error.
+    for (const json& v : {json("none"), json(0), json(false)}) {
+        const std::string doc = router_job(plate_contour(json{{"lead_in", v}, {"lead_out", v}}));
+        const json gen = cam_generate(doc, json::object());
+        REQUIRE(gen["toolpaths"].size() == 1);
+        CHECK(count_kind(Toolpath::from_json(gen["toolpaths"][0]), MoveKind::Lead) == 0);
+        cam_close(doc);
+    }
+}
+
+TEST_CASE("bore2d: cuts the requested diameter with a helix") {
+    OpContext ctx = mill_ctx(2.0);
+    ctx.material_id = "carbon_fiber";
+    Operation op = Operation::from_json(json{{"type", "bore2d"}, {"stepdown", 1.5},
+                                             {"heights", json{{"top", 0}, {"bottom", -3}}}});
+    op.extra["diameter"] = 7.0;
+    op.geometry["points"] = json::array({json::array({5.0, -4.0, 0.0})});
+    GenResult r = gen_bore2d(op, ctx);
+    REQUIRE(r.ok);
+    // A 7 mm hole with a 2 mm tool: the centre runs at r = 2.5 (it was 1.0, a 4 mm hole).
+    CHECK(max_radius_from(r.path, 5, -4, -1e-9) == doctest::Approx(2.5).epsilon(1e-6));
+    bool helical = false;
+    Vec3 prev{0, 0, 0};
+    for (const Move& m : r.path.moves) {
+        if (m.kind == MoveKind::Arc && std::fabs(m.to.z - prev.z) > 1e-9) helical = true;
+        prev = m.to;
+    }
+    CHECK(helical);
+    CHECK(r.path.bbox_min.z == doctest::Approx(-3));
+
+    // Per-hole diameters from cam_extract(kind="holes").
+    Operation holes = op;
+    holes.extra = json::object();
+    holes.geometry = json{{"holes", json::array({json{{"x", 0}, {"y", 0}, {"dia", 3.2}},
+                                                 json{{"x", 20}, {"y", 0}, {"dia", 9.0}}})}};
+    r = gen_bore2d(holes, ctx);
+    REQUIRE(r.ok);
+    double m0 = 0, m20 = 0;
+    for (const Move& m : r.path.moves) {
+        if (m.kind == MoveKind::Rapid || m.kind == MoveKind::Retract || m.to.z > -1e-9) continue;
+        if (m.to.x > 10) m20 = std::max(m20, std::hypot(m.to.x - 20, m.to.y));
+        else m0 = std::max(m0, std::hypot(m.to.x, m.to.y));
+    }
+    CHECK(m0 == doctest::Approx(0.6).epsilon(1e-6));
+    CHECK(m20 == doctest::Approx(3.5).epsilon(1e-6));
+
+    // No diameter, or a tool that does not fit: refused, never a tool-sized hole.
+    Operation bare = op;
+    bare.extra = json::object();
+    r = gen_bore2d(bare, ctx);
+    CHECK_FALSE(r.ok);
+    CHECK(r.error.find("diameter") != std::string::npos);
+    Operation small = op;
+    small.extra["diameter"] = 1.5;
+    r = gen_bore2d(small, ctx);
+    CHECK_FALSE(r.ok);
+}
+
+TEST_CASE("pocket2d: the helical entry fits the pocket and its diameter is configurable") {
+    OpContext ctx = mill_ctx(2.0);
+    ctx.material_id = "carbon_fiber";
+    Operation op = Operation::from_json(json{{"type", "pocket2d"}, {"stepdown", 1.5},
+                                             {"heights", json{{"top", 0}, {"bottom", -3}}}});
+    op.geometry["regions"] = json::array({to_json(circle_region(3, 2, 1.1))});
+    GenResult r = gen_pocket2d(op, ctx);
+    REQUIRE(r.ok);
+    // A 2.2 mm hole with a 2 mm tool: nothing may run further than 0.1 mm off centre
+    // (the fixed 0.6 mm helix cut it to 3.2 mm).
+    CHECK(max_radius_from(r.path, 3, 2, -1e-9) <= 0.1 + 0.01);
+
+    op.ramp.diameter = 6.0;  // fits a 12 mm pocket with a 2 mm tool
+    op.geometry["regions"] = json::array({to_json(circle_region(0, 0, 6))});
+    r = gen_pocket2d(op, ctx);
+    REQUIRE(r.ok);
+    bool helix3 = false;
+    for (const Move& m : r.path.moves)
+        if (m.to.z < -1e-9 && m.to.z > -1.5 + 1e-9 &&
+            std::fabs(std::hypot(m.to.x, m.to.y) - 3.0) < 0.05) helix3 = true;
+    CHECK(helix3);  // the helix runs on the requested 6 mm diameter
+
+    op.ramp.diameter = 20.0;  // cannot fit: clamped with a warning
+    r = gen_pocket2d(op, ctx);
+    REQUIRE(r.ok);
+    CHECK(max_radius_from(r.path, 0, 0, -1e-9) <= 5.0 + 0.01);
+    bool warned = false;
+    for (const auto& w : r.warnings) if (w.find("helix diameter") != std::string::npos) warned = true;
+    CHECK(warned);
+}
+
+TEST_CASE("operations: unknown parameters are refused with the valid names") {
+    std::string code;
+    std::string msg = op_error_text([] { router_job(plate_contour(json{{"plunge_feed", 100}})); }, &code);
+    CHECK(code == "invalid_op");
+    CHECK(msg.find("plunge_feed") != std::string::npos);
+    CHECK(msg.find("did you mean plunge") != std::string::npos);
+    msg = op_error_text([] { router_job(plate_contour(json{{"helix_radius", 1}})); });
+    CHECK(msg.find("ramp.diameter") != std::string::npos);
+    msg = op_error_text([] { router_job(plate_contour(json{{"ramp", json{{"radius", 1}}}})); });
+    CHECK(msg.find("ramp") != std::string::npos);
+    // Op-specific names given at the top level are kept (bore2d diameter used to vanish).
+    const std::string doc = router_job(json{{"type", "bore2d"}, {"tool_number", 1}, {"diameter", 7},
+                                           {"heights", json{{"top", 0}, {"bottom", -3}}},
+                                           {"geometry", json{{"points", json::array({json::array({0, 0, 0})})}}}});
+    const json tree = cam_tree(doc);
+    CHECK(tree["tree"]["setups"][0]["operations"][0]["extra"]["diameter"] == 7);
+    const json gen = cam_generate(doc, json::object());
+    REQUIRE(gen["toolpaths"].size() == 1);
+    CHECK(max_radius_from(Toolpath::from_json(gen["toolpaths"][0]), 0, 0, -1e-9) ==
+          doctest::Approx(2.5).epsilon(1e-6));
+    // ...and through update_operation, merged into extra.
+    const std::string oid = tree["tree"]["setups"][0]["operations"][0]["id"].get<std::string>();
+    cam_apply_ops(doc, -1, json::array({json{{"op", "update_operation"}, {"op_id", oid},
+                                             {"operation", json{{"diameter", 6}}}}}));
+    CHECK(cam_tree(doc)["tree"]["setups"][0]["operations"][0]["extra"]["diameter"] == 6);
+    CHECK_THROWS_AS(cam_apply_ops(doc, -1, json::array({json{{"op", "update_operation"}, {"op_id", oid},
+                                                             {"operation", json{{"dia", 6}}}}})),
+                    OpError);
+    cam_close(doc);
+    // The schema names them.
+    const json types = cam_op_types();
+    CHECK(types["common_params"].contains("plunge"));
+    CHECK(types["common_params"].contains("comp_side"));
+    bool bore_documented = false;
+    for (const json& t : types["op_types"])
+        if (t["id"] == "bore2d") bore_documented = t["specific_params"].contains("diameter");
+    CHECK(bore_documented);
+}
+
+TEST_CASE("post: GRBL router program has no coolant, names its tool and waits for the spindle") {
+    const json op = plate_contour(json{{"coolant", "flood"}});
+    std::string doc = router_job(op);
+    json post = cam_post(doc, json::object());
+    REQUIRE(post["ok"].get<bool>());
+    std::string g = post["gcode"].get<std::string>();
+    CHECK(g.find("M8") == std::string::npos);
+    CHECK(g.find("M9") == std::string::npos);
+    CHECK(g.find("\nT1\n") != std::string::npos);
+    const size_t m3 = g.find("M3");
+    REQUIRE(m3 != std::string::npos);
+    CHECK(g.find("G4 P3", m3) != std::string::npos);
+    CHECK(post["tool_changes"].get<int>() == 1);
+    bool warned = false;
+    for (const auto& w : post["warnings"])
+        if (w.get<std::string>().find("coolant") != std::string::npos) warned = true;
+    CHECK(warned);
+    cam_close(doc);
+
+    // A mill keeps its coolant.
+    doc = router_job(op, "mill3");
+    g = cam_post(doc, json::object())["gcode"].get<std::string>();
+    CHECK(g.find("M8") != std::string::npos);
+    CHECK(g.find("M9") != std::string::npos);
+    cam_close(doc);
+
+    // Two tools on GRBL: stop and pause for the manual change.
+    doc = router_job(op, "router", 2);
+    const json tree = cam_tree(doc);
+    const std::string sid = tree["tree"]["setups"][0]["id"].get<std::string>();
+    const json second = plate_contour(json{{"tool_number", 2}});
+    cam_apply_ops(doc, -1, json::array({json{{"op", "add_operation"}, {"setup_id", sid}, {"operation", second}}}));
+    post = cam_post(doc, json::object());
+    g = post["gcode"].get<std::string>();
+    REQUIRE(g.find("\nT2\n") != std::string::npos);
+    CHECK(g.find("M0") != std::string::npos);
+    CHECK(g.find("M0") < g.find("\nT2\n"));
+    CHECK(post["tool_changes"].get<int>() == 2);
+    const json a = cam_audit(doc, json::object());
+    CHECK(a["stats"]["tool_changes"].get<int>() == 2);
+    CHECK(a["stats"]["tools_used"] == json::array({1, 2}));
+    cam_close(doc);
+}
+
+TEST_CASE("estimate: cam_post, cam_simulate, cam_audit and the setup sheet agree") {
+    const std::string doc = router_job(plate_contour(json{{"lead_in", json{{"type", "arc"}, {"radius", 1}}}}));
+    const json post = cam_post(doc, json::object());
+    REQUIRE(post["ok"].get<bool>());
+    const double t_post = post["est_time_s"].get<double>();
+    const double t_sim = cam_simulate(doc, json::object())["results"][0]["cycle_time_s"].get<double>();
+    const json audit = cam_audit(doc, json::object());
+    const double t_audit = audit["stats"]["est_time_s"].get<double>();
+    CHECK(t_post > 3.0);  // includes the GRBL spindle dwell
+    CHECK(t_sim == doctest::Approx(t_post).epsilon(1e-9));
+    CHECK(t_audit == doctest::Approx(t_post).epsilon(1e-9));
+    CHECK(audit["stats"]["tools_used"] == json::array({1}));
+    CHECK(audit["stats"]["tool_changes"].get<int>() == 1);
+    // The audit's own parse of the posted program (arcs by sweep) lands close too.
+    const json supplied = cam_audit(doc, json{{"gcode", post["gcode"]}});
+    CHECK(supplied["stats"]["est_time_s"].get<double>() == doctest::Approx(t_post).epsilon(0.02));
+    // Setup sheet: rpm/feed columns and the same total.
+    const json sheet = cam_setup_sheet(doc, json::object());
+    const std::string text = sheet["text"].get<std::string>();
+    CHECK(text.find("RPM") != std::string::npos);
+    CHECK(text.find("24000") != std::string::npos);
+    CHECK(sheet["html"].get<std::string>().find("<th>Feed (mm/min)</th>") != std::string::npos);
+    const int mm = (int)(t_post / 60), ss = (int)t_post % 60;
+    CHECK(text.find("time: " + std::to_string(mm) + "m " + std::to_string(ss) + "s") != std::string::npos);
+    cam_close(doc);
+}
+
+TEST_CASE("session: a job records the part it machines") {
+    json nw = cam_new(json{{"name", "Bound"}, {"part", json{{"doc_id", "doc-part-1"}}}});
+    const std::string doc = nw["doc_id"].get<std::string>();
+    CHECK(nw["tree"]["part"]["doc_id"] == "doc-part-1");
+    cam_apply_ops(doc, -1, json::array({json{{"op", "set_job"}, {"part", json{{"doc_id", "doc-part-2"}}}}}));
+    CHECK(cam_tree(doc)["tree"]["part"]["doc_id"] == "doc-part-2");
+    const auto path = std::filesystem::temp_directory_path() / "chudware_test_bound.cam+";
+    cam_save(doc, path.string());
+    const json opened = cam_open(path.string());
+    CHECK(opened["tree"]["part"]["doc_id"] == "doc-part-2");
+    cam_close(opened["doc_id"].get<std::string>());
+    cam_close(doc);
+    std::filesystem::remove(path);
 }

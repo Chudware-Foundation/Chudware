@@ -95,7 +95,10 @@ legitimate case can be suppressed with a trailing `// gui-lint: allow <reason>` 
   something is busy; `app.cpp` folds `ui::anim::consumeFrameRequest()` into the busy term. The
   kit's tweens request frames and stop once settled. **Any hand-rolled animation must call
   `ui::anim::requestFrames()` every frame it moves**, or it stutters at 20 Hz once the mouse
-  stops.
+  stops. The loop waits through `chrome::pumpEvents` (`host/src/win_chrome.cpp`), never GLFW
+  directly: on Windows that runs the event pump on a second fiber of the GUI thread, so the
+  loop keeps presenting frames while the OS is inside its modal title-bar drag or edge resize
+  loop.
 
 ## Theme system
 

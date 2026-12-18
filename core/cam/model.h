@@ -442,6 +442,9 @@ struct Job {
     std::vector<Setup> setups;
     std::string post = "grbl";   // default post dialect id
     json post_options = json::object();
+    // The part this job machines: {doc_id, path, name}. cam_extract and cam_simulate's
+    // gouge check read their geometry from it instead of whichever part is active.
+    json part = json::object();
 
     json to_json() const;
     static Job from_json(const json&);

@@ -12547,7 +12547,7 @@ TEST_CASE("dogfood: clearance near threshold is uncertain, not definitely below"
     doc_close(id);
 }
 
-TEST_CASE("dogfood: STL metadata names facet checks and skipped B-rep round trip") {
+TEST_CASE("dogfood: STL metadata names its mesh checks; a mesh has no B-rep round trip") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "DogfoodStlStages").at("doc_id");
     doc_apply_ops(id, -1, json::array({
@@ -12558,13 +12558,61 @@ TEST_CASE("dogfood: STL metadata names facet checks and skipped B-rep round trip
         ("chudware-dogfood-stl-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()) + ".stl");
     const json result = doc_export_file(id, path.string(), "stl");
-    CHECK(result.at("validated") == false);
+    CHECK(result.at("validated") == true);
+    CHECK(result.at("bytes").is_number_unsigned());
+    CHECK(result.at("validation_stages").at("source_solid_manifold_edges").at("status") == "passed");
     CHECK(result.at("validation_stages").at("serialized_facet_collapse").at("status") == "passed");
     CHECK(result.at("validation_stages").at("source_solid_facet_incidence_and_orientation").at("status") == "passed");
-    CHECK(result.at("validation_stages").at("brep_round_trip").at("status") == "skipped");
-    CHECK(result.at("validation_skipped").get<std::string>().find("mesh") != std::string::npos);
+    CHECK(result.at("validation_stages").at("brep_round_trip").at("status") == "not_applicable");
+    CHECK_FALSE(result.contains("validation_skipped"));
     doc_close(id);
     std::filesystem::remove(path);
+}
+
+// Two exactly tangent hole features leave one edge shared by four faces. The build says so
+// on the feature that made it, and every mesh format refuses the body naming both holes,
+// while STEP keeps the exact B-rep.
+TEST_CASE("tangent bores: hole warns at build time and every mesh export refuses by feature") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "TangentBores").at("doc_id");
+    auto hole = [](const char* name, double x) {
+        return json{{"op", "add_feature"}, {"feature", {{"type", "hole"}, {"name", name},
+            {"params", {{"style", "simple"}, {"diameter", 4.0}, {"end", "through_all"},
+                        {"positions", json::array({json::array({x, 0.0})})}}},
+            {"refs", {{"face", {{"of", "face"}, {"side", "top"}}}}}}}};
+    };
+    const json built = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Plate"}, {"params",
+            {{"length", 40.0}, {"width", 20.0}, {"height", 5.0}, {"mode", "new"}}}}}},
+        hole("BoreA", -2.0), hole("BoreB", 2.0)}), false);
+    const json& status = built.at("rebuild").at("feature_status");
+    for (const json& st : status) REQUIRE_MESSAGE(st.value("ok", false), st.dump());
+    const std::string bore_b = status.at(2).value("id", std::string());
+    bool warned = false;
+    for (const json& f : status)
+        if (f.value("id", std::string()) == bore_b && f.value("warning", json()).is_string())
+            warned = f["warning"].get<std::string>().find("non-manifold") != std::string::npos;
+    CHECK(warned);
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("chudware-tangent-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(dir);
+    for (const char* fmt : {"stl", "obj", "3mf", "ply", "glb"}) {
+        CAPTURE(fmt);
+        try {
+            doc_export_file(id, (dir / (std::string("p.") + fmt)).string(), fmt);
+            FAIL("mesh export of a non-manifold body must be refused");
+        } catch (const OpError& e) {
+            const std::string what = e.what();
+            CHECK(what.find("non-manifold") != std::string::npos);
+            CHECK(what.find("BoreA") != std::string::npos);
+            CHECK(what.find("BoreB") != std::string::npos);
+            CHECK(e.detail.at("features").size() == 2);
+        }
+    }
+    CHECK(doc_export_file(id, (dir / "p.step").string(), "step").at("validated") == true);
+    doc_close(id);
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("detached open reuses authored display cache after a unique-name change") {

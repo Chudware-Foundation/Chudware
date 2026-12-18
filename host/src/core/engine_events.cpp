@@ -113,7 +113,10 @@ bool pushedSnapshot(const std::string& docId, const json& data,
 // on the GUI thread, so it must never block on the load.
 bool bootstrapped = false;
 // A failed/deferred bootstrap (engine still "loading") used to retry EVERY frame — two sync
-// RPCs per frame on the GL thread. Back off: retry at most every 500ms until it succeeds.
+// RPCs per frame on the GL thread. Back off: retry at most every 500ms until it succeeds,
+// except that a "loading" reply to the now-asynchronous doc_list is retried sooner.
+constexpr std::chrono::milliseconds kBootstrapRetry{500};
+constexpr std::chrono::milliseconds kBootstrapLoadingRetry{50};
 std::chrono::steady_clock::time_point lastBootstrapTry{};
 std::chrono::steady_clock::time_point lastMirrorRetry{};
 std::chrono::steady_clock::time_point lastBootstrapFailureToast{};
@@ -1166,7 +1169,14 @@ void tryBootstrap(AppState& st, chudware_ipc::EngineClient& c) {
             bootstrapStep = 1;
         } else if (step == 1) {
             if (!r.ok && r.result.is_object() &&
-                r.result.value("code", std::string()) == "loading") return;
+                r.result.value("code", std::string()) == "loading") {
+                // The engine finishes loading within a few hundred ms of the daemon's
+                // bind. Ask again soon: the full backoff below is for real failures.
+                lastBootstrapTry = std::chrono::steady_clock::now() - kBootstrapRetry +
+                                   kBootstrapLoadingRetry;
+                ui::anim::requestFrames();
+                return;
+            }
             if (!r.ok || !r.result.is_object() || !r.result.contains("docs") ||
                 !r.result["docs"].is_array()) {
                 st.addLog("[daemon] doc_list failed: " + r.err);
@@ -1808,7 +1818,7 @@ void engineEventsTick(AppState& st) {
 
     if (!bootstrapped && !bootstrapInFlight) {
         const auto now = std::chrono::steady_clock::now();
-        if (now - lastBootstrapTry >= std::chrono::milliseconds(500)) {
+        if (now - lastBootstrapTry >= kBootstrapRetry) {
             lastBootstrapTry = now;
             tryBootstrap(st, *c);
         }

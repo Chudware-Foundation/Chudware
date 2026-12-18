@@ -9260,6 +9260,7 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
     int dof = 0;
     bool over_defined = false;
     bool converged = true;
+    bool complete = true;
     double max_residual = 0.0;
     double tolerance = 0.0;
     std::string worst_mate;
@@ -9284,11 +9285,13 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
                         {"residual", ms.residual}, {"reason", ms.reason}};
             if (!ms.reference_drift.empty()) row["reference_drift"] = ms.reference_drift;
             if (ms.needs_review) row["needs_review"] = true;
+            if (ms.on_failed_component) row["on_failed_component"] = true;
             mates.push_back(std::move(row));
         }
         dof = ares->dof;
         over_defined = ares->over_defined;
         converged = ares->converged;
+        complete = ares->complete;
         max_residual = ares->max_residual;
         tolerance = ares->tolerance;
         worst_mate = ares->worst_mate;
@@ -9313,6 +9316,9 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true
         {"worst_mate", worst_mate},
         {"tolerance", tolerance},
         {"dof_summary", dof_summary},
+        // Separate from `converged`: false while a component or feature failed to
+        // rebuild or a mate did not resolve (see `components` and `mates`).
+        {"complete", complete},
     };
     if (const int drives = angle_drive_dof(s.doc); drives > 0) {
         rebuild["residual_dof"] = dof;
@@ -11549,7 +11555,7 @@ json doc_eval_assembly_dof(const std::string& doc_id, const json& params) {
     if (!s.is_assembly())
         throw OpError("invalid_op", "eval_assembly_dof requires an assembly");
     ensure_assembly_current(s);
-    if (!s.asm_result || !s.asm_result->converged)
+    if (!s.asm_result || !s.asm_result->converged || !s.asm_result->complete)
         return {{"ok", false}, {"code", "assembly_not_converged"},
                 {"error", "Resolve failed components and mates before evaluating free motion."}};
     const AssemblyResult& ar = *s.asm_result;
@@ -16760,14 +16766,55 @@ json doc_query(const std::string& doc_id, const json& query) {
         if (query["fastener_geometry"].get<bool>())
             chudware::doc::add_fastener_geometry(shape, qp);
     }
-    // Assembly queries with an explicit body_id use the same per-body topology
-    // numbering as the geometry evidence above.
-    if (s.is_assembly() && body_id >= 1) {
+    // Assembly matches carry the same per-body topology numbering as the geometry evidence
+    // above, plus the component that owns the element and, for a native part, the feature
+    // of that component's own part: coaxial bores of different components at one spot are
+    // told apart without comparing coordinates.
+    if (s.is_assembly() && qp.selectors.is_array() && s.asm_result) {
+        const std::vector<AsmBodyOut>& bodies = s.asm_result->bodies;
+        std::vector<std::pair<int, int>> sizes;  // (faces, edges) per placed body
+        int total_faces = 0, total_edges = 0;
+        for (const AsmBodyOut& body : bodies) {
+            TopTools_IndexedMapOfShape fm, em;
+            TopExp::MapShapes(body.shape_local, TopAbs_FACE, fm);
+            TopExp::MapShapes(body.shape_local, TopAbs_EDGE, em);
+            sizes.emplace_back(fm.Extent(), em.Extent());
+            total_faces += fm.Extent();
+            total_edges += em.Extent();
+        }
+        // The whole-document numbering is the bodies' numbering laid end to end unless
+        // two bodies share placed topology; then no join is claimed.
+        TopTools_IndexedMapOfShape whole_faces, whole_edges;
+        if (body_id < 1) {
+            TopExp::MapShapes(shape, TopAbs_FACE, whole_faces);
+            TopExp::MapShapes(shape, TopAbs_EDGE, whole_edges);
+        }
+        const bool joinable = sizes.size() == bodies.size() &&
+            (body_id >= 1 ? body_id <= static_cast<int>(bodies.size())
+                          : whole_faces.Extent() == total_faces &&
+                            whole_edges.Extent() == total_edges);
+        const std::string base_dir = component_source_base(s);
         for (json& m : qp.selectors) {
-            if (m.contains("hint_index") && m["hint_index"].is_number_integer()) {
-                m["body"] = body_id;
-                m["topo"] = m["hint_index"].get<int>() + 1;
-            }
+            if (!joinable || !m.is_object() || !m.contains("hint_index") ||
+                !m["hint_index"].is_number_integer())
+                continue;
+            const std::string kind = m.value("kind", std::string());
+            if (kind != "face" && kind != "edge") continue;
+            int h = m["hint_index"].get<int>();
+            std::size_t b = body_id >= 1 ? static_cast<std::size_t>(body_id - 1) : 0;
+            if (body_id < 1)
+                for (; b < sizes.size(); ++b) {
+                    const int n = kind == "face" ? sizes[b].first : sizes[b].second;
+                    if (h < n) break;
+                    h -= n;
+                }
+            if (b >= bodies.size() || h < 0) continue;
+            m["body"] = static_cast<int>(b) + 1;
+            m["topo"] = h + 1;
+            m["component"] = bodies[b].component_id;
+            m["component_name"] = bodies[b].name;
+            const std::string owner = component_pick_owner(s.doc, base_dir, bodies[b], kind, h + 1);
+            if (!owner.empty()) m["owner_feature"] = owner;
         }
     }
     // Stamp both join keys on every face/edge match so a caller joins exactly on a multi-body
@@ -21133,8 +21180,14 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 // An overlapping AABB reaches here only after a completed Common
                 // proved no interfering volume. With no clearance/contact request,
                 // that classification is complete even for nearly touching faces.
-                pair["distance_lower_bound_mm"] = gap_lb;
-                pair["distance_status"] = "lower_bound";
+                // Overlapping boxes bound the gap by 0 mm, which says nothing: name the
+                // pair as overlap-free with its gap not measured rather than "0 mm".
+                if (gap_lb > 0.0) {
+                    pair["distance_lower_bound_mm"] = gap_lb;
+                    pair["distance_status"] = "lower_bound";
+                } else {
+                    pair["distance_status"] = "not_measured";
+                }
                 if (min_clearance_mm > 0.0) {
                     pair["clearance_tolerance_mm"] = kClearanceTol;
                     pair["clearance_status"] = "above";
@@ -21232,9 +21285,24 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                       (*biggest)["volume"].get<double>());
         summary = buf;
     } else if (classify_threshold) {
-        summary = n < 2 ? "No body pairs to check (1 body)." :
-                         "No volumetric interference; requested clearance classified "
-                         "(see warnings). Exact minimum gaps not computed for every pair.";
+        if (n < 2) {
+            summary = "No body pairs to check (1 body).";
+        } else {
+            // Name the outcome here: the report has no separate warnings list to point to.
+            std::size_t below = 0, band = 0;
+            for (const json* rows : {&clearances, &contacts})
+                for (const json& pair : *rows) {
+                    const std::string status = pair.value("clearance_status", std::string());
+                    below += status == "below";
+                    band += status == "within_tolerance";
+                }
+            summary = "No volumetric interference.";
+            if (min_clearance_mm > 0.0)
+                summary += " " + std::to_string(below) + " pair(s) below the minimum clearance, " +
+                           std::to_string(band) + " within its tolerance band "
+                           "(clearance_status on each clearance/contact).";
+            summary += " Exact minimum gaps not computed for every pair.";
+        }
     } else if (!clearances.empty()) {
         const auto tightest = std::min_element(clearances.begin(), clearances.end(),
             [](const json& a, const json& b) {
@@ -21602,6 +21670,11 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
     for (const ToolRec& tr : r.tool_recs)
         if (tr.role != "add" && tr.role != "cut") unavailable.insert(tr.feature_id);
     const std::size_t n = r.tool_recs.size();
+    std::vector<double> tool_volumes(n, -1.0);
+    const auto tool_volume = [&](std::size_t k) {
+        if (tool_volumes[k] < 0.0) tool_volumes[k] = eval_vol_or_zero(r.tool_recs[k].tool);
+        return tool_volumes[k];
+    };
     for (std::size_t i = 0; i < n; ++i) {
         const ToolRec& a = r.tool_recs[i];
         for (std::size_t j = i + 1; j < n; ++j) {
@@ -21627,6 +21700,7 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
                 continue;
             }
             if (vol < min_volume_mm3) continue;
+            const double a_vol = tool_volume(i), b_vol = tool_volume(j);
             const std::string tool_kind = a.role == "add" && b.role == "add" ? "add_tool_overlap" :
                                           a.role == "cut" && b.role == "cut" ? "cut_tool_overlap" :
                                                                                "add_cut_tool_overlap";
@@ -21642,7 +21716,7 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
                 kind = add_volume > 1e-12 && vol >= 0.99 * add_volume
                            ? "boss_swallowed" : "cut_into_boss";
             }
-            pair_vec.push_back(json{
+            json pair{
                 {"a", a.feature_id},
                 {"b", b.feature_id},
                 {"a_name", feature_name(a.feature_id)},
@@ -21651,7 +21725,26 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
                 {"tool_kind", tool_kind},
                 {"volume_mm3", vol},
                 {"volume_basis", "pre_boolean_tool_intersection"},
-            });
+            };
+            // Overlapping tools are how bosses fuse and holes cut, so an overlap alone is not
+            // a finding. `concern` marks the pairs where one tool lies (almost) wholly inside
+            // the other, so one of the two features does nothing in the final part. `a` is
+            // the earlier tool (tool_recs are in tree order).
+            const auto inside = [&](double part_vol) {
+                return part_vol > 1e-12 && vol >= 0.99 * part_vol;
+            };
+            const char* concern = nullptr;
+            if (a.role == "add" && b.role == "add") {
+                if (inside(a_vol) || inside(b_vol)) concern = "boss_redundant";
+            } else if (a.role == "cut" && b.role == "cut") {
+                if (inside(a_vol) || inside(b_vol)) concern = "cut_redundant";
+            } else if (a.role == "add") {
+                if (inside(a_vol)) concern = "boss_removed";  // a later cut takes the whole boss
+            } else if (inside(a_vol)) {
+                concern = "cut_filled";  // a later boss fills the whole earlier cut
+            }
+            if (concern) pair["concern"] = concern;
+            pair_vec.push_back(std::move(pair));
         }
     }
     std::sort(pair_vec.begin(), pair_vec.end(), [](const json& x, const json& y) {
@@ -21869,6 +21962,12 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
         if (add_fids.count(st.id) || has_bodies) { base_fid = st.id; break; }
     }
 
+    // Box/cylinder/sphere/cone/torus: a solid placed by at/axis, with no sketch or foot face.
+    const auto is_primitive = [](const json& entry) {
+        const std::string type = entry.value("type", std::string());
+        return type == "box" || type == "cylinder" || type == "sphere" || type == "cone" ||
+               type == "torus";
+    };
     struct Sample { gp_Pnt p; bool supported; gp_Dir n; };
     // Sample face `f` on an n x n UV grid; `supported` = p + probe * outward normal lies
     // INSIDE one of the rest-of-part solids. A point whose inner side (p - probe * normal) is
@@ -22077,8 +22176,9 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 std::snprintf(buf, sizeof(buf),
                     "%s is NOT attached: its material is a separate solid %.3g mm from the "
                     "rest of the part (nearest [%.2f, %.2f, %.2f] -> [%.2f, %.2f, %.2f]). "
-                    "Check its sketch plane / start offset.",
-                    who.c_str(), gap, a.X(), a.Y(), a.Z(), b.X(), b.Y(), b.Z());
+                    "Check its %s.",
+                    who.c_str(), gap, a.X(), a.Y(), a.Z(), b.X(), b.Y(), b.Z(),
+                    is_primitive(e) ? "at/axis placement and size" : "sketch plane / start offset");
                 e["detail"] = buf;
                 ++n_float;
                 flagged.insert(tr.feature_id);
@@ -22339,8 +22439,34 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                 }
                 return false;
             };
+            // A foot that straddles its support, running past it on OPPOSITE sides along some
+            // direction and off one edge along at most one other, is a head or a span: a cap
+            // wider than the shaft end it sits on, a pad centred over a narrower post, a
+            // knuckle across a link end that is longer than the link is wide (its round half
+            // necessarily hangs past the end). That is the shape asked for. An overhang runs
+            // off the support's edge on one side only (a rib past a plate's rim), or off
+            // edges in two directions (a post centred on the rim, held through part of its
+            // length).
+            const auto straddles = [&] {
+                Bnd_Box sb, ub;
+                for (const gp_Pnt& p : sup_pts) sb.Add(p);
+                for (const gp_Pnt& p : un_pts) ub.Add(p);
+                if (sb.IsVoid() || ub.IsVoid()) return false;
+                double s0[3], s1[3], u0[3], u1[3];
+                sb.Get(s0[0], s0[1], s0[2], s1[0], s1[1], s1[2]);
+                ub.Get(u0[0], u0[1], u0[2], u1[0], u1[1], u1[2]);
+                int one_sided = 0, two_sided = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const double tol = std::max(probe, 0.02 * (std::max(s1[k], u1[k]) -
+                                                                std::min(s0[k], u0[k])));
+                    const bool below = u0[k] < s0[k] - tol, above = u1[k] > s1[k] + tol;
+                    if (below && above) ++two_sided;
+                    else if (below || above) ++one_sided;
+                }
+                return two_sided > 0 && one_sided <= 1;
+            };
             if (1.0 - frac > overhang_tol && over_area > std::max(0.25, 1e-6 * diag * diag) &&
-                !sup_pts.empty() && !embedded()) {
+                !sup_pts.empty() && !embedded() && !straddles()) {
                 double cx = 0, cy = 0, cz = 0, reach = 0.0;
                 Bnd_Box region;
                 for (const gp_Pnt& p : un_pts) {
@@ -22375,7 +22501,7 @@ json doc_eval_feature_attachment(const std::string& doc_id, const json& params) 
                     "%s OVERHANGS its support. %.0f%% (%.3g of %.3g mm^2) of its foot face has "
                     "no material behind it. The free area goes %.3g mm past the supported edge, "
                     "near [%.2f, %.2f, %.2f]. The foot face is the face with the largest "
-                    "supported share. If the overhang is not intended, move the profile onto "
+                    "supported share. If the overhang is not intended, move the feature onto "
                     "the part or extend the support.",
                     who.c_str(), 100.0 * (1.0 - frac), over_area, base_area, reach,
                     cx * k, cy * k, cz * k);
@@ -23965,6 +24091,75 @@ static json stale_step_export(const std::string& step_path) {
                             "instead; deliverables made from this file carry old geometry."}};
 }
 
+// Edges of one solid that bound more than two of its faces (two exactly tangent bores, two
+// blocks meeting on one edge): a valid B-rep that STEP keeps, but no mesh can write it as a
+// closed surface. Every mesh format refuses it up front through this check, naming the
+// features whose faces meet there, so STL is not the only format to notice and the error
+// does not point at tessellation face indices. `solids_checked` counts the solids examined.
+static json non_manifold_mesh_edges(Session& s, const std::vector<TopoDS_Shape>& shapes,
+                                    std::size_t* solids_checked) {
+    std::map<std::pair<int, int>, std::string> face_owner;
+    bool owners_loaded = s.is_assembly();  // assemblies carry no part owner map
+    json found = json::array();
+    for (std::size_t b = 0; b < shapes.size(); ++b) {
+        if (shapes[b].IsNull()) continue;
+        TopTools_IndexedMapOfShape body_faces;
+        TopExp::MapShapes(shapes[b], TopAbs_FACE, body_faces);
+        for (TopExp_Explorer sx(shapes[b], TopAbs_SOLID); sx.More(); sx.Next()) {
+            ++*solids_checked;
+            TopTools_IndexedMapOfShape edges;
+            TopExp::MapShapes(sx.Current(), TopAbs_EDGE, edges);
+            const auto uses = ::geom::edge_boundary_uses(sx.Current(), edges);
+            TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+            for (int i = 1; i <= edges.Extent(); ++i) {
+                if (uses[static_cast<std::size_t>(i)].boundary <= 2) continue;
+                const TopoDS_Edge edge = TopoDS::Edge(edges(i));
+                if (BRep_Tool::Degenerated(edge)) continue;
+                if (edge_faces.IsEmpty())
+                    TopExp::MapShapesAndAncestors(sx.Current(), TopAbs_EDGE, TopAbs_FACE,
+                                                  edge_faces);
+                if (!owners_loaded) {
+                    const json& owner_map = ensure_compiled(s).owner_map;
+                    if (owner_map.is_object())
+                        for (auto it = owner_map.begin(); it != owner_map.end(); ++it) {
+                            const auto rows = it.value().find("faces");
+                            if (rows == it.value().end() || !rows->is_array()) continue;
+                            for (const json& pr : *rows)
+                                if (pr.is_array() && pr.size() == 2 && pr[0].is_number_integer() &&
+                                    pr[1].is_number_integer())
+                                    face_owner.emplace(std::make_pair(pr[0].get<int>(),
+                                                                      pr[1].get<int>()),
+                                                       it.key());
+                        }
+                    owners_loaded = true;
+                }
+                std::set<std::string> owners;
+                if (edge_faces.Contains(edge))
+                    for (const TopoDS_Shape& face : edge_faces.FindFromKey(edge)) {
+                        const auto owner = face_owner.find(
+                            {static_cast<int>(b) + 1, body_faces.FindIndex(face)});
+                        if (owner != face_owner.end()) owners.insert(owner->second);
+                    }
+                json features = json::array();
+                for (const std::string& fid : owners) {
+                    const json* f = find_feature_c(s.doc, fid);
+                    features.push_back({{"id", fid},
+                                        {"name", f && f->contains("name") && (*f)["name"].is_string()
+                                                     ? (*f)["name"] : json(fid)}});
+                }
+                const gp_Pnt a = BRep_Tool::Pnt(TopExp::FirstVertex(edge));
+                const gp_Pnt z = BRep_Tool::Pnt(TopExp::LastVertex(edge));
+                found.push_back({{"body", static_cast<int>(b) + 1},
+                                 {"edge_start", json::array({a.X(), a.Y(), a.Z()})},
+                                 {"edge_end", json::array({z.X(), z.Y(), z.Z()})},
+                                 {"face_uses", uses[static_cast<std::size_t>(i)].boundary},
+                                 {"features", std::move(features)}});
+            }
+        }
+    }
+    return found;
+}
+
 json doc_export_file(const std::string& doc_id, const std::string& path, const std::string& fmt,
                      double lin_deflection, double ang_deflection, bool relative, bool ascii,
                      const std::string& units) {
@@ -24038,6 +24233,41 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
         provenance.source = aec ? s.path : native_policy::path_utf8(abs.lexically_normal());
         provenance.doc_hash = export_source_hash(s.doc, provenance.source);
     }
+    const bool mesh_fmt = fmt == "stl" || fmt == "obj" || fmt == "ply" || fmt == "gltf" ||
+                          fmt == "glb" || fmt == "3mf";
+    std::size_t mesh_solids_checked = 0;
+    if (mesh_fmt) {
+        const json bad = non_manifold_mesh_edges(s, shapes, &mesh_solids_checked);
+        if (!bad.empty()) {
+            std::set<std::string> ids;
+            std::string names;
+            for (const json& row : bad)
+                for (const json& f : row.at("features"))
+                    if (ids.insert(f.at("id").get<std::string>()).second)
+                        names += (names.empty() ? "" : ", ") + f.at("id").get<std::string>() +
+                                 " '" + f.at("name").get<std::string>() + "'";
+            const json& first = bad.front();
+            char where[160];
+            std::snprintf(where, sizeof(where), "[%.4g, %.4g, %.4g]-[%.4g, %.4g, %.4g]",
+                          first["edge_start"][0].get<double>(), first["edge_start"][1].get<double>(),
+                          first["edge_start"][2].get<double>(), first["edge_end"][0].get<double>(),
+                          first["edge_end"][1].get<double>(), first["edge_end"][2].get<double>());
+            std::string upper = fmt;
+            for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            json shown = json::array();
+            for (std::size_t k = 0; k < bad.size() && k < 8; ++k) shown.push_back(bad[k]);
+            throw OpError("export_failed",
+                          upper + " export refused: the body has " + std::to_string(bad.size()) +
+                              " non-manifold edge(s), where material meets itself along a line "
+                              "with zero thickness (first at " + where + ")" +
+                              (names.empty() ? std::string() : ", between features " + names) +
+                              ". A mesh cannot be a closed surface there. Overlap or separate "
+                              "the touching geometry by ~0.05 mm; STEP keeps the exact B-rep.",
+                          {{"format", fmt}, {"non_manifold_edge_count", bad.size()},
+                           {"non_manifold_edges", std::move(shown)},
+                           {"features", json(std::vector<std::string>(ids.begin(), ids.end()))}});
+        }
+    }
     std::string out = export_bodies(shapes, path, fmt, tess, provenance);  // throws on a writer error
 
     // Real metadata + a flush check: never report success on a missing/empty (truncated) file.
@@ -24047,7 +24277,7 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
         throw OpError("export_failed", "export_file: wrote 0 bytes (file missing or truncated)",
                       {{"path", out}, {"format", fmt}});
 
-    json meta{{"path", out}, {"format", fmt}, {"bytes", static_cast<double>(bytes)},
+    json meta{{"path", out}, {"format", fmt}, {"bytes", static_cast<std::uint64_t>(bytes)},
               {"expected_solids", static_cast<int>(expected_solids)}};
     if (acis_fmt) meta["units"] = tess.units;
     if (s.is_assembly()) meta["components"] = std::move(components);
@@ -24206,24 +24436,30 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                               " failed round-trip validation (not re-openable): " + e.what(),
                           {{"path", out}, {"format", fmt}});
         }
+    } else if (mesh_fmt) {
+        // A mesh has no B-rep to re-read. `validated` here means every check in
+        // validation_stages passed: each source solid is manifold (above) and, for STL, its
+        // serialized facets close up with consistent orientation (formats.cpp).
+        const bool checked = mesh_solids_checked > 0;
+        const json scope = "per source solid; non-solid geometry is not checked";
+        json stages{{"source_solid_manifold_edges",
+                     {{"status", checked ? "passed" : "skipped"},
+                      {"source_solids_checked", mesh_solids_checked}, {"scope", scope}}}};
+        if (f == "stl") {
+            stages["serialized_facet_collapse"] = {{"status", "passed"}};
+            stages["source_solid_facet_incidence_and_orientation"] = {
+                {"status", checked ? "passed" : "skipped"},
+                {"source_solids_checked", mesh_solids_checked}, {"scope", scope}};
+        }
+        stages["brep_round_trip"] = {{"status", "not_applicable"},
+                                     {"reason", "a mesh format has no B-rep to re-read"}};
+        meta["validation_stages"] = std::move(stages);
+        meta["validated"] = checked;
+        if (!checked)
+            meta["validation_skipped"] = "no source solids to check (open surface geometry)";
     } else {
         meta["validated"] = false;  // no solid-preserving B-rep round trip
-        if (f == "stl") {
-            int source_solids = 0;
-            for (const TopoDS_Shape& shape : shapes)
-                if (!shape.IsNull())
-                    for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next())
-                        ++source_solids;
-            const std::string reason = "STL is a mesh format; no B-rep round-trip is performed";
-            meta["validation_skipped"] = reason;
-            meta["validation_stages"] = {
-                {"serialized_facet_collapse", {{"status", "passed"}}},
-                {"source_solid_facet_incidence_and_orientation",
-                    {{"status", source_solids ? "passed" : "skipped"},
-                     {"source_solids_checked", source_solids},
-                     {"scope", "per source solid; non-solid geometry is not checked"}}},
-                {"brep_round_trip", {{"status", "skipped"}, {"reason", reason}}}};
-        }
+        meta["validation_skipped"] = "no read-back check exists for " + fmt;
     }
     return meta;
 }
@@ -24912,11 +25148,13 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 cache_diag["skipped_reason"] = "live_sources_unsaved";
             } else if (ar.bodies.empty()) {
                 cache_diag["skipped_reason"] = "empty_mesh";
-            } else if (!ar.converged) {
-                cache_diag["skipped_reason"] = "not_converged";
             } else if (!failed.empty()) {
                 cache_diag["skipped_reason"] = "component_failed";
                 cache_diag["failed_components"] = failed;
+            } else if (!ar.converged) {
+                cache_diag["skipped_reason"] = "not_converged";
+            } else if (!ar.complete) {
+                cache_diag["skipped_reason"] = "incomplete";
             } else {
                 // geometry.step for an assembly is the placed set: each component body in
                 // world coordinates, exactly as gather_export_shapes feeds every other
@@ -30310,7 +30548,7 @@ json doc_simulate_motion(const std::string& doc_id,
                     {"first_collision_value", nullptr}, {"detail", json::array()}}},
                 {"summary", error}};
     };
-    if (!initial.converged)
+    if (!initial.converged || !initial.complete)
         return unresolved("driver_initial_pose_unresolved",
                           "assembly must solve completely before driving");
     warm = initial.warm;

@@ -146,10 +146,12 @@ void choose_cholmod_ordering(cholmod_common& cc, int n_free) {
 namespace {
 // Lower-triangle node graph of a mesh (diagonal included), compressed by column into
 // outer/rows. Two passes over the elements size each column for its pairs, duplicates
-// included, so nothing beyond the final pattern is ever held per node. False on a
-// malformed mesh or a graph past int indexing.
+// included, so nothing beyond the final pattern is ever held per node. extra_pairs are
+// node pairs coupled outside any element. False on a malformed mesh or pair, or a graph
+// past int indexing.
 bool node_graph(const std::vector<int>& elements, int nodes_per_elem, uint64_t n_nodes,
-                std::vector<int>& outer, std::vector<int>& rows) {
+                std::vector<int>& outer, std::vector<int>& rows,
+                const std::vector<std::array<int, 2>>& extra_pairs = {}) {
     if (nodes_per_elem <= 0 || n_nodes == 0 || n_nodes > 600000000ull ||
         elements.size() % static_cast<std::size_t>(nodes_per_elem) != 0)
         return false;
@@ -163,6 +165,10 @@ bool node_graph(const std::vector<int>& elements, int nodes_per_elem, uint64_t n
                 if (r < 0 || c < 0 || r >= nn || c >= nn) return false;
                 if (r > c) ++start[static_cast<std::size_t>(c) + 1];
             }
+    for (const auto& p : extra_pairs) {
+        if (p[0] < 0 || p[1] < 0 || p[0] >= nn || p[1] >= nn) return false;
+        if (p[0] != p[1]) ++start[static_cast<std::size_t>(std::min(p[0], p[1])) + 1];
+    }
     for (int c = 0; c < nn; ++c) start[c + 1] += start[c] + 1;  // + the diagonal
     if (start[nn] > 2000000000LL) return false;
     rows.assign(static_cast<std::size_t>(start[nn]), 0);
@@ -174,6 +180,9 @@ bool node_graph(const std::vector<int>& elements, int nodes_per_elem, uint64_t n
                 const int r = elements[e + a], c = elements[e + b];
                 if (r > c) rows[static_cast<std::size_t>(at[c]++)] = r;
             }
+    for (const auto& p : extra_pairs)
+        if (p[0] != p[1])
+            rows[static_cast<std::size_t>(at[std::min(p[0], p[1])]++)] = std::max(p[0], p[1]);
     outer.assign(static_cast<std::size_t>(nn) + 1, 0);
     int64_t kept = 0;
     for (int c = 0; c < nn; ++c) {
@@ -202,10 +211,12 @@ uint64_t fea_node_pairs(const std::vector<int>& elements, int nodes_per_elem,
 }
 
 uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_per_elem,
-                                  uint64_t n_nodes) {
+                                  uint64_t n_nodes,
+                                  const std::vector<std::array<int, 2>>& extra_pairs) {
     try {
         std::vector<int> outer, rows;
-        if (!node_graph(elements, nodes_per_elem, n_nodes, outer, rows)) return 0;
+        if (!node_graph(elements, nodes_per_elem, n_nodes, outer, rows, extra_pairs))
+            return 0;
         const int nn = static_cast<int>(n_nodes);
         const int64_t kept = static_cast<int64_t>(rows.size());
         std::vector<double> values(static_cast<std::size_t>(kept), 1.0);
@@ -233,7 +244,9 @@ uint64_t fea_direct_storage_bytes(const std::vector<int>& elements, int nodes_pe
         {
             SupernodalLLT symbolic;
             if (!symbolic.analyze(graph)) return 0;
-            entries = static_cast<long double>(symbolic.factor_entries());
+            // The multifrontal update matrices live beside the factor while it fills.
+            entries = static_cast<long double>(symbolic.factor_entries()) +
+                      static_cast<long double>(symbolic.update_entries_peak());
         }
 #endif
         // Each node pair is a 3x3 block of the displacement system.

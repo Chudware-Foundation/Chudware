@@ -143,6 +143,9 @@ struct MateSolveResult {
     std::string worst_mate;               // residuals.front().mate_id, or "" when empty
     int dof = 0;
     bool converged = false;
+    // The numeric solve of the resolved mates met its tolerance; `converged` additionally
+    // requires every mate to resolve.
+    bool solved = false;
     double max_residual = 0.0;
     // The convergence threshold actually applied: `tol` widened for assembly size
     // (see solve_mates). Reported so a caller can say how close "not converged" was.

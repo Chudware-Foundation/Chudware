@@ -463,7 +463,13 @@ private:
         float frame[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         std::vector<SketchEntity> ents;
         bool loaded = false;         // overview response applied
+        // World-space outline of the non-construction entities, sampled when the overview is
+        // applied: stroke i is points [strokeEnd[i-1], strokeEnd[i]) of strokeXyz.
+        std::vector<float> strokeXyz;
+        std::vector<int> strokeEnd;
+        std::vector<float> crossXyz;  // point entities, drawn as screen-sized crosses
     };
+    static void sampleGhost(GhostSketch& g);
     void refreshGhosts(AppState& st);   // re-fetch on (doc id, revision, exempt-fid) change
     std::vector<GhostSketch> ghosts_;
     std::string ghostsDocId_;

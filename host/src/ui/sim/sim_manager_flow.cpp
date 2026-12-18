@@ -384,8 +384,13 @@ void SimManager::collectFlowResultLines(AppState &st,
   if (sel_ < 0 || sel_ >= (int)studies_.size())
     return;
   Study &s = studies_[sel_];
-  if (flowLinesBuiltFor_ != s.id)
+  // An overlay that is missing or unreadable is read again once a second, not once a frame.
+  if (flowLinesBuiltFor_ != s.id &&
+      (flowLinesFailedFor_ != s.id || ImGui::GetTime() >= flowLinesRetryAt_)) {
     rebuildFlowLines(st, s);
+    flowLinesFailedFor_ = flowLinesBuiltFor_ == s.id ? std::string() : s.id;
+    flowLinesRetryAt_ = ImGui::GetTime() + 1.0;
+  }
   for (int b = 0; b < kFlowBands; ++b) {
     if (flowShowStreamlines_ && !flowStreamSegs_[b].empty()) {
       FlowLineBatch fb;

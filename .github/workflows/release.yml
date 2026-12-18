@@ -420,7 +420,19 @@ jobs:
           & $python -m pip install --disable-pip-version-check -r requirements.txt -r packaging/requirements-release.txt
           "CHUDWARE_RELEASE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      # Nuitka turns each sidecar into about 800 C files, and compiling them is most of
+      # this job. Its compiler cache skips the ones that did not change. A tag's run can
+      # only read caches saved on master: windows-sidecars.yml saves this one there.
+      - name: Restore Nuitka's compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\nuitka-cache
+          key: nuitka-windows-${{ github.run_id }}
+          restore-keys: nuitka-windows-
+
       - name: Compile ${{ matrix.sidecar }}.exe
+        env:
+          NUITKA_CACHE_DIR: ${{ runner.temp }}\nuitka-cache
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging\windows\build_sidecars.ps1 `
@@ -572,6 +584,27 @@ jobs:
           "CHUDWARE_SIGN_IDENTITY=$subject" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+      # On a GitHub machine every build starts from nothing. The Windows gate saves its
+      # compiler cache on master; objects whose preprocessed source and flags match (the
+      # dependencies, and every file the release definitions do not reach) come from it.
+      # CMake finds ccache on PATH (core/cmake/Ccache.cmake).
+      - name: Install ccache
+        if: env.SIDECAR_JOBS == 'true'
+        run: |
+          choco install ccache --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CCACHE_DIR=$env:RUNNER_TEMP\ccache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CCACHE_COMPILERCHECK=content" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CCACHE_MAXSIZE=4G" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore the gate's compiler cache
+        if: env.SIDECAR_JOBS == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\ccache
+          key: windows-gate-ccache-${{ github.run_id }}
+          restore-keys: windows-gate-ccache-
+
       - name: Build core and host at the release version
         env:
           CHANNEL: ${{ needs.plan.outputs.channel }}
@@ -620,6 +653,10 @@ jobs:
 
           $header = Get-Content -Raw "$env:HOST_BUILD_DIR/generated/api/chudware_version.h"
           if (-not $header.Contains("`"$env:RELEASE_VERSION`"")) { throw "generated version header does not contain $env:RELEASE_VERSION" }
+
+      - name: Compiler cache statistics
+        if: env.SIDECAR_JOBS == 'true'
+        run: ccache --show-stats
 
       # Failing tests are reported, not fatal: the package is still built and checked,
       # and the failures are fixed in a batch before the next tag. The step shows as

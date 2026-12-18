@@ -127,6 +127,7 @@ inline void wasmBootReady() {
 #include "core/engine_events.h" // Phase 4: per-frame hostd event drain (daemon mode)
 #include "core/fs_backend.h"
 #include "core/startup_trace.h"
+#include "core/payload_gate.h"
 #include "engine_backend.h" // Phase 4: engine::daemonMode() (services/worker)
 #include "platform/kicad_launch.h"
 #include "ipc_client.h"     // services/ipc EngineClient (orphan recovery RPCs)
@@ -2534,6 +2535,8 @@ struct NativeStartup {
   bool starterOpenPending = false;
   bool starterPresented = false;
   bool interactiveMarked = false;
+  bool payloadCheckStarted = false;
+  std::chrono::steady_clock::time_point payloadCheckDeadline{};
 };
 static NativeStartup s_nativeStartup;
 #endif
@@ -3501,6 +3504,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   startup_trace::mark("run_gui entry");
 #ifndef __EMSCRIPTEN__
   s_nativeStartup = {};
+  // Started before the window exists: finding or starting the daemon is the longest
+  // part of a launch and needs nothing from GLFW. wakeLoop() posts nothing until the
+  // frame loop enables it.
+  engine::GuiConnection guiConnection(ui::anim::wakeLoop);
 #endif
   WASM_BOOT_LOG("[wasm-boot] run_gui enter\n");
   const bool shot = screenshotPath != nullptr;
@@ -3612,10 +3619,6 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   std::fprintf(stderr, "[wasm-boot] GL context current\n");
   wasmSetupCanvasResize(win);
 #endif
-#ifndef __EMSCRIPTEN__
-  engine::GuiConnection guiConnection(ui::anim::wakeLoop);
-#endif
-
   // CEF (when the cef backend is selected) is initialised early in main(),
   // before GLFW — see main.cpp. Nothing to do here.
 
@@ -4688,9 +4691,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
   });
 
   // ---------- runtime + worker ----------
-  // Wait for the final backend verdict before spawning the managed worker: it
-  // must inherit the same daemon/in-process pin. Both native shots and interactive
-  // launches paint while connect/spawn/hello runs on the connection worker.
+  // Wait for the final backend verdict before deciding on the managed worker: only
+  // the in-process backend starts one, and it must inherit that pin. Both native
+  // shots and interactive launches paint while connect/spawn/hello runs on the
+  // connection worker.
   st.workerBootPending = true;
   st.startupPhase = "Starting engine\xe2\x80\xa6";
   st.status = "Starting engine...";
@@ -5787,10 +5791,8 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         waitSeconds = 0.25;
       }
       core::framestats::setIdle(!poll);
-      if (poll || waitSeconds <= 0.0)
-        glfwPollEvents();
-      else
-        glfwWaitEventsTimeout(waitSeconds);
+      // Also returns during a native window drag or resize, so frames keep coming.
+      chrome::pumpEvents(poll ? 0.0 : waitSeconds);
 #endif
       core::framestats::markWait(timing.elapsedMs());
       // Empty events posted by background workers wake delivery, not three vsync frames.
@@ -5874,6 +5876,23 @@ int run_gui(const char *screenshotPath, const char *openPath) {
         st.startupPhase.clear();
       }
     }
+
+#ifndef __EMSCRIPTEN__
+    // The installed-payload check starts once the daemon connection has settled: a
+    // daemon this launch started hashes the same files before it listens, and both at
+    // once only slow each other and the first frames. Two seconds after the first frame
+    // it starts regardless.
+    if (!s_nativeStartup.payloadCheckStarted &&
+        (shot || s_nativeStartup.firstFramePresented)) {
+      const auto now = std::chrono::steady_clock::now();
+      if (s_nativeStartup.payloadCheckDeadline == std::chrono::steady_clock::time_point{})
+        s_nativeStartup.payloadCheckDeadline = now + std::chrono::seconds(2);
+      if (!engine::connectionPending() || now >= s_nativeStartup.payloadCheckDeadline) {
+        s_nativeStartup.payloadCheckStarted = true;
+        core::payload_gate::start();
+      }
+    }
+#endif
 
     // Start the native worker only after a real presentation, not a guessed
     // frame count. Keep the browser's existing warmup-frame behavior.
@@ -7782,7 +7801,15 @@ int run_gui(const char *screenshotPath, const char *openPath) {
 
     core::framestats::Scope newFrameTiming("imgui_new_frame");
     ImGui_ImplOpenGL3_NewFrame();
-    ImGui_ImplGlfw_NewFrame();
+    {
+      // The backend sets its pointer on every frame; over the window's resize border and
+      // through a native drag that would replace the one the OS is showing.
+      const ImGuiConfigFlags configFlags = io.ConfigFlags;
+      if (chrome::ownsPointer())
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+      ImGui_ImplGlfw_NewFrame();
+      io.ConfigFlags = configFlags;
+    }
     static ImVec2 lastDisplaySize;
     ui::keepDisplaySizeWhileMinimized(io, lastDisplaySize);
 #ifdef __EMSCRIPTEN__
@@ -7838,8 +7865,10 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     //   - skip Drawing / Schematic / PCB tabs and any moment the live DocMirror
     //   is not the
     //     active tab's doc (tab switch parks the previous part behind the
-    //     sheet; async rebind can lag activeTab). docUndo/docRedo also refuse
-    //     those cases as a second gate.
+    //     sheet; async rebind can lag activeTab). docUndoAsync/docRedoAsync
+    //     also refuse those cases as a second gate.
+    // The engine step and the mesh parse run off this thread; presses made
+    // while one is in flight queue behind it and apply in order.
     {
       core::framestats::Scope timing("input");
       const bool canDoc = st.workerStarted;
@@ -7870,11 +7899,11 @@ int run_gui(const char *screenshotPath, const char *openPath) {
           !(st.propertyManager && st.propertyManager->active()) &&
           activeCad && (io.KeyCtrl || io.KeySuper)) {
         if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-          st.docRedo();
+          st.docRedoAsync();
         } else if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-          st.docUndo();
+          st.docUndoAsync();
         } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
-          st.docRedo();
+          st.docRedoAsync();
         }
       }
       // While the in-app browser overlay owns the screen it is the "text

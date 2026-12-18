@@ -4,6 +4,7 @@
 #define _USE_MATH_DEFINES  // MSVC needs this before <cmath> for M_PI (mirrors geom/plane.cpp)
 #include "cam/stock_sim.h"
 #include "cam/kinematics.h"
+#include "cam/toolpath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -49,44 +50,6 @@ bool swept_disc_z(double x, double y, const Vec3& a, const Vec3& b, double radiu
     return true;
 }
 
-// Shared per-move time (seconds). Used by estimate_time and the sim sweep
-// accumulator so frame times align with cycle_time_s. `from` is the previous
-// position; for the first real move of a path the caller skips (have=false).
-double move_time_s(const Move& mv, const Vec3& from, const Machine& m) {
-    if (mv.kind == MoveKind::Dwell) return mv.dwell_s;
-    if (mv.kind == MoveKind::ToolChange) return m.tool_change_s;
-    double rapid_xy = m.rapid_xy > 0 ? m.rapid_xy : 5000;
-    double rapid_z = m.rapid_z > 0 ? m.rapid_z : 3000;
-    double accel = m.accel;  // mm/s^2; 0 = feed-limited only
-    double len;
-    if (mv.kind == MoveKind::Arc) {
-        double r = std::hypot(from.x - mv.center.x, from.y - mv.center.y);
-        double a0 = std::atan2(from.y - mv.center.y, from.x - mv.center.x);
-        double a1 = std::atan2(mv.to.y - mv.center.y, mv.to.x - mv.center.x);
-        double sweep = a1 - a0;
-        if (mv.ccw) { while (sweep <= 0) sweep += 2 * M_PI; }
-        else { while (sweep >= 0) sweep -= 2 * M_PI; sweep = -sweep; }
-        len = r * sweep;
-    } else {
-        len = std::sqrt((mv.to.x - from.x) * (mv.to.x - from.x) +
-                        (mv.to.y - from.y) * (mv.to.y - from.y) +
-                        (mv.to.z - from.z) * (mv.to.z - from.z));
-    }
-    if (mv.kind == MoveKind::Rapid || mv.kind == MoveKind::Retract) {
-        double dxy = std::hypot(mv.to.x - from.x, mv.to.y - from.y);
-        double dz = std::fabs(mv.to.z - from.z);
-        return 60.0 * std::max(dxy / rapid_xy, dz / rapid_z);
-    }
-    double feed_mm_min = mv.feed > 0 ? mv.feed : 600;
-    double v = feed_mm_min / 60.0;  // mm/s
-    if (accel > 0 && v > 0) {
-        double d_acc = v * v / accel;  // accel + decel distance
-        if (len >= d_acc) return (len - d_acc) / v + 2.0 * v / accel;
-        return 2.0 * std::sqrt(len / accel);
-    }
-    return 60.0 * len / feed_mm_min;
-}
-
 // Downsample a heightfield to ≤max_axis per side by strided sampling (frames payload only).
 HeightField downsample_field(const HeightField& src, int max_axis, bool& clamped) {
     int nx = src.nx(), ny = src.ny();
@@ -127,19 +90,7 @@ std::string lineage_hash(const Stock& stock, const std::vector<Toolpath>& toolpa
 }
 }  // namespace
 
-double estimate_time(const Toolpath& tp, const Machine& m) {
-    double t = 0;
-    Vec3 prev{0, 0, 0};
-    bool have = false;
-    for (const Move& mv : tp.moves) {
-        if (mv.kind == MoveKind::Dwell) { t += move_time_s(mv, prev, m); continue; }
-        if (mv.kind == MoveKind::ToolChange) { t += move_time_s(mv, prev, m); continue; }
-        if (!have) { prev = mv.to; have = true; continue; }
-        t += move_time_s(mv, prev, m);
-        prev = mv.to;
-    }
-    return t;
-}
+double estimate_time(const Toolpath& tp, const Machine& m) { return path_time_s(tp, m); }
 
 
 json backplot(const Toolpath& tp) {
@@ -274,13 +225,7 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
         res.removed_volume_mm3 = removed;
         res.remaining_volume_mm3 = std::max(0.0, remaining);
         res.machined_fraction = removed / std::max(1e-9, stock_vol);
-        double total = 0;
-        int last_tool = -999;
-        for (const Toolpath& tp : toolpaths) {
-            if (tp.tool_number != last_tool) { total += setup.machine.tool_change_s; last_tool = tp.tool_number; }
-            total += estimate_time(tp, setup.machine);
-        }
-        res.cycle_time_s = total;
+        res.cycle_time_s = program_time_s(toolpaths, setup.machine, opt.spindle_dwell_s);
         res.stock_lineage_out = lineage_hash(st, toolpaths);
         res.gouge_reason = "turning simulation is an axisymmetric radial profile; part-gouge is not modelled";
         return res;
@@ -341,14 +286,7 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
     // snapshot the field at equal time intervals as the sweep crosses them.
     int want_frames = opt.frames > 0 ? opt.frames : 0;
     if (want_frames > 64) { want_frames = 64; res.frames_clamped = true; }
-    double frame_total = 0;
-    if (want_frames > 0) {
-        int lt = -999;
-        for (const Toolpath& tp : toolpaths) {
-            if (tp.tool_number != lt) { frame_total += setup.machine.tool_change_s; lt = tp.tool_number; }
-            frame_total += estimate_time(tp, setup.machine);
-        }
-    }
+    const double frame_total = want_frames > 0 ? program_time_s(toolpaths, setup.machine, opt.spindle_dwell_s) : 0.0;
     double elapsed = 0;
     int frames_taken = 0;
     auto push_frame = [&](double t) {
@@ -366,12 +304,23 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
             push_frame(elapsed);
         }
     };
-    int last_tool_frame = -999;
+    int last_tool_frame = -999, last_rpm_frame = -1;
     for (const Toolpath& tp : toolpaths) {
         ++tp_index;
-        if (want_frames > 0 && tp.tool_number != last_tool_frame) {
-            elapsed += setup.machine.tool_change_s;
-            last_tool_frame = tp.tool_number;
+        if (want_frames > 0) {
+            // tool change and spindle spin-up exactly as program_time_s counts them
+            if (tp.tool_number != last_tool_frame) {
+                elapsed += setup.machine.tool_change_s;
+                last_tool_frame = tp.tool_number;
+                last_rpm_frame = -1;
+            }
+            int rpm = 0;
+            for (const Move& mv : tp.moves) if (mv.spindle_rpm > 0) { rpm = mv.spindle_rpm; break; }
+            if (opt.spindle_dwell_s > 0 && rpm > 0 && rpm != last_rpm_frame &&
+                setup.machine.kind != MachineKind::Laser && setup.machine.kind != MachineKind::Plasma &&
+                setup.machine.kind != MachineKind::Waterjet)
+                elapsed += opt.spindle_dwell_s;
+            if (rpm > 0) last_rpm_frame = rpm;
             cross_frames();
         }
         const Tool* tl = tools.find(tp.tool_number);
@@ -637,13 +586,7 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
     res.machined_fraction = removed / machinable;
 
     // cycle time
-    double total = 0;
-    int last_tool = -999;
-    for (const Toolpath& tp : toolpaths) {
-        if (tp.tool_number != last_tool) { total += setup.machine.tool_change_s; last_tool = tp.tool_number; }
-        total += estimate_time(tp, setup.machine);
-    }
-    res.cycle_time_s = total;
+    res.cycle_time_s = program_time_s(toolpaths, setup.machine, opt.spindle_dwell_s);
 
     res.remaining = std::move(field);
     return res;

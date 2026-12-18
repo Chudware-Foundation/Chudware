@@ -129,7 +129,7 @@ def _drive(so_path: str, out_path: str) -> None:
     def overlay_ok(result: dict, scalar_name: str) -> bool:
         import numpy as np
         from services.aicm_handoff import read_handoff
-        from services.sim.tessellate import read_aicm
+        from services.sim.aicm_read import read_aicm
 
         if not result.get("overlay_aicm"):
             return False

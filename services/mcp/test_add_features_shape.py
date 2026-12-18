@@ -5385,3 +5385,85 @@ def test_live_part_exported_by_file_name_opens_again(suffix, tmp_path):
     assert opened["ok"] is True, opened
     volume = call("measure_part", doc_id=opened["doc_id"])["volume_mm3"]
     assert volume == pytest.approx(40 * 30 * 20 - math.pi * 16 * 20, rel=1e-3)
+
+
+# --------------------------------------------------- reply noise (#5): only real problems
+def test_overlap_feedback_keeps_only_pairs_with_a_concern_and_counts_them_honestly():
+    ordinary = {"a": "f1", "b": "f2", "a_name": "Base", "b_name": "Boss", "kind": "boss_overlap",
+                "tool_kind": "add_tool_overlap", "volume_mm3": 600.0}
+    moot = [{"a": "f3", "b": f"f{9 + i}", "a_name": "Nub", "b_name": f"Pocket{i}",
+             "kind": "boss_swallowed", "concern": "boss_removed", "volume_mm3": 8.0}
+            for i in range(25)]
+    assert M._overlap_feedback({"pairs": [ordinary] * 30, "dead_features": ["f1"]}, "f9") == {}
+    warn = M._overlap_feedback({"pairs": [ordinary] + moot, "dead_features": []},
+                               "f33")["overlap_warnings"]
+    assert len(warn["pairs"]) == M._OVERLAP_PAIRS_MAX and warn["pairs_total"] == 25
+    assert warn["summary"].startswith(
+        f"25 feature pair(s) where one tool lies wholly inside the other (showing "
+        f"{M._OVERLAP_PAIRS_MAX})"), warn["summary"]
+    assert "a later cut removes the whole boss" in warn["summary"]
+    assert set(warn["pairs"][0]) == {"a", "b", "a_name", "b_name", "concern", "volume_mm3"}
+    dead = M._overlap_feedback({"pairs": [ordinary], "dead_features": ["f1", "f9"]}, "f9")
+    assert dead["overlap_warnings"]["dead_features"] == ["f9"]
+    assert dead["overlap_warnings"]["pairs"] == []
+
+
+def test_attachment_feedback_names_not_checked_and_a_primitive_fix():
+    flagged = {"feature_id": "f4", "type": "cylinder", "verdict": "floating", "detail": "x",
+               "location": [0, 0, 0]}
+    assert M._attachment_feedback({"ok": True, "features": []}) == {}
+    assert M._attachment_feedback({"ok": False, "features": [], "not_checked": ["f9"]}) == {}
+    warn = M._attachment_feedback({
+        "ok": False, "summary": "Attachment check incomplete; see not_checked and flagged "
+        "features.", "features": [flagged], "not_checked": ["f9"],
+        "not_checked_reasons": {"f9": "the check's time budget was exhausted"}})["attachment_warnings"]
+    assert warn["not_checked"] == ["f9"] and "budget" in warn["not_checked_reasons"]["f9"]
+    assert "at/axis placement" in warn["next"] and "sketch" not in warn["next"]
+    sketched = M._attachment_feedback({"ok": False, "features": [{**flagged, "type": "extrude"}]})
+    assert "sketch plane" in sketched["attachment_warnings"]["next"]
+    assert "not_checked" not in sketched["attachment_warnings"]
+
+
+def test_model_history_feedback_shows_each_warning_once_and_counts_info():
+    row = {"severity": "warning", "code": "repeated_transform", "feature_ids": ["f2", "f3"],
+           "message": "Multiple transforms use the same literal placement.", "suggestion": "s"}
+    info = {"severity": "info", "code": "repeated_dimension", "feature_ids": ["f6", "f7"],
+            "message": "Multiple features use the same literal size.", "suggestion": "s"}
+    got = M._model_history_feedback({"model_history": {
+        "summary": "4 findings", "complete": True, "findings": [row, row, info, info],
+        "limitations": ["static"]}})
+    assert len(got["findings"]) == 1 and got["finding_count"] == 4
+    assert got["info_findings"] == 2 and got["limitations"] == ["static"]
+    only_info = M._model_history_feedback({"model_history": {
+        "complete": True, "findings": [info], "limitations": ["static"]}})
+    assert only_info["findings"] == [] and "limitations" not in only_info
+    assert M._model_history_feedback({"model_history": {"complete": True, "findings": []}}) is None
+
+
+def test_a_duplicate_name_note_does_not_lead_the_changes_summary():
+    assert M._without_name_notes("duplicate feature name 'Phalanx' in this document") == ""
+    assert M._without_name_notes(
+        "hole: clamped to a through hole; duplicate feature name 'H' in this document"
+    ) == "hole: clamped to a through hole"
+
+
+def test_ops_file_reads_a_batch_inside_the_project_root(monkeypatch, tmp_path):
+    batch = [_CANON_BOX]
+    (tmp_path / "batch.json").write_text(json.dumps(batch), encoding="utf-8")
+    (tmp_path / "wrapped.json").write_text(json.dumps({"ops": batch}), encoding="utf-8")
+    (tmp_path / "bad.json").write_text("{\"op\": 1}", encoding="utf-8")
+    monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
+    assert M._read_ops_file("batch.json") == batch
+    assert M._read_ops_file(str(tmp_path / "wrapped.json")) == batch
+    with pytest.raises(ValueError, match="JSON list of ops"):
+        M._read_ops_file("bad.json")
+    outside = tmp_path.parent / f"outside-{uuid.uuid4().hex}.json"
+    outside.write_text(json.dumps(batch), encoding="utf-8")
+    try:
+        with pytest.raises(ValueError, match="outside_workspace_root"):
+            M._read_ops_file(str(outside))
+    finally:
+        outside.unlink()
+    monkeypatch.delenv("CHUDWARE_FS_ROOT")
+    with pytest.raises(ValueError, match="workspace_root_unavailable"):
+        M._read_ops_file("batch.json")

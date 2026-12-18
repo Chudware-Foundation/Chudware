@@ -2,8 +2,8 @@
 //
 // Lists the active part/asm document's named configurations and lets the user switch (activate),
 // add, and delete them. Per-config param overrides + suppressions are shown READ-ONLY (a later
-// design-tables wave adds grid editing). All worker calls go through DocMirror (configList /
-// callConfig); a failed op toasts and leaves state. config_list is cached and re-pulled when the
+// design-tables wave adds grid editing). Config ops go through DocMirror::callConfig; a failed op
+// toasts and leaves state. config_list is read on the async lane, cached, and read again when the
 // mirror's doc id or revision changes, or after any config op.
 #include "config_panel.h"
 
@@ -50,18 +50,45 @@ static bool configsApplicable(AppState& st) {
     return st.docMirror.hasDoc() && st.workerStarted && !st.activeTabIsDrawing();
 }
 
+// Seconds before a failed read is asked for again.
+static constexpr double kRetrySeconds = 2.0;
+
 // ---------------------------------------------------------------------------
 
 void ConfigPanel::refresh(AppState& st) {
     if (!configsApplicable(st)) { cacheValid_ = false; return; }
-    std::string err;
-    nlohmann::json res = st.docMirror.configList(st.worker, err);
-    if (res.is_null()) {
-        if (!err.empty()) st.addLog("[config] config_list failed: " + err);
-        // Leave the previous cache in place; mark invalid so we retry next frame (cheap call).
-        cacheValid_ = false;
-        return;
-    }
+    // The engine answers this behind whatever rebuild it is running, so the frame never waits
+    // for it: one call at a time, applied when its reply is drained.
+    if (fetchInFlight_ || ImGui::GetTime() < retryAt_) return;
+    fetchInFlight_ = true;
+    const std::string docId = st.docMirror.docId();
+    const int revision = st.docMirror.revision();
+    const int gen = fetchGen_;
+    st.rpc.call("config_list", {{"doc_id", docId}},
+                [this, &st, docId, revision, gen](const core::RpcResult& r) {
+        fetchInFlight_ = false;
+        // The document moved on, or was changed from this panel, while the call was out; the
+        // next draw asks again.
+        if (gen != fetchGen_ || st.docMirror.docId() != docId ||
+            st.docMirror.revision() != revision)
+            return;
+        if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
+            std::string err = r.ok ? cjstr(r.result, "message") : r.err;
+            if (err.empty()) err = "no reply";
+            if (err != lastError_) st.addLog("[config] config_list failed: " + err);
+            lastError_ = std::move(err);
+            // Leave the previous cache in place and ask again after a pause.
+            retryAt_ = ImGui::GetTime() + kRetrySeconds;
+            return;
+        }
+        applyList(r.result);
+        lastError_.clear();
+        cacheValid_ = true;
+        cacheRevision_ = revision;
+    });
+}
+
+void ConfigPanel::applyList(const nlohmann::json& res) {
     names_.clear();
     if (res.contains("configurations") && res["configurations"].is_array())
         for (const auto& n : res["configurations"])
@@ -74,10 +101,6 @@ void ConfigPanel::refresh(AppState& st) {
     for (int i = 0; i < (int)names_.size(); ++i)
         if (names_[i] == active_) { selected_ = i; break; }
     if (selected_ < 0 && !names_.empty()) selected_ = 0;
-
-    cacheValid_ = true;
-    cacheDocId_ = st.docMirror.docId();
-    cacheRevision_ = st.docMirror.revision();
 }
 
 bool ConfigPanel::runConfigOp(AppState& st, const std::string& method,
@@ -87,7 +110,7 @@ bool ConfigPanel::runConfigOp(AppState& st, const std::string& method,
         std::string msg = r.error_message.empty() ? r.error_code : r.error_message;
         st.addLog("[config] " + method + " failed: " + msg);
         st.toast(ui::ToastLevel::Error, "Configuration: " + msg);
-        cacheValid_ = false;  // re-pull so the panel reflects the unchanged truth
+        invalidate();  // re-pull so the panel reflects the unchanged truth
         return false;
     }
     // The ops-response already refreshed the mirror (tree/revision/owner map) + fired the listener
@@ -97,7 +120,7 @@ bool ConfigPanel::runConfigOp(AppState& st, const std::string& method,
         if (!st.loadDocMesh(r.aicm_path, le))
             st.addLog("[config] mesh reload failed: " + le);
     }
-    cacheValid_ = false;  // config set changed — re-pull config_list on the next draw
+    invalidate();  // config set changed — re-pull config_list on the next draw
     return true;
 }
 
@@ -118,11 +141,16 @@ void ConfigPanel::drawBody(AppState& st) {
         return;
     }
 
-    // Auto-invalidate when the mirror moved to a different doc or advanced its revision (an edit,
-    // undo/redo, a config op done elsewhere): the cached name/active/detail set may be stale.
-    if (cacheValid_ && (cacheDocId_ != st.docMirror.docId() ||
-                        cacheRevision_ != st.docMirror.revision()))
-        cacheValid_ = false;
+    // Another document: nothing of the previous one's list is shown while its own is read.
+    if (cacheDocId_ != st.docMirror.docId()) {
+        cacheDocId_ = st.docMirror.docId();
+        applyList(nlohmann::json::object());
+        lastError_.clear();
+        invalidate();
+    }
+    // Auto-invalidate when the mirror advanced its revision (an edit, undo/redo, a config op done
+    // elsewhere): the cached name/active/detail set may be stale.
+    if (cacheValid_ && cacheRevision_ != st.docMirror.revision()) cacheValid_ = false;
     if (!cacheValid_) refresh(st);
 
     // ---- header ----
@@ -196,7 +224,10 @@ void ConfigPanel::drawBody(AppState& st) {
 
     // ---- configuration list ----
     if (names_.empty()) {
-        ImGui::TextColored(dimCol, "No configurations.");
+        ImGui::TextColored(dimCol, "%s",
+                           cacheValid_ ? "No configurations."
+                           : lastError_.empty() ? "Reading configurations\xe2\x80\xa6"
+                                                : "The configurations could not be read.");
         return;
     }
 

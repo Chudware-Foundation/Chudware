@@ -37,6 +37,7 @@
 #include "core/app_state.h"  // appstateInitPersist (WASM IDBFS)
 #include "core/startup_trace.h"
 #ifndef __EMSCRIPTEN__
+#include "core/payload_gate.h"
 #include "platform/desktop_launch.h"
 #endif
 #include "ipc_discovery.h"   // chudware_ipc::SingleInstance/instanceKey/guiLockPath (services/ipc)
@@ -672,17 +673,17 @@ int main(int argc, char** argv) {
 #else
     constexpr bool useDesktopUpdater = true;
 #endif
-    {
-        const auto verified = chudware::security::verifyInstalledPayload(
-            executable, chudware::security::VerifyMode::Startup);
-        if (!verified.ok) {
-            std::fprintf(stderr, "chudware: installed payload integrity failed (%s): %s\n",
-                         chudware::security::integrityReasonName(verified.reason),
-                         verified.detail.c_str());
-            std::fflush(nullptr);
-            std::_Exit(chudware::security::kIntegrityFailureExitCode);
-        }
-    }
+    // The installed payload is hashed after the window is up instead of in front of it.
+    // A failure still ends the process with the same message and exit code, from the
+    // verifying thread. Every mode that is not the window itself waits for the verdict
+    // right here; the window's own waits are payload_gate::require() calls.
+    const bool commandMode = argc >= 2 && argv[1] && argv[1][0] == '-' &&
+                             std::strcmp(argv[1], "--ui-screenshot") != 0;
+    core::payload_gate::arm(executable, !commandMode && !automationLaunch(argc, argv));
+    if (commandMode) core::payload_gate::require();
+#ifdef CHUDWARE_ENABLE_CEF
+    ui::cef::setStartGate(&core::payload_gate::require);
+#endif
     chudware::platform::exposeManagedTools(executable);
 #ifdef CHUDWARE_ENABLE_CEF
     // A separate subprocess executable (chudware_cef_helper) is configured via
@@ -774,7 +775,12 @@ int main(int argc, char** argv) {
     // One window per install. Deliberately before CEF init below, so a duplicate launch exits
     // without spinning Chromium up (and then having to tear it down); every headless CLI mode
     // above has already returned, and --ui-screenshot is exempted inside the guard itself.
-    if (!claimSingleInstance(argc, argv)) return 0;
+    if (!claimSingleInstance(argc, argv)) {
+        // The running window has already been raised; this launch still reports a
+        // damaged install.
+        core::payload_gate::require();
+        return 0;
+    }
     const bool updateShot =
         argc >= 2 && std::strcmp(argv[1], "--ui-screenshot") == 0;
     // stop() on a never-started updater is a no-op (nothing to join), so the exit path below
@@ -792,6 +798,8 @@ int main(int argc, char** argv) {
     if (!updateShot && kReleaseIdentity && useDesktopUpdater) {
         desktopUpdater.configure(CHUDWARE_VERSION, appdataAppDir(),
                                  chudware::platform::executablePath());
+        // Applying an update runs the update helper: only from a verified install.
+        if (desktopUpdater.hasStagedUpdate()) core::payload_gate::require();
         const auto apply = desktopUpdater.applyStagedBeforeWindow();
         if (apply == chudware::update::ApplyResult::Relaunching) {
             // Windows/macOS handoff has started. Linux succeeds by execv and
@@ -822,6 +830,7 @@ int main(int argc, char** argv) {
         // through to interactive GUI mode and hang headlessly, never writing a PNG).
         static std::string defShot = exeDir() + "/ui_screenshot.png";
         const int rc = run_gui(argc >= 3 ? argv[2] : defShot.c_str());
+        core::payload_gate::require();  // no exit status before the verdict
         // Chromium threads outlive CefShutdown() on this build and hang static/AtExit
         // destruction AFTER run_gui's teardown already completed (chat persisted, workers
         // stopped, shot written) — the gate's shot smoke then never exits. Exit directly,
@@ -848,6 +857,7 @@ int main(int argc, char** argv) {
     auto runGuiWithUpdater = [&](const char* openPath) {
         const int rc = run_gui(nullptr, openPath);
         desktopUpdater.stop();  // joins the poll/download worker before hard_exit
+        core::payload_gate::require();  // no exit status before the verdict
         return rc;
     };
     if (argc >= 2 && argv[1] && argv[1][0] != '-') {

@@ -154,8 +154,9 @@ qualification of an installed release.
   layouts), and sets the DLL directory to the chosen file's folder so OCCT's DLLs resolve.
   Non-developer (release) builds load only the signed-manifest-verified `libchudware.dll`
   beside the exe.
-- **Worker fallback.** `AppState::tryStartWorker()` tries the managed worker first on every
-  desktop platform; if it cannot start, it falls back to the in-process
+- **Worker fallback.** On the in-process backend `AppState::tryStartWorker()` tries the
+  managed worker first on every desktop platform (the shared daemon serves worker calls
+  itself, so the GUI starts none there); if it cannot start, it falls back to the in-process
   `cpp_core().ensureLoaded()` engine, whether or not a managed runtime is installed. CI's
   Windows GUI smoke forces that path (`CHUDWARE_WORKER_BIN` pointed at a missing file,
   `CHUDWARE_ENGINE_DAEMON=0`, `CHUDWARE_LIBCHUDWARE` = the job's

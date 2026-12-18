@@ -352,6 +352,8 @@ def test_cam_add_setup_machine_profile_haas(monkeypatch):
         if method == "cam_apply_ops":
             captured["ops"] = params.get("ops")
             return {"ok": True, "id_map": {"_s": "su_haas"}, "revision": 1}
+        if method == "material_cam_id":
+            return {"result": "aluminum"}
         raise AssertionError(f"unexpected method {method}")
 
     monkeypatch.setattr(ct.cb, "call", fake_call)
@@ -390,6 +392,8 @@ def test_cam_add_setup_machine_profile_bridge_error(monkeypatch):
     def fake_call(method, params=None):
         if method == "cam_machines":
             raise RuntimeError("engine missing cam_machines")
+        if method == "material_cam_id":
+            return {"result": "aluminum"}
         raise AssertionError(f"unexpected {method}")
 
     monkeypatch.setattr(ct.cb, "call", fake_call)
@@ -442,3 +446,50 @@ def test_mcp_feeds_speeds_thread_and_machine(monkeypatch):
     ans = out.get("answer") or {}
     assert ans.get("tap_drill_mm") == 8.5, out
     assert float((ans.get("rpm") or {}).get("max", 99999)) <= 8100.0 + 1e-6, ans
+
+
+def test_cam_audit_defaults_to_the_cam_job_not_the_part(monkeypatch):
+    """The agent host injects the current PART doc_id into any tool with a doc_id
+    parameter unless the tool declares it a model selector; cam_audit then failed with
+    "no such CAM document: doc-cpp...". It declares it, defaults to the CAM job, and
+    explains a part id instead of passing on the bare engine miss."""
+    from services.mcp import cam_audit as ca
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+    import asyncio
+
+    calls: list = []
+
+    def fake_call(method, params=None):
+        calls.append((method, dict(params or {})))
+        if params["doc_id"] != "cam7":
+            raise ca.cb.CoreError("no such CAM document: " + params["doc_id"], code="unknown_doc")
+        return {"schema": "aicad.cam_audit/1", "ok": True, "errors": [], "warnings": [],
+                "stats": {}, "provenance": {}}
+
+    monkeypatch.setattr(ca.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CAM, "doc_id", "cam7")
+    tools: dict = {}
+
+    class _Capture:
+        def tool(self, *a, **k):
+            def deco(fn):
+                tools[fn.__name__] = fn
+                return fn
+            return deco
+
+    ca.register_cam_audit_tools(_Capture())
+    assert "doc_id" in getattr(tools["cam_audit"], "_cad_model_selectors", frozenset())
+
+    mcp = FastMCP("test-cam-audit-default")
+    ca.register_cam_audit_tools(mcp)
+
+    async def _run(args):
+        _c, structured = await mcp.call_tool("cam_audit", args)
+        text = structured.get("result") if isinstance(structured, dict) else None
+        return json.loads(text) if isinstance(text, str) else text
+
+    assert asyncio.run(_run({}))["ok"] is True
+    assert calls[-1] == ("cam_audit", {"doc_id": "cam7"})
+    out = asyncio.run(_run({"doc_id": "doc-cpp-12"}))
+    assert out["ok"] is False and "not an open CAM job" in out["error"], out

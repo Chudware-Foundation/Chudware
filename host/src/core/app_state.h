@@ -299,6 +299,9 @@ std::string configPath();
 bool updateConfigJson(const std::function<void(nlohmann::json&)>& patch);
 // Snapshot of the latest config file overlaid with pending and in-flight GUI changes.
 nlohmann::json readConfigJson();
+// Counts updateConfigJson calls. A value derived from readConfigJson is read again when this
+// moves, instead of on every frame.
+unsigned configWriteGeneration();
 // Durability barrier for shutdown and RPC/process launches that read config.json.
 // Returns success, immediately when there is no pending/in-flight write.
 bool flushConfigWrites();
@@ -2189,16 +2192,22 @@ struct AppState {
     // Build the "Face 12 of Body1" status label for a pick (empty string for an invalid hit).
     std::string pickLabel(const render::PickHit& h) const;
 
-    // W1-B (item 4): the single undo/redo entry point. Both the FeatureManager toolbar buttons and
-    // the global Ctrl+Z / Ctrl+Y keys route through here, so behavior stays identical. Performs the
-    // DocMirror mutation, refreshes the viewport mesh + owner map on success, logs, and posts a
-    // brief confirmation toast ("Undo: ok" / "Undo: nothing to undo"). Returns the response so the
+    // W1-B (item 4): blocking undo/redo for callers that need the result before they continue (the
+    // sketch editor re-solves right after; scripted scenarios assert on it). Performs the DocMirror
+    // mutation, refreshes the viewport mesh + owner map on success, logs, and posts a brief
+    // confirmation toast ("Undo: ok" / "Undo: nothing to undo"). Returns the response so the
     // caller can branch further if it wants. No-op (returns a no_doc response) when no doc is open,
     // when the active tab is Drawing/ECAD (DocMirror still holds the previous part/asm), or when
     // the live mirror has not yet rebound to the active tab after a switch. `sketchSession` is the
     // active sketch editor's session id (0 = none): the engine then rebuilds only up to its sketch.
     core::OpsResponse docUndo(uint64_t sketchSession = 0);
     core::OpsResponse docRedo(uint64_t sketchSession = 0);
+    // Undo/redo for the FeatureManager toolbar buttons and the global Ctrl+Z / Ctrl+Y keys. Same
+    // refusals, log lines and toasts as docUndo/docRedo, but the engine rebuild and the mesh parse
+    // run off the GL thread: the frame loop keeps presenting and the result is applied when it
+    // arrives. Repeated requests apply in the order they were made (the RPC lane is FIFO).
+    void docUndoAsync();
+    void docRedoAsync();
 };
 
 // Select one active project folder for PLM, Explorer, and the built-in agent.

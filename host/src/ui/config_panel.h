@@ -4,10 +4,10 @@
 // user switch (activate), add, and delete them. Per-config param overrides + feature suppressions
 // are shown READ-ONLY under the selected config (a later "design tables" wave adds grid editing).
 //
-// Backed by the engine config_* RPCs via DocMirror::configList (read-only cache) and
-// DocMirror::callConfig (activate/add/delete ingest the ops-response so the viewport + tree refresh
-// on switch). The cache is refreshed on demand: a doc/revision change or any config op invalidates
-// it, and the next draw re-pulls config_list.
+// Backed by the engine config_* RPCs: config_list is read on the async lane into a cache, and
+// DocMirror::callConfig (activate/add/delete) ingests the ops-response so the viewport + tree
+// refresh on switch. A doc/revision change or any config op invalidates the cache; the next draw
+// asks for config_list again and the list updates when the reply lands.
 #pragma once
 
 #include <string>
@@ -26,9 +26,15 @@ public:
     void drawEmbedded(AppState& st);
 
 private:
-    // (Re)pull config_list into the cache for the active doc. Guarded; toasts + leaves the old cache
-    // on failure. Records the doc id + revision the cache reflects so staleness is auto-detected.
+    // Ask for config_list for the active doc without blocking the frame: one call at a time, and
+    // the reply fills the cache only if the doc is still at the revision it was asked for. A failed
+    // read logs, leaves the old cache and is asked for again after a pause.
     void refresh(AppState& st);
+    // Fill names_/active_/detail_/selected_ from a config_list result.
+    void applyList(const nlohmann::json& res);
+    // Drop the cache after a change made here: the next draw reads again at once, and the
+    // reply to a read sent before the change is ignored.
+    void invalidate() { cacheValid_ = false; retryAt_ = 0.0; ++fetchGen_; }
     void drawBody(AppState& st);
 
     // Wrapper around DocMirror::callConfig: ingests the ops-response (viewport mesh reload from
@@ -39,6 +45,10 @@ private:
     bool        cacheValid_ = false;
     std::string cacheDocId_;        // doc id the cache reflects
     int         cacheRevision_ = -1;  // revision the cache reflects (re-pull when it advances)
+    bool        fetchInFlight_ = false;  // a config_list call is out
+    double      retryAt_ = 0.0;       // ImGui time before which a failed read is not repeated
+    int         fetchGen_ = 0;        // bumped by invalidate()
+    std::string lastError_;           // message of the last failed read ("" after a good one)
     std::vector<std::string>          names_;     // configuration names (list order)
     std::string                       active_;    // active configuration name
     nlohmann::json                    detail_;    // [{name, param_overrides, suppressions}]

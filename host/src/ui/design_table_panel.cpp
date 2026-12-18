@@ -111,15 +111,43 @@ void DesignTablePanel::addColumn(const Column& c) {
     columns_.push_back(c);
 }
 
+// Seconds before a failed read is asked for again.
+static constexpr double kRetrySeconds = 2.0;
+
 void DesignTablePanel::refresh(AppState& st) {
     if (!dtApplicable(st)) { cacheValid_ = false; return; }
-    std::string err;
-    nlohmann::json res = st.docMirror.configList(st.worker, err);
-    if (res.is_null()) {
-        if (!err.empty()) st.addLog("[design-table] config_list failed: " + err);
-        cacheValid_ = false;  // retry next frame (cheap call)
-        return;
-    }
+    // The engine answers this behind whatever rebuild it is running, so the frame never waits
+    // for it: one call at a time, applied when its reply is drained.
+    if (fetchInFlight_ || ImGui::GetTime() < retryAt_) return;
+    fetchInFlight_ = true;
+    const std::string docId = st.docMirror.docId();
+    const int revision = st.docMirror.revision();
+    const int gen = fetchGen_;
+    st.rpc.call("config_list", {{"doc_id", docId}},
+                [this, &st, docId, revision, gen](const core::RpcResult& r) {
+        fetchInFlight_ = false;
+        // The document moved on, or was changed from this panel, while the call was out; the
+        // next draw asks again.
+        if (gen != fetchGen_ || st.docMirror.docId() != docId ||
+            st.docMirror.revision() != revision)
+            return;
+        if (!r.ok || !r.result.is_object() || r.result.contains("code")) {
+            std::string err = r.ok ? djstr(r.result, "message") : r.err;
+            if (err.empty()) err = "no reply";
+            if (err != lastError_) st.addLog("[design-table] config_list failed: " + err);
+            lastError_ = std::move(err);
+            // Leave the previous cache in place and ask again after a pause.
+            retryAt_ = ImGui::GetTime() + kRetrySeconds;
+            return;
+        }
+        applyList(st, r.result);
+        lastError_.clear();
+        cacheValid_ = true;
+        cacheRevision_ = revision;
+    });
+}
+
+void DesignTablePanel::applyList(AppState& st, const nlohmann::json& res) {
     names_.clear();
     if (res.contains("configurations") && res["configurations"].is_array())
         for (const auto& n : res["configurations"])
@@ -127,14 +155,6 @@ void DesignTablePanel::refresh(AppState& st) {
     active_ = djstr(res, "active");
     detail_ = (res.contains("detail") && res["detail"].is_array()) ? res["detail"]
                                                                    : nlohmann::json::array();
-
-    // On a doc change, drop the previous doc's column set so a fresh doc starts from its own
-    // overrides. (Same doc, advancing revision: KEEP the user-added columns.)
-    if (columnsForDocId_ != st.docMirror.docId()) {
-        columns_.clear();
-        columnsForDocId_ = st.docMirror.docId();
-        selectedRow_ = -1;
-    }
 
     // Seed/merge columns from EVERY (feature_id.param) any config currently overrides, plus a
     // suppression column for every feature any config suppresses. These are always present so the
@@ -188,9 +208,6 @@ void DesignTablePanel::refresh(AppState& st) {
     }
 
     if (selectedRow_ >= (int)names_.size()) selectedRow_ = -1;
-    cacheValid_ = true;
-    cacheDocId_ = st.docMirror.docId();
-    cacheRevision_ = st.docMirror.revision();
 }
 
 bool DesignTablePanel::runConfigOp(AppState& st, const std::string& method,
@@ -200,7 +217,7 @@ bool DesignTablePanel::runConfigOp(AppState& st, const std::string& method,
         std::string msg = r.error_message.empty() ? r.error_code : r.error_message;
         st.addLog("[design-table] " + method + " failed: " + msg);
         st.toast(ui::ToastLevel::Error, "Design Table: " + msg);
-        cacheValid_ = false;  // re-pull so the grid reflects the unchanged truth
+        invalidate();  // re-pull so the grid reflects the unchanged truth
         return false;
     }
     // The ops-response already refreshed the mirror (tree/revision/owner map) + fired the listener
@@ -211,7 +228,7 @@ bool DesignTablePanel::runConfigOp(AppState& st, const std::string& method,
         if (!st.loadDocMesh(r.aicm_path, le))
             st.addLog("[design-table] mesh reload failed: " + le);
     }
-    cacheValid_ = false;  // config set changed — re-pull config_list on the next draw
+    invalidate();  // config set changed — re-pull config_list on the next draw
     return true;
 }
 
@@ -294,11 +311,20 @@ void DesignTablePanel::draw(AppState& st) {
         return;
     }
 
-    // Auto-invalidate when the mirror moved to a different doc or advanced its revision (an edit,
-    // undo/redo, a config op done in the Configurations panel): the cached set may be stale.
-    if (cacheValid_ && (cacheDocId_ != st.docMirror.docId() ||
-                        cacheRevision_ != st.docMirror.revision()))
-        cacheValid_ = false;
+    // Another document: the previous one's rows and columns go at once, so a fresh doc starts from
+    // its own overrides and none of the old grid is shown while its list is read. (Same doc,
+    // advancing revision: KEEP the user-added columns.)
+    if (cacheDocId_ != st.docMirror.docId()) {
+        cacheDocId_ = st.docMirror.docId();
+        columns_.clear();
+        selectedRow_ = -1;
+        applyList(st, nlohmann::json::object());
+        lastError_.clear();
+        invalidate();
+    }
+    // Auto-invalidate when the mirror advanced its revision (an edit, undo/redo, a config op done
+    // in the Configurations panel): the cached set may be stale.
+    if (cacheValid_ && cacheRevision_ != st.docMirror.revision()) cacheValid_ = false;
     if (!cacheValid_) refresh(st);
 
     // ---- header ----
@@ -545,7 +571,7 @@ void DesignTablePanel::draw(AppState& st) {
                             } else {
                                 st.toast(ui::ToastLevel::Error,
                                          "Design Table: " + (perr.empty() ? "bad value" : perr));
-                                cacheValid_ = false;  // re-pull to restore the displayed value
+                                invalidate();  // re-pull to restore the displayed value
                             }
                         }
                     }

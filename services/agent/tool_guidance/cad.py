@@ -507,9 +507,9 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "To save a standalone native drawing use fmt='draw+', doc_id=<drawing_id>, "
             "path='sheet.draw+'; save_part takes its open source part/assembly instead. "
             "fmt='step' is machine-shop exchange; fmt='step+' is the editable native ZIP. "
-            "Assembly exports resolve nested children or refuse missing paths. STL "
-            "validation_stages reports facet checks and a skipped B-rep round-trip, "
-            "not an independent mesh reimport."
+            "Assembly exports resolve nested children or refuse missing paths. Mesh "
+            "validation_stages report manifold/facet checks (a mesh has no B-rep round "
+            "trip); a non-manifold edge is refused by every mesh format, naming features."
         ),
     },
     "export_solidworks": {

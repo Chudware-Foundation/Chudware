@@ -69,7 +69,7 @@ def _doc_location(path: Any, project: str) -> str:
 _ROW_KEEP = ("doc_id", "name", "kind", "feature_count", "dirty", "path", "location", "revision")
 #: Kept only when they say something (true or nonzero).
 _ROW_FLAGS = ("empty", "component_count", "human_dirty", "other_writer", "presented",
-              "native_source_edited", "mesh_reference_count")
+              "native_source_edited", "mesh_reference_count", "held_by")
 
 
 def compact_doc_row(row: Any) -> Any:

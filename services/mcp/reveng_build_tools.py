@@ -142,7 +142,7 @@ def _attach_session_result(session: dict, part_ref: str) -> tuple[str | None, di
             cache = saved.get("cache") or {}
             if (saved.get("ok") is False or saved.get("_is_error") or
                     cache.get("skipped_reason") in {
-                        "empty_mesh", "not_converged", "component_failed",
+                        "empty_mesh", "not_converged", "incomplete", "component_failed",
                         "live_sources_unsaved", "feature_failed", "unverified", "error",
                     } or not native_path.is_file() or native_path.stat().st_size == 0):
                 raise cb.CoreError("reverse-engineered document has no complete saved geometry",

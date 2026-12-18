@@ -501,6 +501,7 @@
       "services/mcp/test_render_artifacts.py",
       "services/mcp/test_shot_planner.py",
       "services/mcp/test_render_resources.py",
+      "services/mcp/test_tool_memory_plateau.py",
       "services/viewpoint"
     ],
     "agent": [
@@ -541,6 +542,7 @@
       "services/mcp/test_show_in_app.py",
       "services/net",
       "services/test_aicm_handoff.py",
+      "services/test_blas_threads.py",
       "services/test_paths_alias.py",
       "services/test_tool_output_encoding.py",
       "services/test_worker_activity.py",
