@@ -4,7 +4,8 @@
 
 ## Forced order
 1. cam_new_job → cam_set_stock (material + envelope) → cam_add_setup (WCS / fixture).
-2. cam_add_tool from library / cam_tool_types — never invent diameters or flute counts.
+2. cam_library_search → cam_library_apply (machining library), else cam_add_tool / cam_tool_types —
+   never invent diameters or flute counts.
 3. cam_add_operation (facing → rough → finish → drill/chamfer) with stepover/stepdown from tool data.
 4. cam_generate → cam_simulate (MUST be clean) → cam_post only after simulate is clean.
 5. cam_setup_sheet for shop handoff.

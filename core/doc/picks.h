@@ -221,7 +221,7 @@ bool is_geom_query(const nlohmann::json& v);
 constexpr const char* kQueryGrammar =
     " | query keys: of(face|edge, default face), side(top|bottom|left|right|front|back|"
     "+x|-x|+y|-y|+z|-z), surf, parallel, perpendicular, normal, axis, radius, pick, near, "
-    "count, index. Example: "
+    "count, index, owner_feature (doc_query only). Example: "
     "{\"of\":\"face\",\"side\":\"top\"}. For a free-text description call describe_part / "
     "hover(sid) instead.";
 // Return every key the engine does not understand, sorted for deterministic diagnostics.

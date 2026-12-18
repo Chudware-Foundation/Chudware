@@ -32,8 +32,9 @@
 
 namespace chudware::sim {
 
-// One point-data array. `components` is 1 (scalar) or 3 (vector); `values` is
-// n_nodes * components, node-major.
+// One point-data array. `components` is 1 (scalar), 3 (vector) or 6 (symmetric
+// tensor in VTK order xx, yy, zz, xy, yz, xz); `values` is n_nodes * components,
+// node-major.
 struct VtuPointField {
   std::string name;
   int components = 1;

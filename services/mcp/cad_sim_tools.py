@@ -151,6 +151,7 @@ _BC_ITEM_KEYS = frozenset(
         "h_w_m2k",
         "t_amb_c",
         "schedule",
+        "dofs",
     }
 )
 
@@ -821,13 +822,16 @@ def _norm_bc_list(
     arg_name: str,
     *,
     unwrap_query: bool = False,
+    allow_dofs: bool = False,
     notes: Optional[list] = None,
 ) -> list:
     """Normalize fixtures, mechanical loads and thermal BCs at the tool boundary.
 
     Fixture wrappers are validated and unwrapped without ever entering mechanical-load
     normalization. Other wrappers retain their siblings and normalize force representations.
-    Raw geometry queries remain byte-identical.
+    Raw geometry queries remain byte-identical. With allow_dofs, a fixture carrying
+    ``dofs`` (a subset of [0, 1, 2]) stays a {"face", "dofs"} pair: a roller / symmetry
+    support that fixes only those world axes.
     """
     out: list = []
     for i, raw in enumerate(entries):
@@ -854,12 +858,42 @@ def _norm_bc_list(
                 "under 'face' (one query) or 'faces' (a list)."
             )
         for one in _split_face_list(e, where):
+            if not unwrap_query and "dofs" in one:
+                raise ValueError(
+                    f"{where}: 'dofs' belongs on a fixture (a roller/symmetry support), not on "
+                    f"a {arg_name} entry."
+                )
+            if unwrap_query and allow_dofs and "dofs" in one:
+                extras = set(one) - {"face", "type", "dofs"} - _BC_ITEM_LABELS
+                if extras:
+                    raise ValueError(
+                        f"{where}: a dofs fixture supports only face, dofs and type; unsupported "
+                        f"fields {sorted(extras)!r} would otherwise be ignored."
+                    )
+                dofs = one["dofs"]
+                if (not isinstance(dofs, (list, tuple)) or not 1 <= len(dofs) <= 3
+                        or any(isinstance(x, bool) or x not in (0, 1, 2) for x in dofs)
+                        or len(set(dofs)) != len(dofs)):
+                    raise ValueError(
+                        f"{where}.dofs must list distinct world axes 0 (x), 1 (y), 2 (z), "
+                        f"got {dofs!r}."
+                    )
+                fixture_type = str(one.get("type") or "roller").strip().lower()
+                if fixture_type not in ("roller", "symmetry", "fixed"):
+                    raise ValueError(
+                        f"{where}: a dofs fixture is a roller/symmetry support; type "
+                        f"{one.get('type')!r} contradicts it."
+                    )
+                out.append({"face": one["face"], "dofs": sorted(int(x) for x in dofs)})
+                continue
             if unwrap_query:
                 extras = set(one) - {"face", "type"} - _BC_ITEM_LABELS
                 if extras:
                     raise ValueError(
-                        f"{where}: fixture entries only support a face and type='fixed'; "
-                        f"unsupported fields {sorted(extras)!r} would otherwise be ignored."
+                        f"{where}: fixture entries only support a face and type='fixed'"
+                        + ("" if allow_dofs else " here (dofs symmetry/roller fixtures are a "
+                           "run_fea_static feature)")
+                        + f"; unsupported fields {sorted(extras)!r} would otherwise be ignored."
                     )
                 fixture_type = str(one.get("type") or "fixed").strip().lower()
                 if fixture_type not in ("fixed", "clamped", "encastre"):
@@ -1319,7 +1353,8 @@ def _reject_fully_constrained_loads(
                 if isinstance(point, (list, tuple)) and len(point) == 3:
                     yield tuple(float(c) for c in point)
 
-    fixed = {point for fs in fixture_sets for point in sample_points(fs)}
+    # Only fully fixed sets absorb a load whole; a roller (dofs) face still moves.
+    fixed = {point for fs in fixture_sets if "dofs" not in fs for point in sample_points(fs)}
     for i, spec in enumerate(load_specs):
         loaded = set(sample_points(spec.get("faces", {})))
         if loaded and loaded.issubset(fixed):
@@ -1619,7 +1654,8 @@ def _build_static_study(
         "a list of {face query + force/pressure}, e.g. "
         '[{"face":"top","force":[0,0,-500]}]',
     )
-    fixtures = _norm_bc_list(fixtures, "fixtures", unwrap_query=True, notes=notes)
+    fixtures = _norm_bc_list(fixtures, "fixtures", unwrap_query=True, allow_dofs=True,
+                             notes=notes)
     loads = _norm_bc_list(loads, "loads", notes=notes)
     mesh_fineness = _norm_fineness(mesh_fineness)
     target_size_mm = _norm_mesh_size_mm(target_size_mm, mesh_fineness)
@@ -1649,6 +1685,10 @@ def _build_static_study(
         )
     fixture_sets: list = []
     for q in fixtures:
+        # A roller / symmetry support: {"face": query, "dofs": [axes]} (see _norm_bc_list).
+        dofs = None
+        if isinstance(q, dict) and "dofs" in q and "face" in q:
+            dofs, q = q["dofs"], q["face"]
         # One query can match several faces; each resolved faceset keeps the QUERY as
         # its label so an engine refusal names what the caller wrote, not an ordinal
         # into the expanded list.
@@ -1656,6 +1696,8 @@ def _build_static_study(
         for fs in _sim_face_points(d, q):
             if isinstance(fs, dict):
                 fs["selector"] = label
+                if dofs is not None:
+                    fs["dofs"] = dofs
             fixture_sets.append(fs)
     if not fixture_sets:
         raise _StudyRefusal(
@@ -4398,6 +4440,10 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         fixtures : list of face queries held fixed, e.g. ["bottom"] or
                    [{"of":"face","side":"bottom","pick":"largest"}].
+                   {"face": q, "dofs": [0]} holds only world x on that face: a roller or
+                   symmetry plane (0 x, 1 y, 2 z). Model a quarter or octant of a vessel
+                   with one such plane per cut; a set that leaves the part free to slide
+                   or spin is refused.
         loads    : list of {face query + a force or pressure}, e.g.
                    [{"face":"top","force":[0,0,-500]}]   # newtons, world XYZ
                    [{"face":"top","pressure":0.5}]       # MPa, inward: +p PUSHES INTO the

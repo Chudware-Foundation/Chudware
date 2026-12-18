@@ -40,6 +40,12 @@ from services.agent import request_context as tenancy
 
 _DEFAULT_MAX_SESSIONS = 8
 _MAX_MAX_SESSIONS = 32
+# A conversation's runtime (an `omp --mode rpc` process, 200-300 MB) is stopped once it has
+# been idle this long; its next turn resumes the persisted session file. Matches hostd's
+# idle-extra-worker limit. CHUDWARE_OMP_IDLE_SECONDS overrides it; 0 keeps runtimes alive.
+_DEFAULT_IDLE_SECONDS = 600.0
+# How long a turn waits for an idle runtime it raced to finish stopping before resuming it.
+_IDLE_DISPOSAL_WAIT_SECONDS = 30.0
 _MAX_OPEN_URL_CHARS = 16_384
 _MAX_UI_TEXT_CHARS = 4_096
 
@@ -494,6 +500,10 @@ class _Session:
     owner: tuple[str, str] | None = field(default_factory=tenancy.owner_key)
     registry_key: str = ""
     sandbox_class: str = "rw"
+    # Clock time of the last claim or release; the idle reaper measures from it.
+    last_active: float = 0.0
+    # Set while the idle reaper stops this runtime; a turn that raced it waits on it.
+    idle_disposal: threading.Event | None = None
 
 
 @dataclass
@@ -819,11 +829,18 @@ class OmpSessionHost:
         self._service_client: Any = None
         self._service_memory_backend: str | None = None
         self._service_lock = threading.Lock()
+        # (retry time, error, consecutive failures) of the last service start that failed,
+        # and whether this omp refused the service model selectors. Under _service_lock.
+        self._service_start_failure: tuple[float, BaseException, int] | None = None
+        self._service_selectors_refused = False
         # Live tool-free helper processes (``complete_text``): disposable per call,
         # tracked only so shutdown() stops them with everything else this worker owns.
         self._helper_clients: set[Any] = set()
         self._activity_probes: dict[Any, _ActivityProbe] = {}
         self._shutdown = False
+        self._idle_seconds = _idle_limit_from_env()
+        self._reaper: threading.Thread | None = None
+        self._reaper_stop = threading.Event()
 
     def run_turn(self, params, emit) -> dict:
         """Schedule a prompt and block until a terminal ``agent_end`` is observed."""
@@ -2677,6 +2694,7 @@ class OmpSessionHost:
             if self._shutdown:
                 return
             self._shutdown = True
+            self._reaper_stop.set()
             sessions = tuple(self._sessions.values())
             service_client = self._service_client
             self._sessions.clear()
@@ -2733,7 +2751,8 @@ class OmpSessionHost:
                     any(not isinstance(p, str) or not p or len(p) > 128 for p in providers)):
                 raise ValueError("invalid auth provider batch")
         with self._service_lock:
-            client = self._service_client_locked()
+            client = self._service_client_locked(
+                retry_now=command_name in {"set_api_key", "remove_api_key"})
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
 
     def config_call(self, command, params):
@@ -2745,7 +2764,7 @@ class OmpSessionHost:
             raise ValueError(f"unsupported agent-service config command: {command_name!r}")
         payload = _validated_payload(command_name, params, _CONFIG_SHAPES[command_name])
         with self._service_lock:
-            client = self._service_client_locked()
+            client = self._service_client_locked(retry_now=command_name == "config_set")
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
 
     def memory_call(self, command, params):
@@ -3129,11 +3148,13 @@ class OmpSessionHost:
             if session is None or session.closed or not _control_allowed(session):
                 return None
             session.active_turns += 1
+            session.last_active = self._clock()
             self._sessions.move_to_end(tenancy.scoped_key(key))
             return session
 
     def _release_session_locked(self, session: _Session) -> bool:
         session.active_turns -= 1
+        session.last_active = self._clock()
         return self._dispose_if_idle_locked(session)
 
     def _dispose_if_idle_locked(self, session: _Session) -> bool:
@@ -3184,6 +3205,7 @@ class OmpSessionHost:
             with guard.lock:
                 reserved = False
                 try:
+                    self._await_idle_disposal(session_key)
                     with self._lock:
                         if self._shutdown:
                             raise RuntimeError("omp session host is shut down")
@@ -3228,8 +3250,10 @@ class OmpSessionHost:
                                 launch_params=_client_launch_params(params),
                                 registry_key=session_key,
                                 sandbox_class=_sandbox_class(params),
+                                last_active=self._clock(),
                             )
                             self._sessions[session_key] = session
+                            self._start_idle_reaper_locked()
                             self._reserved_creations[owner] -= 1
                             reserved = False
                         return session
@@ -3246,6 +3270,82 @@ class OmpSessionHost:
                 if not guard.users:
                     self._creating.pop(session_key, None)
 
+    def _await_idle_disposal(self, session_key: str) -> None:
+        """Let a runtime the idle reaper is stopping finish, so this turn resumes its file."""
+        with self._lock:
+            existing = self._sessions.get(session_key)
+            pending = existing.idle_disposal if existing is not None else None
+        if pending is not None and not pending.wait(_IDLE_DISPOSAL_WAIT_SECONDS):
+            raise RuntimeError("agent RPC session is closing")
+
+    def _start_idle_reaper_locked(self) -> None:
+        if not self._idle_seconds or self._shutdown:
+            return
+        if self._reaper is not None and self._reaper.is_alive():
+            return
+        # Not a registered background writer: an idle reaper is not work the worker census
+        # must wait for, and it holds no tenant context (it only stops idle runtimes).
+        self._reaper = threading.Thread(target=self._idle_reaper_loop,
+                                        name="omp-idle-reaper", daemon=True)
+        self._reaper.start()
+
+    def _idle_reaper_loop(self) -> None:
+        interval = min(60.0, max(1.0, self._idle_seconds / 4))
+        while not self._reaper_stop.wait(interval):
+            try:
+                self.reap_idle_sessions()
+            except Exception as exc:  # noqa: BLE001 - the reaper must outlive one bad stop
+                _LOG.warning("Idle agent runtime reaping failed: %s", type(exc).__name__)
+
+    def _reapable_locked(self, session: _Session, now: float) -> bool:
+        key = session.registry_key or session.session_id
+        return (not self._shutdown
+                and not session.closed
+                and session.active_turns == 0
+                and self._sessions.get(key) is session
+                and now - session.last_active >= self._idle_seconds
+                and not any(run.session_key == key for run in self._runs.values()))
+
+    def reap_idle_sessions(self) -> int:
+        """Stop runtimes idle past the limit; their next turn resumes the persisted session.
+
+        Only a runtime that attests it is settled, with no queued messages, async work,
+        dictation or pending calls, is stopped, through the same flush-and-stop path as
+        ``release_session``. Returns how many were stopped.
+        """
+        if not self._idle_seconds:
+            return 0
+        with self._lock:
+            now = self._clock()
+            candidates = [s for s in self._sessions.values() if self._reapable_locked(s, now)]
+        reaped = 0
+        for session in candidates:
+            if not _attested_idle(session.client):
+                continue
+            with self._lock:
+                if not self._reapable_locked(session, self._clock()):
+                    continue
+                session.closed = True
+                session.dispose_started = True
+                session.idle_disposal = disposal = threading.Event()
+            try:
+                self._finish_session_disposal(session)
+                reaped += 1
+            except Exception as exc:  # noqa: BLE001 - keep reaping the others
+                # A failed stop keeps the closing tombstone, as release_session does: no
+                # turn may resume the file while the old runtime could still write it.
+                with self._lock:
+                    session.idle_disposal = None
+                _LOG.warning("Stopping an idle agent runtime failed: %s", type(exc).__name__)
+            finally:
+                disposal.set()
+        if reaped:
+            _LOG.info("Stopped %d idle agent runtime(s)", reaped)
+            from services.agent.worker_memory import release_freed_memory
+
+            release_freed_memory()
+        return reaped
+
     def _claim_existing_session_locked(
         self, session_id: str, resume_file: str | None, workspace_dir: str | None,
         credential_identity: str | None,
@@ -3255,6 +3355,9 @@ class OmpSessionHost:
         if existing is None:
             return None
         if existing.closed:
+            if existing.idle_disposal is not None:
+                # Being stopped for idleness: the caller resumes its file once it is stopped.
+                return None
             raise RuntimeError("agent RPC session is closing")
         if not tenancy.owns(existing.owner) or existing.credential_identity != credential_identity:
             raise KeyError("not_found")
@@ -3270,6 +3373,7 @@ class OmpSessionHost:
             existing.workspace_dir = workspace_dir
         self._sessions.move_to_end(session_key)
         existing.active_turns += 1
+        existing.last_active = self._clock()
         return existing
 
     def _evict_for_new_session(self) -> _Session | None:
@@ -3312,6 +3416,7 @@ class OmpSessionHost:
         no_session: bool,
         resume_file: str | None = None,
         catalog: bool = False,
+        model_selectors: bool = True,
     ) -> Any:
         factory = self._rpc_factory()
 
@@ -3346,6 +3451,15 @@ class OmpSessionHost:
                        else _cad_session_overlay(memory))
             if overlay:
                 kwargs["extra_args"] = _cad_config_args(overlay)
+            if catalog:
+                # The service process answers catalog, sign-in and settings calls and never
+                # sends a model request, so it loads none of the user's skills, rules, LSP
+                # or MCP servers (it used to start every MCP server the user configured).
+                kwargs["no_skills"] = True
+                kwargs["no_rules"] = True
+                kwargs["extra_args"] = (*kwargs.get("extra_args", ()), "--no-lsp", *_NO_MCP_ARGS)
+                if model_selectors:
+                    kwargs["model"] = _SERVICE_MODEL_SELECTORS
         if clean_env is not None:
             kwargs["env"] = clean_env
         if binary is not None:
@@ -3647,12 +3761,16 @@ class OmpSessionHost:
             client.set_host_uris(host_uris)
         session.launch_params = _client_launch_params(params)
 
-    def _service_client_locked(self) -> Any:
+    def _service_client_locked(self, *, retry_now: bool = False) -> Any:
         """Return the shared no-session process for the current GUI memory backend.
 
         Caller holds ``_service_lock``. Recycle on a settings change so explicit-root
         memory commands and conversations use the same selected backend; auth/catalog
         calls continue to share this single service process.
+
+        A start that failed is not repeated for ``_SERVICE_RETRY_SECONDS``: reads get the
+        same error back at once. ``retry_now`` (a sign-in, a key or a setting the user just
+        changed) starts it regardless.
         """
         if tenancy.in_cell():
             raise ValueError("credential_isolation_unsupported")
@@ -3669,12 +3787,18 @@ class OmpSessionHost:
                 if self._service_client is client:
                     self._service_client = None
                     self._service_memory_backend = None
-        client = self._make_client({}, no_session=True, catalog=True)
+        failure = self._service_start_failure
+        if failure is not None and not retry_now and self._clock() < failure[0]:
+            # A fresh traceback each time: the stored one would grow with every raise.
+            raise failure[1].with_traceback(None)
         try:
-            _start_client(client)
-        except Exception:
-            _stop_client(client)
+            client = self._start_service_client()
+        except Exception as exc:
+            failures = failure[2] + 1 if failure is not None else 1
+            wait = _SERVICE_RETRY_SECONDS[min(failures, len(_SERVICE_RETRY_SECONDS)) - 1]
+            self._service_start_failure = (self._clock() + wait, exc, failures)
             raise
+        self._service_start_failure = None
         with self._lock:
             stopping = self._shutdown
             if not stopping:
@@ -3683,6 +3807,28 @@ class OmpSessionHost:
         if stopping:
             _stop_client(client)
             raise RuntimeError("omp session host is shut down")
+        return client
+
+    def _start_service_client(self) -> Any:
+        selectors = not self._service_selectors_refused
+        client = self._make_client({}, no_session=True, catalog=True, model_selectors=selectors)
+        try:
+            _start_client(client)
+            return client
+        except Exception as exc:
+            _stop_client(client)
+            if not selectors or not _MODEL_NOT_FOUND.search(str(exc)):
+                raise
+        # This omp's catalog matches none of the selectors. Start it as before, which
+        # works for a profile that has a signed-in default model.
+        _LOG.warning("OMP refused the service model selectors; starting without them")
+        self._service_selectors_refused = True
+        client = self._make_client({}, no_session=True, catalog=True, model_selectors=False)
+        try:
+            _start_client(client)
+        except Exception:
+            _stop_client(client)
+            raise
         return client
 
 
@@ -3709,7 +3855,7 @@ class OmpSessionHost:
             if self._shutdown:
                 raise RuntimeError("omp session host is shut down")
         with self._service_lock:
-            client = self._service_client_locked()
+            client = self._service_client_locked(retry_now=command in {"login", "logout"})
             unsubscribe: Callable[[], None] | None = None
             try:
                 if command == "login":
@@ -4394,6 +4540,15 @@ def _bounded_string(value: Any, limit: int) -> str | None:
     return value[:limit] if value else None
 
 
+def _idle_limit_from_env() -> float:
+    raw = os.environ.get("CHUDWARE_OMP_IDLE_SECONDS", "")
+    try:
+        value = float(raw) if raw else _DEFAULT_IDLE_SECONDS
+    except ValueError:
+        value = _DEFAULT_IDLE_SECONDS
+    return value if math.isfinite(value) and value > 0 else 0.0
+
+
 def _session_limit_from_env() -> int:
     raw = os.environ.get("CHUDWARE_OMP_MAX_SESSIONS", "")
     try:
@@ -4476,6 +4631,20 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
 #: source defines loads nothing (OMP skips unknown names silently; an empty list would
 #: mean "no restriction").
 _NO_MCP_ARGS = ("--only-mcp", "chudware-no-mcp-servers")
+
+#: ``--model`` of the shared service process. OMP refuses to start ``--mode rpc`` when no
+#: provider is signed in ("No default model selected", exit 1), which is every new profile:
+#: the provider list, sign-in and key entry all go through this process, so nobody could
+#: sign in. A named model needs no credentials to start with. OMP takes the first selector
+#: that matches a signed-in provider's model, else the first that matches its bundled
+#: catalog; unknown selectors are skipped. The process never sends a model request.
+_SERVICE_MODEL_SELECTORS = "sonnet,opus,haiku,gpt,gemini"
+#: OMP's start-up refusal when no selector matches ('Model one of "a", "b" not found').
+_MODEL_NOT_FOUND = re.compile(r"\bModel\b.*\bnot found\b")
+#: Seconds before a service process that failed to start is started again for a read the
+#: GUI polls, by consecutive failure. The GUI re-asks every 5 s while a list is in an error
+#: state, and each ask used to start (and lose) another runtime process.
+_SERVICE_RETRY_SECONDS = (10.0, 20.0, 30.0)
 
 
 def _binary_supports_flag(path: str, flag: str) -> bool:
@@ -4643,7 +4812,8 @@ def _looks_like_source_script(path: Path) -> bool:
     if path.suffix.lower() in {".js", ".mjs", ".cjs", ".ts", ".tsx"}:
         return True
     try:
-        prefix = path.read_bytes()[:256].lower()
+        with path.open("rb") as handle:  # the first line only, not a ~340 MB executable
+            prefix = handle.read(256).lower()
     except OSError:
         return True
     return prefix.startswith(b"#!") and b"bun" in prefix.splitlines()[0]
@@ -5275,6 +5445,16 @@ def _live_sdk_activity(client: Any, probe: _ActivityProbe) -> tuple[dict[str, in
         complete = False
     evidence["sdk_pending_calls"] = pending
     return evidence, complete
+
+
+def _attested_idle(client: Any) -> bool:
+    """Whether a runtime proves it is settled with nothing queued, pending or capturing."""
+    probe = _ActivityProbe()
+    _probe_sdk_activity(client, probe)
+    if not probe.complete or any((probe.result or {}).values()):
+        return False
+    evidence, complete = _live_sdk_activity(client, probe)
+    return complete and not any(evidence.values())
 
 
 def _probe_sdk_activity(client: Any, probe: _ActivityProbe) -> None:

@@ -8,6 +8,7 @@
 // load"). All outputs are metric (rpm, mm/min, mm).
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -78,7 +79,9 @@ struct Feeds {
     json to_json() const;
 };
 
-// Compute feeds/speeds for (material, tool, op). Any nonzero field already set on
+// Compute feeds/speeds for (material, tool, op). `tool.cutting_overrides` keyed by the
+// material id, its group, or "default" ({sfm|vc, fz, fpr, stepover, stepdown, feed}) win over
+// the DB row. Any nonzero field already set on
 // `op` (rpm/feed/plunge/stepover/stepdown) is preserved (treated as a user override);
 // only unset (0) fields are computed. Clamps to the machine envelope.
 Feeds compute_feeds(const Machine&, const Tool&, const Operation&,
@@ -113,8 +116,13 @@ private:
     std::vector<MachineRecord> machines_;
 };
 
-// Map a MachineRecord (or Machine + metadata) to the aicad.machines/1 wire shape.
+// Map a MachineRecord (or Machine + metadata) to the aicad.machines/1 wire shape, and back.
 json machine_record_json(const MachineRecord& r);
+MachineRecord machine_record_from_json(const json& j);
+
+// Per-user data root: %APPDATA%/Chudware on Windows, $XDG_DATA_HOME/Chudware (else
+// ~/.local/share/Chudware) elsewhere; empty when neither is known.
+std::filesystem::path cam_user_data_root();
 
 }  // namespace cam
 }  // namespace chudware

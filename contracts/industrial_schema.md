@@ -179,3 +179,118 @@ Warnings: velocity upsizing; rounded rect aspect ratio > 4:1 (SMACNA); Re < 4000
 parent airflow below the sum of its children (continuity); multiple roots (treated as
 parallel branches off one fan plenum). `fan_static_pa` excludes terminals, coils,
 filters and dampers.
+
+## 4. Revision 2 amendment (append-only): `vessel_size` external pressure and nozzles
+
+Revision 2 adds optional request keys; a revision-1 request gets the same answer, except
+that a negative `design_pressure_kpa` now refuses with `negative_design_pressure`
+(superseding `external_pressure_not_supported` in §2) and names `external_pressure_kpa`.
+
+### Added request keys
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `external_pressure_kpa` | number ≥ 0 | 0 | external pressure / vacuum (full vacuum 101.3); with it, `design_pressure_kpa` may be 0 |
+| `external_code` | `"VIII-1"` \| `"VIII-2"` | `"VIII-1"` | external-pressure method: UG-28 / UG-33, or the VIII-2 4.4 buckling rules |
+| `factor_b_chart` | array of ≥ 2 `[A, B_mpa]`, A strictly increasing, all > 0 | none | UG-28 factor B points from the II-D Subpart 3 chart for the material at the design temperature (`"VIII-1"` only) |
+| `stiffener_spacing_mm` | number > 0 | tan-tan + 1/3 of each head depth | shell length between lines of support (UG-28(b) definition) |
+| `yield_mpa`, `elastic_modulus_mpa` | numbers > 0, both or neither | built in to 40 °C | yield and modulus at the design temperature for the buckling rules |
+| `nozzles` | array of objects | none | `{outside_diameter_mm, wall_mm, location:"shell"\|"head"="shell", pad_outside_diameter_mm?, pad_thickness_mm?, nozzle_weld_leg_mm=0, pad_weld_leg_mm=0, mill_undertolerance=0, material?=vessel, name?="N<i>"}` |
+
+### External pressure method — ASME VIII-1 UG-28 / UG-33 (`external_code: "VIII-1"`, default)
+
+Do = ID + 2·t_nominal, t = t_nominal − CA, Ey / Sy at the design temperature, S the
+allowable stress.
+
+- **Factor A, cylinder:** L/Do held to 0.05…50; `A = max(1.1/(Do/t)², 1.30(t/Do)^1.5 /
+  (L/Do − 0.45(t/Do)^0.5))`, at most 0.1; for Do/t < 4, `A = 1.1/(Do/t)²`. These are the
+  long-tube and Windenburg–Trilling elastic buckling strains Fig. G is drawn from; check A
+  against Fig. G of the edition in force before stamping.
+- **Factor A, sphere / formed head** (equivalent sphere radius as for VIII-2 below):
+  `A = 0.125/(Ro/t)`.
+- **Factor B:** with `factor_b_chart`, A left of the first point is on the straight line
+  `B = A·Ey/2`, right of the last point takes the last B, otherwise log–log interpolation.
+  Without a chart only the straight line is used, and only while `A·Ey ≤ 0.55·Sy` (the
+  proportional limit of the VIII-2 4.4 rules); past it the request refuses with
+  `external_pressure_needs_factor_b_chart`.
+- **Pa:** cylinder `4B/(3·Do/t)` for Do/t ≥ 10; for Do/t < 10 the lesser of
+  `(2.167/(Do/t) − 0.0833)·B` and `2S'/(Do/t)·(1 − 1/(Do/t))`, S' = min(2S, 0.9Sy);
+  sphere / head `B/(Ro/t)`. Heads also hold 1.67·Pe as internal pressure (UG-33(a)(1)).
+- Response parts carry `factor_a`, `factor_b_mpa`, `factor_b_source`, `allowable_kpa` and
+  `division_2_4_4_allowable_kpa` for comparison, instead of the VIII-2 stress keys.
+
+### External pressure method — ASME VIII-2 4.4 (`external_code: "VIII-2"`, Division 2 design margins)
+
+Do = ID + 2·t_nominal, t = t_nominal − CA, Sy / Ey at the design temperature.
+
+- **Shell (4.4.5.1):** `Mx = L/√(Ro·t)`; `Ch = 0.55t/Do` (Mx ≥ 2(Do/t)^0.94),
+  `1.12Mx^−1.058` (13 < Mx), `0.92/(Mx − 0.579)` (1.5 < Mx ≤ 13), 1.0 otherwise;
+  `Fhe = 1.6·Ch·Ey·t/Do`; `Fic = Sy` (Fhe/Sy ≥ 2.439), `0.7Sy(Fhe/Sy)^0.4` (> 0.552),
+  `Fhe` otherwise; `Pa = 2·(Fic/FS)·t/Do`.
+- **Heads (4.4.7.1)** as spheres of outside radius Ro = Do/2 (hemispherical), 0.9·Do
+  (2:1, UG-33(d) K0) or the outside crown radius ID + t_nominal (F&D):
+  `Fhe = 0.075·Ey·t/Ro`; `Fic = Sy` (Fhe/Sy ≥ 6.25), `1.31Sy/(1.15 + Sy/Fhe)` (> 1.6),
+  `0.18Fhe + 0.45Sy` (> 0.55), `Fhe` otherwise; `Pa = 2·(Fic/FS)·t/Ro`. Heads also hold
+  1.67·Pe as internal pressure with E = 1 (UG-33(a)(1)).
+- **Design factor (4.4.2):** FS = 2.0 (Fic ≤ 0.55Sy), 2.407 − 0.741·Fic/Sy, 1.667 (Fic = Sy).
+- Shell and heads step up the plate series until `Pa ≥ Pe`; the upsized nominal
+  thicknesses then feed every revision-1 output (MAWP, hydrotest, masses).
+- **Built-in Sy / Ey (≤ 40 °C):** the material specification minimum yield (SA-516-70
+  38 ksi; SA-285-C, SA-240-304, SA-240-316 30 ksi) and Table TM-1 modulus at 70 °F
+  (29.2·10⁶ psi carbon steel, 28.3·10⁶ psi austenitic). Both methods use them.
+
+### Nozzle method — UG-37 area replacement, UG-45 neck
+
+Set-through nozzle, no inward projection, F = 1, E1 = 1. d = OD − 2·wall + 2·CA,
+t = available shell/head wall, tn = wall·(1 − mill_undertolerance) − CA,
+fr1 = fr2 = fr3 = min(Sn/Sv, 1), fr4 = 1 (pad = vessel material).
+
+- tr: shell `PR/(S − 0.6P)` (E = 1); 2:1 head `P·0.9D/(2S − 0.2P)`; hemispherical
+  `P(D/2)/(2S − 0.2P)`; F&D crown `PD/(2S − 0.2P)` (Appendix 1-4(d), M = 1). trn = P·(d/2)/(Sn − 0.6P).
+- `A = d·tr + 2·tn·tr(1 − fr1)`; `A1 = max(d(t − tr), 2(t + tn)(t − tr)) − 2tn(t − tr)(1 − fr1)`;
+  `A2 = min(5(tn − trn)fr2·t, 5(tn − trn)fr2·tn)`, with a pad `min(5(tn − trn)fr2·t, 2(tn − trn)(2.5tn + te)fr2)`;
+  `A41 = leg41²·fr3`; `A42 = leg42²·fr4`; `A5 = (min(Dp, limit) − d − 2tn)·te·fr4`,
+  limit = 2·max(d, d/2 + tn + t).
+- UG-45: neck wall ≥ max(trn + CA, tr + CA) (the UG-45(b)(4) standard-wall cap is not applied: conservative).
+- UG-36(c)(3) exemption: d ≤ 89 mm in a wall ≤ 10 mm, d ≤ 60 mm otherwise. UG-36(b)(1)
+  large openings are warned (Appendix 1-7 not evaluated).
+- A bare failing nozzle gets `suggested_pad`: the thinnest series plate (≤ 2× wall) of
+  diameter min(2d, limit) that closes the balance, pad weld not counted.
+
+### Added response keys
+
+```
+external?:{pressure_kpa, code, note, unsupported_length_mm, unsupported_length_basis,
+           yield_mpa, elastic_modulus_mpa, material_basis, mawp_external_kpa,
+           governing:"shell"|"heads",
+           shell:{allowable_kpa, elastic_buckling_stress_mpa, inelastic_buckling_stress_mpa,
+                  design_factor, allowable_hoop_stress_mpa, mx, ch, t_nominal_mm,
+                  t_internal_mm, governed_by_external, formula},
+           heads:{allowable_kpa, elastic_buckling_stress_mpa, inelastic_buckling_stress_mpa,
+                  design_factor, allowable_hoop_stress_mpa, t_nominal_mm, t_internal_mm,
+                  t_ug33_a1_mm, equivalent_sphere_outside_radius_mm, governed_by_external,
+                  formula}},
+nozzles?:[{name, location, material?, allowable_mpa, opening_diameter_mm, tr_mm, tr_basis,
+           trn_mm, t_available_mm, tn_available_mm, area_required_mm2,
+           area_available_mm2:{A1_shell, A2_neck, A41_nozzle_weld, A42_pad_weld, A5_pad, total},
+           reinforcement_ok, ug36_c3_exempt, neck:{t_required_ug45_mm, t_available_mm, ok},
+           ok, suggested_pad?:{pad_outside_diameter_mm, pad_thickness_mm, note}, warnings}],
+nozzles_ok?
+```
+
+`shell.t_nominal_mm` / `heads.t_nominal_mm` report the final (possibly external-pressure
+governed) plates; `external.*.t_internal_mm` keeps the internal-pressure plate.
+
+### Added refusals
+
+| reason | when |
+|---|---|
+| `negative_design_pressure` | `design_pressure_kpa` < 0 (supersedes `external_pressure_not_supported`) |
+| `invalid_design_pressure` | now also: zero internal pressure with no external pressure |
+| `invalid_external_pressure` / `invalid_stiffener_spacing` | negative / non-positive |
+| `invalid_material_override` | only one of `yield_mpa` / `elastic_modulus_mpa`, or ≤ 0 |
+| `external_pressure_needs_material_data` | external pressure above 40 °C without the overrides |
+| `external_pressure_needs_factor_b_chart` | UG-28 with A·Ey > 0.55·Sy and no `factor_b_chart` |
+| `invalid_external_code` / `invalid_factor_b_chart` | not `"VIII-1"`/`"VIII-2"`; a malformed chart, or a chart with `"VIII-2"` |
+| `plate_beyond_series` | now also: no plate ≤ 150 mm carries the external pressure (add rings) |
+| `invalid_nozzle` | missing OD/wall, wall ≥ OD/2, half a pad, pad not larger than the OD, bad location |

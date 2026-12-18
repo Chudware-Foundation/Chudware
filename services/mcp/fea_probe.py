@@ -227,6 +227,154 @@ def probe_region(path: str, *, region: Optional[dict] = None,
             "note": "Nodal extrema are mesh-dependent, not continuous face maxima; FoS may be capped at 15."}
 
 
+# ── Stress linearization (ASME VIII-2 Annex 5-A) and Part 5 elastic checks ───────
+
+_SCL_CATEGORIES = ("general_primary", "local_primary", "primary_plus_secondary")
+
+
+def _von_mises(t) -> float:
+    import numpy as np
+    d = t - np.trace(t) / 3.0 * np.eye(3)
+    return float(math.sqrt(1.5 * float(np.sum(d * d))))
+
+
+def linearize_vtu(path: str, start_mm: list, end_mm: list, *, n_points: int = 41,
+                  allowable_mpa: Optional[float] = None, yield_mpa: Optional[float] = None,
+                  category: str = "general_primary") -> dict:
+    """Linearize the solver's stress tensor along a stress classification line.
+
+    VIII-2 Annex 5-A: membrane = through-wall mean of each component; bending =
+    6/t² ∫ σ (t/2 − x) dx for the components tangent to the wall only (the
+    component normal to the section and the transverse shears carry no bending);
+    peak = total − (membrane + bending). Equivalent stresses are von Mises
+    (VIII-2 5.2.2). With allowable_mpa (S at temperature) the Part 5 limits for
+    ``category`` are applied.
+    """
+    import numpy as np
+    import pyvista as pv
+
+    a = np.asarray(_point3(start_mm, "start_mm"))
+    b = np.asarray(_point3(end_mm, "end_mm"))
+    t = float(np.linalg.norm(b - a))
+    if not t > 0:
+        raise ValueError("start_mm and end_mm must be distinct: the SCL spans the wall.")
+    n_points = int(n_points)
+    if not 11 <= n_points <= 401:
+        raise ValueError("n_points must be between 11 and 401.")
+    if category not in _SCL_CATEGORIES:
+        raise ValueError(f"category must be one of {list(_SCL_CATEGORIES)}.")
+    for value, label in ((allowable_mpa, "allowable_mpa"), (yield_mpa, "yield_mpa")):
+        if value is not None and not (isinstance(value, (int, float)) and math.isfinite(value)
+                                      and value > 0):
+            raise ValueError(f"{label} must be a positive number in MPa.")
+    path = resolve_agent_path(path, "vtu_path")
+    if not path.lower().endswith(".vtu"):
+        raise ValueError("vtu_path must name a VTU field written by the solver")
+    mesh = pv.read(path)
+    if "stress" not in mesh.point_data or np.asarray(mesh.point_data["stress"]).shape[1:] != (6,):
+        raise ValueError("this VTU has no 6-component 'stress' tensor field; re-run the static "
+                         "FEA with vtu_path=... on the current engine.")
+    n = (b - a) / t
+    # The end points sit on the wall surfaces, where a point query can fall a rounding
+    # error outside the mesh; pull them in by a part-per-million of the wall.
+    eps = 1e-6 * t
+    xs = np.linspace(0.0, t, n_points)
+    pts = a + np.outer(np.clip(xs, eps, t - eps), n)
+    sampled = pv.PolyData(pts).sample(mesh)
+    valid = np.asarray(sampled.point_data["vtkValidPointMask"]).astype(bool)
+    if not valid.all():
+        bad = xs[~valid]
+        raise ValueError(f"{int((~valid).sum())} of {n_points} SCL points fall outside the mesh "
+                         f"(first at {bad[0]:.3f} mm from start_mm); the line must lie wholly in "
+                         "the solid wall.")
+    v = np.asarray(sampled.point_data["stress"], dtype=float)
+    tens = np.zeros((n_points, 3, 3))
+    for k, (i, j) in enumerate(((0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2))):
+        tens[:, i, j] = v[:, k]
+        tens[:, j, i] = v[:, k]
+    mem = np.trapezoid(tens, xs, axis=0) / t
+    # The moment integrand σ·(t/2 − x) is quadratic on each piecewise-linear segment:
+    # Simpson's rule with the interpolated midpoint integrates it exactly.
+    h = np.diff(xs)[:, None, None]
+    w = (t / 2.0 - xs)[:, None, None]
+    wm = (t / 2.0 - (xs[:-1] + xs[1:]) / 2.0)[:, None, None]
+    sm = (tens[:-1] + tens[1:]) / 2.0
+    moment = np.sum(h / 6.0 * (tens[:-1] * w[:-1] + 4.0 * sm * wm + tens[1:] * w[1:]), axis=0)
+    bend = 6.0 / t ** 2 * moment
+    # Local frame: n through the wall, t1/t2 tangent. Bending keeps only t1/t2 terms.
+    helper = np.eye(3)[int(np.argmin(np.abs(n)))]
+    t1 = np.cross(n, helper)
+    t1 /= np.linalg.norm(t1)
+    t2 = np.cross(n, t1)
+    rot = np.vstack((n, t1, t2))
+    bl = rot @ bend @ rot.T
+    bl[0, :] = 0.0
+    bl[:, 0] = 0.0
+    bend = rot.T @ bl @ rot
+
+    # Is the SCL actually a through-wall line? Just past each end should be outside.
+    beyond = pv.PolyData(np.vstack((a - 0.05 * t * n, b + 0.05 * t * n))).sample(mesh)
+    outside = ~np.asarray(beyond.point_data["vtkValidPointMask"]).astype(bool)
+    warnings = []
+    if not outside.all():
+        warnings.append("an SCL end is not on a free surface (the mesh continues past it); a "
+                        "classification line should span the full wall thickness.")
+    pm = _von_mises(mem)
+    pmb_start, pmb_end = _von_mises(mem + bend), _von_mises(mem - bend)
+    total_start, total_end = _von_mises(tens[0]), _von_mises(tens[-1])
+    peak_start, peak_end = (_von_mises(tens[0] - mem - bend), _von_mises(tens[-1] - mem + bend))
+    rnd = lambda x: round(float(x), 3)  # noqa: E731
+    local = lambda m: (rot @ m @ rot.T)  # noqa: E731
+    lm, lb = local(mem), local(bend)
+    out = {
+        "ok": True, "vtu_path": path, "start_mm": a.tolist(), "end_mm": b.tolist(),
+        "thickness_mm": rnd(t), "n_points": n_points,
+        "method": "ASME VIII-2 Annex 5-A stress linearization of the node-averaged stress "
+                  "tensor (exact for the piecewise-linear samples); equivalent stress = von Mises",
+        "membrane": {"equivalent_mpa": rnd(pm),
+                     "local_mpa": {"normal": rnd(lm[0, 0]), "t1": rnd(lm[1, 1]),
+                                   "t2": rnd(lm[2, 2]), "t1_t2_shear": rnd(lm[1, 2])}},
+        "bending": {"local_mpa_at_start": {"t1": rnd(lb[1, 1]), "t2": rnd(lb[2, 2]),
+                                           "t1_t2_shear": rnd(lb[1, 2])}},
+        "membrane_plus_bending": {"equivalent_mpa_start": rnd(pmb_start),
+                                  "equivalent_mpa_end": rnd(pmb_end),
+                                  "equivalent_mpa": rnd(max(pmb_start, pmb_end))},
+        "total": {"equivalent_mpa_start": rnd(total_start), "equivalent_mpa_end": rnd(total_end)},
+        "peak": {"equivalent_mpa_start": rnd(peak_start), "equivalent_mpa_end": rnd(peak_end)},
+        "local_frame": {"normal": n.tolist(), "t1": t1.tolist(), "t2": t2.tolist()},
+        "category": category,
+    }
+    if allowable_mpa is not None:
+        s = float(allowable_mpa)
+        pmb = max(pmb_start, pmb_end)
+        checks = []
+        if category == "general_primary":
+            checks.append({"check": "Pm <= S", "value_mpa": rnd(pm), "limit_mpa": rnd(s)})
+            checks.append({"check": "Pm + Pb <= 1.5S", "value_mpa": rnd(pmb), "limit_mpa": rnd(1.5 * s)})
+        elif category == "local_primary":
+            checks.append({"check": "PL <= 1.5S", "value_mpa": rnd(pm), "limit_mpa": rnd(1.5 * s)})
+            checks.append({"check": "PL + Pb <= 1.5S", "value_mpa": rnd(pmb), "limit_mpa": rnd(1.5 * s)})
+        else:
+            sps = 3.0 * s if yield_mpa is None else max(3.0 * s, 2.0 * float(yield_mpa))
+            checks.append({"check": "PL + Pb + Q <= SPS", "value_mpa": rnd(pmb), "limit_mpa": rnd(sps),
+                           "sps_basis": "3S" if yield_mpa is None or sps == 3.0 * s else
+                           "2Sy (VIII-2 5.5.6.1; use 3S instead when Sy/Su > 0.7 or the "
+                           "allowable is time-dependent)"})
+        for c in checks:
+            c["ratio"] = round(c["value_mpa"] / c["limit_mpa"], 4) if c["limit_mpa"] else None
+            c["ok"] = c["value_mpa"] <= c["limit_mpa"]
+        out["allowable_mpa"] = s
+        out["checks"] = checks
+        out["passes"] = all(c["ok"] for c in checks)
+        out["note"] = ("Stress categories are the analyst's call (VIII-2 Table 5.6): a general "
+                       "membrane SCL is away from discontinuities; at nozzle and head junctions "
+                       "the membrane is local primary (PL). The primary_plus_secondary check "
+                       "applies to the stress RANGE, e.g. a 0-to-design-pressure run.")
+    if warnings:
+        out["warnings"] = warnings
+    return out
+
+
 def register_fea_probe(mcp) -> None:
     @mcp.tool()
     def fea_probe(study: Optional[str] = None, doc_id: Optional[str] = None,
@@ -255,6 +403,33 @@ def register_fea_probe(mcp) -> None:
             else:
                 result = probe_region(path, region=region, doc_id=d, face_sid=face_sid,
                                       surface_tolerance_mm=surface_tolerance_mm)
+            if study_id is not None:
+                result["study_id"] = study_id
+            return _dumps(result)
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def fea_linearize(start_mm: list, end_mm: list, study: Optional[str] = None,
+                      doc_id: Optional[str] = None, vtu_path: Optional[str] = None,
+                      n_points: int = 41, allowable_mpa: Optional[float] = None,
+                      yield_mpa: Optional[float] = None,
+                      category: str = "general_primary") -> str:
+        """Linearize static-FEA stress through a wall (ASME VIII-2 Annex 5-A) and check Part 5 limits.
+
+        The stress classification line runs from start_mm to end_mm (world mm), straight
+        through the wall, surface to surface. Uses the 6-component stress tensor in the
+        study's VTU (run_fea_static with vtu_path=...). Returns membrane, membrane+bending,
+        total and peak von Mises equivalents at both surfaces. With allowable_mpa (the
+        code allowable S at design temperature) applies VIII-2 5.2.2 limits for category:
+        general_primary (Pm <= S, Pm+Pb <= 1.5S), local_primary (PL <= 1.5S, PL+Pb <= 1.5S)
+        or primary_plus_secondary (range <= SPS = max(3S, 2*yield_mpa), 3S without yield).
+        """
+        try:
+            _d, path, study_id = _vtu_for_study(doc_id, study, vtu_path)
+            result = linearize_vtu(path, start_mm, end_mm, n_points=n_points,
+                                   allowable_mpa=allowable_mpa, yield_mpa=yield_mpa,
+                                   category=category)
             if study_id is not None:
                 result["study_id"] = study_id
             return _dumps(result)

@@ -5,6 +5,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from mcp.server.fastmcp import Image
 from typing import Callable, Optional
 from typing import Union
+from contextlib import contextmanager
 import difflib
 import hashlib
 import json
@@ -1383,6 +1384,31 @@ def _load_resultant(load_specs: list, groups: list) -> tuple:
     return total, terms, entries
 
 
+
+@contextmanager
+def _exploded_view(doc_id: str, tool: str):
+    """Render the assembly's exploded view for the duration of the block.
+
+    The explode offsets (authored asm_explode_step steps, else the automatic plan) apply on
+    top of the solved poses; mates, the document and the app's explode toggle are untouched."""
+    try:
+        state = cb.call("doc_set_render_explode", {"doc_id": doc_id, "on": True}) or {}
+    except Exception as e:  # noqa: BLE001 — a part is refused by name, anything else re-raised
+        if "not an assembly" not in str(e):
+            raise
+        raise ValueError(f"{tool}(exploded=True): this document is not an assembly; only an "
+                         "assembly has an exploded view.") from e
+    try:
+        if not state.get("components"):
+            raise ValueError(
+                f"{tool}(exploded=True): nothing moves in the exploded view. Author steps with "
+                "add_features asm_explode_step / asm_explode_auto; the automatic plan needs two "
+                "or more components and one that is not grounded.")
+        yield state
+    finally:
+        cb.call("doc_set_render_explode", {"doc_id": doc_id, "on": False})
+
+
 def register_cad_render_tools(mcp: FastMCP) -> None:
     """CAD render + close-up inspection MCP tools (split out of cad_tools.py): render_part, contact_sheet, render_views, inspect_part, look_around, inspect_feature."""
 
@@ -1398,7 +1424,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                     display_quality: Optional[str] = None,
                     background: Optional[Union[list, str]] = None,
                     save_path: Optional[str] = None,
-                    section: Optional[Union[str, dict]] = None) -> list:
+                    section: Optional[Union[str, dict]] = None,
+                    exploded: bool = False) -> list:
         """Render one annotated four-view image with a caption, or pass view for one shot.
 
         A PCB board doc_id (or the active board when no part is open) renders top, bottom,
@@ -1431,7 +1458,18 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         is configured, else any absolute path as for save_part. A refused path returns
         {ok:false, code:"save_path_refused"} before rendering.
         Returns [image, caption]. Eval gets {ok, caption, images:[{path,mime,width,height}],
-        saved_path?}."""
+        saved_path?}.
+        exploded=True (assemblies) renders the exploded view: the authored explode steps
+        (asm_explode_step / asm_explode_auto), else the automatic plan, on top of the solved
+        poses. Mates and the document are unchanged."""
+        if exploded:
+            d = _doc(doc_id)
+            with _exploded_view(d, "render_part"):
+                return render_part(doc_id=d, view=view, target=target, emphasize=emphasize,
+                                   emphasis_mode=emphasis_mode, highlight=highlight,
+                                   annotate=annotate, display_quality=display_quality,
+                                   background=background, save_path=save_path,
+                                   section=section)
         # Validate the destination BEFORE any engine work: a refused path must not cost a
         # render (and must be reported as the argument error it is, not as a render failure).
         try:
@@ -1773,7 +1811,8 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
                      highlight: Optional[Union[str, dict, list]] = None,
                      annotate: bool = True,
                      background: Optional[Union[list, str]] = None,
-                     save_path: Optional[str] = None) -> list:
+                     save_path: Optional[str] = None,
+                     exploded: bool = False) -> list:
         """Multi-view sheet — by default the planner's 7 most useful complementary views.
 
         Default (no `views`): the shot planner measures ~200 candidate cameras in the engine
@@ -1812,9 +1851,17 @@ def register_cad_render_tools(mcp: FastMCP) -> None:
         view). Same rules as render_part (absolute, or project-root relative; inside the
         project/workspace dir when one is configured), and the caption gains `saved: <absolute path> (<bytes> B, sha256 <first 12>)`.
 
+        exploded=True (assemblies): every tile shows the exploded view, as in render_part.
+
         Returns [image, caption]. The caption is self-sufficient: what each tile shows, what
         is highlighted and in what colour, and what no view could see plus the tool for it.
         """
+        if exploded:
+            d = _doc(doc_id)
+            with _exploded_view(d, "render_views"):
+                return render_views(doc_id=d, views=views, target=target, highlight=highlight,
+                                    annotate=annotate, background=background,
+                                    save_path=save_path)
         try:
             save_to = _render_save_target(save_path)
         except RenderSaveRefused as e:

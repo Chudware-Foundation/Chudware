@@ -57,6 +57,8 @@ const char* const kDocOpKinds[] = {
     "asm_edit_mate",
     "asm_delete_mate",
     "asm_set_explode",
+    "asm_explode_step",
+    "asm_explode_auto",
     "copy_feature",
     "paste_feature",
     "paste_feature_as_derived",

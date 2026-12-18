@@ -1257,3 +1257,35 @@ The assembly persisted-geometry cache in `doc_save` checks, in order: live sourc
 unsaved, empty mesh, `component_failed` (with `failed_components`), `not_converged`,
 then the new `incomplete` (an unresolved mate or failed assembly feature).
 `eval_assembly_dof` still requires both `converged` and `complete`.
+
+## 41. Exploded-view authoring ops (append-only, 2026-12-17)
+
+Two assembly ops author the document's `explode` list (the `asm_set_explode` step
+shape `{component, vector:[3], distance}`); neither touches components, transforms or
+mates, and the offsets apply on top of the solved poses, so a mate-driven component
+explodes like any other.
+
+| op | fields |
+|---|---|
+| `asm_explode_step` | `components:[id]` (or `component`), `direction` (`[x,y,z]` non-zero, normalised, or `"+x"`/`"-y"`/`"z"`…), `distance` (mm, finite) — appends one step per component |
+| `asm_explode_auto` | `scale?` (> 0, default 1) — replaces the list with the automatic plan (doc_schema.md "Automatic exploded view") solved without the current steps; refused when nothing would move |
+
+Steps on the same component now accumulate (their offsets add) instead of the last one
+winning. `asm_delete_component` drops the deleted component's steps.
+
+## 43. `owner_feature` in a written query (append-only, 2026-12-18)
+
+A geometry query written as conditions (it has no `sid` or `centroid` naming one element)
+may carry `owner_feature: "<feature id>"`. `doc_query` resolves it to that feature's own
+faces or edges from the owner map, exactly the set `query_geometry(owner=…)` sends as
+`within`, and the other predicates then act inside that set. Before this change the key was
+tolerated as readback and narrowed nothing, so `{"of":"face","owner_feature":"f3"}` used
+as an FEA load or fixture selected every face of the part.
+
+- A feature id that owns no element, a non-string value, `owner_feature` together with
+  `within`, or `owner_feature` on an assembly document is refused (`invalid_op`).
+- A readback (a match handed back with its `sid` / `centroid`) still carries
+  `owner_feature` as description and resolves by its element as before.
+- Outside `doc_query` (a feature parameter's face or edge slot), a written query with
+  `owner_feature` is refused with a message naming the alternatives, since resolving it
+  needs the document.

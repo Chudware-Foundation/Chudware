@@ -1,0 +1,65 @@
+{
+  "data": [
+    {
+      "type": "flat end mill",
+      "unit": "millimeters",
+      "description": "6mm 3FL square end mill",
+      "guid": "a1b2c3d4-0000-4000-8000-000000000001",
+      "vendor": "Generic",
+      "product-id": "EM-6-3",
+      "BMC": "carbide",
+      "GRADE": "Mill Generic",
+      "geometry": {"DC": 6, "NOF": 3, "LCF": 13, "LB": 20, "OAL": 57, "SFDM": 6, "RE": 0, "shoulder-length": 15, "CSP": false, "HAND": true, "XYZ": 1},
+      "holder": {
+        "description": "ER16 test holder",
+        "type": "holder",
+        "unit": "millimeters",
+        "segments": [{"height": 20, "lower-diameter": 22, "upper-diameter": 28}, {"height": 25, "lower-diameter": 28, "upper-diameter": 28}]
+      },
+      "post-process": {"number": 3, "turret": 0, "diameter-offset": 3, "length-offset": 3, "comment": ""},
+      "start-values": {"presets": [
+        {"name": "Aluminum - roughing", "v_c": 250, "f_z": 0.05, "stepover": 0.6, "stepdown": 12},
+        {"name": "Steel", "v_c": 120, "f_z": 0.03},
+        {"name": "Unobtainium", "v_c": 10, "f_z": 0.01}
+      ]}
+    },
+    {
+      "type": "drill",
+      "unit": "millimeters",
+      "description": "6.8mm drill",
+      "BMC": "hss",
+      "geometry": {"DC": 6.8, "NOF": 2, "LCF": 69, "OAL": 109, "SFDM": 6.8, "SIG": 118},
+      "post-process": {"number": 7},
+      "start-values": {"presets": [{"name": "Default", "v_c": 25, "f_n": 0.12}]}
+    },
+    {
+      "type": "chamfer mill",
+      "unit": "millimeters",
+      "description": "90deg chamfer 12",
+      "BMC": "carbide",
+      "geometry": {"DC": 12, "NOF": 4, "TA": 45, "LCF": 6, "OAL": 83, "SFDM": 12},
+      "post-process": {"number": 8}
+    },
+    {
+      "type": "ball end mill",
+      "unit": "inches",
+      "description": "1/4 ball",
+      "BMC": "carbide",
+      "geometry": {"DC": 0.25, "NOF": 2, "LCF": 0.75, "OAL": 2.5, "SFDM": 0.25, "RE": 0.125},
+      "post-process": {"number": 9}
+    },
+    {
+      "type": "lollipop mill",
+      "unit": "millimeters",
+      "description": "undercut lollipop",
+      "geometry": {"DC": 6}
+    },
+    {
+      "type": "holder",
+      "unit": "millimeters",
+      "description": "BT30 ER32 standalone",
+      "segments": [{"height": 60, "lower-diameter": 50, "upper-diameter": 50}]
+    }
+  ],
+  "version": 2
+}

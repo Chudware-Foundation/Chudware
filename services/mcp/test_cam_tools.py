@@ -356,7 +356,7 @@ def main() -> int:
     # reference data
     dl = cb.call("cam_post_dialects", {})
     ids = [d["id"] for d in dl["dialects"]]
-    check(len(ids) == 8, f"8 post dialects ({ids})")
+    check(len(ids) == 12, f"12 post dialects ({ids})")
     check("fanuc" in ids and "grbl" in ids, "fanuc + grbl present")
     check(len(cb.call("cam_materials", {})["materials"]) >= 20, "cutting DB has >=20 materials")
     check(len(cb.call("cam_op_types", {})["op_types"]) == 28, "28 operation types")
@@ -602,6 +602,42 @@ def test_cam_add_tool_stores_the_canonical_type_and_matching_name(monkeypatch):
     # An explicit name is still the caller's to choose.
     _call_tool(mcp, "cam_add_tool", {"number": 4, "type": "tap", "name": "M6 tapper"})
     assert stored[-1]["type"] == "tap" and stored[-1]["name"] == "M6 tapper", stored[-1]
+
+
+def test_cam_lathe_setup_and_insert_fields_reach_the_engine(monkeypatch):
+    """cam_add_setup forwards lathe workholding and cam_add_tool the insert lead angle."""
+    from services.mcp import cam_tools as ct
+    from mcp.server.fastmcp import FastMCP
+
+    applied: list = []
+
+    def fake_call(method, params=None):
+        if method == "cam_tool_types":
+            return {"tool_types": [{"id": t} for t in ct._TOOL_TYPES_KTOOL]}
+        if method in ("material_cam_id", "material_resolve_key"):
+            return {"result": "aluminum"}
+        if method == "cam_apply_ops":
+            applied.append(params["ops"][0])
+            return {"revision": 1, "id_map": {"_s": "setup_1"}, "tree": {"tools": [], "setups": []}}
+        raise AssertionError(f"unexpected method {method}")
+
+    monkeypatch.setitem(ct._TOOL_TYPES_CACHE, "ids", None)
+    monkeypatch.setattr(ct.cb, "call", fake_call)
+    monkeypatch.setitem(ct._CAM, "doc_id", "doc-1")
+    mcp = FastMCP("test-cam-lathe")
+    ct.register_cam_tools(mcp)
+
+    chuck = {"kind": "three_jaw_chuck", "body_face_z": -80, "jaw_length": 25}
+    out = _call_tool(mcp, "cam_add_setup", {
+        "name": "Lathe", "machine": "lathe", "material": "aluminum",
+        "stock": {"type": "cylinder", "radius": 20, "height": 80, "base": [0, 0, -80]},
+        "workholding": chuck})
+    assert out.get("setup_id") == "setup_1", out
+    assert applied[-1]["setup"]["workholding"] == chuck, applied[-1]
+
+    _call_tool(mcp, "cam_add_tool", {"number": 1, "type": "turning_general", "corner_radius": 0.4,
+                                     "tip_angle": 35, "lead_angle": 93})
+    assert applied[-1]["tool"]["lead_angle"] == 93, applied[-1]
 
 
 def test_resolve_extract_kind_vocabulary_and_aliases():

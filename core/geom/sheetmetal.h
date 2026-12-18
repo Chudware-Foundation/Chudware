@@ -119,6 +119,13 @@ struct FlatPattern {
     std::string error;
     Eigen::Vector3d n_base{0.0, 0.0, 1.0};
     std::vector<std::array<Eigen::Vector3d, 2>> bend_lines;  // {p0, p1} per bend, flat space
+    // One entry per developed bend, in `bends` order: the bend-zone centreline in flat
+    // space and whether the flange folds toward +n_base (manufacturing bend data).
+    struct BendCentre {
+        Eigen::Vector3d p0, p1;
+        bool up = true;
+    };
+    std::vector<BendCentre> bend_centres;
 };
 // `base` is the original cached base-flange solid, used to bound its footprint;
 // `body` is the current folded solid with its later holes and reliefs.

@@ -94,8 +94,10 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "ecad/symlib.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/library.h"
+#include "cam/library.h"
 #include "cam/session.h"
 #include "cam/extract.h"
+#include "cam/sheet_metal.h"
 #include "geom/aicm.h"
 #include "parts/parts.h"
 #include "prof/phases.h"
@@ -1031,6 +1033,46 @@ static json cam_extract_from_doc(const std::string& part_doc_id, const json& par
     }
 }
 
+// A part's developed blank as normalized aicad.sheet_flat/1 (derived bend math filled in),
+// keeping the adapter's provenance fields. Throws cam::OpError.
+static json cam_sheet_flat_from_doc(const std::string& part_doc_id, const json& params) {
+    if (part_doc_id.empty())
+        throw chudware::cam::OpError("invalid_op", "cam_sheet_metal_flat: 'doc_id' is required");
+    json raw = chudware::cam::cam_sheet_metal_flat_extract(part_doc_id, params);
+    if (raw.contains("error"))
+        throw chudware::cam::OpError(raw.value("code", std::string("invalid_op")),
+                                     raw["error"].get<std::string>(), {{"doc_id", part_doc_id}});
+    json flat;
+    try {
+        flat = chudware::cam::sheet::FlatBlank::from_json(raw).to_json();
+    } catch (const std::invalid_argument& e) {
+        throw chudware::cam::OpError("export_failed", std::string("cam_sheet_metal_flat: ") + e.what(),
+                                     {{"doc_id", part_doc_id}});
+    }
+    for (const char* k : {"doc_id", "auto_flattened", "flat_feature_id", "frame"}) flat[k] = raw[k];
+    return flat;
+}
+
+// cam_sheet_metal_flat {doc_id, tolerance?, setup?:{process, cam_doc_id?, margin?, ...}}:
+// the blank, plus a cutting setup when `setup` is given.
+static json cam_sheet_metal_flat(const json& params) {
+    json out = cam_sheet_flat_from_doc(jstr(params, "doc_id"), params);
+    if (params.contains("setup") && params["setup"].is_object()) {
+        json p = params["setup"];
+        p["flat"] = out;
+        out["setup"] = chudware::cam::cam_sheet_setup(p);
+    }
+    return out;
+}
+
+// cam_sheet_setup / cam_bend_plan take `flat` inline or a part `doc_id` to develop.
+static json with_sheet_flat(const json& params) {
+    if (params.contains("flat")) return params;
+    json p = params;
+    p["flat"] = cam_sheet_flat_from_doc(jstr(params, "doc_id"), params);
+    return p;
+}
+
 // Real dispatch body. Extracted from chudware_call so the public entry can wrap it in a
 // Windows structured-exception (SEH) guard WITHOUT this function — which is full of
 // C++ objects that require stack unwinding — having to host the __try/__except itself
@@ -1370,6 +1412,15 @@ static int chudware_call_inner(const char* method, const char* params_json, char
     } catch (const std::exception& e) {
         return emit_error(std::string("invalid params JSON: ") + e.what(), out_json);
     }
+    // A call that names a drawing holds it open: it then outlives its source part's close
+    // (drawings_source_closed), while one only restored with the part closes with it.
+    if (m != "drawing_close")
+        for (const char* key : {"doc_id", "drawing_id"}) {
+            const auto id = params.find(key);
+            if (id != params.end() && id->is_string() &&
+                id->get_ref<const std::string&>().rfind("dwg-", 0) == 0)
+                chudware::doc::drawing_note_client_use(id->get<std::string>());
+        }
 
     // Host-version-robust aliases: accept the host's in-app assist RPC names (agent_ask_v2 /
     // agent_pm_assist_v1) directly. The host normally pre-translates these in worker_client,
@@ -2479,6 +2530,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.contains("drag") ? params["drag"] : json(nullptr),
                                 params.contains("expect_revision") && params["expect_revision"].is_number_integer()
                                     ? params["expect_revision"].get<long>() : -1),
+                            out_json, 0);
+            if (m == "doc_set_render_explode")
+                return emit(chudware::doc::doc_set_render_explode(
+                                params.value("doc_id", std::string()),
+                                params.contains("on") && params["on"].is_boolean()
+                                    ? std::optional<bool>(params["on"].get<bool>())
+                                    : std::nullopt),
                             out_json, 0);
             if (m == "doc_set_explode_state")
                 return emit(chudware::doc::doc_set_explode_state(
@@ -3986,6 +4044,16 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (m == "cam_tool_types") return emit(chudware::cam::cam_tool_types(), out_json, 0);
             if (m == "cam_op_types") return emit(chudware::cam::cam_op_types(), out_json, 0);
             if (m == "cam_machines") return emit(chudware::cam::cam_machines(), out_json, 0);
+            if (m == "cam_nest") return emit(chudware::cam::cam_nest(params), out_json, 0);
+            // Machining library (aicad.cam_library/1): persistent tools/holders/templates/machines.
+            if (m == "cam_library_list") return emit(chudware::cam::cam_library_list(params), out_json, 0);
+            if (m == "cam_library_search") return emit(chudware::cam::cam_library_search(params), out_json, 0);
+            if (m == "cam_library_get") return emit(chudware::cam::cam_library_get(params), out_json, 0);
+            if (m == "cam_library_save") return emit(chudware::cam::cam_library_save(params), out_json, 0);
+            if (m == "cam_library_delete") return emit(chudware::cam::cam_library_delete(params), out_json, 0);
+            if (m == "cam_library_import") return emit(chudware::cam::cam_library_import(params), out_json, 0);
+            if (m == "cam_library_export") return emit(chudware::cam::cam_library_export(params), out_json, 0);
+            if (m == "cam_library_apply") return emit(chudware::cam::cam_library_apply(params), out_json, 0);
             if (m == "cam_feeds") return emit(chudware::cam::cam_feeds(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_audit") return emit(chudware::cam::cam_audit(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_save")
@@ -4025,6 +4093,12 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // (deterministic recipe; the in-app copilot's CAM fast-path calls the same fn).
             if (m == "cam_program")
                 return emit(cam_program_from_part(jstr(params, "doc_id"), params), out_json, 0);
+            // Sheet metal: developed blank -> cutting setup + press-brake bend plan.
+            if (m == "cam_sheet_metal_flat") return emit(cam_sheet_metal_flat(params), out_json, 0);
+            if (m == "cam_sheet_setup")
+                return emit(chudware::cam::cam_sheet_setup(with_sheet_flat(params)), out_json, 0);
+            if (m == "cam_bend_plan")
+                return emit(chudware::cam::cam_bend_plan(with_sheet_flat(params)), out_json, 0);
         } catch (const chudware::cam::OpError& oe) {
             return emit(oe.envelope(), out_json, 3);
         }

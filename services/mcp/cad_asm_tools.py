@@ -5,7 +5,6 @@ from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
 from typing import Optional
 from typing import Union
 from contextlib import contextmanager
-import threading
 import os
 import copy
 import hashlib
@@ -15,6 +14,9 @@ import json
 from types import SimpleNamespace
 
 from .cad_common import (
+    _ASM_QUERY_DOCS,
+    _ASM_QUERY_LOCK,
+    _asm_query_key,
     _CUR,
     _autosave,
     _resolve_material_density,
@@ -194,12 +196,6 @@ def resolve_component_source(path: str, base: Optional[str]) -> Optional[str]:
     return os.path.normpath(os.path.join(base, p))
 
 
-# Read-only source snapshots for mate queries, keyed by absolute path and file stamp.
-# Keep a lease through selector resolution so a concurrent refresh cannot close a reader.
-_ASM_QUERY_DOCS: dict = {}
-_ASM_QUERY_LOCK = threading.RLock()
-
-
 def _component_source_path(path: str, asm_doc: Optional[str]) -> str:
     """Absolute path of a component source STORED in the assembly document.
 
@@ -316,15 +312,22 @@ def _asm_component_doc(path: str, asm_doc: Optional[str] = None):
     The assembly compiles from the LIVE open document of a component's file, so when that part
     is open — saved or not — mate operands resolve against it: an unsaved edit is never
     resolved against its stale saved file, and nobody is asked to save. Otherwise a private
-    snapshot of the saved file is leased, keyed on the file's stamp."""
+    snapshot of the saved file is leased until the assembly closes."""
     p = _component_source_path(path, asm_doc)
+    if not asm_doc:
+        with open_component_part(p) as doc:
+            yield doc
+        return
     live = _open_docs_by_path().get(os.path.realpath(p))
     if live is not None:
         yield live["doc_id"]
         return
+    # Hold the lease through selector resolution so refresh or close cannot
+    # release a reader while its geometry is in use.
     with _ASM_QUERY_LOCK:
         stamp = _file_stamp(p)
-        cached = _ASM_QUERY_DOCS.get(p)
+        readers = _ASM_QUERY_DOCS.setdefault(_asm_query_key(asm_doc), {})
+        cached = readers.get(p)
         if cached:
             d, saved_stamp = cached
             try:
@@ -332,7 +335,7 @@ def _asm_component_doc(path: str, asm_doc: Optional[str] = None):
             except cb.CoreError as exc:
                 if exc.code != "unknown_doc":
                     raise
-                _ASM_QUERY_DOCS.pop(p, None)
+                readers.pop(p, None)
             else:
                 # A child assembly can change through its dependencies without its own
                 # file changing. Leave recursive invalidation to the engine on reopen.
@@ -340,11 +343,11 @@ def _asm_component_doc(path: str, asm_doc: Optional[str] = None):
                     yield d
                     return
                 cb.call("doc_close", {"doc_id": d})
-                _ASM_QUERY_DOCS.pop(p, None)
+                readers.pop(p, None)
         # A cached read-only query must not reserve the source's save destination.
         opened = cb.call("doc_open", {"path": p, "internal": True, "detach_path": True})
         d = opened["doc_id"]
-        _ASM_QUERY_DOCS[p] = (d, stamp)
+        readers[p] = (d, stamp)
         yield d
 
 
@@ -726,6 +729,25 @@ def _asm_components(doc_id: str) -> list:
     tr = cb.call("doc_tree", {"doc_id": doc_id}).get("tree") or {}
     comps = tr.get("components") if isinstance(tr, dict) else None
     return comps if isinstance(comps, list) else []
+
+
+def _shift_exploded(doc_id: str, bodies: list) -> None:
+    """Move each body's world bbox by its component's full explode vector (in place)."""
+    # No "on": only read the vectors, so a concurrent exploded render is not switched off.
+    view = cb.call("doc_set_render_explode", {"doc_id": doc_id}) or {}
+    shift = {c.get("component"): c.get("vector") for c in view.get("components") or []
+             if isinstance(c, dict)}
+    for b in bodies:
+        v = shift.get(b.get("component")) if isinstance(b, dict) else None
+        box = b.get("bbox") if isinstance(b, dict) else None
+        if not v or not isinstance(box, dict):
+            continue
+        for key in ("min", "max"):
+            if isinstance(box.get(key), list) and len(box[key]) == 3:
+                box[key] = [box[key][i] + v[i] for i in range(3)]
+        if isinstance(box.get("center"), list) and len(box["center"]) == 3:
+            box["center"] = [box["center"][i] + v[i] for i in range(3)]
+        b["explode_offset"] = list(v)
 
 
 def _asm_mates(doc_id: str) -> list:
@@ -2707,8 +2729,10 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         multi-body PART — e.g. one assembled via import_part + transform (where the bodies are
         already placed absolutely). Returns each body {name, component, bbox:{min,max,size},
         placement_source}; use it to see where every part sits in the shared frame, or pair
-        with check_interference to validate fit. explode=True applies the exploded-view offsets
-        on an assembly (ignored on a plain multi-body part).
+        with check_interference to validate fit. explode=True gives the exploded view's boxes
+        on an assembly: the authored asm_explode_step offsets (else the automatic plan) on top
+        of the solved poses, whether or not the app shows the explode (ignored on a plain
+        multi-body part).
         `body_count` and `logical_member_count` count these grouped entries. A member
         may contain multiple physical solids, identified by `source_ordinals`;
         `physical_solid_count` sums them, or is null if that census is unavailable.
@@ -2721,8 +2745,10 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         """
         try:
             d = _doc(doc_id)
-            r = cb.call("asm_world_bodies", {"doc_id": d, "explode": bool(explode)})
+            r = cb.call("asm_world_bodies", {"doc_id": d, "explode": False})
             bodies = r.get("bodies", [])
+            if explode and not r.get("multibody_part"):
+                _shift_exploded(d, bodies)
             for b in bodies:
                 if isinstance(b, dict):
                     b["placement_source"] = placement_source_of(d, b.get("component"))

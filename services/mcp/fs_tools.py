@@ -361,7 +361,7 @@ CAD_BINARY_EXTS = {
     "step+",   # Chudware native part container (ZIP)
     "draw+",   # Chudware standalone editable drawing container (ZIP)
     "cam+",    # Chudware native CAM container (ZIP)
-    "stl", "3mf", "glb", "3dm", "sldprt", "sldasm", "f3d", "ipt", "iam", "dwg",
+    "stl", "3mf", "glb", "3dm", "sldprt", "sldasm", "prt", "f3d", "ipt", "iam", "dwg",
 }
 CAD_TEXT_EXTS = {
     "step", "stp", "iges", "igs", "brep", "obj", "ply", "gltf", "dxf",

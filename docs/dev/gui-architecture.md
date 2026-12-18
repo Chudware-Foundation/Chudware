@@ -362,6 +362,16 @@ unless something declares work; presented FPS therefore varies with activity by 
 - Config writes (`saveSettings`, `updateConfigJson`) run on a background writer with
   read-your-writes via `readConfigJson`. Call `flushConfigWrites()` before an RPC or process
   launch that reads the file; it returns immediately when nothing is pending.
+- GL-thread code never opens, stats, reads or writes a file per frame or on a timer, not even
+  once a second. A call that normally takes a fraction of a millisecond blocks for as long as
+  the disk, an antivirus filter or another process makes it; reads of 150 ms to 1.1 s and a
+  450 ms write were measured on a busy machine, each one a frozen window. A value the loop
+  needs from the disk goes through `core::BackgroundRead` (`core/background_read.h`): the
+  reader runs on its own thread, `get()` returns the last result, and `ui::anim::wakeLoop`
+  draws a change. `readConfigJson` reads the file each time, so a periodic settings check
+  goes through it too. The window layout (`imgui_gui_v6.ini`) is read once at startup and
+  saved through `core::LatestFileWrite`; `io.IniFilename` stays null on native builds so
+  ImGui does not write the file inside `NewFrame`.
 - Chat persistence serializes and fsyncs on the writer thread; only shutdown and history load
   wait for it. The raw JSONL archive keeps full thinking rows but coalesces streaming
   checkpoints until their detail has doubled; the completed row is always written. A crash

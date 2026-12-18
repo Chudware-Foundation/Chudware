@@ -19,6 +19,7 @@ struct OpContext {
     Stock stock;
     WCS wcs;
     Tool tool;
+    Workholding workholding;   // lathe chuck / tailstock limits (turning ops)
     std::string material_id = "aluminum";
 };
 

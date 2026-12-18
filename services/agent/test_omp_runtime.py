@@ -66,6 +66,25 @@ def test_a_broken_pin_never_falls_back_and_scripts_are_not_binaries(runtime, mon
         omp_runtime.locate()
 
 
+def test_finding_omp_reads_only_the_start_of_the_executable(runtime, monkeypatch):
+    """omp is a ~340 MB file and every status poll and client start locates it."""
+    from services.agent import omp_host
+
+    official = _binary(runtime["dir"] / omp_runtime.executable_name())
+    shim = _binary(runtime["tmp"] / "shim" / "omp", b"#!/usr/bin/env bun\nimport './cli.ts'\n")
+
+    def whole_file(self):
+        raise AssertionError(f"read all of {self}")
+
+    monkeypatch.setattr(Path, "read_bytes", whole_file)
+    assert omp_runtime.locate() == omp_runtime.Located(str(official.resolve()), "official")
+    assert omp_runtime.status()["state"] in {"ready", "outdated"}
+    assert not omp_runtime._usable(shim)
+    assert omp_host._binary_candidate("explicit binary", str(official)) == (
+        str(official.resolve()), None)
+    assert omp_host._binary_candidate("explicit binary", str(shim))[0] is None
+
+
 def test_version_parsing():
     assert omp_runtime.parse_version("omp 19.4.9\n") == (19, 4, 9)
     assert omp_runtime.parse_version("v20.0.1-beta") == (20, 0, 1)

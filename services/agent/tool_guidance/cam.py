@@ -38,6 +38,49 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "valid types."
         ),
     },
+    "cam_library_search": {
+        "prompt_note": (
+            "Search the machining library before cam_add_tool — standard tools, "
+            "inserts, 2D heads, holders and op templates; filter by kind/type/"
+            "diameter/material."
+        ),
+    },
+    "cam_library_get": {
+        "prompt_note": (
+            "Full record of one library entry (insert ISO fields, consumables, "
+            "cutting data) — read it before applying an unfamiliar entry."
+        ),
+    },
+    "cam_library_apply": {
+        "prompt_note": (
+            "Copies a library tool/holder/machine/template into the current job; "
+            "templates need a setup and take cam_extract geometry via operation=."
+        ),
+    },
+    "cam_library_save": {
+        "prompt_note": (
+            "Stores a user tool/holder/template/machine for later jobs; only "
+            "save geometry the user gave or confirmed."
+        ),
+    },
+    "cam_library_delete": {
+        "prompt_note": (
+            "Removes a user library entry; starter and builtin entries are "
+            "read-only."
+        ),
+    },
+    "cam_library_import": {
+        "prompt_note": (
+            "Brings in Fusion 360 / LinuxCNC .tbl / FreeCAD libraries — use "
+            "save=False to preview and report its warnings to the user."
+        ),
+    },
+    "cam_library_export": {
+        "prompt_note": (
+            "Writes library tools for Fusion 360, LinuxCNC or FreeCAD; tools a "
+            "format cannot carry come back in warnings."
+        ),
+    },
     "cam_add_setup": {
         "prompt_note": (
             "Needs an active job — cam_new_job first. Stock defaults to a bbox "
@@ -81,6 +124,24 @@ ENTRIES: dict[str, dict[str, Any]] = {
         ),
         "timeout_s": 180,
     },
+    # ------------------------------------------------------------------ sheet metal
+    "cam_sheet_metal": {
+        "prompt_note": (
+            "For a SHEET-METAL part on a laser/plasma/waterjet: develops the flat "
+            "pattern and adds the cutting setup to the current job, then "
+            "cam_generate -> cam_post. Bends are not cut; plan them with "
+            "cam_bend_plan."
+        ),
+        "timeout_s": 300,
+    },
+    "cam_bend_plan": {
+        "prompt_note": (
+            "Press-brake order, back gauge and tonnage for the current sheet-metal "
+            "part. Report every `refused` bend and its reason; a refusal means "
+            "other tooling, never a skipped bend."
+        ),
+        "timeout_s": 300,
+    },
     # ------------------------------------------------------------------ generate / sim / post
     "cam_generate": {
         "prompt_note": (
@@ -119,6 +180,13 @@ ENTRIES: dict[str, dict[str, Any]] = {
         "prompt_note": (
             "Operator-facing summary for the machine floor — needs generated "
             "toolpaths (cam_generate first) for cut lengths and times."
+        ),
+    },
+    "cam_nest": {
+        "prompt_note": (
+            "Nest flat parts on laser/plasma/waterjet sheets before cut2d; "
+            "spacing must cover the kerf. add_cut_ops=True adds one cut2d op "
+            "per sheet instead of echoing every contour."
         ),
     },
     # ------------------------------------------------------------------ persistence
