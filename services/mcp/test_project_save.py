@@ -592,6 +592,7 @@ def test_explicit_save_outside_workspace_needs_no_root(
     worker = tmp_path / "worker"
     worker.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # what ~ means on Windows
     monkeypatch.delenv("CHUDWARE_PROJECT_DIR", raising=False)
     monkeypatch.delenv("CHUDWARE_FS_ROOT", raising=False)
     monkeypatch.chdir(worker)
@@ -636,13 +637,13 @@ def test_relative_save_refuses_unavailable_authoritative_root(
 
 @pytest.mark.parametrize("path_kind", ["relative_alias", "absolute_alias", "credential_file"])
 def test_save_refuses_credential_destinations_after_symlink_resolution(
-        engine, monkeypatch, tmp_path, path_kind):
+        engine, monkeypatch, tmp_path, path_kind, make_test_link):
     project = tmp_path / "project"
     project.mkdir()
     secrets = tmp_path / ".ssh"
     secrets.mkdir()
     alias = project / "ordinary-output"
-    alias.symlink_to(secrets, target_is_directory=True)
+    make_test_link(alias, secrets)
     monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(project))
     engine.names[_DOC] = "base"
     paths = {
@@ -661,14 +662,14 @@ def test_save_refuses_credential_destinations_after_symlink_resolution(
 
 
 def test_sanitizer_canonicalizes_workspace_and_ordinary_output_symlinks(
-        monkeypatch, tmp_path):
+        monkeypatch, tmp_path, make_test_link):
     project = tmp_path / "project"
     project.mkdir()
     root_alias = tmp_path / "workspace-link"
-    root_alias.symlink_to(project, target_is_directory=True)
+    make_test_link(root_alias, project)
     destination = tmp_path / "deliverables"
     destination.mkdir()
-    (project / "output").symlink_to(destination, target_is_directory=True)
+    make_test_link(project / "output", destination)
     monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(root_alias))
 
     assert C.resolve_agent_path("base.step+", "path") == str(project / "base.step+")

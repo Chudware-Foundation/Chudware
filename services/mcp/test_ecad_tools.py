@@ -457,6 +457,7 @@ def test_run_erc(tools: dict) -> None:
     _call(tools, "ecad_new_schematic", name="divider2")
     _build_divider(tools)
 
+    kicad = _call(tools, "ecad_kicad_status")["found"]
     erc = _call(tools, "ecad_run_erc")
     _assert_context(erc, "ecad_run_erc")
     assert erc["ok"] == (erc["errors"] == 0), erc
@@ -464,7 +465,7 @@ def test_run_erc(tools: dict) -> None:
     assert isinstance(erc["violations"], list)
     # The verdict line must read like the contract: "N error(s), M warning(s)..."
     assert "error(s)" in erc["verdict"] and "warning(s)" in erc["verdict"], erc["verdict"]
-    assert erc["source"] == "kicad-cli"
+    assert erc["source"] == ("kicad-cli" if kicad else "native")
     assert erc["errors"] == erc["counts"]["error"]
     assert erc["warnings"] == erc["counts"]["warning"]
     print("  [run_erc] PASS")
@@ -643,6 +644,8 @@ def test_sync_autoroute_zone_flow(tools: dict) -> None:
 
 def test_export_fab_outputs(tools: dict) -> None:
     """KiCad fab outputs resolve explicit paths and report the written files."""
+    if not _call(tools, "ecad_kicad_status")["found"]:
+        pytest.skip("kicad-cli is required for fabrication outputs")
     from contextlib import chdir
     import os
     import tempfile
@@ -2889,6 +2892,8 @@ def test_dialect_malformed_still_teaches(tools: dict) -> None:
 
 def test_library_exact_hit_is_not_substituted(tools: dict) -> None:
     """A real library keyword must still return the literal hit with substituted=False."""
+    if not _call(tools, "ecad_kicad_status")["found"]:
+        pytest.skip("the installed KiCad symbol libraries are required")
     p = _call(tools, "ecad_find_part", query="resistor")
     _assert_context(p, "ecad_find_part")
     assert p["ok"] and p["hits"], p

@@ -95,14 +95,14 @@ def test_the_origin_centred_pose_is_written_exactly(wrist_pose, tmp_path):
 
 @pytest.mark.parametrize("alias", ["symlink", "hardlink"])
 def test_slicer_input_cannot_overwrite_a_firmware_image_through_an_alias(
-        wrist_pose, tmp_path, alias):
+        wrist_pose, tmp_path, alias, make_test_link):
     from services.manufacturing.print_safety import UnsafePrintFile
 
     firmware = tmp_path / "firmware.bin"
     firmware.write_bytes(b"original firmware image")
     out = tmp_path / "wrist.oriented.stl"
     if alias == "symlink":
-        out.symlink_to(firmware)
+        make_test_link(out, firmware)
     else:
         out.hardlink_to(firmware)
     model, posed, triangles = wrist_pose

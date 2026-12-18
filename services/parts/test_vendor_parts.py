@@ -49,7 +49,8 @@ def test_register_list_context_and_import_ops() -> None:
         assert feat["params"]["vendor_part_number"] == "91251A542"
 
 
-def test_dot_only_vendor_components_stay_inside_vendor_library(tmp_path, monkeypatch) -> None:
+def test_dot_only_vendor_components_stay_inside_vendor_library(
+        tmp_path, monkeypatch, make_test_link) -> None:
     root = tmp_path / "vendor_parts"
     monkeypatch.setattr(vendor_parts.paths, "VENDOR_PARTS", root)
     monkeypatch.setattr(vendor_parts, "INDEX", root / "index.json")
@@ -67,7 +68,7 @@ def test_dot_only_vendor_components_stay_inside_vendor_library(tmp_path, monkeyp
 
     outside = tmp_path / "outside"
     outside.mkdir()
-    (root / "unsafe").symlink_to(outside, target_is_directory=True)
+    make_test_link(root / "unsafe", outside)
     try:
         vendor_parts.register_local_cad(
             supplier="unsafe", part_number="item", cad_path=str(src),

@@ -30,13 +30,13 @@ def _isolated_jail(monkeypatch):
                 "CHUDWARE_PROJECT_SAVE_DIR"):
         monkeypatch.delenv(key, raising=False)
     yield
-def test_fs_tools_block_escape_symlink_and_recursive_secrets(tmp_path, monkeypatch):
+def test_fs_tools_block_escape_symlink_and_recursive_secrets(tmp_path, monkeypatch, make_test_link):
     t = _tools()
     monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
     outside = tmp_path.parent / f"{tmp_path.name}-outside"
     outside.mkdir()
     (outside / "secret.txt").write_text("token")
-    (tmp_path / "escape").symlink_to(outside, target_is_directory=True)
+    make_test_link(tmp_path / "escape", outside)
     assert t["fs_read"](str(outside / "secret.txt"))["reason"] == "outside_workspace_root"
     assert t["fs_read"]("../outside.txt")["reason"] == "not_found"
     assert t["fs_read"]("escape/secret.txt")["reason"] == "outside_workspace_root"
@@ -110,7 +110,7 @@ def _tools():
 
 def _big(dirpath, n=2000):
     p = os.path.join(dirpath, "big.txt")
-    with open(p, "w") as fh:
+    with open(p, "w", newline="\n") as fh:
         for i in range(1, n + 1):
             fh.write(f"line {i}\n")
     return p
@@ -231,7 +231,7 @@ def test_fs_read_large_json_pages_parse_after_join(tmp_path, monkeypatch, pretty
         {"i": i, "name": f"élément \"{i}\"\t", "v": [i * 0.5] * 6} for i in range(2500)]}
     source = json.dumps(data, indent=1 if pretty else None, ensure_ascii=False)
     p = tmp_path / "result.json"
-    p.write_text(source, encoding="utf-8")
+    p.write_text(source, encoding="utf-8", newline="")
     total = len(source.encode("utf-8"))
     assert total > 3 * _RESULT_TEXT_BYTES
 
@@ -730,7 +730,7 @@ def test_fs_grep_regex_semantics_caps_and_large_file_skip(tmp_path, monkeypatch)
     monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
     nested = tmp_path / "nested"
     nested.mkdir()
-    (nested / "ordinary.txt").write_text("Alpha\r\nbeta\nALPHA\n", encoding="utf-8")
+    (nested / "ordinary.txt").write_bytes("Alpha\r\nbeta\nALPHA\n".encode())
     with (nested / "oversized.txt").open("wb") as stream:
         stream.write(b"Alpha\n")
         stream.truncate(fs_tools.GREP_MAX_FILE_BYTES + 1)
@@ -771,7 +771,7 @@ def test_fs_enumeration_budgets_and_glob_selector_order(tmp_path, monkeypatch):
     for index in range(6):
         path = nested / f"{index}.txt"
         path.write_text("needle\n")
-        os.utime(path, ns=(index + 1, index + 1))
+        os.utime(path, (index + 1, index + 1))  # seconds: NTFS keeps 100 ns steps
     tools = _tools()
     result = tools["fs_glob"]("nested/**/*.txt", limit=2)
     assert result["ok"] and result["truncated"]
@@ -929,14 +929,14 @@ def test_fs_grep_ignores_ambient_python_import_injection(tmp_path, monkeypatch):
     assert result["ok"] and result["count"] == 1 and not marker.exists()
 
 
-def test_fs_grep_preserves_request_local_nested_workspace_jail(tmp_path, monkeypatch):
+def test_fs_grep_preserves_request_local_nested_workspace_jail(tmp_path, monkeypatch, make_test_link):
     from services.agent.request_context import bind_roots
 
     monkeypatch.setenv("CHUDWARE_FS_ROOT", str(tmp_path))
     selected = tmp_path / "selected"
     selected.mkdir()
     (tmp_path / "outside-selected.txt").write_text("not-admitted\n")
-    (selected / "alias.txt").symlink_to(tmp_path / "outside-selected.txt")
+    make_test_link(selected / "alias.txt", tmp_path / "outside-selected.txt")
     (selected / "inside.txt").write_text("ordinary\n")
     tools = _tools()
     with bind_roots(str(selected)):

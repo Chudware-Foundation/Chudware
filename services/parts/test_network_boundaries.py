@@ -2,6 +2,7 @@
 import hashlib
 import importlib
 import html
+import os
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ def test_cell_credentials_and_session_import_refuse_before_shared_sinks(monkeypa
         assert credentials["reason"] == cookies["reason"] == "credential_isolation_unsupported"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="cell paths such as /work are POSIX; cells run on Linux")
 def test_artifact_path_confined_before_native_import(monkeypatch, tmp_path):
     from services.mcp import core_bridge
     from services.browser import cad_validate
@@ -173,13 +175,13 @@ def test_catalog_query_and_fragment_never_control_destination(
 
 @pytest.mark.parametrize("module_name, extension", _HREF_DOWNLOAD_ADAPTERS)
 def test_catalog_adapters_refuse_existing_symlink_escape(
-        monkeypatch, tmp_path, adapter_download_root, module_name, extension):
+        monkeypatch, tmp_path, adapter_download_root, module_name, extension, make_test_link):
     module = importlib.import_module("services.browser.adapters." + module_name)
     root = adapter_download_root / module.ADAPTER.key
     root.mkdir(parents=True)
     outside = tmp_path / ("outside" + extension)
     outside.write_bytes(b"must remain unchanged")
-    (root / ("part" + extension)).symlink_to(outside)
+    make_test_link(root / ("part" + extension), outside)
     monkeypatch.setattr(session, "browser_download",
                         lambda *_: pytest.fail("symlink escape reached download sink"))
     out = _acquire_catalog_link(

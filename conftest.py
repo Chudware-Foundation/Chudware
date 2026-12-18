@@ -103,15 +103,40 @@ except ImportError:
 import pytest as _pytest
 
 
+def _skip_without_symlink_privilege(call):
+    try:
+        return (yield)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        _pytest.skip("creating a symlink needs Developer Mode or elevation on Windows")
+
+
+@_pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    return (yield from _skip_without_symlink_privilege(item))
+
+
+@_pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    return (yield from _skip_without_symlink_privilege(item))
+
+
 @_pytest.fixture
 def make_test_link():
-    """Exercise real filesystem redirection even without Windows symlink privilege."""
+    """Exercise real filesystem redirection even without Windows symlink privilege.
+
+    A directory link falls back to an NTFS junction, which needs no privilege. A file link
+    has no such stand-in, so without the privilege (Developer Mode or elevation) the test
+    is skipped from that point on."""
     def create(link, target):
         try:
             link.symlink_to(target, target_is_directory=target.is_dir())
         except OSError as exc:
             if getattr(exc, "winerror", None) != 1314:
                 raise
+            if not target.is_dir():
+                _pytest.skip("a file symlink needs Developer Mode or elevation on Windows")
             import _winapi
             target.mkdir(exist_ok=True)
             _winapi.CreateJunction(str(target), str(link))

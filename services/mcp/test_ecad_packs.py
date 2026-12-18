@@ -475,6 +475,8 @@ def test_board_specs_reach_the_engine_and_tighten_drc_rules(tools):
 
 
 def test_fabrication_export_runs_the_checks_first(tools, board, tmp_path):
+    if not _call(tools, "ecad_kicad_status")["found"]:
+        pytest.skip("kicad-cli is required for fabrication outputs")
     clean = _call(tools, "ecad_export", kind="gerber", path=str(tmp_path / "a"), doc_id=board)
     assert clean["ok"] and clean["prefab"]["passed"], clean
     assert any("no board house" in w for w in clean["warnings"]), clean["warnings"]
