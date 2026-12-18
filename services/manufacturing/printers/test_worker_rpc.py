@@ -356,7 +356,11 @@ def test_worker_methods_stay_behind_mfg_lane_and_open_pins_expected_endpoint() -
 def test_worker_snapshot_outages_are_complete_unknown_rows_and_recover(control: str, reason_code: str) -> None:
     adapter_id = f"outage-{reason_code}"
     with VirtualPrinter("moonraker") as server:
-        opened = open_adapter(server, adapter_id, timeout_s=0.05)
+        # Only the timeout case needs an impatient adapter, and even there a healthy
+        # answer on a busy machine can take longer than a few hundredths of a second.
+        server.timeout_delay_s = 1.5
+        opened = open_adapter(server, adapter_id,
+                              timeout_s=0.5 if control == "timeout_paths" else 5.0)
         assert opened["ok"] is True
         try:
             assert call("mfg_printer_adapter_probe", {"adapter_id": adapter_id})["ok"] is True
