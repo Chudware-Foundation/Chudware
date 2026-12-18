@@ -386,7 +386,9 @@ def socket_path(hostd_bin: Optional[Path]) -> Optional[str]:
             return f"{run_user}/chudware/hostd-{key}.sock"
     except OSError:
         pass
-    return f"/tmp/chudware-{os.getuid()}/hostd-{key}.sock"
+    from services.paths import owned_tmp_dir
+    fallback = owned_tmp_dir()
+    return f"{fallback}/hostd-{key}.sock" if fallback else None
 
 
 def _pid_alive(pid: int) -> bool:

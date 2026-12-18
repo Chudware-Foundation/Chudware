@@ -170,3 +170,24 @@ def test_cell_artifact_handles_persist_and_are_actor_private(paths_mod, tmp_path
     with ctx.bind_context(principal("alice")):
         assert (paths.artifact_dir(handle) / "result.json").read_text() == '{"secret":"alice"}'
     assert not (tmp_path / "foreign").exists()
+
+
+def test_tmp_socket_directory_is_refused_unless_it_is_ours_and_private(tmp_path, monkeypatch):
+    """/tmp is shared: a directory someone else made there must never hold our sockets."""
+    import os
+    from services import paths
+
+    made = tmp_path / "chudware-run"
+    real_mkdir, real_lstat = os.mkdir, os.lstat
+    target = f"/tmp/chudware-{os.getuid()}"
+    monkeypatch.setattr(os, "mkdir", lambda p, mode=0o777: real_mkdir(
+        made if p == target else p, mode))
+    monkeypatch.setattr(os, "lstat", lambda p: real_lstat(made if p == target else p))
+
+    assert paths.owned_tmp_dir() == target            # created 0700 by us
+    made.chmod(0o755)
+    assert paths.owned_tmp_dir() is None              # open to others
+    made.chmod(0o700)
+    made.rmdir()
+    made.symlink_to(tmp_path)
+    assert paths.owned_tmp_dir() is None              # a planted link
