@@ -119,8 +119,9 @@ Domain seams:
   (quantity/tolerance/verdict) shapes; executable form `services/mcp/simhandoff.py`.
 - [composite.md](composite.md) — flat laminate mechanics, material cards and panel tooling (`aicad.composite/1`).
 - [composite_fea.md](composite_fea.md) — 3D orthotropic solids, progressive damage and delamination (`aicad.composite_fea/1`).
-- `cam.md` — CAM simulation frames, G-code audit, machine profiles, job diff
-  (`aicad.cam_sim_frames/1`, `aicad.cam_audit/1`, `aicad.machines/1`, `aicad.cam_job_diff/1`).
+- `cam.md` — CAM simulation frames, G-code audit, machine profiles, job diff, machining library
+  (`aicad.cam_sim_frames/1`, `aicad.cam_audit/1`, `aicad.machines/1`, `aicad.cam_job_diff/1`,
+  `aicad.cam_library/1`).
 - `box_mirror.md` — optional Box.com cloud mirror of saved project files
   (`aicad.box_mirror/1`): config ownership, spool/drain semantics, `box_*` tool and
   worker-RPC envelopes.

@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "6mm Endmill",
+  "shape": "endmill.fcstd",
+  "parameter": {
+    "CuttingEdgeHeight": "20.0000 mm",
+    "Diameter": "6.0000 mm",
+    "Flutes": "3",
+    "Length": "50.0000 mm",
+    "ShankDiameter": "6.0000 mm",
+    "Chipload": "0.0400 mm",
+    "Material": "Carbide",
+    "SpindlePower": "1"
+  },
+  "attribute": {}
+}

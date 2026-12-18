@@ -354,6 +354,46 @@
     "right": "write",
     "scope": "workspace"
   },
+  "cam_library_apply": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_delete": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_export": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_get": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "cam_library_import": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_list": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "cam_library_save": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "cam_library_search": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
   "cam_machines": {
     "cell": "allow",
     "right": "read",

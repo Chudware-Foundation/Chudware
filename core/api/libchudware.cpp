@@ -94,6 +94,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "ecad/symlib.h"
 #include "ecad/kicad_libs.h"
 #include "ecad/library.h"
+#include "cam/library.h"
 #include "cam/session.h"
 #include "cam/extract.h"
 #include "geom/aicm.h"
@@ -4003,6 +4004,15 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             if (m == "cam_op_types") return emit(chudware::cam::cam_op_types(), out_json, 0);
             if (m == "cam_machines") return emit(chudware::cam::cam_machines(), out_json, 0);
             if (m == "cam_nest") return emit(chudware::cam::cam_nest(params), out_json, 0);
+            // Machining library (aicad.cam_library/1): persistent tools/holders/templates/machines.
+            if (m == "cam_library_list") return emit(chudware::cam::cam_library_list(params), out_json, 0);
+            if (m == "cam_library_search") return emit(chudware::cam::cam_library_search(params), out_json, 0);
+            if (m == "cam_library_get") return emit(chudware::cam::cam_library_get(params), out_json, 0);
+            if (m == "cam_library_save") return emit(chudware::cam::cam_library_save(params), out_json, 0);
+            if (m == "cam_library_delete") return emit(chudware::cam::cam_library_delete(params), out_json, 0);
+            if (m == "cam_library_import") return emit(chudware::cam::cam_library_import(params), out_json, 0);
+            if (m == "cam_library_export") return emit(chudware::cam::cam_library_export(params), out_json, 0);
+            if (m == "cam_library_apply") return emit(chudware::cam::cam_library_apply(params), out_json, 0);
             if (m == "cam_feeds") return emit(chudware::cam::cam_feeds(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_audit") return emit(chudware::cam::cam_audit(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_save")

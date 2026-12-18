@@ -1308,7 +1308,9 @@ TYPICAL LOOP
   1. cam_new_job("Bracket", post="grbl")            create the job (pick a post dialect). The job
      is bound to the current part (or part_doc_id=): cam_extract and cam_simulate's gouge check
      read THAT part even when another part becomes current later.
-  2. cam_add_tool(number=1, type="endmill_flat", diameter=6, flutes=3)   build a tool library.
+  2. cam_library_search("flat", diameter=6) -> cam_library_apply("endmill_flat_6")   pick tools
+     from the machining library (below); cam_add_tool(number=1, type="endmill_flat",
+     diameter=6, flutes=3) only for a tool the library does not have.
   3. cam_extract(kind="all")  OR  cam_extract(kind="stock"|"holes"|"pockets"|"section"|"mesh")
      pull stock bounds, a mesh, planar regions, and drill points FROM THE JOB'S PART, or from
      path= (STEP/IGES/BREP/STL or a .step+ document). A section whose outline does not close
@@ -1428,6 +1430,34 @@ SHEET CUTTING (laser / plasma / waterjet, 2D/2.5D)
      set torch_on/torch_off/mark_on/mark_off (a newline separates blocks), power_max, head_z.
      A head dialect refuses a machine of another process.
 
+MACHINING LIBRARY (aicad.cam_library/1 — persists across jobs)
+  A shipped read-only starter library (metric end mills, ball/bull mills, DIN 338 drills incl. tap
+  drills, spot/centre drills, taps M3-M12, chamfer mills/V-bits, face mill, thread mills, reamers,
+  CNMG/DNMG/VNMG turning inserts, grooving/threading/parting, boring bars, a laser head, a plasma
+  torch with 30-105 A consumables, a waterjet head, ER/Weldon/arbor holders, operation templates)
+  plus the user's own library. A user entry with a starter id overrides it.
+    cam_library_search(query="ball", diameter=6)      words + kind/type/diameter/material filters
+    cam_library_search(kind="template", material="steel_mild")
+    cam_library_get("insert_cnmg_120408")             full record (insert ISO fields, nose radius)
+    cam_library_apply("endmill_flat_6")                copy into the job (holder + cutting data);
+                                                       identical job tools are reused
+    cam_library_apply("adaptive_rough_6", kind="template", operation={"geometry": {...},
+                      "heights": {...}})               adds the op + its tool, feeds resolved for
+                                                       the setup material from the template
+    cam_library_apply("plasma_cut_profile", kind="template", consumable="65A")   kerf + heights
+    cam_library_apply("haas_vf2", kind="machine")      setup machine + post dialect
+    cam_library_apply("er32_collet_chuck", kind="holder", number=5)
+    cam_library_save({"name": "Shop 6mm 4FL", "tool": {"type": "endmill_flat", "diameter": 6,
+                      "flutes": 4}, "cutting_data": {"aluminum": {"vc": 280, "fz": 0.05}}})
+  cutting_data keys: a cam_materials() id, its group (nonferrous, steel, stainless, cast_iron,
+  titanium, plastic, wood, composite, hardened) or "default"; fields vc (m/min) | sfm, fz, fpr
+  (mm/rev, drills/turning), stepover, stepdown, feed (mm/min, 2D heads). They win over the
+  cutting-data DB when feeds resolve.
+  Bring existing libraries: cam_library_import(path) reads Fusion 360 (.json/.tools), LinuxCNC
+  (.tbl, units="inch" for inch tables), FreeCAD (.fctb/.fctl) and chudware JSON; save=False
+  previews. cam_library_export(path, format=...) writes the same formats. Unmappable fields
+  come back as warnings — read them; nothing is guessed silently.
+
 PLATFORMS: 3-axis mill, router, 4/5-axis (3+2 and simultaneous), lathe / mill-turn, laser,
 plasma, waterjet.
 POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centroid/tormach,
@@ -1435,7 +1465,7 @@ POSTS: grbl, linuxcnc, fanuc, haas, mach3, marlin (laser), siemens (840D), centr
   them); per-controller canned cycles, arc IJK/R, work offsets, tool changes, coolant, laser
   power gating, torch/jet gating.
 REFERENCE: cam_post_dialects(), cam_materials() (cutting-data DB), cam_tool_types(), cam_op_types(),
-           feeds_speeds(), cam_check_feeds_envelope(), tap_drill().
+           feeds_speeds(), cam_check_feeds_envelope(), tap_drill(), cam_library_search().
 Address geometry the same plain-English way as modeling — extract regions/holes/sections from the
 part, don't hand-type coordinates unless you must.
 """

@@ -17,6 +17,7 @@
 #include <unordered_map>
 
 #include "cam/feeds.h"
+#include "cam/library.h"
 #include "cam/model.h"
 #include "cam/operations.h"
 #include "cam/post.h"
@@ -70,7 +71,10 @@ void zip_free(void*, void* address) {
     miniz_def_free_func(nullptr, address);
 }
 
-std::string read_job_archive(const std::string& path) {
+}  // namespace
+
+std::string read_zip_member(const std::string& path, const std::string& member,
+                            const std::string& what) {
     // Pin the same opened file for size admission and extraction.
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file(
 #ifdef _WIN32
@@ -78,16 +82,16 @@ std::string read_job_archive(const std::string& path) {
 #else
         std::fopen(path.c_str(), "rb"), &std::fclose);
 #endif
-    auto refuse = [](const std::string& message) {
-        throw OpError("io_error", "cam_open: " + message, json::object());
+    auto refuse = [&](const std::string& message) {
+        throw OpError("io_error", what + ": " + message, json::object());
     };
-    if (!file) refuse("cannot open .cam+ file: " + path);
-    if (std::fseek(file.get(), 0, SEEK_END) != 0) refuse("cannot size .cam+ file");
+    if (!file) refuse("cannot open archive: " + path);
+    if (std::fseek(file.get(), 0, SEEK_END) != 0) refuse("cannot size archive");
     const long file_bytes = std::ftell(file.get());
-    if (file_bytes < 0) refuse("cannot size .cam+ file");
+    if (file_bytes < 0) refuse("cannot size archive");
     if (static_cast<mz_uint64>(file_bytes) > kMaxArchiveBytes)
         refuse("ZIP archive byte limit exceeded");
-    if (std::fseek(file.get(), 0, SEEK_SET) != 0) refuse("cannot seek .cam+ file");
+    if (std::fseek(file.get(), 0, SEEK_SET) != 0) refuse("cannot seek archive");
 
     mz_zip_archive zip{};
     ZipAllocationBudget budget{zip};
@@ -97,7 +101,7 @@ std::string read_job_archive(const std::string& path) {
     zip.m_pAlloc_opaque = &budget;
     if (!mz_zip_reader_init_cfile(&zip, file.get(), static_cast<mz_uint64>(file_bytes),
                                    MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
-        refuse(budget.refusal ? budget.refusal : "invalid .cam+ archive");
+        refuse(budget.refusal ? budget.refusal : "invalid ZIP archive");
     struct ReaderGuard {
         mz_zip_archive& zip;
         ~ReaderGuard() { mz_zip_reader_end(&zip); }
@@ -131,7 +135,7 @@ std::string read_job_archive(const std::string& path) {
             refuse("invalid ZIP member name");
         name.resize(name_size - 1);
         if (name.find('\0') != std::string::npos) refuse("invalid ZIP member name");
-        if (name == "job.json" && !st.m_is_directory) {
+        if (name == member && !st.m_is_directory) {
             job_index = i;
             job_bytes = st.m_uncomp_size;
         }
@@ -139,14 +143,16 @@ std::string read_job_archive(const std::string& path) {
         if (!names.insert(std::move(name)).second)
             refuse("duplicate or case-aliased ZIP member name");
     }
-    if (job_index == count) refuse("no job.json in archive");
+    if (job_index == count) refuse("no " + member + " in archive");
     // One admitted output buffer, indexed extraction, and miniz's actual stream
     // size/CRC checks. A dishonest expanded-size claim cannot grow this buffer.
     std::string data(static_cast<std::size_t>(job_bytes), '\0');
     if (!mz_zip_reader_extract_to_mem(&zip, job_index, data.data(), data.size(), 0))
-        refuse("cannot inflate job.json");
+        refuse("cannot inflate " + member);
     return data;
 }
+
+namespace {
 
 constexpr std::size_t kUndoLimit = 50;
 
@@ -765,6 +771,11 @@ json cam_describe(const std::string& doc_id) {
                 {"setups", s.job.setups.size()}, {"post", s.job.post}};
 }
 
+json cam_job_json(const std::string& doc_id) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    return must(doc_id).job.to_json();
+}
+
 json cam_generate(const std::string& doc_id, const json& params) {
     std::lock_guard<std::mutex> lk(g_mtx);
     CamSession& s = must(doc_id);
@@ -971,12 +982,16 @@ json cam_nest(const json& params) {
 }
 
 json cam_feeds(const std::string& doc_id, const json& params) {
+    // Read the library (file I/O) before taking the session lock.
+    const std::string library_id = params.value("library_tool", std::string());
+    Tool lib_tool;
+    if (!library_id.empty()) lib_tool = library_tool(library_id);
     std::lock_guard<std::mutex> lk(g_mtx);
     CamSession& s = must(doc_id);
-    int tool_number = params.value("tool_number", 0);
-    if (tool_number <= 0)
-        throw OpError("invalid_op", "cam_feeds requires tool_number", params);
-    const Tool* tool = s.job.tools.find(tool_number);
+    int tool_number = library_id.empty() ? params.value("tool_number", 0) : lib_tool.number;
+    if (library_id.empty() && tool_number <= 0)
+        throw OpError("invalid_op", "cam_feeds requires tool_number or library_tool", params);
+    const Tool* tool = library_id.empty() ? s.job.tools.find(tool_number) : &lib_tool;
     if (!tool)
         throw OpError("unknown_tool", "no tool T" + std::to_string(tool_number) + " in job", params);
 
@@ -1014,7 +1029,7 @@ json cam_feeds(const std::string& doc_id, const json& params) {
     op.type = (operation == "finishing") ? OpType::Contour2D : OpType::Pocket2D;
 
     // Prefer a real op on the setup that uses this tool (for heights/overrides).
-    if (su) {
+    if (su && library_id.empty()) {
         for (const Operation& cand : su->operations) {
             if (cand.tool_number == tool_number && !cand.suppressed) {
                 op = cand;
@@ -1172,7 +1187,7 @@ json cam_open(const std::string& path) {
     // behind untrusted archive I/O, inflation, JSON parsing or tree construction.
     CamSession s;
     {
-        std::string data = read_job_archive(path);
+        std::string data = read_zip_member(path, "job.json", "cam_open");
         try {
             std::size_t events = 0;
             s.job = Job::from_json(json::parse(data, [&](int depth, json::parse_event_t, json&) {
