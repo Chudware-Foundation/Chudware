@@ -103,7 +103,9 @@ The core and host CMake projects compile through ccache whenever it is
 installed (`core/cmake/Ccache.cmake`); MSVC targets use `/Z7`, not `/Zi`, so
 their objects are cacheable. `linux-gate.yml` restores the newest
 `linux-gate-ccache-*` entry (ccache plus Emscripten's `EM_CACHE`) before the
-gate and saves a new one after it, even when it failed.
+gate. Only `master` saves a new archive, including after a failed gate.
+Pull requests reuse the shared cache and recompile their own changes on
+subsequent pushes. This leaves more space for both platforms' shared caches.
 
 Both Windows build jobs restore `windows-gate-ccache-*` through
 `.github/actions/windows-core-build`. Only the native `windows` job on
