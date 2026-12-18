@@ -681,6 +681,9 @@ int main(int argc, char** argv) {
                              std::strcmp(argv[1], "--ui-screenshot") != 0;
     core::payload_gate::arm(executable, !commandMode && !automationLaunch(argc, argv));
     if (commandMode) core::payload_gate::require();
+#ifdef CHUDWARE_ENABLE_CEF
+    ui::cef::setStartGate(&core::payload_gate::require);
+#endif
     chudware::platform::exposeManagedTools(executable);
 #ifdef CHUDWARE_ENABLE_CEF
     // A separate subprocess executable (chudware_cef_helper) is configured via
