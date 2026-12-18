@@ -3425,6 +3425,12 @@ Hostd-specific registry and recovery behavior does not apply to direct in-proces
   operation degrades to detach. Actual document removals are logged with identity,
   caller, reason, dirty state and preservation outcome. This supersedes the old
   unconditional-discard description, not the direct engine's `doc_close` behavior.
+* Hostd `doc_discard` of a document whose origin is not `gui` and that has no human
+  edits is not held open by other clients' read-only attachments (an app mirror tab)
+  or by the caller's own agent turn: it closes (dirty work retired to recovery first,
+  in a cell too) and those clients receive `doc.closed`. A read-write attachment, an
+  edit hold, another agent turn, a revert to the saved file, or a `gui`-origin
+  document still keeps it open as above.
 
 ### Recovery and daemon identity
 

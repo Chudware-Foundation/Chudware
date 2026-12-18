@@ -1381,11 +1381,12 @@ void Server::run(int lingerSecs) {
 }
 
 bool Server::gcCloseDoc(const std::string& docId, const char* reason, int clientId,
-                        const std::string& clientKind, const char* method) {
+                        const std::string& clientKind, const char* method,
+                        bool explicitDiscard) {
     if (status_.engineState.load() != 1) return false;
     for (int attempt = 0; attempt < 3; ++attempt) {
         std::uint64_t token = 0;
-        if (!registry_.reapToken(docId, token)) return false;
+        if (!registry_.reapToken(docId, token, explicitDiscard)) return false;
         json docs;
         std::string err;
         if (!core::cpp_core().call("doc_list", json::object(), docs, err) ||
@@ -1395,14 +1396,17 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
         for (const auto& d : docs["docs"])
             if (d.is_object() && d.value("doc_id", std::string()) == docId) { row = d; break; }
         if (!row.is_object()) {
-            if (!registry_.closeAbandoned(docId, token, reason, [] { return true; })) return false;
+            if (!registry_.closeAbandoned(docId, token, reason, [] { return true; },
+                                          explicitDiscard))
+                return false;
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=unknown preservation=absent",
                        docId.c_str(), clientId, clientKind.c_str(), method, reason);
             return true;
         }
         const bool internal = registry_.isInternal(docId);
         const bool dirty = row.value("dirty", false) || registry_.humanDirty(docId);
-        if (cell_ && !internal && (dirty || row.value("busy", false))) return false;
+        if (row.value("busy", false) && cell_ && !internal) return false;
+        if (cell_ && !internal && dirty && !explicitDiscard) return false;
         const std::string path = row.contains("path") && row["path"].is_string()
                                    ? row["path"].get<std::string>() : std::string();
         long revision = row.value("revision", -1L);
@@ -1436,7 +1440,7 @@ bool Server::gcCloseDoc(const std::string& docId, const char* reason, int client
             if (!ok && result.is_object() && result.value("code", "") == "stale_revision")
                 changed = true;
             return ok;
-        });
+        }, explicitDiscard);
         if (closed) {
             if (autosave_) autosave_->onDocClosed(docId);
             log().line("doc removal: doc=%s client=%d kind=%s method=%s reason=%s dirty=%s preservation=%s",
@@ -2002,7 +2006,7 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
             isError = true;
             return json{{"code", "invalid_params"}, {"message", "doc_id required"}};
         }
-        const bool blocked = registry_.closeBlockedBy(docId, c.id);
+        bool blocked = registry_.closeBlockedBy(docId, c.id);
         // Discarding means the unsaved changes go, even when another client (an agent's
         // MCP connection) keeps the document open: detaching alone left them live, and the
         // next open of that file showed them again. A file-backed document reverts to its
@@ -2028,12 +2032,18 @@ json Server::dispatch(ClientConn& c, const std::string& method, const json& rawP
                            : reload.is_object() ? reload.value("message", reload.dump()).c_str()
                                                 : "no result");
         }
+        // An agent discarding its own scratch or AI part is not kept open by the app's
+        // read-only mirror tab or by the agent's own turn: the mirror hears doc.closed.
+        // A writer, an edit hold, another turn or a user's document still keeps it open.
+        bool released = false;
+        if (method == "doc_discard" && blocked && !reverted)
+            blocked = !(released = registry_.releaseForDiscard(docId, c.id));
         json det;
         bool de = false;
         registry_.handleMethod(c.id, c.kind, "detach_doc", params, det, de);
         const bool closed = !blocked && gcCloseDoc(docId,
                             method == "doc_discard" ? "discarded" : "closed",
-                            c.id, c.kind, method.c_str());
+                            c.id, c.kind, method.c_str(), released);
         json out{{"ok", true}, {"detached", !closed}};
         if (method == "doc_discard") {
             out["discarded"] = closed || reverted;
