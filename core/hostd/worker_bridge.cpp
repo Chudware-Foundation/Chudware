@@ -20,6 +20,7 @@
 #include "hostd_log.h"
 #include "security/integrity.h"
 #include "util/platform_paths.h"
+#include "util/resource_governor.h"
 
 namespace hostd {
 
@@ -32,6 +33,31 @@ namespace {
 // A peer PID cannot be recycled until its old child has been reaped.
 std::mutex workerIdentityMutex;
 std::uint64_t nextWorkerGeneration = 0;
+
+// Memory one more agent turn is admitted with while other turns run. A turn on a new
+// worker process starts that worker and its OMP runtime (0.5-0.75 GB in a hosted cell);
+// a turn on a running worker mostly adds its runtime. CHUDWARE_AGENT_MEMORY_RESERVE_MB
+// sets the new-worker figure (the running-worker figure is half); 0 turns admission off.
+std::uint64_t turnMemoryReserve(bool newWorker) {
+    long long mb = 768;
+    if (const char* value = std::getenv("CHUDWARE_AGENT_MEMORY_RESERVE_MB"); value && *value) {
+        char* end = nullptr;
+        const long long parsed = std::strtoll(value, &end, 10);
+        if (end != value && !*end && parsed >= 0) mb = parsed;
+    }
+    const std::uint64_t bytes = static_cast<std::uint64_t>(mb) << 20;
+    return newWorker ? bytes : bytes / 2;
+}
+
+std::string memoryWaitMessage(std::uint64_t free, std::size_t running) {
+    char text[320];
+    std::snprintf(text, sizeof(text),
+                  "The machine is low on memory (%llu MB free) and %zu agent%s already "
+                  "running. This one will start when %s finishes.",
+                  static_cast<unsigned long long>(free >> 20), running,
+                  running == 1 ? " is" : "s are", running == 1 ? "it" : "one");
+    return text;
+}
 }
 
 struct WorkerBridge::AgentPool {
@@ -386,6 +412,18 @@ void WorkerBridge::shutdownIfCreated() {
     for (auto& thread : stops) thread.join();
 }
 
+void WorkerBridge::reapIdleWorkers() {
+    std::vector<std::shared_ptr<ActorLanes>> actors;
+    {
+        auto& registry = actorRegistry();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        if (registry.stopping) return;
+        for (const auto& [key, lanes] : registry.lanes) actors.push_back(lanes);
+    }
+    for (const auto& lanes : actors) reapIdleExtras(lanes->state);
+    if (agentCreated_.load(std::memory_order_acquire)) reapIdleExtras(pool());
+}
+
 WorkerBridge::Activity WorkerBridge::activity() {
     Activity result;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
@@ -589,6 +627,7 @@ bool WorkerBridge::dispatch(const std::string& method, const nlohmann::json& par
     // from different leaves and fork the history. Owner unreachable -> wait for ordinary
     // turns, but refuse maintenance before queueing it behind an unbounded run.
     bool ownerOnly = false;
+    bool memoryNoticeSent = false;
     for (;;) {
         WorkerBridge* previousOwner = nullptr;
         {
@@ -603,6 +642,20 @@ bool WorkerBridge::dispatch(const std::string& method, const nlohmann::json& par
                 chosen = nullptr;
                 previousOwner = nullptr;
                 bool waitForOwner = false;
+                // Memory admission: while other turns run, a turn starts only when the
+                // machine (or its cgroup) can still hold it. Queueing it lets a running turn
+                // finish; spawning it would let the kernel OOM-kill a worker or a runtime.
+                // A lone turn is always admitted, so the queue always drains.
+                std::size_t running = 0;
+                for (const auto& [bridge, slot] : state.slots) running += slot.reserved;
+                std::uint64_t memoryFree = UINT64_MAX;
+                auto memoryAdmits = [&](bool newWorker) {
+                    const std::uint64_t reserve = turnMemoryReserve(newWorker);
+                    if (running == 0 || reserve == 0) return true;
+                    memoryFree = chudware::governor::uncommitted_bytes();
+                    return memoryFree == UINT64_MAX || memoryFree >= reserve;
+                };
+                bool memoryWait = false;
                 const auto owner = sid.empty() ? state.owners.end() : state.owners.find(sid);
                 const auto frozen = state.drainOwners.find(sid);
                 if (frozen != state.drainOwners.end()) {
@@ -623,7 +676,10 @@ bool WorkerBridge::dispatch(const std::string& method, const nlohmann::json& par
                 }
                 if (owner != state.owners.end()) {
                     const auto& slot = state.slots.at(owner->second);
-                    if (!slot.reserved && !slot.reaping) chosen = owner->second;
+                    if (!slot.reserved && !slot.reaping) {
+                        if (memoryAdmits(false)) chosen = owner->second;
+                        else memoryWait = waitForOwner = true;
+                    }
                     else waitForOwner = frozen != state.drainOwners.end() ||
                                         ownerOnly || slot.reaping || slot.sessionId == sid;
                     if (!chosen && !waitForOwner) previousOwner = owner->second;
@@ -641,7 +697,12 @@ bool WorkerBridge::dispatch(const std::string& method, const nlohmann::json& par
                                 break;
                             }
                     }
-                    if (!chosen && state.extras.size() + 1 < static_cast<size_t>(state.cap)) {
+                    const bool spawn = !chosen &&
+                                       state.extras.size() + 1 < static_cast<size_t>(state.cap);
+                    if ((chosen || spawn) && !memoryAdmits(spawn)) {
+                        chosen = nullptr;
+                        memoryWait = true;
+                    } else if (spawn) {
                         chosen = new WorkerBridge(true, true, lanes ? lanes->identity
                                                                   : nlohmann::json::object());
                         state.extras.push_back(chosen);
@@ -656,7 +717,43 @@ bool WorkerBridge::dispatch(const std::string& method, const nlohmann::json& par
                     if (!sid.empty()) state.owners[sid] = chosen;
                     break;
                 }
+                const std::string memoryMessage =
+                    memoryWait ? memoryWaitMessage(memoryFree, running) : std::string();
+                if (memoryWait && !maintenance) {
+                    if (!memoryNoticeSent && onEvent) {
+                        memoryNoticeSent = true;
+                        log().line("worker_bridge: turn %s queued for memory (%llu MB free, "
+                                   "%zu running)", runId.c_str(),
+                                   static_cast<unsigned long long>(memoryFree >> 20), running);
+                        const nlohmann::json notice{{"kind", "status"}, {"phase", "notice"},
+                                                    {"text", memoryMessage},
+                                                    {"run_id", runId}, {"session_id", sid}};
+                        lock.unlock();
+                        onEvent(notice);
+                        lock.lock();
+                        continue;
+                    }
+                    // Memory also frees when a solve or another process ends, which does
+                    // not signal this pool: look again every few seconds.
+                    auto wake = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                    if (timeoutMs >= 0 && deadline < wake) wake = deadline;
+                    state.changed.wait_until(lock, wake);
+                    if (timeoutMs >= 0 && std::chrono::steady_clock::now() >= deadline) {
+                        err = memoryMessage;
+                        result = nlohmann::json{{"code", "memory_low"}, {"message", err}};
+                        return false;
+                    }
+                    continue;
+                }
                 if (maintenance) {
+                    if (memoryWait) {
+                        err = "Compaction not started: the machine is low on memory while " +
+                              std::to_string(running) + " agent run" +
+                              (running == 1 ? " is" : "s are") +
+                              " in progress. Try again after a run finishes.";
+                        result = nlohmann::json{{"code", "memory_low"}, {"message", err}};
+                        return false;
+                    }
                     err = waitForOwner
                               ? "Compaction not started: this conversation's agent is busy. "
                                 "Let its current run finish or stop it before compacting."
@@ -1090,6 +1187,10 @@ bool sendControlRequest(const std::string& transport, const std::string& endpoin
 // while this rose was killed for memory, which the turn's error then says.
 long long cgroupOomKills() {
 #ifdef __linux__
+    // CHUDWARE_CGROUP_ROOT names the cgroup directory itself, as for the resource governor.
+    std::vector<std::string> dirs;
+    if (const char* root = std::getenv("CHUDWARE_CGROUP_ROOT"); root && *root)
+        dirs.emplace_back(root);
     std::string relative = "/";
     if (std::FILE* f = std::fopen("/proc/self/cgroup", "r")) {
         char line[4096];
@@ -1103,7 +1204,8 @@ long long cgroupOomKills() {
         std::fclose(f);
     }
     if (relative.empty() || relative.find("..") != std::string::npos) relative = "/";
-    for (const std::string& dir : {"/sys/fs/cgroup" + relative, std::string("/sys/fs/cgroup")}) {
+    if (dirs.empty()) dirs = {"/sys/fs/cgroup" + relative, std::string("/sys/fs/cgroup")};
+    for (const std::string& dir : dirs) {
         std::FILE* f = std::fopen((dir + "/memory.events").c_str(), "r");
         if (!f) continue;
         char key[64];
@@ -1116,6 +1218,36 @@ long long cgroupOomKills() {
     }
 #endif
     return -1;
+}
+
+// A turn that failed while the kernel OOM-killed something in this cgroup (its OMP
+// runtime, a solver, a sibling) reported only the symptom, e.g. "daemon connection
+// closed". Say what happened; the worker's own reason is kept after it.
+void noteOutOfMemory(nlohmann::json& result, long long kills) {
+    if (kills <= 0 || !result.is_object()) return;
+    log().line("worker_bridge: the system's OOM killer ran during an agent turn (%lld kill%s)",
+               kills, kills == 1 ? "" : "s");
+    const auto flag = [](const nlohmann::json& object, const char* key, bool value) {
+        const auto it = object.find(key);
+        return it != object.end() && it->is_boolean() && it->get<bool>() == value;
+    };
+    const auto turn = result.find("turn");
+    const bool turnFailed = turn != result.end() && turn->is_object() &&
+                            flag(*turn, "success", false) && !flag(*turn, "cancelled", true);
+    if (!flag(result, "ok", false) && !turnFailed) return;
+    const std::string text = "Part of the agent was stopped because the machine ran out of "
+                             "memory (too many agents or solves at once). Send \"continue\" "
+                             "to resume.";
+    const auto annotate = [&](nlohmann::json& failed) {
+        std::string reason = text;
+        const auto it = failed.find("reason");
+        if (it != failed.end() && it->is_string() && !it->get_ref<const std::string&>().empty())
+            reason += " (" + it->get<std::string>() + ")";
+        failed["reason"] = reason;
+        failed["out_of_memory"] = true;
+    };
+    annotate(result);
+    if (turnFailed) annotate(*turn);
 }
 }  // namespace
 
@@ -2540,7 +2672,10 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
         const bool childDead =
             attemptErr == "write failed" || attemptErr == "closed waiting for response";
         const bool methodError = result.is_object() && result.contains("code");
-        if (ok) return true;
+        if (ok) {
+            if (oomKillsBefore >= 0) noteOutOfMemory(result, cgroupOomKills() - oomKillsBefore);
+            return true;
+        }
 
         if (methodError || !childDead) {
             err = std::move(attemptErr);
@@ -2565,11 +2700,12 @@ bool WorkerBridge::call(const std::string& method, const json& params, json& res
             result = json{{"code", outOfMemory ? "worker_out_of_memory" : "worker_lost_mid_turn"},
                           {"message",
                            outOfMemory
-                               ? "The agent worker was killed by the system for running out "
-                                 "of memory mid-turn, most likely by a mesh or solve too large "
-                                 "for this machine. The turn was not restarted. Send "
-                                 "\"continue\" to resume the conversation, and use a coarser "
-                                 "mesh (a larger element size)."
+                               ? "The agent's worker was stopped because the machine ran out "
+                                 "of memory (too many agents or solves at once, or a mesh or "
+                                 "solve too large for this machine). The turn was not "
+                                 "restarted. Send \"continue\" to resume the conversation; "
+                                 "run fewer agents at once or use a coarser mesh (a larger "
+                                 "element size)."
                                : "The agent worker stopped mid-turn; the turn was not "
                                  "restarted. Send \"continue\" to resume the conversation."}};
             return false;

@@ -102,6 +102,18 @@ also honored while a turn or maintenance request waits for a worker or a
 session transfer, including the interval before the worker registers the run.
 It prevents that request from starting without cancelling unrelated work.
 
+Each worker also stops its own idle runtimes (`OmpSessionHost.reap_idle_sessions`, on a
+`omp-idle-reaper` thread): a conversation with no turn, run or control call for
+`CHUDWARE_OMP_IDLE_SECONDS` (default 600, `0` disables) whose runtime attests through
+`get_state` and the SDK's pending tables that it is settled, with no queued messages,
+async work, dictation or pending calls, is stopped through the same flush-and-stop path
+as release. Its next turn resumes the persisted file (`omp_session_file`, or the cell's
+session link). A turn racing the stop waits for it to finish rather than failing
+`session is closing`; a failed stop keeps the closing tombstone. After a stop and after
+every `agent_admin_turn`, the worker collects garbage and trims the C heap
+(`services/agent/worker_memory.py`). Readers of AICM meshes import
+`services.sim.aicm_read`, not `services.sim.tessellate`, so they never load OpenCASCADE.
+
 Cell gateways broadcast an actor's agent events to its gateway connections, never to
 its sandboxed workers' connections: those are request/response clients that read only
 while awaiting a reply, so a streamed turn would fill one until hostd's write timeout

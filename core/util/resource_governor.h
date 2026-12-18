@@ -153,6 +153,13 @@ bool low_memory_now();
 // A fractional quota can use a final partial worker. Always >= 1.
 unsigned available_cpus();
 
+// What can still be committed before the binding memory limit: the measured cgroup
+// limit (memory.max/memory.high) minus the anon + shmem charged to it (page cache is
+// reclaimable and does not count), else the host's available memory. UINT64_MAX when
+// unknowable. Independent of the governor switch: callers use it to admit whole
+// processes, not studies.
+uint64_t uncommitted_bytes();
+
 // Solver thread budget: CHUDWARE_SIM_THREADS if set, else CHUDWARE_CPU_FRAC of
 // available CPUs (default 0.75), always >= 1. Does NOT apply memory pressure —
 // prefer plan_for() when the op has a known byte estimate.

@@ -2468,11 +2468,11 @@ add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
   add_executable(test_hostd_worker_bridge_win
-    tests/test_hostd_worker_bridge_win.cpp util/platform_paths.cpp)
+    tests/test_hostd_worker_bridge_win.cpp util/platform_paths.cpp util/resource_governor.cpp)
   target_include_directories(test_hostd_worker_bridge_win PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(test_hostd_worker_bridge_win PRIVATE
     CHUDWARE_DEVELOPER_BUILD=1 _WIN32_WINNT=0x0A00)
-  target_link_libraries(test_hostd_worker_bridge_win PRIVATE nlohmann_json::nlohmann_json advapi32)
+  target_link_libraries(test_hostd_worker_bridge_win PRIVATE nlohmann_json::nlohmann_json advapi32 psapi)
   set_target_properties(test_hostd_worker_bridge_win PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME hostd_worker_bridge_windows COMMAND test_hostd_worker_bridge_win)

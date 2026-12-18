@@ -754,6 +754,17 @@ unsigned available_cpus() {
     return hw;
 }
 
+uint64_t uncommitted_bytes() {
+    const CgroupMem cg = cgroup_mem();
+    if (cg.capped() && cg.measured) {
+        const uint64_t claimable = cg.claimable();
+        const uint64_t own = process_anon_rss_bytes();
+        return claimable > own ? claimable - own : 0;
+    }
+    const HostMem m = host_mem();
+    return m.avail ? m.avail : UINT64_MAX;
+}
+
 int solver_threads() {
     return cpu_allotment();
 }

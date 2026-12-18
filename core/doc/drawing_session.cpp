@@ -162,6 +162,10 @@ struct DrawingSession {
     std::string source_state = "live";
     bool source_missing = false;
     bool owns_source = false;
+    // Restored with its source part and not used by any client since: closing the part
+    // closes it too (reopening the part restores it again).
+    bool restored_with_source = false;
+    bool client_used = false;
     json cached_views;
     // Compiled source bodies keyed by the source revision. A drawing_get, an arrange or a
     // title-block edit re-uses them, so only a source edit pays for them again.
@@ -3382,12 +3386,30 @@ std::map<std::string, std::string> drawings_for_source(
 // doc_close calls this only AFTER dropping both its registry and per-doc locks.
 // The drawing lock must never be nested under either: drawing_get takes it before
 // doc_live_source acquires those locks, and the opposite order would deadlock.
+void drawing_note_client_use(const std::string& doc_id) {
+    DrawingLock lk;
+    const auto it = g_drawings.find(doc_id);
+    if (it != g_drawings.end()) it->second.client_used = true;
+}
+
 void drawings_source_closed(const std::string& source_doc_id, const json& source_doc,
                             const json& source_env, long source_revision) {
     DrawingLock lk;
-    for (auto& [id, s] : g_drawings) {
-        if (s.source_ref_id != source_doc_id) continue;
+    for (auto it = g_drawings.begin(); it != g_drawings.end();) {
+        auto& [id, s] = *it;
+        if (s.source_ref_id != source_doc_id) {
+            ++it;
+            continue;
+        }
         doc_dep_unregister(id, "drawing");
+        // Restored with the part and never opened by a client: it closes with the part.
+        // Kept, each open/close of a part with embedded drawings left one more session
+        // holding a frozen copy of the part tree and freshly projected views (hostd grew
+        // ~14 MB per cycle of 25 parts). Reopening the part restores it again.
+        if (s.restored_with_source && !s.client_used) {
+            it = g_drawings.erase(it);
+            continue;
+        }
         s.source_doc = source_doc;
         s.source_env = source_env;
         s.source_revision = source_revision;
@@ -3406,11 +3428,13 @@ void drawings_source_closed(const std::string& source_doc_id, const json& source
         s.source_state = "closed";
         s.source_missing = true;
         ++s.revision;
+        ++it;
     }
 }
 
 
-json register_restored_drawing(const json& drawing_doc, const std::string& source_doc_id) {
+json register_restored_drawing(const json& drawing_doc, const std::string& source_doc_id,
+                               bool with_source) {
     DrawingLock lk;
     if (!drawing_doc.is_object() ||
         drawing_doc.value("schema", std::string()) != kSchemaDrawing)
@@ -3457,6 +3481,7 @@ json register_restored_drawing(const json& drawing_doc, const std::string& sourc
     }
     s.saved_revision = s.revision;
     s.saved_source_revision = s.source_revision;
+    s.restored_with_source = with_source;
     json response = {{"doc_id", doc_id},
                      {"name", s.doc.value("name", std::string("Drawing"))},
                      {"source_doc_id", source_doc_id}};

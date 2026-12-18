@@ -1370,6 +1370,15 @@ static int chudware_call_inner(const char* method, const char* params_json, char
     } catch (const std::exception& e) {
         return emit_error(std::string("invalid params JSON: ") + e.what(), out_json);
     }
+    // A call that names a drawing holds it open: it then outlives its source part's close
+    // (drawings_source_closed), while one only restored with the part closes with it.
+    if (m != "drawing_close")
+        for (const char* key : {"doc_id", "drawing_id"}) {
+            const auto id = params.find(key);
+            if (id != params.end() && id->is_string() &&
+                id->get_ref<const std::string&>().rfind("dwg-", 0) == 0)
+                chudware::doc::drawing_note_client_use(id->get<std::string>());
+        }
 
     // Host-version-robust aliases: accept the host's in-app assist RPC names (agent_ask_v2 /
     // agent_pm_assist_v1) directly. The host normally pre-translates these in worker_client,
