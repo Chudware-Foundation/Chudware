@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <string>
 
@@ -70,20 +71,33 @@ public:
     }
     bool protect(HANDLE handle) const {
         PSID owner = nullptr;
+        PACL current = nullptr;
         PSECURITY_DESCRIPTOR existing = nullptr;
-        if (!valid() || GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
-                                       &owner, nullptr, nullptr, nullptr, &existing) != ERROR_SUCCESS)
+        if (!valid() || GetSecurityInfo(handle, SE_FILE_OBJECT,
+                                       OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                       &owner, nullptr, &current, nullptr, &existing) != ERROR_SUCCESS)
             return false;
+        PACL acl = nullptr;
+        BOOL present = FALSE, defaulted = FALSE;
+        if (!GetSecurityDescriptorDacl(descriptor_, &present, &acl, &defaulted) || !present) {
+            LocalFree(existing);
+            return false;
+        }
         const bool ours = owner && EqualSid(owner, userSid());
         // An administrator's other programs, the GUI included, create files owned by the
         // Administrators group. Take those over; any other owner is refused.
         const bool adopt = !ours && owner && defaultOwner(owner);
+        // Writing a directory's DACL makes Windows re-apply inheritance to everything under
+        // it. %APPDATA%\Chudware holds the helper tools (about 70,000 files), so rewriting an
+        // unchanged DACL on every lock claim held a later start for 30 seconds. Write only
+        // what differs.
+        SECURITY_DESCRIPTOR_CONTROL control = 0;
+        DWORD revision = 0;
+        const bool already = ours && GetSecurityDescriptorControl(existing, &control, &revision) &&
+                             (control & SE_DACL_PROTECTED) && sameAces(current, acl);
         LocalFree(existing);
+        if (already) return true;
         if (!ours && !adopt) return false;
-        PACL acl = nullptr;
-        BOOL present = FALSE, defaulted = FALSE;
-        if (!GetSecurityDescriptorDacl(descriptor_, &present, &acl, &defaulted) || !present)
-            return false;
         return SetSecurityInfo(handle, SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION |
                 (adopt ? OWNER_SECURITY_INFORMATION : 0),
@@ -91,6 +105,18 @@ public:
     }
     SECURITY_ATTRIBUTES attributes{};
 private:
+    static bool sameAces(PACL a, PACL b) {
+        if (!a || !b || a->AceCount != b->AceCount) return false;
+        for (WORD i = 0; i < a->AceCount; ++i) {
+            void* x = nullptr;
+            void* y = nullptr;
+            if (!GetAce(a, i, &x) || !GetAce(b, i, &y)) return false;
+            const WORD size = static_cast<ACE_HEADER*>(x)->AceSize;
+            if (size != static_cast<ACE_HEADER*>(y)->AceSize || std::memcmp(x, y, size) != 0)
+                return false;
+        }
+        return true;
+    }
     // The owner Windows gives to what this process creates: Administrators when elevated.
     static bool defaultOwner(PSID owner) {
         HANDLE token = nullptr;
