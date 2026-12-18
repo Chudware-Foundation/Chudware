@@ -1023,3 +1023,26 @@ TEST_CASE("a fused cable keeps its volume through STEP export and the saved geom
     }
     fs::remove(out);
 }
+
+TEST_CASE("DXF import: counts taken from the file never index past what the file holds") {
+    auto read = [](const std::string& entities) {
+        const fs::path in = tmp("hostile.dxf");
+        std::ofstream(in, std::ios::binary)
+            << "0\nSECTION\n2\nENTITIES\n" << entities << "0\nENDSEC\n0\nEOF\n";
+        try {
+            chudware::doc::import_bodies(in.string(), "dxf");
+        } catch (const std::exception&) {
+            // nothing usable in the file: a refusal is the right answer
+        }
+        fs::remove(in);
+    };
+    // A spline with four X values, no Y values and a matching knot count.
+    std::string spline = "0\nSPLINE\n8\n0\n71\n3\n";
+    for (int i = 0; i < 4; ++i) spline += "10\n" + std::to_string(i) + "\n";
+    for (int i = 0; i < 8; ++i) spline += std::string("40\n") + (i < 4 ? "0" : "1") + "\n";
+    read(spline);
+    // A polygon mesh whose M x N wraps to zero in 64 bits, and in 32 bits, with one vertex.
+    for (const char* mn : {"71\n8589934592\n72\n2147483648\n", "71\n65536\n72\n65536\n"})
+        read(std::string("0\nPOLYLINE\n8\n0\n66\n1\n70\n16\n") + mn +
+             "0\nVERTEX\n8\n0\n10\n0\n20\n0\n30\n0\n70\n64\n0\nSEQEND\n");
+}

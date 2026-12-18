@@ -937,7 +937,7 @@ TopoDS_Edge spline_edge(const Entity& e) {
     std::vector<double> knots_flat = get_all_d(e, 40);
     std::vector<double> weights = get_all_d(e, 41);
     const std::size_t n = xs.size();
-    if (n < 2 || degree < 1 ||
+    if (n < 2 || degree < 1 || ys.size() != n ||
         knots_flat.size() != n + static_cast<std::size_t>(degree) + 1)
         return TopoDS_Edge();
 
@@ -1232,7 +1232,9 @@ void polyline_old_style(const std::vector<dxf::Entity>& entities, std::size_t& i
     }
     if (flags & 16) {
         const long m = dxf::get_i(head, 71, 0), n = dxf::get_i(head, 72, 0);
-        if (m < 2 || n < 2 || verts.size() < static_cast<std::size_t>(m * n)) return;
+        // Divide rather than multiply: m * n from a file can wrap past the check.
+        if (m < 2 || n < 2 || static_cast<std::size_t>(m) > verts.size() / static_cast<std::size_t>(n))
+            return;
         const bool close_m = (flags & 1) != 0, close_n = (flags & 32) != 0;
         auto at = [&](long r, long c) { return vertex_point(*verts[(r % m) * n + (c % n)]); };
         for (long r = 0; r < (close_m ? m : m - 1); ++r)

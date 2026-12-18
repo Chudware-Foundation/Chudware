@@ -170,6 +170,30 @@ void Server::cacheRefreshThunk(const char* docId, const char* responseJson, void
     }
 }
 
+// True when a request line nests arrays/objects deeper than any real request does. The
+// parser copes with any depth, but copying and serializing the result recurse per level, so
+// a few megabytes of "[[[[..." from any client would overflow the stack and take the
+// daemon, and every other client's session, down with it.
+static bool nestedTooDeep(const std::string& line) {
+    constexpr int kMaxDepth = 256;
+    int depth = 0;
+    bool inString = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (inString) {
+            if (ch == '\\') ++i;
+            else if (ch == '"') inString = false;
+        } else if (ch == '"') {
+            inString = true;
+        } else if (ch == '[' || ch == '{') {
+            if (++depth > kMaxDepth) return true;
+        } else if (ch == ']' || ch == '}') {
+            --depth;
+        }
+    }
+    return false;
+}
+
 static long selfPid() {
 #ifdef _WIN32
     return (long)_getpid();
@@ -1203,7 +1227,8 @@ void Server::acceptClient(chudware_ipc::IpcConn conn, bool gateway, const std::s
     if (cell_ && gateway && cellAdmissionClosed_) {
         lock.unlock();
         if (firstLine.empty() && !conn.readLine(firstLine, 1000)) return;
-        const json request = json::parse(firstLine, nullptr, false);
+        const json request = nestedTooDeep(firstLine) ? json(json::value_t::discarded)
+                                                      : json::parse(firstLine, nullptr, false);
         const bool control = request.is_object() && request.contains("method") &&
             request["method"] == "hello" && request.contains("params") &&
             request["params"].is_object() && request["params"].contains("client") &&
@@ -1472,7 +1497,8 @@ void Server::clientLoop(std::shared_ptr<ClientConn> c, std::string firstLine) {
                 log().line("client #%d: dropped abandoned queued request", c->id);
                 break;
             }
-            json msg = json::parse(line, nullptr, false);
+            json msg = nestedTooDeep(line) ? json(json::value_t::discarded)
+                                           : json::parse(line, nullptr, false);
             if (msg.is_discarded()) continue;
             // The envelope is client-supplied too: msg.value("id", -1) throws on a string id
             // exactly like a bad param does, and we need the id to answer with an error at all.
