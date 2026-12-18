@@ -1554,6 +1554,13 @@ void AppState::adoptDrawingTab(const std::string& drawingDocId, const std::strin
     t.drawingDoc = nlohmann::json::object();
     t.drawNeedFit = true;
     docTabs.push_back(std::move(t));
+    // Naming the drawing to the engine holds it open for this tab: a drawing restored with its
+    // part and held by no client closes when the part closes. The sheet list is cheap (no
+    // projection).
+    rpc.call("drawing_list_sheets", {{"doc_id", drawingDocId}},
+             [this, drawingDocId](const core::RpcResult& r) {
+                 if (!r.ok) addLog("[draw] could not hold drawing " + drawingDocId + ": " + r.err);
+             });
     // Do NOT switch activeTab — the reopened part should remain the active tab; the restored
     // drawing tabs sit alongside it for the user to click into.
     addLog("[draw] restored drawing tab '" + title + "' (" + drawingDocId + ") from " +

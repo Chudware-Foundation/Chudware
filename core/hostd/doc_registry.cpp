@@ -107,6 +107,7 @@ bool DocRegistry::isReadOnlyMethod(const std::string& m) {
         "doc_face_edges", "doc_face_points", "doc_face_wires", "doc_formats", "doc_list_ops",
         "doc_mesh_ref_list", "doc_mesh_ref_mesh",
         "doc_render_contact_sheet", "doc_render_diff", "doc_render_png", "doc_render_view",
+        "doc_set_render_explode",
         "asm_bom_components",
         "asm_world_bodies", "asm_source_status", "config_list", "sim_study_list", "weld_cut_list",
         "sketch_health", "sketch3d_health", "sketch_probe",

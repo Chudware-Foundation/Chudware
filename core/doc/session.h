@@ -211,6 +211,13 @@ nlohmann::json doc_asm_source_status(const std::string& doc_id);
 nlohmann::json doc_eval_assembly_dof(const std::string& doc_id, const nlohmann::json& params);
 // Toggle the exploded-view state and re-tessellate (no revision bump — view-only).
 nlohmann::json doc_set_explode_state(const std::string& doc_id, bool active, double factor);
+// doc_set_render_explode: while on, the agent renders of this assembly (doc_render_png,
+// doc_render_view, doc_render_contact_sheet, doc_view_metrics) show the full explode view
+// (authored steps, else the automatic plan) on top of the solved poses. View-only: no
+// revision bump, the app's explode toggle is untouched. Returns {ok, render_explode,
+// automatic, components:[{component, vector:[3]}]} for every component that moves. Without
+// `on` it only reports, so a reader of the vectors cannot switch off another caller's render.
+nlohmann::json doc_set_render_explode(const std::string& doc_id, std::optional<bool> on);
 // Set this document's DISPLAY tessellation tier ("draft"|"standard"|"fine") and
 // re-tessellate (no revision bump — view-only, like doc_set_explode_state). Drops the
 // document's compile + per-body mesh caches so every body re-meshes at the new

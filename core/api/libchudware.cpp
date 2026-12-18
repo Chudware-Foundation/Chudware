@@ -39,6 +39,7 @@
 #include <regex>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -260,31 +261,39 @@ void prof_env_init_once() {
     });
 }
 
-// Flatten a JSON numeric array — accepts nested ([[x,y,z],...]) OR already-flat
-// ([x,y,z,...]) — into a flat double vector. Used by the overlay/map handlers.
-std::vector<double> flat_doubles(const json& j) {
-    std::vector<double> v;
-    if (!j.is_array()) return v;
-    for (const auto& x : j) {
-        if (x.is_array()) {
-            for (const auto& c : x) v.push_back(c.get<double>());
-        } else {
-            v.push_back(x.get<double>());
-        }
-    }
-    return v;
+// value() and a conditional ending in json::object() both copy a present
+// value, including the entire mesh for inline studies. Borrow it for this RPC.
+// The numeric readers below accept a missing/non-array field as an empty vector.
+const json& field_or_empty(const json& obj, const char* key) {
+    static const json empty = json::object();
+    const auto it = obj.find(key);
+    return it == obj.end() ? empty : *it;
 }
 
-// Flatten a JSON int array (flat or nested) to a vector<int> — the tet-connectivity
-// shape the boundary-surface overlay needs (mirrors flat_doubles for ints).
-std::vector<int> flat_ints(const json& j) {
-    std::vector<int> v;
-    if (!j.is_array()) return v;
+// Arrays can be flat or nested. A preview of the first vibration mode needs
+// only one node field, even when the solver has returned many modes.
+template <typename T>
+std::vector<T> flat_values(const json& j, size_t limit = std::numeric_limits<size_t>::max()) {
+    std::vector<T> v;
+    if (!j.is_array() || !limit) return v;
+    size_t count = j.size();
+    if (!j.empty() && j.front().is_array()) {
+        count = 0;
+        for (const auto& row : j) {
+            count += std::min(limit - count, row.is_array() ? row.size() : size_t{1});
+            if (count == limit) break;
+        }
+    }
+    v.reserve(std::min(count, limit));
     for (const auto& x : j) {
         if (x.is_array()) {
-            for (const auto& c : x) v.push_back(c.get<int>());
+            for (const auto& c : x) {
+                v.push_back(c.get<T>());
+                if (v.size() == limit) return v;
+            }
         } else {
-            v.push_back(x.get<int>());
+            v.push_back(x.get<T>());
+            if (v.size() == limit) break;
         }
     }
     return v;
@@ -306,7 +315,7 @@ std::string to_hex(const std::vector<uint8_t>& b) {
 // is written verbatim; otherwise the bytes go through aicm_handoff, whose shm object or
 // temp-file fallback is scoped by this process id. Empty on hard failure — never a
 // second, unscoped temp file.
-std::string publish_or_write_aicm(const json& params, const std::vector<uint8_t>& aicm) {
+std::string publish_or_write_aicm(const json& params, const ::aicm::CowVec<uint8_t>& aicm) {
     if (params.contains("aicm_out") && params["aicm_out"].is_string()) {
         std::filesystem::path target = params["aicm_out"].get<std::string>();
         std::ofstream f(target, std::ios::binary | std::ios::trunc);
@@ -320,7 +329,8 @@ std::string publish_or_write_aicm(const json& params, const std::vector<uint8_t>
     static std::atomic<unsigned long long> seq{0};
     unsigned long long n = seq.fetch_add(1);
     const std::string key = "compile_" + std::to_string(n);
-    const std::string uri = chudware::aicm_handoff::publish(key, aicm);
+    const std::string uri = chudware::aicm_handoff::publish_shared(
+        key, aicm.shared(), chudware::governor::budget_bytes() / 8);
     if (uri.empty()) return uri;
     // The caller maps the URI after this reply, so the mesh cannot be released here. Nothing
     // else ever releases these keys (they belong to no document): keep only the recent ones.
@@ -1360,6 +1370,15 @@ static int chudware_call_inner(const char* method, const char* params_json, char
     } catch (const std::exception& e) {
         return emit_error(std::string("invalid params JSON: ") + e.what(), out_json);
     }
+    // A call that names a drawing holds it open: it then outlives its source part's close
+    // (drawings_source_closed), while one only restored with the part closes with it.
+    if (m != "drawing_close")
+        for (const char* key : {"doc_id", "drawing_id"}) {
+            const auto id = params.find(key);
+            if (id != params.end() && id->is_string() &&
+                id->get_ref<const std::string&>().rfind("dwg-", 0) == 0)
+                chudware::doc::drawing_note_client_use(id->get<std::string>());
+        }
 
     // Host-version-robust aliases: accept the host's in-app assist RPC names (agent_ask_v2 /
     // agent_pm_assist_v1) directly. The host normally pre-translates these in worker_client,
@@ -2100,7 +2119,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             return emit(chudware::sim::topology_capabilities(), out_json, 0);
         }
         if (m == "sim_run_topology") {
-            const json& study = params.contains("study") ? params["study"] : json::object();
+            const json& study = field_or_empty(params, "study");
             return emit(chudware::sim::fea_run_topology(study), out_json, 0);
         }
     if (m == "sim_mesh") {
@@ -2169,7 +2188,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // solver_notes} plus mesh_quality, reactions and provenance, and — when the
             // study carries an absolute "vtu_path" — a VTK UnstructuredGrid written
             // there and echoed back as "vtu_path". (overlay/npz are display-only.)
-            const json& study = params.contains("study") ? params["study"] : json::object();
+            const json& study = field_or_empty(params, "study");
             json res = chudware::sim::fea_run_static(study);
             // P55b: when the study carries a STEP path, ALSO package a display overlay
             // (best-effort — mirrors the Python worker _static_overlay_path; an overlay
@@ -2182,29 +2201,23 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     // A STEP-backed solve always meshes the STEP with the active options;
                     // caller-supplied inline points/tets are intentionally ignored by
                     // resolve_mesh. Recover that exact cached mesh for the overlay too.
-                    std::vector<double> vol;
-                    std::vector<int> tets;
-                    int npe = 4;
                     const auto options = chudware::sim::mesh_options_from_study(study);
-          auto mo = chudware::sim::mesh_step_cached(step_path, options);
-                    if (mo->ok) {
-                        vol = mo->points;
-                        tets = mo->tets;
-                        npe = mo->nodes_per_elem;
-                    }
-                    std::vector<double> vm = flat_doubles(res.value("von_mises", json::array()));
-                    std::vector<double> dm = flat_doubles(res.value("disp_magnitude", json::array()));
-                    std::vector<double> dv = flat_doubles(res.value("displacement", json::array()));
-                    std::vector<double> p1 = flat_doubles(res.value("principal1", json::array()));
-                    std::vector<double> p3 = flat_doubles(res.value("principal3", json::array()));
-                    std::vector<double> ms = flat_doubles(res.value("max_shear", json::array()));
+                    const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
+                    if (!mesh->ok) return emit(std::move(res), out_json, 0);
+                    std::vector<double> vm = flat_values<double>(field_or_empty(res, "von_mises"));
+                    std::vector<double> dm = flat_values<double>(field_or_empty(res, "disp_magnitude"));
+                    std::vector<double> dv = flat_values<double>(field_or_empty(res, "displacement"));
+                    std::vector<double> p1 = flat_values<double>(field_or_empty(res, "principal1"));
+                    std::vector<double> p3 = flat_values<double>(field_or_empty(res, "principal3"));
+                    std::vector<double> ms = flat_values<double>(field_or_empty(res, "max_shear"));
                     double yield_mpa = 250.0;
                     if (study.contains("material") && study["material"].is_object())
                         yield_mpa = study["material"].value("yield_mpa", 250.0);
-                    json summary = res.contains("summary") ? res["summary"] : json::object();
+                    const json& summary = field_or_empty(res, "summary");
                     std::string ov =
-                        chudware::sim::static_overlay(step_path, vol, tets, npe, vm, dm, dv,
-                                                   p1, p3, ms, yield_mpa, summary);
+                        chudware::sim::static_overlay(step_path, mesh->points, mesh->tets,
+                                                     mesh->nodes_per_elem, vm, dm, dv,
+                                                     p1, p3, ms, yield_mpa, summary);
                     if (!ov.empty()) res["overlay_aicm"] = ov;
                 }
             }
@@ -2219,7 +2232,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // eta_target_met, passes_run, stop_reason} and, unlike sim_run_static, an
             // "overlay_aicm" already built on the FINAL refined mesh. An optional
             // study "vtu_path" is written from the FINAL pass only.
-            const json& study = params.contains("study") ? params["study"] : json::object();
+            const json& study = field_or_empty(params, "study");
             return emit(chudware::sim::fea_run_adaptive(study), out_json, 0);
         }
         if (m == "sim_run_fatigue") {
@@ -2227,7 +2240,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // the static stress field; reads study["fatigue"] for the method/load
             // case + strength overrides. The overlay (when a STEP path is present) is
             // packaged inside fea_run_fatigue and returned as "overlay_aicm".
-            const json& study = params.contains("study") ? params["study"] : json::object();
+            const json& study = field_or_empty(params, "study");
             json res = chudware::sim::fea_run_fatigue(study);
             return emit(std::move(res), out_json, 0);
         }
@@ -2239,7 +2252,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // temperature, n_nodes, n_dof, n_elems, summary:{max_temp_c,min_temp_c},
             // flux_summary, solver_notes} plus mesh_quality/provenance, and an optional
             // study "vtu_path" carrying the final temperature field.
-            const json& study = params.contains("study") ? params["study"] : json::object();
+            const json& study = field_or_empty(params, "study");
             json res = chudware::sim::fea_run_thermal(study);
             return emit(std::move(res), out_json, 0);
         }
@@ -2248,7 +2261,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // {"study": {...}, "n_modes": <int, default 6>}. Returns {ok, freqs_hz,
             // mode_shapes, n_modes, n_nodes, n_dof} plus mesh_quality/provenance, and an
             // optional study "vtu_path" with one 3-vector field per mode.
-            const json& study = params.contains("study") ? params["study"] : json::object();
+            const json& study = field_or_empty(params, "study");
             int n_modes = params.value("n_modes", 6);
             json res = chudware::sim::fea_run_modal(study, n_modes);
             // P55b: when the study carries a STEP path, ALSO package a display overlay
@@ -2264,33 +2277,24 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                     !res["freqs_hz"].empty()) {
                     // fea_run_modal defaults STEP studies to tet10. Recover the same
                     // content/options-keyed mesh rather than reinterpreting it as tet4.
-                    std::vector<double> vol;
-                    std::vector<int> tets;
-                    int npe = 4;
                     auto options = chudware::sim::mesh_options_from_study(study);
                     options.order = study.value("mesh_order", 2);
-          auto mo = chudware::sim::mesh_step_cached(step_path, options);
-                    if (mo->ok) {
-                        vol = mo->points;
-                        tets = mo->tets;
-                        npe = mo->nodes_per_elem;
-                    }
+                    const auto mesh = chudware::sim::mesh_step_cached(step_path, options);
+                    if (!mesh->ok) return emit(std::move(res), out_json, 0);
 
                     // mode_shapes is serialized as one flat [mode][node][xyz] array.
                     // Extract exactly the first mode; indexing the JSON array first
                     // produces a scalar and silently yielded an empty overlay.
                     const int n_nodes = res.value("n_nodes", 0);
-                    const std::vector<double> modes = flat_doubles(res["mode_shapes"]);
                     const size_t mode_size =
                         n_nodes > 0 ? static_cast<size_t>(n_nodes) * 3u : 0u;
+                    const auto mode0 = flat_values<double>(res["mode_shapes"], mode_size);
                     const double freq = res["freqs_hz"][0].get<double>();
-                    if (mode_size > 0 && modes.size() >= mode_size &&
-                        std::isfinite(freq) &&
-                        std::all_of(modes.begin(), modes.begin() + mode_size,
+                    if (mode_size > 0 && mode0.size() == mode_size && std::isfinite(freq) &&
+                        std::all_of(mode0.begin(), mode0.end(),
                                     [](double value) { return std::isfinite(value); })) {
-                        std::vector<double> mode0(modes.begin(), modes.begin() + mode_size);
                         std::string ov = chudware::sim::modal_overlay(
-                            step_path, vol, tets, npe, mode0, freq);
+                            step_path, mesh->points, mesh->tets, mesh->nodes_per_elem, mode0, freq);
                         if (!ov.empty()) res["overlay_aicm"] = ov;
                     }
                 }
@@ -2315,7 +2319,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 {"error", "fea_buckling: max_load_factor must be numeric"},
                                 {"reason", "fea_buckling: max_load_factor must be numeric"}},
                             out_json, 0);
-            const json& study = params.contains("study") ? params["study"] : json::object();
+            const json& study = field_or_empty(params, "study");
             return emit(chudware::sim::fea_run_buckling(
                             study, params.value("n_modes", 4),
                             params.value("max_load_factor", 1e4)), out_json, 0);
@@ -2326,7 +2330,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // against engine.doc.tessellate.scalar_chunk.
             uint32_t body_id = params.value("body_id", 1u);
             std::string name = params.value("name", std::string());
-            std::vector<double> vals_d = flat_doubles(params.value("values", json::array()));
+            std::vector<double> vals_d = flat_values<double>(field_or_empty(params, "values"));
             std::vector<float> vals(vals_d.begin(), vals_d.end());
             float vmin = static_cast<float>(params.value("vmin", 0.0));
             float vmax = static_cast<float>(params.value("vmax", 0.0));
@@ -2338,7 +2342,7 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // scale_hint, vectors) — byte-compares against tessellate.disp_chunk.
             uint32_t body_id = params.value("body_id", 1u);
             float scale_hint = static_cast<float>(params.value("scale_hint", 1.0));
-            std::vector<double> vec_d = flat_doubles(params.value("vectors", json::array()));
+            std::vector<double> vec_d = flat_values<double>(field_or_empty(params, "vectors"));
             std::vector<float> vec(vec_d.begin(), vec_d.end());
             std::vector<uint8_t> bytes = aicm::disp_chunk(body_id, scale_hint, vec);
             return emit(json{{"hex", to_hex(bytes)}}, out_json, 0);
@@ -2348,16 +2352,16 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // DIAGNOSTIC (map value-parity): nearest-volume-node mapping. Accepts
             // {surf:[[x,y,z]...], vol:[[x,y,z]...], values:[...]| [[...]...], dim?}.
             // dim is inferred from values shape when omitted (3 if nested triples, else 1).
-            std::vector<double> surf = flat_doubles(params.value("surf", json::array()));
-            std::vector<double> vol = flat_doubles(params.value("vol", json::array()));
-            const json& vj = params.value("values", json::array());
+            std::vector<double> surf = flat_values<double>(field_or_empty(params, "surf"));
+            std::vector<double> vol = flat_values<double>(field_or_empty(params, "vol"));
+            const json& vj = field_or_empty(params, "values");
             int dim = 1;
             if (params.contains("dim") && params["dim"].is_number()) {
                 dim = params["dim"].get<int>();
             } else if (vj.is_array() && !vj.empty() && vj[0].is_array()) {
                 dim = static_cast<int>(vj[0].size());
             }
-            std::vector<double> values = flat_doubles(vj);
+            std::vector<double> values = flat_values<double>(vj);
             std::vector<double> mapped = chudware::sim::map_to_surface(surf, vol, values, dim);
             return emit(json{{"mapped", mapped}, {"dim", dim}}, out_json, 0);
         }
@@ -2366,17 +2370,17 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // {step_path, points[n*3], von_mises[n], disp_magnitude[n],
             //  displacement[n*3], yield_mpa?, summary?} -> {overlay_aicm}.
             const std::string step_path = params.value("step_path", std::string());
-            std::vector<double> pts = flat_doubles(params.value("points", json::array()));
-            std::vector<int> tets = flat_ints(params.value("tets", json::array()));
+            std::vector<double> pts = flat_values<double>(field_or_empty(params, "points"));
+            std::vector<int> tets = flat_values<int>(field_or_empty(params, "tets"));
             int npe = params.value("nodes_per_elem", 4);
-            std::vector<double> vm = flat_doubles(params.value("von_mises", json::array()));
-            std::vector<double> dm = flat_doubles(params.value("disp_magnitude", json::array()));
-            std::vector<double> dv = flat_doubles(params.value("displacement", json::array()));
-            std::vector<double> p1 = flat_doubles(params.value("principal1", json::array()));
-            std::vector<double> p3 = flat_doubles(params.value("principal3", json::array()));
-            std::vector<double> ms = flat_doubles(params.value("max_shear", json::array()));
+            std::vector<double> vm = flat_values<double>(field_or_empty(params, "von_mises"));
+            std::vector<double> dm = flat_values<double>(field_or_empty(params, "disp_magnitude"));
+            std::vector<double> dv = flat_values<double>(field_or_empty(params, "displacement"));
+            std::vector<double> p1 = flat_values<double>(field_or_empty(params, "principal1"));
+            std::vector<double> p3 = flat_values<double>(field_or_empty(params, "principal3"));
+            std::vector<double> ms = flat_values<double>(field_or_empty(params, "max_shear"));
             double yield_mpa = params.value("yield_mpa", 250.0);
-            json summary = params.contains("summary") ? params["summary"] : json::object();
+            const json& summary = field_or_empty(params, "summary");
             std::string ov =
                 chudware::sim::static_overlay(step_path, pts, tets, npe, vm, dm, dv, p1, p3,
                                            ms, yield_mpa, summary);
@@ -2387,10 +2391,10 @@ static int chudware_call_inner(const char* method, const char* params_json, char
             // P55b: package a single-mode modal overlay AICM.
             // {step_path, points[n*3], mode_shape[n*3], freq_hz?} -> {overlay_aicm}.
             const std::string step_path = params.value("step_path", std::string());
-            std::vector<double> pts = flat_doubles(params.value("points", json::array()));
-            std::vector<int> tets = flat_ints(params.value("tets", json::array()));
+            std::vector<double> pts = flat_values<double>(field_or_empty(params, "points"));
+            std::vector<int> tets = flat_values<int>(field_or_empty(params, "tets"));
             int npe = params.value("nodes_per_elem", 4);
-            std::vector<double> shp = flat_doubles(params.value("mode_shape", json::array()));
+            std::vector<double> shp = flat_values<double>(field_or_empty(params, "mode_shape"));
             double freq_hz = params.value("freq_hz", 0.0);
             std::string ov =
                 chudware::sim::modal_overlay(step_path, pts, tets, npe, shp, freq_hz);
@@ -2484,6 +2488,13 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                 params.contains("drag") ? params["drag"] : json(nullptr),
                                 params.contains("expect_revision") && params["expect_revision"].is_number_integer()
                                     ? params["expect_revision"].get<long>() : -1),
+                            out_json, 0);
+            if (m == "doc_set_render_explode")
+                return emit(chudware::doc::doc_set_render_explode(
+                                params.value("doc_id", std::string()),
+                                params.contains("on") && params["on"].is_boolean()
+                                    ? std::optional<bool>(params["on"].get<bool>())
+                                    : std::nullopt),
                             out_json, 0);
             if (m == "doc_set_explode_state")
                 return emit(chudware::doc::doc_set_explode_state(
@@ -3694,12 +3705,11 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                                     out_json, 0);
                     }
                     if (q.empty()) {
-                        json cat = chudware::ecad::symlib::symbol_catalog();
-                        const auto total = cat.size();
-                        if (limit > 0 && cat.size() > static_cast<std::size_t>(limit))
-                            cat.erase(cat.begin() + limit, cat.end());
-                        return emit(json{{"ok", true}, {"symbols", cat}, {"count", cat.size()},
-                                         {"total", total}}, out_json, 0);
+                        std::size_t total = 0;
+                        json cat = chudware::ecad::symlib::symbol_catalog(limit, &total);
+                        json response{{"ok", true}, {"count", cat.size()}, {"total", total}};
+                        response["symbols"] = std::move(cat);
+                        return emit(std::move(response), out_json, 0);
                     }
                     return emit(chudware::ecad::symlib::search_symbols(q, limit), out_json, 0);
                 }
@@ -3715,8 +3725,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 } else {
                     footprints = chudware::ecad::library::search_footprints(q, limit);
                 }
-                return emit(json{{"ok", true}, {"footprints", footprints}, {"count", footprints.size()}},
-                            out_json, 0);
+                json response{{"ok", true}, {"count", footprints.size()}};
+                response["footprints"] = std::move(footprints);
+                return emit(std::move(response), out_json, 0);
             }
             if (m == "ecad_load_symbol_library")
                 return emit(chudware::ecad::symlib::load_kicad_sym_file(

@@ -170,6 +170,11 @@ TEST_CASE("spice_sweep: big sweep parallel not slower than serial + multi-worker
     (void)chudware::pool::reconfigure_shared(0, "spice_sweep_test_prep");
     json circuit = divider_circuit();
     json study = op_study();
+    SpiceSweepStats short_st;
+    const auto short_sweep = spice_sweep(circuit, "R1", {500.0, 750.0}, study, &short_st);
+    CHECK(short_sweep.size() == 2);
+    CHECK(short_st.workers <= 2);
+    CHECK(chudware::pool::shared().max_workers() == 4);
     std::vector<double> values;
     values.reserve(48);
     for (int i = 0; i < 48; ++i) values.push_back(500.0 + 250.0 * i);  // 500..12250

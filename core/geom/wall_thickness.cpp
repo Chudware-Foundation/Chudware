@@ -2,10 +2,15 @@
 #include "geom/wall_thickness.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <numeric>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 #include "util/thread_pool.h"
 
@@ -20,46 +25,172 @@ inline double dot3(const double a[3], const double b[3]) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-// Static kd-tree over a flat float xyz array (median split on the widest axis). Holds a
-// reference to the array, which must outlive the tree.
+// Median-split kd-tree over borrowed xyz arrays. Only indices are reordered. For the
+// wall and coverage passes each node also bounds the normals or ball radii it contains.
+template <int Attr = 0>
 class PointTree {
 public:
-    explicit PointTree(const std::vector<float>& pts) : pts_(pts) {
-        const auto n = static_cast<uint32_t>(pts.size() / 3);
-        perm_.resize(n);
-        std::iota(perm_.begin(), perm_.end(), 0u);
-        if (n > 0) {
-            nodes_.reserve(2 * (n / kLeaf) + 2);
-            build(0, n);
-        }
+    PointTree(const std::vector<float>& pts, std::vector<uint32_t> indices)
+        : PointTree(pts, std::move(indices), pts) { static_assert(Attr == 0); }
+
+    PointTree(const std::vector<float>& pts, std::vector<uint32_t> indices,
+              const std::vector<float>& attrs)
+        : pts_(pts), attrs_(attrs), perm_(std::move(indices)) {
+        const auto n = static_cast<uint32_t>(perm_.size());
+        if (n == 0) return;
+        // Reserve for median splits. A local split between opposing skins
+        // can add a few more leaves.
+        std::size_t leaves = 1;
+        while (n / leaves > kLeaf) leaves *= 2;
+        if (n > kLeaf * leaves) leaves += n - kLeaf * leaves;
+        nodes_.reserve(2 * leaves - 1);
+        build(0, n);
     }
 
-    // Tighten (best, best2) to the nearest point closer than sqrt(best2) that `accept`
-    // admits; leaves both untouched when there is none. Chains across several trees.
-    template <class Accept>
-    void nearest(const double q[3], int64_t& best, double& best2, const Accept& accept) const {
-        if (!nodes_.empty()) nearest_rec(0, q, best, best2, accept);
+    double root_distance2(const double q[3]) const {
+        return box_d2(nodes_.front(), q);
     }
 
-    // fn(index, squared distance) for every point within sqrt(r2) of q.
-    template <class Fn>
-    void within(const double q[3], double r2, const Fn& fn) const {
-        if (!nodes_.empty()) within_rec(0, q, r2, fn);
+    // The visitor can tighten the search limit or leave it unchanged for a
+    // sample excluded by its normal cone.
+    template <class Visit>
+    void nearest(const double q[3], double& best2, const double normal[3],
+                 double cos_sep, const Visit& visit) const {
+        static_assert(Attr == 3);
+        if (!nodes_.empty() && root_distance2(q) < best2)
+            nearest_rec(0, q, best2, normal, cos_sep, visit);
+    }
+
+    // Flood filling only needs each point once. Remove neighbours as soon as
+    // they are queued, so dense patches never enumerate all pairs of samples.
+    void extract_near(uint32_t seed, double r2, std::vector<uint32_t>& pending) {
+        static_assert(Attr == 0);
+        const float* p = &pts_[3 * static_cast<std::size_t>(seed)];
+        const double q[3] = {p[0], p[1], p[2]};
+        extract_rec(0, q, r2, seed, pending);
+    }
+
+    // A smaller covering ball can only come from a node whose minimum beats best.
+    // The largest possible candidate in the node bounds how far we need to search.
+    int64_t covering(const double q[3], double best, double tol) const {
+        static_assert(Attr == 1);
+        int64_t pick = -1;
+        cover_rec(0, q, best, tol, pick);
+        return pick;
     }
 
 private:
     static constexpr uint32_t kLeaf = 12;
     struct Node {
-        float lo[3], hi[3];
-        uint32_t begin = 0, end = 0;
+        float lo[3 + Attr], hi[3 + Attr];
+        // Only leaves use begin in a normal tree. Keep its nodes at 64 bytes.
+        union { uint32_t begin = 0; uint32_t shell; };
+        uint32_t end = 0;
         int32_t left = -1, right = -1;
     };
+
+    // Near the center of a curved wall, nearly every axis-aligned box can
+    // overlap the query ball. Also bound a patch by the empty ball inside it.
+    struct Shell {
+        double center[3];
+        double radius2;
+
+        bool outside(const Node& node, const double q[3], double limit) const {
+            // For a sample p and d = q - center, expand |p-q|^2. The nearest
+            // measured radius bounds the first term, and a box corner
+            // maximizes dot(d, p-center). Round toward visiting borderline nodes.
+            double lower = radius2, scale = radius2;
+            for (int k = 0; k < 3; ++k) {
+                const double d = q[k] - center[k];
+                const double edge = (d > 0 ? node.hi[k] : node.lo[k]) - center[k];
+                lower += d * (d - 2 * edge);
+                scale += d * d;
+            }
+            return lower > limit + 1e-12 * scale;
+        }
+    };
+    std::vector<Shell> shells_;
+
+    uint32_t shell_bound(const Node& node, uint32_t b, uint32_t e) {
+        // Fit only a few intermediate levels and skip flat and axial patches.
+        if (e - b < 8 * kLeaf || e - b > 256 * kLeaf) return 0;
+        for (int k = 0; k < 6; ++k)
+            if (node.hi[k] <= node.lo[k]) return 0;
+
+        // Pick a useful center by solving dot(x, center) = |x|^2 / 2 in least
+        // squares, using offsets x from a sample for translation stability.
+        // The fit only chooses a center. The bound uses all actual positions.
+        const auto* ref = &pts_[3 * static_cast<std::size_t>(perm_[b])];
+        double xx = 0, yy = 0, zz = 0, xy = 0, xz = 0, yz = 0;
+        double u = 0, v = 0, w = 0;
+        for (uint32_t i = b + 1; i < e; ++i) {
+            const auto* pt = &pts_[3 * static_cast<std::size_t>(perm_[i])];
+            const double x = static_cast<double>(pt[0]) - ref[0];
+            const double y = static_cast<double>(pt[1]) - ref[1];
+            const double z = static_cast<double>(pt[2]) - ref[2];
+            const double h = 0.5 * (x * x + y * y + z * z);
+            xx += x * x; yy += y * y; zz += z * z;
+            xy += x * y; xz += x * z; yz += y * z;
+            u += x * h; v += y * h; w += z * h;
+        }
+        // Cofactors of the symmetric normal matrix. A nearly planar patch
+        // simply uses the ordinary box test.
+        const double cxx = yy * zz - yz * yz;
+        const double cxy = xz * yz - xy * zz;
+        const double cxz = xy * yz - xz * yy;
+        const double det = xx * cxx + xy * cxy + xz * cxz;
+        const double trace = xx + yy + zz;
+        if (!(det > 1e-10 * trace * trace * trace)) return 0;
+        const double cyy = xx * zz - xz * xz;
+        const double cyz = xy * xz - xx * yz;
+        const double czz = xx * yy - xy * xy;
+        Shell shell{{ref[0] + (u * cxx + v * cxy + w * cxz) / det,
+                     ref[1] + (u * cxy + v * cyy + w * cyz) / det,
+                     ref[2] + (u * cxz + v * cyz + w * czz) / det},
+                    std::numeric_limits<double>::infinity()};
+        double farthest = 0;
+        for (uint32_t i = b; i < e; ++i) {
+            const double r2 = point_d2(perm_[i], shell.center);
+            shell.radius2 = std::min(shell.radius2, r2);
+            farthest = std::max(farthest, r2);
+            if (shell.radius2 < farthest * 0.98) return 0;
+        }
+        if (!(shell.radius2 > 0 && std::isfinite(farthest))) return 0;
+        shells_.push_back(shell);
+        return static_cast<uint32_t>(shells_.size());
+    }
+
+    // Local patches of a thin shell can contain both skins. Separate opposing
+    // normals before the next median split so the normal bounds stay useful.
+    // A path can split on each sign at most once. Within one cube-map cell
+    // every component has a fixed sign, preserving the original median order.
+    uint32_t separate_skins(uint32_t b, uint32_t e) {
+        if (e - b > 32 * kLeaf) return b;
+        float lo[3] = {}, hi[3] = {};
+        for (uint32_t i = b; i < e; ++i) {
+            const auto* m = &attrs_[3 * static_cast<std::size_t>(perm_[i])];
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], m[k]);
+                hi[k] = std::max(hi[k], m[k]);
+            }
+        }
+        int axis = -1;
+        for (int k = 0; k < 3; ++k)
+            if (lo[k] < -0.5f && hi[k] > 0.5f &&
+                (axis < 0 || hi[k] - lo[k] > hi[axis] - lo[axis]))
+                axis = k;
+        if (axis < 0) return b;
+        const auto at = std::partition(perm_.begin() + b, perm_.begin() + e, [&](uint32_t i) {
+            return attrs_[3 * static_cast<std::size_t>(i) + axis] < 0;
+        });
+        return static_cast<uint32_t>(at - perm_.begin());
+    }
 
     int32_t build(uint32_t b, uint32_t e) {
         Node node;
         node.begin = b;
         node.end = e;
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 3 + Attr; ++k) {
             node.lo[k] = std::numeric_limits<float>::infinity();
             node.hi[k] = -std::numeric_limits<float>::infinity();
         }
@@ -75,16 +206,36 @@ private:
             int axis = 0;
             for (int k = 1; k < 3; ++k)
                 if (node.hi[k] - node.lo[k] > node.hi[axis] - node.lo[axis]) axis = k;
-            const uint32_t mid = b + (e - b) / 2;
-            std::nth_element(perm_.begin() + b, perm_.begin() + mid, perm_.begin() + e,
-                             [&](uint32_t x, uint32_t y) {
-                                 return pts_[3 * static_cast<std::size_t>(x) + axis] <
-                                        pts_[3 * static_cast<std::size_t>(y) + axis];
-                             });
+            uint32_t mid = b;
+            if constexpr (Attr == 3) mid = separate_skins(b, e);
+            if (mid == b) {
+                mid = b + (e - b) / 2;
+                std::nth_element(perm_.begin() + b, perm_.begin() + mid, perm_.begin() + e,
+                                 [&](uint32_t x, uint32_t y) {
+                                     return pts_[3 * static_cast<std::size_t>(x) + axis] <
+                                            pts_[3 * static_cast<std::size_t>(y) + axis];
+                                 });
+            }
             const int32_t l = build(b, mid);
             const int32_t r = build(mid, e);
-            nodes_[static_cast<std::size_t>(id)].left = l;
-            nodes_[static_cast<std::size_t>(id)].right = r;
+            Node& parent = nodes_[static_cast<std::size_t>(id)];
+            parent.left = l;
+            parent.right = r;
+            const Node& left = nodes_[static_cast<std::size_t>(l)];
+            const Node& right = nodes_[static_cast<std::size_t>(r)];
+            for (int k = 3; k < 3 + Attr; ++k) {
+                parent.lo[k] = std::min(left.lo[k], right.lo[k]);
+                parent.hi[k] = std::max(left.hi[k], right.hi[k]);
+            }
+            if constexpr (Attr == 3) parent.shell = shell_bound(parent, b, e);
+        } else {
+            Node& leaf = nodes_[static_cast<std::size_t>(id)];
+            for (uint32_t i = b; i < e; ++i)
+                for (int k = 0; k < Attr; ++k) {
+                    const float v = attrs_[Attr * static_cast<std::size_t>(perm_[i]) + k];
+                    leaf.lo[3 + k] = std::min(leaf.lo[3 + k], v);
+                    leaf.hi[3 + k] = std::max(leaf.hi[3 + k], v);
+                }
         }
         return id;
     }
@@ -104,67 +255,110 @@ private:
         return dx * dx + dy * dy + dz * dz;
     }
 
-    template <class Accept>
-    void nearest_rec(int32_t id, const double q[3], int64_t& best, double& best2,
-                     const Accept& accept) const {
+    template <class Visit>
+    void nearest_rec(int32_t id, const double q[3], double& best2, const double normal[3],
+                     double cos_sep, const Visit& visit) const {
         const Node& n = nodes_[static_cast<std::size_t>(id)];
-        if (box_d2(n, q) > best2) return;
+        // The corner minimizing the dot product is a lower bound for every normal
+        // in the node. Keep equality and the original child order for distance ties.
+        double min_dot = 0;
+        for (int k = 0; k < 3; ++k)
+            min_dot += normal[k] * (normal[k] >= 0 ? n.lo[k + 3] : n.hi[k + 3]);
+        if (min_dot > cos_sep) return;
         if (n.left < 0) {
             for (uint32_t i = n.begin; i < n.end; ++i) {
                 const uint32_t k = perm_[i];
                 const double d2 = point_d2(k, q);
-                // Equal distances within this normal bin use sample order, not
-                // the implementation-dependent partition from nth_element.
-                if ((d2 < best2 || (d2 == best2 && best >= 0 && k < best)) && accept(k)) {
-                    best2 = d2;
-                    best = k;
+                if (d2 >= best2) continue;
+                const float* m = &attrs_[3 * static_cast<std::size_t>(k)];
+                if (normal[0] * m[0] + normal[1] * m[1] + normal[2] * m[2] <= cos_sep) {
+                    visit(k, d2);
                 }
             }
             return;
         }
+        if (n.shell && shells_[n.shell - 1].outside(n, q, best2)) return;
         const double dl = box_d2(nodes_[static_cast<std::size_t>(n.left)], q);
         const double dr = box_d2(nodes_[static_cast<std::size_t>(n.right)], q);
         if (dl <= dr) {
-            nearest_rec(n.left, q, best, best2, accept);
-            nearest_rec(n.right, q, best, best2, accept);
+            if (dl < best2) nearest_rec(n.left, q, best2, normal, cos_sep, visit);
+            if (dr < best2) nearest_rec(n.right, q, best2, normal, cos_sep, visit);
         } else {
-            nearest_rec(n.right, q, best, best2, accept);
-            nearest_rec(n.left, q, best, best2, accept);
+            if (dr < best2) nearest_rec(n.right, q, best2, normal, cos_sep, visit);
+            if (dl < best2) nearest_rec(n.left, q, best2, normal, cos_sep, visit);
         }
     }
 
-    template <class Fn>
-    void within_rec(int32_t id, const double q[3], double r2, const Fn& fn) const {
+    void cover_rec(int32_t id, const double q[3], double& best, double tol, int64_t& pick) const {
         const Node& n = nodes_[static_cast<std::size_t>(id)];
-        if (box_d2(n, q) > r2) return;
+        // Equal radii go to the lower sample index, as long as one ball covers.
+        if (n.lo[3] > best || (n.lo[3] == best && pick < 0)) return;
+        const double reach = std::min(best, static_cast<double>(n.hi[3])) + tol;
+        if (box_d2(n, q) > reach * reach) return;
         if (n.left < 0) {
             for (uint32_t i = n.begin; i < n.end; ++i) {
                 const uint32_t k = perm_[i];
-                const double d2 = point_d2(k, q);
-                if (d2 <= r2) fn(k, d2);
+                const double r = attrs_[k];
+                if ((r < best || (r == best && pick >= 0 && k < pick)) &&
+                    point_d2(k, q) <= (r + tol) * (r + tol)) {
+                    best = r;
+                    pick = k;
+                }
             }
             return;
         }
-        within_rec(n.left, q, r2, fn);
-        within_rec(n.right, q, r2, fn);
+        cover_rec(n.left, q, best, tol, pick);
+        cover_rec(n.right, q, best, tol, pick);
+    }
+
+    void extract_rec(int32_t id, const double q[3], double r2, uint32_t seed,
+                     std::vector<uint32_t>& pending) {
+        Node& n = nodes_[static_cast<std::size_t>(id)];
+        if (n.begin == n.end || box_d2(n, q) > r2) return;
+        if (n.left < 0) {
+            for (uint32_t i = n.begin; i < n.end;) {
+                const uint32_t k = perm_[i];
+                if (k == seed || point_d2(k, q) <= r2) {
+                    if (k != seed) pending.push_back(k);
+                    perm_[i] = perm_[--n.end];
+                } else {
+                    ++i;
+                }
+            }
+            return;
+        }
+        extract_rec(n.left, q, r2, seed, pending);
+        extract_rec(n.right, q, r2, seed, pending);
+        const Node& l = nodes_[static_cast<std::size_t>(n.left)];
+        const Node& r = nodes_[static_cast<std::size_t>(n.right)];
+        if (l.begin == l.end && r.begin == r.end) n.end = n.begin;
     }
 
     const std::vector<float>& pts_;
+    const std::vector<float>& attrs_;
     std::vector<uint32_t> perm_;
     std::vector<Node> nodes_;
 };
 
-// The wall samples split by normal direction (cube-map cells, 4x4 per cube face), one
-// kd-tree per cell. A ball grows straight through the faces that cannot oppose it (its own
-// face, the faces beside a convex edge), and a single tree would walk every one of those
-// samples inside the ball on every shrink step; a cell whose whole normal cone stays within
-// the separation angle of the query normal is never searched.
+// Partition normals into cube-map cells. Plates and cylinders need only a
+// few cells. On rounded parts the same query can otherwise walk dozens of
+// overlapping trees, so use one spatial index with the same angular filter.
 class NormalBins {
+    static constexpr int kCells = 4;
+    static constexpr int kBins = 6 * kCells * kCells;
+
 public:
-    NormalBins(const std::vector<float>& pos, const std::vector<float>& nrm) {
+    using Cells = std::array<bool, kBins>;
+
+    NormalBins(const std::vector<float>& pos, const std::vector<float>& nrm, double separation) {
         std::vector<std::vector<uint32_t>> members(kBins);
         for (std::size_t i = 0; 3 * i + 2 < nrm.size(); ++i)
             members[bin_of(&nrm[3 * i])].push_back(static_cast<uint32_t>(i));
+        const auto used = std::count_if(members.begin(), members.end(),
+                                        [](const auto& row) { return !row.empty(); });
+        const bool combined = used > kBins / 4;
+        if (combined) membership_.resize(nrm.size() / 3);
+        trees_.resize(static_cast<std::size_t>(used));
         for (std::vector<uint32_t>& m : members) {
             if (m.empty()) continue;
             Bin bin;
@@ -177,50 +371,85 @@ public:
             for (const uint32_t i : m) {
                 const double n[3] = {nrm[3 * i], nrm[3 * i + 1], nrm[3 * i + 2]};
                 min_cos = std::min(min_cos, dot3(n, bin.axis));
-                bin.pts.insert(bin.pts.end(), &pos[3 * i], &pos[3 * i] + 3);
             }
             bin.spread = std::acos(std::clamp(min_cos, -1.0, 1.0));
-            bin.index = std::move(m);
-            bins_.push_back(std::move(bin));
+            if (combined) {
+                for (uint32_t i : m) membership_[i] = static_cast<uint8_t>(bins_.size());
+            } else {
+                trees_[bins_.size()].emplace(pos, std::move(m), nrm);
+            }
+            bin.cos_limit = std::cos(std::clamp(separation - 1e-9 - bin.spread, 0.0, kPi));
+            bins_.push_back(bin);
         }
-        // Trees reference their bin's points: build them once the bins stop moving.
-        trees_.reserve(bins_.size());
-        for (const Bin& b : bins_) trees_.emplace_back(b.pts);
+        if (!combined) return;
+        members.clear();
+        std::vector<uint32_t> indices(membership_.size());
+        std::iota(indices.begin(), indices.end(), 0u);
+        space_.emplace(pos, std::move(indices), nrm);
     }
 
     // Cells that may hold a sample q with angle(n, n_q) >= separation (radians).
-    void candidates(const double n[3], double separation, std::vector<uint32_t>& out) const {
-        out.clear();
+    void candidates(const double n[3], double separation, Cells& out) const {
         for (std::size_t b = 0; b < bins_.size(); ++b) {
-            const double angle = std::acos(std::clamp(dot3(n, bins_[b].axis), -1.0, 1.0));
-            if (angle + bins_[b].spread >= separation - 1e-9) out.push_back(static_cast<uint32_t>(b));
+            const double d = std::clamp(dot3(n, bins_[b].axis), -1.0, 1.0);
+            // Avoid acos per point and cell except on the angular boundary.
+            const double limit = bins_[b].cos_limit;
+            out[b] = std::abs(d - limit) <= 1e-12
+                ? std::acos(d) + bins_[b].spread >= separation - 1e-9
+                : d < limit;
         }
     }
 
-    // Nearest sample (global index) among `cells` closer than sqrt(best2) that `accept`
-    // admits; -1 if none.
-    template <class Accept>
-    int64_t nearest(const double q[3], double best2, const std::vector<uint32_t>& cells,
-                    const Accept& accept) const {
+    int64_t nearest(const double q[3], double best2, const Cells& cells,
+                    const double normal[3], double cos_sep) const {
+        // Exact ties go to the earliest cell, then to the lowest sample index.
+        // Once a sample is found, the trees also visit samples at its distance.
         int64_t best = -1;
-        for (const uint32_t b : cells) {
-            const std::vector<uint32_t>& index = bins_[b].index;
-            int64_t local = -1;
-            trees_[b].nearest(q, local, best2,
-                              [&](uint32_t k) { return accept(index[k]); });
-            if (local >= 0) best = index[static_cast<std::size_t>(local)];
+        std::size_t best_bin = bins_.size();
+        double bound = best2;
+        const auto offer = [&](uint32_t k, double d, std::size_t b) {
+            if (d < best2 || (d == best2 && best >= 0 &&
+                              (b < best_bin || (b == best_bin && k < best)))) {
+                best2 = d;
+                best = k;
+                best_bin = b;
+                bound = std::nextafter(d, std::numeric_limits<double>::infinity());
+            }
+        };
+        if (!space_) {
+            // Try the closest box first, then the other cells in order.
+            std::size_t first = bins_.size();
+            double closest = best2;
+            for (std::size_t b = 0; b < bins_.size(); ++b) {
+                if (!cells[b]) continue;
+                const double d = trees_[b]->root_distance2(q);
+                if (d < closest) {
+                    first = b;
+                    closest = d;
+                }
+            }
+            if (first == bins_.size()) return -1;
+            const auto search = [&](std::size_t b) {
+                trees_[b]->nearest(q, bound, normal, cos_sep,
+                                   [&](uint32_t k, double d) { offer(k, d, b); });
+            };
+            search(first);
+            for (std::size_t b = 0; b < bins_.size(); ++b)
+                if (b != first && cells[b]) search(b);
+            return best;
         }
+        space_->nearest(q, bound, normal, cos_sep, [&](uint32_t k, double d) {
+            const std::size_t b = membership_[k];
+            if (cells[b]) offer(k, d, b);
+        });
         return best;
     }
 
 private:
-    static constexpr int kCells = 4;
-    static constexpr int kBins = 6 * kCells * kCells;
     struct Bin {
         double axis[3] = {0, 0, 0};
+        double cos_limit = 0.0;
         double spread = 0.0;  // largest angle (radians) from axis to a member normal
-        std::vector<float> pts;
-        std::vector<uint32_t> index;  // bin-local -> global sample index
     };
 
     static int bin_of(const float* n) {
@@ -237,8 +466,10 @@ private:
         return face * kCells * kCells + cell(n[(axis + 1) % 3]) * kCells + cell(n[(axis + 2) % 3]);
     }
 
+    std::vector<uint8_t> membership_;
+    std::optional<PointTree<3>> space_;
     std::vector<Bin> bins_;
-    std::vector<PointTree> trees_;
+    std::vector<std::optional<PointTree<3>>> trees_;
 };
 
 // parallel_for over [0, n) in fixed-size chunks.
@@ -252,23 +483,6 @@ void for_chunks(std::size_t n, const Fn& fn) {
         for (std::size_t i = b; i < e; ++i) fn(i);
     });
 }
-
-struct UnionFind {
-    explicit UnionFind(std::size_t n) : parent(n) { std::iota(parent.begin(), parent.end(), 0u); }
-    uint32_t find(uint32_t x) {
-        while (parent[x] != x) {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        return x;
-    }
-    void unite(uint32_t a, uint32_t b) {
-        a = find(a);
-        b = find(b);
-        if (a != b) parent[std::max(a, b)] = std::min(a, b);
-    }
-    std::vector<uint32_t> parent;
-};
 
 }  // namespace
 
@@ -296,7 +510,121 @@ std::vector<double> vertex_areas(const ThicknessMesh& mesh) {
     return areas;
 }
 
-ThicknessMesh refine_mesh(const ThicknessMesh& mesh, double spacing) {
+namespace {
+
+struct Sample {
+    float p[3], n[3];
+};
+
+Sample sample(const ThicknessMesh& mesh, uint32_t id) {
+    Sample v;
+    for (int k = 0; k < 3; ++k) {
+        v.p[k] = mesh.pos[3 * id + k];
+        v.n[k] = mesh.nrm[3 * id + k];
+    }
+    return v;
+}
+
+uint64_t edge_key(uint32_t a, uint32_t b) {
+    return (static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+}
+
+double edge_length2(const float* a, const float* b) {
+    double sum = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        const double d = static_cast<double>(b[k]) - a[k];
+        sum += d * d;
+    }
+    return sum;
+}
+
+int split_edge(const float* a, const float* b, const float* c, double h2) {
+    const double ab = edge_length2(a, b), bc = edge_length2(b, c), ca = edge_length2(c, a);
+    if (ab <= h2 && bc <= h2 && ca <= h2) return -1;
+    if (ab >= bc && ab >= ca) return 0;
+    return bc >= ca ? 1 : 2;
+}
+
+Sample lifted_midpoint(const Sample& a, const Sample& b) {
+    double pa[3], pb[3], na[3], nb[3], nm[3];
+    for (int k = 0; k < 3; ++k) {
+        pa[k] = a.p[k];
+        pb[k] = b.p[k];
+        na[k] = a.n[k];
+        nb[k] = b.n[k];
+        nm[k] = na[k] + nb[k];
+    }
+    double len = std::sqrt(dot3(nm, nm));
+    if (len < 1e-12) {
+        for (int k = 0; k < 3; ++k) nm[k] = na[k];
+        len = 1.0;
+    }
+    for (double& c : nm) c /= len;
+    double dn[3], dp[3];
+    for (int k = 0; k < 3; ++k) {
+        dn[k] = nb[k] - na[k];
+        dp[k] = pb[k] - pa[k];
+    }
+    const double lift = dot3(dn, dp) / 8.0;
+    Sample m;
+    for (int k = 0; k < 3; ++k) {
+        m.p[k] = static_cast<float>(0.5 * (pa[k] + pb[k]) + lift * nm[k]);
+        m.n[k] = static_cast<float>(nm[k]);
+    }
+    return m;
+}
+
+// Count a trial subdivision depth first without retaining its generated mesh.
+// Each shared edge has a single owner. Its halves inherit ownership, and only
+// one of the two children owns their new common edge.
+std::size_t count_refined(const ThicknessMesh& mesh, double h, std::size_t limit) {
+    std::size_t count = mesh.n_verts();
+    if (!(h > 0) || count >= limit) return count;
+    const double h2 = h * h;
+    const double max_span = h * static_cast<double>(limit);
+    std::unordered_set<uint64_t> seen;
+    std::size_t visits = 0;
+    const auto visit = [&](auto&& self, const Sample& x, const Sample& y, const Sample& z,
+                           bool xy, bool yz, bool zx, int depth) -> void {
+        if (count >= limit || depth == 256) return;
+        // Also bound work for degenerate or non-manifold faces that share a
+        // long edge without owning its many subdivisions.
+        if (++visits > 4 * limit) {
+            count = limit;
+            return;
+        }
+        const int k = split_edge(x.p, y.p, z.p, h2);
+        if (k < 0) return;
+        const Sample* v[] = {&x, &y, &z};
+        const bool own[] = {xy, yz, zx};
+        const int j = (k + 1) % 3, l = (k + 2) % 3;
+        if (own[k]) ++count;
+        const auto mid = lifted_midpoint(*v[k], *v[j]);
+        self(self, *v[k], mid, *v[l], own[k], true, own[l], depth + 1);
+        self(self, mid, *v[j], *v[l], own[k], own[j], false, depth + 1);
+    };
+    for (std::size_t i = 0; i < mesh.n_tris() && count < limit; ++i) {
+        const auto* v = &mesh.idx[3 * i];
+        // Even a straight chain of 'limit' segments could not span this edge.
+        // Skip the recursive trial for extreme aspect ratios or tiny spacings.
+        for (int k = 0; k < 3; ++k)
+            if (edge_length2(&mesh.pos[3 * v[k]], &mesh.pos[3 * v[(k + 1) % 3]]) >
+                max_span * max_span)
+                return limit;
+        const auto owner = [&](uint32_t a, uint32_t b) {
+            return edge_length2(&mesh.pos[3 * a], &mesh.pos[3 * b]) > h2 &&
+                   seen.insert(edge_key(a, b)).second;
+        };
+        const auto a = sample(mesh, v[0]), b = sample(mesh, v[1]), c = sample(mesh, v[2]);
+        const bool ab = owner(v[0], v[1]), bc = owner(v[1], v[2]), ca = owner(v[2], v[0]);
+        visit(visit, a, b, c, ab, bc, ca, 0);
+    }
+    return count;
+}
+
+// Keep a hard guard on the actual allocations as well. Degenerate input can
+// violate the edge-sharing assumptions made by the trial count.
+ThicknessMesh refine_limited(const ThicknessMesh& mesh, double spacing, std::size_t max_vertices) {
     ThicknessMesh out;
     out.pos = mesh.pos;
     out.nrm = mesh.nrm;
@@ -304,83 +632,51 @@ ThicknessMesh refine_mesh(const ThicknessMesh& mesh, double spacing) {
         uint32_t v[3];
         uint32_t group;
     };
-    std::vector<Tri> tris(mesh.n_tris()), next;
+    std::vector<Tri> tris(mesh.n_tris());
     for (std::size_t t = 0; t < tris.size(); ++t)
         tris[t] = Tri{{mesh.idx[3 * t], mesh.idx[3 * t + 1], mesh.idx[3 * t + 2]},
                       mesh.tri_group[t]};
     if (spacing > 0.0) {
+        // On a manifold a midpoint adds at most two triangles. Repeated or
+        // non-manifold faces can share the midpoint many more times, so
+        // bound the triangle buffers independently of the vertex guard.
+        const auto extra = max_vertices - std::min(max_vertices, mesh.n_verts());
+        const auto max_tris = tris.size() + 2 * std::min(extra, (tris.max_size() - tris.size()) / 2);
+        std::vector<Tri> next;
         const double h2 = spacing * spacing;
         std::unordered_map<uint64_t, uint32_t> mids;
-        const auto key = [](uint32_t a, uint32_t b) {
-            return (static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
-        };
-        const auto len2 = [&](uint32_t a, uint32_t b) {
-            double s = 0.0;
-            for (int k = 0; k < 3; ++k) {
-                const double d = static_cast<double>(out.pos[3 * b + k]) - out.pos[3 * a + k];
-                s += d * d;
-            }
-            return s;
-        };
         const auto midpoint = [&](uint32_t a, uint32_t b) {
-            const auto [it, fresh] = mids.try_emplace(key(a, b), 0u);
+            const auto [it, fresh] = mids.try_emplace(edge_key(a, b), 0u);
             if (!fresh) return it->second;
-            double pa[3], pb[3], na[3], nb[3], nm[3];
-            for (int k = 0; k < 3; ++k) {
-                pa[k] = out.pos[3 * a + k];
-                pb[k] = out.pos[3 * b + k];
-                na[k] = out.nrm[3 * a + k];
-                nb[k] = out.nrm[3 * b + k];
-                nm[k] = na[k] + nb[k];
-            }
-            double len = std::sqrt(dot3(nm, nm));
-            if (len < 1e-12) {
-                for (int k = 0; k < 3; ++k) nm[k] = na[k];
-                len = 1.0;
-            }
-            for (double& c : nm) c /= len;
-            double dn[3], dp[3];
-            for (int k = 0; k < 3; ++k) {
-                dn[k] = nb[k] - na[k];
-                dp[k] = pb[k] - pa[k];
-            }
-            const double lift = dot3(dn, dp) / 8.0;
+            const auto m = lifted_midpoint(sample(out, a), sample(out, b));
             const auto id = static_cast<uint32_t>(out.pos.size() / 3);
             for (int k = 0; k < 3; ++k) {
-                out.pos.push_back(static_cast<float>(0.5 * (pa[k] + pb[k]) + lift * nm[k]));
-                out.nrm.push_back(static_cast<float>(nm[k]));
+                out.pos.push_back(m.p[k]);
+                out.nrm.push_back(m.n[k]);
             }
             it->second = id;
             return id;
         };
-        // Each pass bisects every triangle whose longest edge is too long or that carries
-        // a neighbour's midpoint on any edge; children replace their parent in place, so
-        // per-group triangle runs stay contiguous. Longest-edge bisection terminates: an
-        // edge holding a pending midpoint becomes the longest edge of the shrinking child
-        // that contains it.
+        // Midpoints are created only for edges longer than h. A neighbour sharing
+        // such an edge necessarily exceeds h too, so no lookup is needed to decide
+        // whether to split. Replacing parents in order keeps face runs contiguous.
         for (int pass = 0; pass < 256; ++pass) {
             bool changed = false;
             next.clear();
-            next.reserve(tris.size() + tris.size() / 2);
+            next.reserve(std::min(max_tris, tris.size() + tris.size() / 2));
+            std::size_t remaining_splits = max_tris - tris.size();
             for (const Tri& t : tris) {
-                int k = 0;
-                double best = -1.0;
-                bool pending = false;
-                for (int e = 0; e < 3; ++e) {
-                    const uint32_t a = t.v[e], b = t.v[(e + 1) % 3];
-                    const double l2 = len2(a, b);
-                    if (l2 > best) {
-                        best = l2;
-                        k = e;
-                    }
-                    pending = pending || mids.count(key(a, b)) != 0;
-                }
-                if (best <= h2 && !pending) {
+                const int k = split_edge(&out.pos[3 * t.v[0]], &out.pos[3 * t.v[1]],
+                                         &out.pos[3 * t.v[2]], h2);
+                if (k < 0) {
                     next.push_back(t);
                     continue;
                 }
+                if (!remaining_splits) return {};
+                --remaining_splits;
                 const uint32_t a = t.v[k], b = t.v[(k + 1) % 3], c = t.v[(k + 2) % 3];
                 const uint32_t m = midpoint(a, b);
+                if (out.n_verts() > max_vertices) return {};
                 next.push_back(Tri{{a, m, c}, t.group});
                 next.push_back(Tri{{m, b, c}, t.group});
                 changed = true;
@@ -398,6 +694,52 @@ ThicknessMesh refine_mesh(const ThicknessMesh& mesh, double spacing) {
     return out;
 }
 
+}  // namespace
+
+ThicknessMesh refine_mesh(const ThicknessMesh& mesh, double spacing) {
+    return refine_limited(mesh, spacing, std::numeric_limits<uint32_t>::max());
+}
+
+ThicknessMesh refine_to_budget(ThicknessMesh base, double requested, double& h) {
+    // Keep the same spacing rule as the materialized trials. A long sliver can
+    // generate millions of vertices despite having very little surface area.
+    constexpr std::size_t kMaxSamples = 600000;
+    const bool auto_spacing = !(requested > 0.0);
+    const double target = auto_spacing ? 150000.0 : static_cast<double>(kMaxSamples);
+    const double area = mesh_area(base);
+    h = auto_spacing ? std::sqrt(4.0 * area / target) : requested;
+    h = std::max(h, std::sqrt(6.0 * area / (2.0 * kMaxSamples)));
+    const double keep = std::max((auto_spacing ? 1.5 : 1.0) * target,
+                                 1.05 * static_cast<double>(base.n_verts()));
+    const auto limit = std::max(2 * kMaxSamples, base.n_verts() + base.n_verts() / 20);
+    for (int attempt = 0; attempt <= 4; ++attempt) {
+        auto count = count_refined(base, h, 16 * kMaxSamples);
+        if (count == base.n_verts()) return base;
+        if (count <= limit && (static_cast<double>(count) <= keep || attempt == 4)) {
+            auto mesh = refine_limited(base, h, limit);
+            if (mesh.n_verts() == 0 && base.n_verts() != 0) {
+                count = limit;
+            } else {
+                count = mesh.n_verts();
+                if (static_cast<double>(count) <= keep || attempt == 4) return mesh;
+            }
+        }
+        h *= 1.05 * std::sqrt(static_cast<double>(count) / target);
+    }
+
+    // An extreme request may still exceed the hard limit after the retries.
+    // Return the input tessellation and report the spacing it actually supports.
+    double longest2 = 0.0;
+    for (std::size_t t = 0; t < base.n_tris(); ++t) {
+        const auto* v = &base.idx[3 * t];
+        for (int k = 0; k < 3; ++k)
+            longest2 = std::max(longest2, edge_length2(&base.pos[3 * v[k]],
+                                                       &base.pos[3 * v[(k + 1) % 3]]));
+    }
+    h = std::sqrt(longest2);
+    return base;
+}
+
 ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
                                        const std::vector<float>& blocker_nrm,
                                        const std::vector<float>& query_pos,
@@ -409,7 +751,8 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
     res.opposing_cos.assign(nq, kNaN);
     res.opposite.assign(3 * nq, kNaN);
     res.center.assign(3 * nq, kNaN);
-    if (nq == 0 || blocker_pos.size() < 3) return res;
+    if (nq == 0 || blocker_pos.size() < 3 || query_nrm.size() < 3 * nq ||
+        blocker_nrm.size() / 3 != blocker_pos.size() / 3) return res;
 
     // Starting radius: the diagonal of everything, so every ball starts out enclosing
     // whatever wall it can reach.
@@ -426,92 +769,77 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
     const double r0 = std::max(diag, 1e-6);
     const double separation = options.wall_separation_deg * kPi / 180.0;
     const double cos_sep = std::cos(separation);
-    const NormalBins blockers(blocker_pos, blocker_nrm);
     // A sample must sit this far (relative) inside the ball to shrink it. Without the margin
     // a ball inside a cylinder or sphere, which touches a whole ring of samples at once,
     // creeps down by float noise for dozens of steps; 1e-4 caps the error at 0.02%.
     constexpr double kInside = 1.0 - 1e-4;
 
     std::vector<float> radius(nq, kNaN);
-    for_chunks(nq, [&](std::size_t i) {
-        const double p[3] = {query_pos[3 * i], query_pos[3 * i + 1], query_pos[3 * i + 2]};
-        double n[3] = {query_nrm[3 * i], query_nrm[3 * i + 1], query_nrm[3 * i + 2]};
-        const double nl = std::sqrt(dot3(n, n));
-        if (!(nl > 1e-12)) return;
-        for (double& c : n) c /= nl;
-        const auto opposes = [&](uint32_t k) {
-            const float* m = &blocker_nrm[3 * static_cast<std::size_t>(k)];
-            return n[0] * m[0] + n[1] * m[1] + n[2] * m[2] <= cos_sep;
-        };
-        thread_local std::vector<uint32_t> cells;
-        blockers.candidates(n, separation, cells);
-        // Shrinking ball: shrink to the ball through p and the nearest opposing sample
-        // inside, until none is inside.
-        double r = r0;
-        int64_t wall = -1;
-        for (int it = 0; it < 64; ++it) {
-            const double c[3] = {p[0] - n[0] * r, p[1] - n[1] * r, p[2] - n[2] * r};
-            const int64_t k = blockers.nearest(c, r * r * kInside * kInside, cells, opposes);
-            if (k < 0) break;
-            const float* q = &blocker_pos[3 * static_cast<std::size_t>(k)];
-            const double d[3] = {p[0] - q[0], p[1] - q[1], p[2] - q[2]};
-            const double nd = dot3(n, d);
-            if (!(nd > 1e-12)) break;
-            const double rn = dot3(d, d) / (2.0 * nd);
-            if (!(rn < r)) break;
-            r = rn;
-            wall = k;
-        }
-        if (wall < 0) return;
-        // The converged sample sits up to half a spacing off the true contact point, which
-        // overstates r by ~s^2/2t. The ball tangent to the wall's tangent PLANE at that
-        // sample is exact for flat walls and second-order for curved ones.
-        const float* q = &blocker_pos[3 * static_cast<std::size_t>(wall)];
-        const float* m = &blocker_nrm[3 * static_cast<std::size_t>(wall)];
-        const double nq_dot = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
-        const double rp = ((q[0] - p[0]) * m[0] + (q[1] - p[1]) * m[1] + (q[2] - p[2]) * m[2]) /
-                          (1.0 - nq_dot);
-        if (std::isfinite(rp) && rp > 0.5 * r) r = std::min(r, rp);
-        radius[i] = static_cast<float>(r);
-        res.thickness[i] = static_cast<float>(2.0 * r);
-        res.opposing_cos[i] = static_cast<float>(nq_dot);
-        for (int k = 0; k < 3; ++k) {
-            res.opposite[3 * i + k] = q[k];
-            res.center[3 * i + k] = static_cast<float>(p[k] - n[k] * r);
-        }
-    });
+    {
+        const NormalBins blockers(blocker_pos, blocker_nrm, separation);
+        for_chunks(nq, [&](std::size_t i) {
+            const double p[3] = {query_pos[3 * i], query_pos[3 * i + 1], query_pos[3 * i + 2]};
+            double n[3] = {query_nrm[3 * i], query_nrm[3 * i + 1], query_nrm[3 * i + 2]};
+            const double nl = std::sqrt(dot3(n, n));
+            if (!(nl > 1e-12)) return;
+            for (double& c : n) c /= nl;
+            NormalBins::Cells cells;
+            blockers.candidates(n, separation, cells);
+            // Shrinking ball: shrink to the ball through p and the nearest opposing sample
+            // inside, until none is inside.
+            double r = r0;
+            int64_t wall = -1;
+            for (int it = 0; it < 64; ++it) {
+                const double c[3] = {p[0] - n[0] * r, p[1] - n[1] * r, p[2] - n[2] * r};
+                const int64_t k = blockers.nearest(c, r * r * kInside * kInside, cells, n, cos_sep);
+                if (k < 0) break;
+                const float* q = &blocker_pos[3 * static_cast<std::size_t>(k)];
+                const double d[3] = {p[0] - q[0], p[1] - q[1], p[2] - q[2]};
+                const double nd = dot3(n, d);
+                if (!(nd > 1e-12)) break;
+                const double rn = dot3(d, d) / (2.0 * nd);
+                if (!(rn < r)) break;
+                r = rn;
+                wall = k;
+            }
+            if (wall < 0) return;
+            // The converged sample sits up to half a spacing off the true contact point, which
+            // overstates r by ~s^2/2t. The ball tangent to the wall's tangent PLANE at that
+            // sample is exact for flat walls and second-order for curved ones.
+            const float* q = &blocker_pos[3 * static_cast<std::size_t>(wall)];
+            const float* m = &blocker_nrm[3 * static_cast<std::size_t>(wall)];
+            const double nq_dot = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
+            const double rp = ((q[0] - p[0]) * m[0] + (q[1] - p[1]) * m[1] + (q[2] - p[2]) * m[2]) /
+                              (1.0 - nq_dot);
+            if (std::isfinite(rp) && rp > 0.5 * r) r = std::min(r, rp);
+            radius[i] = static_cast<float>(r);
+            res.thickness[i] = static_cast<float>(2.0 * r);
+            res.opposing_cos[i] = static_cast<float>(nq_dot);
+            for (int k = 0; k < 3; ++k) {
+                res.opposite[3 * i + k] = q[k];
+                res.center[3 * i + k] = static_cast<float>(p[k] - n[k] * r);
+            }
+        });
+    }
 
     if (options.coverage_radius_mm <= 0.0) return res;
 
     // Coverage: a point inside a smaller ball than its own sits in thinner material than
     // its own ball measured (rib tops, pin ends, the faces beside a thin web).
     std::vector<uint32_t> ball_of;
-    std::vector<float> centers;
+    ball_of.reserve(nq);
     for (std::size_t i = 0; i < nq; ++i)
-        if (std::isfinite(radius[i]) && radius[i] <= options.coverage_radius_mm) {
+        if (std::isfinite(radius[i]) && radius[i] <= options.coverage_radius_mm)
             ball_of.push_back(static_cast<uint32_t>(i));
-            centers.insert(centers.end(), &res.center[3 * i], &res.center[3 * i] + 3);
-        }
     if (ball_of.empty()) return res;
-    const PointTree balls(centers);
+    const PointTree<1> balls(res.center, std::move(ball_of), radius);
     const double tol = std::max(options.coverage_tolerance_mm, 0.0);
     std::vector<int64_t> cover(nq, -1);
     for_chunks(nq, [&](std::size_t i) {
         const double x[3] = {query_pos[3 * i], query_pos[3 * i + 1], query_pos[3 * i + 2]};
-        double best = std::isfinite(radius[i]) ? static_cast<double>(radius[i])
-                                               : std::numeric_limits<double>::infinity();
-        const double reach = std::min(best, options.coverage_radius_mm) + tol;
-        int64_t pick = -1;
-        balls.within(x, reach * reach, [&](uint32_t j, double d2) {
-            const uint32_t b = ball_of[j];
-            const double rb = radius[b];
-            if ((rb < best || (rb == best && pick >= 0 && b < pick)) &&
-                d2 <= (rb + tol) * (rb + tol)) {
-                best = rb;
-                pick = b;
-            }
-        });
-        cover[i] = pick;
+        const double best = std::isfinite(radius[i]) ? static_cast<double>(radius[i])
+                                                     : std::numeric_limits<double>::infinity();
+        cover[i] = balls.covering(x, best, tol);
     });
     // Coverage is not transitive. If B covers C and A covers B, C must
     // still get B's original ball. Reuse the radius buffer to snapshot
@@ -537,35 +865,31 @@ std::vector<ThinRegion> thin_regions(const ThicknessMesh& mesh,
                                      const std::vector<float>& thickness,
                                      const std::vector<double>& areas, double threshold,
                                      double link_mm) {
-    std::vector<uint32_t> group_of(mesh.n_verts(), 0u);
-    for (std::size_t t = 0; t < mesh.n_tris(); ++t)
-        for (int k = 0; k < 3; ++k) group_of[mesh.idx[3 * t + k]] = mesh.tri_group[t];
+    return thin_regions(mesh.pos, mesh.idx, mesh.tri_group, thickness, areas, threshold, link_mm);
+}
 
+std::vector<ThinRegion> thin_regions(const std::vector<float>& pos,
+                                     const std::vector<uint32_t>& idx,
+                                     const std::vector<uint32_t>& tri_group,
+                                     const std::vector<float>& thickness,
+                                     const std::vector<double>& areas, double threshold,
+                                     double link_mm) {
     std::vector<uint32_t> thin;
-    std::vector<float> pts;
     for (std::size_t v = 0; v < thickness.size(); ++v)
-        if (std::isfinite(thickness[v]) && thickness[v] < threshold) {
+        if (std::isfinite(thickness[v]) && thickness[v] < threshold)
             thin.push_back(static_cast<uint32_t>(v));
-            pts.insert(pts.end(), &mesh.pos[3 * v], &mesh.pos[3 * v] + 3);
-        }
     if (thin.empty()) return {};
 
-    UnionFind uf(thin.size());
-    const PointTree tree(pts);
-    const double link2 = link_mm * link_mm;
-    for (std::size_t i = 0; i < thin.size(); ++i) {
-        const double q[3] = {pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]};
-        tree.within(q, link2, [&](uint32_t j, double) {
-            if (j > i) uf.unite(static_cast<uint32_t>(i), j);
-        });
-    }
-
-    std::unordered_map<uint32_t, std::size_t> slot;
+    constexpr auto unseen = std::numeric_limits<uint32_t>::max();
+    std::vector<uint32_t> component(thickness.size(), unseen);
     std::vector<ThinRegion> regions;
-    for (std::size_t i = 0; i < thin.size(); ++i) {
-        const uint32_t root = uf.find(static_cast<uint32_t>(i));
-        const auto [it, fresh] = slot.try_emplace(root, regions.size());
-        if (fresh) {
+    {
+        PointTree<> tree(pos, thin);
+        const double link2 = link_mm * link_mm;
+        std::vector<uint32_t> pending;
+        for (const uint32_t v : thin) {
+            if (component[v] != unseen) continue;
+            const auto id = static_cast<uint32_t>(regions.size());
             ThinRegion r;
             r.min_thickness = std::numeric_limits<float>::infinity();
             for (int k = 0; k < 3; ++k) {
@@ -573,9 +897,22 @@ std::vector<ThinRegion> thin_regions(const ThicknessMesh& mesh,
                 r.hi[k] = -std::numeric_limits<float>::infinity();
             }
             regions.push_back(std::move(r));
+            pending.push_back(v);
+            while (!pending.empty()) {
+                const uint32_t seed = pending.back();
+                pending.pop_back();
+                component[seed] = id;
+                tree.extract_near(seed, link2, pending);
+            }
         }
-        ThinRegion& r = regions[it->second];
-        const uint32_t v = thin[i];
+    }
+
+    // Accumulate in vertex order, independent of the flood fill order.
+    std::vector<uint32_t> group_of(pos.size() / 3, 0u);
+    for (std::size_t t = 0; t < idx.size() / 3; ++t)
+        for (int k = 0; k < 3; ++k) group_of[idx[3 * t + k]] = tri_group[t];
+    for (const uint32_t v : thin) {
+        ThinRegion& r = regions[component[v]];
         if (thickness[v] < r.min_thickness) {
             r.min_thickness = thickness[v];
             r.min_vertex = v;
@@ -583,7 +920,7 @@ std::vector<ThinRegion> thin_regions(const ThicknessMesh& mesh,
         const double a = areas[v];
         r.area += a;
         for (int k = 0; k < 3; ++k) {
-            const float c = mesh.pos[3 * v + k];
+            const float c = pos[3 * v + k];
             r.centroid[k] += a * c;
             r.lo[k] = std::min(r.lo[k], c);
             r.hi[k] = std::max(r.hi[k], c);

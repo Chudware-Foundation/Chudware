@@ -510,22 +510,31 @@ void attach_planar_face(const PlanarFace& pf, double lin) {
 // as an edit. So faces meshed by this exact request are left alone, the heavy planar
 // ones take the fast path, and BRepMesh gets the rest together with the already-meshed
 // faces they share an edge with (whose edge nodes it then reuses).
-void mesh_changed_faces(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) {
+void mesh_changed_faces(const TopoDS_Shape& shape, IMeshTools_Parameters params) {
     std::vector<TopoDS_Face> heavy, rest;
     TopTools_MapOfShape visited, current;
+    bool all_planar = true;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
         if (!visited.Add(ex.Current())) continue;
         const TopoDS_Face face = TopoDS::Face(ex.Current());
         TopLoc_Location loc;
-        if (meshed_as_requested(BRep_Tool::Triangulation(face, loc), params))
+        if (meshed_as_requested(BRep_Tool::Triangulation(face, loc), params)) {
             current.Add(face);
-        else if (BRepAdaptor_Surface(face, Standard_False).GetType() == GeomAbs_Plane &&
-                 estimate_boundary_nodes(face, params.Angle) >= kPlanarFastPathMinNodes)
+            continue;
+        }
+        const bool planar = BRepAdaptor_Surface(face, Standard_False).GetType() == GeomAbs_Plane;
+        all_planar &= planar;
+        if (planar && estimate_boundary_nodes(face, params.Angle) >= kPlanarFastPathMinNodes)
             heavy.push_back(face);
         else
             rest.push_back(face);
     }
     if (heavy.empty() && current.IsEmpty()) {
+        // A batch of small flat parts already has parallelism across bodies.
+        // Launching another pool for the faces of each box wastes CPU time.
+        if (params.InParallel && all_planar && rest.size() <= 6 &&
+            chudware::pool::shared().in_worker())
+            params.InParallel = Standard_False;
         BRepMesh_IncrementalMesh mesher(shape, params);
         return;
     }
@@ -581,7 +590,7 @@ void mesh_changed_faces(const TopoDS_Shape& shape, const IMeshTools_Parameters& 
         } catch (...) {
             ready[at] = 0;
         }
-    }, heavy.size() < 2 || chudware::pool::in_forked_child());
+    }, heavy.size() < 2 || !params.InParallel);
     std::vector<TopoDS_Face> declined;
     for (std::size_t i = 0; i < heavy.size(); ++i) {
         if (ready[i]) {
@@ -667,7 +676,8 @@ DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection, d
     IMeshTools_Parameters params;
     params.Deflection = eff_lin;
     params.Angle = eff_ang;
-    params.InParallel = !chudware::pool::in_forked_child();
+    params.InParallel = !chudware::pool::in_forked_child() &&
+                        chudware::pool::shared().max_workers() > 1;
     const double min_size = spline_mesh_min_size(shape, eff_lin, eff_ang);
     if (min_size > 0.0) {
         params.MinSize = min_size;
@@ -711,13 +721,33 @@ aicm::AicmBody tessellate_body(const TopoDS_Shape& shape, uint32_t body_id,
 
     g_tess_faces += face_map.Extent();
 
+    // The triangulations already know the final array lengths. Avoid growing
+    // multi-megabyte buffers a few coordinates at a time and retaining spare
+    // capacity in each cached mesh.
+    size_t nodes = 0, triangles = 0;
+    for (int fi = 1; fi <= face_map.Extent(); ++fi) {
+        TopLoc_Location loc;
+        const auto& tri = BRep_Tool::Triangulation(TopoDS::Face(face_map(fi)), loc);
+        if (tri.IsNull()) continue;
+        nodes += tri->NbNodes();
+        triangles += tri->NbTriangles();
+    }
+    std::vector<float> pos, nrm;
+    std::vector<uint32_t> idx;
+    pos.reserve(3 * nodes);
+    nrm.reserve(3 * nodes);
+    idx.reserve(3 * triangles);
+    body.faces.reserve(face_map.Extent());
+    body.edges.reserve(edge_map.Extent());
+    body.verts.reserve(vert_map.Extent());
+
     // ----- Per-face geometry: triangles grouped per face (contiguous ranges) -----
     for (int fi = 1; fi <= face_map.Extent(); ++fi) {
         TopoDS_Face face = TopoDS::Face(face_map.FindKey(fi));
         TopLoc_Location loc;
         Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
 
-        uint32_t first_tri = body.n_tris();
+        const uint32_t first_tri = static_cast<uint32_t>(idx.size() / 3);
         if (tri.IsNull()) {
             body.faces.push_back({static_cast<uint32_t>(fi), first_tri, 0, 0});
             continue;
@@ -733,22 +763,22 @@ aicm::AicmBody tessellate_body(const TopoDS_Shape& shape, uint32_t body_id,
         const gp_Trsf trsf = loc.Transformation();
         const bool is_identity = loc.IsIdentity();
 
-        const uint32_t base_vert = body.n_verts();
+        const uint32_t base_vert = static_cast<uint32_t>(pos.size() / 3);
         for (int ni = 1; ni <= tri->NbNodes(); ++ni) {
             gp_Pnt nd = tri->Node(ni);
             if (!is_identity) nd.Transform(trsf);
-            body.pos.push_back(static_cast<float>(nd.X()));
-            body.pos.push_back(static_cast<float>(nd.Y()));
-            body.pos.push_back(static_cast<float>(nd.Z()));
+            pos.push_back(static_cast<float>(nd.X()));
+            pos.push_back(static_cast<float>(nd.Y()));
+            pos.push_back(static_cast<float>(nd.Z()));
 
             gp_Dir nv = tri->Normal(ni);
             // Normals live in the triangulation's (i.e. the face location's) frame, exactly
             // like the nodes above — rotate them into the body frame for a located face.
             if (!is_identity) nv.Transform(trsf);
             const double s = is_reversed ? -1.0 : 1.0;
-            body.nrm.push_back(static_cast<float>(s * nv.X()));
-            body.nrm.push_back(static_cast<float>(s * nv.Y()));
-            body.nrm.push_back(static_cast<float>(s * nv.Z()));
+            nrm.push_back(static_cast<float>(s * nv.X()));
+            nrm.push_back(static_cast<float>(s * nv.Y()));
+            nrm.push_back(static_cast<float>(s * nv.Z()));
         }
 
         for (int ti = 1; ti <= tri->NbTriangles(); ++ti) {
@@ -758,24 +788,23 @@ aicm::AicmBody tessellate_body(const TopoDS_Shape& shape, uint32_t body_id,
             const uint32_t a = base_vert + static_cast<uint32_t>(n1 - 1);
             const uint32_t b = base_vert + static_cast<uint32_t>(n2 - 1);
             const uint32_t c = base_vert + static_cast<uint32_t>(n3 - 1);
-            if (is_reversed) {
-                body.idx.push_back(a);
-                body.idx.push_back(c);
-                body.idx.push_back(b);
-            } else {
-                body.idx.push_back(a);
-                body.idx.push_back(b);
-                body.idx.push_back(c);
-            }
+            idx.push_back(a);
+            idx.push_back(is_reversed ? c : b);
+            idx.push_back(is_reversed ? b : c);
         }
 
-        const uint32_t tri_count = body.n_tris() - first_tri;
+        const uint32_t tri_count = static_cast<uint32_t>(idx.size() / 3) - first_tri;
         const uint8_t st = surf_code(BRepAdaptor_Surface(face).GetType());
         body.faces.push_back(
             {static_cast<uint32_t>(fi), first_tri, tri_count, st});
     }
 
+    body.pos = std::move(pos);
+    body.nrm = std::move(nrm);
+    body.idx = std::move(idx);
+
     // ----- Edge polylines: PolygonOnTriangulation preferred, GCPnts fallback -----
+    std::vector<float> pts;  // reuse storage for each edge's flat xyz triples
     for (int ei = 1; ei <= edge_map.Extent(); ++ei) {
         TopoDS_Edge edge = TopoDS::Edge(edge_map.FindKey(ei));
         const uint32_t first_pt = body.total_edge_pts();
@@ -785,7 +814,7 @@ aicm::AicmBody tessellate_body(const TopoDS_Shape& shape, uint32_t body_id,
             continue;
         }
 
-        std::vector<float> pts;  // flat xyz triples for this edge
+        pts.clear();
 
         // Try PolygonOnTriangulation against an adjacent face's triangulation.
         if (anc_map.Contains(edge)) {
@@ -862,8 +891,12 @@ void transform_body_rigid(aicm::AicmBody& body, const gp_Trsf& t) {
     double m[3][4];
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 4; ++c) m[r][c] = t.Value(r + 1, c + 1);
-    auto xform_points = [&](aicm::CowVec<float>& a) {
-        const std::size_t n = a.size();
+    // Detach a shared component mesh once per buffer. Indexing the mutable
+    // CowVec directly would recheck the owner count for every coordinate.
+    auto xform_points = [&](aicm::CowVec<float>& points) {
+        const std::size_t n = points.size();
+        if (n < 3) return;
+        const auto a = points.begin();
         for (std::size_t i = 0; i + 2 < n; i += 3) {
             const double x = a[i], y = a[i + 1], z = a[i + 2];
             a[i]     = static_cast<float>(m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3]);
@@ -874,9 +907,9 @@ void transform_body_rigid(aicm::AicmBody& body, const gp_Trsf& t) {
     xform_points(body.pos);
     xform_points(body.edge_pts);
     // Normals: rotation only (rigid => inverse-transpose == rotation).
-    {
-        aicm::CowVec<float>& a = body.nrm;
-        const std::size_t n = a.size();
+    if (body.nrm.size() >= 3) {
+        const auto a = body.nrm.begin();
+        const std::size_t n = body.nrm.size();
         for (std::size_t i = 0; i + 2 < n; i += 3) {
             const double x = a[i], y = a[i + 1], z = a[i + 2];
             a[i]     = static_cast<float>(m[0][0] * x + m[0][1] * y + m[0][2] * z);

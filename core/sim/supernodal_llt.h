@@ -103,4 +103,10 @@ private:
     bool factored_ = false;
 };
 
+// Single-RHS LDLT for a full symmetric contact matrix with three free DOFs
+// per node. Returns false and leaves out unchanged if the general solver is
+// needed (layout, pivot, allocation or residual check).
+bool solve_contact_ldlt(const Eigen::SparseMatrix<double>& A, const Eigen::VectorXd& rhs,
+                        Eigen::VectorXd& out);
+
 }  // namespace chudware::sim
