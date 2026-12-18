@@ -11,6 +11,7 @@
 #include "util/time_local.h"
 #include "ui/copilot/context_chips.h"  // context-picker chips on the sent bubble
 #include "ui/ai/ai_prefs.h"
+#include "ui/copilot/provider_stop.h"
 
 #include <unordered_map>
 #include <array>
@@ -970,24 +971,27 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
         // turn's own sentence, else the first line of the stop detail. The raw stop fields
         // (often a traceback) live behind "Error details" only, never pasted into the card.
         std::string stopFull;
-        if (!stopReason.empty() || !errorDetail.empty()) {
-            stopFull = "stopped: " + (stopReason.empty() ? std::string("unknown") : stopReason);
-            if (!errorDetail.empty()) stopFull += "\n" + errorDetail;
-        }
+        if (!stopReason.empty()) stopFull = "stopped: " + stopReason;
+        if (!errorDetail.empty()) stopFull += (stopFull.empty() ? "" : "\n") + errorDetail;
+        // A provider's refusal (spent allowance, rate limit, overload, sign-in, credits) reads
+        // as its one sentence with a way forward; the raw body stays behind "Error details".
+        const ui::ProviderStop providerStop =
+            ui::classifyProviderStop(!m.errorFull.empty() ? m.errorFull : errorDetail);
         const bool systemErr = m.errKind == ERR_SYSTEM;
-        if (systemErr) {
+        if (providerStop) {
+            body.clear();
+        } else if (systemErr) {
             body = stripMdMarks(bodyText);
             if (body.empty() && m.errorHuman.empty() && !stopFull.empty()) {
                 const std::string& src = errorDetail.empty() ? stopFull : errorDetail;
                 body = src.substr(0, std::min(src.find('\n'), (size_t)200));
             }
         } else if (!stopReason.empty() || !errorDetail.empty()) {
-            body = "stopped: ";
-            body += stopReason.empty() ? "unknown" : stopReason;
+            if (!stopReason.empty()) body = "stopped: " + stopReason;
             // Skip the detail when it IS the headline verbatim — core emits
             // error_human == error_detail for failures that are already human-readable.
             if (!errorDetail.empty() && errorDetail != m.errorHuman) {
-                body += "\n";
+                if (!body.empty()) body += "\n";
                 body += errorDetail;
             }
             // Keep original prose when it adds guidance beyond the terse stop fields.
@@ -1011,8 +1015,8 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
         } else {
             body = stripMdMarks(bodyText);
         }
-        if (!phaseErr.empty()) {
-            body += "\n\n";
+        if (!phaseErr.empty() && !providerStop) {
+            if (!body.empty()) body += "\n\n";
             body += phaseErr;
         }
 
@@ -1029,7 +1033,8 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
                                    : (systemErr && !stopFull.empty()) ? stopFull : body;
         const bool haveFull = !fullErr.empty() && (clipped || fullErr != shown);
 
-        if (!shown.empty() || !m.errorHuman.empty()) {
+        const std::string& headline = providerStop ? providerStop.sentence : m.errorHuman;
+        if (!shown.empty() || !headline.empty()) {
             ImGui::Dummy(ImVec2(0, ui::metrics::cpChatRowGap()));
             GlassBubble gb = beginGlassBubble(ImGui::GetContentRegionAvail().x, ui::GlassLevel::Thin,
                                               ui::metrics::cpChatBubbleRadius() * 0.7f);
@@ -1039,7 +1044,8 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
                               ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize |
                                   ImGuiChildFlags_AlwaysUseWindowPadding);
             // Error tone retuned for the frost so the reason stays readable over any model.
-            const float* ec = (m.errKind == ERR_SYSTEM) ? pal.errSystem : pal.errCad;
+            // A provider refusal is not an app fault: the calm (amber) tone, not the red one.
+            const float* ec = (m.errKind == ERR_SYSTEM && !providerStop) ? pal.errSystem : pal.errCad;
             const ImVec4 errCol = semanticOnGlass(ec, chatSurf());
             if (metaInCard && !metaDrawn) {
                 drawMsgMetaRow(fonts, modelLabel.empty() ? nullptr : modelLabel.c_str(),
@@ -1050,13 +1056,17 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
             // Headline: the short actionable sentence the harness derived from this same
             // failure ("Provider not signed in. Open Settings > AI > Accounts."). The stop
             // fields below are supporting detail, not the lede.
-            if (!m.errorHuman.empty()) {
+            if (!headline.empty()) {
                 ImGui::PushFont(fonts.medium);
                 ImGui::PushStyleColor(ImGuiCol_Text, errCol);
-                ImGui::TextWrapped("%s", m.errorHuman.c_str());
+                ImGui::TextWrapped("%s", headline.c_str());
                 ImGui::PopStyleColor();
                 ImGui::PopFont();
                 ImGui::Dummy(ImVec2(0, ui::metrics::cpMenuLabelGap()));
+            }
+            // The one-click way forward: open the composer's model picker.
+            if (providerStop.pickModel) {
+                if (ui::kit::secondaryButton("Pick a model##provider_stop")) requestModelPicker();
             }
             // Headline-only card (humanized line, no stop fields) skips the body widget.
             ImGuiID textId = 0;
@@ -1080,7 +1090,8 @@ static void drawAssistantTurn(AppState& st, ChatMsg& m, const ui::Fonts& fonts) 
             ImGui::EndChild();
             ImGui::PopStyleVar();   // ##errcard WindowPadding
             // Same soft-card treatment as the partial outcome, in the error role.
-            ImRect cardRect = endTintBubble(gb, pal.statusErr, 0.08f, 0.45f);
+            ImRect cardRect = endTintBubble(gb, providerStop ? pal.statusWarn : pal.statusErr,
+                                            0.08f, 0.45f);
             const std::string sel = chatInputSelection(textId);
             chatCopyContext(cardRect, "##err_copy", [&] { return fullErr; }, {}, sel);
         }

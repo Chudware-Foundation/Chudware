@@ -327,8 +327,19 @@ def quota_message(raw: Any) -> str | None:
     return _QUOTA_FALLBACK[match.group(1)]
 
 
+def quota_code(raw: Any) -> str | None:
+    """The front door's refusal code (``demo_quota_exhausted``, …) named in ``raw``, if any."""
+    match = _QUOTA_CODE.search(raw) if isinstance(raw, str) else None
+    return match.group(1) if match else None
+
+
 def frame_quota_message(frame: Mapping[str, Any]) -> str | None:
-    """``quota_message`` for an OMP ``auto_retry_start`` frame (either key spelling)."""
+    """``quota_message`` for an OMP ``auto_retry_start`` frame (either key spelling), also when
+    a sub-agent's retry arrives wrapped in a ``subagent_event``."""
+    if frame.get("type") == "subagent_event":
+        payload = frame.get("payload")
+        event = payload.get("event") if isinstance(payload, Mapping) else None
+        return frame_quota_message(event) if isinstance(event, Mapping) else None
     if frame.get("type") != "auto_retry_start":
         return None
     for key in ("errorMessage", "error_message", "error"):

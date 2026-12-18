@@ -149,6 +149,7 @@ inline void wasmBootReady() {
 #include "ui/console_panel.h"
 #include "ui/omp_session_actions.h" // agent.session -> conversation resume link
 #include "ui/copilot/copilot.h"
+#include "ui/copilot/provider_stop.h"
 #include "ui/copilot/activity_settlement.h"
 #include "ui/copilot/context_chips.h"  // pumpContextRefFocus — chip click waiting on a tab switch
 #include "ui/copilot/context_estimate.h" // per-conversation meter routing
@@ -6640,7 +6641,22 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             "The agent stopped because of an error in the app, not in your design. "
             "Open Error details for the full message.";
         int assistantErr = ERR_NONE;
-        if (!job.error.empty() && job.errorIsCad) {
+        // A provider's refusal (spent allowance, rate limit, overload, rejected sign-in, no
+        // credits) is not an app failure: one sentence on the card, a warning-level status.
+        const std::string providerText = !job.errorDetail.empty() ? job.errorDetail : job.error;
+        const ui::ProviderStop providerStop =
+            (job.converged || job.errorIsCad || job.stopReason == "cancelled" ||
+             job.stopRequested.load())
+                ? ui::ProviderStop{} : ui::classifyProviderStop(providerText);
+        if (providerStop) {
+          setStatus(providerStop.status, 1);
+          st.addLog("[agent] " + providerStop.sentence);
+          if (st.settings.copilotCollapsed)
+            st.toast(ui::ToastLevel::Warn, providerStop.sentence);
+          assistantErr = ERR_SYSTEM;
+          assistantErrHuman = providerStop.sentence;
+          assistantErrFull = providerText;
+        } else if (!job.error.empty() && job.errorIsCad) {
           // The CAD script didn't build. That's normal territory for an AI
           // design loop (it usually self-corrects mid-run) — report it calmly,
           // details on demand, and don't dress a modeling problem up as an app
