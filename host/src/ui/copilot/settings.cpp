@@ -2194,9 +2194,9 @@ void drawModelDropdown(AppState& st, bool busy) {
         } else {
             // Fallback: simple gear-ish cog via text when the atlas cell is missing.
             const char* gl = "\xE2\x9A\x99";  // ⚙
-            const ImVec2 ts = ImGui::CalcTextSize(gl);
-            gdl->AddText(ImVec2((gmn.x + gmx.x - ts.x) * 0.5f, (gmn.y + gmx.y - ts.y) * 0.5f),
-                         ink, gl);
+            ui::kit::inkCenteredText(gdl, ImGui::GetFont(), ImGui::GetFontSize(),
+                                     ImVec2((gmn.x + gmx.x) * 0.5f, (gmn.y + gmx.y) * 0.5f),
+                                     ink, gl);
         }
         if (gHov) ImGui::SetTooltip("AI settings");
         if (openSet) { st.openSettings = true; st.openSettingsTab = SettingsProviders; ImGui::CloseCurrentPopup(); }

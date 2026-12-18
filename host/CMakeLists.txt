@@ -175,6 +175,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/copilot/conversations.cpp      # conversation tabs + chat-history persistence
   src/ui/copilot/conv_ids.cpp           # session-id allocation (GL-free; unit-tested)
   src/ui/copilot/agent_text.cpp         # doc-id + atlas-glyph text sanitizers (GL-free; unit-tested)
+  src/ui/copilot/provider_stop.cpp      # provider refusal (quota/rate/auth) recogniser (GL-free; unit-tested)
   src/ui/copilot/text_wrap.cpp          # composer hard-break tracking (GL-free; unit-tested)
   src/ui/copilot/tool_phrase.cpp        # tool-call human phrasing + grouping keys (GL-free; unit-tested)
   src/ui/copilot/stream_rows.cpp        # streamed-delta row routing/order (GL-free; unit-tested)
@@ -1295,6 +1296,21 @@ add_test(NAME test_agent_text
   COMMAND test_agent_text
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end agent-authored text sanitizers ---
+
+# --- provider refusal recogniser: links the REAL provider_stop.cpp (no GL / imgui / AppState).
+# Guards the demo's spent Claude allowance reaching the chat as "stopped: unknown / 429 {...}".
+add_executable(test_provider_stop
+  src/ui/copilot/provider_stop.cpp
+  tests/test_provider_stop.cpp)
+target_include_directories(test_provider_stop PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_provider_stop PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(test_provider_stop PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_provider_stop
+  COMMAND test_provider_stop
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+# --- end provider refusal recogniser ---
 
 # --- composer prelude usage-ring selection (GL-free, header-only rule) ---
 # Guards the reported "cluttered" prelude row: a windowless lifetime "Total quota" ring used to

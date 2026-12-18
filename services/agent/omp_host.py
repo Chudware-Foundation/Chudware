@@ -1063,7 +1063,8 @@ class OmpSessionHost:
                     if quota is not None:
                         # A spent demo allowance is not transient: end OMP's retry loop now and
                         # report the lane's message as the turn's result.
-                        quota_failure[:] = [quota]
+                        quota_failure[:] = [quota, demo_lane.quota_code(
+                            json.dumps(frame, default=str))]
                         _abort_retry(session.client)
                     if not progress_closed:
                         observed = frame
@@ -1504,6 +1505,14 @@ class OmpSessionHost:
                     result["omp_session_file"] = state.get(
                         "sessionFile"
                     ) or state.get("session_file")
+                quota_code = None
+                if provider_failure is not None:
+                    quota_code = (quota_failure[1] if len(quota_failure) > 1 else None) or (
+                        demo_lane.quota_code(json.dumps(list(provider_frames)[-8:], default=str)))
+                if quota_code is not None:
+                    # The structured refusal code lets the GUI say it as a spent allowance
+                    # (with a model switch) rather than as an app failure.
+                    result["error_type"] = quota_code
                 if provider_failure is not None:
                     # OMP still emits a terminal agent_end when its retry budget is
                     # exhausted (429 with a retry-after past retry.maxDelayMs, auth revoked,
