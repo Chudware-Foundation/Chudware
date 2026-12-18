@@ -1,5 +1,5 @@
 #pragma once
-// SolidWorks / Parasolid source resolution for import.
+// SolidWorks / Parasolid / Siemens NX source resolution for import.
 //
 // A SolidWorks part stores its finished solid as a Parasolid transmit body. The vendored sldprt
 // converter (extern/sldprt, Apache-2.0, run out of process under omp's Bun or Node) reads that
@@ -38,5 +38,31 @@ nlohmann::json sldprt_native_export_step(const std::string& src_path);
 
 // "" when the native lane can run here, else why not (no runtime / converter found).
 std::string sldprt_native_unavailable_reason();
+
+// ------------------------------------------------------------------------- Siemens NX (.prt)
+// An NX part file is an SPLMSSTR stream archive whose model stream holds the part's bodies as
+// Parasolid transmits (extern/sldprt/chudware_nx.js reads them). resolve_nx_source() picks:
+//
+//   part        native exact B-rep (format "step") -> NX run_journal STEP export -> OpError
+//   assembly    native components (format "nx_assembly": `path` is a JSON manifest of placed
+//               component STEP files that import_bodies reads) -> NX STEP export -> OpError
+//
+// A .prt that is not an NX file (Creo/Pro/ENGINEER also uses .prt) is refused with a pointer to
+// STEP. Every lane tried and skipped is named in `notes`.
+
+// True when `path` starts with the SPLMSSTR signature of an NX part file.
+bool is_nx_part_file(const std::string& path);
+
+SolidWorksSource resolve_nx_source(const std::string& path);
+
+// The NX batch journal runner (run_journal.exe in NX's NXBIN folder): CHUDWARE_NX_RUN_JOURNAL,
+// UGII_BASE_DIR/NXBIN, UGII_ROOT_DIR, then the standard Siemens install folders. "" when absent.
+std::string nx_run_journal();
+
+// Through an installed NX: write `src_path` (.prt, part or assembly) as AP242 STEP and return the
+// STEP path, or write the bodies of `step_path` into a new millimetre NX part `prt_path`.
+// Both throw OpError (import_failed / export_failed) when NX is absent or the journal fails.
+std::string nx_export_step(const std::string& src_path);
+void nx_save_part_from_step(const std::string& step_path, const std::string& prt_path);
 
 }  // namespace chudware::doc

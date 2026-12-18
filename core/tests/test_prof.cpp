@@ -47,6 +47,35 @@ double prof_hot_outer(int reps) {
 }
 }  // namespace
 
+#ifdef _WIN32
+TEST_CASE("short profiler scopes cannot close another thread's sampling handle") {
+    using namespace chudware;
+    REQUIRE(prof::start(100, "all"));
+    std::atomic<bool> registered{false}, cleared{false};
+    prof::set_target();
+    std::thread worker([&] {
+        prof::TargetScope target(true);
+        registered.store(true);
+        while (!cleared.load()) std::this_thread::yield();
+        const auto start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(200))
+            g_sink += prof_hot_outer(4);
+    });
+    while (!registered.load()) std::this_thread::yield();
+    prof::clear_target();  // the worker replaced our slot
+    const auto before = prof::sample_count();
+    cleared.store(true);
+    worker.join();
+    const auto after = prof::sample_count();
+    for (int i = 0; i < 10000; ++i) {
+        prof::TargetScope target(true);
+        g_sink += prof_hot_inner(10);
+    }
+    prof::stop();
+    CHECK(after > before + 1);
+}
+#endif
+
 TEST_CASE("sampling profiler captures multi-frame stacks") {
 #if !defined(_WIN32) && !defined(__linux__)
     MESSAGE("sampling profiler is unsupported on this platform; skipping");

@@ -1,0 +1,2342 @@
+{
+ "schema": "aicad.cam_library/1",
+ "name": "Chudware starter library",
+ "description": "Generic standard tools, holders and operation templates. Dimensions follow common DIN/ISO sizes; no vendor catalogue data. Holder envelopes and 2D-head consumable values are typical: measure and adjust for your own equipment.",
+ "tools": [
+  {
+   "id": "endmill_flat_1",
+   "name": "Flat end mill 1 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_flat",
+    "diameter": 1,
+    "flutes": 2,
+    "flute_length": 3,
+    "shoulder_length": 5,
+    "overall_length": 50,
+    "shank_diameter": 3,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "flat",
+    "square",
+    "carbide"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_flat_2",
+   "name": "Flat end mill 2 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_flat",
+    "diameter": 2,
+    "flutes": 2,
+    "flute_length": 6,
+    "shoulder_length": 8,
+    "overall_length": 50,
+    "shank_diameter": 3,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "flat",
+    "square",
+    "carbide"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_flat_3",
+   "name": "Flat end mill 3 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_flat",
+    "diameter": 3,
+    "flutes": 2,
+    "flute_length": 8,
+    "shoulder_length": 10,
+    "overall_length": 50,
+    "shank_diameter": 3,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "flat",
+    "square",
+    "carbide"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_flat_4",
+   "name": "Flat end mill 4 mm, 3 flute, carbide",
+   "tool": {
+    "type": "endmill_flat",
+    "diameter": 4,
+    "flutes": 3,
+    "flute_length": 11,
+    "shoulder_length": 13,
+    "overall_length": 50,
+    "shank_diameter": 4,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "flat",
+    "square",
+    "carbide"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_flat_6",
+   "name": "Flat end mill 6 mm, 3 flute, carbide",
+   "tool": {
+    "type": "endmill_flat",
+    "diameter": 6,
+    "flutes": 3,
+    "flute_length": 13,
+    "shoulder_length": 15,
+    "overall_length": 57,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "flat",
+    "square",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_flat_8",
+   "name": "Flat end mill 8 mm, 3 flute, carbide",
+   "tool": {
+    "type": "endmill_flat",
+    "diameter": 8,
+    "flutes": 3,
+    "flute_length": 19,
+    "shoulder_length": 21,
+    "overall_length": 63,
+    "shank_diameter": 8,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "flat",
+    "square",
+    "carbide"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_flat_10",
+   "name": "Flat end mill 10 mm, 3 flute, carbide",
+   "tool": {
+    "type": "endmill_flat",
+    "diameter": 10,
+    "flutes": 3,
+    "flute_length": 22,
+    "shoulder_length": 24,
+    "overall_length": 72,
+    "shank_diameter": 10,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "flat",
+    "square",
+    "carbide"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_flat_12",
+   "name": "Flat end mill 12 mm, 3 flute, carbide",
+   "tool": {
+    "type": "endmill_flat",
+    "diameter": 12,
+    "flutes": 3,
+    "flute_length": 26,
+    "shoulder_length": 28,
+    "overall_length": 83,
+    "shank_diameter": 12,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "flat",
+    "square",
+    "carbide"
+   ],
+   "holder_id": "er25_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_ball_2",
+   "name": "Ball end mill 2 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_ball",
+    "diameter": 2,
+    "corner_radius": 1.0,
+    "flutes": 2,
+    "flute_length": 4,
+    "shoulder_length": 6,
+    "overall_length": 50,
+    "shank_diameter": 3,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "ball",
+    "ballnose",
+    "3d",
+    "finishing",
+    "carbide"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_ball_3",
+   "name": "Ball end mill 3 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_ball",
+    "diameter": 3,
+    "corner_radius": 1.5,
+    "flutes": 2,
+    "flute_length": 6,
+    "shoulder_length": 8,
+    "overall_length": 50,
+    "shank_diameter": 3,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "ball",
+    "ballnose",
+    "3d",
+    "finishing",
+    "carbide"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_ball_4",
+   "name": "Ball end mill 4 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_ball",
+    "diameter": 4,
+    "corner_radius": 2.0,
+    "flutes": 2,
+    "flute_length": 8,
+    "shoulder_length": 10,
+    "overall_length": 50,
+    "shank_diameter": 4,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "ball",
+    "ballnose",
+    "3d",
+    "finishing",
+    "carbide"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_ball_6",
+   "name": "Ball end mill 6 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_ball",
+    "diameter": 6,
+    "corner_radius": 3.0,
+    "flutes": 2,
+    "flute_length": 12,
+    "shoulder_length": 14,
+    "overall_length": 57,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "ball",
+    "ballnose",
+    "3d",
+    "finishing",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_ball_8",
+   "name": "Ball end mill 8 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_ball",
+    "diameter": 8,
+    "corner_radius": 4.0,
+    "flutes": 2,
+    "flute_length": 16,
+    "shoulder_length": 18,
+    "overall_length": 63,
+    "shank_diameter": 8,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "ball",
+    "ballnose",
+    "3d",
+    "finishing",
+    "carbide"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_ball_10",
+   "name": "Ball end mill 10 mm, 2 flute, carbide",
+   "tool": {
+    "type": "endmill_ball",
+    "diameter": 10,
+    "corner_radius": 5.0,
+    "flutes": 2,
+    "flute_length": 20,
+    "shoulder_length": 22,
+    "overall_length": 72,
+    "shank_diameter": 10,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "ball",
+    "ballnose",
+    "3d",
+    "finishing",
+    "carbide"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_bull_6_r05",
+   "name": "Bull nose end mill 6 mm R0.5, 4 flute, carbide",
+   "tool": {
+    "type": "endmill_bull",
+    "diameter": 6,
+    "corner_radius": 0.5,
+    "flutes": 4,
+    "flute_length": 13,
+    "shoulder_length": 15,
+    "overall_length": 57,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "bull",
+    "corner radius",
+    "torus",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_bull_10_r10",
+   "name": "Bull nose end mill 10 mm R1.0, 4 flute, carbide",
+   "tool": {
+    "type": "endmill_bull",
+    "diameter": 10,
+    "corner_radius": 1.0,
+    "flutes": 4,
+    "flute_length": 22,
+    "shoulder_length": 24,
+    "overall_length": 72,
+    "shank_diameter": 10,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "bull",
+    "corner radius",
+    "torus",
+    "carbide"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "endmill_bull_12_r10",
+   "name": "Bull nose end mill 12 mm R1.0, 4 flute, carbide",
+   "tool": {
+    "type": "endmill_bull",
+    "diameter": 12,
+    "corner_radius": 1.0,
+    "flutes": 4,
+    "flute_length": 26,
+    "shoulder_length": 28,
+    "overall_length": 83,
+    "shank_diameter": 12,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "endmill",
+    "bull",
+    "corner radius",
+    "torus",
+    "carbide"
+   ],
+   "holder_id": "er25_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_2_5",
+   "name": "Twist drill 2.5 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 2.5,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 30,
+    "shoulder_length": 30,
+    "overall_length": 57,
+    "shank_diameter": 2.5,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_3",
+   "name": "Twist drill 3 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 3,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 33,
+    "shoulder_length": 33,
+    "overall_length": 61,
+    "shank_diameter": 3,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_3_3",
+   "name": "Twist drill 3.3 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 3.3,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 36,
+    "shoulder_length": 36,
+    "overall_length": 65,
+    "shank_diameter": 3.3,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_4",
+   "name": "Twist drill 4 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 4,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 43,
+    "shoulder_length": 43,
+    "overall_length": 75,
+    "shank_diameter": 4,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_4_2",
+   "name": "Twist drill 4.2 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 4.2,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 43,
+    "shoulder_length": 43,
+    "overall_length": 75,
+    "shank_diameter": 4.2,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_5",
+   "name": "Twist drill 5 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 5,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 52,
+    "shoulder_length": 52,
+    "overall_length": 86,
+    "shank_diameter": 5,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_6",
+   "name": "Twist drill 6 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 6,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 57,
+    "shoulder_length": 57,
+    "overall_length": 93,
+    "shank_diameter": 6,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_6_8",
+   "name": "Twist drill 6.8 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 6.8,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 69,
+    "shoulder_length": 69,
+    "overall_length": 109,
+    "shank_diameter": 6.8,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_8",
+   "name": "Twist drill 8 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 8,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 75,
+    "shoulder_length": 75,
+    "overall_length": 117,
+    "shank_diameter": 8,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_8_5",
+   "name": "Twist drill 8.5 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 8.5,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 75,
+    "shoulder_length": 75,
+    "overall_length": 117,
+    "shank_diameter": 8.5,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_10",
+   "name": "Twist drill 10 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 10,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 87,
+    "shoulder_length": 87,
+    "overall_length": 133,
+    "shank_diameter": 10,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_10_2",
+   "name": "Twist drill 10.2 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 10.2,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 87,
+    "shoulder_length": 87,
+    "overall_length": 133,
+    "shank_diameter": 10.2,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "drill_chuck_13",
+   "cutting_data": {}
+  },
+  {
+   "id": "drill_12",
+   "name": "Twist drill 12 mm, 118°, HSS-Co (DIN 338 jobber)",
+   "tool": {
+    "type": "drill",
+    "diameter": 12,
+    "tip_angle": 118,
+    "flutes": 2,
+    "flute_length": 101,
+    "shoulder_length": 101,
+    "overall_length": 151,
+    "shank_diameter": 12,
+    "tool_material": "cobalt"
+   },
+   "tags": [
+    "drill",
+    "jobber",
+    "din338",
+    "hss"
+   ],
+   "holder_id": "drill_chuck_13",
+   "cutting_data": {}
+  },
+  {
+   "id": "spot_drill_6_90",
+   "name": "Spot drill 6 mm, 90°, carbide",
+   "tool": {
+    "type": "spot_drill",
+    "diameter": 6,
+    "tip_angle": 90,
+    "flutes": 2,
+    "flute_length": 6,
+    "shoulder_length": 10,
+    "overall_length": 57,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "spot",
+    "drill",
+    "chamfer",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "spot_drill_10_90",
+   "name": "Spot drill 10 mm, 90°, carbide",
+   "tool": {
+    "type": "spot_drill",
+    "diameter": 10,
+    "tip_angle": 90,
+    "flutes": 2,
+    "flute_length": 10,
+    "shoulder_length": 14,
+    "overall_length": 72,
+    "shank_diameter": 10,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "spot",
+    "drill",
+    "chamfer",
+    "carbide"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "center_drill_a1_6",
+   "name": "Centre drill A1.6 x 4 mm, 60° (DIN 333 form A), HSS",
+   "tool": {
+    "type": "center_drill",
+    "diameter": 1.6,
+    "tip_angle": 60,
+    "flutes": 2,
+    "flute_length": 1.92,
+    "shoulder_length": 1.92,
+    "overall_length": 35.5,
+    "shank_diameter": 4.0,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "center",
+    "centre",
+    "drill",
+    "din333",
+    "hss"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "center_drill_a2_5",
+   "name": "Centre drill A2.5 x 6.3 mm, 60° (DIN 333 form A), HSS",
+   "tool": {
+    "type": "center_drill",
+    "diameter": 2.5,
+    "tip_angle": 60,
+    "flutes": 2,
+    "flute_length": 3.0,
+    "shoulder_length": 3.0,
+    "overall_length": 45,
+    "shank_diameter": 6.3,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "center",
+    "centre",
+    "drill",
+    "din333",
+    "hss"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "center_drill_a3_15",
+   "name": "Centre drill A3.15 x 8 mm, 60° (DIN 333 form A), HSS",
+   "tool": {
+    "type": "center_drill",
+    "diameter": 3.15,
+    "tip_angle": 60,
+    "flutes": 2,
+    "flute_length": 3.78,
+    "shoulder_length": 3.78,
+    "overall_length": 50,
+    "shank_diameter": 8.0,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "center",
+    "centre",
+    "drill",
+    "din333",
+    "hss"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "tap_m3",
+   "name": "Machine tap M3 x 0.5, spiral flute, HSS-E",
+   "tool": {
+    "type": "tap",
+    "diameter": 3,
+    "thread_pitch": 0.5,
+    "flutes": 3,
+    "flute_length": 7.5,
+    "shoulder_length": 7.5,
+    "overall_length": 56,
+    "shank_diameter": 3.5,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "tap",
+    "thread",
+    "m3",
+    "metric",
+    "hss"
+   ],
+   "holder_id": "er11_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "tap_m4",
+   "name": "Machine tap M4 x 0.7, spiral flute, HSS-E",
+   "tool": {
+    "type": "tap",
+    "diameter": 4,
+    "thread_pitch": 0.7,
+    "flutes": 3,
+    "flute_length": 10.0,
+    "shoulder_length": 10.0,
+    "overall_length": 63,
+    "shank_diameter": 4.5,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "tap",
+    "thread",
+    "m4",
+    "metric",
+    "hss"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "tap_m5",
+   "name": "Machine tap M5 x 0.8, spiral flute, HSS-E",
+   "tool": {
+    "type": "tap",
+    "diameter": 5,
+    "thread_pitch": 0.8,
+    "flutes": 3,
+    "flute_length": 12.5,
+    "shoulder_length": 12.5,
+    "overall_length": 70,
+    "shank_diameter": 6,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "tap",
+    "thread",
+    "m5",
+    "metric",
+    "hss"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "tap_m6",
+   "name": "Machine tap M6 x 1, spiral flute, HSS-E",
+   "tool": {
+    "type": "tap",
+    "diameter": 6,
+    "thread_pitch": 1.0,
+    "flutes": 3,
+    "flute_length": 15.0,
+    "shoulder_length": 15.0,
+    "overall_length": 80,
+    "shank_diameter": 6,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "tap",
+    "thread",
+    "m6",
+    "metric",
+    "hss"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "tap_m8",
+   "name": "Machine tap M8 x 1.25, spiral flute, HSS-E",
+   "tool": {
+    "type": "tap",
+    "diameter": 8,
+    "thread_pitch": 1.25,
+    "flutes": 3,
+    "flute_length": 20.0,
+    "shoulder_length": 20.0,
+    "overall_length": 90,
+    "shank_diameter": 8,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "tap",
+    "thread",
+    "m8",
+    "metric",
+    "hss"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "tap_m10",
+   "name": "Machine tap M10 x 1.5, spiral flute, HSS-E",
+   "tool": {
+    "type": "tap",
+    "diameter": 10,
+    "thread_pitch": 1.5,
+    "flutes": 3,
+    "flute_length": 25.0,
+    "shoulder_length": 25.0,
+    "overall_length": 100,
+    "shank_diameter": 10,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "tap",
+    "thread",
+    "m10",
+    "metric",
+    "hss"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "tap_m12",
+   "name": "Machine tap M12 x 1.75, spiral flute, HSS-E",
+   "tool": {
+    "type": "tap",
+    "diameter": 12,
+    "thread_pitch": 1.75,
+    "flutes": 3,
+    "flute_length": 30.0,
+    "shoulder_length": 30.0,
+    "overall_length": 110,
+    "shank_diameter": 9,
+    "tool_material": "hss"
+   },
+   "tags": [
+    "tap",
+    "thread",
+    "m12",
+    "metric",
+    "hss"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "chamfer_mill_6_90",
+   "name": "Chamfer mill 6 mm, 90° included, carbide",
+   "tool": {
+    "type": "chamfer_mill",
+    "diameter": 6,
+    "tip_angle": 90,
+    "flutes": 4,
+    "flute_length": 3.0,
+    "shoulder_length": 6,
+    "overall_length": 57,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "chamfer",
+    "deburr",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "chamfer_mill_12_90",
+   "name": "Chamfer mill 12 mm, 90° included, carbide",
+   "tool": {
+    "type": "chamfer_mill",
+    "diameter": 12,
+    "tip_angle": 90,
+    "flutes": 4,
+    "flute_length": 6.0,
+    "shoulder_length": 12,
+    "overall_length": 83,
+    "shank_diameter": 12,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "chamfer",
+    "deburr",
+    "carbide"
+   ],
+   "holder_id": "er25_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "vbit_6_60",
+   "name": "V-bit 60°, 6 mm, carbide",
+   "tool": {
+    "type": "vbit",
+    "diameter": 6,
+    "tip_angle": 60,
+    "flutes": 2,
+    "flute_length": 6,
+    "shoulder_length": 8,
+    "overall_length": 50,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "vbit",
+    "v-carve",
+    "engrave",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "vbit_6_90",
+   "name": "V-bit 90°, 6 mm, carbide",
+   "tool": {
+    "type": "vbit",
+    "diameter": 6,
+    "tip_angle": 90,
+    "flutes": 2,
+    "flute_length": 6,
+    "shoulder_length": 8,
+    "overall_length": 50,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "vbit",
+    "v-carve",
+    "engrave",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "face_mill_50",
+   "name": "Face mill 50 mm, 4 inserts, indexable",
+   "tool": {
+    "type": "face_mill",
+    "diameter": 50,
+    "flutes": 4,
+    "flute_length": 6,
+    "shoulder_length": 40,
+    "overall_length": 40,
+    "shank_diameter": 22,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "face",
+    "facing",
+    "shell mill",
+    "indexable"
+   ],
+   "holder_id": "shell_mill_arbor_22",
+   "cutting_data": {}
+  },
+  {
+   "id": "thread_mill_single_6",
+   "name": "Single-form thread mill 6 mm, 60°, carbide (any pitch 0.5-1.5)",
+   "tool": {
+    "type": "thread_mill",
+    "diameter": 6,
+    "tip_angle": 60,
+    "flutes": 3,
+    "flute_length": 1.5,
+    "shoulder_length": 18,
+    "overall_length": 57,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "thread mill",
+    "single point",
+    "carbide"
+   ],
+   "description": "Single-profile cutter: the operation's thread_pitch sets the pitch.",
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "thread_mill_m8x1_25",
+   "name": "Thread mill M8 x 1.25, multi-form, carbide",
+   "tool": {
+    "type": "thread_mill",
+    "diameter": 6,
+    "thread_pitch": 1.25,
+    "tip_angle": 60,
+    "flutes": 3,
+    "flute_length": 16,
+    "shoulder_length": 18,
+    "overall_length": 57,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "thread mill",
+    "m8",
+    "metric",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "reamer_6_h7",
+   "name": "Machine reamer 6 mm H7, carbide",
+   "tool": {
+    "type": "reamer",
+    "diameter": 6,
+    "flutes": 6,
+    "flute_length": 18,
+    "shoulder_length": 22,
+    "overall_length": 63,
+    "shank_diameter": 6,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "reamer",
+    "h7",
+    "carbide"
+   ],
+   "holder_id": "er16_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "reamer_10_h7",
+   "name": "Machine reamer 10 mm H7, carbide",
+   "tool": {
+    "type": "reamer",
+    "diameter": 10,
+    "flutes": 6,
+    "flute_length": 26,
+    "shoulder_length": 30,
+    "overall_length": 80,
+    "shank_diameter": 10,
+    "tool_material": "carbide"
+   },
+   "tags": [
+    "reamer",
+    "h7",
+    "carbide"
+   ],
+   "holder_id": "er20_collet_chuck",
+   "cutting_data": {}
+  },
+  {
+   "id": "insert_cnmg_120404",
+   "name": "Turning insert CNMG 120404 (generic carbide)",
+   "tool": {
+    "type": "turning_general",
+    "diameter": 12.7,
+    "corner_radius": 0.4,
+    "tip_angle": 80,
+    "flutes": 1,
+    "flute_length": 12.7,
+    "shoulder_length": 0,
+    "overall_length": 0,
+    "shank_diameter": 0,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "CNMG 120404",
+     "shape": "C",
+     "included_angle": 80,
+     "clearance": "N",
+     "tolerance": "M",
+     "ic_mm": 12.7,
+     "thickness_mm": 4.76,
+     "nose_radius_mm": 0.4,
+     "insert_width_mm": 12.7,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "insert",
+    "iso",
+    "cnmg",
+    "od"
+   ],
+   "description": "External turning, right-hand holder. Generic geometry; check the insert maker's chipbreaker data.",
+   "cutting_data": {}
+  },
+  {
+   "id": "insert_cnmg_120408",
+   "name": "Turning insert CNMG 120408 (generic carbide)",
+   "tool": {
+    "type": "turning_general",
+    "diameter": 12.7,
+    "corner_radius": 0.8,
+    "tip_angle": 80,
+    "flutes": 1,
+    "flute_length": 12.7,
+    "shoulder_length": 0,
+    "overall_length": 0,
+    "shank_diameter": 0,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "CNMG 120408",
+     "shape": "C",
+     "included_angle": 80,
+     "clearance": "N",
+     "tolerance": "M",
+     "ic_mm": 12.7,
+     "thickness_mm": 4.76,
+     "nose_radius_mm": 0.8,
+     "insert_width_mm": 12.7,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "insert",
+    "iso",
+    "cnmg",
+    "od"
+   ],
+   "description": "External turning, right-hand holder. Generic geometry; check the insert maker's chipbreaker data.",
+   "cutting_data": {}
+  },
+  {
+   "id": "insert_dnmg_150604",
+   "name": "Turning insert DNMG 150604 (generic carbide)",
+   "tool": {
+    "type": "turning_general",
+    "diameter": 12.7,
+    "corner_radius": 0.4,
+    "tip_angle": 55,
+    "flutes": 1,
+    "flute_length": 12.7,
+    "shoulder_length": 0,
+    "overall_length": 0,
+    "shank_diameter": 0,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "DNMG 150604",
+     "shape": "D",
+     "included_angle": 55,
+     "clearance": "N",
+     "tolerance": "M",
+     "ic_mm": 12.7,
+     "thickness_mm": 6.35,
+     "nose_radius_mm": 0.4,
+     "insert_width_mm": 12.7,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "insert",
+    "iso",
+    "dnmg",
+    "od"
+   ],
+   "description": "External turning, right-hand holder. Generic geometry; check the insert maker's chipbreaker data.",
+   "cutting_data": {}
+  },
+  {
+   "id": "insert_dnmg_150608",
+   "name": "Turning insert DNMG 150608 (generic carbide)",
+   "tool": {
+    "type": "turning_general",
+    "diameter": 12.7,
+    "corner_radius": 0.8,
+    "tip_angle": 55,
+    "flutes": 1,
+    "flute_length": 12.7,
+    "shoulder_length": 0,
+    "overall_length": 0,
+    "shank_diameter": 0,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "DNMG 150608",
+     "shape": "D",
+     "included_angle": 55,
+     "clearance": "N",
+     "tolerance": "M",
+     "ic_mm": 12.7,
+     "thickness_mm": 6.35,
+     "nose_radius_mm": 0.8,
+     "insert_width_mm": 12.7,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "insert",
+    "iso",
+    "dnmg",
+    "od"
+   ],
+   "description": "External turning, right-hand holder. Generic geometry; check the insert maker's chipbreaker data.",
+   "cutting_data": {}
+  },
+  {
+   "id": "insert_vnmg_160404",
+   "name": "Turning insert VNMG 160404 (generic carbide)",
+   "tool": {
+    "type": "turning_general",
+    "diameter": 9.525,
+    "corner_radius": 0.4,
+    "tip_angle": 35,
+    "flutes": 1,
+    "flute_length": 9.525,
+    "shoulder_length": 0,
+    "overall_length": 0,
+    "shank_diameter": 0,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "VNMG 160404",
+     "shape": "V",
+     "included_angle": 35,
+     "clearance": "N",
+     "tolerance": "M",
+     "ic_mm": 9.525,
+     "thickness_mm": 4.76,
+     "nose_radius_mm": 0.4,
+     "insert_width_mm": 9.525,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "insert",
+    "iso",
+    "vnmg",
+    "od"
+   ],
+   "description": "External turning, right-hand holder. Generic geometry; check the insert maker's chipbreaker data.",
+   "cutting_data": {}
+  },
+  {
+   "id": "insert_vnmg_160408",
+   "name": "Turning insert VNMG 160408 (generic carbide)",
+   "tool": {
+    "type": "turning_general",
+    "diameter": 9.525,
+    "corner_radius": 0.8,
+    "tip_angle": 35,
+    "flutes": 1,
+    "flute_length": 9.525,
+    "shoulder_length": 0,
+    "overall_length": 0,
+    "shank_diameter": 0,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "VNMG 160408",
+     "shape": "V",
+     "included_angle": 35,
+     "clearance": "N",
+     "tolerance": "M",
+     "ic_mm": 9.525,
+     "thickness_mm": 4.76,
+     "nose_radius_mm": 0.8,
+     "insert_width_mm": 9.525,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "insert",
+    "iso",
+    "vnmg",
+    "od"
+   ],
+   "description": "External turning, right-hand holder. Generic geometry; check the insert maker's chipbreaker data.",
+   "cutting_data": {}
+  },
+  {
+   "id": "grooving_insert_2",
+   "name": "Grooving insert 2 mm wide, external (generic)",
+   "tool": {
+    "type": "grooving_tool",
+    "diameter": 2.0,
+    "corner_radius": 0.2,
+    "flutes": 1,
+    "flute_length": 6,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "",
+     "insert_width_mm": 2.0,
+     "nose_radius_mm": 0.2,
+     "max_depth_mm": 6.0,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "grooving",
+    "groove",
+    "od"
+   ],
+   "cutting_data": {}
+  },
+  {
+   "id": "grooving_insert_3",
+   "name": "Grooving insert 3 mm wide, external (generic)",
+   "tool": {
+    "type": "grooving_tool",
+    "diameter": 3.0,
+    "corner_radius": 0.2,
+    "flutes": 1,
+    "flute_length": 6,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "",
+     "insert_width_mm": 3.0,
+     "nose_radius_mm": 0.2,
+     "max_depth_mm": 6.0,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "grooving",
+    "groove",
+    "od"
+   ],
+   "cutting_data": {}
+  },
+  {
+   "id": "threading_insert_16er_a60",
+   "name": "Threading insert 16ER A60, external, 60° partial profile (0.5-1.5 mm)",
+   "tool": {
+    "type": "threading_tool",
+    "diameter": 9.525,
+    "corner_radius": 0.05,
+    "tip_angle": 60,
+    "flutes": 1,
+    "flute_length": 3,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "16ER A60",
+     "ic_mm": 9.525,
+     "profile_angle": 60,
+     "pitch_min_mm": 0.5,
+     "pitch_max_mm": 1.5,
+     "nose_radius_mm": 0.05,
+     "insert_width_mm": 9.525,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "threading",
+    "thread",
+    "od",
+    "laydown"
+   ],
+   "cutting_data": {}
+  },
+  {
+   "id": "threading_insert_16ir_a60",
+   "name": "Threading insert 16IR A60, internal, 60° partial profile (0.5-1.5 mm)",
+   "tool": {
+    "type": "threading_tool",
+    "diameter": 9.525,
+    "corner_radius": 0.05,
+    "tip_angle": 60,
+    "flutes": 1,
+    "flute_length": 3,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "16IR A60",
+     "ic_mm": 9.525,
+     "profile_angle": 60,
+     "pitch_min_mm": 0.5,
+     "pitch_max_mm": 1.5,
+     "nose_radius_mm": 0.05,
+     "insert_width_mm": 9.525,
+     "orientation": "internal_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "threading",
+    "thread",
+    "id",
+    "laydown"
+   ],
+   "cutting_data": {}
+  },
+  {
+   "id": "parting_blade_2",
+   "name": "Parting blade 2 mm, max 16 mm deep (generic)",
+   "tool": {
+    "type": "parting_tool",
+    "diameter": 2.0,
+    "corner_radius": 0.2,
+    "flutes": 1,
+    "flute_length": 16.0,
+    "tool_material": "carbide",
+    "insert": {
+     "insert_width_mm": 2.0,
+     "nose_radius_mm": 0.2,
+     "max_depth_mm": 16.0,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "parting",
+    "cutoff",
+    "od"
+   ],
+   "cutting_data": {}
+  },
+  {
+   "id": "parting_blade_3",
+   "name": "Parting blade 3 mm, max 25 mm deep (generic)",
+   "tool": {
+    "type": "parting_tool",
+    "diameter": 3.0,
+    "corner_radius": 0.2,
+    "flutes": 1,
+    "flute_length": 25.0,
+    "tool_material": "carbide",
+    "insert": {
+     "insert_width_mm": 3.0,
+     "nose_radius_mm": 0.2,
+     "max_depth_mm": 25.0,
+     "orientation": "external_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "parting",
+    "cutoff",
+    "od"
+   ],
+   "cutting_data": {}
+  },
+  {
+   "id": "boring_bar_10",
+   "name": "Boring bar 10 mm with CCMT 060204, min bore 13 mm",
+   "tool": {
+    "type": "boring_bar_id",
+    "diameter": 6.35,
+    "corner_radius": 0.4,
+    "tip_angle": 80,
+    "flutes": 1,
+    "flute_length": 40.0,
+    "shank_diameter": 10,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "CCMT 060204",
+     "shape": "C",
+     "included_angle": 80,
+     "ic_mm": 6.35,
+     "nose_radius_mm": 0.4,
+     "insert_width_mm": 6.35,
+     "min_bore_mm": 13.0,
+     "max_reach_mm": 40.0,
+     "bar_diameter_mm": 10,
+     "orientation": "internal_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "boring",
+    "id",
+    "internal"
+   ],
+   "cutting_data": {}
+  },
+  {
+   "id": "boring_bar_16",
+   "name": "Boring bar 16 mm with CCMT 09T304, min bore 20 mm",
+   "tool": {
+    "type": "boring_bar_id",
+    "diameter": 9.525,
+    "corner_radius": 0.4,
+    "tip_angle": 80,
+    "flutes": 1,
+    "flute_length": 64.0,
+    "shank_diameter": 16,
+    "tool_material": "carbide",
+    "insert": {
+     "iso": "CCMT 09T304",
+     "shape": "C",
+     "included_angle": 80,
+     "ic_mm": 9.525,
+     "nose_radius_mm": 0.4,
+     "insert_width_mm": 9.525,
+     "min_bore_mm": 20.0,
+     "max_reach_mm": 64.0,
+     "bar_diameter_mm": 16,
+     "orientation": "internal_right"
+    }
+   },
+   "tags": [
+    "turning",
+    "boring",
+    "id",
+    "internal"
+   ],
+   "cutting_data": {}
+  },
+  {
+   "id": "laser_head",
+   "name": "Laser cutting head (generic, single/double nozzles)",
+   "tool": {
+    "type": "laser_head",
+    "diameter": 0.15,
+    "flutes": 0,
+    "flute_length": 0,
+    "tool_material": "carbide",
+    "head": {
+     "process": "laser",
+     "kerf_mm": 0.15,
+     "consumables": [
+      {
+       "id": "nozzle_1.0_single",
+       "nozzle_mm": 1.0,
+       "assist_gas": "oxygen",
+       "kerf_mm": 0.15,
+       "cut_height_mm": 1.0,
+       "pierce_height_mm": 3.0,
+       "pierce_delay_s": 0.2
+      },
+      {
+       "id": "nozzle_1.5_double",
+       "nozzle_mm": 1.5,
+       "assist_gas": "nitrogen",
+       "kerf_mm": 0.2,
+       "cut_height_mm": 0.8,
+       "pierce_height_mm": 3.0,
+       "pierce_delay_s": 0.3
+      },
+      {
+       "id": "nozzle_2.0_double",
+       "nozzle_mm": 2.0,
+       "assist_gas": "nitrogen",
+       "kerf_mm": 0.3,
+       "cut_height_mm": 0.8,
+       "pierce_height_mm": 3.0,
+       "pierce_delay_s": 0.5
+      }
+     ]
+    }
+   },
+   "tags": [
+    "laser",
+    "2d",
+    "sheet",
+    "cutting head"
+   ],
+   "description": "Kerf and heights vary with power, focus and material: measure kerf on a test cut.",
+   "cutting_data": {}
+  },
+  {
+   "id": "plasma_torch",
+   "name": "Air plasma torch with amperage consumables (generic)",
+   "tool": {
+    "type": "plasma_torch",
+    "diameter": 1.5,
+    "flutes": 0,
+    "flute_length": 0,
+    "tool_material": "carbide",
+    "head": {
+     "process": "plasma",
+     "kerf_mm": 1.5,
+     "thc": true,
+     "consumables": [
+      {
+       "id": "30A_fine",
+       "amperage_a": 30,
+       "kerf_mm": 1.0,
+       "max_thickness_mm": 3,
+       "pierce_height_mm": 3.8,
+       "cut_height_mm": 1.5,
+       "pierce_delay_s": 0.1
+      },
+      {
+       "id": "45A",
+       "amperage_a": 45,
+       "kerf_mm": 1.5,
+       "max_thickness_mm": 6,
+       "pierce_height_mm": 3.8,
+       "cut_height_mm": 1.5,
+       "pierce_delay_s": 0.4
+      },
+      {
+       "id": "65A",
+       "amperage_a": 65,
+       "kerf_mm": 1.7,
+       "max_thickness_mm": 12,
+       "pierce_height_mm": 3.8,
+       "cut_height_mm": 1.5,
+       "pierce_delay_s": 0.5
+      },
+      {
+       "id": "85A",
+       "amperage_a": 85,
+       "kerf_mm": 2.0,
+       "max_thickness_mm": 16,
+       "pierce_height_mm": 4.5,
+       "cut_height_mm": 1.5,
+       "pierce_delay_s": 0.7
+      },
+      {
+       "id": "105A",
+       "amperage_a": 105,
+       "kerf_mm": 2.3,
+       "max_thickness_mm": 20,
+       "pierce_height_mm": 4.5,
+       "cut_height_mm": 1.5,
+       "pierce_delay_s": 0.9
+      }
+     ]
+    }
+   },
+   "tags": [
+    "plasma",
+    "2d",
+    "sheet",
+    "torch"
+   ],
+   "description": "Typical air-plasma classes; cut charts differ by torch maker, so treat these as starting points.",
+   "cutting_data": {}
+  },
+  {
+   "id": "waterjet_head",
+   "name": "Abrasive waterjet head (generic orifice/mixing-tube pairs)",
+   "tool": {
+    "type": "waterjet_head",
+    "diameter": 1.0,
+    "flutes": 0,
+    "flute_length": 0,
+    "tool_material": "carbide",
+    "head": {
+     "process": "waterjet",
+     "kerf_mm": 1.0,
+     "consumables": [
+      {
+       "id": "0.25_0.76",
+       "orifice_mm": 0.25,
+       "mixing_tube_mm": 0.76,
+       "kerf_mm": 0.8,
+       "pressure_mpa": 380,
+       "abrasive_g_min": 230,
+       "cut_height_mm": 2.0
+      },
+      {
+       "id": "0.33_1.02",
+       "orifice_mm": 0.33,
+       "mixing_tube_mm": 1.02,
+       "kerf_mm": 1.0,
+       "pressure_mpa": 380,
+       "abrasive_g_min": 340,
+       "cut_height_mm": 2.0
+      },
+      {
+       "id": "0.36_1.07",
+       "orifice_mm": 0.36,
+       "mixing_tube_mm": 1.07,
+       "kerf_mm": 1.1,
+       "pressure_mpa": 380,
+       "abrasive_g_min": 450,
+       "cut_height_mm": 2.0
+      }
+     ]
+    }
+   },
+   "tags": [
+    "waterjet",
+    "2d",
+    "abrasive",
+    "sheet"
+   ],
+   "description": "Kerf grows as the mixing tube wears: re-measure it periodically.",
+   "cutting_data": {}
+  }
+ ],
+ "holders": [
+  {
+   "id": "er11_collet_chuck",
+   "name": "ER11 collet chuck (generic envelope)",
+   "interface": "ER11",
+   "diameter": 19.0,
+   "length": 40.0,
+   "tags": [
+    "holder",
+    "er11"
+   ]
+  },
+  {
+   "id": "er16_collet_chuck",
+   "name": "ER16 collet chuck (generic envelope)",
+   "interface": "ER16",
+   "diameter": 28.0,
+   "length": 45.0,
+   "tags": [
+    "holder",
+    "er16"
+   ]
+  },
+  {
+   "id": "er20_collet_chuck",
+   "name": "ER20 collet chuck (generic envelope)",
+   "interface": "ER20",
+   "diameter": 34.0,
+   "length": 50.0,
+   "tags": [
+    "holder",
+    "er20"
+   ]
+  },
+  {
+   "id": "er25_collet_chuck",
+   "name": "ER25 collet chuck (generic envelope)",
+   "interface": "ER25",
+   "diameter": 42.0,
+   "length": 55.0,
+   "tags": [
+    "holder",
+    "er25"
+   ]
+  },
+  {
+   "id": "er32_collet_chuck",
+   "name": "ER32 collet chuck (generic envelope)",
+   "interface": "ER32",
+   "diameter": 50.0,
+   "length": 60.0,
+   "tags": [
+    "holder",
+    "er32"
+   ]
+  },
+  {
+   "id": "weldon_12",
+   "name": "Side-lock (Weldon) holder, 12 mm bore (generic envelope)",
+   "interface": "Weldon",
+   "diameter": 40.0,
+   "length": 63.0,
+   "tags": [
+    "holder",
+    "weldon"
+   ]
+  },
+  {
+   "id": "shell_mill_arbor_22",
+   "name": "Shell-mill arbor, 22 mm pilot (generic envelope)",
+   "interface": "Shell mill arbor",
+   "diameter": 48.0,
+   "length": 45.0,
+   "tags": [
+    "holder",
+    "shell mill arbor"
+   ]
+  },
+  {
+   "id": "drill_chuck_13",
+   "name": "Keyless drill chuck 1-13 mm (generic envelope)",
+   "interface": "Drill chuck",
+   "diameter": 50.0,
+   "length": 90.0,
+   "tags": [
+    "holder",
+    "drill chuck"
+   ]
+  }
+ ],
+ "templates": [
+  {
+   "id": "face_50",
+   "name": "Face with 50 mm face mill",
+   "operation": {
+    "type": "face",
+    "stepover": 35.0,
+    "stepdown": 1.0,
+    "pattern": "zigzag"
+   },
+   "tags": [
+    "face",
+    "facing"
+   ],
+   "tool_id": "face_mill_50",
+   "cutting_data": {}
+  },
+  {
+   "id": "adaptive_rough_6",
+   "name": "Adaptive clearing, 6 mm end mill (10% stepover, 2xD depth)",
+   "operation": {
+    "type": "adaptive2d",
+    "stepover": 0.6,
+    "stepdown": 12.0,
+    "stock_to_leave": 0.2,
+    "stock_to_leave_axial": 0.1
+   },
+   "tags": [
+    "adaptive",
+    "roughing",
+    "hsm"
+   ],
+   "tool_id": "endmill_flat_6",
+   "description": "Light radial engagement lets the cutter run faster than full-width slotting values.",
+   "cutting_data": {
+    "nonferrous": {
+     "vc": 300,
+     "fz": 0.05
+    },
+    "plastic": {
+     "vc": 300,
+     "fz": 0.08
+    },
+    "steel": {
+     "vc": 150,
+     "fz": 0.035
+    },
+    "stainless": {
+     "vc": 90,
+     "fz": 0.03
+    },
+    "titanium": {
+     "vc": 60,
+     "fz": 0.03
+    },
+    "cast_iron": {
+     "vc": 120,
+     "fz": 0.04
+    }
+   }
+  },
+  {
+   "id": "adaptive_rough_10",
+   "name": "Adaptive clearing, 10 mm end mill (10% stepover, 2xD depth)",
+   "operation": {
+    "type": "adaptive2d",
+    "stepover": 1.0,
+    "stepdown": 20.0,
+    "stock_to_leave": 0.3,
+    "stock_to_leave_axial": 0.1
+   },
+   "tags": [
+    "adaptive",
+    "roughing",
+    "hsm"
+   ],
+   "tool_id": "endmill_flat_10",
+   "cutting_data": {
+    "nonferrous": {
+     "vc": 300,
+     "fz": 0.07
+    },
+    "plastic": {
+     "vc": 300,
+     "fz": 0.1
+    },
+    "steel": {
+     "vc": 150,
+     "fz": 0.05
+    },
+    "stainless": {
+     "vc": 90,
+     "fz": 0.04
+    },
+    "titanium": {
+     "vc": 60,
+     "fz": 0.04
+    },
+    "cast_iron": {
+     "vc": 120,
+     "fz": 0.05
+    }
+   }
+  },
+  {
+   "id": "pocket_rough_6",
+   "name": "Pocket roughing, 6 mm end mill",
+   "operation": {
+    "type": "pocket2d",
+    "stepover": 2.4,
+    "stepdown": 3.0,
+    "pattern": "concentric",
+    "stock_to_leave": 0.2
+   },
+   "tags": [
+    "pocket",
+    "roughing"
+   ],
+   "tool_id": "endmill_flat_6",
+   "cutting_data": {}
+  },
+  {
+   "id": "contour_finish_6",
+   "name": "Profile finish, 6 mm end mill, climb, one spring pass",
+   "operation": {
+    "type": "contour2d",
+    "comp_side": "left",
+    "finish_passes": 1,
+    "direction": "climb"
+   },
+   "tags": [
+    "contour",
+    "profile",
+    "finishing"
+   ],
+   "tool_id": "endmill_flat_6",
+   "cutting_data": {}
+  },
+  {
+   "id": "parallel_finish_ball_6",
+   "name": "3D parallel finish, 6 mm ball, 0.3 mm stepover",
+   "operation": {
+    "type": "parallel3d",
+    "stepover": 0.3,
+    "tolerance": 0.005
+   },
+   "tags": [
+    "3d",
+    "finishing",
+    "parallel",
+    "ball"
+   ],
+   "tool_id": "endmill_ball_6",
+   "cutting_data": {}
+  },
+  {
+   "id": "spot_90",
+   "name": "Spot drill holes, 90° spot drill",
+   "operation": {
+    "type": "drill",
+    "cycle": "spot",
+    "dwell": 0.2
+   },
+   "tags": [
+    "spot",
+    "hole",
+    "drill"
+   ],
+   "tool_id": "spot_drill_6_90",
+   "cutting_data": {}
+  },
+  {
+   "id": "peck_drill",
+   "name": "Peck drill (pass the drill's tool number)",
+   "operation": {
+    "type": "drill",
+    "cycle": "peck",
+    "peck": 2.0,
+    "tip_through": 1.0
+   },
+   "tags": [
+    "drill",
+    "peck",
+    "hole"
+   ],
+   "tool_type": "drill",
+   "cutting_data": {}
+  },
+  {
+   "id": "chip_break_drill",
+   "name": "Chip-break drill (pass the drill's tool number)",
+   "operation": {
+    "type": "drill",
+    "cycle": "chipbreak",
+    "peck": 1.5,
+    "break_chip": 0.5,
+    "tip_through": 1.0
+   },
+   "tags": [
+    "drill",
+    "chipbreak",
+    "hole"
+   ],
+   "tool_type": "drill",
+   "cutting_data": {}
+  },
+  {
+   "id": "rigid_tap",
+   "name": "Rigid tap (pass the tap's tool number)",
+   "operation": {
+    "type": "drill",
+    "cycle": "rigidtap"
+   },
+   "tags": [
+    "tap",
+    "thread",
+    "hole"
+   ],
+   "tool_type": "tap",
+   "cutting_data": {}
+  },
+  {
+   "id": "thread_mill_m8",
+   "name": "Thread mill M8 x 1.25 internal",
+   "operation": {
+    "type": "thread_mill",
+    "thread_pitch": 1.25,
+    "thread_depth": 0.68
+   },
+   "tags": [
+    "thread mill",
+    "m8",
+    "thread"
+   ],
+   "tool_id": "thread_mill_m8x1_25",
+   "cutting_data": {}
+  },
+  {
+   "id": "chamfer_deburr",
+   "name": "Chamfer / deburr edges, 90° chamfer mill",
+   "operation": {
+    "type": "chamfer2d"
+   },
+   "tags": [
+    "chamfer",
+    "deburr"
+   ],
+   "tool_id": "chamfer_mill_6_90",
+   "cutting_data": {}
+  },
+  {
+   "id": "turn_face",
+   "name": "Face the part end (CNMG 120408)",
+   "operation": {
+    "type": "turn_face",
+    "stepdown": 1.0,
+    "surface_speed_mode": "css"
+   },
+   "tags": [
+    "turning",
+    "face"
+   ],
+   "tool_id": "insert_cnmg_120408",
+   "cutting_data": {
+    "nonferrous": {
+     "vc": 300,
+     "fpr": 0.2
+    },
+    "steel": {
+     "vc": 200,
+     "fpr": 0.2
+    },
+    "stainless": {
+     "vc": 150,
+     "fpr": 0.15
+    }
+   }
+  },
+  {
+   "id": "turn_rough_od",
+   "name": "OD rough turn (CNMG 120408)",
+   "operation": {
+    "type": "turn_rough",
+    "stepdown": 2.0,
+    "stock_to_leave": 0.3,
+    "stock_to_leave_axial": 0.1,
+    "surface_speed_mode": "css"
+   },
+   "tags": [
+    "turning",
+    "roughing",
+    "od"
+   ],
+   "tool_id": "insert_cnmg_120408",
+   "cutting_data": {
+    "nonferrous": {
+     "vc": 300,
+     "fpr": 0.25
+    },
+    "steel": {
+     "vc": 200,
+     "fpr": 0.25
+    },
+    "stainless": {
+     "vc": 150,
+     "fpr": 0.2
+    },
+    "cast_iron": {
+     "vc": 180,
+     "fpr": 0.25
+    }
+   }
+  },
+  {
+   "id": "turn_finish_od",
+   "name": "OD finish turn (VNMG 160404)",
+   "operation": {
+    "type": "turn_finish",
+    "surface_speed_mode": "css"
+   },
+   "tags": [
+    "turning",
+    "finishing",
+    "od",
+    "profile"
+   ],
+   "tool_id": "insert_vnmg_160404",
+   "cutting_data": {
+    "nonferrous": {
+     "vc": 350,
+     "fpr": 0.1
+    },
+    "steel": {
+     "vc": 250,
+     "fpr": 0.1
+    },
+    "stainless": {
+     "vc": 180,
+     "fpr": 0.08
+    }
+   }
+  },
+  {
+   "id": "turn_groove_3",
+   "name": "OD groove, 3 mm grooving insert",
+   "operation": {
+    "type": "turn_groove",
+    "infeed": 0.5
+   },
+   "tags": [
+    "turning",
+    "groove"
+   ],
+   "tool_id": "grooving_insert_3",
+   "cutting_data": {}
+  },
+  {
+   "id": "turn_thread_od",
+   "name": "OD single-point thread (16ER A60)",
+   "operation": {
+    "type": "turn_thread"
+   },
+   "tags": [
+    "turning",
+    "thread",
+    "od"
+   ],
+   "tool_id": "threading_insert_16er_a60",
+   "description": "Set thread_pitch and thread_depth on the operation for the thread being cut.",
+   "cutting_data": {}
+  },
+  {
+   "id": "turn_part_3",
+   "name": "Part off, 3 mm blade",
+   "operation": {
+    "type": "turn_part",
+    "infeed": 0.1
+   },
+   "tags": [
+    "turning",
+    "parting",
+    "cutoff"
+   ],
+   "tool_id": "parting_blade_3",
+   "cutting_data": {}
+  },
+  {
+   "id": "laser_cut_profile",
+   "name": "Laser profile cut",
+   "operation": {
+    "type": "cut2d",
+    "comp_side": "left"
+   },
+   "tags": [
+    "laser",
+    "cut",
+    "2d"
+   ],
+   "tool_id": "laser_head",
+   "cutting_data": {}
+  },
+  {
+   "id": "plasma_cut_profile",
+   "name": "Plasma profile cut (45 A consumables)",
+   "operation": {
+    "type": "cut2d",
+    "comp_side": "left"
+   },
+   "tags": [
+    "plasma",
+    "cut",
+    "2d"
+   ],
+   "tool_id": "plasma_torch",
+   "cutting_data": {},
+   "consumable": "45A"
+  },
+  {
+   "id": "waterjet_cut_profile",
+   "name": "Waterjet profile cut",
+   "operation": {
+    "type": "cut2d",
+    "comp_side": "left"
+   },
+   "tags": [
+    "waterjet",
+    "cut",
+    "2d"
+   ],
+   "tool_id": "waterjet_head",
+   "cutting_data": {}
+  }
+ ],
+ "machines": []
+}

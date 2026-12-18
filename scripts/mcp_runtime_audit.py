@@ -196,6 +196,8 @@ TOOL_FIXTURES: dict[str, dict[str, Any]] = {
     "cam_redo":               {},
     "cam_extract":            {},
     "cam_setup_sheet":        {},
+    "cam_nest":               {"sheets": [{"width": 100, "height": 100}],
+                               "contours": [[[0, 0], [10, 0], [10, 10], [0, 10]]]},
     # Doc diff
     "doc_diff_tool":          {"doc_a": {}, "doc_b": {}},
     # Requirements

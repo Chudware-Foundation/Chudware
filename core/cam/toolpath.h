@@ -29,6 +29,7 @@ public:
     void set_spindle(int rpm);
     double feed() const { return feed_; }
     void set_feed(double f) { if (f > 0) feed_ = f; }
+    void set_mark(bool mark) { mark_ = mark; }     // flag following feed moves as marking
 
     // Cut a closed loop at depth z, optionally with lead-in/out and tabs. Leads sit on
     // the off-material side: `away_left` says that side is left of the travel direction.
@@ -59,6 +60,7 @@ private:
     Heights h_;
     double feed_, plunge_, rapid_;
     int rpm_ = 0;
+    bool mark_ = false;
     Vec3 cur_{0, 0, 1e9};  // unknown until first move
     bool at_clear_ = false;
 };

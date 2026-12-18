@@ -61,6 +61,8 @@ template <typename T>
 class CowVec {
 public:
     CowVec() : p_(std::make_shared<std::vector<T>>()) {}
+    explicit CowVec(std::vector<T>&& data)
+        : p_(std::make_shared<std::vector<T>>(std::move(data))) {}
     CowVec(std::initializer_list<T> il)
         : p_(std::make_shared<std::vector<T>>(il)) {}
     CowVec(const CowVec&) = default;
@@ -71,13 +73,20 @@ public:
         p_ = std::make_shared<std::vector<T>>(il);
         return *this;
     }
+    CowVec& operator=(std::vector<T>&& data) {
+        p_ = std::make_shared<std::vector<T>>(std::move(data));
+        return *this;
+    }
 
     size_t size() const { return p_->size(); }
     bool empty() const { return p_->empty(); }
     void reserve(size_t n) { detach(); p_->reserve(n); }
     void resize(size_t n) { detach(); p_->resize(n); }
     void resize(size_t n, const T& v) { detach(); p_->resize(n, v); }
-    void clear() { detach(); p_->clear(); }
+    void clear() {
+        if (p_.use_count() == 1) p_->clear();
+        else p_ = std::make_shared<std::vector<T>>();
+    }
     void assign(size_t n, const T& v) { detach(); p_->assign(n, v); }
     void push_back(const T& v) { detach(); p_->push_back(v); }
     void push_back(T&& v) { detach(); p_->push_back(std::move(v)); }
@@ -106,8 +115,20 @@ public:
     typename std::vector<T>::const_iterator cend() const { return p_->cend(); }
 
     // Const view — never detaches (encode/serialize path).
+    const T* data() const { return p_->data(); }
+    std::shared_ptr<const std::vector<T>> shared() const { return p_; }
     const std::vector<T>& vec() const { return *p_; }
+    // Transfer a temporary mesh into an analysis without disturbing shared readers.
+    std::vector<T> take() && {
+        detach();
+        return std::move(*p_);
+    }
     operator const std::vector<T>&() const { return *p_; }
+    friend bool operator==(const CowVec& a, const CowVec& b) {
+        return a.p_ == b.p_ || a.vec() == b.vec();
+    }
+    friend bool operator==(const std::vector<T>& a, const CowVec& b) { return a == b.vec(); }
+    friend bool operator==(const CowVec& a, const std::vector<T>& b) { return a.vec() == b; }
 
 private:
     void detach() {
@@ -183,6 +204,11 @@ std::vector<uint8_t> instance_chunk(uint32_t body_id, const std::string& name,
 // APRG chunk for `body_id` (an instance carries its own appearance regions).
 std::vector<uint8_t> appearance_chunk(uint32_t body_id,
                                       const std::vector<AppearanceRegion>& regions);
+
+// For mixed streams of cached and new bodies. No file header is emitted.
+// append_body_chunks returns the number of chunks added to the stream.
+size_t body_chunk_bytes(const AicmBody& body);
+uint32_t append_body_chunks(std::vector<uint8_t>& out, const AicmBody& body);
 
 // Serialize a list of bodies to an AICM v1 byte blob (deterministic). Any
 // pre-encoded `extra_chunks` (SCLR/DISP/LINS …) are appended after the body chunks

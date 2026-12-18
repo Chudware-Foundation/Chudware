@@ -235,3 +235,52 @@ def test_source_repoint_batch_is_kept_when_one_component_fails(tmp_path, monkeyp
             if doc:
                 cb.call("doc_close", {"doc_id": doc})
         _close_source_readers(tmp_path)
+
+
+def test_explode_step_offsets_a_mated_component_in_renders_and_world_boxes(tmp_path, monkeypatch):
+    """Drone BOM demo: there was no way to author an exploded view, so the agent built a
+    second assembly of offset copies, and the mate-driven parts refused transforms. Explode
+    steps sit on top of the solved poses and show up in renders and world boxes."""
+    monkeypatch.setenv("CHUDWARE_PROJECT_DIR", str(tmp_path))
+    base = moving = assembly = None
+    try:
+        base, moving, assembly, fixed_id, moving_id = _assembly(tmp_path)
+        assert _seat(assembly, fixed_id, moving_id)["ok"]
+        home = {b["component"]: b["bbox"] for b in
+                _tool("list_world_bodies", doc_id=assembly)["bodies"]}
+        out = _tool("add_features", doc_id=assembly, ops=[
+            {"op": "asm_explode_step", "components": [moving_id], "direction": "+z",
+             "distance": 25}])
+        assert out["ok"], out
+        tree = cb.call("doc_tree", {"doc_id": assembly})["tree"]
+        assert tree["explode"] == [{"component": moving_id, "vector": [0.0, 0.0, 1.0],
+                                    "distance": 25.0}]
+        assert len(tree["mates"]) == 1
+        # The solve is untouched: the collapsed boxes are where they were.
+        assert {b["component"]: b["bbox"] for b in
+                _tool("list_world_bodies", doc_id=assembly)["bodies"]} == home
+        exploded = {b["component"]: b for b in
+                    _tool("list_world_bodies", doc_id=assembly, explode=True)["bodies"]}
+        assert exploded[moving_id]["bbox"]["min"][2] == pytest.approx(home[moving_id]["min"][2] + 25)
+        assert exploded[fixed_id]["bbox"] == home[fixed_id]
+
+        _, content = _call("render_part", {"doc_id": assembly, "view": "front",
+                                           "exploded": True, "annotate": False})
+        assert any(getattr(c, "type", None) == "image" for c in content), content
+        # The toggle is off again after the render.
+        state = cb.call("doc_set_render_explode", {"doc_id": assembly})
+        assert state["render_explode"] is False
+        assert state["components"][0]["component"] == moving_id
+        _, content = _call("render_views", {"doc_id": assembly, "views": ["front", "iso"],
+                                            "exploded": True, "annotate": False})
+        assert any(getattr(c, "type", None) == "image" for c in content), content
+
+        # A part has no exploded view: the render refuses by name instead of drawing it
+        # collapsed.
+        with pytest.raises(Exception, match="not an assembly"):
+            _call("render_part", {"doc_id": base, "exploded": True})
+    finally:
+        for doc in (assembly, moving, base):
+            if doc:
+                cb.call("doc_close", {"doc_id": doc})
+        _close_source_readers(tmp_path)

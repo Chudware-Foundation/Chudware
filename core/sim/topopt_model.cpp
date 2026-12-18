@@ -3,6 +3,9 @@
 // topopt_model.h.
 #include "sim/topopt_model.h"
 
+#include "util/resource_governor.h"
+#include "util/thread_pool.h"
+
 #include <Eigen/Eigenvalues>
 
 #include <algorithm>
@@ -88,18 +91,24 @@ public:
       }
       return;
     }
+    // The cell keys increase first along z. Visit each contiguous run
+    // once, keeping the order used by the filter's floating-point sums.
+    const double beyond = std::nextafter(r, std::numeric_limits<double>::infinity());
+    const double bound = beyond * beyond;
     for (std::int64_t x = a[0]; x <= b[0]; ++x)
-      for (std::int64_t y = a[1]; y <= b[1]; ++y)
-        for (std::int64_t z = a[2]; z <= b[2]; ++z) {
-          const std::uint64_t k = key({x, y, z});
-          auto range = std::equal_range(keys_.begin(), keys_.end(), k);
-          for (auto it = range.first; it != range.second; ++it) {
-            const int i = order_[static_cast<std::size_t>(it - keys_.begin())];
-            const double dist = (pts_.col(i) - q).norm();
-            if (dist <= r)
-              f(i, dist);
-          }
+      for (std::int64_t y = a[1]; y <= b[1]; ++y) {
+        auto it = std::lower_bound(keys_.begin(), keys_.end(), key({x, y, a[2]}));
+        const auto last = key({x, y, b[2]});
+        for (; it != keys_.end() && *it <= last; ++it) {
+          const int i = order_[static_cast<std::size_t>(it - keys_.begin())];
+          const double d2 = (pts_.col(i) - q).squaredNorm();
+          if (d2 > bound)
+            continue;
+          const double dist = std::sqrt(d2);
+          if (dist <= r)
+            f(i, dist);
         }
+      }
   }
 
   // Nearest point index (-1 when empty); distance in *dist.
@@ -1250,52 +1259,95 @@ ReducedPattern::ReducedPattern(const Eigen::MatrixXi &element_dofs,
   const int k = static_cast<int>(element_dofs.rows());
   const int E = static_cast<int>(element_dofs.cols());
   const int nf = reduction.free_size();
+  if (element_dofs.size() > std::numeric_limits<int>::max() ||
+      (k && static_cast<std::size_t>(element_dofs.size()) >
+                std::numeric_limits<std::size_t>::max() / k))
+    fail("memory_budget", "element DOF map exceeds the sparse index range");
+
+  // Gather the element columns incident on each free DOF. Expanding all
+  // E*k*k triplets (mostly duplicate entries) can exceed the solve itself.
+  std::vector<int> first(static_cast<std::size_t>(nf) + 1, 0);
   for (int e = 0; e < E; ++e)
-    for (int i = 0; i < k; ++i)
-      if (element_dofs(i, e) < 0 || element_dofs(i, e) >= reduction.full_size)
-        fail("invalid_input", "element DOF " +
-                                  std::to_string(element_dofs(i, e)) +
+    for (int j = 0; j < k; ++j) {
+      const int d = element_dofs(j, e);
+      if (d < 0 || d >= reduction.full_size)
+        fail("invalid_input", "element DOF " + std::to_string(d) +
                                   " outside the reduction");
-  std::vector<Eigen::Triplet<double>> trip;
-  trip.reserve(static_cast<std::size_t>(E) * k * k);
+      const int f = reduction.full_to_free[d];
+      if (f >= 0)
+        ++first[f + 1];
+    }
+  std::partial_sum(first.begin(), first.end(), first.begin());
+  std::vector<int> incident(first.back());
+  auto cursor = first;
   for (int e = 0; e < E; ++e)
     for (int j = 0; j < k; ++j) {
-      const int fj = reduction.full_to_free[element_dofs(j, e)];
-      if (fj < 0)
-        continue;
+      const int f = reduction.full_to_free[element_dofs(j, e)];
+      if (f >= 0)
+        incident[cursor[f]++] = e * k + j;
+    }
+
+  // Store each free row once per column, in the same increasing order
+  // Eigen uses. Reuse the cursor as a marker and then as the slot map.
+  std::fill(cursor.begin(), cursor.end(), -1);
+  outer_.resize(first.size());
+  int widest = 0;
+  for (int f = 0; f < nf; ++f) {
+    for (int q = first[f]; q < first[f + 1]; ++q) {
+      const int e = incident[q] / k;
       for (int i = 0; i < k; ++i) {
-        const int fi = reduction.full_to_free[element_dofs(i, e)];
-        if (fi >= 0)
-          trip.emplace_back(fi, fj, 1.0);
+        const int r = reduction.full_to_free[element_dofs(i, e)];
+        if (r >= 0 && cursor[r] != f) {
+          cursor[r] = f;
+          if (inner_.size() >= std::numeric_limits<int>::max())
+            fail("memory_budget", "reduced pattern exceeds the sparse index range");
+          inner_.push_back(r);
+        }
       }
     }
-  pattern_.resize(nf, nf);
-  pattern_.setFromTriplets(trip.begin(), trip.end());
-  pattern_.makeCompressed();
-  std::fill(pattern_.valuePtr(), pattern_.valuePtr() + pattern_.nonZeros(),
-            0.0);
-  slot_.assign(static_cast<std::size_t>(E) * k * k, -1);
-  const int *outer = pattern_.outerIndexPtr();
-  const int *inner = pattern_.innerIndexPtr();
-  for (int e = 0; e < E; ++e)
-    for (int j = 0; j < k; ++j) {
-      const int fj = reduction.full_to_free[element_dofs(j, e)];
-      if (fj < 0)
-        continue;
+    std::sort(inner_.begin() + outer_[f], inner_.end());
+    outer_[f + 1] = static_cast<int>(inner_.size());
+    widest = std::max(widest, outer_[f + 1] - outer_[f]);
+  }
+
+  const std::size_t entries = static_cast<std::size_t>(E) * k * k;
+  if (widest <= 255)
+    offset_.assign(entries, 255);
+  else
+    slot_.assign(entries, -1);
+  for (int f = 0; f < nf; ++f) {
+    for (int p = outer_[f]; p < outer_[f + 1]; ++p)
+      cursor[inner_[p]] = p;
+    for (int q = first[f]; q < first[f + 1]; ++q) {
+      const int e = incident[q] / k;
+      const std::size_t base = static_cast<std::size_t>(incident[q]) * k;
       for (int i = 0; i < k; ++i) {
-        const int fi = reduction.full_to_free[element_dofs(i, e)];
-        if (fi < 0)
+        const int r = reduction.full_to_free[element_dofs(i, e)];
+        if (r < 0)
           continue;
-        const int *pos =
-            std::lower_bound(inner + outer[fj], inner + outer[fj + 1], fi);
-        slot_[(static_cast<std::size_t>(e) * k + j) * k + i] =
-            static_cast<int>(pos - inner);
+        if (widest <= 255)
+          offset_[base + i] = static_cast<std::uint8_t>(cursor[r] - outer_[f]);
+        else
+          slot_[base + i] = cursor[r];
       }
     }
+  }
+}
+
+Eigen::SparseMatrix<double> ReducedPattern::pattern() const {
+  const int nf = reduction_.free_size();
+  Eigen::SparseMatrix<double> K(nf, nf);
+  if (!inner_.empty()) {
+    K.resizeNonZeros(static_cast<Eigen::Index>(inner_.size()));
+    std::copy(outer_.begin(), outer_.end(), K.outerIndexPtr());
+    std::copy(inner_.begin(), inner_.end(), K.innerIndexPtr());
+    zero(K);
+  }
+  return K;
 }
 
 void ReducedPattern::zero(Eigen::SparseMatrix<double> &K) {
-  std::fill(K.valuePtr(), K.valuePtr() + K.nonZeros(), 0.0);
+  std::fill_n(K.valuePtr(), K.nonZeros(), 0.0);
 }
 
 void ReducedPattern::add(Eigen::SparseMatrix<double> &K, int e,
@@ -1303,10 +1355,25 @@ void ReducedPattern::add(Eigen::SparseMatrix<double> &K, int e,
   const int k = dofs_per_element();
   if (ke.rows() != k || ke.cols() != k)
     fail("invalid_input", "element matrix size does not match the DOF map");
-  if (K.nonZeros() != pattern_.nonZeros() || K.rows() != pattern_.rows())
+  if (K.rows() != reduction_.free_size() || K.cols() != K.rows() ||
+      !K.isCompressed() || static_cast<std::size_t>(K.nonZeros()) != inner_.size())
     fail("pattern_mismatch", "matrix does not carry the reduced pattern");
   double *values = K.valuePtr();
-  const int *s = slot_.data() + static_cast<std::size_t>(e) * k * k;
+  const std::size_t base = static_cast<std::size_t>(e) * k * k;
+  if (slot_.empty()) {
+    for (int j = 0; j < k; ++j) {
+      const int f = reduction_.full_to_free[element_dofs_(j, e)];
+      if (f < 0)
+        continue;
+      double *col = values + outer_[f];
+      const auto *s = offset_.data() + base + j * k;
+      for (int i = 0; i < k; ++i)
+        if (s[i] != 255)
+          col[s[i]] += ke(i, j);
+    }
+    return;
+  }
+  const int *s = slot_.data() + base;
   for (int j = 0; j < k; ++j)
     for (int i = 0; i < k; ++i) {
       const int slot = s[j * k + i];
@@ -1644,23 +1711,79 @@ DensityFilter build_density_filter(const TetMesh &m, double radius_m) {
     return f;
   }
   PointGrid grid(m.centroid_m, radius_m);
-  std::vector<Eigen::Triplet<double>> trip;
-  std::vector<std::pair<int, double>> row;
-  for (int e = 0; e < E; ++e) {
-    row.clear();
-    double sum = 0.0;
+  // Count the positive weights before reserving the row-major matrix. This
+  // avoids keeping a triplet list and its transpose beside the final CSR.
+  const auto visit = [&](int e, auto add) {
     grid.for_each_within(m.centroid_m.col(e), radius_m, [&](int j, double d) {
       const double w = (radius_m - d) * m.volume_m3[j];
-      if (w > 0) {
-        row.push_back({j, w});
-        sum += w;
+      if (w > 0)
+        add(j, w);
+    });
+  };
+  constexpr int block = 256;
+  const int blocks = E / block + (E % block != 0);
+  auto &workers = pool::shared();
+  auto *offsets = f.weights.outerIndexPtr();
+  // A radius spanning the whole part can otherwise take billions of
+  // neighbor visits just to discover that the matrix cannot be represented.
+  const bool dense = E > 0 &&
+      (m.centroid_m.rowwise().maxCoeff() -
+       m.centroid_m.rowwise().minCoeff()).norm() < radius_m;
+  if (dense) {
+    std::fill_n(offsets + 1, E, E);
+  } else {
+    workers.parallel_for(blocks, [&](int k) {
+      const int first = k * block;
+      const int end = first + std::min(block, E - first);
+      for (int e = first; e < end; ++e) {
+        int count = 0;
+        visit(e, [&](int, double) { ++count; });
+        offsets[e + 1] = count;
       }
     });
-    for (const auto &[j, w] : row)
-      trip.emplace_back(e, j, w / sum);
   }
-  f.weights.setFromTriplets(trip.begin(), trip.end());
-  f.weights.makeCompressed();
+  std::uint64_t nnz = 0;
+  for (int e = 0; e < E; ++e) {
+    nnz += offsets[e + 1];
+    if (nnz > std::numeric_limits<int>::max())
+      fail("memory_budget", "density filter exceeds the sparse index range");
+    offsets[e + 1] = static_cast<int>(nnz);
+  }
+  const auto plan = governor::plan_for(
+      nnz * (sizeof(int) + sizeof(double)) + (E + 1ull) * sizeof(int),
+      "topology density filter");
+  if (!plan.admitted)
+    fail("memory_budget", plan.report);
+  f.weights.resizeNonZeros(static_cast<Eigen::Index>(nnz));
+  // Each block writes disjoint rows. Normalize in grid traversal order,
+  // then store columns by index as in Eigen's compressed triplet builder.
+  auto *indices = f.weights.innerIndexPtr();
+  auto *values = f.weights.valuePtr();
+  workers.parallel_for(blocks, [&](int k) {
+    std::vector<std::pair<int, double>> row;
+    const int first = k * block;
+    const int end = first + std::min(block, E - first);
+    for (int e = first; e < end; ++e) {
+      row.clear();
+      row.reserve(static_cast<std::size_t>(offsets[e + 1] - offsets[e]));
+      double sum = 0.0;
+      visit(e, [&](int j, double w) {
+        row.emplace_back(j, w);
+        sum += w;
+      });
+      if (static_cast<int>(row.size()) != offsets[e + 1] - offsets[e] ||
+          !(sum > 0.0) || !std::isfinite(sum))
+        fail("invalid_input", "density filter weights cannot be normalized");
+      std::sort(row.begin(), row.end(), [](const auto &a, const auto &b) {
+        return a.first < b.first;
+      });
+      int at = offsets[e];
+      for (const auto &[j, w] : row) {
+        indices[at] = j;
+        values[at++] = w / sum;
+      }
+    }
+  }, plan.workers);
   return f;
 }
 

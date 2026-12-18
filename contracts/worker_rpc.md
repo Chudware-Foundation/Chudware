@@ -4088,6 +4088,43 @@ listed stage passed (false, with `validation_skipped`, when there were no source
 check). Other non-B-rep formats return `validated:false` with `validation_skipped`. `bytes`
 is an integer.
 
+## Agent render explode toggle (append-only, 2026-12-17)
+
+`doc_set_render_explode {doc_id, on}` (assemblies only) switches the agent renders
+(`doc_render_png`, `doc_render_view`, `doc_render_contact_sheet`, `doc_view_metrics`) of
+that session to the full (factor 1) explode view: the authored steps, else the automatic
+plan, on top of the solved poses. It is view-only (no revision bump) and independent of
+`doc_set_explode_state`, the app's toggle. Without `on` it changes nothing and only
+reports. Reply: `{ok, render_explode, automatic, components:[{component, vector:[3]}]}`
+listing every component that moves.
+
+## Idle agent runtimes (append-only, 2026-12-17)
+
+A worker stops a conversation's OMP runtime once it has had no turn, run or control call
+for `CHUDWARE_OMP_IDLE_SECONDS` (default 600; `0` disables) and the runtime attests idle
+(settled, nothing queued, no async work, dictation or pending calls). The conversation
+stays owned by that worker; its next `agent_admin_turn` resumes the persisted session
+(`omp_session_file`, or the cell session link). Until then, session-scoped calls on it
+(`omp_session_stats`, `omp_export_session`, `omp_branch_session`, ...) answer as for a
+released session. A turn that arrives while the stop is in progress waits for it.
+
+
+## Agent turn memory admission (append-only, 2026-12-17)
+
+hostd admits an `agent_admin_turn` while other turns run only if the binding memory limit
+(cgroup v2 limit minus anon + shmem, else host `MemAvailable`) leaves
+`CHUDWARE_AGENT_MEMORY_RESERVE_MB` (default 768; half for a worker already running; `0`
+disables). A lone turn is always admitted. A turn that is not admitted waits; its stream
+first gets one event `{kind: "status", phase: "notice", text, run_id, session_id}` saying
+the machine is low on memory and how many agents run. A turn whose wait passes its timeout,
+and a compaction (never queued), fail with `{code: "memory_low", message}`.
+
+A turn result that failed (`ok: false`, or `turn.success: false`) while the cgroup's
+`memory.events` `oom_kill` count rose gains `out_of_memory: true` on the result and the
+failed object, and its `reason` starts with "Part of the agent was stopped because the
+machine ran out of memory", the worker's own reason kept in parentheses.
+`worker_out_of_memory` (the worker itself killed) keeps its code with reworded text.
+
 ## Roller and symmetry fixtures in static solves (append-only, 2026-12-18)
 
 A `sim_run_static` fixture may carry `dofs`, a non-empty list of distinct world axes

@@ -1,0 +1,7 @@
+{
+  "version": 2,
+  "name": "1/4in Bullnose",
+  "shape": "bullnose.fcstd",
+  "parameter": {"Diameter": "0.25 in", "FlatRadius": "0.0625 in", "CuttingEdgeHeight": "0.75 in", "Length": "2.5 in", "ShankDiameter": "0.25 in", "Flutes": "4"},
+  "attribute": {}
+}

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include "sim/topopt_model.h"
+#include "util/thread_pool.h"
 
 #include <Eigen/SparseCholesky>
 
@@ -442,6 +443,34 @@ TEST_CASE(
   CHECK(make_dirichlet(4, {{2, 1.0}, {1, 3.0}, {2, 1.0}}).size() == 2);
 }
 
+TEST_CASE("reduced assembly covers byte offsets and wide columns") {
+  for (int n : {255, 256, 430}) {
+    CAPTURE(n);
+    const auto red = make_dof_reduction(n + 1, make_dirichlet(n + 1, {{n, 1.0}}));
+    // One free DOF touches every other free DOF. Include a fixed column,
+    // repeated local DOFs, and a non-symmetric operator (flow).
+    Eigen::MatrixXi map(3, n);
+    for (int e = 0; e < n; ++e)
+      map.col(e) << n - 1 - e, 0, n;
+    const ReducedPattern pat(map, red);
+    auto K = pat.pattern();
+    CHECK(K.nonZeros() == 3 * n - 2);
+    Eigen::MatrixXd expected = Eigen::MatrixXd::Zero(n, n);
+    Eigen::Matrix3d ke;
+    ke << 2, 3, 4, 5, 7, 8, 9, 10, 11;
+    for (int e = 0; e < n; ++e) {
+      pat.add(K, e, ke);
+      for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i)
+          expected(map(i, e), map(j, e)) += ke(i, j);
+    }
+    CHECK((Eigen::MatrixXd(K) - expected).isZero(0));
+    auto other = pat.pattern();
+    CHECK(other.nonZeros() == K.nonZeros());
+    CHECK(other.squaredNorm() == 0);
+  }
+}
+
 TEST_CASE("density filter preserves constants and is its own transpose pair") {
   const Box b = make_box(5, 3, 2, 2, 2, 2);
   auto m = build_tet_mesh(b.points, b.tets);
@@ -468,6 +497,56 @@ TEST_CASE("density filter preserves constants and is its own transpose pair") {
     else
       CHECK(f.weights.nonZeros() > E);
   }
+}
+
+TEST_CASE("density filter fills sorted rows identically across worker counts") {
+  const Box b = make_box(9, 5, 3, 0.75, 1.25, 2.0);
+  auto mesh = build_tet_mesh(b.points, b.tets);
+  const int n = mesh->element_count();
+  auto &workers = chudware::pool::shared();
+  struct Restore {
+    chudware::pool::ThreadPool &pool;
+    int previous;
+    ~Restore() { pool.set_max_workers(previous); }
+  } restore{workers, workers.max_workers()};
+  for (double radius : {0.75e-3, 2.25e-3, 0.1}) {
+    workers.set_max_workers(1);
+    const auto a = build_density_filter(*mesh, radius);
+    workers.set_max_workers(3);
+    const auto b3 = build_density_filter(*mesh, radius);
+    const auto &w = b3.weights;
+    REQUIRE(w.isCompressed());
+    REQUIRE(w.nonZeros() == a.weights.nonZeros());
+    CHECK(std::equal(w.outerIndexPtr(), w.outerIndexPtr() + n + 1,
+                     a.weights.outerIndexPtr()));
+    CHECK(std::equal(w.innerIndexPtr(), w.innerIndexPtr() + w.nonZeros(),
+                     a.weights.innerIndexPtr()));
+    CHECK(std::equal(w.valuePtr(), w.valuePtr() + w.nonZeros(),
+                     a.weights.valuePtr()));
+    // Check both sides of a block boundary against an independent all-pairs row.
+    for (int i : {0, 255, 256, n - 1}) {
+      Eigen::VectorXd expected(n);
+      for (int j = 0; j < n; ++j) {
+        const double d = (mesh->centroid_m.col(i) - mesh->centroid_m.col(j)).norm();
+        expected[j] = std::max(0.0, radius - d) * mesh->volume_m3[j];
+      }
+      expected /= expected.sum();
+      const Eigen::VectorXd actual = w.row(i).transpose();
+      CHECK((expected - actual).cwiseAbs().maxCoeff() < 1e-13);
+      const int *index = w.innerIndexPtr();
+      CHECK(std::is_sorted(index + w.outerIndexPtr()[i],
+                           index + w.outerIndexPtr()[i + 1]));
+    }
+  }
+}
+
+TEST_CASE("density filter refuses an unaddressable dense matrix before filling it") {
+  TetMesh mesh;
+  const int n = 50000;
+  mesh.tets.setZero(4, n);
+  mesh.centroid_m.setZero(3, n);
+  mesh.volume_m3.setOnes(n);
+  CHECK(code_of([&] { build_density_filter(mesh, 1.0); }) == "memory_budget");
 }
 
 TEST_CASE(

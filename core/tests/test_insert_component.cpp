@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -29,6 +31,7 @@
 #include "doc/session.h"
 #include "doc/selectors.h"
 #include "doc/stepplus.h"
+#include "util/aicm_handoff.h"
 
 using nlohmann::json;
 namespace fs = std::filesystem;
@@ -1230,20 +1233,49 @@ TEST_CASE("a change to a component file shared by several instances is still det
     REQUIRE_MESSAGE(!r.contains("code"), r.dump());
     const std::string moved = r.at("id_map").at("$2").get<std::string>();
     doc::drain_background_tasks();  // let any build-state write-back to the part settle
-    CHECK(doc::doc_asm_source_status(did).at("status") == "current");
+    const auto check_status = [&](bool matches) {
+        const auto status = doc::doc_asm_source_status(did);
+        CHECK(status.at("matches") == matches);
+        CHECK(status.at("status") == (matches ? "current" : "stale"));
+        REQUIRE(status.at("sources").size() == 3);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto& row = status.at("sources")[i];
+            CHECK(row.at("changed") == !matches);
+            CHECK(row.at("current") == status.at("current")[i]);
+            CHECK(row.at("cached") == status.at("cached")[i]);
+            CHECK(row.at("component") == r.at("tree").at("components")[i].at("id"));
+        }
+    };
+    check_status(true);
     CHECK(doc::doc_bbox(did).at("max").at(0).get<double>() == doctest::Approx(230.0));
+
+    const auto packet = [](const json& result) {
+        chudware::aicm_handoff::Mapping reader;
+        std::string error;
+        const auto uri = result.at("tess").at("aicm_path").get<std::string>();
+        if (!chudware::aicm_handoff::map(uri, reader, error)) throw std::runtime_error(error);
+        return std::vector<std::uint8_t>(reader.data, reader.data + reader.size);
+    };
+    const auto initial = packet(r);
+    REQUIRE(!initial.empty());
+    const auto solved = doc::doc_solve_mates(did);
+    CHECK(solved.at("revision") == r.at("revision"));
+    CHECK(solved.at("tess") == r.at("tess"));
+    CHECK(packet(solved) == initial);
+    CHECK(packet(doc::doc_rebuild(did)) == initial);
+    CHECK(packet(doc::doc_set_explode_state(did, true, 1.0)) != initial);
+    CHECK(packet(doc::doc_set_explode_state(did, false, 0.0)) == initial);
 
     const auto stamp = fs::last_write_time(part);
     doc::stepplus_save(part_doc(50.0), part.string(), {});
     fs::last_write_time(part, stamp + std::chrono::seconds(2));
-    const json status = doc::doc_asm_source_status(did);
-    CHECK(status.at("status") == "stale");
-    REQUIRE(status.at("sources").size() == 3);
-    for (const json& row : status.at("sources")) CHECK(row.at("changed") == true);
+    check_status(false);
     r = doc::doc_apply_ops(did, -1, json::array({
         {{"op", "asm_edit_component"}, {"id", moved}, {"transform", pose_tx(300.0)}}}), false);
     REQUIRE_MESSAGE(!r.contains("code"), r.dump());
-    CHECK(doc::doc_asm_source_status(did).at("status") == "current");
+    check_status(true);
+    CHECK(packet(r) != initial);
+    CHECK(packet(doc::doc_solve_mates(did)) == packet(r));
     CHECK(doc::doc_bbox(did).at("max").at(0).get<double>() == doctest::Approx(350.0));
 }
 
@@ -1498,4 +1530,114 @@ TEST_CASE("trimming idle caches keeps an open assembly whole and rebuildable") {
     doc::trim_idle_caches();  // nothing open: every idle entry may go
     fs::remove(a);
     fs::remove(b);
+}
+
+// Exploded views are display offsets on top of the solved poses: authoring them on a
+// mate-driven component must neither be refused nor move it off the mate solution, the
+// render path must show the offset while the agent toggle is on, and deleting the
+// component drops its steps.
+TEST_CASE("explode steps offset a mate-driven component without touching the solve") {
+    fs::path pa = tmp("explode_a.step");
+    fs::path pb = tmp("explode_b.step");
+    TwoComp asm_ = two_component_assembly(pa, pb, "explode_step_test");
+    json refs = json::array({
+        {{"component", asm_.cid_a},
+         {"selector", {{"kind", "face"}, {"centroid", json::array({5.0, 5.0, 10.0})}}}},
+        {{"component", asm_.cid_b},
+         {"selector", {{"kind", "face"}, {"centroid", json::array({45.0, 5.0, 10.0})}}}},
+    });
+    REQUIRE(!doc::doc_apply_ops(asm_.doc_id, -1, json::array({
+        {{"op", "asm_add_mate"},
+         {"mate", {{"type", "distance"}, {"value", {{"value", 30.0}, {"expr", nullptr}}},
+                   {"align", "aligned"}, {"suppressed", false}, {"refs", refs}}}},
+    }), false).contains("code"));
+    const std::vector<double> solved = comp_transform(asm_.doc_id, asm_.cid_b);
+    REQUIRE(solved.size() == 16);
+    const auto min_z = [&](const json& world, const std::string& cid) {
+        for (const json& b : world.at("bodies"))
+            if (b.at("component") == cid) return b.at("bbox").at("min")[2].get<double>();
+        return 1e300;
+    };
+    const double z0 = min_z(doc::doc_asm_world_bodies(asm_.doc_id, false, false), asm_.cid_b);
+
+    // Bad input is refused by name and leaves the list alone.
+    for (const json& bad : {
+             json{{"op", "asm_explode_step"}, {"components", {"nope"}}, {"direction", "+z"},
+                  {"distance", 5}},
+             json{{"op", "asm_explode_step"}, {"components", {asm_.cid_b}},
+                  {"direction", {0, 0, 0}}, {"distance", 5}},
+             json{{"op", "asm_explode_step"}, {"components", {asm_.cid_b}}, {"direction", "+z"}}}) {
+        CAPTURE(bad.dump());
+        CHECK_THROWS_AS(doc::doc_apply_ops(asm_.doc_id, -1, json::array({bad}), false),
+                        doc::OpError);
+    }
+    CHECK(doc::doc_tree(asm_.doc_id).at("tree").at("explode").empty());
+
+    // Two steps on the mated component add up: 30 + 10 along +Z.
+    const json resp = doc::doc_apply_ops(asm_.doc_id, -1, json::array({
+        {{"op", "asm_explode_step"}, {"components", {asm_.cid_b}}, {"direction", {0, 0, 2}},
+         {"distance", 30.0}},
+        {{"op", "asm_explode_step"}, {"component", asm_.cid_b}, {"direction", "+z"},
+         {"distance", 10.0}},
+    }), false);
+    REQUIRE(!resp.contains("code"));
+    CHECK(resp.value("rebuild", json::object()).value("converged", false) == true);
+    const json tree = doc::doc_tree(asm_.doc_id).at("tree");
+    REQUIRE(tree.at("explode").size() == 2);
+    CHECK(tree.at("explode")[0].at("vector") == json::array({0.0, 0.0, 1.0}));
+    CHECK(tree.at("mates").size() == 1);
+    // The solved pose is unchanged.
+    const std::vector<double> after = comp_transform(asm_.doc_id, asm_.cid_b);
+    REQUIRE(after.size() == 16);
+    for (int i = 0; i < 16; ++i) CHECK(std::abs(after[i] - solved[i]) < 1e-6);
+
+    // The agent render toggle reports the full vector and the render bodies move by it.
+    const json on = doc::doc_set_render_explode(asm_.doc_id, true);
+    CHECK(on.at("automatic") == false);
+    REQUIRE(on.at("components").size() == 1);
+    CHECK(on.at("components")[0].at("component") == asm_.cid_b);
+    CHECK(on.at("components")[0].at("vector")[2].get<double>() == doctest::Approx(40.0));
+    // The render frames the exploded layout while the toggle is on (the top of the lifted
+    // cube rises 40 mm, the bottom stays, so the framing centre rises 20 mm) and the plain
+    // layout once it is off.
+    const fs::path png = tmp("explode_view.png");
+    const auto frame_z = [&]() {
+        const json r = doc::doc_render_view(asm_.doc_id, png.string(), "front", false);
+        REQUIRE(r.value("ok", false));
+        return r.at("frame").at("center")[2].get<double>();
+    };
+    const double exploded_z = frame_z();
+    doc::doc_set_render_explode(asm_.doc_id, false);
+    CHECK(exploded_z - frame_z() == doctest::Approx(20.0).epsilon(0.02));
+    // The app-facing explode state stayed collapsed, so asm_world_bodies(explode) is home.
+    CHECK(min_z(doc::doc_asm_world_bodies(asm_.doc_id, true, false), asm_.cid_b) ==
+          doctest::Approx(z0));
+    // With the app's explode on, the same offsets apply on top of the solved pose.
+    doc::doc_set_explode_state(asm_.doc_id, true, 1.0);
+    CHECK(min_z(doc::doc_asm_world_bodies(asm_.doc_id, true, false), asm_.cid_b) ==
+          doctest::Approx(z0 + 40.0));
+    doc::doc_set_explode_state(asm_.doc_id, false, 1.0);
+
+    // asm_explode_auto replaces the steps with the automatic plan; deleting the component
+    // (and its mate) drops its steps.
+    try {
+        doc::doc_apply_ops(asm_.doc_id, -1, json::array({
+            {{"op", "asm_explode_auto"}, {"scale", 2.0}}}), false);
+        const json steps = doc::doc_tree(asm_.doc_id).at("tree").at("explode");
+        CHECK_FALSE(steps.empty());
+        for (const json& s : steps) CHECK(s.at("distance").get<double>() > 0.0);
+    } catch (const doc::OpError& e) {
+        // Refused only when the automatic plan moves nothing; it must say so.
+        CHECK(std::string(e.what()).find("nothing to explode") != std::string::npos);
+    }
+    REQUIRE(!doc::doc_apply_ops(asm_.doc_id, -1, json::array({
+        {{"op", "asm_explode_step"}, {"components", {asm_.cid_b}}, {"direction", "+z"},
+         {"distance", 5.0}},
+        {{"op", "asm_delete_component"}, {"id", asm_.cid_b}, {"cascade", true}},
+    }), false).contains("code"));
+    for (const json& s : doc::doc_tree(asm_.doc_id).at("tree").at("explode"))
+        CHECK(s.at("component") != asm_.cid_b);
+    fs::remove(png);
+    fs::remove(pa);
+    fs::remove(pb);
 }

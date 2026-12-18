@@ -728,6 +728,25 @@ def _asm_components(doc_id: str) -> list:
     return comps if isinstance(comps, list) else []
 
 
+def _shift_exploded(doc_id: str, bodies: list) -> None:
+    """Move each body's world bbox by its component's full explode vector (in place)."""
+    # No "on": only read the vectors, so a concurrent exploded render is not switched off.
+    view = cb.call("doc_set_render_explode", {"doc_id": doc_id}) or {}
+    shift = {c.get("component"): c.get("vector") for c in view.get("components") or []
+             if isinstance(c, dict)}
+    for b in bodies:
+        v = shift.get(b.get("component")) if isinstance(b, dict) else None
+        box = b.get("bbox") if isinstance(b, dict) else None
+        if not v or not isinstance(box, dict):
+            continue
+        for key in ("min", "max"):
+            if isinstance(box.get(key), list) and len(box[key]) == 3:
+                box[key] = [box[key][i] + v[i] for i in range(3)]
+        if isinstance(box.get("center"), list) and len(box["center"]) == 3:
+            box["center"] = [box["center"][i] + v[i] for i in range(3)]
+        b["explode_offset"] = list(v)
+
+
 def _asm_mates(doc_id: str) -> list:
     """The doc's non-suppressed mate dicts (from doc_tree)."""
     tr = cb.call("doc_tree", {"doc_id": doc_id}).get("tree") or {}
@@ -2707,8 +2726,10 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         multi-body PART — e.g. one assembled via import_part + transform (where the bodies are
         already placed absolutely). Returns each body {name, component, bbox:{min,max,size},
         placement_source}; use it to see where every part sits in the shared frame, or pair
-        with check_interference to validate fit. explode=True applies the exploded-view offsets
-        on an assembly (ignored on a plain multi-body part).
+        with check_interference to validate fit. explode=True gives the exploded view's boxes
+        on an assembly: the authored asm_explode_step offsets (else the automatic plan) on top
+        of the solved poses, whether or not the app shows the explode (ignored on a plain
+        multi-body part).
         `body_count` and `logical_member_count` count these grouped entries. A member
         may contain multiple physical solids, identified by `source_ordinals`;
         `physical_solid_count` sums them, or is null if that census is unavailable.
@@ -2721,8 +2742,10 @@ def register_cad_asm_tools(mcp: FastMCP) -> None:
         """
         try:
             d = _doc(doc_id)
-            r = cb.call("asm_world_bodies", {"doc_id": d, "explode": bool(explode)})
+            r = cb.call("asm_world_bodies", {"doc_id": d, "explode": False})
             bodies = r.get("bodies", [])
+            if explode and not r.get("multibody_part"):
+                _shift_exploded(d, bodies)
             for b in bodies:
                 if isinstance(b, dict):
                     b["placement_source"] = placement_source_of(d, b.get("component"))

@@ -195,12 +195,21 @@
    "cam_add_setup",
    "cam_add_tool",
    "cam_audit",
+   "cam_bend_plan",
    "cam_check_feeds_envelope",
    "cam_extract",
    "cam_generate",
    "cam_job_diff",
    "cam_job_tree",
+   "cam_library_apply",
+   "cam_library_delete",
+   "cam_library_export",
+   "cam_library_get",
+   "cam_library_import",
+   "cam_library_save",
+   "cam_library_search",
    "cam_materials",
+   "cam_nest",
    "cam_new_job",
    "cam_op_types",
    "cam_open",
@@ -211,6 +220,7 @@
    "cam_save",
    "cam_set_stock",
    "cam_setup_sheet",
+   "cam_sheet_metal",
    "cam_simulate",
    "cam_tool_types",
    "cam_undo",
@@ -726,13 +736,22 @@
   "cam_add_setup": "Add a machining setup (a stock + WCS + machine/platform). machine: mill3|mill4|mill5| router|lathe|millturn|laser|plasma|waterjet. …",
   "cam_add_tool": "Add (or replace by number) a tool in the library. type: endmill_flat|endmill_ball| …",
   "cam_audit": "Deterministic G-code verification (aicad.cam_audit/1, contracts/cam.md §4).",
+  "cam_bend_plan": "Press-brake BEND PLAN for the current sheet-metal part (or an aicad.sheet_flat/1 `flat`): bend sequence (short flanges first, part flips …",
   "cam_check_feeds_envelope": "Check whether supplied cutting params fall within the feeds/speeds table envelope. Returns an ``aicad.advisory/1`` item …",
   "cam_cost_estimate": "Estimate the made-part cost of a doc that has CAM operations.",
   "cam_extract": "Extract CAM geometry FROM THE CAM JOB'S PART (the part bound by cam_new_job, else the current part), or from a `path` to a …",
   "cam_generate": "Generate toolpaths for the job (or one setup / one op). Returns a per-toolpath DIGEST — bbox, cut length, cycle time, move count and a …",
   "cam_job_diff": "Diff a saved ``.cam+`` file against the current CAM job tree (``aicad.cam_job_diff/1``, contracts/cam.md §6).",
   "cam_job_tree": "The current CAM job tree: setups, their stock/wcs/machine, operations, and the tool library, plus counts. Read this to see the job state.",
+  "cam_library_apply": "Copy a machining-library entry into the current CAM job. tool: adds it (holder envelope and per-material cutting data included) as …",
+  "cam_library_delete": "Delete an entry from the user's machining library. Starter and builtin entries are read-only (deleting a user copy that shadowed one makes …",
+  "cam_library_export": "Export machining-library tools to another program. format: chudware (default for .json; tools + their holders + templates + machines) …",
+  "cam_library_get": "Full record of one machining-library entry: a tool's geometry, insert/head detail and per-material cutting data, a holder envelope, a …",
+  "cam_library_import": "Import an existing tool library into the user's machining library. Formats: fusion360 (Fusion 360 tool library .json or zipped .tools) …",
+  "cam_library_save": "Save an entry to the user's machining library (aicad.cam_library/1). A tool entry is {id?, name, tags?, holder_id?, tool:{type, diameter …",
+  "cam_library_search": "Find reusable tools, holders, operation templates and machines in the machining library (the shipped starter library plus the user's own). …",
   "cam_materials": "List the cutting-data material database (the feeds & speeds priors).",
+  "cam_nest": "True-shape nest flat parts on sheets for laser / plasma / waterjet cutting.",
   "cam_new_job": "Create a new CAM machining job and make it current. `post` is the default controller dialect …",
   "cam_op_types": "The operation types for cam_add_operation and every parameter they take: per type its geometry and specific params (e.g. bore2d …",
   "cam_open": "Open a .cam+ file and make it the current job.",
@@ -743,6 +762,7 @@
   "cam_save": "Save the active CAM job to a .cam+ file at *path*. Relative paths use the selected project root, never the worker or daemon cwd; without a …",
   "cam_set_stock": "Set/replace a setup's stock. stock types: box | box_offset | cylinder | cylinder_offset | from_solid | from_sim (see cad_guide('cam')). …",
   "cam_setup_sheet": "Generate the operator setup sheet as backward-compatible HTML + text.",
+  "cam_sheet_metal": "Cut a SHEET-METAL part on a laser / plasma / waterjet (process=). Develops the current part's flat pattern (its Flatten feature, or one …",
   "cam_simulate": "Material-removal simulation and cycle time per setup. Gouge comparison uses a mesh of the CAM job's part (bound by cam_new_job; the current …",
   "cam_tool_import": "Import a cutting-tool part (end mill / drill / tap from the parts library, e.g. category tools.cutting_tools.*) into the current CAM job's …",
   "cam_tool_types": "List the supported tool types and their cutting-data class.",
@@ -1442,6 +1462,10 @@
    "prompt_note": "Deterministic G-code verify — run after cam_post before shipping; ok=false means errors, but review warnings too. Works job-free via gcode=.",
    "timeout_s": 180
   },
+  "cam_bend_plan": {
+   "prompt_note": "Press-brake order, back gauge and tonnage for the current sheet-metal part. Report every `refused` bend and its reason; a refusal means other tooling, never a skipped bend.",
+   "timeout_s": 300
+  },
   "cam_check_feeds_envelope": {
    "prompt_note": "Range-checks caller-pinned rpm/feed/stepdown against the table envelope; use feeds_speeds when you want the envelope itself."
   },
@@ -1463,8 +1487,32 @@
   "cam_job_tree": {
    "prompt_note": "Cheap state read — use it to recover setup_id / op_id / tool numbers after context loss instead of re-creating the job."
   },
+  "cam_library_apply": {
+   "prompt_note": "Copies a library tool/holder/machine/template into the current job; templates need a setup and take cam_extract geometry via operation=."
+  },
+  "cam_library_delete": {
+   "prompt_note": "Removes a user library entry; starter and builtin entries are read-only."
+  },
+  "cam_library_export": {
+   "prompt_note": "Writes library tools for Fusion 360, LinuxCNC or FreeCAD; tools a format cannot carry come back in warnings."
+  },
+  "cam_library_get": {
+   "prompt_note": "Full record of one library entry (insert ISO fields, consumables, cutting data) — read it before applying an unfamiliar entry."
+  },
+  "cam_library_import": {
+   "prompt_note": "Brings in Fusion 360 / LinuxCNC .tbl / FreeCAD libraries — use save=False to preview and report its warnings to the user."
+  },
+  "cam_library_save": {
+   "prompt_note": "Stores a user tool/holder/template/machine for later jobs; only save geometry the user gave or confirmed."
+  },
+  "cam_library_search": {
+   "prompt_note": "Search the machining library before cam_add_tool — standard tools, inserts, 2D heads, holders and op templates; filter by kind/type/diameter/material."
+  },
   "cam_materials": {
    "prompt_note": "Valid material ids for cam_add_setup and feeds_speeds; the CuttingDB group ids are what the feeds/speeds priors key on."
+  },
+  "cam_nest": {
+   "prompt_note": "Nest flat parts on laser/plasma/waterjet sheets before cut2d; spacing must cover the kerf. add_cut_ops=True adds one cut2d op per sheet instead of echoing every contour."
   },
   "cam_new_job": {
    "prompt_note": "Entry point of every CAM workflow — call first; all siblings act on the job it makes current. Then cam_add_tool/setup/op."
@@ -1496,6 +1544,10 @@
   },
   "cam_setup_sheet": {
    "prompt_note": "Operator-facing summary for the machine floor — needs generated toolpaths (cam_generate first) for cut lengths and times."
+  },
+  "cam_sheet_metal": {
+   "prompt_note": "For a SHEET-METAL part on a laser/plasma/waterjet: develops the flat pattern and adds the cutting setup to the current job, then cam_generate -> cam_post. Bends are not cut; plan them with cam_bend_plan.",
+   "timeout_s": 300
   },
   "cam_simulate": {
    "prompt_note": "Needs a current part for gouge comparison; inspect gouge_evaluated and gouge_reason before treating zero gouges as evidence. The comparison is a top-down heightfield, not a full 3D collision check. Generate toolpaths first; smaller resolution is finer/slower. check_holder needs holder geometry.",

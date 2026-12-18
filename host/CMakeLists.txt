@@ -1506,17 +1506,21 @@ chudware_add_utf8_manifest_test(test_utf8_manifest
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ChudwareTestSuites.cmake)
 chudware_apply_test_suites(host)
 
-# Real-GL picking profiler; hidden context, deterministic geometry, no engine session.
+# Real-GL picking and mesh-cache checks, with no engine session.
 add_executable(profile_viewport
   ../tools/profile_viewport.cpp
+  src/renderer.cpp
+  src/core/frame_stats.cpp
+  src/render/ref_datum_geom.cpp
   src/render/id_pass.cpp
   ../extern/glad/src/gl.c)
 target_include_directories(profile_viewport PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${CMAKE_CURRENT_SOURCE_DIR}/src/render
   ${CMAKE_CURRENT_SOURCE_DIR}/../extern/glad/include
+  ${imgui_SOURCE_DIR}
   ${stb_SOURCE_DIR})
-target_link_libraries(profile_viewport PRIVATE glfw)
+target_link_libraries(profile_viewport PRIVATE glfw nlohmann_json::nlohmann_json)
 set_target_properties(profile_viewport PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
@@ -1532,6 +1536,12 @@ add_custom_command(TARGET Chudware POST_BUILD
           "${CMAKE_CURRENT_SOURCE_DIR}/../core/data/materials/registry.json"
           "$<TARGET_FILE_DIR:Chudware>/assets/materials/registry.json"
   COMMENT "Copying the materials registry next to chudware.exe")
+# The CAM starter machining library; chudware-hostd points the engine at this copy.
+add_custom_command(TARGET Chudware POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${CMAKE_CURRENT_SOURCE_DIR}/../core/data/cam/library.json"
+          "$<TARGET_FILE_DIR:Chudware>/assets/cam/library.json"
+  COMMENT "Copying the CAM starter library next to chudware.exe")
 # The pinned helper programs (core/util/managed_tools.cpp puts their folders on PATH).
 add_custom_command(TARGET Chudware POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different

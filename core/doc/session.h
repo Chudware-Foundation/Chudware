@@ -211,6 +211,13 @@ nlohmann::json doc_asm_source_status(const std::string& doc_id);
 nlohmann::json doc_eval_assembly_dof(const std::string& doc_id, const nlohmann::json& params);
 // Toggle the exploded-view state and re-tessellate (no revision bump — view-only).
 nlohmann::json doc_set_explode_state(const std::string& doc_id, bool active, double factor);
+// doc_set_render_explode: while on, the agent renders of this assembly (doc_render_png,
+// doc_render_view, doc_render_contact_sheet, doc_view_metrics) show the full explode view
+// (authored steps, else the automatic plan) on top of the solved poses. View-only: no
+// revision bump, the app's explode toggle is untouched. Returns {ok, render_explode,
+// automatic, components:[{component, vector:[3]}]} for every component that moves. Without
+// `on` it only reports, so a reader of the vectors cannot switch off another caller's render.
+nlohmann::json doc_set_render_explode(const std::string& doc_id, std::optional<bool> on);
 // Set this document's DISPLAY tessellation tier ("draft"|"standard"|"fine") and
 // re-tessellate (no revision bump — view-only, like doc_set_explode_state). Drops the
 // document's compile + per-body mesh caches so every body re-meshes at the new
@@ -709,6 +716,14 @@ nlohmann::json doc_export_file(const std::string& doc_id, const std::string& pat
 // A legacy display-only cache without flat metadata is refused rather than rebuilt.
 void doc_flat_export_snapshot(const std::string& doc_id, TopoDS_Shape& shape,
                               nlohmann::json& metadata);
+
+// Locked snapshot of the part's developed blank for CAM: the latest flat pattern when it
+// carries bend data, else a flat pattern developed from a copy of the history (the part
+// is not changed). `metadata` is the sm_flat_pattern side channel (n_base, thickness,
+// bends). Returns {auto_flattened, feature_id, material}. Throws OpError when the part
+// cannot be flattened.
+nlohmann::json doc_sheet_metal_flat_snapshot(const std::string& doc_id, TopoDS_Shape& shape,
+                                             nlohmann::json& metadata);
 
 // Count the triangles/vertices a mesh export of this document would produce at the given
 // tessellation quality, without writing a file. Returns {triangles, vertices, bodies}.

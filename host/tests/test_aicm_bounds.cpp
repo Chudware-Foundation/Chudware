@@ -91,6 +91,9 @@ void rejects(const Bytes& bytes, const char* expected_error = nullptr) {
     std::string error;
     CHECK(!render::loadAicmBytes(bytes.data(), bytes.size(), mesh, error));
     CHECK(!error.empty());
+    const auto viewportError = error;
+    CHECK(!render::parseAicmThumbnail(bytes.data(), bytes.size(), mesh, error));
+    CHECK(error == viewportError);
     if (expected_error) CHECK(error == expected_error);
     CHECK(mesh.bodies.empty() && mesh.scalars.empty() && mesh.displacements.empty() && mesh.lines.empty());
 }
@@ -107,6 +110,17 @@ void test_geometry_and_materials() {
     CHECK(b.metallic == 0.75f && b.roughness == 0.25f);
     CHECK(b.faces.size() == 1 && b.faces[0].tri_count == 1);
     CHECK(b.edges.size() == 1 && b.edge_pts.size() == 6 && b.brep_verts.size() == 1);
+    CHECK(mesh.derivedReady && b.bbMin.x == 0 && b.bbMax.x == 1 && b.bbMax.y == 1);
+    CHECK(b.faceIds.size() == 3 && b.edgeLines.size() == 6 && b.vertexIds.size() == 1);
+    render::DocMesh thumb;
+    CHECK(render::parseAicmThumbnail(bytes.data(), bytes.size(), thumb, error));
+    CHECK(!thumb.derivedReady && thumb.scalars.empty() && thumb.displacements.empty() &&
+          thumb.lines.empty() && thumb.faceNormalCache.empty());
+    if (thumb.bodies.size() != 1) { CHECK(false); return; }
+    const auto& t = thumb.bodies[0];
+    CHECK(t.pos == b.pos && t.nrm == b.nrm && t.idx == b.idx && t.edge_pts == b.edge_pts);
+    CHECK(t.appearance_regions.size() == 1 && t.faces.size() == 1 && t.edges.size() == 1);
+    CHECK(t.faceIds.empty() && t.edgeLines.empty() && t.brep_verts.empty());
     if (b.appearance_regions.size() == 1) {
         const auto& a = b.appearance_regions[0];
         CHECK(a.first_face == 1 && a.face_count == 1 && a.color[2] == 0.5f);

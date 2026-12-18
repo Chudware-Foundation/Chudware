@@ -343,6 +343,7 @@ add_library(chudware_cam STATIC
   cam/model.cpp
   cam/geometry.cpp
   cam/feeds.cpp
+  cam/library.cpp
   cam/toolpath.cpp
   cam/operations.cpp
   cam/op_milling.cpp
@@ -358,8 +359,11 @@ add_library(chudware_cam STATIC
   cam/stock_sim.cpp
   cam/audit.cpp
   cam/session.cpp
+  cam/sheet_metal.cpp               # flat blank -> cutting setup + press-brake plan
   cam/turn/process.cpp              # single-spindle XZ turning process model
-  cam/cut/process.cpp)              # laser / plasma / waterjet process profiles
+  cam/turn/plan.cpp                 # turning geometry: profiles, insert reach, thread plan
+  cam/cut/process.cpp               # laser / plasma / waterjet process profiles
+  cam/cut/nest.cpp)                 # true-shape sheet nesting (Clipper2 no-fit polygons)
 target_include_directories(chudware_cam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(chudware_cam PUBLIC
   chudware_clipper2 chudware_miniz nlohmann_json::nlohmann_json)
@@ -661,14 +665,17 @@ add_test(NAME spice_sweep COMMAND test_spice_sweep)
 # the post-processor dialects, and the material-removal sim. OCCT-free; links
 # chudware_cam (which pulls in Clipper2 + miniz). Grows with each CAM wave.
 add_executable(test_cam
-  tests/test_cam.cpp)
+  tests/test_cam.cpp
+  tests/test_cam_library.cpp)
 target_include_directories(test_cam PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(test_cam PRIVATE chudware_cam)
 # The byte-identical feeds test reads the source-tree registry.json (the CAM fold-in
 # ground truth); pass its absolute path so the test runs from the build dir.
 target_compile_definitions(test_cam PRIVATE
   CHUDWARE_TEST_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json"
-  CHUDWARE_TEST_MACHINES="${CMAKE_CURRENT_SOURCE_DIR}/../services/research/data/machines.json")
+  CHUDWARE_TEST_MACHINES="${CMAKE_CURRENT_SOURCE_DIR}/../services/research/data/machines.json"
+  CHUDWARE_TEST_CAM_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/data/cam/library.json"
+  CHUDWARE_TOOL_LIBRARY_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/fixtures/mfg/tool_library")
 set_target_properties(test_cam PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cam COMMAND test_cam)
@@ -1016,7 +1023,8 @@ target_link_libraries(chudware_materials PUBLIC nlohmann_json::nlohmann_json)
 target_compile_definitions(chudware_materials PRIVATE
   CHUDWARE_BUNDLED_MATERIALS_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
 target_compile_definitions(chudware_cam PRIVATE
-  CHUDWARE_BUNDLED_MATERIALS_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json")
+  CHUDWARE_BUNDLED_MATERIALS_REGISTRY="${CMAKE_CURRENT_SOURCE_DIR}/data/materials/registry.json"
+  CHUDWARE_BUNDLED_CAM_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/data/cam/library.json")
 
 add_library(chudware_dfm STATIC
   dfm/process_profiles.cpp)
@@ -1771,7 +1779,8 @@ if(CHUDWARE_WITH_OCCT)
     doc/annot_draw.cpp
     doc/export2d.cpp
     doc/drawing_session.cpp
-    cam/extract.cpp)
+    cam/extract.cpp
+    cam/sheet_extract.cpp)
   if(WIN32)
     target_sources(chudware_doc PRIVATE util/scad_process_windows.cpp)
     target_compile_definitions(chudware_doc PRIVATE _WIN32_WINNT=0x0A00)
@@ -1805,6 +1814,7 @@ if(CHUDWARE_WITH_OCCT)
     chudware_miniz
     chudware_parts
     chudware_materials  # doc_eval_mass: registry density of the applied material
+    chudware_cam        # cam/extract.cpp: turned-profile chaining (cam/turn/plan.h)
     nlohmann_json::nlohmann_json)
   if(WIN32)
     target_link_libraries(chudware_doc PUBLIC advapi32)
@@ -1906,7 +1916,7 @@ if(CHUDWARE_WITH_OCCT)
   add_executable(test_cam_extract tests/test_cam_extract.cpp)
   target_include_directories(test_cam_extract PRIVATE
     ${doctest_SOURCE_DIR} ${OpenCASCADE_INCLUDE_DIR})
-  target_link_libraries(test_cam_extract PRIVATE chudware_doc chudware_geom_occt)
+  target_link_libraries(test_cam_extract PRIVATE chudware_doc chudware_geom_occt chudware_cam)
   set_target_properties(test_cam_extract PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME cam_extract COMMAND test_cam_extract)
@@ -1942,6 +1952,10 @@ if(CHUDWARE_WITH_OCCT)
   # retired Python engine's list_formats + detect_format. ---------------------------
   chudware_doc_test(formats_registry chudware_util)
   set_tests_properties(formats_registry PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
+
+  # --- Siemens NX .prt import: detection, native lane on corpora/nx_fixtures ----
+  chudware_doc_test(nx_import chudware_util)
+  set_tests_properties(nx_import PROPERTIES ENVIRONMENT_MODIFICATION "${_occt_envmod}")
 
   # --- sketch3d document layer: wire chaining, sweep spine/guide from a 3D
   # free-space sketch, and the sketch3d_health/drag session RPCs. --------------
@@ -2468,11 +2482,11 @@ add_test(NAME hostd_turn_streams COMMAND test_hostd_turn_streams)
 # The driver includes worker_bridge.cpp; its integrity/log replacements are test-local.
 if(WIN32)
   add_executable(test_hostd_worker_bridge_win
-    tests/test_hostd_worker_bridge_win.cpp util/platform_paths.cpp)
+    tests/test_hostd_worker_bridge_win.cpp util/platform_paths.cpp util/resource_governor.cpp)
   target_include_directories(test_hostd_worker_bridge_win PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(test_hostd_worker_bridge_win PRIVATE
     CHUDWARE_DEVELOPER_BUILD=1 _WIN32_WINNT=0x0A00)
-  target_link_libraries(test_hostd_worker_bridge_win PRIVATE nlohmann_json::nlohmann_json advapi32)
+  target_link_libraries(test_hostd_worker_bridge_win PRIVATE nlohmann_json::nlohmann_json advapi32 psapi)
   set_target_properties(test_hostd_worker_bridge_win PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME hostd_worker_bridge_windows COMMAND test_hostd_worker_bridge_win)
@@ -2755,8 +2769,12 @@ set_target_properties(test_fea_buckling PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME fea_buckling COMMAND test_fea_buckling)
 
-# Mixed-interface evidence/refusal regressions exercise the real study glue.
-target_link_libraries(test_fea_contact PRIVATE chudware_mesh)
+# The standalone contact solver also builds without OCCT or the mesher.
+# Exercise the full mixed-interface study whenever its implementation is built.
+if(TARGET chudware_mesh)
+  target_link_libraries(test_fea_contact PRIVATE chudware_mesh)
+  target_compile_definitions(test_fea_contact PRIVATE CHUDWARE_WITH_POLYMESH)
+endif()
 
 # Topology problem geometry, boundary validation and design-variable mappings.
 target_sources(chudware_sim PRIVATE

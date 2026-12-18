@@ -82,6 +82,8 @@ def test_mass_default_warning_and_failed_check_are_surfaced(monkeypatch):
         if method == "eval_mass":
             return {"volume_mm3": 1000, "mass_g": 7.85,
                     "material": {"source": "default", "density_g_cm3": 7.85}}
+        if method == "doc_bbox":
+            return {"min": [0, 0, 0], "max": [10, 10, 10], "size": [10, 10, 10]}
         assert method == "eval_check"
         raise cb.CoreError("check transport failed", "transport_error")
     monkeypatch.setattr(cb, "call", rpc)

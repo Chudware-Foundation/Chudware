@@ -726,17 +726,22 @@ int main(int argc, char** argv) {
     }
     if (!cell) chudware::platform::exposeManagedTools(executable);
     // Every package installs hostd beside the GUI, whose assets/ carries the materials
-    // registry. Without this the engine only knows the build machine's source path, and on
-    // an installed copy every material falls back to the steel default.
-    if (const char* seed = std::getenv("CHUDWARE_BUNDLED_MATERIALS_REGISTRY"); !seed || !seed[0]) {
-        const std::filesystem::path registry =
-            executable.parent_path() / "assets" / "materials" / "registry.json";
+    // registry and the CAM starter library. Without this the engine only knows the build
+    // machine's source paths, and on an installed copy every material falls back to the
+    // steel default and the machining library is empty.
+    static const char* const kBundledSeeds[][2] = {
+        {"CHUDWARE_BUNDLED_MATERIALS_REGISTRY", "materials/registry.json"},
+        {"CHUDWARE_BUNDLED_CAM_LIBRARY", "cam/library.json"}};
+    for (const auto& seed_file : kBundledSeeds) {
+        const char* name = seed_file[0];
+        if (const char* seed = std::getenv(name); seed && seed[0]) continue;
+        const std::filesystem::path file = executable.parent_path() / "assets" / seed_file[1];
         std::error_code ec;
-        if (std::filesystem::is_regular_file(registry, ec)) {
+        if (std::filesystem::is_regular_file(file, ec)) {
 #ifdef _WIN32
-            ::_wputenv_s(L"CHUDWARE_BUNDLED_MATERIALS_REGISTRY", registry.wstring().c_str());
+            ::_wputenv_s(std::filesystem::u8path(name).wstring().c_str(), file.wstring().c_str());
 #else
-            ::setenv("CHUDWARE_BUNDLED_MATERIALS_REGISTRY", registry.c_str(), 1);
+            ::setenv(name, file.c_str(), 1);
 #endif
         }
     }

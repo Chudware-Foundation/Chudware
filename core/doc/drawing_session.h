@@ -51,8 +51,14 @@ void drawings_source_closed(const std::string& source_doc_id,
 // reopened part), so it re-projects against the reopened bodies. Returns
 // {doc_id, name, source_doc_id}. Throws OpError on a non-drawing doc. Port of
 // engine/doc/drawing.py::register_restored_drawing.
+// `with_source`: restored automatically as part of opening its source part. Such a
+// drawing closes with that part unless a client has used it (drawing_note_client_use).
 nlohmann::json register_restored_drawing(const nlohmann::json& drawing_doc,
-                                         const std::string& source_doc_id);
+                                         const std::string& source_doc_id,
+                                         bool with_source = false);
+// A client addressed this drawing by id (any drawing_* RPC): it is open somewhere, so it
+// survives its source's close with a stale view. No-op for an unknown id.
+void drawing_note_client_use(const std::string& doc_id);
 // Standalone editable drawing container (.draw+ / aicad.draw+/1). Save embeds the
 // source document by default plus a stale-safe cache of the last projected sheets.
 // A successfully embedded live source becomes public even if its .step+ is unsaved.

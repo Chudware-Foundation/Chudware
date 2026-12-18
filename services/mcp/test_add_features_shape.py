@@ -5197,7 +5197,7 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
         assert initial["ok"], initial
         sketch, body = initial["id_map"]["$0"], initial["id_map"]["$1"]
         replacement = json.loads(add(doc_id=doc, ops=[{
-            "op": "edit_feature", "id": sketch, "params": {
+            "op": "edit_feature", "id": sketch, "replace": True, "params": {
                 "entities": json.dumps([
                     {"id": "e7", "type": "circle", "center": [0, 0], "radius": 6},
                     {"id": "bore", "type": "circle", "center": [0, 0], "radius": 2}]),
@@ -5219,7 +5219,7 @@ def test_sketch_replacement_normalizes_strings_without_rebinding_canonical_handl
 
         # Only replace constraints: creation defaults must not clear the entity list.
         partial = json.loads(add(doc_id=doc, ops=[{"op": "edit_feature", "id": sketch,
-            "params": {"constraints": json.dumps([
+            "replace": True, "params": {"constraints": json.dumps([
                 {"type": "fix", "refs": [e["id"]]} for e in entities])}}]))
         assert partial["ok"] and partial["volume_mm3"] == pytest.approx(replacement["volume_mm3"]), partial
         after = _cb.call("doc_tree", {"doc_id": doc})["tree"]["features"][0]
@@ -5274,7 +5274,7 @@ def test_compound_sketch_fix_pins_all_segments_for_creation_and_replacement(repl
         assert extruded["ok"] and extruded["volume_mm3"] == pytest.approx(720), extruded
 
         refused = json.loads(add(doc_id=doc, ops=[{"op": "edit_feature", "id": sketch,
-            "params": {"entities": params["entities"], "constraints": [
+            "replace": True, "params": {"entities": params["entities"], "constraints": [
                 {"type": "length", "refs": ["e1"], "value": 30}]}}]))
         assert not refused["ok"] and "ambiguous" in refused["error"], refused
         assert _cb.call("eval_mass", {"doc_id": doc})["volume_mm3"] == pytest.approx(720)

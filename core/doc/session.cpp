@@ -5,6 +5,7 @@
 // Python transactional contract: apply to a working copy, commit on success).
 
 #include "doc/session.h"
+#include "doc/byte_budget.h"
 #include "harness/geometry.h"
 #include "doc/request_cancel.h"
 #include "doc/op_registry.h"
@@ -17,7 +18,7 @@
 #include "doc/asm_disk_cache.h"
 #include "util/resource_governor.h"
 #include "util/process_isolation.h"
-#include "util/thread_pool.h"  // eval_feature_attachment's parallel face sampling
+#include "util/thread_pool.h"
 #include "util/component_ref.h"  // absolutize_component_paths: re-root moved projects
 
 #include <algorithm>
@@ -62,6 +63,7 @@
 #endif
 
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <IMeshData_Status.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepTools.hxx>
@@ -219,8 +221,22 @@ struct SketchState {
     long drag_ctx_revision = -1;
 };
 
-// Forward decls — defined with the undo-journal helpers below Session.
-static void drop_history_entry(const std::string& entry);
+// The stack owns any spill file. Paths are created by the engine and
+// never inferred from keys or values in a user's document.
+struct HistoryFile {
+    std::filesystem::path path;
+    std::size_t size = 0;
+    ~HistoryFile() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+};
+
+struct HistoryEntry {
+    JsonSnapshot snapshot;
+    std::unique_ptr<HistoryFile> file;
+};
+
 static void wipe_undo_journal(const std::string& doc_id);
 
 // Integrity evidence is numeric only; provenance and graph policy are rebuilt each call.
@@ -275,6 +291,39 @@ struct IntegrityMemo {
     std::map<std::pair<std::size_t, std::size_t>, IntegrityPairMetrics> pairs;
 };
 
+void release_thickness_studies(const std::string& doc_id);
+
+static uint64_t analysis_cache_budget(uint64_t study_budget) {
+    return std::min<uint64_t>(64ull * 1024 * 1024, study_budget / 32);
+}
+
+// Derived data for one solve. Never pin an old B-rep or cache material, density,
+// component metadata or the combined mass of a particular selection.
+struct Measurements {
+    struct Solid {
+        GProp_GProps volume;
+        bool watertight;
+    };
+    std::weak_ptr<const CompileResult> part;
+    std::weak_ptr<const AssemblyResult> assembly;
+    std::map<std::size_t, Solid> solids;  // ordinal after exploding compounds
+    json bounds;
+    int field_index = 0;
+    std::optional<aicm::AicmBody> field_mesh;
+    QueryCache queries;
+    PickCache picks;
+    bool has_thickness = false;
+};
+
+static std::size_t mesh_buffer_bytes(const aicm::AicmBody& mesh) {
+    return (mesh.pos.vec().capacity() + mesh.nrm.vec().capacity() +
+            mesh.edge_pts.vec().capacity()) * sizeof(float) +
+           mesh.idx.vec().capacity() * sizeof(uint32_t) +
+           mesh.faces.vec().capacity() * sizeof(aicm::FaceRec) +
+           mesh.edges.vec().capacity() * sizeof(aicm::EdgeRec) +
+           mesh.verts.vec().capacity() * sizeof(aicm::VertRec);
+}
+
 // Reuse an already published assembly display while its geometry and view are unchanged.
 // Bytes remain owned by the handoff cache, not duplicated in every document session.
 struct AssemblyDisplay {
@@ -291,7 +340,8 @@ struct AssemblyDisplay {
 // local mesh (written once as a prototype and placed per instance); any other keeps the
 // byte range of its world-space chunks in asm_display.path, reused while it is unchanged.
 struct AssemblyDisplayChunk {
-    AsmBodyOut body;
+    // The pinned result owns the shape, materials and nested source keys.
+    std::size_t body_index;
     gp_Trsf world;
     ::geom::DisplayQuality quality;
     std::size_t offset = 0;
@@ -347,11 +397,7 @@ static void trim_asm_tess_cache() {
             if (older(oldest)) oldest = it;
             const auto& mesh = it->second.body.get();
             if (mesh.use_count() != 1) continue;
-            idle_bytes += (mesh->pos.size() + mesh->nrm.size() + mesh->idx.size() +
-                           mesh->edge_pts.size()) * sizeof(float) +
-                          mesh->faces.size() * sizeof(aicm::FaceRec) +
-                          mesh->edges.size() * sizeof(aicm::EdgeRec) +
-                          mesh->verts.size() * sizeof(aicm::VertRec);
+            idle_bytes += mesh_buffer_bytes(*mesh);
             if (older(oldest_idle)) oldest_idle = it;
         }
         if (s_asm_tess_cache.size() > kAsmTessCacheLimit && oldest != s_asm_tess_cache.end())
@@ -398,8 +444,8 @@ struct Session {
     json doc;
     long revision = 0;
     long metadata_revision = 0;  // metadata changes do not advance geometry revision
-    std::vector<std::string> undo_stack;  // JSON snapshots (newest at back)
-    std::vector<std::string> redo_stack;
+    std::vector<HistoryEntry> undo_stack;  // JSON snapshots (newest at back)
+    std::vector<HistoryEntry> redo_stack;
     bool dirty = false;
     std::string path;                                  // current .step+ path (or empty)
     // Copy of `path` guarded by g_path_index_mtx, not `mtx`: open-by-path lookups must
@@ -453,7 +499,7 @@ struct Session {
     std::unordered_map<std::string, json> mesh_ref_stats_cache;
     // A scan-only transaction cannot change any assembly component geometry.
     long mesh_ref_only_revision = -1;
-    std::map<std::string, std::string> checkpoints;    // PM-cancel snapshots: id -> doc JSON
+    std::map<std::string, JsonSnapshot> checkpoints;  // PM-cancel snapshots: id -> doc JSON
     std::optional<SketchState> active_sketch;          // C18 sketch-edit lifecycle
 
     // Read-only compile cache (PERF). `compiled` holds the last compile of `doc`, valid only
@@ -494,7 +540,13 @@ struct Session {
     // or incomplete calls leave no memo; only valid solids and complete distance +
     // non-destructive Common evidence can be published.
     std::unique_ptr<IntegrityMemo> integrity_memo;
-
+    std::unique_ptr<Measurements> measurements;
+    // Allow the viewer to finish opening recent scalar overlays asynchronously.
+    struct FieldPublication {
+        std::string key;
+        std::size_t bytes = 0;
+    };
+    std::array<FieldPublication, 4> fields;
 
     // Incremental-rebuild prefix cache (see CompileCache in document.h). Complements
     // `compiled` above: `compiled` short-circuits WHOLE compiles on an unchanged
@@ -505,13 +557,17 @@ struct Session {
     // the per-doc mutex (DocLock).
     std::shared_ptr<chudware::doc::CompileCache> compile_cache = chudware::doc::make_compile_cache();
     ExternalProjectionCache external_projection_cache;
-    // Last cache.ckpt encoding of `compile_cache` (doc_save): reused while the cache's
-    // contents stamp and the document hash are unchanged (an unedited reopen or repeated
-    // autosave never re-serializes the same checkpoints).
-    std::shared_ptr<const std::string> ckpt_memo;
+    // Reuse the previous file's verified cache.ckpt while the document hash
+    // and cache stamp are unchanged. Retain its digest, not the full history.
+    SavedBuildMember ckpt_memo;
     json ckpt_memo_report;
     uint64_t ckpt_memo_stamp = 0;
     std::string ckpt_memo_doc_hash;
+    // Only the exact live part solve that wrote the file can reuse its two
+    // geometry exports. The fingerprints do not pin geometry or exported text.
+    std::weak_ptr<const CompileResult> saved_shapes_source;
+    SavedBuildMember saved_step;
+    SavedBuildMember saved_brep;
 
     // C20 — assembly state. asm_result is the last assembly compile; asm_warm seeds the
     // next mate solve; explode_active/explode_factor drive tessellation-time offsets.
@@ -526,6 +582,9 @@ struct Session {
     chudware::mate::WarmMap asm_warm;
     bool explode_active = false;
     double explode_factor = 1.0;
+    // Agent renders (doc_render_png / _view / _contact_sheet / doc_view_metrics) show the full
+    // explode view while set; independent of the app's explode toggle above.
+    bool render_explode = false;
     // Automatic explode plan (factor-1 vectors) for explode_plan_source; recomputed only when
     // the assembly result changes. Unused while the doc carries authored explode steps.
     std::weak_ptr<AssemblyResult> explode_plan_source;
@@ -541,13 +600,18 @@ struct Session {
         return doc.is_object() && doc.value("schema", std::string()) == "aicad.asm/1";
     }
 
+    bool measurements_current() const {
+        return measurements && ((compiled && measurements->part.lock() == compiled) ||
+                                (asm_result && measurements->assembly.lock() == asm_result));
+    }
+
     Session() = default;
     ~Session() {
         // Clean shutdown / last shared_ptr drop: free any spilled undo journal.
         // Scratch/temp sessions (owns_journal=false) must not touch the live dir.
         if (!owns_journal) return;
-        for (const std::string& e : undo_stack) drop_history_entry(e);
-        for (const std::string& e : redo_stack) drop_history_entry(e);
+        undo_stack.clear();
+        redo_stack.clear();
         wipe_undo_journal(doc_id);
     }
     Session(const Session&) = delete;
@@ -555,6 +619,17 @@ struct Session {
     Session(Session&&) = delete;
     Session& operator=(Session&&) = delete;
 };
+
+// Call only after refreshing geometry under DocLock. A source refresh or a
+// rebuild can replace a solve without changing the document's revision.
+static Measurements& measurements_for_solve(Session& s) {
+    if (!s.measurements_current()) {
+        s.measurements = std::make_unique<Measurements>();
+        if (s.is_assembly()) s.measurements->assembly = s.asm_result;
+        else s.measurements->part = s.compiled;
+    }
+    return *s.measurements;
+}
 
 std::mutex g_cache_refresh_mtx;
 std::function<void(const std::string&, const json&)> g_cache_refresh_sink;
@@ -577,6 +652,12 @@ static const json& template_material() {
 // Called with mtx held (or before registry publication). Build outside the
 // snapshot mutex: readers only wait for the final, small summary swap.
 void Session::refresh_summary() {
+    // Drop the previous solve's analysis buffers as soon as an edit completes,
+    // even if there is never another measurement on this document.
+    if (measurements && !measurements_current()) {
+        if (measurements->has_thickness) release_thickness_studies(doc_id);
+        measurements.reset();
+    }
     const bool isAsm = is_assembly();
     const auto count = [&](const char* key) {
         return doc.is_object() && doc.contains(key) && doc[key].is_array()
@@ -673,16 +754,7 @@ void Session::refresh_summary() {
 }
 
 constexpr std::size_t kUndoLimit = 100;
-// Each undo/redo/checkpoint entry is a full doc JSON dump, so bounding by COUNT
-// alone is not enough: on an import-heavy multi-megabyte doc a 100-deep stack
-// would pin hundreds of MB of process RSS indefinitely. Bound history in BYTES
-// too, and cap the PM-cancel checkpoint map (which minted one full-doc snapshot
-// per PropertyManager open and was NEVER freed on commit — an unbounded leak).
-// Entries that would push past the byte budget are spilled to disk as
-// hostd_undo/<instance-key>/<doc_id>/<seq>.json stubs (see trim_history) so
-// depth stays 100 without pinning multi-GB of RSS.
-constexpr std::size_t kUndoByteBudget = 256u * 1024u * 1024u;  // per stack
-constexpr std::size_t kCheckpointLimit = 32;                   // PM-cancel snapshots
+constexpr std::size_t kCheckpointLimit = 32;  // PM-cancel snapshots
 
 // ---- Undo disk journal (P2 multi-user / long sessions) -----------------------
 // Path: <stateDir>/hostd_undo/<instance-key>/<doc_id>/<seq>.json
@@ -729,71 +801,38 @@ static void wipe_undo_journal(const std::string& doc_id) {
 // Monotonic spill sequence per process (file names only need uniqueness).
 static std::atomic<std::uint64_t> g_undo_spill_seq{1};
 
-// True when the stack entry is a disk stub: {"@file":"<path>"} (compact form).
-static bool is_undo_stub(const std::string& entry) {
-    // Fast reject: stubs are short and start with '{'.
-    if (entry.size() < 12 || entry[0] != '{') return false;
-    if (entry.find("\"@file\"") == std::string::npos) return false;
-    try {
-        json j = json::parse(entry);
-        return j.is_object() && j.contains("@file") && j["@file"].is_string();
-    } catch (...) {
-        return false;
+static std::string materialize_history_entry(const HistoryEntry& entry) {
+    if (!entry.file) return entry.snapshot.text();
+    const auto& file = *entry.file;
+    std::ifstream in(file.path, std::ios::binary | std::ios::ate);
+    if (in && in.tellg() == static_cast<std::streamoff>(file.size)) {
+        std::string text(file.size, '\0');
+        in.seekg(0);
+        if (in.read(text.data(), static_cast<std::streamsize>(text.size()))) return text;
     }
+    throw OpError("io_error", "history entry lost (undo journal unreadable)",
+                  {{"reason", "stub materialize failed"}, {"path", file.path.string()}});
 }
 
-static std::string undo_stub_path(const std::string& entry) {
-    try {
-        json j = json::parse(entry);
-        if (j.is_object() && j.contains("@file") && j["@file"].is_string())
-            return j["@file"].get<std::string>();
-    } catch (...) {
-    }
-    return {};
-}
-
-// Materialize a stack entry to a full doc-JSON string (load stub from disk).
-static std::string materialize_history_entry(const std::string& entry) {
-    if (!is_undo_stub(entry)) return entry;
-    const std::string path = undo_stub_path(entry);
-    if (path.empty()) return entry;
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return entry;
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-
-// Spill a full-JSON entry to the journal and return a compact stub string.
-// On I/O failure returns the original entry (caller may still drop it on count
-// trim — better to lose oldest than pin RAM forever).
-static std::string spill_history_entry(const std::string& doc_id, const std::string& entry) {
-    if (doc_id.empty() || is_undo_stub(entry)) return entry;
+static bool spill_history_entry(const std::string& doc_id, HistoryEntry& entry) {
+    if (entry.file) return true;
+    if (doc_id.empty()) return false;
     std::error_code ec;
     const auto dir = undo_journal_dir(doc_id);
     std::filesystem::create_directories(dir, ec);
-    if (ec) return entry;
-    const std::uint64_t seq = g_undo_spill_seq.fetch_add(1, std::memory_order_relaxed);
-    const auto path = dir / (std::to_string(seq) + ".json");
-    {
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        if (!out) return entry;
-        out.write(entry.data(), static_cast<std::streamsize>(entry.size()));
-        if (!out) {
-            std::filesystem::remove(path, ec);
-            return entry;
-        }
-    }
-    return json{{"@file", path.string()}}.dump();
-}
-
-static void drop_history_entry(const std::string& entry) {
-    // Free any on-disk spill when an entry leaves the stack entirely (count trim).
-    if (!is_undo_stub(entry)) return;
-    const std::string path = undo_stub_path(entry);
-    if (path.empty()) return;
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
+    if (ec) return false;
+    const auto seq = g_undo_spill_seq.fetch_add(1, std::memory_order_relaxed);
+    auto file = std::make_unique<HistoryFile>();
+    file->path = dir / (std::to_string(seq) + ".json");
+    file->size = entry.snapshot.size();
+    std::ofstream out(file->path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    entry.snapshot.write(out);
+    out.close();
+    if (!out) return false;  // Keep the original snapshot on a short write or failed flush.
+    entry.file = std::move(file);
+    entry.snapshot = {};
+    return true;
 }
 
 // =============================================================================
@@ -4818,6 +4857,13 @@ void op_asm_delete_component(json& doc, const json& op, std::size_t idx) {
         if (!refs_kid) kept_mates.push_back(m);
     }
     doc["mates"] = kept_mates;
+    if (doc.contains("explode") && doc["explode"].is_array()) {
+        json kept_steps = json::array();
+        for (const json& step : doc["explode"])
+            if (!step.is_object() || step.value("component", std::string()) != kid)
+                kept_steps.push_back(step);
+        doc["explode"] = std::move(kept_steps);
+    }
 }
 
 // Bind authored placements once, before any solve can write posed placements back.
@@ -5057,6 +5103,94 @@ void op_asm_set_explode(json& doc, const json& op, std::size_t idx) {
     if (!op.contains("steps") || !op["steps"].is_array())
         throw OpError("invalid_op", "asm_set_explode requires a 'steps' list", {{"index", idx}});
     doc["explode"] = op["steps"];
+}
+
+// asm_explode_step / asm_explode_auto: the explode view is a list of display offsets on top of
+// the solved poses. Neither op touches components, transforms or mates.
+namespace {
+std::set<std::string> explode_component_ids(const json& doc) {
+    std::set<std::string> ids;
+    if (doc.contains("components") && doc["components"].is_array())
+        for (const json& c : doc["components"])
+            if (c.is_object() && c.contains("id") && c["id"].is_string())
+                ids.insert(c["id"].get<std::string>());
+    return ids;
+}
+
+Eigen::Vector3d explode_direction(const json& dir, std::size_t idx) {
+    if (dir.is_string()) {
+        std::string t = dir.get<std::string>();
+        double sign = 1.0;
+        if (!t.empty() && (t[0] == '+' || t[0] == '-')) {
+            sign = t[0] == '-' ? -1.0 : 1.0;
+            t = t.substr(1);
+        }
+        for (char& ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (t == "x") return Eigen::Vector3d(sign, 0.0, 0.0);
+        if (t == "y") return Eigen::Vector3d(0.0, sign, 0.0);
+        if (t == "z") return Eigen::Vector3d(0.0, 0.0, sign);
+    } else if (dir.is_array() && dir.size() == 3 &&
+               std::all_of(dir.begin(), dir.end(), [](const json& v) { return v.is_number(); })) {
+        Eigen::Vector3d v(dir[0].get<double>(), dir[1].get<double>(), dir[2].get<double>());
+        if (v.allFinite() && v.norm() > 1e-9) return v.normalized();
+    }
+    throw OpError("invalid_op",
+                  "asm_explode_step: direction must be [x,y,z] (non-zero) or an axis like "
+                  "\"+z\" / \"-x\"",
+                  {{"index", idx}});
+}
+}  // namespace
+
+void op_asm_explode_step(json& doc, const json& op, std::size_t idx) {
+    json targets = json::array();
+    if (op.contains("components") && op["components"].is_array()) targets = op["components"];
+    else if (op.contains("component")) targets.push_back(op["component"]);
+    if (targets.empty())
+        throw OpError("invalid_op", "asm_explode_step requires 'components' (a list of ids)",
+                      {{"index", idx}});
+    const auto ids = explode_component_ids(doc);
+    for (const json& t : targets)
+        if (!t.is_string() || !ids.count(t.get<std::string>()))
+            throw OpError("invalid_op", "asm_explode_step: component " + t.dump() +
+                          " is not in this assembly", {{"index", idx}});
+    const Eigen::Vector3d dir =
+        explode_direction(op.contains("direction") ? op["direction"] : json(), idx);
+    if (!op.contains("distance") || !op["distance"].is_number() ||
+        !std::isfinite(op["distance"].get<double>()))
+        throw OpError("invalid_op", "asm_explode_step requires a finite 'distance' in mm",
+                      {{"index", idx}});
+    const double distance = op["distance"].get<double>();
+    if (!doc.contains("explode") || !doc["explode"].is_array()) doc["explode"] = json::array();
+    for (const json& t : targets)
+        doc["explode"].push_back({{"component", t}, {"vector", {dir.x(), dir.y(), dir.z()}},
+                                  {"distance", distance}});
+}
+
+void op_asm_explode_auto(json& doc, const json& op, std::size_t idx) {
+    const double scale = op.contains("scale") && op["scale"].is_number()
+        ? op["scale"].get<double>() : 1.0;
+    if (!std::isfinite(scale) || scale <= 0.0)
+        throw OpError("invalid_op", "asm_explode_auto: scale must be a positive number",
+                      {{"index", idx}});
+    if (!apply_session)
+        throw OpError("invalid_op", "asm_explode_auto needs an open assembly", {{"index", idx}});
+    json probe = doc;
+    probe["explode"] = json::array();
+    const AssemblyResult solved = compile_assembly(probe, component_source_base(*apply_session));
+    const auto vectors = auto_explode_vectors(solved);
+    json steps = json::array();
+    for (const auto& [cid, v] : vectors) {
+        const double length = v.norm();
+        if (length <= 1e-9) continue;
+        steps.push_back({{"component", cid}, {"vector", {v.x(), v.y(), v.z()}},
+                         {"distance", length * scale}});
+    }
+    if (steps.empty())
+        throw OpError("invalid_op",
+                      "asm_explode_auto: nothing to explode (it needs two or more placed "
+                      "components and one that is not grounded); use asm_explode_step",
+                      {{"index", idx}});
+    doc["explode"] = std::move(steps);
 }
 
 // =========================================================================== copy/paste + derived
@@ -6583,6 +6717,8 @@ void apply_one(json& doc, const json& op, std::size_t idx, IdGen& gen, json& id_
     else if (k == "asm_edit_mate")              op_asm_edit_mate(doc, op, idx);
     else if (k == "asm_delete_mate")            op_asm_delete_mate(doc, op, idx);
     else if (k == "asm_set_explode")            op_asm_set_explode(doc, op, idx);
+    else if (k == "asm_explode_step")           op_asm_explode_step(doc, op, idx);
+    else if (k == "asm_explode_auto")           op_asm_explode_auto(doc, op, idx);
     else if (k == "copy_feature")               op_copy_feature(doc, op, idx, gen, id_map);
     else if (k == "paste_feature")              op_paste_feature(doc, op, idx, gen, id_map);
     else if (k == "paste_feature_as_derived")   op_paste_feature_as_derived(doc, op, idx, gen, id_map);
@@ -6847,7 +6983,7 @@ static void discard_incomplete_geometry(CompileResult& r) {
 CompileResult compile_session(Session& s, bool restoring_cache = false) {
     if (s.cache_trust == "unverified" && !restoring_cache && !native_policy::recomputing_cache) {
         s.compile_cache = make_compile_cache();
-        s.ckpt_memo.reset();
+        s.ckpt_memo = {};
     }
     auto compile = [&]() {
         return compile_document(s.doc, env_from_doc(s.doc),
@@ -6954,6 +7090,8 @@ CompileResult compile_session(Session& s, bool restoring_cache = false) {
 }
 
 static void retain_session_compile(Session& s, const CompileResult& r, bool restoring_cache) {
+    if (s.ckpt_memo.bytes && s.ckpt_memo_stamp != compile_cache_stamp(*s.compile_cache))
+        s.ckpt_memo = {};
     if (!r.ok) {
         if (s.compiled && s.compiled->ok) s.last_good_display = s.compiled;
         s.cache_trust = "unverified";
@@ -8027,11 +8165,8 @@ json compile_and_respond(Session& s, const std::string& stop) {
 
 // Publish a mesh without turning a publication failure into an empty model.
 // Callers report mesh_error and omit aicm_path when nonempty geometry failed.
-std::string publish_doc_aicm(const std::string& doc_id, long revision,
-                             const uint8_t* data, std::size_t size) {
-    if (size == 0) return {};
-    const std::string key = chudware::aicm_handoff::key_for(doc_id, revision);
-    std::string uri = chudware::aicm_handoff::publish(key, data, size);
+static std::string retain_recent_publications(const std::string& doc_id, long revision,
+                                              std::string uri) {
     // Drop old revisions so shm objects don't accumulate. Keep a few recent ones:
     // the host's async mesh loader may still be mapping the previous path
     // while this rebuild publishes the next.
@@ -8041,8 +8176,22 @@ std::string publish_doc_aicm(const std::string& doc_id, long revision,
 }
 
 std::string publish_doc_aicm(const std::string& doc_id, long revision,
-                             const std::vector<uint8_t>& aicm) {
-    return publish_doc_aicm(doc_id, revision, aicm.data(), aicm.size());
+                             std::shared_ptr<const std::vector<uint8_t>> bytes) {
+    if (!bytes || bytes->empty()) return {};
+    const std::string key = chudware::aicm_handoff::key_for(doc_id, revision);
+    std::string uri = chudware::aicm_handoff::publish_shared(
+        key, std::move(bytes), chudware::governor::budget_bytes() / 8);
+    return retain_recent_publications(doc_id, revision, std::move(uri));
+}
+
+std::string publish_doc_aicm(const std::string& doc_id, long revision,
+                             const uint8_t* data, std::size_t size) {
+    if (!data || !size) return {};
+    // An archive member (or another mapping) is alive for the whole
+    // publication. A temporary vector would expire on return anyway.
+    const auto key = chudware::aicm_handoff::key_for(doc_id, revision);
+    return retain_recent_publications(doc_id, revision,
+        chudware::aicm_handoff::publish_ranges(key, {{data, size}}, chudware::governor::budget_bytes() / 8));
 }
 
 // Bodies are identical when every surviving shape is the same TShape, placement and
@@ -8127,27 +8276,14 @@ static void add_exact_bounds(const TopoDS_Shape& shape, Bnd_Box& box) {
 // the result is deterministic.
 std::vector<Bnd_Box> exact_bounds_per_shape(const std::vector<TopoDS_Shape>& shapes) {
     std::vector<Bnd_Box> boxes(shapes.size());
-    std::atomic<std::size_t> next{0};
-    auto work = [&] {
-        for (std::size_t i = next.fetch_add(1); i < shapes.size(); i = next.fetch_add(1)) {
-            if (shapes[i].IsNull()) continue;
-            try {
-                add_exact_bounds(shapes[i], boxes[i]);
-            } catch (const Standard_Failure&) {
-                boxes[i] = Bnd_Box();
-            }
+    chudware::pool::shared().parallel_for(static_cast<int>(shapes.size()), [&](int i) {
+        if (shapes[i].IsNull()) return;
+        try {
+            add_exact_bounds(shapes[i], boxes[i]);
+        } catch (const Standard_Failure&) {
+            boxes[i] = Bnd_Box();
         }
-    };
-    const std::size_t threads = std::min<std::size_t>(
-        std::max<std::size_t>(1, chudware::governor::solver_threads()), shapes.size());
-    std::vector<std::thread> pool;
-    try {
-        for (std::size_t k = 1; k < threads; ++k) pool.emplace_back(work);
-    } catch (...) {
-        // Fewer workers than planned still drain the queue.
-    }
-    work();
-    for (std::thread& th : pool) th.join();
+    }, chudware::governor::solver_threads());
     return boxes;
 }
 
@@ -8315,7 +8451,7 @@ json ops_response(Session& s, const CompileResult& r, const json& id_map, bool w
     if (with_tess) {
         std::string aicm_path;
         if (!display.aicm.empty())
-            aicm_path = publish_doc_aicm(s.doc_id, s.revision, display.aicm);
+            aicm_path = publish_doc_aicm(s.doc_id, s.revision, display.aicm.shared());
         json bodies = last_good && s.last_good_body_metadata.is_array() &&
                               s.last_good_body_metadata.size() == static_cast<std::size_t>(display.body_count)
                           ? s.last_good_body_metadata : json::array();
@@ -8341,53 +8477,21 @@ json ops_response(Session& s, const CompileResult& r, const json& id_map, bool w
     }
     return resp;
 }
-// Bound an undo/redo history stack (oldest at front) by BOTH count and cumulative
-// bytes. Always keeps the newest entry even if it alone exceeds the byte budget —
-// dropping the just-captured state would corrupt undo/redo.
-// Byte-budget pressure spills oldest full-JSON entries to disk as {"@file":path}
-// stubs (hostd_undo/<instance>/<doc_id>/<seq>.json) so depth stays up to kUndoLimit
-// without pinning multi-GB of RSS. Count overflow permanently drops the oldest
-// entry (and deletes its journal file if it was a stub).
-void trim_history(const std::string& doc_id, std::vector<std::string>& stack) {
-    while (stack.size() > kUndoLimit) {
-        drop_history_entry(stack.front());
-        stack.erase(stack.begin());
-    }
-    // Byte accounting: stubs are small; full dumps count their true size. When
-    // over budget, spill the oldest still-resident full entry (front-most non-stub
-    // that is not the newest) into a disk stub rather than discarding it.
-    auto stack_bytes = [&]() {
-        std::size_t total = 0;
-        for (const std::string& e : stack) total += e.size();
-        return total;
-    };
-    while (stack.size() > 1 && stack_bytes() > kUndoByteBudget) {
-        // Find the oldest full (non-stub) entry; spill it. If every older entry is
-        // already a stub and we are still over budget (pathological: newest alone
-        // exceeds budget), stop — we always keep the newest entry intact.
-        // On I/O failure (spill returns the original full entry) break rather than
-        // spin forever with stack_bytes never dropping.
-        bool progressed = false;
-        for (std::size_t i = 0; i + 1 < stack.size(); ++i) {
-            if (is_undo_stub(stack[i])) continue;
-            std::string spilled = spill_history_entry(doc_id, stack[i]);
-            if (!is_undo_stub(spilled)) {
-                // Disk write failed — cannot reduce RAM; abandon further spill.
-                return;
-            }
-            stack[i] = std::move(spilled);
-            progressed = true;
-            break;
-        }
-        if (!progressed) break;
-    }
+// Spill the oldest entries when the shared storage exceeds the stack
+// budget. Keep the newest resident, even for an oversized document.
+void append_history(const std::string& doc_id, std::vector<HistoryEntry>& stack,
+                    std::string text) {
+    const auto* previous = stack.empty() ? nullptr : &stack.back().snapshot;
+    stack.push_back({JsonSnapshot(std::move(text), previous), {}});
+    if (stack.size() > kUndoLimit) stack.erase(stack.begin());
+    const auto over = snapshot_overflow(stack, kUndoStackBytes,
+        [](const HistoryEntry& entry) -> const JsonSnapshot& { return entry.snapshot; });
+    for (std::size_t j = 0; j < over && j + 1 < stack.size(); ++j)
+        if (!spill_history_entry(doc_id, stack[j])) break;
 }
 
 void push_undo_document(Session& s, const json& pre_edit_doc) {
-    s.undo_stack.push_back(pre_edit_doc.dump());
-    trim_history(s.doc_id, s.undo_stack);
-    // Clearing redo drops any journal files those entries pointed at.
-    for (const std::string& e : s.redo_stack) drop_history_entry(e);
+    append_history(s.doc_id, s.undo_stack, pre_edit_doc.dump());
     s.redo_stack.clear();
 }
 
@@ -8470,6 +8574,31 @@ static bool assembly_geometry_changed(const AssemblyResult* prior, const Assembl
     }
     return false;
 }
+// The build-state members a .step+ carries beside document.json (contracts/stepplus.md §9).
+static const char* const kBuildStateCaches[] = {"cache.json", "cache.aicm", "cache.brep",
+                                                "cache.ckpt", "cache.provenance"};
+
+// Also used during stack unwinding. Erase by iterator so cleanup never
+// allocates temporary string keys, even when a save ran out of memory.
+static void drop_build_entries(Session& s) noexcept {
+    for (auto it = s.extra_entries.begin(); it != s.extra_entries.end();) {
+        const auto last = std::end(kBuildStateCaches);
+        if (it->first == "geometry.step" ||
+            std::find(std::begin(kBuildStateCaches), last, it->first) != last)
+            it = s.extra_entries.erase(it);
+        else
+            ++it;
+    }
+}
+
+// Once live geometry replaces a replayed display, the next save builds
+// its own cache. Retaining the old archive would keep a full, stale mesh
+// per open assembly even after its publication has been retired.
+static void discard_assembly_replay(Session& s) {
+    s.cached_assembly_response = json();
+    drop_build_entries(s);
+}
+
 // Solve mates, persist solved transforms, and cache the assembly result.
 void rebuild_assembly(Session& s) {
     AssemblySourceScope source_scope(assembly_sources_for_session(s));
@@ -8491,7 +8620,7 @@ void rebuild_assembly(Session& s) {
     s.asm_sources = std::move(sources);
     s.asm_source_versions = AssemblySourceScope::current();
     update_assembly_dependencies(s, s.asm_sources, base_dir);
-    s.cached_assembly_response = json();
+    discard_assembly_replay(s);
     // A source can change after this compile froze its snapshots but before
     // its dependency paths were registered (notably on first open). After
     // registration, close that race by queueing another pass if needed.
@@ -8512,7 +8641,7 @@ void rebuild_assembly(Session& s) {
 }
 
 json ops_response_assembly(Session& s, const json& id_map, bool with_tess,
-                           std::vector<uint8_t>* aicm_blob_out);
+                           std::string* aicm_blob_out);
 
 void ensure_assembly_current(Session& s, bool force = false) {
     AssemblySourceScope source_scope(assembly_sources_for_session(s));
@@ -8793,11 +8922,10 @@ void invalidate_warm_for_authored_poses(Session& s, const json& doc_after, const
     }
 }
 
-static bool assembly_display_chunk_matches(const AssemblyDisplayChunk& cached,
-                                           const AsmBodyOut& body, const gp_Trsf& world,
-                                           ::geom::DisplayQuality quality) {
-    const AsmBodyOut& old = cached.body;
-    if (cached.quality != quality || old.body_id != body.body_id ||
+static bool assembly_display_chunk_matches(const Session& s, const AssemblyDisplayChunk& cached,
+                                           const AsmBodyOut& body, const gp_Trsf& world) {
+    const AsmBodyOut& old = s.asm_display_chunks_source->bodies.at(cached.body_index);
+    if (cached.quality != s.display_quality || old.body_id != body.body_id ||
         old.name != body.name || !old.shape_local.IsEqual(body.shape_local) ||
         old.color != body.color || old.metallic != body.metallic ||
         old.roughness != body.roughness ||
@@ -8839,6 +8967,32 @@ std::map<std::string, Eigen::Vector3d> session_explode_offsets(Session& s) {
     return offsets;
 }
 
+// A mate solve can replace the result object without moving any component.
+// Reuse the whole packet only when every chunk would be copied unchanged,
+// in the same order. An exploded view also depends on its computed offsets.
+static bool assembly_display_matches(const Session& s) {
+    const auto& display = s.asm_display;
+    if (!s.asm_result || display.revision != s.revision || display.quality != s.display_quality ||
+        display.exploded != s.explode_active || (s.explode_active && display.factor != s.explode_factor))
+        return false;
+    const auto previous = display.source.lock();
+    if (previous == s.asm_result) return true;
+    const auto& bodies = s.asm_result->bodies;
+    if (!previous || s.explode_active || previous != s.asm_display_chunks_source ||
+        previous->bodies.size() != bodies.size() || bodies.size() != s.asm_display_chunks.size())
+        return false;
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        const auto& body = bodies[i];
+        if (body.component_id != previous->bodies[i].component_id) return false;
+        const auto chunk = s.asm_display_chunks.find(body.component_id);
+        if (chunk == s.asm_display_chunks.end()) return false;
+        const auto world = placed_world_trsf(body, std::nullopt) *
+                           body.shape_local.Location().Transformation();
+        if (!assembly_display_chunk_matches(s, chunk->second, body, world)) return false;
+    }
+    return true;
+}
+
 // Write the assembly's AICM: each distinct component mesh once, in its own frame, as a
 // prototype, and one instance record per rigidly placed component (world placement +
 // optional explode offset; contracts/mesh_format.md §6). A scaled or mirrored component is
@@ -8846,40 +9000,42 @@ std::map<std::string, Eigen::Vector3d> session_explode_offsets(Session& s) {
 // `blob_out` (optional) receives the raw AICM bytes so doc_save can persist them as the
 // assembly's cache.aicm without re-tessellating.
 std::pair<std::string, json> write_aicm_assembly(Session& s,
-                                                 std::vector<uint8_t>* blob_out = nullptr) {
+                                                 std::string* blob_out = nullptr) {
     auto& display = s.asm_display;
-    if (s.asm_result && display.source.lock() == s.asm_result &&
-        display.revision == s.revision && display.quality == s.display_quality &&
-        display.exploded == s.explode_active &&
-        (!s.explode_active || display.factor == s.explode_factor)) {
+    if (assembly_display_matches(s)) {
         chudware::aicm_handoff::Mapping mapped;
         std::string error;
         if (chudware::aicm_handoff::map(display.path, mapped, error)) {
-            if (blob_out) blob_out->assign(mapped.data, mapped.data + mapped.size);
-            chudware::aicm_handoff::unmap(mapped);
+            if (blob_out) blob_out->assign(reinterpret_cast<const char*>(mapped.data), mapped.size);
+            if (display.source.lock() != s.asm_result) {
+                display.source = s.asm_result;
+                s.asm_display_chunks_source = s.asm_result;
+            }
             return {display.path, display.bodies};
         }
     }
     json bodies_meta = json::array();
-    // Cache only byte ranges into the previous handoff, not a second copy of
-    // every mesh.
-    struct PreviousMapping {
-        chudware::aicm_handoff::Mapping value;
-        ~PreviousMapping() { chudware::aicm_handoff::unmap(value); }
-    } previous;
-    std::string map_error;
-    if (!display.path.empty() && !s.asm_display_chunks.empty() &&
-        s.asm_display_chunks_source && display.source.lock() == s.asm_display_chunks_source)
-        chudware::aicm_handoff::map(display.path, previous.value, map_error);
-    std::vector<uint8_t> blob{'A', 'I', 'C', 'M', 1, 0, 0, 0, 0, 0, 0, 0};
-    if (previous.value.size > blob.size()) blob.reserve(previous.value.size);
+    // Borrow unchanged world-space chunks from the preceding display.
+    // Keep their mapping and the newly encoded buffers until publication
+    // finishes. Only a save needs an additional contiguous archive entry.
+    chudware::aicm_handoff::Mapping previous;
+    std::array<uint8_t, 12> header{'A', 'I', 'C', 'M', 1};
+    std::vector<chudware::aicm_handoff::ByteRange> ranges{{header.data(), header.size()}};
+    std::vector<std::vector<uint8_t>> encoded;
+    std::size_t packet_size = header.size();
+    auto append = [&](const uint8_t* data, std::size_t size) {
+        if (size > std::numeric_limits<std::size_t>::max() - packet_size)
+            throw OpError("io_error", "assembly AICM is too large");
+        ranges.push_back({data, size});
+        packet_size += size;
+    };
     std::uint32_t chunk_count = 0;
     auto count_chunks = [&](std::uint32_t n) {
         if (chunk_count > std::numeric_limits<std::uint32_t>::max() - n)
             throw OpError("io_error", "too many assembly AICM chunks");
         chunk_count += n;
     };
-    // Prototype id of each local mesh already written to `blob`.
+    // Prototype id of each local mesh already written to the packet.
     std::map<const aicm::AicmBody*, std::uint32_t> prototypes;
     std::map<std::string, AssemblyDisplayChunk> next_chunks;
     const std::map<std::string, Eigen::Vector3d> offsets = session_explode_offsets(s);
@@ -9038,6 +9194,11 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
         // TShapes, so units that share any face (a part placed directly and inside a nested
         // sub-assembly, or in two of them) are meshed by one worker, in turn. Failures are
         // left to the serial pass below, which retries and reports them exactly as before.
+        const auto reusable_mesh = [&](const AssemblyDisplayChunk& cached, const AsmBodyOut& body) {
+            if (!cached.local_mesh || cached.quality != s.display_quality) return false;
+            const auto& old = s.asm_display_chunks_source->bodies.at(cached.body_index).shape_local;
+            return old.IsPartner(body.shape_local) && old.Orientation() == body.shape_local.Orientation();
+        };
         std::map<const AsmBodyOut*, std::shared_ptr<const aicm::AicmBody>> prefetched;
         {
             struct Unit {
@@ -9057,9 +9218,7 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                 if (std::abs(t.ScaleFactor() - 1.0) >= 1e-12 || t.IsNegative()) continue;
                 const auto cached = s.asm_display_chunks.find(body.component_id);
                 if (cached != s.asm_display_chunks.end() &&
-                    cached->second.quality == s.display_quality &&
-                    cached->second.local_mesh &&
-                    cached->second.body.shape_local.IsPartner(body.shape_local))
+                    reusable_mesh(cached->second, body))
                     continue;
                 if (!queued.insert(body.shape_local.TShape().get()).second) continue;
                 const std::vector<TopoDS_Shape> children = mesh_children(body);
@@ -9093,32 +9252,20 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                 std::vector<std::vector<std::size_t>> groups;
                 for (auto& entry : by_root) groups.push_back(std::move(entry.second));
                 std::vector<std::shared_ptr<const aicm::AicmBody>> meshes(units.size());
-                std::atomic<std::size_t> next{0};
                 const float neutral[3] = {0.62f, 0.70f, 0.82f};
-                auto work = [&]() {
-                    for (std::size_t g = next.fetch_add(1); g < groups.size(); g = next.fetch_add(1))
-                        for (std::size_t u : groups[g]) {
-                            try {
-                                const Unit& unit = units[u];
-                                meshes[u] = unit.mesh_key
-                                    ? mesh_cached(unit.shape, *unit.mesh_key,
-                                                  [&] { return tessellate_local(unit.shape, neutral); })
-                                    : local_mesh_of(*unit.body);
-                            } catch (...) {
-                                // The serial pass retries this body and reports the failure.
-                            }
+                chudware::pool::shared().parallel_for(static_cast<int>(groups.size()), [&](int g) {
+                    for (std::size_t u : groups[g]) {
+                        try {
+                            const Unit& unit = units[u];
+                            meshes[u] = unit.mesh_key
+                                ? mesh_cached(unit.shape, *unit.mesh_key,
+                                              [&] { return tessellate_local(unit.shape, neutral); })
+                                : local_mesh_of(*unit.body);
+                        } catch (...) {
+                            // The serial pass retries this body and reports the failure.
                         }
-                };
-                const std::size_t threads = std::min<std::size_t>(
-                    std::max<std::size_t>(1, chudware::governor::solver_threads()), groups.size());
-                std::vector<std::thread> pool;
-                try {
-                    for (std::size_t k = 1; k < threads; ++k) pool.emplace_back(work);
-                } catch (...) {
-                    // Fewer workers than planned still drain the queue.
-                }
-                work();
-                for (std::thread& th : pool) th.join();
+                    }
+                }, chudware::governor::solver_threads());
                 for (std::size_t u = 0; u < units.size(); ++u)
                     if (meshes[u] && !units[u].mesh_key)
                         prefetched.emplace(units[u].body, std::move(meshes[u]));
@@ -9132,7 +9279,14 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                 }
             }
         }
-        for (const AsmBodyOut& body : ares->bodies) {
+        // Explode, a changed display quality, or a full replacement can
+        // invalidate every chunk. Open the old packet only on the first hit.
+        bool can_map = !display.path.empty() && s.asm_display_chunks_source &&
+                       display.source.lock() == s.asm_display_chunks_source;
+        ranges.reserve(2 * ares->bodies.size() + 1);
+        encoded.reserve(2 * ares->bodies.size());
+        for (std::size_t i = 0; i < ares->bodies.size(); ++i) {
+            const AsmBodyOut& body = ares->bodies[i];
             std::optional<Eigen::Vector3d> off;
             auto oit = offsets.find(body.component_id);
             if (oit != offsets.end()) off = oit->second;
@@ -9146,15 +9300,13 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                                    {"component", body.component_id},
                                    {"owner_key", body.component_id},
                                    {"metallic", body.metallic}, {"roughness", body.roughness}});
-            const std::size_t start = blob.size();
+            const std::size_t start = packet_size;
             const auto cached = s.asm_display_chunks.find(body.component_id);
             const bool rigid = std::abs(t.ScaleFactor() - 1.0) < 1e-12 && !t.IsNegative();
             if (rigid) {
                 std::shared_ptr<const aicm::AicmBody> local_mesh;
                 if (cached != s.asm_display_chunks.end() &&
-                    cached->second.quality == s.display_quality &&
-                    cached->second.body.shape_local.IsPartner(body.shape_local) &&
-                    cached->second.body.shape_local.Orientation() == body.shape_local.Orientation())
+                    reusable_mesh(cached->second, body))
                     local_mesh = cached->second.local_mesh;
                 if (!local_mesh) {
                     const auto pre = prefetched.find(&body);
@@ -9164,38 +9316,43 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                     local_mesh.get(), static_cast<std::uint32_t>(prototypes.size() + 1));
                 if (proto.second) {
                     count_chunks(1);
-                    const std::vector<uint8_t> chunk =
-                        aicm::prototype_chunk(proto.first->second, *local_mesh);
-                    blob.insert(blob.end(), chunk.begin(), chunk.end());
+                    const auto& bytes =
+                        encoded.emplace_back(aicm::prototype_chunk(proto.first->second, *local_mesh));
+                    append(bytes.data(), bytes.size());
                 }
                 double m[12];
                 for (int row = 0; row < 3; ++row)
                     for (int col = 0; col < 4; ++col) m[row * 4 + col] = t.Value(row + 1, col + 1);
                 count_chunks(body.appearance_regions.empty() ? 1u : 2u);
-                std::vector<uint8_t> chunk = aicm::instance_chunk(
+                const auto& instance = encoded.emplace_back(aicm::instance_chunk(
                     static_cast<uint32_t>(body.body_id), body.name, color, body.metallic,
-                    body.roughness, proto.first->second, m);
-                blob.insert(blob.end(), chunk.begin(), chunk.end());
+                    body.roughness, proto.first->second, m));
+                append(instance.data(), instance.size());
                 if (!body.appearance_regions.empty()) {
-                    chunk = aicm::appearance_chunk(static_cast<uint32_t>(body.body_id),
-                                                   body.appearance_regions);
-                    blob.insert(blob.end(), chunk.begin(), chunk.end());
+                    const auto& regions = encoded.emplace_back(aicm::appearance_chunk(
+                        static_cast<uint32_t>(body.body_id), body.appearance_regions));
+                    append(regions.data(), regions.size());
                 }
                 next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
-                    body, t, s.display_quality, 0, 0, std::move(local_mesh)});
+                    i, t, s.display_quality, 0, 0, std::move(local_mesh)});
                 continue;
             }
             count_chunks(body.appearance_regions.empty() ? 4u : 5u);
-            if (previous.value.data && cached != s.asm_display_chunks.end() &&
+            if ((can_map || previous.data) && cached != s.asm_display_chunks.end() &&
                 cached->second.size &&
-                cached->second.offset <= previous.value.size &&
-                cached->second.size <= previous.value.size - cached->second.offset &&
-                assembly_display_chunk_matches(cached->second, body, t, s.display_quality)) {
-                const uint8_t* first = previous.value.data + cached->second.offset;
-                blob.insert(blob.end(), first, first + cached->second.size);
-                next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
-                    body, t, s.display_quality, start, cached->second.size, nullptr});
-                continue;
+                assembly_display_chunk_matches(s, cached->second, body, t)) {
+                if (can_map) {
+                    can_map = false;
+                    std::string map_error;
+                    chudware::aicm_handoff::map(display.path, previous, map_error);
+                }
+                const auto& part = cached->second;
+                if (previous.data && part.offset <= previous.size && part.size <= previous.size - part.offset) {
+                    append(previous.data + part.offset, part.size);
+                    next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
+                        i, t, s.display_quality, start, part.size, nullptr});
+                    continue;
+                }
             }
             TopoDS_Shape world = placed_world_shape(body, off);
             const ::geom::DisplayDeflections d =
@@ -9204,19 +9361,25 @@ std::pair<std::string, json> write_aicm_assembly(Session& s,
                 world, static_cast<uint32_t>(body.body_id), body.name, color, d.lin, d.ang,
                 body.metallic, body.roughness);
             bt.appearance_regions = body.appearance_regions;
-            std::vector<aicm::AicmBody> one;
-            one.push_back(std::move(bt));
-            const std::vector<uint8_t> encoded = aicm::write_aicm(one);
-            // The 12-byte header belongs to the assembled stream, not a body.
-            blob.insert(blob.end(), encoded.begin() + 12, encoded.end());
+            auto& bytes = encoded.emplace_back();
+            bytes.reserve(aicm::body_chunk_bytes(bt));
+            aicm::append_body_chunks(bytes, bt);
+            append(bytes.data(), bytes.size());
             next_chunks.emplace(body.component_id, AssemblyDisplayChunk{
-                body, t, s.display_quality, start, blob.size() - start, nullptr});
+                i, t, s.display_quality, start, bytes.size(), nullptr});
         }
     }
     for (int i = 0; i < 4; ++i)
-        blob[8 + i] = static_cast<uint8_t>((chunk_count >> (8 * i)) & 0xff);
-    if (blob_out) *blob_out = blob;
-    std::string path = publish_doc_aicm(s.doc_id, s.revision, blob);
+        header[8 + i] = static_cast<uint8_t>((chunk_count >> (8 * i)) & 0xff);
+    if (blob_out) {
+        blob_out->clear();
+        blob_out->reserve(packet_size);
+        for (const auto& range : ranges)
+            blob_out->append(reinterpret_cast<const char*>(range.data), range.size);
+    }
+    const auto key = chudware::aicm_handoff::key_for(s.doc_id, s.revision);
+    const auto path = retain_recent_publications(s.doc_id, s.revision,
+        chudware::aicm_handoff::publish_ranges(key, ranges, chudware::governor::budget_bytes() / 8));
     if (!path.empty() && s.asm_result) {
         display = {s.asm_result, s.revision, s.display_quality, s.explode_active,
                    s.explode_factor, path, bodies_meta};
@@ -9243,7 +9406,7 @@ int angle_drive_dof(const json& doc) {
 
 // The assembly ops-response (port of the assembly branch of session.py::_ops_response).
 json ops_response_assembly(Session& s, const json& id_map, bool with_tess = true,
-                           std::vector<uint8_t>* aicm_blob_out = nullptr) {
+                           std::string* aicm_blob_out = nullptr) {
     const AssemblyResult* ares = s.asm_result.get();
     if (ares && !native_policy::recomputing_cache) {
         for (const auto& cs : ares->component_status)
@@ -11145,6 +11308,8 @@ static bool is_mesh_ref_member(const std::string& name) {
 // Payloads needed by undo/redo or a PM checkpoint must survive removal and
 // save. When history is trimmed, reclaim only members proven unreachable.
 static void prune_mesh_ref_payloads(Session& s) {
+    const auto first = s.extra_entries.lower_bound("mesh_references/");
+    if (first == s.extra_entries.end() || first->first.rfind("mesh_references/", 0) != 0) return;
     std::set<std::string> keep;
     auto collect = [&](const json& document) {
         if (!document.is_object() || !document.contains("mesh_references")) return true;
@@ -11157,15 +11322,20 @@ static void prune_mesh_ref_payloads(Session& s) {
         return true;
     };
     if (!collect(s.doc)) return;
-    auto collect_snapshot = [&](const std::string& entry) {
-        const std::string text = materialize_history_entry(entry);
-        if (is_undo_stub(entry) && is_undo_stub(text)) return false;
+    auto collect_snapshot = [&](const std::string& text) {
+        if (text.find("\"mesh_references\"") == std::string::npos) return true;
         const json doc = json::parse(text, nullptr, false);
         return !doc.is_discarded() && collect(doc);
     };
-    for (const auto& entry : s.undo_stack) if (!collect_snapshot(entry)) return;
-    for (const auto& entry : s.redo_stack) if (!collect_snapshot(entry)) return;
-    for (const auto& entry : s.checkpoints) if (!collect_snapshot(entry.second)) return;
+    try {
+        for (const auto& stack : {&s.undo_stack, &s.redo_stack})
+            for (const auto& entry : *stack)
+                if (!collect_snapshot(materialize_history_entry(entry))) return;
+    } catch (const OpError&) {
+        return;  // An unreadable spill might still reference any payload.
+    }
+    for (const auto& entry : s.checkpoints)
+        if (!collect_snapshot(entry.second.text())) return;
     for (auto it = s.extra_entries.begin(); it != s.extra_entries.end();) {
         const std::string& name = it->first;
         if (is_mesh_ref_member(name) && !keep.count(name)) {
@@ -11200,14 +11370,8 @@ json doc_undo(const std::string& doc_id, std::uint64_t sketch_session) {
     Session& s = require_session(doc_id);
     if (s.undo_stack.empty())
         throw OpError("invalid_op", "nothing to undo", {{"reason", "empty undo stack"}});
-    // Do not change either stack until a spill has been materialized and parsed.
-    // Materialize stubs on demand (disk journal for large history entries).
-    const std::string entry = s.undo_stack.back();
-    const std::string snap = materialize_history_entry(entry);
-    if (is_undo_stub(entry) && is_undo_stub(snap))
-        throw OpError("io_error", "history entry lost (undo journal unreadable)",
-                      {{"reason", "stub materialize failed"},
-                       {"path", undo_stub_path(entry)}});
+    // Materialize and parse before changing either stack.
+    const std::string snap = materialize_history_entry(s.undo_stack.back());
     json restored;
     try {
         restored = json::parse(snap);
@@ -11217,9 +11381,7 @@ json doc_undo(const std::string& doc_id, std::uint64_t sketch_session) {
     } catch (const std::exception& e) {
         throw OpError("io_error", std::string("invalid undo history entry: ") + e.what());
     }
-    s.redo_stack.push_back(s.doc.dump());
-    trim_history(s.doc_id, s.redo_stack);
-    drop_history_entry(entry);
+    append_history(s.doc_id, s.redo_stack, s.doc.dump());
     s.undo_stack.pop_back();
     const bool reference_only = !s.is_assembly() && mesh_ref_only_change(s.doc, restored);
     const bool warm = s.compiled && s.compiled_rev == s.revision;
@@ -11250,12 +11412,7 @@ json doc_redo(const std::string& doc_id, std::uint64_t sketch_session) {
     Session& s = require_session(doc_id);
     if (s.redo_stack.empty())
         throw OpError("invalid_op", "nothing to redo", {{"reason", "empty redo stack"}});
-    const std::string entry = s.redo_stack.back();
-    const std::string snap = materialize_history_entry(entry);
-    if (is_undo_stub(entry) && is_undo_stub(snap))
-        throw OpError("io_error", "history entry lost (redo journal unreadable)",
-                      {{"reason", "stub materialize failed"},
-                       {"path", undo_stub_path(entry)}});
+    const std::string snap = materialize_history_entry(s.redo_stack.back());
     json restored;
     try {
         restored = json::parse(snap);
@@ -11265,9 +11422,7 @@ json doc_redo(const std::string& doc_id, std::uint64_t sketch_session) {
     } catch (const std::exception& e) {
         throw OpError("io_error", std::string("invalid redo history entry: ") + e.what());
     }
-    s.undo_stack.push_back(s.doc.dump());
-    trim_history(s.doc_id, s.undo_stack);
-    drop_history_entry(entry);
+    append_history(s.doc_id, s.undo_stack, s.doc.dump());
     s.redo_stack.pop_back();
     const bool reference_only = !s.is_assembly() && mesh_ref_only_change(s.doc, restored);
     const bool warm = s.compiled && s.compiled_rev == s.revision;
@@ -11294,8 +11449,6 @@ json doc_redo(const std::string& doc_id, std::uint64_t sketch_session) {
 json doc_clear_history(const std::string& doc_id) {
     DocLock lk;
     Session& s = require_session(doc_id);
-    for (const std::string& e : s.undo_stack) drop_history_entry(e);
-    for (const std::string& e : s.redo_stack) drop_history_entry(e);
     s.undo_stack.clear();
     s.redo_stack.clear();
     wipe_undo_journal(doc_id);
@@ -11621,10 +11774,12 @@ json doc_asm_source_status(const std::string& doc_id) {
         return {{"ok", true}, {"status", "not_assembly"}, {"matches", nullptr}};
     AssemblySourceScope source_scope(assembly_sources_for_session(s));
     const std::string base = component_source_base(s);
-    const json current = asm_live_component_fingerprints(s.doc, base);
+    json current = asm_live_component_fingerprints(s.doc, base);
     const bool built = s.asm_result || !s.cached_assembly_response.empty();
-    const bool matches = built && asm_live_fingerprints_match(s.doc, base, s.asm_sources);
-    const json cached = s.asm_sources.is_array() ? s.asm_sources : json::array();
+    // Derive the verdict and the rows from one consistent filesystem snapshot.
+    const json empty = json::array(), missing = nullptr;
+    const json& cached = s.asm_sources.is_array() ? s.asm_sources : empty;
+    bool matches = built && s.asm_sources.is_array() && current.size() == cached.size();
     json rows = json::array();
     std::vector<std::string> components;
     if (s.doc.contains("components") && s.doc["components"].is_array())
@@ -11632,10 +11787,11 @@ json doc_asm_source_status(const std::string& doc_id) {
             if (!c.value("suppressed", false))
                 components.push_back(c.value("id", std::string()));
     const auto sources = AssemblySourceScope::current();
+    AssemblyLiveSources by_path;
     const size_t count = std::max(current.size(), built ? cached.size() : size_t(0));
     for (size_t i = 0; i < count; ++i) {
-        const json now = i < current.size() ? current[i] : json(nullptr);
-        const json old = built && i < cached.size() ? cached[i] : json(nullptr);
+        const json& now = i < current.size() ? current[i] : missing;
+        const json& old = built && i < cached.size() ? cached[i] : missing;
         bool same = now.is_object() && old.is_object() && now.value("path", json()) == old.value("path", json());
         if (same && now.contains("doc_hash") && old.contains("doc_hash"))
             same = now["doc_hash"] == old["doc_hash"];
@@ -11643,17 +11799,22 @@ json doc_asm_source_status(const std::string& doc_id) {
             same = !now.value("live_unsaved", false) && !old.value("live_unsaved", false) &&
                    now.value("size", json()) == old.value("size", json()) &&
                    now.value("mtime", json()) == old.value("mtime", json());
+        matches = matches && same;
         json row = {{"path", now.is_object() ? now.value("path", std::string())
                                                : old.value("path", std::string())},
                     {"current", now}, {"cached", old},
                     {"changed", built ? json(!same) : json(nullptr)},
                     {"open", false}, {"dirty", false}};
         if (i < components.size()) row["component"] = components[i];
-        const std::string path = row["path"].get<std::string>();
-        if (!path.empty() && sources) {
-            const auto full = std::filesystem::u8path(base) / std::filesystem::u8path(path);
-            const auto it = sources->find(canonical_source_path(native_policy::path_utf8(full)));
-            if (it != sources->end() && it->second) {
+        const auto& path = row["path"].get_ref<const std::string&>();
+        if (!path.empty() && sources && !sources->empty()) {
+            auto [it, fresh] = by_path.try_emplace(path);
+            if (fresh) {
+                const auto full = std::filesystem::u8path(base) / std::filesystem::u8path(path);
+                const auto source = sources->find(canonical_source_path(native_policy::path_utf8(full)));
+                if (source != sources->end()) it->second = source->second;
+            }
+            if (it->second) {
                 row["open"] = true;
                 row["dirty"] = it->second->unsaved;
                 row["doc_id"] = it->second->source_doc_id;
@@ -11662,7 +11823,7 @@ json doc_asm_source_status(const std::string& doc_id) {
         rows.push_back(std::move(row));
     }
     return {{"ok", true}, {"status", !built ? "not_built" : matches ? "current" : "stale"},
-            {"matches", built ? json(matches) : json(nullptr)}, {"current", current},
+            {"matches", built ? json(matches) : json(nullptr)}, {"current", std::move(current)},
             {"cached", built ? json(cached) : json(nullptr)}, {"sources", std::move(rows)}};
 }
 
@@ -11735,13 +11896,31 @@ json doc_solve_mates(const std::string& doc_id, const json& drag, long expect_re
     s.asm_result = std::make_shared<AssemblyResult>(std::move(ares));
     s.asm_sources = std::move(sources);
     update_assembly_dependencies(s, s.asm_sources, base_dir);
-    s.cached_assembly_response = json();
+    discard_assembly_replay(s);
     if (changed) {
         push_undo_document(s, before);
         s.revision += 1;
         s.dirty = true;
     }
     return ops_response_assembly(s, json::object());
+}
+
+json doc_set_render_explode(const std::string& doc_id, std::optional<bool> on) {
+    DocLock lk;
+    Session& s = require_session(doc_id);
+    if (!s.is_assembly())
+        throw OpError("invalid_op", "doc_set_render_explode: document is not an assembly",
+                      {{"reason", "not an assembly"}});
+    ensure_assembly_current(s);
+    bool automatic = false;
+    const auto vectors = session_explode_vectors(s, &automatic);
+    if (on) s.render_explode = *on;
+    json moving = json::array();
+    for (const auto& [id, v] : vectors)
+        if (v.norm() > 1e-9)
+            moving.push_back({{"component", id}, {"vector", {v.x(), v.y(), v.z()}}});
+    return {{"ok", true}, {"render_explode", s.render_explode}, {"automatic", automatic},
+            {"components", std::move(moving)}};
 }
 
 json doc_set_explode_state(const std::string& doc_id, bool active, double factor) {
@@ -12665,8 +12844,6 @@ static bool doc_close_with_path_lock(const std::string& doc_id, long expected_re
     }
     remove_assembly_dependencies(doc_id);
     // Drop any on-disk undo journal stubs for this doc before the session dies.
-    for (const std::string& e : pin->undo_stack) drop_history_entry(e);
-    for (const std::string& e : pin->redo_stack) drop_history_entry(e);
     pin->undo_stack.clear();
     pin->redo_stack.clear();
     doc.unlock();
@@ -12683,6 +12860,9 @@ static bool doc_close_with_path_lock(const std::string& doc_id, long expected_re
     wipe_undo_journal(doc_id);
     // Free AICM shared-memory objects for this doc (all revisions).
     chudware::aicm_handoff::release_doc(doc_id);
+    for (const auto& field : pin->fields)
+        if (!field.key.empty()) chudware::aicm_handoff::release(field.key);
+    release_thickness_studies(doc_id);
     return true;
 }
 
@@ -12757,7 +12937,8 @@ json doc_checkpoint(const std::string& doc_id) {
     DocLock lk;
     Session& s = require_session(doc_id);
     const std::string cid = new_checkpoint_id();
-    s.checkpoints[cid] = s.doc.dump();
+    const auto* previous = s.checkpoints.empty() ? nullptr : &s.checkpoints.rbegin()->second;
+    s.checkpoints.emplace(cid, JsonSnapshot(s.doc.dump(), previous));
     // Cap retained PM-cancel snapshots. Checkpoint ids are zero-padded monotonic
     // hex, so the map's own key order IS mint order — erasing begin() drops the
     // oldest. Bounds the leak from the commit path, which never frees its snapshot.
@@ -12782,16 +12963,10 @@ json doc_revert(const std::string& doc_id, const std::string& checkpoint_id, lon
     }
     // One undo entry of the pre-revert state (a single undo restores it); clear redo
     // like any edit. Then swap in the snapshot, rebuild, and bump the revision.
-    s.undo_stack.push_back(s.doc.dump());
-    trim_history(s.doc_id, s.undo_stack);
-    for (const std::string& e : s.redo_stack) drop_history_entry(e);
-    s.redo_stack.clear();
-    // Consume the checkpoint: every caller mints a fresh one per PM open and reverts
-    // it at most once (sketch3d_mode, doc_mirror), so freeing it here reclaims the
-    // snapshot immediately instead of waiting for the kCheckpointLimit cap to evict it.
-    const std::string snapshot = std::move(it->second);
+    json restored = json::parse(it->second.text());
+    push_undo(s);
     s.checkpoints.erase(it);
-    s.doc = json::parse(snapshot);
+    s.doc = std::move(restored);
     s.revision += 1;
     s.dirty = true;
     if (s.is_assembly()) {
@@ -12905,7 +13080,7 @@ json doc_refresh_derived(const std::string& doc_id, const std::string& id) {
     // Validate the spliced doc; on failure ROLL BACK (pop our snapshot, restore) and raise.
     std::vector<std::string> errs = validate_document(s.doc);
     if (!errs.empty()) {
-        std::string prior = s.undo_stack.back();
+        const auto prior = materialize_history_entry(s.undo_stack.back());
         s.undo_stack.pop_back();
         s.doc = json::parse(prior);
         std::string joined;
@@ -13089,7 +13264,8 @@ json resolve_pick_assembly(Session& s, int body_id, const std::string& kind, int
     if (kind != "face" && kind != "edge" && kind != "vertex")
         throw OpError("invalid_op", "kind '" + kind + "' must be face|edge|vertex|body",
                       {{"reason", "bad kind"}});
-    json selector = make_pick_selector(shape_local, kind, topo_id, std::nullopt);
+    json selector = make_pick_selector(shape_local, kind, topo_id, std::nullopt,
+                                       &measurements_for_solve(s).picks);
     if (!selector.is_object())
         throw OpError("invalid_op", "topo_id " + std::to_string(topo_id) +
                       " is not a live " + kind + " on body " + std::to_string(body_id),
@@ -13115,7 +13291,9 @@ json doc_resolve_pick(const std::string& doc_id, int body_id, const std::string&
                       {{"current_revision", s.revision}});
     if (s.is_assembly())
         return resolve_pick_assembly(s, body_id, kind, topo_id);
-    json sel = resolve_pick(displayed_compiled(s), body_id, kind, topo_id);
+    const auto& displayed = displayed_compiled(s);
+    PickCache* picks = &displayed == s.compiled.get() ? &measurements_for_solve(s).picks : nullptr;
+    json sel = resolve_pick(displayed, body_id, kind, topo_id, picks);
     if (!sel.is_object())
         throw OpError("invalid_op", "No live " + kind + " " + std::to_string(topo_id) +
                       " on body " + std::to_string(body_id) + "; select the geometry again.",
@@ -13184,8 +13362,9 @@ json doc_feature_edges(const std::string& doc_id, const std::string& feature_id,
             for (const TopoDS_Edge& edge : elements[i].edges) {
                 const int topo = edge_map.FindIndex(edge);
                 const chudware::doc::EdgePolyline line = chudware::doc::sample_edge_polyline(edge);
+                // edge_map already has the exact unique order used for picking.
                 json selector = topo > 0
-                    ? chudware::doc::make_pick_selector(input.body, "edge", topo, std::nullopt)
+                    ? make_selector(edge_info(TopoDS::Edge(edge_map(topo)), topo - 1))
                     : json(nullptr);
                 if (!selector.is_object() || line.points.size() < 2) continue;
                 json row = {{"selector", std::move(selector)}, {"points", line.points},
@@ -13253,14 +13432,19 @@ double sim_coarse_bbox_diag(const TopoDS_Shape& shape) {
     }
 }
 
+// The shape constructor runs Perform(). Only retry an incomplete mesh.
+static void mesh_for_analysis(const TopoDS_Shape& shape, double deflection) {
+    BRepMesh_IncrementalMesh mesher(shape, deflection, Standard_False, 0.5, Standard_True);
+    if (!mesher.IsDone() || (mesher.GetStatusFlags() & IMeshData_Failure)) mesher.Perform();
+}
+
 // Sample a face's triangulation nodes in WORLD space — port of bridge.py::
 // _sample_face_nodes. BRepMesh_IncrementalMesh(shape, 0.5, false, 0.5, true) ensures a
 // triangulation; BRep_Tool::Triangulation yields the Poly_Triangulation; nodes are
 // transformed by the location when it is not the identity. Returns an empty vector when
 // there is no triangulation.
 std::vector<std::array<double, 3>> sample_face_nodes(const TopoDS_Face& face) {
-    BRepMesh_IncrementalMesh mesher(face, 0.5, Standard_False, 0.5, Standard_True);
-    mesher.Perform();
+    mesh_for_analysis(face, 0.5);
 
     TopLoc_Location loc;
     Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
@@ -13969,10 +14153,11 @@ struct ProjectedVertex {
 };
 
 template <class SignedDistance>
-std::vector<ProjectedVertex> clip_halfspace(const std::vector<ProjectedVertex>& input,
-                                            const SignedDistance& signed_distance) {
-    std::vector<ProjectedVertex> output;
-    if (input.empty()) return output;
+void clip_halfspace(const std::vector<ProjectedVertex>& input,
+                    std::vector<ProjectedVertex>& output,
+                    const SignedDistance& signed_distance) {
+    output.clear();
+    if (input.empty()) return;
     ProjectedVertex previous = input.back();
     double previous_distance = signed_distance(previous);
     bool previous_inside = previous_distance >= 0.0;
@@ -13997,7 +14182,6 @@ std::vector<ProjectedVertex> clip_halfspace(const std::vector<ProjectedVertex>& 
         previous_distance = current_distance;
         previous_inside = current_inside;
     }
-    return output;
 }
 
 // True when a camera-space vertex lies inside all six planes of a perspective frustum.
@@ -14012,29 +14196,44 @@ inline bool inside_frustum(const ViewProjection& vp, const ProjectedVertex& p) {
 // Clip a camera-space polygon to the perspective frustum: near, far, then the four side
 // planes through the frame edges, so integer raster bounds are formed only from on-frame
 // vertices. A polygon wholly inside skips the clipper (which would return it unchanged).
-void clip_to_frustum(const ViewProjection& vp, std::vector<ProjectedVertex>& polygon) {
+void clip_to_frustum(const ViewProjection& vp, std::vector<ProjectedVertex>& polygon,
+                     std::vector<ProjectedVertex>& scratch) {
     bool all_inside = true;
     for (const ProjectedVertex& p : polygon)
         if (!inside_frustum(vp, p)) { all_inside = false; break; }
     if (all_inside) return;
     const double tan_y = 0.5 * vp.H / vp.scale;
     const double tan_x = tan_y * vp.W / vp.H;
-    polygon = clip_halfspace(polygon, [&](const ProjectedVertex& p) {
+    auto clip = [&](const auto& distance) {
+        bool kept = false, removed = false;
+        for (const auto& p : polygon) {
+            if (distance(p) >= 0.0) kept = true;
+            else removed = true;
+        }
+        if (!removed) return;
+        if (!kept) {
+            polygon.clear();
+            return;
+        }
+        clip_halfspace(polygon, scratch, distance);
+        polygon.swap(scratch);
+    };
+    clip([&](const ProjectedVertex& p) {
         return p.pd - vp.near_plane;
     });
-    polygon = clip_halfspace(polygon, [&](const ProjectedVertex& p) {
+    clip([&](const ProjectedVertex& p) {
         return vp.far_plane - p.pd;
     });
-    polygon = clip_halfspace(polygon, [&](const ProjectedVertex& p) {
+    clip([&](const ProjectedVertex& p) {
         return p.pu + p.pd * tan_x;
     });
-    polygon = clip_halfspace(polygon, [&](const ProjectedVertex& p) {
+    clip([&](const ProjectedVertex& p) {
         return p.pd * tan_x - p.pu;
     });
-    polygon = clip_halfspace(polygon, [&](const ProjectedVertex& p) {
+    clip([&](const ProjectedVertex& p) {
         return p.pv + p.pd * tan_y;
     });
-    polygon = clip_halfspace(polygon, [&](const ProjectedVertex& p) {
+    clip([&](const ProjectedVertex& p) {
         return p.pd * tan_y - p.pv;
     });
 }
@@ -14084,27 +14283,58 @@ inline bool faces_away(const ViewProjection& vp, const RV3& outward, const RV3& 
                           : rdot(outward, vp.d) < 0.0;
 }
 
+struct ScreenPoint { double x, y; };
+
 // The one edge-function/depth raster path for both camera kinds: perspective interpolates
 // reciprocal depth, orthographic its legacy linear depth. `plot(pixel_index, depth, a0, a1, a2)`
 // receives each covered pixel centre (barycentrics a0..a2); it owns the depth test.
 template <class Plot>
 void raster_projected_triangle(const ViewProjection& vp, const ProjectedVertex& p0,
                                const ProjectedVertex& p1, const ProjectedVertex& p2,
-                               double clip_depth, Plot&& plot) {
+                               double clip_depth, Plot&& plot, double* projected_area = nullptr,
+                               const ScreenPoint* screen = nullptr) {
     const int W = vp.W, H = vp.H;
     const bool perspective = vp.perspective;
     double su0, sv0, su1, sv1, su2, sv2;
-    vp.to_screen(p0.pu, p0.pv, p0.pd, su0, sv0);
-    vp.to_screen(p1.pu, p1.pv, p1.pd, su1, sv1);
-    vp.to_screen(p2.pu, p2.pv, p2.pd, su2, sv2);
-    int minx = (int)std::floor(std::min({su0, su1, su2}));
-    int maxx = (int)std::ceil(std::max({su0, su1, su2}));
-    int miny = (int)std::floor(std::min({sv0, sv1, sv2}));
-    int maxy = (int)std::ceil(std::max({sv0, sv1, sv2}));
-    minx = std::max(minx, 0); miny = std::max(miny, 0);
-    maxx = std::min(maxx, W - 1); maxy = std::min(maxy, H - 1);
-    double area = (su1 - su0) * (sv2 - sv0) - (su2 - su0) * (sv1 - sv0);
-    if (std::abs(area) < 1e-9) return;
+    if (screen) {
+        su0 = screen[0].x; sv0 = screen[0].y;
+        su1 = screen[1].x; sv1 = screen[1].y;
+        su2 = screen[2].x; sv2 = screen[2].y;
+    } else {
+        vp.to_screen(p0.pu, p0.pv, p0.pd, su0, sv0);
+        vp.to_screen(p1.pu, p1.pv, p1.pd, su1, sv1);
+        vp.to_screen(p2.pu, p2.pv, p2.pd, su2, sv2);
+    }
+    if (projected_area) {
+        // Match polygon_screen_area's summation order, including triangles so
+        // small they have projected area but cover no pixel centres.
+        double twice = su2 * sv0 - su0 * sv2;
+        twice += su0 * sv1 - su1 * sv0;
+        twice += su1 * sv2 - su2 * sv1;
+        *projected_area = 0.5 * std::abs(twice);
+    }
+    // Samples lie on the half-integer lattice. Leave a small tolerance on
+    // shared edges and clamp before converting large off-screen coordinates.
+    constexpr double eps = 1e-8;
+    const double x0 = std::min({su0, su1, su2}), x1 = std::max({su0, su1, su2});
+    const double y0 = std::min({sv0, sv1, sv2}), y1 = std::max({sv0, sv1, sv2});
+    if (x1 < 0 || y1 < 0 || x0 > W || y0 > H) return;
+    const double area = (su1 - su0) * (sv2 - sv0) - (su2 - su0) * (sv1 - sv0);
+    if (!std::isfinite(area) || std::abs(area) < 1e-9) return;
+    // Bounds are clamped to screen coordinates before conversion. Integer
+    // truncation of non-negative values gives the last covered pixel, and
+    // advancing past a fractional lower bound gives the first one.
+    auto first = [](double v) {
+        const int i = (int)std::max(0.0, v);
+        return i + (v > i);
+    };
+    if (x1 - 0.5 + eps < 0 || y1 - 0.5 + eps < 0) return;
+    const int minx = first(x0 - 0.5 - eps);
+    const int maxx = (int)std::min(W - 1.0, x1 - 0.5 + eps);
+    if (maxx < minx) return;
+    const int miny = first(y0 - 0.5 - eps);
+    const int maxy = (int)std::min(H - 1.0, y1 - 0.5 + eps);
+    if (maxy < miny) return;
     struct RasterEdge {
         double dx, dy, offset, inverse_area;
         double weight(double x, double y) const {
@@ -14129,9 +14359,30 @@ void raster_projected_triangle(const ViewProjection& vp, const ProjectedVertex& 
     const double d0 = perspective ? 1.0 / p0.pd : p0.pd;
     const double d1 = perspective ? 1.0 / p1.pd : p1.pd;
     const double d2 = perspective ? 1.0 / p2.pd : p2.pd;
-    for (int py = miny; py <= maxy; ++py)
-        for (int px = minx; px <= maxx; ++px) {
-            double fx = px + 0.5, fy = py + 0.5;
+    // For a thin triangle, bound each row by the two parallel lines
+    // through its longest vertical span and its opposite vertex. Keep
+    // a one-pixel margin and use the same three edge tests inside.
+    const bool thin = maxx - minx >= 12 && y1 - y0 > 1 &&
+                      std::abs(area) < 0.5 * (maxx - minx + 1) * (y1 - y0) &&
+                      x0 > -1e7 && y0 > -1e7 && x1 < 1e7 && y1 < 1e7;
+    double slope = 0, left = 0, right = 0;
+    if (thin) {
+        const double bottom = sv0 == y0 ? su0 : (sv1 == y0 ? su1 : su2);
+        const double top = sv0 == y1 ? su0 : (sv1 == y1 ? su1 : su2);
+        slope = (top - bottom) / (y1 - y0);
+        const double a = su0 - slope * sv0, b = su1 - slope * sv1, c = su2 - slope * sv2;
+        left = std::min({a, b, c}) - 1.0;
+        right = std::max({a, b, c}) + 1.0;
+    }
+    for (int py = miny; py <= maxy; ++py) {
+        const double fy = py + 0.5;
+        int start = minx, end = maxx;
+        if (thin) {
+            start = std::max(start, (int)std::floor(left + slope * fy));
+            end = std::min(end, (int)std::ceil(right + slope * fy));
+        }
+        for (int px = start; px <= end; ++px) {
+            const double fx = px + 0.5;
             double a0 = e0.weight(fx, fy);
             double a1 = e1.weight(fx, fy);
             double a2 = e2.weight(fx, fy);
@@ -14140,6 +14391,7 @@ void raster_projected_triangle(const ViewProjection& vp, const ProjectedVertex& 
             if (!perspective && depth > clip_depth) continue;
             plot((size_t)py * W + px, depth, a0, a1, a2);
         }
+    }
 }
 
 // Thin ghost B-rep strokes: front edges are continuous; edges behind removed material
@@ -14341,6 +14593,8 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
         if (section->ghost) ghost_depth.assign((size_t)W * H, -1e30);
     }
     bool triangle_faces_away = false;
+    // Reuse both clipping buffers across triangles, including the ghost pass.
+    std::vector<ProjectedVertex> polygon, scratch;
     // Projection/clipping feeds the one shared edge-function/depth raster path; this plot
     // owns the depth test, Gouraud shade and alpha blend.
     auto raster_triangle = [&](const ProjectedVertex& p0, const ProjectedVertex& p1,
@@ -14496,16 +14750,18 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                     p1.rgb[c] = vcol[3 * i1 + c];
                     p2.rgb[c] = vcol[3 * i2 + c];
                 }
-            if (!perspective && !section) {
+            if (!section && (!perspective || (inside_frustum(vp, p0) &&
+                             inside_frustum(vp, p1) && inside_frustum(vp, p2)))) {
                 raster_triangle(p0, p1, p2, cr, cg, cb, balpha, vcol != nullptr);
                 continue;
             }
-            std::vector<ProjectedVertex> polygon{p0, p1, p2};
-            if (perspective) clip_to_frustum(vp, polygon);
+            polygon.assign({p0, p1, p2});
+            if (perspective) clip_to_frustum(vp, polygon, scratch);
+            if (polygon.size() < 3) continue;
             if (section) {
                 if (section->ghost) {
-                    const std::vector<ProjectedVertex> removed = clip_halfspace(
-                        polygon, [&](const ProjectedVertex& p) { return cut.at(p); });
+                    clip_halfspace(polygon, scratch, [&](const ProjectedVertex& p) { return cut.at(p); });
+                    const auto& removed = scratch;
                     for (size_t k = 1; k + 1 < removed.size(); ++k)
                         raster_projected_triangle(
                             vp, removed[0], removed[k], removed[k + 1], clip_depth,
@@ -14513,8 +14769,8 @@ bool render_view_to_rgb(const std::vector<aicm::AicmBody>& bodies,
                                 ghost_depth[pi] = std::max(ghost_depth[pi], depth);
                             });
                 }
-                polygon = clip_halfspace(
-                    polygon, [&](const ProjectedVertex& p) { return -cut.at(p); });
+                clip_halfspace(polygon, scratch, [&](const ProjectedVertex& p) { return -cut.at(p); });
+                polygon.swap(scratch);
                 const RV3 centroid{(w0.x + w1.x + w2.x) / 3.0, (w0.y + w1.y + w2.y) / 3.0,
                                    (w0.z + w1.z + w2.z) / 3.0};
                 triangle_faces_away =
@@ -14725,60 +14981,54 @@ bool parse_render_background(const nlohmann::json& spec, unsigned char out_rgb[3
 // thickness render option (the picture an agent looks at), so both show the same field.
 struct ThicknessStudy {
     aicm::AicmBody body;                  // refined; FaceRec runs rebuilt over the new triangles
-    chudware::geom::ThicknessMesh mesh;   // tri_group = index into body.faces
+    std::vector<uint32_t> tri_group;      // original face index per refined triangle
     chudware::geom::ThicknessResult field;
     std::vector<double> areas;            // per vertex, mm^2
     double spacing_mm = 0.0;
     bool budget_limited = false;          // the requested spacing was coarsened to fit
+
+    std::size_t bytes() const {
+        return mesh_buffer_bytes(body) + tri_group.capacity() * sizeof(uint32_t) +
+               areas.capacity() * sizeof(double) +
+               (field.thickness.capacity() + field.opposing_cos.capacity() +
+                field.center.capacity() + field.opposite.capacity()) * sizeof(float);
+    }
 };
+
+// A study is shared by the numerical report and subsequent rendered views.
+// A solve can change at the same revision. Compare the exact requested spacing
+// as well (formatting it as a string used to round distinct requests together).
+struct CachedThickness {
+    std::string doc_id;
+    std::weak_ptr<const CompileResult> source;
+    int index;
+    double resolution;
+    std::shared_ptr<const ThicknessStudy> study;
+};
+std::mutex thickness_mtx;
+std::deque<CachedThickness> thickness_cache;
+
+void release_thickness_studies(const std::string& doc_id) {
+    std::lock_guard<std::mutex> g(thickness_mtx);
+    for (auto it = thickness_cache.begin(); it != thickness_cache.end();) {
+        if (it->doc_id == doc_id || it->source.expired()) it = thickness_cache.erase(it);
+        else ++it;
+    }
+}
 
 const TopoDS_Shape& eval_active_shape(const CompileResult& r, const std::string& doc_id,
                                       int body_id);
-
-// Auto spacing aims at ~150k samples per body; any spacing is coarsened past ~600k.
-constexpr double kThicknessAutoSamples = 150000.0;
-constexpr double kThicknessMaxSamples = 600000.0;
-
-// Refine `base` to the requested spacing (<= 0: auto) within the sample budget. `h` returns
-// the spacing actually used. Refinement is cheap next to measuring, so the count is checked
-// after the fact rather than predicted from the area (curved faces arrive pre-tessellated
-// far denser than any area rule assumes).
-chudware::geom::ThicknessMesh refine_to_budget(const chudware::geom::ThicknessMesh& base,
-                                               double requested, double& h) {
-    const bool auto_spacing = !(requested > 0.0);
-    const double target = auto_spacing ? kThicknessAutoSamples : kThicknessMaxSamples;
-    const double area = chudware::geom::mesh_area(base);
-    h = auto_spacing ? std::sqrt(4.0 * area / target) : requested;
-    // Never attempt a refinement predicted at more than twice the cap (bisection leaves at
-    // most ~6 area/h^2 vertices), so an over-fine request cannot exhaust memory first.
-    h = std::max(h, std::sqrt(6.0 * area / (2.0 * kThicknessMaxSamples)));
-    chudware::geom::ThicknessMesh mesh = chudware::geom::refine_mesh(base, h);
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        const auto n = static_cast<double>(mesh.n_verts());
-        // Past the base tessellation's own vertex count, coarser spacing cannot help.
-        if (n <= (auto_spacing ? 1.5 : 1.0) * target ||
-            n <= 1.05 * static_cast<double>(base.n_verts()))
-            break;
-        h *= 1.05 * std::sqrt(n / target);
-        mesh = chudware::geom::refine_mesh(base, h);
-    }
-    return mesh;
-}
 
 std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileResult& r,
                                                       int body_id, double resolution_mm) {
     const TopoDS_Shape& shape = eval_active_shape(r, s.doc_id, body_id);
     const int index = body_id >= 1 ? body_id : static_cast<int>(r.shapes.size());
-    const std::string key = s.doc_id + "#" + std::to_string(s.revision) + "#" +
-                            std::to_string(index) + "#" + std::to_string(resolution_mm);
-    // Small per-process memo: an agent's wall_thickness call evaluates, then renders several
-    // views of the same revision. Keyed by revision, so an edit never serves a stale field.
-    static std::mutex memo_mtx;
-    static std::deque<std::pair<std::string, std::shared_ptr<const ThicknessStudy>>> memo;
     {
-        std::lock_guard<std::mutex> g(memo_mtx);
-        for (const auto& [k, v] : memo)
-            if (k == key) return v;
+        std::lock_guard<std::mutex> g(thickness_mtx);
+        for (const auto& entry : thickness_cache)
+            if (entry.index == index && entry.resolution == resolution_mm &&
+                entry.doc_id == s.doc_id && entry.source.lock().get() == &r)
+                return entry.study;
     }
 
     const std::string name =
@@ -14789,17 +15039,19 @@ std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileR
     // The display deflections: BRepMesh keeps the triangulation the viewport already built,
     // so measuring never re-meshes (or coarsens/refines) the shape the display shares.
     const ::geom::DisplayDeflections d = ::geom::display_deflections(s.display_quality, shape);
+    // Rebuilding a missing display triangulation can change the next field mesh.
+    if (s.measurements) s.measurements->field_mesh.reset();
     aicm::AicmBody base = ::geom::tessellate_body(shape, 1, name.empty() ? "Body1" : name,
                                                   color, d.lin, d.ang);
 
     chudware::geom::ThicknessMesh mesh0;
-    mesh0.pos = base.pos.vec();
-    mesh0.idx = base.idx.vec();
+    mesh0.pos = std::move(base.pos).take();
+    mesh0.idx = std::move(base.idx).take();
     const std::size_t nv = mesh0.n_verts(), nt = mesh0.n_tris();
-    mesh0.nrm.assign(3 * nv, 0.0f);
-    if (base.nrm.size() == base.pos.size()) {
-        mesh0.nrm = base.nrm.vec();
+    if (base.nrm.size() == mesh0.pos.size()) {
+        mesh0.nrm = std::move(base.nrm).take();
     } else {
+        mesh0.nrm.assign(3 * nv, 0.0f);
         for (std::size_t t = 0; t < nt; ++t) {
             const uint32_t* v = &mesh0.idx[3 * t];
             float e1[3], e2[3];
@@ -14840,29 +15092,27 @@ std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileR
                            : 1.0;
     auto study = std::make_shared<ThicknessStudy>();
     double h = 0.0;
-    study->mesh = refine_to_budget(mesh0, resolution_mm, h);
+    auto mesh = chudware::geom::refine_to_budget(std::move(mesh0), resolution_mm, h);
     study->spacing_mm = h;
     study->budget_limited = resolution_mm > 0.0 && h > resolution_mm * (1.0 + 1e-9);
-    study->areas = chudware::geom::vertex_areas(study->mesh);
+    study->areas = chudware::geom::vertex_areas(mesh);
 
     chudware::geom::ThicknessOptions opt;
     opt.coverage_radius_mm = std::max(10.0 * h, 0.1 * diag);
     opt.coverage_tolerance_mm = 0.1 * h;
-    study->field = chudware::geom::measure_wall_thickness(study->mesh.pos, study->mesh.nrm,
-                                                          study->mesh.pos, study->mesh.nrm, opt);
+    study->field = chudware::geom::measure_wall_thickness(mesh.pos, mesh.nrm,
+                                                          mesh.pos, mesh.nrm, opt);
 
     // The refined display body: same identity, edges and B-rep vertices; FaceRec runs
     // re-measured (refinement replaces each triangle by its children in place).
     aicm::AicmBody& body = study->body;
     body = base;
-    body.pos.clear();
-    body.pos.insert_end(study->mesh.pos.begin(), study->mesh.pos.end());
-    body.nrm.clear();
-    body.nrm.insert_end(study->mesh.nrm.begin(), study->mesh.nrm.end());
-    body.idx.clear();
-    body.idx.insert_end(study->mesh.idx.begin(), study->mesh.idx.end());
+    body.pos = std::move(mesh.pos);
+    body.nrm = std::move(mesh.nrm);
+    body.idx = std::move(mesh.idx);
     body.faces.clear();
-    const std::vector<uint32_t>& groups = study->mesh.tri_group;
+    study->tri_group = std::move(mesh.tri_group);
+    const auto& groups = study->tri_group;
     for (std::size_t t = 0; t < groups.size();) {
         std::size_t e = t;
         while (e < groups.size() && groups[e] == groups[t]) ++e;
@@ -14875,9 +15125,18 @@ std::shared_ptr<const ThicknessStudy> thickness_study(Session& s, const CompileR
         t = e;
     }
 
-    std::lock_guard<std::mutex> g(memo_mtx);
-    memo.emplace_back(key, study);
-    while (memo.size() > 6) memo.pop_front();
+    const auto budget = analysis_cache_budget(chudware::governor::budget_bytes());
+    if (study->bytes() <= budget && s.compiled.get() == &r) {
+        measurements_for_solve(s).has_thickness = true;
+        std::lock_guard<std::mutex> g(thickness_mtx);
+        thickness_cache.push_back({s.doc_id, s.compiled, index, resolution_mm, study});
+        std::size_t bytes = 0;
+        for (const auto& entry : thickness_cache) bytes += entry.study->bytes();
+        while (thickness_cache.size() > 6 || bytes > budget) {
+            bytes -= thickness_cache.front().study->bytes();
+            thickness_cache.pop_front();
+        }
+    }
     return study;
 }
 
@@ -15036,20 +15295,27 @@ chudware::harness::Scene doc_harness_scene(const std::string& doc_id) {
 }
 
 // Tessellate the surviving solids of `s` into AICM bodies (no lock — callers hold g_mtx).
-static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s) {
+static std::vector<aicm::AicmBody> tessellate_session_bodies(Session& s,
+                                                             bool view_explode = false) {
     std::vector<aicm::AicmBody> bodies;
     // Assembly docs resolve their geometry through compile_assembly (loaded components +
     // solved mate poses), NOT compile_document — so tessellate the world-placed component
     // bodies off the cached AssemblyResult. Without this branch every assembly tessellates
     // to nothing (compile_document sees no features), which broke CFD/render on assemblies.
-    // No explode offset here: consumers (CFD, iso render) want the assembled configuration.
+    // No explode offset by default: consumers (CFD, eval) want the assembled configuration.
+    // The renders pass view_explode and show the full explode view while render_explode is on.
     if (s.is_assembly()) {
         ensure_assembly_current(s);
         const AssemblyResult* ares = s.asm_result.get();
+        const auto offsets = view_explode && s.render_explode
+            ? session_explode_vectors(s) : std::map<std::string, Eigen::Vector3d>();
         if (ares)
             for (const AsmBodyOut& body : ares->bodies) {
                 try {
-                    TopoDS_Shape world = placed_world_shape(body, std::nullopt);
+                    std::optional<Eigen::Vector3d> offset;
+                    if (const auto it = offsets.find(body.component_id); it != offsets.end())
+                        offset = it->second;
+                    TopoDS_Shape world = placed_world_shape(body, offset);
                     float color[3] = {body.color[0], body.color[1], body.color[2]};
                     const ::geom::DisplayDeflections d =
                         ::geom::display_deflections(s.display_quality, world);
@@ -15162,7 +15428,7 @@ json doc_render_png(const std::string& doc_id, const std::string& out_path, bool
     try {
         DocLock lk;
         Session& s = require_session(doc_id);
-        std::vector<aicm::AicmBody> bodies = tessellate_session_bodies(s);
+        std::vector<aicm::AicmBody> bodies = tessellate_session_bodies(s, true);
         if (bodies.empty()) return json{{"ok", false}, {"reason", "no bodies"}};
         // annotate=false → a CLEAN product shot: no face callouts, no orientation triad, no
         // orientation tint (so the true material colour shows). Used for parts-library thumbnails.
@@ -15289,7 +15555,7 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
         if (thickness)
             thickness_view_bodies(s, *thickness, bodies, thickness_colors, thickness_echo);
         else
-            bodies = tessellate_session_bodies(s);
+            bodies = tessellate_session_bodies(s, true);
         if (bodies.empty()) return json{{"ok", false}, {"reason", "no bodies"}};
         std::string dims = bbox_dims_label(bodies);
         RenderFocus fbox;
@@ -15427,13 +15693,15 @@ json doc_render_view(const std::string& doc_id, const std::string& out_path,
 
 namespace {
 
-// doc_view_metrics works on a flattened copy of the display mesh: one entry per valid triangle
-// in exactly render_view_to_rgb's order and skip rule, so z-buffer ties resolve identically.
+// Share immutable display vertices across cameras. Keep the renderer's triangle
+// order, skip rule and double-precision shading so ties resolve identically.
 struct MetricsTri {
-    RV3 w[3];
+    uint32_t vertex[3];
+    uint32_t body;
     double lam[3];  // the renderer's per-vertex diffuse term (Gouraud)
     RV3 n;          // outward unit geometric normal
-    int face;       // doc-wide face index; -1 for a raw-mesh triangle without a FaceRec
+    int face;       // doc-wide face index, -1 for a raw mesh without a FaceRec
+    uint8_t normal_bin;
 };
 struct MetricsFace {
     int body = 0;
@@ -15453,17 +15721,25 @@ struct MetricsEdge {
     size_t count = 0;
 };
 struct MetricsScene {
+    std::vector<aicm::CowVec<float>> positions;
     std::vector<MetricsTri> tris;
     std::vector<MetricsFace> faces;
     std::vector<MetricsEdge> edges;
     std::vector<RV3> edge_pts;
 };
 
+int icosahedral_bin(const RV3& n);
+
 MetricsScene build_metrics_scene(const std::vector<aicm::AicmBody>& bodies) {
     MetricsScene scene;
+    size_t count = 0;
+    for (const auto& b : bodies) count += b.idx.size() / 3;
+    scene.tris.reserve(count);
+    scene.positions.reserve(bodies.size());
     const RV3 light = rnorm({0.4, 0.5, 1.0});
     for (size_t bi = 0; bi < bodies.size(); ++bi) {
         const aicm::AicmBody& b = bodies[bi];
+        scene.positions.push_back(b.pos);
         const size_t ntri = b.idx.size() / 3;
         const size_t face_base = scene.faces.size();
         std::vector<int> face_of_tri(ntri, -1);
@@ -15486,34 +15762,39 @@ MetricsScene build_metrics_scene(const std::vector<aicm::AicmBody>& bodies) {
         const bool smooth = b.nrm.size() == b.pos.size();
         for (size_t t = 0; t + 2 < b.idx.size(); t += 3) {
             const uint32_t i0 = b.idx[t], i1 = b.idx[t + 1], i2 = b.idx[t + 2];
-            if (3u * i0 + 2 >= b.pos.size() || 3u * i1 + 2 >= b.pos.size() ||
-                3u * i2 + 2 >= b.pos.size())
-                continue;
+            const size_t nv = b.pos.size() / 3;
+            if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
             MetricsTri mt;
-            const uint32_t iv[3] = {i0, i1, i2};
-            for (int k = 0; k < 3; ++k)
-                mt.w[k] = RV3{b.pos[3 * iv[k]], b.pos[3 * iv[k] + 1], b.pos[3 * iv[k] + 2]};
-            const RV3 cr = rcross(rsub(mt.w[1], mt.w[0]), rsub(mt.w[2], mt.w[0]));
+            mt.body = (uint32_t)bi;
+            mt.vertex[0] = i0;
+            mt.vertex[1] = i1;
+            mt.vertex[2] = i2;
+            RV3 w[3];
+            for (int k = 0; k < 3; ++k) {
+                const size_t j = 3 * (size_t)mt.vertex[k];
+                w[k] = {b.pos[j], b.pos[j + 1], b.pos[j + 2]};
+            }
+            const RV3 cr = rcross(rsub(w[1], w[0]), rsub(w[2], w[0]));
             const RV3 fn = rnorm(cr);
             for (int k = 0; k < 3; ++k) {
-                const RV3 n = smooth ? rnorm(RV3{b.nrm[3 * iv[k]], b.nrm[3 * iv[k] + 1],
-                                                 b.nrm[3 * iv[k] + 2]})
-                                     : fn;
+                const size_t j = 3 * (size_t)mt.vertex[k];
+                const RV3 n = smooth ? rnorm(RV3{b.nrm[j], b.nrm[j + 1], b.nrm[j + 2]}) : fn;
                 mt.lam[k] = 0.35 + 0.65 * std::max(0.0, std::abs(rdot(n, light)));
             }
             mt.n = outward_triangle_normal(b, i0, i1, i2, fn);
-            mt.face = (t / 3 < face_of_tri.size()) ? face_of_tri[t / 3] : -1;
+            mt.normal_bin = (uint8_t)icosahedral_bin(mt.n);
+            mt.face = face_of_tri[t / 3];
             if (mt.face >= 0) {
                 const size_t lf = (size_t)mt.face - face_base;
                 const double area = 0.5 * std::sqrt(rdot(cr, cr));
                 scene.faces[(size_t)mt.face].area += area;
                 for (int k = 0; k < 3; ++k) {
-                    centroid_sum[lf].x += area * mt.w[k].x / 3.0;
-                    centroid_sum[lf].y += area * mt.w[k].y / 3.0;
-                    centroid_sum[lf].z += area * mt.w[k].z / 3.0;
-                    vertex_sum[lf].x += mt.w[k].x;
-                    vertex_sum[lf].y += mt.w[k].y;
-                    vertex_sum[lf].z += mt.w[k].z;
+                    centroid_sum[lf].x += area * w[k].x / 3.0;
+                    centroid_sum[lf].y += area * w[k].y / 3.0;
+                    centroid_sum[lf].z += area * w[k].z / 3.0;
+                    vertex_sum[lf].x += w[k].x;
+                    vertex_sum[lf].y += w[k].y;
+                    vertex_sum[lf].z += w[k].z;
                 }
                 vertex_count[lf] += 3;
                 normal_sum[lf].x += area * mt.n.x;
@@ -15620,14 +15901,23 @@ double polygon_screen_area(const ViewProjection& vp, const ProjectedVertex* poly
 
 // Per-thread scratch, reused across the cameras a worker measures.
 struct MetricsBuffers {
-    std::vector<double> zbuf;          // reciprocal depth (the renderer's convention)
+    static constexpr size_t kSlots = 512;
+    struct Projection {
+        const float* xyz = nullptr;
+        double u, v, d;
+        ScreenPoint screen{};
+        bool inside;
+    };
+    std::vector<Projection> vertices;
+    // Reciprocal depth during rasterization, then linear depth for visible
+    // pixels. The later passes always test winner before reading a pixel.
+    std::vector<double> depth;
     std::vector<int> winner;           // winning MetricsTri index, -1 = background
     std::vector<float> shade;          // winner's interpolated Gouraud diffuse term
     std::vector<unsigned char> cap;    // winner is a back face under an active section
-    std::vector<double> depth;         // linear camera depth of the visible surface
     std::vector<long> vis_px;
     std::vector<double> vis_area, cos_sum, proj_px;
-    std::vector<ProjectedVertex> polygon;
+    std::vector<ProjectedVertex> polygon, scratch;
 };
 
 // Grazing pixels divide by |cos|; clamp at ~89° so one edge-on pixel cannot claim a huge area.
@@ -15641,11 +15931,10 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
     const ViewProjection vp = perspective_view_projection(camera, W, H);
     const size_t N = (size_t)W * H;
     const size_t nf = scene.faces.size();
-    buf.zbuf.assign(N, -1e30);
+    buf.depth.assign(N, -1e30);
     buf.winner.assign(N, -1);
     buf.shade.assign(N, 0.0f);
-    buf.cap.assign(N, 0);
-    buf.depth.assign(N, 0.0);
+    if (section) buf.cap.resize(N);
     buf.vis_px.assign(nf, 0);
     buf.vis_area.assign(nf, 0.0);
     buf.cos_sum.assign(nf, 0.0);
@@ -15655,44 +15944,67 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
     const RV3 light = rnorm({0.4, 0.5, 1.0});
 
     // ---- raster: the renderer's projection, frustum clip, section clip and depth rule ----
+    // Adjacent triangles reuse most of their vertices. Cache camera and screen
+    // coordinates for this view only, with fixed space per worker. The pointer
+    // identifies both the body and vertex. A collision is just a cache miss.
+    buf.vertices.assign(MetricsBuffers::kSlots, {});
+    const int cap_bin = section ? icosahedral_bin(section->normal) : 0;
     for (size_t ti = 0; ti < scene.tris.size(); ++ti) {
         const MetricsTri& t = scene.tris[ti];
+        const float* xyz = scene.positions[t.body].data();
         ProjectedVertex p[3];
+        ScreenPoint pixel[3];
+        bool unclipped = true;
+        RV3 w[3];
         for (int k = 0; k < 3; ++k) {
-            vp.project(t.w[k].x, t.w[k].y, t.w[k].z, p[k].pu, p[k].pv, p[k].pd);
-            p[k].lam = t.lam[k];
+            const float* v = xyz + 3 * (size_t)t.vertex[k];
+            w[k] = {v[0], v[1], v[2]};
+            auto& cached = buf.vertices[t.vertex[k] % MetricsBuffers::kSlots];
+            if (cached.xyz != v) {
+                cached.xyz = v;
+                vp.project(v[0], v[1], v[2], cached.u, cached.v, cached.d);
+                cached.inside = inside_frustum(vp, {cached.u, cached.v, cached.d, 0});
+                if (cached.inside)
+                    vp.to_screen(cached.u, cached.v, cached.d, cached.screen.x, cached.screen.y);
+            }
+            p[k] = {cached.u, cached.v, cached.d, t.lam[k]};
+            pixel[k] = cached.screen;
+            unclipped &= cached.inside;
         }
-        const RV3 centroid{(t.w[0].x + t.w[1].x + t.w[2].x) / 3.0,
-                           (t.w[0].y + t.w[1].y + t.w[2].y) / 3.0,
-                           (t.w[0].z + t.w[1].z + t.w[2].z) / 3.0};
+        const RV3 centroid{(w[0].x + w[1].x + w[2].x) / 3.0,
+                           (w[0].y + w[1].y + w[2].y) / 3.0,
+                           (w[0].z + w[1].z + w[2].z) / 3.0};
         const bool away = faces_away(vp, t.n, centroid);
         const bool is_cap = section && away;
         auto raster = [&](const ProjectedVertex& a, const ProjectedVertex& b,
-                          const ProjectedVertex& c) {
+                          const ProjectedVertex& c, double* projected_area = nullptr,
+                          const ScreenPoint* xy = nullptr) {
             raster_projected_triangle(
                 vp, a, b, c, 1e30, [&](size_t pi, double depth, double a0, double a1, double a2) {
-                    if (depth > buf.zbuf[pi]) {
-                        buf.zbuf[pi] = depth;
+                    if (depth > buf.depth[pi]) {
+                        buf.depth[pi] = depth;
                         buf.winner[pi] = (int)ti;
                         buf.shade[pi] = (float)(a0 * a.lam + a1 * b.lam + a2 * c.lam);
-                        buf.cap[pi] = is_cap ? 1 : 0;
+                        if (section) buf.cap[pi] = is_cap ? 1 : 0;
                     }
-                });
+                }, projected_area, xy);
         };
-        bool unclipped = inside_frustum(vp, p[0]) && inside_frustum(vp, p[1]) &&
-                         inside_frustum(vp, p[2]);
-        if (unclipped && section)
-            unclipped = cut.at(p[0]) <= 0.0 && cut.at(p[1]) <= 0.0 && cut.at(p[2]) <= 0.0;
+        if (unclipped && section) {
+            const double a = cut.at(p[0]), b = cut.at(p[1]), c = cut.at(p[2]);
+            if (a > 0.0 && b > 0.0 && c > 0.0) continue;
+            unclipped = a <= 0.0 && b <= 0.0 && c <= 0.0;
+        }
         double screen_area = 0.0;
         if (unclipped) {
-            raster(p[0], p[1], p[2]);
-            if (!away && t.face >= 0) screen_area = polygon_screen_area(vp, p, 3);
+            raster(p[0], p[1], p[2], !away && t.face >= 0 ? &screen_area : nullptr, pixel);
         } else {
             buf.polygon.assign(p, p + 3);
-            clip_to_frustum(vp, buf.polygon);
-            if (section)
-                buf.polygon = clip_halfspace(
-                    buf.polygon, [&](const ProjectedVertex& q) { return -cut.at(q); });
+            clip_to_frustum(vp, buf.polygon, buf.scratch);
+            if (section) {
+                clip_halfspace(buf.polygon, buf.scratch,
+                               [&](const ProjectedVertex& q) { return -cut.at(q); });
+                buf.polygon.swap(buf.scratch);
+            }
             for (size_t k = 1; k + 1 < buf.polygon.size(); ++k)
                 raster(buf.polygon[0], buf.polygon[k], buf.polygon[k + 1]);
             if (!away && t.face >= 0)
@@ -15716,9 +16028,9 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
             const int wi = buf.winner[pi];
             if (wi < 0) { ++bg_px; continue; }
             const MetricsTri& t = scene.tris[(size_t)wi];
-            double z = 1.0 / buf.zbuf[pi];
+            double z = 1.0 / buf.depth[pi];
             const double xc = (px + 0.5 - half_w) / scale, yc = (half_h - (py + 0.5)) / scale;
-            if (buf.cap[pi]) {
+            if (section && buf.cap[pi]) {
                 // The cap surface is the section plane itself, in front of the back face.
                 const double denom = xc * cut.kr + yc * cut.ku + cut.kd;
                 if (std::abs(denom) > 1e-12) {
@@ -15726,9 +16038,9 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
                     if (zp > 0.0 && zp < z) z = std::max(zp, vp.near_plane);
                 }
                 ++cap_px;
-                ++bins[(size_t)icosahedral_bin(section->normal)];
+                ++bins[(size_t)cap_bin];
             } else {
-                ++bins[(size_t)icosahedral_bin(t.n)];
+                ++bins[(size_t)t.normal_bin];
                 if (t.face >= 0) {
                     const RV3 ray{vp.r.x * xc + vp.u.x * yc + fwd.x,
                                   vp.r.y * xc + vp.u.y * yc + fwd.y,
@@ -15794,7 +16106,7 @@ json measure_view_metrics(const MetricsScene& scene, const PerspectiveCamera& ca
         if (ix < 0 || iy < 0 || ix >= W || iy >= H) return {true, kMetricsBackgroundShade, 0.0};
         const size_t qi = (size_t)iy * W + ix;
         if (buf.winner[qi] < 0) return {true, kMetricsBackgroundShade, 0.0};
-        return {false, buf.cap[qi] ? cap_shade : (double)buf.shade[qi], buf.depth[qi]};
+        return {false, section && buf.cap[qi] ? cap_shade : (double)buf.shade[qi], buf.depth[qi]};
     };
     json edge_vis = json::array();
     for (size_t ei = 0; ei < scene.edges.size(); ++ei) {
@@ -15963,15 +16275,15 @@ json doc_view_metrics(const nlohmann::json& params) {
             }
         }
 
-        // Tessellate + flatten under the doc lock, then measure without holding it: the scene
-        // is a private copy, so a 170-camera batch never blocks the document.
+        // Snapshot under the document lock. Immutable vertex storage stays
+        // valid if an edit replaces the live tessellation while measuring.
         MetricsScene scene;
         long revision = 0;
         {
             DocLock lk;
             Session& s = require_session(doc_id);
             revision = s.revision;
-            scene = build_metrics_scene(tessellate_session_bodies(s));
+            scene = build_metrics_scene(tessellate_session_bodies(s, true));
         }
         if (scene.tris.empty())
             return refuse("no_geometry", "document has no tessellated geometry to measure");
@@ -15981,7 +16293,7 @@ json doc_view_metrics(const nlohmann::json& params) {
         std::mutex error_mtx;
         std::exception_ptr error;
         size_t error_camera = 0;
-        auto worker = [&] {
+        auto worker = [&](int) {
             MetricsBuffers buf;
             for (;;) {
                 const size_t i = next.fetch_add(1);
@@ -15999,27 +16311,18 @@ json doc_view_metrics(const nlohmann::json& params) {
                 }
             }
         };
-        const size_t threads = std::min<size_t>(
+        // Each worker owns its pixel and face arrays. Large frames on hosts
+        // with many logical CPUs can otherwise spend gigabytes on scratch.
+        const int wanted = (int)std::min<size_t>(
             chudware::governor::solver_threads(), cameras.size());
-        {
-            std::vector<std::thread> pool;
-            // A failed launch must join the workers already started before the scene,
-            // buffers and error state unwind. Destroying a joinable thread terminates
-            // the entire engine instead of reaching the metrics_failed boundary.
-            struct JoinWorkers {
-                std::vector<std::thread>& pool;
-                std::atomic<size_t>& next;
-                const size_t end;
-                ~JoinWorkers() {
-                    next.store(end);
-                    for (std::thread& th : pool)
-                        if (th.joinable()) th.join();
-                }
-            } join_workers{pool, next, cameras.size()};
-            pool.reserve(threads - 1);
-            for (size_t k = 1; k < threads; ++k) pool.emplace_back(worker);
-            worker();
-        }
+        const bool any_section = std::find(sectioned.begin(), sectioned.end(), 1) != sectioned.end();
+        const uint64_t bytes_per_worker =
+            MetricsBuffers::kSlots * sizeof(MetricsBuffers::Projection) +
+            uint64_t(W) * H * (sizeof(double) + sizeof(int) + sizeof(float) + any_section) +
+            scene.faces.size() * (sizeof(long) + 3 * sizeof(double));
+        const int threads = chudware::governor::plan_for(
+            bytes_per_worker * wanted, "doc_view_metrics", wanted).workers;
+        chudware::pool::shared().parallel_for(threads, worker);
         if (error) {
             try {
                 std::rethrow_exception(error);
@@ -16084,7 +16387,7 @@ json doc_render_contact_sheet(const std::string& doc_id, const std::string& out_
     try {
         DocLock lk;
         Session& s = require_session(doc_id);
-        std::vector<aicm::AicmBody> bodies = tessellate_session_bodies(s);
+        std::vector<aicm::AicmBody> bodies = tessellate_session_bodies(s, true);
         if (bodies.empty()) return json{{"ok", false}, {"reason", "no bodies"}};
 
         std::vector<nlohmann::json> specs;
@@ -16705,19 +17008,26 @@ json doc_query(const std::string& doc_id, const json& query) {
     // converts between the two (and resolves `within`).
     std::vector<std::pair<int, int>> counts;
     if (!s.is_assembly()) {
+        const auto& part = ensure_compiled(s);
+        // The compiler already records these exact TopExp unique counts.
+        // Keep the traversal for results without full display statistics.
+        auto sizes = [&](std::size_t index) -> std::pair<int, int> {
+            if (part.bodies_info.size() == part.shapes.size()) {
+                const BodyInfo& info = part.bodies_info[index];
+                if (info.n_faces > 0 && info.n_edges > 0)
+                    return {info.n_faces, info.n_edges};
+            }
+            TopTools_IndexedMapOfShape fm, em;
+            TopExp::MapShapes(part.shapes[index], TopAbs_FACE, fm);
+            TopExp::MapShapes(part.shapes[index], TopAbs_EDGE, em);
+            return {fm.Extent(), em.Extent()};
+        };
         if (body_id >= 1) {
             counts.assign(static_cast<std::size_t>(body_id), {0, 0});
-            TopTools_IndexedMapOfShape fm, em;
-            TopExp::MapShapes(shape, TopAbs_FACE, fm);
-            TopExp::MapShapes(shape, TopAbs_EDGE, em);
-            counts.back() = {fm.Extent(), em.Extent()};
+            counts.back() = sizes(body_id - 1);
         } else {
-            for (const TopoDS_Shape& body : ensure_compiled(s).shapes) {
-                TopTools_IndexedMapOfShape fm, em;
-                TopExp::MapShapes(body, TopAbs_FACE, fm);
-                TopExp::MapShapes(body, TopAbs_EDGE, em);
-                counts.emplace_back(fm.Extent(), em.Extent());
-            }
+            counts.reserve(part.shapes.size());
+            for (std::size_t i = 0; i < part.shapes.size(); ++i) counts.push_back(sizes(i));
         }
     }
     // `within`: [[body, topo], ...] — restrict the candidates to exactly those elements (the
@@ -16757,7 +17067,8 @@ json doc_query(const std::string& doc_id, const json& query) {
         }
         admitted = &admitted_set;
     }
-    chudware::doc::QueryPicks qp = chudware::doc::resolve_geom_query(shape, query, admitted, true);
+    QueryCache& cache = measurements_for_solve(s).queries;
+    QueryPicks qp = resolve_geom_query(shape, query, admitted, true, &cache);
     if (!qp.error.empty())
         throw OpError("invalid_op", qp.error);
     if (query.contains("fastener_geometry")) {
@@ -16860,7 +17171,8 @@ json doc_query(const std::string& doc_id, const json& query) {
         }
     }
     int count = qp.selectors.is_array() ? static_cast<int>(qp.selectors.size()) : 0;
-    json reply{{"count", count}, {"matches", qp.selectors}};
+    json reply{{"count", count}};
+    reply["matches"] = std::move(qp.selectors);
     // A sid is a 24-bit geometry hash: identical instances and rare collisions share one. Name
     // every shared sid among the matches (sid -> how many elements carry it) so the caller
     // cannot bind "the" element with it unknowingly.
@@ -17039,21 +17351,8 @@ json doc_face_points(const std::string& doc_id, const json& selector, int max_n)
         throw_no_bodies(doc_id, rr_fail, "evaluate");
     }
 
-    // A multi-body doc gets a FRESH wrapper compound from whole_doc_shape on every call, so
-    // IsEqual on the wrapper never matched and each call re-ran describe_faces plus a
-    // whole-document BRepBndLib::AddOptimal (minutes on a 44-sweep harness, once per face
-    // describe_part asked about). Same document revision + pairwise-equal children is the
-    // same shape.
-    auto same_doc_shape = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
-        if (a.IsEqual(b)) return true;
-        if (a.ShapeType() != TopAbs_COMPOUND || b.ShapeType() != TopAbs_COMPOUND) return false;
-        TopoDS_Iterator ia(a), ib(b);
-        for (; ia.More() && ib.More(); ia.Next(), ib.Next())
-            if (!ia.Value().IsEqual(ib.Value())) return false;
-        return !ia.More() && !ib.More();
-    };
     if (s.face_info_revision != s.revision || s.face_info_shape.IsNull() ||
-        !same_doc_shape(s.face_info_shape, shape)) {
+        !same_query_shape(s.face_info_shape, shape)) {
         auto infos = describe_faces(shape);
         const double diag = sim_coarse_bbox_diag(shape);
         s.face_infos = std::move(infos);
@@ -17317,6 +17616,8 @@ json doc_bbox(const std::string& doc_id) {
     const auto shapes = gather_export_shapes(s);
     if (shapes.empty())
         throw_no_bodies(doc_id, ensure_compiled(s), "bound");
+    json& bounds = measurements_for_solve(s).bounds;
+    if (!bounds.is_null()) return bounds;
     // A part whose compile already carries exact_stats (doc_activate computed it) holds this
     // very box: AddOptimal's particle-swarm bound on swept/revolved faces took ~20 s per pass
     // on a 44-sweep harness, so reuse it instead of repeating it.
@@ -17327,26 +17628,31 @@ json doc_bbox(const std::string& doc_id) {
             const json& b = compiled.exact_stats["bbox"];
             const json& lo = b["min"];
             const json& hi = b["max"];
-            return json{{"min", lo}, {"max", hi}, {"size", b["size"]},
+            return bounds = json{{"min", lo}, {"max", hi}, {"size", b["size"]},
                         {"center", {(lo[0].get<double>() + hi[0].get<double>()) / 2.0,
                                     (lo[1].get<double>() + hi[1].get<double>()) / 2.0,
                                     (lo[2].get<double>() + hi[2].get<double>()) / 2.0}}};
         }
     }
     Bnd_Box box;
-    for (const Bnd_Box& part : exact_bounds_per_shape(shapes))
-        if (!part.IsVoid()) box.Add(part);
+    bool complete = true;
+    for (const Bnd_Box& part : exact_bounds_per_shape(shapes)) {
+        if (part.IsVoid()) complete = false;
+        else box.Add(part);
+    }
     box.SetGap(0.0);
     if (box.IsVoid())
         throw OpError("invalid_op", "bounding box is empty", {{"doc_id", doc_id}});
     Standard_Real xmin, ymin, zmin, xmax, ymax, zmax;
     box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
-    return json{
+    json result{
         {"min", {xmin, ymin, zmin}},
         {"max", {xmax, ymax, zmax}},
         {"size", {xmax - xmin, ymax - ymin, zmax - zmin}},
         {"center", {(xmin + xmax) / 2.0, (ymin + ymax) / 2.0, (zmin + zmax) / 2.0}},
     };
+    if (complete) bounds = result;
+    return result;
 }
 
 // Port of engine/doc/evaluate.py::mass_props (via engine/worker.py::_eval_mass). Computes
@@ -17550,30 +17856,38 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         return row;
     };
 
+    // Volume integration and shell closure depend only on the solved geometry.
+    // Bound the stored numeric results even for assemblies with many instances.
+    auto& measured = measurements_for_solve(s).solids;
+    auto measure = [&](std::size_t i) -> std::optional<Measurements::Solid> {
+        if (auto hit = measured.find(i); hit != measured.end()) return hit->second;
+        const TopoDS_Shape& shape = solids[i].shape;
+        Measurements::Solid value;
+        bool integrated = false;
+        if (eval_is_surface_shape(shape, &value.volume, &integrated)) return std::nullopt;
+        if (!integrated) BRepGProp::VolumeProperties(shape, value.volume);
+        value.watertight = ::geom::is_watertight(shape);
+        if (measured.size() < 4096 && integrated) measured.emplace(i, value);
+        return value;
+    };
+
     // Single explicit body, OR a genuinely single-solid document: report that one body
     // (legacy shape). body_id and the per-body breakdown both index the EXPLODED solids,
     // so a disjoint fuse reports its true N>1 physical bodies instead of one compound.
     if (body_id >= 1 || solids.size() == 1) {
-        const MassSolid* one = nullptr;
-        if (body_id >= 1) {
-            if (body_id > static_cast<int>(solids.size()))
-                throw OpError("invalid_op", "body_id " + std::to_string(body_id) + " out of range",
-                              {{"reason", "bad body_id"}});
-            one = &solids[static_cast<std::size_t>(body_id - 1)];
-        } else {
-            one = &solids.front();
-        }
-        const TopoDS_Shape& shape = one->shape;
-        GProp_GProps props;
-        bool props_ok = false;
-        if (eval_is_surface_shape(shape, &props, &props_ok)) {
-            json sp = eval_surface_props(shape, density_of(*one));
+        if (body_id > static_cast<int>(solids.size()))
+            throw OpError("invalid_op", "body_id " + std::to_string(body_id) + " out of range",
+                          {{"reason", "bad body_id"}});
+        const std::size_t i = body_id >= 1 ? static_cast<std::size_t>(body_id - 1) : 0;
+        const MassSolid* one = &solids[i];
+        const auto solid = measure(i);
+        if (!solid) {
+            json sp = eval_surface_props(one->shape, density_of(*one));
             sp["material"] = one->material;
             if (!weighed(*one)) unweigh(sp);
             return sp;
         }
-        if (!props_ok)
-            BRepGProp::VolumeProperties(shape, props);  // unit density -> Mass() is volume in mm³
+        const GProp_GProps& props = solid->volume;
         json out = props_json(props, density_of(*one) * 1e-3, props.Mass());
         out["body_count"] = 1;
         stamp_units(out);
@@ -17588,7 +17902,7 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         }
         // Bug J4: VolumeProperties on a non-closed solid returns a meaningless CoM/inertia
         // (the integral over an unbounded volume). Don't report it as if trustworthy — flag it.
-        if (!::geom::is_watertight(shape)) {
+        if (!solid->watertight) {
             out["closed_solid"] = false;
             out["warning"] = "body is not a closed solid (free edges / open shell) — "
                              "volume, mass, centre of mass and inertia may be unreliable";
@@ -17615,18 +17929,17 @@ json doc_eval_mass(const std::string& doc_id, int body_id,
         uniform = uniform && solids[i].material == solids.front().material;
         json entry;
         entry["body_id"] = static_cast<int>(i + 1);
-        GProp_GProps props;
-        bool props_ok = false;
-        if (eval_is_surface_shape(shape, &props, &props_ok)) {
+        const auto solid = measure(i);
+        if (!solid) {
             entry["surface"] = true;
             json sp = eval_surface_props(shape, rho);
             for (auto it = sp.begin(); it != sp.end(); ++it) entry[it.key()] = it.value();
             if (!weighed(solids[i])) unweigh(entry);
         } else {
-            if (!props_ok) BRepGProp::VolumeProperties(shape, props);
+            const GProp_GProps& props = solid->volume;
             json pj = props_json(props, rho * 1e-3, props.Mass());
             for (auto it = pj.begin(); it != pj.end(); ++it) entry[it.key()] = it.value();
-            if (!::geom::is_watertight(shape)) {
+            if (!solid->watertight) {
                 entry["closed_solid"] = false;
                 entry["warning"] = "body is not a closed solid (free edges / open shell) — "
                                    "its volume, mass, centre of mass and inertia may be unreliable";
@@ -17948,6 +18261,76 @@ void doc_flat_export_snapshot(const std::string& doc_id, TopoDS_Shape& shape, js
             return;
         }
     }
+}
+
+json doc_sheet_metal_flat_snapshot(const std::string& doc_id, TopoDS_Shape& shape,
+                                   json& metadata) {
+    DocLock lk;
+    Session& s = require_session(doc_id);
+    shape.Nullify();
+    metadata = nullptr;
+    if (s.is_assembly())
+        throw OpError("invalid_op", "cam_sheet_metal_flat requires a sheet-metal part",
+                      {{"doc_id", doc_id}});
+    auto body_of = [](const CompileResult& r, const std::string& fid) -> std::size_t {
+        for (std::size_t i = 0; i < r.bodies_info.size() && i < r.shapes.size(); ++i)
+            if (r.bodies_info[i].name == fid) return i;
+        return r.shapes.empty() ? std::string::npos : r.shapes.size() - 1;
+    };
+    // Take the developed blank of flat-pattern feature `fid` out of a compile.
+    auto take = [&](const CompileResult& r, const std::string& fid, bool automatic) -> json {
+        for (const auto& st : r.statuses) {
+            if (st.id != fid) continue;
+            if (!st.ok)
+                throw OpError("invalid_op",
+                              "cam_sheet_metal_flat: " + (st.error.empty()
+                                  ? std::string("the part could not be flattened") : st.error),
+                              {{"doc_id", doc_id}, {"reason", "flatten_failed"}});
+            auto found = r.sheet_metal_flat.find(fid);
+            const std::size_t body = body_of(r, fid);
+            if (found == r.sheet_metal_flat.end() || !found->contains("bends") ||
+                body == std::string::npos)
+                break;
+            shape = r.shapes[body];
+            metadata = *found;
+            return {{"auto_flattened", automatic},
+                    {"feature_id", automatic ? json(nullptr) : json(fid)},
+                    {"material", doc_body_material_key(s.doc, static_cast<uint32_t>(body + 1))}};
+        }
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part could not be flattened",
+                      {{"doc_id", doc_id}, {"reason", "flatten_failed"}});
+    };
+    const CompileResult& r = ensure_compiled_full(s);
+    if (!r.ok)
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part does not rebuild",
+                      {{"doc_id", doc_id}});
+    // The most recent flat pattern of the current history. A restored cache from before
+    // the bend data existed is rebuilt (without its cache) rather than trusted.
+    for (auto it = r.statuses.rbegin(); it != r.statuses.rend(); ++it) {
+        if (!it->ok || it->rolled_back || it->type != "sm_flat_pattern") continue;
+        auto found = r.sheet_metal_flat.find(it->id);
+        if (found != r.sheet_metal_flat.end() && found->contains("bends"))
+            return take(r, it->id, false);
+        return take(compile_document(s.doc, env_from_doc(s.doc), nullptr, s.display_quality),
+                    it->id, false);
+    }
+    // Otherwise develop the folded part without touching it: compile a copy of the
+    // history with a flat pattern after the last active feature.
+    static const char* kFlatId = "__cam_sheet_flat";
+    json doc = s.doc;
+    json& features = doc["features"];
+    if (!features.is_array())
+        throw OpError("invalid_op", "cam_sheet_metal_flat: the part has no features",
+                      {{"doc_id", doc_id}});
+    std::size_t at = features.size();
+    if (doc.contains("rollback_after") && doc["rollback_after"].is_string()) {
+        const std::size_t bar = history_position(doc, doc["rollback_after"].get<std::string>());
+        if (bar != std::string::npos) at = bar + 1;
+    }
+    features.insert(features.begin() + static_cast<std::ptrdiff_t>(at),
+                    json{{"id", kFlatId}, {"type", "sm_flat_pattern"}});
+    return take(compile_document(doc, env_from_doc(doc), nullptr, s.display_quality),
+                kFlatId, true);
 }
 
 // ----------------------------------------------------------------- Evaluate suite
@@ -20189,8 +20572,7 @@ json eval_overlap_mesh(const TopoDS_Shape& common_shape) {
             // copy without a mesh instead of clearing and re-meshing those in place.
             const TopoDS_Shape meshed =
                 BRepBuilderAPI_Copy(common_shape, Standard_False, Standard_False).Shape();
-            BRepMesh_IncrementalMesh mesher(meshed, defl, Standard_False, 0.5, Standard_True);
-            mesher.Perform();
+            mesh_for_analysis(meshed, defl);
             json positions = json::array();
             json indices = json::array();
             std::size_t n_tris = 0;
@@ -23140,29 +23522,58 @@ const TopoDS_Shape& field_active_shape(const CompileResult& r, const std::string
     return eval_active_shape(r, doc_id, body_id);
 }
 
-// Tessellate `shape` (body_id=1, name `name`, default deflections matching tessellate.py)
-// and return the AicmBody — the C++ equivalent of worker.py's tess.tessellate_body call.
-aicm::AicmBody field_tessellate(const TopoDS_Shape& shape, const std::string& name) {
+// A change of pull direction needs new scalar values only.
+// Keep at most one modest mesh, at the original field analysis deflections.
+aicm::AicmBody field_tessellate(Session& s, const CompileResult& r, int body_id) {
+    const TopoDS_Shape& shape = field_active_shape(r, s.doc_id, body_id);
+    const int index = body_id >= 1 ? body_id : static_cast<int>(r.shapes.size());
+    auto& memo = measurements_for_solve(s);
+    if (memo.field_mesh && memo.field_index == index) return *memo.field_mesh;
+    memo.field_mesh.reset();
+    const std::string name = (body_id >= 1 && body_id <= static_cast<int>(r.bodies_info.size()))
+                                 ? r.bodies_info[static_cast<std::size_t>(body_id - 1)].name
+                             : (!r.bodies_info.empty() ? r.bodies_info.back().name : std::string());
     const float color[3] = {0.71f, 0.76f, 0.82f};
-    return ::geom::tessellate_body(shape, 1, name.empty() ? std::string("Body1") : name, color);
+    auto body = ::geom::tessellate_body(shape, 1, name.empty() ? "Body1" : name, color);
+    if (mesh_buffer_bytes(body) <= 16 * 1024 * 1024) {
+        memo.field_index = index;
+        memo.field_mesh = body;
+    }
+    return body;
 }
 
 // Write the tessellated body + a single SCLR chunk via aicm-shm handoff (file fallback).
-std::string field_write_temp_aicm(const aicm::AicmBody& body,
-                                  const std::vector<uint8_t>& chunk) {
+std::string field_write_temp_aicm(Session& s, const aicm::AicmBody& body,
+                                  std::vector<uint8_t> chunk) {
     std::vector<std::vector<uint8_t>> extras;
-    extras.push_back(chunk);
-    std::vector<uint8_t> blob = aicm::write_aicm({body}, extras);
-    if (blob.empty())
+    extras.push_back(std::move(chunk));
+    auto blob = std::make_shared<const std::vector<uint8_t>>(aicm::write_aicm({body}, extras));
+    if (blob->empty())
         throw OpError("invalid_op", "failed to encode field aicm",
                       {{"reason", "aicm encode failed"}});
     static std::atomic<unsigned long long> seq{1};
     unsigned long long n = seq.fetch_add(1);
-    const std::string key = "field_" + std::to_string(n);
-    std::string uri = chudware::aicm_handoff::publish(key, blob);
+    std::string key = "field_" + std::to_string(n);
+    const auto size = blob->size();
+    const auto study_budget = chudware::governor::budget_bytes();
+    const auto budget = analysis_cache_budget(study_budget);
+    std::string uri = chudware::aicm_handoff::publish_shared(
+        key, std::move(blob), study_budget / 8);
     if (uri.empty())
         throw OpError("invalid_op", "failed to publish field aicm",
                       {{"reason", "aicm publish failed"}});
+    // Keep the current publication even if it alone exceeds the history budget.
+    auto& history = s.fields;
+    if (!history.back().key.empty()) chudware::aicm_handoff::release(history.back().key);
+    std::rotate(history.rbegin(), history.rbegin() + 1, history.rend());
+    history.front() = {std::move(key), size};
+    uint64_t retained = size;
+    for (std::size_t i = 1; i < history.size() && !history[i].key.empty(); ++i) {
+        retained += history[i].bytes;
+        if (retained <= budget) continue;
+        chudware::aicm_handoff::release(history[i].key);
+        history[i] = {};
+    }
     return uri;
 }
 
@@ -23207,7 +23618,7 @@ void fit_sample_faces(const TopoDS_Shape& shape, const std::array<double, 3>& ne
         Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
         if (tri.IsNull()) {
             try {
-                BRepMesh_IncrementalMesh(face, 0.5, Standard_False, 0.5, Standard_True).Perform();
+                mesh_for_analysis(face, 0.5);
             } catch (const Standard_Failure&) {
             }
             tri = BRep_Tool::Triangulation(face, loc);
@@ -23312,7 +23723,7 @@ json doc_fit_cylinder_axis(const std::string& doc_id, int body_id,
     const CompileResult& r = ensure_compiled(s);
     const TopoDS_Shape& shape = field_active_shape(r, doc_id, body_id);
     try {
-        BRepMesh_IncrementalMesh(shape, 0.1, Standard_False, 0.5, Standard_True).Perform();
+        mesh_for_analysis(shape, 0.1);
     } catch (const Standard_Failure&) {
     }
 
@@ -23354,11 +23765,7 @@ json doc_eval_draft(const std::string& doc_id, int body_id, const std::array<dou
     DocLock lk;
     Session& s = require_session(doc_id);
     const CompileResult& r = ensure_compiled(s);
-    const TopoDS_Shape& shape = field_active_shape(r, doc_id, body_id);
-    const std::string name = (body_id >= 1 && body_id <= static_cast<int>(r.bodies_info.size()))
-                                 ? r.bodies_info[static_cast<std::size_t>(body_id - 1)].name
-                             : (!r.bodies_info.empty() ? r.bodies_info.back().name : std::string());
-    aicm::AicmBody body = field_tessellate(shape, name);
+    const aicm::AicmBody body = field_tessellate(s, r, body_id);
 
     double pull[3] = {pull_in[0], pull_in[1], pull_in[2]};
     double plen = std::sqrt(pull[0] * pull[0] + pull[1] * pull[1] + pull[2] * pull[2]);
@@ -23450,7 +23857,7 @@ json doc_eval_draft(const std::string& doc_id, int body_id, const std::array<dou
 
     auto chunk = aicm::scalar_chunk(body.body_id, "draft", values, vmin, vmax);
     return json{
-        {"aicm_path", field_write_temp_aicm(body, chunk)},
+        {"aicm_path", field_write_temp_aicm(s, body, std::move(chunk))},
         {"min_draft_deg", any_finite ? json(static_cast<double>(vmin)) : json(nullptr)},
         {"max_draft_deg", any_finite ? json(static_cast<double>(vmax)) : json(nullptr)},
         {"threshold_deg", threshold},
@@ -23468,20 +23875,19 @@ json doc_eval_curvature(const std::string& doc_id, int body_id, const std::strin
     Session& s = require_session(doc_id);
     const CompileResult& r = ensure_compiled(s);
     const TopoDS_Shape& shape = field_active_shape(r, doc_id, body_id);
-    const std::string name = (body_id >= 1 && body_id <= static_cast<int>(r.bodies_info.size()))
-                                 ? r.bodies_info[static_cast<std::size_t>(body_id - 1)].name
-                             : (!r.bodies_info.empty() ? r.bodies_info.back().name : std::string());
-    aicm::AicmBody body = field_tessellate(shape, name);
+    const aicm::AicmBody body = field_tessellate(s, r, body_id);
 
     const std::size_t n_verts = body.n_verts();
     const float NaNf = std::numeric_limits<float>::quiet_NaN();
     std::vector<float> values(n_verts, NaNf);
 
-    // Re-mesh + build the same 1-based face map tessellate_body used (the oracle remeshes
-    // raw at (0.1,False,0.5,True) before mapping faces — FaceRec.face_id is this 1-based idx).
-    BRepMesh_IncrementalMesh(shape, 0.1, Standard_False, 0.5, Standard_True).Perform();
+    // Preserve the established remesh before mapping faces. OCCT may replace
+    // the attached triangulations, so the next field must resample the body.
+    measurements_for_solve(s).field_mesh.reset();
+    mesh_for_analysis(shape, 0.1);
     TopTools_IndexedMapOfShape face_map;
     TopExp::MapShapes(shape, TopAbs_FACE, face_map);
+    std::vector<uint32_t> seen(n_verts, 0);
 
     for (const aicm::FaceRec& fr : body.faces) {
         const int fi = static_cast<int>(fr.face_id);  // 1-based into face_map
@@ -23504,10 +23910,10 @@ json doc_eval_curvature(const std::string& doc_id, int body_id, const std::strin
         double u_first = sa.FirstUParameter(), u_last = sa.LastUParameter();
         double v_first = sa.FirstVParameter(), v_last = sa.LastVParameter();
 
-        std::set<uint32_t> seen;
         for (std::size_t k = lo; k < hi; ++k) {
             uint32_t vi = body.idx[k];
-            if (vi >= n_verts || !seen.insert(vi).second) continue;
+            if (vi >= n_verts || seen[vi] == fr.face_id) continue;
+            seen[vi] = fr.face_id;
             gp_Pnt p3d(body.pos[3 * vi + 0], body.pos[3 * vi + 1], body.pos[3 * vi + 2]);
             gp_Pnt2d uv = sas.ValueOfUV(p3d, 1e-3);
             double u = std::max(u_first, std::min(u_last, uv.X()));
@@ -23546,7 +23952,7 @@ json doc_eval_curvature(const std::string& doc_id, int body_id, const std::strin
     }
 
     auto chunk = aicm::scalar_chunk(body.body_id, "curvature_" + kind, values, vmin, vmax);
-    json out{{"aicm_path", field_write_temp_aicm(body, chunk)}};
+    json out{{"aicm_path", field_write_temp_aicm(s, body, std::move(chunk))}};
     out["min_curvature"] = any ? json(static_cast<double>(vmin)) : json(nullptr);
     out["max_curvature"] = any ? json(static_cast<double>(vmax)) : json(nullptr);
     out["kind"] = kind;
@@ -23636,9 +24042,9 @@ json doc_eval_local_thickness(const std::string& doc_id, const json& params) {
     for (const auto& fr : study->body.faces) {
         if (fr.face_id != static_cast<uint32_t>(face_id)) continue;
         const std::size_t end = std::min<std::size_t>(3 * (std::size_t{fr.first_tri} + fr.tri_count),
-                                                      study->mesh.idx.size());
+                                                      study->body.idx.size());
         for (std::size_t k = 3 * std::size_t{fr.first_tri}; k < end; ++k) {
-            const uint32_t v = study->mesh.idx[k];
+            const uint32_t v = study->body.idx[k];
             if (v < seen.size() && !seen[v]) { seen[v] = true; vertices.push_back(v); }
         }
     }
@@ -23652,7 +24058,7 @@ json doc_eval_local_thickness(const std::string& doc_id, const json& params) {
         for (uint32_t v : vertices) {
             if (used.count(v) || !std::isfinite(study->field.thickness[v]) ||
                 study->field.thickness[v] <= 0) continue;
-            const auto& p = study->mesh.pos;
+            const auto& p = study->body.pos;
             const gp_Pnt sample(p[3 * v], p[3 * v + 1], p[3 * v + 2]);
             const double to_anchor = sample.Distance(anchor);
             if (to_anchor > 4.0 * h) continue;
@@ -23674,7 +24080,7 @@ json doc_eval_local_thickness(const std::string& doc_id, const json& params) {
         }
         if (!std::isfinite(best)) continue;
         used.insert(best_v);
-        const auto& p = study->mesh.pos;
+        const auto& p = study->body.pos;
         out["samples"].push_back({{"at", {p[3 * best_v], p[3 * best_v + 1], p[3 * best_v + 2]}},
                                   {"edge_at", {best_edge.X(), best_edge.Y(), best_edge.Z()}},
                                   {"edge_topo", edge_id}, {"offset_mm", best_offset},
@@ -23710,7 +24116,7 @@ json doc_eval_thickness(const std::string& doc_id, int body_id, double resolutio
     std::vector<uint32_t> face_of(n, 0u);
     for (const aicm::FaceRec& fr : study->body.faces)
         for (std::size_t t = fr.first_tri; t < std::size_t{fr.first_tri} + fr.tri_count; ++t)
-            for (int k = 0; k < 3; ++k) face_of[study->mesh.idx[3 * t + k]] = fr.face_id;
+            for (int k = 0; k < 3; ++k) face_of[study->body.idx[3 * t + k]] = fr.face_id;
 
     float vmin = 0.0f, vmax = 0.0f;
     double weighted = 0.0, weight = 0.0;
@@ -23734,14 +24140,14 @@ json doc_eval_thickness(const std::string& doc_id, int body_id, double resolutio
     const auto kind = [&](std::size_t i) { return f.opposing_cos[i] > -0.9f ? "taper" : "wall"; };
 
     auto chunk = aicm::scalar_chunk(study->body.body_id, "thickness", values, vmin, vmax);
-    json out{{"aicm_path", field_write_temp_aicm(study->body, chunk)}};
+    json out{{"aicm_path", field_write_temp_aicm(s, study->body, std::move(chunk))}};
     if (n_sampled > 0) {
         out["min_thickness_mm"] = static_cast<double>(vmin);
         out["max_thickness_mm"] = static_cast<double>(vmax);
         out["mean_thickness_mm"] = weight > 0.0 ? weighted / weight : static_cast<double>(vmin);
         const std::size_t i = min_vertex;
         out["minimum_sample"] = {{"vertex_index", i},
-                                 {"at", vec3(&study->mesh.pos[3 * i])},
+                                 {"at", vec3(&study->body.pos[3 * i])},
                                  {"opposite_at", vec3(&f.opposite[3 * i])},
                                  {"ball_center", vec3(&f.center[3 * i])},
                                  {"wall_direction", wall_direction(i)},
@@ -23765,8 +24171,9 @@ json doc_eval_thickness(const std::string& doc_id, int body_id, double resolutio
         {"wall_separation_deg", chudware::geom::ThicknessOptions{}.wall_separation_deg}};
 
     if (min_wall_mm > 0.0) {
-        const auto regions = chudware::geom::thin_regions(study->mesh, values, study->areas,
-                                                          min_wall_mm, 1.5 * study->spacing_mm);
+        const auto regions = chudware::geom::thin_regions(
+            study->body.pos.vec(), study->body.idx.vec(), study->tri_group,
+            values, study->areas, min_wall_mm, 1.5 * study->spacing_mm);
         constexpr std::size_t kMaxRegions = 24;
         json rows = json::array();
         double thin_area = 0.0;
@@ -23778,7 +24185,7 @@ json doc_eval_thickness(const std::string& doc_id, int body_id, double resolutio
             for (const uint32_t g : reg.groups)
                 if (g < study->body.faces.size()) faces.push_back(study->body.faces[g].face_id);
             rows.push_back({{"min_thickness_mm", reg.min_thickness},
-                            {"at", vec3(&study->mesh.pos[3 * i])},
+                            {"at", vec3(&study->body.pos[3 * i])},
                             {"opposite_at", vec3(&f.opposite[3 * i])},
                             {"wall_direction", wall_direction(i)},
                             {"centroid", reg.centroid},
@@ -23808,14 +24215,15 @@ json doc_mesh_wall_thickness(const json& params) {
                           {{"reason", std::string("bad ") + key}});
         out.reserve(it->size());
         for (const json& v : *it) {
-            if (!v.is_number())
-                throw OpError("invalid_op", std::string(key) + " must hold numbers",
+            const double value = v.is_number() ? v.get<double>() : std::numeric_limits<double>::quiet_NaN();
+            if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
+                throw OpError("invalid_op", std::string(key) + " must hold finite mesh coordinates",
                               {{"reason", std::string("bad ") + key}});
-            out.push_back(v.get<float>());
+            out.push_back(static_cast<float>(value));
         }
         return out;
     };
-    const std::vector<float> vertices = floats("vertices");
+    std::vector<float> vertices = floats("vertices");
     const std::vector<float> points = floats("points");
     const std::vector<float> normals = floats("normals");
     if (points.size() != normals.size())
@@ -23836,6 +24244,8 @@ json doc_mesh_wall_thickness(const json& params) {
     chudware::geom::ThicknessMesh mesh;
     mesh.pos.reserve(9 * nt);
     mesh.nrm.reserve(9 * nt);
+    mesh.idx.reserve(3 * nt);
+    mesh.tri_group.reserve(nt);
     for (std::size_t t = 0; t < nt; ++t) {
         uint32_t v[3];
         for (int k = 0; k < 3; ++k) {
@@ -23863,9 +24273,14 @@ json doc_mesh_wall_thickness(const json& params) {
         }
         mesh.tri_group.push_back(static_cast<uint32_t>(t));
     }
-    double h = 0.0;
-    const chudware::geom::ThicknessMesh blockers = refine_to_budget(mesh, resolution, h);
+    std::vector<float>().swap(vertices);
     const double area = chudware::geom::mesh_area(mesh);
+    double h = 0.0;
+    auto blockers = chudware::geom::refine_to_budget(std::move(mesh), resolution, h);
+    // Query samples need only the coordinates and normals. Release connectivity
+    // before allocating the spatial indexes.
+    std::vector<uint32_t>().swap(blockers.idx);
+    std::vector<uint32_t>().swap(blockers.tri_group);
 
     double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
     for (std::size_t i = 0; i + 2 < blockers.pos.size(); i += 3)
@@ -23888,6 +24303,8 @@ json doc_mesh_wall_thickness(const json& params) {
         chudware::geom::measure_wall_thickness(blockers.pos, blockers.nrm, points, normals, opt);
 
     json thickness = json::array(), opposing = json::array(), direction = json::array();
+    for (json* values : {&thickness, &opposing, &direction})
+        values->get_ref<json::array_t&>().reserve(nq);
     for (std::size_t i = 0; i < nq; ++i) {
         thickness.push_back(std::isfinite(f.thickness[i]) ? json(f.thickness[i]) : json(nullptr));
         opposing.push_back(std::isfinite(f.opposing_cos[i]) ? json(f.opposing_cos[i])
@@ -23949,7 +24366,6 @@ json doc_push_pull(const std::string& doc_id, int body_id, int topo_id, double d
 
     // Apply the param delta on a working copy (transactional — a throw leaves the
     // session untouched). Keep a dim object's shape; clear any stale expr.
-    const std::string pre_snapshot = s.doc.dump();
     json working = s.doc;
     json* nf = find_feature(working, plan.owner_fid);
     if (!nf) {  // owner came from the owner map, so this should not happen
@@ -23967,14 +24383,10 @@ json doc_push_pull(const std::string& doc_id, int body_id, int topo_id, double d
         p[plan.param] = {{"value", plan.new_value}, {"expr", nullptr}};
     }
 
-    // Commit pushes ONE undo entry of the pre-edit doc; a transient preview pushes none.
-    if (commit) {
-        s.undo_stack.push_back(pre_snapshot);
-        trim_history(s.doc_id, s.undo_stack);
-        for (const std::string& e : s.redo_stack) drop_history_entry(e);
-        s.redo_stack.clear();
-    }
-    s.doc = std::move(working);
+    // The working copy can hold the original through a rejected drag.
+    // Preview samples need no serialized undo snapshot.
+    if (commit) push_undo(s);
+    s.doc.swap(working);
     s.revision += 1;
     s.dirty = true;
 
@@ -23983,10 +24395,9 @@ json doc_push_pull(const std::string& doc_id, int body_id, int topo_id, double d
     // A value that collapses the body (no surviving solid) rolls back fully — the body
     // stays at its last valid size (instant3d.py _result_is_degenerate / _rollback_edit).
     if (r.body_count == 0) {
-        s.doc = json::parse(pre_snapshot);
+        s.doc.swap(working);
         s.revision += 1;  // the rollback is itself a revision step (Python contract)
-        if (commit && !s.undo_stack.empty() && s.undo_stack.back() == pre_snapshot)
-            s.undo_stack.pop_back();
+        if (commit) s.undo_stack.pop_back();
         CompileResult rb = compile_session(s);
         json out = {{"ok", true}, {"draggable", false},
                     {"reason", "the new value removes all material (the body would vanish) — "
@@ -24313,7 +24724,9 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
     // the same solids (count, validity, volume) back, so a writer defect fails here rather
     // than in the recipient's AutoCAD. A DWG's solids are re-read natively; a 2D-only DWG
     // needs LibreDWG dwg2dxf, without which the check is reported as skipped.
-    if (acis_fmt) {
+    // Solid round-trip: ACIS formats re-read natively; an NX part NX itself wrote is re-read with
+    // the native NX reader, which checks NX's own file rather than the STEP it was given.
+    if (acis_fmt || fmt == "nx") {
         auto solid_stats = [](const TopoDS_Shape& shape, std::size_t* n, std::size_t* valid,
                               double* volume) {
             for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
@@ -24340,6 +24753,12 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                 for (const auto& nb : import_bodies(out, fmt))
                     if (!nb.second.IsNull()) solid_stats(nb.second, &got, &got_valid, &got_volume);
             } catch (const std::exception& e) {
+                if (fmt == "nx") {
+                    // NX wrote the part; only Chudware's reader of it is missing or failed.
+                    meta["validated"] = false;
+                    meta["validation_skipped"] = std::string("re-reading the NX part: ") + e.what();
+                    return meta;
+                }
                 throw OpError("export_failed",
                               "export_file: " + out + " failed ACIS round-trip validation: " +
                                   e.what(),
@@ -24357,7 +24776,9 @@ json doc_export_file(const std::string& doc_id, const std::string& path, const s
                                   std::to_string(got) + "/" + std::to_string(want) + " solids (" +
                                   std::to_string(got_valid) + " valid, volume " +
                                   std::to_string(got_volume) + " vs " + std::to_string(want_volume) +
-                                  " mm^3) — the ACIS data is malformed",
+                                  " mm^3) — " +
+                                  (fmt == "nx" ? std::string("NX did not keep every solid")
+                                               : std::string("the ACIS data is malformed")),
                               {{"path", out}, {"format", fmt}});
         }
         return meta;
@@ -24650,14 +25071,15 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         return resp;
     }
 
-    // SolidWorks / Parasolid: the most exact lane that works here (sldprt_native.h) — the
-    // part's own Parasolid body read natively, SolidWorks COM -> STEP, or the saved display
-    // tessellation (modern SLDPRT/SLDASM only).
+    // SolidWorks / Parasolid / NX: the most exact lane that works here (sldprt_native.h) — the
+    // part's own Parasolid body read natively, SolidWorks COM or NX -> STEP, or the saved
+    // display tessellation (modern SLDPRT/SLDASM only).
     std::string import_path_ = path;
     bool solidworks_tessellation = false;
     std::optional<SolidWorksSource> sw_source;
-    if (f == "sldprt" || f == "sldasm" || f == "x_t" || f == "x_b") {
-        sw_source = resolve_solidworks_source(path, f);
+    const bool nx_source = f == "nx";
+    if (f == "sldprt" || f == "sldasm" || f == "x_t" || f == "x_b" || f == "nx") {
+        sw_source = f == "nx" ? resolve_nx_source(path) : resolve_solidworks_source(path, f);
         import_path_ = sw_source->path;
         f = sw_source->format;
         solidworks_tessellation = sw_source->fidelity == "saved_display_tessellation";
@@ -24756,7 +25178,10 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         for (const std::string& n : sw_source->notes) import_warnings.push_back(n);
         resp["import_fidelity"] = sw_source->fidelity;
         resp["feature_resolved"] = false;
-        if (!sw_source->provenance.empty()) resp["solidworks_source"] = sw_source->provenance;
+        if (!sw_source->provenance.empty())
+            resp[nx_source ? "nx_source" : "solidworks_source"] = sw_source->provenance;
+        if (nx_source && f == "nx_assembly")
+            resp["component_names"] = params.value("embedded_body_names", json::array());
     }
     if (!import_warnings.empty()) resp["warnings"] = import_warnings;
     if (solidworks_tessellation) {
@@ -24859,8 +25284,9 @@ json doc_vendor_part_insert(const std::string& into, const std::string& supplier
     // Same SolidWorks / Parasolid lane order as doc_import_file (sldprt_native.h).
     std::string import_path_ = cad_path;
     bool solidworks_tessellation = false;
-    if (fmt == "sldprt" || fmt == "sldasm" || fmt == "x_t" || fmt == "x_b") {
-        const SolidWorksSource sw = resolve_solidworks_source(cad_path, fmt);
+    if (fmt == "sldprt" || fmt == "sldasm" || fmt == "x_t" || fmt == "x_b" || fmt == "nx") {
+        const SolidWorksSource sw =
+            fmt == "nx" ? resolve_nx_source(cad_path) : resolve_solidworks_source(cad_path, fmt);
         import_path_ = sw.path;
         fmt = sw.format;
         solidworks_tessellation = sw.fidelity == "saved_display_tessellation";
@@ -24976,10 +25402,6 @@ static int bake_import_features(json& doc) {
     return baked;
 }
 
-// The build-state members a .step+ carries beside document.json (contracts/stepplus.md §9).
-static const char* const kBuildStateCaches[] = {"cache.json", "cache.aicm", "cache.brep",
-                                                "cache.ckpt", "cache.provenance"};
-
 // Regenerate derived build state only for a complete solve. A failed part is
 // rejected before touching the prior entries; neither an explicit save nor an
 // open-time writeback may replace the last recoverable full state with a prefix.
@@ -25004,12 +25426,7 @@ static json persist_build_state(Session& s, const std::string& target, const jso
             return cache_diag;
         }
     }
-    for (const char* name : kBuildStateCaches) s.extra_entries.erase(name);
-    s.extra_entries.erase("geometry.step");
-    auto drop_caches = [&s]() {
-        for (const char* name : kBuildStateCaches) s.extra_entries.erase(name);
-        s.extra_entries.erase("geometry.step");
-    };
+    drop_build_entries(s);
     try {
         if (!is_part && s.cache_trust == "unverified") {
             if (s.unverified_source_doc &&
@@ -25018,7 +25435,7 @@ static json persist_build_state(Session& s, const std::string& target, const jso
             s.unverified_source_doc.reset();
             s.unverified_materialized_hash.clear();
             s.compile_cache = make_compile_cache();
-            s.ckpt_memo.reset();
+            s.ckpt_memo = {};
             s.compiled.reset();
             s.compiled_rev = -1;
             s.asm_result.reset();
@@ -25035,6 +25452,9 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 if (!st.ok) failed.push_back(st.id);
             const std::string doc_hash = persisted_doc_hash ? *persisted_doc_hash
                                                             : stepplus_doc_hash(s.doc);
+            const bool same_shapes = s.saved_shapes_source.lock() == s.compiled;
+            const bool same_file = (same_shapes || s.ckpt_memo.bytes) && s.file_stamp.valid &&
+                                   !s.path.empty() && s.file_stamp == stepplus_file_stamp(s.path);
             std::size_t budget = 0;
             if (cr.ok && failed.empty() && !cr.aicm.empty()) {
                 // The saved reply keeps `exact` only when this compile already has it: the
@@ -25066,10 +25486,16 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 // Solved bodies (exact B-rep, no triangulation): an assembly loads this part
                 // as a component, and a reopen without checkpoints hydrates its session,
                 // without re-running compile_document.
-                s.extra_entries["cache.brep"] = brep_cache_encode(cr.shapes);
+                std::string brep, geometry_step;
+                if (same_file && same_shapes) {
+                    brep = s.saved_brep.read_matching(s.path, "cache.brep");
+                    geometry_step = s.saved_step.read_matching(s.path, "geometry.step");
+                }
+                if (brep.empty()) brep = brep_cache_encode(cr.shapes);
+                s.extra_entries["cache.brep"] = std::move(brep);
                 // geometry.step: the AP214 snapshot foreign CAD opens (contracts/stepplus.md
                 // §1). The bodies are the ones this fully-ok rebuild just produced.
-                std::string geometry_step = stepplus_geometry_step_bytes(cr.shapes);
+                if (geometry_step.empty()) geometry_step = stepplus_geometry_step_bytes(cr.shapes);
                 if (!cr.shapes.empty() && geometry_step.empty())
                     throw std::runtime_error("failed to serialize complete geometry.step");
                 if (!geometry_step.empty()) s.extra_entries["geometry.step"] = std::move(geometry_step);
@@ -25086,29 +25512,26 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 ckpt_report = {{"written", false}, {"reason", "inc_rebuild_disabled"}};
             } else {
                 const uint64_t stamp = compile_cache_stamp(*s.compile_cache);
-                const bool reuse = s.ckpt_memo && s.ckpt_memo_stamp == stamp &&
-                                   s.ckpt_memo_doc_hash == doc_hash &&
-                                   s.ckpt_memo->size() <= budget;
-                if (reuse) {
+                std::string blob;
+                if (same_file && s.ckpt_memo.bytes && s.ckpt_memo_stamp == stamp &&
+                    s.ckpt_memo_doc_hash == doc_hash && s.ckpt_memo.bytes <= budget)
+                    blob = s.ckpt_memo.read_matching(s.path, "cache.ckpt");
+                if (!blob.empty()) {
                     ckpt_report = s.ckpt_memo_report;
-                    s.extra_entries["cache.ckpt"] = *s.ckpt_memo;
                 } else {
-                    std::string blob = compile_cache_encode(
+                    blob = compile_cache_encode(
                         *s.compile_cache, s.doc, env_from_doc(s.doc), s.display_quality,
                         stepplus_cache_engine_key(), doc_hash, budget, ckpt_report);
-                    s.ckpt_memo.reset();
-                    if (!blob.empty()) {
-                        // A budget-trimmed encoding is never memoized: a later save with
-                        // more room re-encodes the full set.
-                        if (ckpt_report.value("reason", std::string()) != "budget") {
-                            s.ckpt_memo = std::make_shared<const std::string>(blob);
-                            s.ckpt_memo_report = ckpt_report;
-                            s.ckpt_memo_stamp = stamp;
-                            s.ckpt_memo_doc_hash = doc_hash;
-                        }
-                        s.extra_entries["cache.ckpt"] = std::move(blob);
+                    s.ckpt_memo = {};
+                    // Re-encode a trimmed set when a later save has more room.
+                    if (!blob.empty() && ckpt_report.value("reason", std::string()) != "budget") {
+                        s.ckpt_memo.remember(blob);
+                        s.ckpt_memo_report = ckpt_report;
+                        s.ckpt_memo_stamp = stamp;
+                        s.ckpt_memo_doc_hash = doc_hash;
                     }
                 }
+                if (!blob.empty()) s.extra_entries["cache.ckpt"] = std::move(blob);
             }
             cache_diag["checkpoints"] = std::move(ckpt_report);
             if (cr.ok && failed.empty() && !cr.aicm.empty()) {
@@ -25164,7 +25587,7 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                     gather_export_shapes(s, nullptr, refresh_assembly), /*share_placed=*/true);
                 if (!geometry_step.empty())
                     s.extra_entries["geometry.step"] = std::move(geometry_step);
-                std::vector<uint8_t> blob;
+                std::string blob;
                 json cached = ops_response_assembly(s, json::object(), /*with_tess=*/true, &blob);
                 cached["tree"] = saved_doc;
                 if (cached.contains("tess") && cached["tess"].is_object()) {
@@ -25194,19 +25617,18 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 }
                 if (!blob.empty()) {
                     s.extra_entries["cache.json"] = header.dump();
-                    s.extra_entries["cache.aicm"] =
-                        std::string(reinterpret_cast<const char*>(blob.data()), blob.size());
+                    s.extra_entries["cache.aicm"] = std::move(blob);
                 } else {
                     cache_diag["skipped_reason"] = "empty_mesh";
                 }
             }
         }
     } catch (const std::exception& e) {
-        drop_caches();  // never let cache generation break a save — but say so
+        drop_build_entries(s);
         cache_diag["skipped_reason"] = "error";
         cache_diag["error"] = e.what();
     } catch (...) {
-        drop_caches();
+        drop_build_entries(s);
         cache_diag["skipped_reason"] = "error";
         cache_diag["error"] = "unknown error while building the persisted cache";
     }
@@ -25253,7 +25675,7 @@ static void require_savable_part(Session& s) {
     s.compiled_rev = s.revision;
     s.compiled_partial = false;
     s.compile_cache = std::move(scratch.compile_cache);
-    s.ckpt_memo.reset();
+    s.ckpt_memo = {};
     s.last_good_display.reset();
     s.last_good_body_metadata = json();
     s.cache_trust = "verified";
@@ -25375,6 +25797,11 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
             throw OpError("io_error", "doc_save: no path given and document has no current path",
                           {{"reason", "missing path"}});
         seed_cached_scratch(snapshot, live);
+        // doc_save holds the path locks on both the current file and target.
+        snapshot.file_stamp = live.file_stamp;
+        snapshot.saved_shapes_source = live.saved_shapes_source;
+        snapshot.saved_step = live.saved_step;
+        snapshot.saved_brep = live.saved_brep;
         snapshot.metadata_revision = live.metadata_revision;
         snapshot.asm_result = live.asm_result;
         snapshot.asm_sources = live.asm_sources;
@@ -25505,8 +25932,7 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
             } catch (...) {}
         }
         if (!reused) {
-            for (const char* name : kBuildStateCaches) snapshot.extra_entries.erase(name);
-            snapshot.extra_entries.erase("geometry.step");
+            drop_build_entries(snapshot);
             cache_diag["skipped_reason"] = "no_current_solve";
         }
     }
@@ -25671,6 +26097,12 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         }
     }
 
+    // Generated archive members can be much larger than the live part. Release
+    // them even if publication fails or races an external save.
+    struct ReleaseBuildEntries {
+        Session& session;
+        ~ReleaseBuildEntries() { drop_build_entries(session); }
+    } release_entries{s};
     json cache_diag = persist_build_state(s, target, saved_doc, nullptr, true,
                                           s.is_assembly() && bool(s.recovery_sources));
     if (!s.is_assembly() &&
@@ -25680,6 +26112,13 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         throw OpError("rebuild_failed", "doc_save: build state could not be persisted; existing file preserved",
                       {{"cache", cache_diag}});
 
+    SavedBuildMember saved_step, saved_brep;
+    if (!s.is_assembly()) {
+        const auto step = s.extra_entries.find("geometry.step");
+        if (step != s.extra_entries.end()) saved_step.remember(step->second);
+        const auto brep = s.extra_entries.find("cache.brep");
+        if (brep != s.extra_entries.end()) saved_brep.remember(brep->second);
+    }
     std::vector<std::string> dropped;
     NativeFileStamp published_stamp;
     std::string out;
@@ -25694,6 +26133,9 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
     // Even preserve_path writes a usable .step+ snapshot whose feature IDs may
     // acquire consumers. It is no longer a provably private, never-saved source.
     live.history_private_origin = false;
+    s.saved_shapes_source = s.compiled;
+    s.saved_step = std::move(saved_step);
+    s.saved_brep = std::move(saved_brep);
     for (const std::string& name : dropped) {
         s.extra_entries.erase(name);
         if (!cache_diag.contains("dropped")) cache_diag["dropped"] = json::array();
@@ -25717,10 +26159,8 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
             s.recovery_sources_verified = false;
         }
     }
-    // The caches are regenerated by every save and read only by doc_open, so the session
-    // does not keep a second copy of them alive after they are on disk.
     for (const char* name : kBuildStateCaches) {
-        if (!s.extra_entries.erase(name)) continue;
+        if (!s.extra_entries.count(name)) continue;
         cache_diag["entries"].push_back(name);
         if (std::string(name) == "cache.json") cache_diag["written"] = true;
     }
@@ -25845,7 +26285,7 @@ static std::shared_ptr<CompileResult> hydrate_from_display_cache(const Session& 
     r->features_executed = 0;
     tessellate_solved_bodies(s.doc, *r, s.display_quality, retessellate);
     if (!retessellate) {
-        r->aicm.assign(aicm.begin(), aicm.end());
+        r->aicm = std::vector<uint8_t>(aicm.begin(), aicm.end());
         r->volume = response.value("volume", r->volume);
     }
     return r;
@@ -25924,7 +26364,7 @@ static std::shared_ptr<CompileResult> saved_display_only(const json& response,
         body.kind = bodies[i].value("kind", std::string("solid"));
         display->bodies_info.push_back(std::move(body));
     }
-    display->aicm.assign(aicm.begin(), aicm.end());
+    display->aicm = std::vector<uint8_t>(aicm.begin(), aicm.end());
     display->owner_map = response.value("owner_map", json::object());
     display->datums = response.value("datums", json::array());
     display->volume = response.value("volume", 0.0);
@@ -26049,8 +26489,13 @@ static PartCacheOpen open_part_from_caches(Session& s,
             header["response"]["tess"].contains("bodies"))
             s.last_good_body_metadata = header["response"]["tess"]["bodies"];
         // Re-materialize cached mesh via aicm-shm (same handoff as live rebuilds).
-        std::string ap = publish_doc_aicm(s.doc_id, s.revision,
-            reinterpret_cast<const uint8_t*>(ca->data()), ca->size());
+        // A full checkpoint already validated the size and hash of cache.aicm.
+        std::shared_ptr<const CompileResult> full =
+            restored ? compile_cache_full_result(*restored) : nullptr;
+        std::string ap = full && full->ok
+            ? publish_doc_aicm(s.doc_id, s.revision, full->aicm.shared())
+            : publish_doc_aicm(s.doc_id, s.revision,
+                               reinterpret_cast<const uint8_t*>(ca->data()), ca->size());
         if (!ap.empty()) {
             if (!out.resp.contains("tess") || !out.resp["tess"].is_object())
                 out.resp["tess"] = json::object();
@@ -26080,8 +26525,6 @@ static PartCacheOpen open_part_from_caches(Session& s,
             for (json& phase : phases)
                 if (phase.is_number()) phase = 0.0;
         // Warm the session: the first activate/pick/measure/save serves this result.
-        std::shared_ptr<const CompileResult> full =
-            restored ? compile_cache_full_result(*restored) : nullptr;
         if (full && full->ok) {
             auto c = std::make_shared<CompileResult>(*full);
             for (FeatureStatus& st : c->statuses) {
@@ -26201,9 +26644,9 @@ static PartCacheOpen open_part_from_caches(Session& s,
     // another tier, a partial match — committed new contents under a new stamp).
     if (seed_memo && restored && s.compile_cache == restored &&
         compile_cache_stamp(*s.compile_cache) == restored_stamp) {
-        s.ckpt_memo = std::make_shared<const std::string>(std::move(s.extra_entries["cache.ckpt"]));
+        s.ckpt_memo.remember(s.extra_entries.at("cache.ckpt"));
         s.ckpt_memo_report = {{"written", true},
-                              {"bytes", s.ckpt_memo->size()},
+                              {"bytes", s.ckpt_memo.bytes},
                               {"checkpoints_total", out.diag["checkpoints"].value("checkpoints", 0)},
                               {"checkpoints_written", out.diag["checkpoints"].value("checkpoints", 0)},
                               {"checkpoints_dropped", 0},
@@ -26484,9 +26927,9 @@ static void schedule_cache_verification(Session& live) {
     else if (auto it = live.extra_entries.find("cache.aicm"); it != live.extra_entries.end())
         previous = util::sha256_hex(it->second);
     else if (live.asm_result) {
-        std::vector<uint8_t> mesh;
+        std::string mesh;
         write_aicm_assembly(live, &mesh);
-        previous = mesh_digest(mesh);
+        previous = util::sha256_hex(mesh);
     }
     // Futures join at shutdown before the document registry is destroyed.
     // Only ready tasks are discarded; admission never waits for a solve.
@@ -26590,7 +27033,7 @@ static void schedule_cache_verification(Session& live) {
                     s.compiled = scratch->compiled;
                     s.compiled_rev = s.revision;
                     s.compiled_partial = false;
-                    s.ckpt_memo.reset();
+                    s.ckpt_memo = {};
                     s.cache_verification_pending = false;
                     s.cache_trust = "unverified";
                     json failed = json::array();
@@ -26617,7 +27060,7 @@ static void schedule_cache_verification(Session& live) {
                     s.compiled = scratch->compiled;
                     s.compiled_rev = s.compiled ? s.revision : -1;
                     s.compiled_partial = false;
-                    s.ckpt_memo.reset();
+                    s.ckpt_memo = {};
                     s.asm_result = scratch->asm_result;
                     s.asm_sources = std::move(scratch->asm_sources);
                     if (s.is_assembly())
@@ -26627,7 +27070,7 @@ static void schedule_cache_verification(Session& live) {
                     s.face_info_shape.Nullify();
                     s.face_infos.clear();
                     s.integrity_memo.reset();
-                    s.cached_assembly_response = json();
+                    if (s.is_assembly()) discard_assembly_replay(s);
                     s.cache_verification_pending = false;
                     // The session now shows this feature-history rebuild whether or not its
                     // build state could be saved (an assembly that does not converge, or has
@@ -27051,7 +27494,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
     for (const auto& [name, data] : drawing_entries) {
         try {
             json ddoc = json::parse(data);
-            drawings.push_back(register_restored_drawing(ddoc, opened_doc_id));
+            drawings.push_back(register_restored_drawing(ddoc, opened_doc_id, true));
         } catch (const std::exception&) {
             // skip a malformed drawing entry (mirrors stepplus.restore_drawings)
         }
@@ -27115,8 +27558,6 @@ json doc_reload(const std::string& doc_id, long expected_revision, long expected
                           {{"doc_id", doc_id}, {"path", path}});
         const long revision = live.revision + 1;
         const bool current_compile = staged.compiled && staged.compiled_rev == staged.revision;
-        for (const auto& entry : live.undo_stack) drop_history_entry(entry);
-        for (const auto& entry : live.redo_stack) drop_history_entry(entry);
         live.undo_stack.clear();
         live.redo_stack.clear();
         live.checkpoints.clear();
@@ -27295,7 +27736,7 @@ json doc_sketch_overview(const std::string& doc_id, const std::string& sketch_fi
     chudware::geom::SketchPlane plane = resolve_sketch_plane(s, feat);
     SolveActive packed = solve_active(s, feat, std::nullopt);  // never touches active_sketch
     json r;
-    r["entities"] = packed.entities;
+    r["entities"] = std::move(packed.entities);
     r["statuses"] = packed.statuses;
     r["dof"] = packed.dof;
     r["plane_frame"] = plane_frame(plane);
@@ -27614,7 +28055,7 @@ void reg_face_descriptor(const TopoDS_Face& face, const chudware::geom::SketchPl
 json reg_region_triangles_2d(const TopoDS_Face& face, const chudware::geom::SketchPlane& pl) {
     json out = json::array();
     try {
-        BRepMesh_IncrementalMesh(face, 0.25, false, 0.5, true).Perform();
+        mesh_for_analysis(face, 0.25);
         TopLoc_Location loc;
         Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
         if (tri.IsNull()) return out;

@@ -1,0 +1,7 @@
+{
+  "version": 2,
+  "name": "5mm Drill",
+  "shape": "drill.fcstd",
+  "parameter": {"Diameter": "5.0000 mm", "Length": "86.0000 mm", "TipAngle": "118.0000 °"},
+  "attribute": {}
+}

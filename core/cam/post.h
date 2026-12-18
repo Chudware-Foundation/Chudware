@@ -106,11 +106,20 @@ struct PostConfig {
     // program end
     std::string program_stop = "M30";
 
-    // laser/plasma/waterjet specifics
+    // laser/plasma/waterjet specifics. torch_on/torch_off/mark_on/mark_off may hold
+    // several blocks separated by '\n' (e.g. waterjet jet + abrasive valves).
     bool laser_mode = false;            // S = power, M3/M5 gate the beam
     std::string torch_on = "M3";
     std::string torch_off = "M5";
     double power_max = 1000;            // S value at 100% power
+    std::string process;                // "" any machine; "laser" | "plasma" | "waterjet": cut-head-only dialect
+    bool power_word = true;             // append S<power * power_max> to torch_on when op.power > 0
+    bool head_z = true;                 // false: the controller owns torch height, emit no Z words
+    bool controller_pierce = false;     // the controller times the pierce: skip G4 pierce dwells
+    std::string mark_on;                // marking/etch tool on; "" = torch_on at mark power (lasers only)
+    std::string mark_off;               // marking tool off; "" = torch_off
+    std::string material_select;        // e.g. "M190": emitted with P<op extra.plasma_material>
+    std::string material_wait;          // block after material_select, e.g. "M66 P3 L3 Q1"
 
     // number formats
     NumFmt xyz{3, true, true, false};
@@ -130,6 +139,14 @@ struct PostConfig {
     std::string feed_per_min = "G94";
     std::string thread_cycle = "G76";
     bool turn_arc_ik = true;
+    // threading canned-cycle form: "linuxcnc" (one-line G76 P Z I J R K Q H, I/J/K in X
+    // units), "fanuc2" (two-line G76), "haas" (one-line G76 X Z K D F A P); "" = long-hand only
+    std::string thread_style = "linuxcnc";
+    std::string thread_longhand = "G33";   // spindle-synchronised move (Fanuc/Haas: G32)
+    std::string thread_lead_word = "K";    // lead word on that move (Fanuc/Haas: F)
+    std::string rough_cycle;               // "fanuc2" (two-line G71/G70), "haas" (one-line G71/G70), "" none
+    std::string rigid_tap;                 // centre-line rigid tap "G33.1" (Z K); "" = long-hand + M4
+    bool turret_offset_word = false;       // lathe turret: "T0101" (tool + offset), no M6 / G43
 
     // 4/5-axis (rotary words are the machine kinematics' axis letters)
     std::string multiaxis;               // "" none | "tcp" | "machine": default output
