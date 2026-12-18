@@ -158,6 +158,8 @@ def test_prune_render_cache_never_raises(cache):
     """An absent (or unreadable) render dir returns 0 instead of breaking a render."""
     assert not (cache / "renders").exists()
     assert cad_common.prune_render_cache() == 0
+    if os.name == "nt":
+        pytest.skip("a read-only directory mode does not stop deletes on Windows")
 
     (cache / "renders").mkdir(parents=True)
     locked = cache / "renders" / "2026-01-02"
@@ -174,11 +176,11 @@ def test_prune_render_cache_never_raises(cache):
         locked.chmod(0o700)
 
 
-def test_cad_output_paths_resolve_symlinks_and_block_credentials(tmp_path):
+def test_cad_output_paths_resolve_symlinks_and_block_credentials(tmp_path, make_test_link):
     secret = tmp_path / ".ssh"
     secret.mkdir()
     alias = tmp_path / "exports"
-    alias.symlink_to(secret, target_is_directory=True)
+    make_test_link(alias, secret)
     with pytest.raises(ValueError, match="credential"):
         cad_common._sanitize_output_path(str(alias / "part.step+"))
     with pytest.raises(ValueError, match="credential"):
@@ -187,7 +189,8 @@ def test_cad_output_paths_resolve_symlinks_and_block_credentials(tmp_path):
     assert cad_common._sanitize_output_path(str(ordinary)) == str(tmp_path / "part.step+")
 
 
-def test_render_destination_rejects_symlink_escape_and_final_suffix(tmp_path, monkeypatch):
+def test_render_destination_rejects_symlink_escape_and_final_suffix(
+        tmp_path, monkeypatch, make_test_link):
     project = tmp_path / "project"
     project.mkdir()
     outside = tmp_path / "outside"
@@ -196,28 +199,29 @@ def test_render_destination_rejects_symlink_escape_and_final_suffix(tmp_path, mo
     monkeypatch.delenv("CHUDWARE_PROJECT_SAVE_DIR", raising=False)
     monkeypatch.delenv("CHUDWARE_PROJECT_DIR", raising=False)
     monkeypatch.delenv("CHUDWARE_RENDER_SAVE_ANYWHERE", raising=False)
-    (project / "figures").symlink_to(outside, target_is_directory=True)
+    make_test_link(project / "figures", outside)
     with pytest.raises(ValueError, match="outside"):
         cad_render_tools._render_save_target(str(project / "figures" / "figure.png"))
-    (project / "poster.png").symlink_to(outside / "poster.png")
-    with pytest.raises(ValueError, match="outside"):
-        cad_render_tools._render_save_target(str(project / "poster"))
-    (project / "movie.gif").symlink_to(outside / "movie.gif")
-    with pytest.raises(ValueError, match="outside"):
-        cad_render_tools._render_save_target(str(project / "movie.gif"), film=True)
-    (project / "frames").symlink_to(outside, target_is_directory=True)
+    make_test_link(project / "frames", outside)
     with pytest.raises(ValueError, match="outside"):
         cad_render_tools._render_save_target(str(project / "frames"), directory=True)
-    secret = project / ".ssh"
-    secret.mkdir()
-    (project / "secret.png").symlink_to(secret / "id_rsa")
-    with pytest.raises(ValueError, match="credential"):
-        cad_render_tools._render_save_target(str(project / "secret.png"))
     assert cad_render_tools._render_save_target(str(project / "good")) == str(
         project / "good.png")
+    # File links last: without the Windows symlink privilege the test stops here.
+    make_test_link(project / "poster.png", outside / "poster.png")
+    with pytest.raises(ValueError, match="outside"):
+        cad_render_tools._render_save_target(str(project / "poster"))
+    make_test_link(project / "movie.gif", outside / "movie.gif")
+    with pytest.raises(ValueError, match="outside"):
+        cad_render_tools._render_save_target(str(project / "movie.gif"), film=True)
+    secret = project / ".ssh"
+    secret.mkdir()
+    make_test_link(project / "secret.png", secret / "id_rsa")
+    with pytest.raises(ValueError, match="credential"):
+        cad_render_tools._render_save_target(str(project / "secret.png"))
 
 
-def test_render_destination_isolated_between_bound_roots(tmp_path, monkeypatch):
+def test_render_destination_isolated_between_bound_roots(tmp_path, monkeypatch, make_test_link):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
@@ -231,7 +235,7 @@ def test_render_destination_isolated_between_bound_roots(tmp_path, monkeypatch):
         monkeypatch.setenv(key, str(ambient))
     monkeypatch.delenv("CHUDWARE_RENDER_SAVE_ANYWHERE", raising=False)
     for root in roots:
-        (root / "escape").symlink_to(ambient, target_is_directory=True)
+        make_test_link(root / "escape", ambient)
     barrier = Barrier(2)
 
     def check(root, other):

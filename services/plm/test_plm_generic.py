@@ -116,15 +116,14 @@ def test_add_item_already_tracked_is_idempotent(tmp_path):
     v.close()
 
 
-def test_item_paths_cannot_escape_project_on_add_or_snapshot(tmp_path):
+def test_item_paths_cannot_escape_project_on_add_or_snapshot(tmp_path, make_test_link):
     project = tmp_path / "project"
     project.mkdir()
     outside = tmp_path / "secret.txt"
     outside.write_text("private")
-    (project / "shortcut.txt").symlink_to(outside)
     v = Vault.open(project)
     try:
-        for rel in ("../secret.txt", "shortcut.txt", str(outside)):
+        for rel in ("../secret.txt", str(outside)):
             with pytest.raises(VaultError, match="outside the project") as exc:
                 v.add_item(rel)
             assert exc.value.reason == "invalid_item"
@@ -135,6 +134,13 @@ def test_item_paths_cannot_escape_project_on_add_or_snapshot(tmp_path):
         with pytest.raises(VaultError) as exc:
             generic_snapshot.content_paths(item, project, {})
         assert exc.value.reason == "invalid_mode"
+
+        # Last: without the Windows symlink privilege the test stops here.
+        make_test_link(project / "shortcut.txt", outside)
+        with pytest.raises(VaultError, match="outside the project") as exc:
+            v.add_item("shortcut.txt")
+        assert exc.value.reason == "invalid_item"
+        assert v.manifest()["items"] == []
     finally:
         v.close()
 
@@ -166,14 +172,14 @@ def test_forged_manifest_cannot_restore_outside_project(tmp_path):
         v.close()
 
 
-def test_tree_symlink_members_cannot_read_or_restore_outside_project(tmp_path):
+def test_tree_symlink_members_cannot_read_or_restore_outside_project(tmp_path, make_test_link):
     project = tmp_path / "project"
     project.mkdir()
     outside = tmp_path / "secret.txt"
     outside.write_text("untouched")
     tree = project / "tree"
     tree.mkdir()
-    (tree / "link.txt").symlink_to(outside)
+    make_test_link(tree / "link.txt", outside)
     v = Vault.open(project)
     try:
         with pytest.raises(VaultError) as exc:

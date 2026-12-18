@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,8 @@ class _MCP:
 
 @pytest.fixture
 def catalog(tmp_path, monkeypatch):
+    if os.name == 'nt':  # placement() materializes into a cell, and cells run on Linux
+        pytest.skip('catalog placement runs in a Linux cell')
     work = tmp_path / 'work'
     work.mkdir()
     private = tmp_path / 'actor' / 'vendor_parts'

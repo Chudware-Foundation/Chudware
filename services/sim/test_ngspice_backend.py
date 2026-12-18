@@ -156,6 +156,10 @@ def test_windows_uses_the_console_program(tmp_path, monkeypatch):
 # Live parity gates — run only when ngspice is installed, else SKIP cleanly
 # =============================================================================
 
+_needs_ngspice = pytest.mark.skipif(not ng.ngspice_available(), reason="ngspice is not installed")
+
+
+@_needs_ngspice
 def test_parity_divider() -> None:
     st = {"analyses": [{"type": "op"}], "probes": ["V(OUT)", "I(V1)"]}
     a = simulate(_divider(), st)
@@ -175,6 +179,7 @@ def test_parity_divider() -> None:
     print("parity: divider op + dc identical across backends  OK")
 
 
+@_needs_ngspice
 def test_parity_rc_filter() -> None:
     # tran: settles to 1 V; value at t=tau is 63.2%.
     tr = {"analyses": [{"type": "tran", "tstep": 1e-5, "tstop": 5e-3}],
@@ -216,6 +221,7 @@ def test_parity_rc_filter() -> None:
     print("parity: RC filter tran + ac + tf identical across backends  OK")
 
 
+@_needs_ngspice
 def test_vendor_opamp_demo() -> None:
     """Vendor .subckt attachment demo: a VCVS op-amp .lib attached to a component
     simulates through ngspice (unity buffer -> V(OUT)=V(IN)); mna warns+ignores;

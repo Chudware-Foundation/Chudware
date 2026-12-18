@@ -513,6 +513,8 @@ def test_kicad_external_change_conflict_is_not_overwritten(tmp_path) -> None:
 
 def test_kicad_footprints_and_project_fab_outputs(tmp_path) -> None:
     tools = _tools()
+    if not _call(tools, "ecad_kicad_status")["found"]:
+        pytest.skip("KiCad and its footprint libraries are required")
     found = _call(tools, "ecad_find_footprint", query="R_0603_1608Metric", limit=10)
     assert found["ok"] and any(
         fp["fpid"] == "Resistor_SMD:R_0603_1608Metric"

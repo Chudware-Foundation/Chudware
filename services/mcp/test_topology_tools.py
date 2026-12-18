@@ -336,10 +336,10 @@ def test_failures_name_the_missing_selection_material_or_geometry(h, monkeypatch
     assert h.starts == []
 
 
-def test_result_dir_cannot_escape_the_project(h, tmp_path):
+def test_result_dir_cannot_escape_the_project(h, tmp_path, make_test_link):
     outside = tmp_path / "outside"
     outside.mkdir()
-    (h.project / "link").symlink_to(outside, target_is_directory=True)
+    make_test_link(h.project / "link", outside)
     base = {k: v for k, v in _gui_study().items() if k not in ("id",)}
     for bad in ("../outside", str(outside), "link/runs", str(h.spool)):
         study = copy.deepcopy(base)
