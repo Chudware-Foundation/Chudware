@@ -98,3 +98,18 @@ only). One new dependency: **pypdf** (BSD-3) for PDF metadata + page-level edits
 pypdfium2 is render/extract-only. Legacy `.doc` and the `.doc` write round-trip go through the
 LibreOffice-headless subprocess bridge already wired for `deliverables/1`'s `render_document`
 (`services/deliverables/engines.py::soffice_bin`) — MPL-2.0, PATH-discovered, never bundled.
+
+## 6. File policy for the agent tools (additive)
+
+The `office_*` MCP tools are reachable with the `fs` and `shell` families switched off, so they
+follow the same rules as `fs_*` (`services/mcp/fs_tools.py`):
+
+- Every destination (`out_path`, `out`, or `path` for an in-place edit) must resolve inside the
+  project root; otherwise the tool returns `reason:"outside_workspace_root"` and writes nothing.
+- A source that is read back as plain text (`office_read_csv`, `office_extract` on a `.csv`)
+  must resolve inside the project root too.
+- Any other source may live outside the project, so a datasheet in Downloads still opens, but
+  never inside a credential location (`reason:"blocked_sensitive_path"`).
+
+Symlinks are resolved before each check. The host documents panel calls `extract_office`
+through the worker RPC of §2 and is not subject to this section.
