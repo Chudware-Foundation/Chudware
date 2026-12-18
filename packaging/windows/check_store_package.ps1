@@ -159,7 +159,23 @@ Get-Process | Where-Object { (Test-PackageProcess $_) } | Stop-Process -Force
 Start-Sleep -Seconds 5
 $measure.later_start_window_s = Start-Package (Join-Path $Out 'startup-trace-later.txt')
 if ($null -eq $measure.later_start_window_s) { $failures += 'A later start showed no window within three minutes' }
+# The daemon on a later start: seconds from the window until a packaged hostd runs (null if none
+# within two minutes), and its log as it stands then.
+$hostdClock = [Diagnostics.Stopwatch]::StartNew()
+$measure.later_start_hostd_s = $null
+while ($hostdClock.Elapsed.TotalSeconds -lt 120) {
+  if (Get-Process -Name 'chudware-hostd' -ErrorAction SilentlyContinue | Where-Object { Test-PackageProcess $_ }) {
+    $measure.later_start_hostd_s = [math]::Round($hostdClock.Elapsed.TotalSeconds, 2)
+    break
+  }
+  Start-Sleep -Milliseconds 250
+}
+if ($null -eq $measure.later_start_hostd_s) { $failures += 'A later start ran no daemon within two minutes' }
 Start-Sleep -Seconds 20
+Copy-Item -LiteralPath $engineLog -Destination (Join-Path $Out 'hostd-later.log') -ErrorAction SilentlyContinue
+Get-Process | Where-Object { Test-PackageProcess $_ } |
+  Select-Object Name, Id, Responding, StartTime | Format-Table -AutoSize | Out-String |
+  Set-Content (Join-Path $Out 'processes-later.txt')
 Save-Screen 'later-start'
 [Environment]::SetEnvironmentVariable('CHUDWARE_STARTUP_TRACE', $null, 'User')
 $measure | ConvertTo-Json | Tee-Object (Join-Path $Out 'measurements.json')
