@@ -95,6 +95,15 @@ struct TextureState {
     GLint sampler1 = 0, sampler2 = 0;
 };
 
+// What a glyph run changes in the ImGui renderer's state and puts back afterwards.
+struct RendererState {
+    GLint program = 0;
+    TextureState textures;
+    GLint readFramebuffer = 0, drawFramebuffer = 0;
+    GLint drawBuffer = 0, readBuffer = 0;
+    GLboolean scissor = GL_FALSE;
+};
+
 struct CaptureRect { int x, y, w, h; };
 struct CapturePayload {
     const ImDrawData* drawData;
@@ -138,8 +147,13 @@ struct BackdropTextState {
     int payloadFrame = -1;
 
     bool active = false;
-    GLint previousProgram = 0;
-    TextureState textures;
+    // The renderer state read for one glyph run and reused by the runs after it in the same
+    // pass over the same draw data: see rendererState().
+    RendererState renderer;
+    int rendererFrame = -1;
+    const ImDrawData* rendererData = nullptr;
+    std::uint64_t rendererEpoch = 0;
+    std::size_t rendererPayload = 0;
 };
 BackdropTextState g;
 
@@ -450,22 +464,53 @@ bool captureRect(const ImRect& r, const ImDrawData& data, CaptureRect& out) {
     return out.w > 0 && out.h > 0;
 }
 
-bool captureFramebuffer(const CaptureRect& r) {
-    GLint oldRead = 0, oldDraw = 0, drawBuffer = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldRead);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
-    glGetIntegerv(GL_DRAW_BUFFER0, &drawBuffer);
+// The renderer state a glyph run must restore. Reading it costs eleven driver queries, and a
+// frame has a dozen or more runs: on a driver that answers queries from another thread, the
+// queries were a third or more of the frame's work. Between two runs of one pass nothing but
+// the ImGui renderer's own draws and these callbacks runs, and neither changes what is read
+// here, so the first run's answer holds for the rest. It is read again when the frame, the
+// draw data or the count of foreign callbacks before the run changes, and when the runs do
+// not come in rising order, which is how a second pass over the same draw data shows.
+const RendererState& rendererState(const ImDrawData& drawData, const CapturePayload& payload,
+                                   std::size_t payloadIndex) {
+    const int frame = ImGui::GetFrameCount();
+    const bool known = g.rendererFrame == frame && g.rendererData == &drawData &&
+                       g.rendererEpoch == payload.callbackEpoch &&
+                       payloadIndex > g.rendererPayload;
+    g.rendererPayload = payloadIndex;
+    if (known)
+        return g.renderer;
+    RendererState state;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &state.program);
+    state.textures = saveTextures();
+    glActiveTexture(static_cast<GLenum>(state.textures.active));
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &state.readFramebuffer);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &state.drawFramebuffer);
+    glGetIntegerv(GL_DRAW_BUFFER0, &state.drawBuffer);
+    // The read buffer belongs to the framebuffer the run copies from: the one being drawn to.
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(state.drawFramebuffer));
+    glGetIntegerv(GL_READ_BUFFER, &state.readBuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(state.readFramebuffer));
+    state.scissor = glIsEnabled(GL_SCISSOR_TEST);
+    g.renderer = state;
+    g.rendererFrame = frame;
+    g.rendererData = &drawData;
+    g.rendererEpoch = payload.callbackEpoch;
+    return g.renderer;
+}
+
+bool captureFramebuffer(const CaptureRect& r, const RendererState& state) {
+    const GLint oldRead = state.readFramebuffer, oldDraw = state.drawFramebuffer;
+    const GLint drawBuffer = state.drawBuffer, sourceReadBuffer = state.readBuffer;
     if (drawBuffer == GL_NONE) {
         std::fprintf(stderr, "backdrop_text: current framebuffer has no color draw buffer\n");
         return false;
     }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(oldDraw));
-    GLint sourceReadBuffer = 0;
-    glGetIntegerv(GL_READ_BUFFER, &sourceReadBuffer);
     if (sourceReadBuffer != drawBuffer)
         glReadBuffer(static_cast<GLenum>(drawBuffer));
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g.captureFbo);
-    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    const GLboolean scissor = state.scissor;
     if (scissor) glDisable(GL_SCISSOR_TEST);
     // GLES/WebGL require identical source/destination coordinates for an MSAA
     // resolve. Allocate enough texture for those coordinates, but copy only
@@ -490,12 +535,12 @@ void beginBackdrop(const ImDrawList*, const ImDrawCmd* cmd) {
         return;
     const ImDrawData& drawData = *payload.drawData;
     const CaptureRect rect = payload.rect;
-    GLint backend = 0;
-    glGetIntegerv(GL_CURRENT_PROGRAM, &backend);
+    const RendererState& renderer = rendererState(drawData, payload, encoded - 1);
+    const GLint backend = renderer.program;
     if (!ensureProgram(backend))
         return;
 
-    const TextureState textures = saveTextures();
+    const TextureState& textures = renderer.textures;
     glActiveTexture(GL_TEXTURE2);
     glBindSampler(2, 0);
     const bool haveMask = ensureMask(*payload.atlas);
@@ -512,7 +557,7 @@ void beginBackdrop(const ImDrawList*, const ImDrawCmd* cmd) {
 #endif
     const bool haveCapture = haveMask &&
         ensureCapture(rect.x + rect.w, rect.y + rect.h, captureFormat);
-    if (!haveCapture || !captureFramebuffer(rect)) {
+    if (!haveCapture || !captureFramebuffer(rect, renderer)) {
         restoreTextures(textures);
         return;
     }
@@ -535,16 +580,14 @@ void beginBackdrop(const ImDrawList*, const ImDrawCmd* cmd) {
     glUniform1i(g.glyphMask, 2);
     glUniform3f(g.lightInk, light.x, light.y, light.z);
     glUniform3f(g.darkInk, dark.x, dark.y, dark.z);
-    g.previousProgram = backend;
-    g.textures = textures;
     g.active = true;
 }
 
 void endBackdrop(const ImDrawList*, const ImDrawCmd*) {
     if (!g.active)
         return;
-    glUseProgram(static_cast<GLuint>(g.previousProgram));
-    restoreTextures(g.textures);
+    glUseProgram(static_cast<GLuint>(g.renderer.program));
+    restoreTextures(g.renderer.textures);
     g.active = false;
 }
 
