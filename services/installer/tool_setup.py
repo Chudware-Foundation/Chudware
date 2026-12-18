@@ -590,6 +590,11 @@ def start_background() -> threading.Thread | None:
         from services.agent import omp_runtime
 
         try:
+            # Load the tool registry's native libraries before setting anything up. The worker's
+            # prompt warm-up imports them at the same time, and Windows deadlocked when a DLL's
+            # start-up code ran there while this thread used OpenSSL. Python's import lock makes
+            # one thread wait for the other instead.
+            import services.mcp.server  # noqa: F401
             while paused():
                 time.sleep(2)
             # The copilot goes first so it is usable soonest. If that fails (on a first start
