@@ -118,6 +118,38 @@ enum class MachineKind {
     Waterjet,  // waterjet cutter
 };
 
+// Rotary-axis layout of a 4/5-axis machine (see cam/kinematics.h).
+enum class KinematicsType {
+    None,        // no rotaries (or a Mill4 described only by rotary_axis)
+    TableTable,  // both rotaries move the part (primary carries secondary)
+    HeadTable,   // primary rotary tilts the head, secondary turns the table
+    HeadHead,    // both rotaries move the spindle head
+};
+
+struct RotaryAxis {
+    std::string letter;           // "A" | "B" | "C"; empty = axis absent
+    Vec3 direction{1, 0, 0};      // rotation axis at zero position, right-handed
+    // A point on the axis at zero position: table axes in program coordinates,
+    // head axes relative to the spindle gauge point (the controlled point).
+    Vec3 point{0, 0, 0};
+    double min_deg = -360;
+    double max_deg = 360;
+    bool continuous = false;      // unlimited rotation (rotary table C)
+
+    json to_json() const;
+    static RotaryAxis from_json(const json&);
+};
+
+struct Kinematics {
+    KinematicsType type = KinematicsType::None;
+    RotaryAxis primary;           // outer axis; on head_table the head axis
+    RotaryAxis secondary;         // inner axis; on head_table the table axis
+    bool tcp = false;             // controller offers tool-centre-point control
+
+    json to_json() const;
+    static Kinematics from_json(const json&);
+};
+
 struct Machine {
     MachineKind kind = MachineKind::Mill3;
     std::string name = "Generic 3-axis mill";
@@ -138,6 +170,7 @@ struct Machine {
     // rotary / multi-axis
     std::string rotary_axis = "A";   // Mill4 rotary letter (A/B/C)
     double rotary_center = 0;        // rotary axis offset along the linear axis (mm)
+    Kinematics kinematics;           // 4/5-axis layout (cam/kinematics.h)
 
     json to_json() const;
     static Machine from_json(const json&);
@@ -242,6 +275,11 @@ enum class OpType {
     Cut2D,
     // metrology
     Probe,
+    // multi-axis (4/5-axis simultaneous; 3+2 is any op with a tilted WCS)
+    RotaryWrap,       // 2D paths wrapped onto a cylinder about the 4th axis
+    Rotary4,          // 4-axis rotary roughing/finishing of a mesh about X
+    Swarf,            // flank milling along ruled rails
+    MultiAxisFinish,  // ball-mill surface finishing with a tilted tool axis
 };
 
 // Cutting-strategy enums shared by several ops.
@@ -359,6 +397,7 @@ struct Move {
     double feed = 0;         // mm/min (0 for Rapid/Dwell/ToolChange)
     int spindle_rpm = 0;     // 0 = unchanged from prior state
     double dwell_s = 0;      // Dwell seconds
+    Vec3 axis{0, 0, 1};      // tool axis, tip toward spindle (part frame, unit)
 
     json to_json() const;
     static Move from_json(const json&);
@@ -419,6 +458,7 @@ const char* to_string(RampType);
 const char* to_string(CutPattern);
 const char* to_string(CutDirection);
 const char* to_string(CompSide);
+const char* to_string(KinematicsType);
 
 StockType stock_type_from_string(const std::string&);
 MachineKind machine_kind_from_string(const std::string&);
@@ -430,6 +470,7 @@ RampType ramp_type_from_string(const std::string&);
 CutPattern cut_pattern_from_string(const std::string&);
 CutDirection cut_direction_from_string(const std::string&);
 CompSide comp_side_from_string(const std::string&);
+KinematicsType kinematics_type_from_string(const std::string&);
 
 // Tool-class grouping for cutting-data lookup ("endmill"|"ballmill"|"drill"|"tap"|
 // "face"|"chamfer"|"thread"|"turning"|"laser"|"plasma"|"waterjet"|"probe").

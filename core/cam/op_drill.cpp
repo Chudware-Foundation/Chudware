@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "cam/kinematics.h"
 #include "cam/op_common.h"
 
 namespace chudware {
@@ -15,6 +16,8 @@ GenResult gen_drill(const Operation& opIn, const OpContext& ctx) {
     Operation op = resolved_op(opIn, ctx);
     std::vector<Vec3> pts = op_points(op);
     if (pts.empty()) { res.ok = false; res.error = "drill: no hole points"; return res; }
+    for (const Vec3& a : op_axes(op))
+        if (!axis_is_vertical(a)) return gen_drill_axes(opIn, ctx);
 
     double Rp = op.heights.retract;
     double final_z = op.heights.bottom - op.tip_through;

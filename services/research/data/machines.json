@@ -75,6 +75,48 @@
       "accel_mm_s2": 0.0,
       "post_dialect": "linuxcnc",
       "notes": "Small 2-axis CNC lathe."
+    },
+    {
+      "id": "vmc_4th_a",
+      "label": "VMC with 4th axis (A)",
+      "kind": "mill4",
+      "travel_mm": [762.0, 406.0, 508.0],
+      "rapid_xy_mm_min": 12000.0,
+      "rapid_z_mm_min": 12000.0,
+      "max_rpm": 8100.0,
+      "min_rpm": 100.0,
+      "max_feed_mm_min": 8000.0,
+      "tool_change_s": 4.0,
+      "accel_mm_s2": 0.0,
+      "post_dialect": "linuxcnc",
+      "notes": "Generic VMC with an A rotary about X through program zero.",
+      "kinematics": {
+        "type": "table_table",
+        "primary": {"letter": "A", "direction": [1.0, 0.0, 0.0], "point": [0.0, 0.0, 0.0], "min_deg": -360.0, "max_deg": 360.0, "continuous": true},
+        "secondary": {"letter": ""},
+        "tcp": false
+      }
+    },
+    {
+      "id": "trunnion_5ax",
+      "label": "5-axis trunnion (A/C)",
+      "kind": "mill5",
+      "travel_mm": [600.0, 500.0, 450.0],
+      "rapid_xy_mm_min": 20000.0,
+      "rapid_z_mm_min": 20000.0,
+      "max_rpm": 15000.0,
+      "min_rpm": 100.0,
+      "max_feed_mm_min": 10000.0,
+      "tool_change_s": 4.0,
+      "accel_mm_s2": 0.0,
+      "post_dialect": "fanuc",
+      "notes": "Generic table-table A/C trunnion with TCP; set the rotary centres relative to program zero for your machine.",
+      "kinematics": {
+        "type": "table_table",
+        "primary": {"letter": "A", "direction": [1.0, 0.0, 0.0], "point": [0.0, 0.0, 0.0], "min_deg": -120.0, "max_deg": 30.0, "continuous": false},
+        "secondary": {"letter": "C", "direction": [0.0, 0.0, 1.0], "point": [0.0, 0.0, 0.0], "min_deg": -360.0, "max_deg": 360.0, "continuous": true},
+        "tcp": true
+      }
     }
   ]
 }

@@ -668,7 +668,7 @@ def register_cam_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def cam_add_setup(name: str = "Setup1", machine: str = "mill3", material: str = "aluminum",
                       stock: Optional[dict] = None, wcs: Optional[dict] = None,
-                      machine_profile: str = "") -> str:
+                      machine_profile: str = "", kinematics: Optional[dict] = None) -> str:
         """Add a machining setup (a stock + WCS + machine/platform). machine: mill3|mill4|mill5|
         router|lathe|millturn|laser|plasma|waterjet. `material` accepts any engine materials
         registry ID/alias (e.g. "aluminum_6061_t6", "6061") or a CuttingDB group id ("aluminum",
@@ -679,8 +679,12 @@ def register_cam_tools(mcp: FastMCP) -> None:
         zero; it does not move the stock, geometry or heights, which stay in part coordinates.
         `machine_profile` (optional): id from cam_machines() (e.g. "haas_vf2") — merges the full
         machine envelope (travel, rapids, rpm/feed clamps, tool_change_s, accel) into the setup
-        machine payload. Returns the new setup_id (+ a material_note when the id has no dedicated
-        feeds row)."""
+        machine payload, including a 4/5-axis profile's rotary `kinematics` (vmc_4th_a,
+        trunnion_5ax). `kinematics` (optional) describes the machine's rotaries directly:
+        {"type":"table_table"|"head_table"|"head_head", "primary":{letter,direction,point,min_deg,
+        max_deg,continuous}, "secondary":{...} (omit for a 4th axis), "tcp":bool} — table axis
+        points are in program coordinates, head axis points relative to the spindle gauge point.
+        Returns the new setup_id (+ a material_note when the id has no dedicated feeds row)."""
         try:
             resolved, note = _resolve_cam_material(material)
             # LIVE-DIALECT guard: `dict(stock or {...})` crashes on a stringified stock dict.
@@ -739,6 +743,12 @@ def register_cam_tools(mcp: FastMCP) -> None:
                 ):
                     if src in hit and dst not in mach:
                         mach[dst] = hit[src]
+                if isinstance(hit.get("kinematics"), dict):
+                    mach["kinematics"] = hit["kinematics"]
+            if kinematics:
+                mach["kinematics"] = require_mapping(
+                    kinematics, "kinematics",
+                    "a kinematics dict, e.g. {'type':'table_table','primary':{'letter':'A'}}")
             st, stock_note = _materialize_offset_stock(st)
             setup = {"name": name, "machine": mach, "stock": st}
             if wcs:
@@ -787,8 +797,13 @@ def register_cam_tools(mcp: FastMCP) -> None:
         """Add a machining operation to a setup. type: face|contour2d|pocket2d|slot|chamfer2d|
         bore2d|engrave|adaptive2d|drill|thread_mill|parallel3d|contour3d|scallop3d|pencil3d|
         pocket3d|adaptive_clear3d|radial3d|spiral_finish3d|turn_face|turn_rough|turn_finish|
-        turn_groove|turn_thread|turn_part|turn_drill|cut2d|probe (cam_op_types lists all).
-        `geometry`: {regions|contours|points|profile|mesh} (use cam_extract to get it).
+        turn_groove|turn_thread|turn_part|turn_drill|cut2d|probe|rotary_wrap|rotary4|swarf|
+        multiaxis_finish (cam_op_types lists all).
+        `geometry`: {regions|contours|points|profile|mesh} (use cam_extract to get it); drill also
+        takes `axes` (one per point, out of the material) for 5-axis holes, swarf `rails`
+        [{"bottom":[[x,y,z]...],"top":[...]}]. 3+2: put params.wcs={"origin","z_dir","x_dir"} with
+        a tilted z_dir on a mill4/mill5 setup; that op's regions/contours and heights are then in
+        the tilted plane (meshes and points stay in part coordinates).
         `heights`: {clearance,retract,top,bottom}, absolute Z in PART coordinates, like the stock
         and the cam_extract geometry: an 8 mm pocket in a part whose top is Z20 is top=20,
         bottom=12, retract=25, clearance=35, wherever the WCS origin is. `params`: any extra op fields (stepover,
@@ -991,9 +1006,12 @@ def register_cam_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def cam_post(dialect: Optional[str] = None, setup_id: Optional[str] = None,
                  program_name: str = "Chudware", program_number: int = 1000,
-                 sequence_numbers: bool = False) -> str:
+                 sequence_numbers: bool = False, multiaxis_mode: str = "") -> str:
         """Post-process to controller G-code. `dialect` overrides the job default. Returns the
         NC program text + line count, MOTION line count, tool changes, and estimated time.
+        `multiaxis_mode` (4/5-axis only): "" = the dialect's default, "tcp" (tool tip + angles
+        under tool-centre-point control), "machine" (joint positions from the kinematics with
+        G93 inverse-time feed) or "plane" (G68.2 tilted work plane for a fixed 3+2 axis).
 
         A program with no motion at all is reported as a FAILURE, not a success: the posted
         text would be a header and an M30 with nothing between them."""
@@ -1002,6 +1020,8 @@ def register_cam_tools(mcp: FastMCP) -> None:
                             "options": {"program_name": program_name,
                                         "program_number": program_number,
                                         "sequence_numbers": sequence_numbers}}
+            if multiaxis_mode:
+                params["options"]["multiaxis_mode"] = multiaxis_mode
             if dialect:
                 params["dialect"] = dialect
             if setup_id:

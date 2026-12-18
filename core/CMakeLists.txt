@@ -352,6 +352,8 @@ add_library(chudware_cam STATIC
   cam/op_3d.cpp
   cam/op_cut.cpp
   cam/op_turn.cpp
+  cam/op_multiaxis.cpp
+  cam/kinematics.cpp
   cam/post.cpp
   cam/stock_sim.cpp
   cam/audit.cpp
