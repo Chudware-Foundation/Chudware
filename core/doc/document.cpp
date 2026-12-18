@@ -2308,9 +2308,11 @@ json normalize_feature(const json& raw) {
 constexpr std::chrono::seconds kDressValidityBudget{20};
 
 // `brep_checked`: the caller already found `shape` valid with a default BRepCheck_Analyzer,
-// which is all heal_brep_issues would re-run.
+// which is all heal_brep_issues would re-run. With `source`, the body `shape` was made from,
+// only the faces the two do not share are checked for self-intersection (geom::changed_faces).
 std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out = nullptr,
-                                     bool brep_checked = false) {
+                                     bool brep_checked = false,
+                                     const TopoDS_Shape* source = nullptr) {
     if (timed_out) *timed_out = false;
     const std::vector<std::string> issues =
         brep_checked ? std::vector<std::string>() : heal_brep_issues(shape);
@@ -2334,8 +2336,9 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
         if (solids.IsEmpty()) return "result contains no solid";
         const auto deadline = std::chrono::steady_clock::now() + kDressValidityBudget;
         for (int si = 1; si <= solids.Extent(); ++si) {
-            const ::geom::SelfCheckResult check =
-                ::geom::check_self_intersection(solids(si), deadline);
+            const ::geom::SelfCheckResult check = ::geom::check_self_intersection(
+                solids(si), deadline,
+                source ? ::geom::changed_faces(solids(si), *source) : ::geom::FaceFocus());
             if (check.status == ::geom::SelfCheckStatus::incomplete) {
                 if (timed_out) *timed_out = true;
                 return "self-intersection validation incomplete (20 s budget exceeded)";
@@ -2369,12 +2372,13 @@ std::string dress_geometry_rejection(const TopoDS_Shape& shape, bool* timed_out 
 
 }  // namespace
 
-::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape) {
+::geom::FilletValidationResult validate_fillet_solid(const TopoDS_Shape& shape,
+                                                    const TopoDS_Shape& source) {
     if (!::geom::is_watertight(shape))
         return {::geom::FilletValidationStatus::rejected, "result is not a closed solid"};
     bool timed_out = false;
     // fillet_edges calls this only on a result that already passed BRepCheck_Analyzer.
-    std::string reason = dress_geometry_rejection(shape, &timed_out, true);
+    std::string reason = dress_geometry_rejection(shape, &timed_out, true, &source);
     if (timed_out)
         return {::geom::FilletValidationStatus::timed_out, std::move(reason)};
     if (!reason.empty())
@@ -7515,7 +7519,8 @@ CompileResult compile_document(const json& doc, const json& env_json, CompileCac
                     }
                     if (!src_is_surface && !sub_tolerance &&
                         !(fillet_result && fillet_result->document_validated)) {
-                        const std::string rejection = dress_geometry_rejection(out);
+                        const std::string rejection =
+                            dress_geometry_rejection(out, nullptr, false, &body);
                         if (!rejection.empty())
                             throw std::runtime_error(
                                 type + " at " + std::to_string(blend_size) +
