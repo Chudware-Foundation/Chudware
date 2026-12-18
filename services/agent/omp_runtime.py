@@ -123,7 +123,10 @@ def _usable(path: Path) -> bool:
     if path.suffix.lower() in {".js", ".mjs", ".cjs", ".ts", ".tsx"}:
         return False
     try:
-        head = path.read_bytes()[:256].lower()
+        # Only the first line matters, and omp is a ~340 MB executable: reading all of it
+        # cost 0.25 s on every status poll and client start, seconds from a cold disk.
+        with path.open("rb") as handle:
+            head = handle.read(256).lower()
     except OSError:
         return False
     # A Bun source launcher (bun/npm global install shim) is not a compiled binary; on

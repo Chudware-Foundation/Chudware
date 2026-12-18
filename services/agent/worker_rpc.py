@@ -2211,12 +2211,16 @@ def _omp_provider_list(params: dict, _emit: Callable) -> dict:
         except demo_lane.LaneError as exc:
             return {"ok": False, "reason": str(exc)}
         return {"ok": True, "providers": demo_lane.provider_descriptors(rows)}
+    # One failed read is the answer: the other two would only repeat it.
     login = _omp_transient_call("get_login_providers", {})
+    if not login.get("ok"):
+        return login
     models = _omp_transient_call("get_available_models", {})
+    if not models.get("ok"):
+        return models
     setup = _omp_auth_call("setup_providers", {}, _emit)
-    failed = next((item for item in (login, models, setup) if not item.get("ok")), None)
-    if failed is not None:
-        return failed
+    if not setup.get("ok"):
+        return setup
     for result, key in ((login, "providers"), (models, "models"), (setup, "providers")):
         if not isinstance(result.get(key), list):
             return {"ok": False, "reason": f"Agent service returned an invalid {key} list"}

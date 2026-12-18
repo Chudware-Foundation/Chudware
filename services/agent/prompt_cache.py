@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -65,6 +66,10 @@ _REVALIDATE_AFTER_S = 2.0
 _lock = threading.RLock()
 _mem: dict[str, "StaticPrompt"] = {}
 _online_mem: dict[str, "OnlinePrompt"] = {}
+#: One online composition per role at a time. The worker's start-up warm and the context
+#: meter's first ``ai_prompt_baseline`` arrive together; composing twice side by side made
+#: both slower (6-7 s instead of ~5 s, measured cold on Windows).
+_online_composing: dict[str, threading.Lock] = {}
 _fp_cache: tuple[float, str] | None = None
 
 
@@ -690,17 +695,31 @@ def compose_online(*, role: str = "general_agent") -> OnlinePrompt:
     )
 
 
+def _online_hit(role: str) -> OnlinePrompt | None:
+    want = fingerprint()
+    with _lock:
+        hit = _online_mem.get(role)
+    return hit if hit is not None and hit.fingerprint == want else None
+
+
 def online_prompt(*, role: str = "general_agent", refresh: bool = False) -> OnlinePrompt:
     """The online composition, reused in-process while the fingerprint holds."""
-    want = fingerprint()
     if not refresh:
-        with _lock:
-            hit = _online_mem.get(role)
-        if hit is not None and hit.fingerprint == want:
+        hit = _online_hit(role)
+        if hit is not None:
             return hit
-    op = compose_online(role=role)
     with _lock:
-        _online_mem[role] = op
+        composing = _online_composing.setdefault(role, threading.Lock())
+    with composing:
+        if not refresh:
+            # Another caller (the start-up warm) composed it while this one waited.
+            hit = _online_hit(role)
+            if hit is not None:
+                return hit
+        op = compose_online(role=role)
+        with _lock:
+            _online_mem[role] = op
+    _store_baseline(_baseline_result(op))
     return op
 
 
@@ -735,16 +754,84 @@ def warm(*, background: bool = True) -> Any:
     """
     if not background:
         return online_prompt()
-
-    def _run() -> None:
-        try:
-            online_prompt()
-        except Exception:  # noqa: BLE001 — warming never breaks the worker
-            pass
-
-    t = threading.Thread(target=_run, name="prompt-cache-warm", daemon=True)
+    t = threading.Thread(target=_compose_quietly, name="prompt-cache-warm", daemon=True)
     t.start()
     return t
+
+
+def _compose_quietly(role: str = "general_agent") -> None:
+    try:
+        online_prompt(role=role)
+    except Exception:  # noqa: BLE001 — warming never breaks the worker
+        pass
+
+
+def _baseline_result(op: OnlinePrompt) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "lane": "online",
+        "estimate": True,
+        "tokens": op.total_tokens,
+        "chars": len(op.system) + len(op.host_tools_text),
+        "role": op.role,
+        "fingerprint": op.fingerprint,
+        "allowed_tool_count": len(op.host_tools),
+        "segments": op.breakdown(),
+        "warnings": op.warnings,
+        "note": ("Estimate of what CAD adds to a fresh online chat: its system "
+                 "prompt and host-tool definitions. Omp's own system "
+                 "prompt and builtin tools are not included."),
+    }
+
+
+def _baseline_path(role: str) -> Path:
+    digest = hashlib.sha256(role.encode("utf-8", "replace")).hexdigest()[:24]
+    return cache_dir() / f"online-baseline-{digest}.json"
+
+
+def _baseline_stamp(fp: str) -> str | None:
+    """What a stored baseline must match to be reused: the prompt inputs and this build.
+
+    The fingerprint's source walk finds nothing in a compiled worker, so the executable
+    is part of the stamp. A pinned tier changes the composition through tiers.yaml and
+    the model registry, which no stamp here covers: such a run composes instead.
+    """
+    from services.agent.tiers import TIER_ENV_VAR  # noqa: PLC0415
+
+    if os.environ.get(TIER_ENV_VAR, "").strip():
+        return None
+    h = hashlib.sha256(f"v{CACHE_VERSION}|{fp}|".encode())
+    _stat_sig(Path(sys.executable), h)
+    return h.hexdigest()[:32]
+
+
+def _load_baseline(role: str) -> dict[str, Any] | None:
+    stamp = _baseline_stamp(fingerprint())
+    if stamp is None:
+        return None
+    try:
+        stored = json.loads(_baseline_path(role).read_text(encoding="utf-8"))
+        result = stored["baseline"]
+        if (stored["stamp"] != stamp or result["ok"] is not True
+                or result["role"] != role or int(result["tokens"]) <= 0):
+            return None
+    except Exception:  # noqa: BLE001 - a missing or corrupt entry is a miss
+        return None
+    return {**result, "cached": True}
+
+
+def _store_baseline(result: dict[str, Any]) -> None:
+    stamp = _baseline_stamp(result["fingerprint"])
+    if stamp is None:
+        return
+    try:
+        target = _baseline_path(result["role"])
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"stamp": stamp, "baseline": result}, ensure_ascii=False),
+                       encoding="utf-8")
+        tmp.replace(target)
+    except Exception:  # noqa: BLE001 - the cache is an optimisation, never fatal
+        pass
 
 
 def baseline(*, role: str = "general_agent") -> dict[str, Any]:
@@ -755,24 +842,22 @@ def baseline(*, role: str = "general_agent") -> dict[str, Any]:
     Omp's own system prompt and builtin tools come on top, and it may
     defer host-tool schemas, so this is not the provider's exact prompt count.
     ``segments`` is the per-block breakdown the tooltip renders.
+
+    Composing costs seconds in a cold process (the MCP tool registry import), and the
+    meter asks as soon as the app is up. Until this process has composed the prompt, the
+    answer is the estimate the last composition stored for the same inputs and build,
+    marked ``cached: true``, while the composition runs in the background; the meter asks
+    again within a minute and then gets this process's own figure.
     """
     try:
-        op = online_prompt(role=role)
-        return {
-            "ok": True,
-            "lane": "online",
-            "estimate": True,
-            "tokens": op.total_tokens,
-            "chars": len(op.system) + len(op.host_tools_text),
-            "role": op.role,
-            "fingerprint": op.fingerprint,
-            "allowed_tool_count": len(op.host_tools),
-            "segments": op.breakdown(),
-            "warnings": op.warnings,
-            "note": ("Estimate of what CAD adds to a fresh online chat: its system "
-                     "prompt and host-tool definitions. Omp's own system "
-                     "prompt and builtin tools are not included."),
-        }
+        if _online_hit(role) is None:
+            stored = _load_baseline(role)
+            if stored is not None:
+                # Joins the worker's start-up warm when that is already composing.
+                threading.Thread(target=_compose_quietly, args=(role,),
+                                 name="prompt-cache-warm", daemon=True).start()
+                return stored
+        return _baseline_result(online_prompt(role=role))
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "lane": "online", "estimate": True, "tokens": 0,
                 "chars": 0, "segments": [],

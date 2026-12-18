@@ -4067,3 +4067,19 @@ weighed with its key when all its bodies share one; before, it always fell to th
 
 `material_appearance {name}` → `{ok, result: {color, metallic, roughness, family} | null}`
 (doc_ops §40), read scope like the other `material_*` methods.
+
+## Signed-out agent service and the stored prompt baseline (append-only, 2026-12-18)
+
+`omp_provider_list`, `omp_models_list`, `omp_auth_state`, `omp_config_get` and the sign-in
+and key calls work on a profile with no provider signed in: `omp_models_list` answers
+`{ok: true, models: []}` there (before, each failed with the runtime's exit, because OMP does
+not start without a selectable model). When the shared service process cannot be started,
+the reads above return the same `{ok: false, reason}` for 10 s, then 20 s, then 30 s after
+each further failed start without starting it again; `omp_login`, `omp_logout`,
+`omp_set_key`, `omp_remove_key` and `omp_config_set` always try at once.
+`omp_provider_list` returns the first failed read instead of making all three.
+
+`ai_prompt_baseline` may carry `cached: true`: the figures are then the ones the last
+composition stored for the same prompt inputs and worker build, returned because this worker
+has not finished composing yet (it does so in the background). The field is absent once the
+worker answers from its own composition. All other fields are unchanged.

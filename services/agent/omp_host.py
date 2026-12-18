@@ -819,6 +819,10 @@ class OmpSessionHost:
         self._service_client: Any = None
         self._service_memory_backend: str | None = None
         self._service_lock = threading.Lock()
+        # (retry time, error, consecutive failures) of the last service start that failed,
+        # and whether this omp refused the service model selectors. Under _service_lock.
+        self._service_start_failure: tuple[float, BaseException, int] | None = None
+        self._service_selectors_refused = False
         # Live tool-free helper processes (``complete_text``): disposable per call,
         # tracked only so shutdown() stops them with everything else this worker owns.
         self._helper_clients: set[Any] = set()
@@ -2733,7 +2737,8 @@ class OmpSessionHost:
                     any(not isinstance(p, str) or not p or len(p) > 128 for p in providers)):
                 raise ValueError("invalid auth provider batch")
         with self._service_lock:
-            client = self._service_client_locked()
+            client = self._service_client_locked(
+                retry_now=command_name in {"set_api_key", "remove_api_key"})
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
 
     def config_call(self, command, params):
@@ -2745,7 +2750,7 @@ class OmpSessionHost:
             raise ValueError(f"unsupported agent-service config command: {command_name!r}")
         payload = _validated_payload(command_name, params, _CONFIG_SHAPES[command_name])
         with self._service_lock:
-            client = self._service_client_locked()
+            client = self._service_client_locked(retry_now=command_name == "config_set")
             return _json_value(client._omp_bridge.call(command_name, payload, timeout=30.0))
 
     def memory_call(self, command, params):
@@ -3312,6 +3317,7 @@ class OmpSessionHost:
         no_session: bool,
         resume_file: str | None = None,
         catalog: bool = False,
+        model_selectors: bool = True,
     ) -> Any:
         factory = self._rpc_factory()
 
@@ -3346,6 +3352,15 @@ class OmpSessionHost:
                        else _cad_session_overlay(memory))
             if overlay:
                 kwargs["extra_args"] = _cad_config_args(overlay)
+            if catalog:
+                # The service process answers catalog, sign-in and settings calls and never
+                # sends a model request, so it loads none of the user's skills, rules, LSP
+                # or MCP servers (it used to start every MCP server the user configured).
+                kwargs["no_skills"] = True
+                kwargs["no_rules"] = True
+                kwargs["extra_args"] = (*kwargs.get("extra_args", ()), "--no-lsp", *_NO_MCP_ARGS)
+                if model_selectors:
+                    kwargs["model"] = _SERVICE_MODEL_SELECTORS
         if clean_env is not None:
             kwargs["env"] = clean_env
         if binary is not None:
@@ -3647,12 +3662,16 @@ class OmpSessionHost:
             client.set_host_uris(host_uris)
         session.launch_params = _client_launch_params(params)
 
-    def _service_client_locked(self) -> Any:
+    def _service_client_locked(self, *, retry_now: bool = False) -> Any:
         """Return the shared no-session process for the current GUI memory backend.
 
         Caller holds ``_service_lock``. Recycle on a settings change so explicit-root
         memory commands and conversations use the same selected backend; auth/catalog
         calls continue to share this single service process.
+
+        A start that failed is not repeated for ``_SERVICE_RETRY_SECONDS``: reads get the
+        same error back at once. ``retry_now`` (a sign-in, a key or a setting the user just
+        changed) starts it regardless.
         """
         if tenancy.in_cell():
             raise ValueError("credential_isolation_unsupported")
@@ -3669,12 +3688,18 @@ class OmpSessionHost:
                 if self._service_client is client:
                     self._service_client = None
                     self._service_memory_backend = None
-        client = self._make_client({}, no_session=True, catalog=True)
+        failure = self._service_start_failure
+        if failure is not None and not retry_now and self._clock() < failure[0]:
+            # A fresh traceback each time: the stored one would grow with every raise.
+            raise failure[1].with_traceback(None)
         try:
-            _start_client(client)
-        except Exception:
-            _stop_client(client)
+            client = self._start_service_client()
+        except Exception as exc:
+            failures = failure[2] + 1 if failure is not None else 1
+            wait = _SERVICE_RETRY_SECONDS[min(failures, len(_SERVICE_RETRY_SECONDS)) - 1]
+            self._service_start_failure = (self._clock() + wait, exc, failures)
             raise
+        self._service_start_failure = None
         with self._lock:
             stopping = self._shutdown
             if not stopping:
@@ -3683,6 +3708,28 @@ class OmpSessionHost:
         if stopping:
             _stop_client(client)
             raise RuntimeError("omp session host is shut down")
+        return client
+
+    def _start_service_client(self) -> Any:
+        selectors = not self._service_selectors_refused
+        client = self._make_client({}, no_session=True, catalog=True, model_selectors=selectors)
+        try:
+            _start_client(client)
+            return client
+        except Exception as exc:
+            _stop_client(client)
+            if not selectors or not _MODEL_NOT_FOUND.search(str(exc)):
+                raise
+        # This omp's catalog matches none of the selectors. Start it as before, which
+        # works for a profile that has a signed-in default model.
+        _LOG.warning("OMP refused the service model selectors; starting without them")
+        self._service_selectors_refused = True
+        client = self._make_client({}, no_session=True, catalog=True, model_selectors=False)
+        try:
+            _start_client(client)
+        except Exception:
+            _stop_client(client)
+            raise
         return client
 
 
@@ -3709,7 +3756,7 @@ class OmpSessionHost:
             if self._shutdown:
                 raise RuntimeError("omp session host is shut down")
         with self._service_lock:
-            client = self._service_client_locked()
+            client = self._service_client_locked(retry_now=command in {"login", "logout"})
             unsubscribe: Callable[[], None] | None = None
             try:
                 if command == "login":
@@ -4477,6 +4524,20 @@ def _binary_probe(path: str, args: tuple[str, ...]) -> str:
 #: mean "no restriction").
 _NO_MCP_ARGS = ("--only-mcp", "chudware-no-mcp-servers")
 
+#: ``--model`` of the shared service process. OMP refuses to start ``--mode rpc`` when no
+#: provider is signed in ("No default model selected", exit 1), which is every new profile:
+#: the provider list, sign-in and key entry all go through this process, so nobody could
+#: sign in. A named model needs no credentials to start with. OMP takes the first selector
+#: that matches a signed-in provider's model, else the first that matches its bundled
+#: catalog; unknown selectors are skipped. The process never sends a model request.
+_SERVICE_MODEL_SELECTORS = "sonnet,opus,haiku,gpt,gemini"
+#: OMP's start-up refusal when no selector matches ('Model one of "a", "b" not found').
+_MODEL_NOT_FOUND = re.compile(r"\bModel\b.*\bnot found\b")
+#: Seconds before a service process that failed to start is started again for a read the
+#: GUI polls, by consecutive failure. The GUI re-asks every 5 s while a list is in an error
+#: state, and each ask used to start (and lose) another runtime process.
+_SERVICE_RETRY_SECONDS = (10.0, 20.0, 30.0)
+
 
 def _binary_supports_flag(path: str, flag: str) -> bool:
     """Whether ``<path> --help`` lists ``flag``.
@@ -4643,7 +4704,8 @@ def _looks_like_source_script(path: Path) -> bool:
     if path.suffix.lower() in {".js", ".mjs", ".cjs", ".ts", ".tsx"}:
         return True
     try:
-        prefix = path.read_bytes()[:256].lower()
+        with path.open("rb") as handle:  # the first line only, not a ~340 MB executable
+            prefix = handle.read(256).lower()
     except OSError:
         return True
     return prefix.startswith(b"#!") and b"bun" in prefix.splitlines()[0]
