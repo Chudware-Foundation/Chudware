@@ -16,6 +16,7 @@ PRESSURE VESSELS — vessel_size(inner_diameter_mm, design_pressure_kpa,
   joint_efficiency=0.85, head_type='ellipsoidal_2_1'|'hemispherical'|
   'torispherical', fluid_density_kgm3=1000, fill_fraction=0.8,
   orientation='vertical'|'horizontal', external_pressure_kpa=0,
+  external_code='VIII-1', factor_b_chart=None,
   stiffener_spacing_mm=None, yield_mpa=None, elastic_modulus_mpa=None,
   nozzles=None, doc_id=None, name=None)
   ASME VIII-1: shell UG-27(c)(1) t = PR/(SE-0.6P), heads UG-32; nominal
@@ -23,8 +24,12 @@ PRESSURE VESSELS — vessel_size(inner_diameter_mm, design_pressure_kpa,
   t_nominal_mm, mawp_kpa, head depth_mm, hydrotest_kpa (UG-99(b)), volume_m3,
   tan_tan_length_mm and empty/operating/full-of-water masses.
   VACUUM / EXTERNAL PRESSURE: external_pressure_kpa (full vacuum 101.3) upsizes
-  shell and heads by the VIII-2 4.4 buckling rules (Division 2 margins; VIII-1
-  UG-28 is not implemented and is more conservative in the elastic range).
+  shell and heads by VIII-1 UG-28 / UG-33 (external_code='VIII-1', default) or
+  the VIII-2 4.4 buckling rules ('VIII-2'). UG-28 factor A is computed; factor
+  B is the chart's straight line B = A*E/2 while A*E <= 0.55*Sy. Past that it
+  refuses (external_pressure_needs_factor_b_chart) until you pass
+  factor_b_chart=[[A, B_mpa], ...] read from the II-D Subpart 3 chart for the
+  material and temperature; never invent chart points.
   The shell spans stiffener_spacing_mm between rings (default tan-tan + 1/3 of
   each head depth). Room-temperature yield/modulus are built in to 40 degC;
   hotter, pass yield_mpa (II-D Y-1) and elastic_modulus_mpa (TM-1). Read

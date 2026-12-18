@@ -191,11 +191,35 @@ that a negative `design_pressure_kpa` now refuses with `negative_design_pressure
 | key | type | default | meaning |
 |---|---|---|---|
 | `external_pressure_kpa` | number ≥ 0 | 0 | external pressure / vacuum (full vacuum 101.3); with it, `design_pressure_kpa` may be 0 |
+| `external_code` | `"VIII-1"` \| `"VIII-2"` | `"VIII-1"` | external-pressure method: UG-28 / UG-33, or the VIII-2 4.4 buckling rules |
+| `factor_b_chart` | array of ≥ 2 `[A, B_mpa]`, A strictly increasing, all > 0 | none | UG-28 factor B points from the II-D Subpart 3 chart for the material at the design temperature (`"VIII-1"` only) |
 | `stiffener_spacing_mm` | number > 0 | tan-tan + 1/3 of each head depth | shell length between lines of support (UG-28(b) definition) |
 | `yield_mpa`, `elastic_modulus_mpa` | numbers > 0, both or neither | built in to 40 °C | yield and modulus at the design temperature for the buckling rules |
 | `nozzles` | array of objects | none | `{outside_diameter_mm, wall_mm, location:"shell"\|"head"="shell", pad_outside_diameter_mm?, pad_thickness_mm?, nozzle_weld_leg_mm=0, pad_weld_leg_mm=0, mill_undertolerance=0, material?=vessel, name?="N<i>"}` |
 
-### External pressure method — ASME VIII-2 4.4 (Division 2 design margins)
+### External pressure method — ASME VIII-1 UG-28 / UG-33 (`external_code: "VIII-1"`, default)
+
+Do = ID + 2·t_nominal, t = t_nominal − CA, Ey / Sy at the design temperature, S the
+allowable stress.
+
+- **Factor A, cylinder:** L/Do held to 0.05…50; `A = max(1.1/(Do/t)², 1.30(t/Do)^1.5 /
+  (L/Do − 0.45(t/Do)^0.5))`, at most 0.1; for Do/t < 4, `A = 1.1/(Do/t)²`. These are the
+  long-tube and Windenburg–Trilling elastic buckling strains Fig. G is drawn from; check A
+  against Fig. G of the edition in force before stamping.
+- **Factor A, sphere / formed head** (equivalent sphere radius as for VIII-2 below):
+  `A = 0.125/(Ro/t)`.
+- **Factor B:** with `factor_b_chart`, A left of the first point is on the straight line
+  `B = A·Ey/2`, right of the last point takes the last B, otherwise log–log interpolation.
+  Without a chart only the straight line is used, and only while `A·Ey ≤ 0.55·Sy` (the
+  proportional limit of the VIII-2 4.4 rules); past it the request refuses with
+  `external_pressure_needs_factor_b_chart`.
+- **Pa:** cylinder `4B/(3·Do/t)` for Do/t ≥ 10; for Do/t < 10 the lesser of
+  `(2.167/(Do/t) − 0.0833)·B` and `2S'/(Do/t)·(1 − 1/(Do/t))`, S' = min(2S, 0.9Sy);
+  sphere / head `B/(Ro/t)`. Heads also hold 1.67·Pe as internal pressure (UG-33(a)(1)).
+- Response parts carry `factor_a`, `factor_b_mpa`, `factor_b_source`, `allowable_kpa` and
+  `division_2_4_4_allowable_kpa` for comparison, instead of the VIII-2 stress keys.
+
+### External pressure method — ASME VIII-2 4.4 (`external_code: "VIII-2"`, Division 2 design margins)
 
 Do = ID + 2·t_nominal, t = t_nominal − CA, Sy / Ey at the design temperature.
 
@@ -213,8 +237,7 @@ Do = ID + 2·t_nominal, t = t_nominal − CA, Sy / Ey at the design temperature.
   thicknesses then feed every revision-1 output (MAWP, hydrotest, masses).
 - **Built-in Sy / Ey (≤ 40 °C):** the material specification minimum yield (SA-516-70
   38 ksi; SA-285-C, SA-240-304, SA-240-316 30 ksi) and Table TM-1 modulus at 70 °F
-  (29.2·10⁶ psi carbon steel, 28.3·10⁶ psi austenitic). VIII-1 UG-28 (Fig. G / CS
-  charts) is not implemented; it is more conservative in the elastic range (margin ≈ 3).
+  (29.2·10⁶ psi carbon steel, 28.3·10⁶ psi austenitic). Both methods use them.
 
 ### Nozzle method — UG-37 area replacement, UG-45 neck
 
@@ -267,5 +290,7 @@ governed) plates; `external.*.t_internal_mm` keeps the internal-pressure plate.
 | `invalid_external_pressure` / `invalid_stiffener_spacing` | negative / non-positive |
 | `invalid_material_override` | only one of `yield_mpa` / `elastic_modulus_mpa`, or ≤ 0 |
 | `external_pressure_needs_material_data` | external pressure above 40 °C without the overrides |
+| `external_pressure_needs_factor_b_chart` | UG-28 with A·Ey > 0.55·Sy and no `factor_b_chart` |
+| `invalid_external_code` / `invalid_factor_b_chart` | not `"VIII-1"`/`"VIII-2"`; a malformed chart, or a chart with `"VIII-2"` |
 | `plate_beyond_series` | now also: no plate ≤ 150 mm carries the external pressure (add rings) |
 | `invalid_nozzle` | missing OD/wall, wall ≥ OD/2, half a pad, pad not larger than the OD, bad location |

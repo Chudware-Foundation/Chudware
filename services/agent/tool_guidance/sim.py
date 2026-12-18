@@ -648,7 +648,8 @@ ENTRIES: dict[str, dict[str, Any]] = {
             "tan_tan_length_mm or volume_m3; design_pressure_kpa gauge, temps °C, "
             "corrosion allowance included. Quote t_nominal_mm, mawp_kpa and "
             "hydrotest_kpa from the result; doc_id+name persists a vessel study. "
-            "Vacuum: external_pressure_kpa (VIII-2 4.4 margins, not UG-28; say so). "
+            "Vacuum: external_pressure_kpa runs UG-28 (external_code='VIII-2' for 4.4); "
+            "on external_pressure_needs_factor_b_chart pass factor_b_chart from the II-D chart, never invented. "
             "Nozzles: nozzles=[...] for UG-37/UG-45; report any nozzle with ok=false. "
             "Model the vessel afterwards with the returned thicknesses."
         ),

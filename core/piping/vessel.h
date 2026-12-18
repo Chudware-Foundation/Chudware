@@ -5,8 +5,10 @@
 // allowable stresses interpolated in temperature, UG-16(b) minimum
 // thickness, corrosion allowance, standard plate rounding, MAWP back-calc
 // (governing component, net of static head), UG-99(b) hydrotest, volume and
-// masses. Optional external pressure / vacuum per the VIII-2 4.4 buckling rules
-// (shell 4.4.5.1, heads as equivalent spheres 4.4.7.1, UG-33(a)(1)) and
+// masses. Optional external pressure / vacuum per UG-28 / UG-33 (default; Fig. G
+// factor A in closed form, factor B from the chart's straight line or a
+// caller-supplied factor_b_chart) or the VIII-2 4.4 buckling rules (shell
+// 4.4.5.1, heads as equivalent spheres 4.4.7.1), with UG-33(a)(1), and
 // nozzle reinforcement per UG-37 area replacement with the UG-45 neck check.
 // Pure C++, OCCT-free.
 #pragma once
@@ -22,7 +24,8 @@ using pyutil::ojson;
 //          corrosion_allowance_mm=3, joint_efficiency=0.85,
 //          head_type="ellipsoidal_2_1", fluid_density_kgm3=1000,
 //          fill_fraction=0.8, orientation="vertical",
-//          external_pressure_kpa=0, stiffener_spacing_mm?, yield_mpa?,
+//          external_pressure_kpa=0, external_code="VIII-1"|"VIII-2",
+//          factor_b_chart?=[[A, B_mpa], ...], stiffener_spacing_mm?, yield_mpa?,
 //          elastic_modulus_mpa?, nozzles=[{outside_diameter_mm, wall_mm,
 //          location="shell"|"head", pad_outside_diameter_mm?, pad_thickness_mm?,
 //          nozzle_weld_leg_mm?, pad_weld_leg_mm?, mill_undertolerance=0,

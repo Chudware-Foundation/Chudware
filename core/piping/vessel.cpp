@@ -18,6 +18,7 @@
 #include <cctype>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace chudware::piping {
@@ -319,6 +320,95 @@ ojson buckling_json(const Buckling& b, bool cylinder) {
     return o;
 }
 
+// ── External pressure: ASME VIII-1 UG-28 / UG-33 ──────────────────────────────
+// Factor A is geometry. For a cylinder it is the elastic buckling strain behind
+// Fig. G: the long-tube value 1.1/(Do/t)^2, or for a shorter shell the
+// Windenburg-Trilling strain 1.30(t/Do)^1.5 / (L/Do - 0.45(t/Do)^0.5), with L/Do
+// held to Fig. G's 0.05..50 and A capped at 0.1. A sphere or formed head (as its
+// equivalent sphere) has A = 0.125/(Ro/t).
+//
+// Factor B is the material chart (II-D Subpart 3). On the chart's straight
+// line B = A·E/2 exactly, and UG-28 states the elastic results in that form.
+// The charts themselves are not built in: the caller passes the points of the
+// chart for the material and temperature as factor_b_chart [[A, B MPa], ...];
+// a value of A left of the first point is on the straight line, right of the
+// last point takes the last B (UG-28(c)(1) step 5). Without a chart only the
+// straight line is used, and only while A·E stays at or below 0.55·Sy, the
+// proportional limit the VIII-2 4.4 rules take for these materials; past it the
+// design is refused rather than guessed.
+struct Ug28 {
+    double a = 0, b = 0, pa = 0;  // A (strain), B (MPa), allowable (MPa)
+    bool elastic = true;          // B taken from the straight line
+    bool chart_used = false;
+    bool needs_chart = false;     // inelastic and no chart given
+};
+
+using BChart = std::vector<std::pair<double, double>>;
+
+void ug28_factor_b(Ug28& u, double ey, double sy, const BChart& chart) {
+    const double b_line = u.a * ey / 2.0;
+    if (!chart.empty()) {
+        u.chart_used = true;
+        if (u.a <= chart.front().first) { u.b = b_line; return; }
+        u.elastic = false;
+        if (u.a >= chart.back().first) { u.b = chart.back().second; return; }
+        for (std::size_t i = 1; i < chart.size(); ++i) {
+            if (u.a > chart[i].first) continue;
+            const auto& [a0, b0] = chart[i - 1];
+            const auto& [a1, b1] = chart[i];
+            const double f = std::log(u.a / a0) / std::log(a1 / a0);
+            u.b = b0 * std::pow(b1 / b0, f);
+            return;
+        }
+    }
+    u.b = b_line;
+    u.needs_chart = u.a * ey > 0.55 * sy;
+}
+
+// UG-28(c): cylinder of outside diameter do_, corroded wall t, length L between
+// lines of support. s_allow is the allowable stress at temperature for UG-28(c)(2).
+Ug28 ug28_cylinder(double do_, double t, double l, double ey, double sy, double s_allow,
+                   const BChart& chart) {
+    Ug28 u;
+    const double dot = do_ / t;
+    const double ld = std::clamp(l / do_, 0.05, 50.0);
+    const double a_long = 1.1 / (dot * dot);
+    const double den = ld - 0.45 * std::sqrt(1.0 / dot);
+    const double a_short = den > 0 ? 1.30 * std::pow(1.0 / dot, 1.5) / den : 0.1;
+    u.a = dot < 4.0 ? a_long : std::min(std::max(a_long, a_short), 0.1);
+    ug28_factor_b(u, ey, sy, chart);
+    if (dot >= 10.0) {
+        u.pa = 4.0 * u.b / (3.0 * dot);
+    } else {
+        const double pa1 = (2.167 / dot - 0.0833) * u.b;
+        const double s2 = std::min(2.0 * s_allow, 0.9 * sy);
+        const double pa2 = 2.0 * s2 / dot * (1.0 - 1.0 / dot);
+        u.pa = std::min(pa1, pa2);
+    }
+    return u;
+}
+
+// UG-28(d) sphere; UG-33 formed heads as the equivalent sphere of outside radius ro.
+Ug28 ug28_sphere(double ro, double t, double ey, double sy, const BChart& chart) {
+    Ug28 u;
+    u.a = 0.125 / (ro / t);
+    ug28_factor_b(u, ey, sy, chart);
+    u.pa = u.b / (ro / t);
+    return u;
+}
+
+ojson ug28_json(const Ug28& u) {
+    ojson o = ojson::object();
+    o["allowable_kpa"] = pyround(u.pa * 1000.0, 2);
+    o["factor_a"] = pyround(u.a, 8);
+    o["factor_b_mpa"] = pyround(u.b, 3);
+    o["factor_b_source"] = u.chart_used ? (u.elastic ? "chart straight line (B = A·E/2, left of the "
+                                                       "first factor_b_chart point)"
+                                                     : "factor_b_chart")
+                                        : "straight line B = A·E/2 (A·E <= 0.55·Sy)";
+    return o;
+}
+
 // ── Nozzle reinforcement, UG-37 (area replacement) ───────────────────────────
 // Set-through nozzle, no inward projection, F = 1, E1 = 1 (opening clear of
 // any Category A/B seam). tr is the seamless (E = 1) required thickness of the
@@ -590,6 +680,35 @@ ojson vessel_size(const ojson& params) {
         return jerr("invalid_material_override",
                     "pass both yield_mpa and elastic_modulus_mpa (> 0, at the design temperature) or neither");
     }
+    std::string ext_code = "VIII-1";
+    if (params.contains("external_code") && !params["external_code"].is_null()) {
+        if (!params["external_code"].is_string() ||
+            (params["external_code"] != "VIII-1" && params["external_code"] != "VIII-2"))
+            return jerr("invalid_external_code", "external_code must be \"VIII-1\" (UG-28, default) or "
+                                                 "\"VIII-2\" (4.4 buckling rules)");
+        ext_code = params["external_code"].get<std::string>();
+    }
+    BChart b_chart;
+    if (params.contains("factor_b_chart") && !params["factor_b_chart"].is_null()) {
+        const ojson& c = params["factor_b_chart"];
+        auto bad = [] {
+            return jerr("invalid_factor_b_chart",
+                        "factor_b_chart must be at least two [A, B_mpa] points read from the II-D Subpart 3 "
+                        "external-pressure chart for the material at the design temperature, A strictly "
+                        "increasing, A and B > 0");
+        };
+        if (!c.is_array() || c.size() < 2) return bad();
+        for (const ojson& pt : c) {
+            if (!pt.is_array() || pt.size() != 2 || !pt[0].is_number() || !pt[1].is_number()) return bad();
+            const double a = pt[0].get<double>(), b = pt[1].get<double>();
+            if (!(a > 0) || !(b > 0) || !std::isfinite(a) || !std::isfinite(b)) return bad();
+            if (!b_chart.empty() && !(a > b_chart.back().first)) return bad();
+            b_chart.emplace_back(a, b);
+        }
+        if (ext_code != "VIII-1")
+            return jerr("invalid_factor_b_chart", "factor_b_chart is a UG-28 input; drop it or use "
+                                                  "external_code \"VIII-1\"");
+    }
     ojson nozzles_in = ojson::array();
     if (params.contains("nozzles") && !params["nozzles"].is_null()) {
         if (!params["nozzles"].is_array()) return jerr("invalid_nozzle", "nozzles must be a list of nozzle objects");
@@ -712,7 +831,7 @@ ojson vessel_size(const ojson& params) {
                                                " mm, beyond the 150 mm plate series; reduce diameter or pressure");
     }
 
-    // ── external pressure / vacuum: VIII-2 4.4 buckling ──
+    // ── external pressure / vacuum: VIII-1 UG-28/UG-33 (default) or VIII-2 4.4 ──
     ojson external = nullptr;
     if (p_ext_kpa > 0) {
         double sy = sy_in, ey = ey_in;
@@ -743,10 +862,23 @@ ojson vessel_size(const ojson& params) {
                 if (pl > t + 1e-9) return pl;
             return -1.0;
         };
+        const bool div1 = ext_code == "VIII-1";
+        auto needs_chart = [&](const Ug28& u, const char* part, double tn) {
+            return jerr("external_pressure_needs_factor_b_chart",
+                        std::string("UG-28 for the ") + part + " at " + fmt_f(tn, 0) + " mm: factor A = " +
+                            fmt_f(u.a, 6) + " puts A·E above 0.55·Sy, off the material chart's straight line. "
+                            "Pass factor_b_chart, the [A, B MPa] points of the II-D Subpart 3 chart for this "
+                            "material at the design temperature, or use external_code \"VIII-2\"");
+        };
         const double t_shell_int = t_shell_nom;
         auto shell_b = [&](double tn) { return cylinder_external(di + 2.0 * tn, tn - ca, l_ext, sy, ey); };
+        auto shell_u = [&](double tn) {
+            return ug28_cylinder(di + 2.0 * tn, tn - ca, l_ext, ey, sy, s, b_chart);
+        };
         Buckling bs = shell_b(t_shell_nom);
-        while (bs.pa < pe) {
+        Ug28 us = shell_u(t_shell_nom);
+        while (div1 ? us.pa < pe : bs.pa < pe) {
+            if (div1 && us.needs_chart) return needs_chart(us, "shell", t_shell_nom);
             const double nx = next_plate(t_shell_nom);
             if (nx < 0) {
                 return jerr("plate_beyond_series",
@@ -756,13 +888,20 @@ ojson vessel_size(const ojson& params) {
             }
             t_shell_nom = nx;
             bs = shell_b(t_shell_nom);
+            us = shell_u(t_shell_nom);
         }
+        if (div1 && us.needs_chart) return needs_chart(us, "shell", t_shell_nom);
         // UG-33(a)(1): the head must also hold 1.67·Pe as internal pressure (E = 1).
         const double t_head_ug33 = head_t(head, 1.67 * pe, d_corr, s) + ca;
         const double t_head_int = t_head_nom;
         auto head_b = [&](double tn) { return sphere_external(head_equiv_ro(head, di, tn), tn - ca, sy, ey); };
+        auto head_u = [&](double tn) {
+            return ug28_sphere(head_equiv_ro(head, di, tn), tn - ca, ey, sy, b_chart);
+        };
         Buckling bh = head_b(t_head_nom);
-        while (bh.pa < pe || t_head_nom < t_head_ug33 - 1e-9) {
+        Ug28 uh = head_u(t_head_nom);
+        while ((div1 ? uh.pa < pe : bh.pa < pe) || t_head_nom < t_head_ug33 - 1e-9) {
+            if (div1 && uh.needs_chart) return needs_chart(uh, "heads", t_head_nom);
             const double nx = next_plate(t_head_nom);
             if (nx < 0) {
                 return jerr("plate_beyond_series", "no head plate up to 150 mm carries " + fmt_f(p_ext_kpa, 1) +
@@ -770,16 +909,19 @@ ojson vessel_size(const ojson& params) {
             }
             t_head_nom = nx;
             bh = head_b(t_head_nom);
+            uh = head_u(t_head_nom);
         }
-        if ((di + 2.0 * t_shell_nom) / (t_shell_nom - ca) > 2000.0) {
+        if (div1 && uh.needs_chart) return needs_chart(uh, "heads", t_head_nom);
+        if (!div1 && (di + 2.0 * t_shell_nom) / (t_shell_nom - ca) > 2000.0) {
             warnings.push_back("shell Do/t > 2000 is outside the VIII-2 4.4.5 buckling rules");
         }
         external = ojson::object();
         external["pressure_kpa"] = p_ext_kpa;
-        external["code"] = "ASME VIII-2 4.4 (Division 2 design margins)";
-        external["note"] =
-            "VIII-1 UG-28 (Fig. G / CS-2 charts) is not implemented. Its margin in the elastic range is about 3 "
-            "against 2.0 here, so a VIII-1 stamp needs UG-28, or Code Case 2286 where the edition in force accepts it";
+        external["code"] = div1 ? "ASME VIII-1 UG-28 / UG-33" : "ASME VIII-2 4.4 (Division 2 design margins)";
+        if (div1)
+            external["note"] = "Factor A is the closed-form elastic buckling strain behind Fig. G "
+                               "(Windenburg-Trilling for short shells, 1.1/(Do/t)^2 for long ones); "
+                               "check it against Fig. G of the edition in force before stamping";
         external["unsupported_length_mm"] = pyround(l_ext, 2);
         external["unsupported_length_basis"] = has_num(params, "stiffener_spacing_mm")
                                                    ? "stiffener_spacing_mm"
@@ -787,22 +929,29 @@ ojson vessel_size(const ojson& params) {
         external["yield_mpa"] = pyround(sy, 2);
         external["elastic_modulus_mpa"] = pyround(ey, 0);
         external["material_basis"] = sy_source;
-        ojson es = buckling_json(bs, true);
+        ojson es = div1 ? ug28_json(us) : buckling_json(bs, true);
+        if (div1) es["division_2_4_4_allowable_kpa"] = pyround(bs.pa * 1000.0, 2);
         es["t_nominal_mm"] = t_shell_nom;
         es["t_internal_mm"] = t_shell_int;
         es["governed_by_external"] = t_shell_nom > t_shell_int;
-        es["formula"] = "4.4.5.1 Fhe = 1.6·Ch·Ey·t/Do, Pa = 2·Fha·t/Do";
+        es["formula"] = div1 ? ((di + 2.0 * t_shell_nom) / (t_shell_nom - ca) >= 10.0
+                                    ? "UG-28(c)(1) Pa = 4B/(3·Do/t)"
+                                    : "UG-28(c)(2) Pa = min((2.167/(Do/t) - 0.0833)·B, 2S/(Do/t)·(1 - 1/(Do/t)))")
+                             : "4.4.5.1 Fhe = 1.6·Ch·Ey·t/Do, Pa = 2·Fha·t/Do";
         external["shell"] = es;
-        ojson eh = buckling_json(bh, false);
+        ojson eh = div1 ? ug28_json(uh) : buckling_json(bh, false);
+        if (div1) eh["division_2_4_4_allowable_kpa"] = pyround(bh.pa * 1000.0, 2);
         eh["t_nominal_mm"] = t_head_nom;
         eh["t_internal_mm"] = t_head_int;
         eh["t_ug33_a1_mm"] = pyround(t_head_ug33, 3);
         eh["equivalent_sphere_outside_radius_mm"] = pyround(head_equiv_ro(head, di, t_head_nom), 2);
         eh["governed_by_external"] = t_head_nom > t_head_int;
-        eh["formula"] = "4.4.7.1 Fhe = 0.075·Ey·t/Ro, Pa = 2·Fha·t/Ro";
+        eh["formula"] = div1 ? "UG-28(d) / UG-33: A = 0.125/(Ro/t), Pa = B/(Ro/t)"
+                             : "4.4.7.1 Fhe = 0.075·Ey·t/Ro, Pa = 2·Fha·t/Ro";
         external["heads"] = eh;
-        external["mawp_external_kpa"] = pyround(std::min(bs.pa, bh.pa) * 1000.0, 2);
-        external["governing"] = bs.pa <= bh.pa ? "shell" : "heads";
+        const double pa_s = div1 ? us.pa : bs.pa, pa_h = div1 ? uh.pa : bh.pa;
+        external["mawp_external_kpa"] = pyround(std::min(pa_s, pa_h) * 1000.0, 2);
+        external["governing"] = pa_s <= pa_h ? "shell" : "heads";
     }
 
     const double t_shell_av = t_shell_nom - ca;

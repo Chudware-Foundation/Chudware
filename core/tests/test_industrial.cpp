@@ -209,7 +209,9 @@ ojson vacuum_vessel() {
 }  // namespace
 
 TEST_CASE("vessel: full vacuum upsizes the shell by 4.4.5.1 (ID 1000, L = 3166.7 mm)") {
-    const ojson r = vessel_size(vacuum_vessel());
+    ojson p = vacuum_vessel();
+    p["external_code"] = "VIII-2";
+    const ojson r = vessel_size(p);
     REQUIRE(r["ok"] == true);
     const ojson& ex = r["external"];
     // L = tan-tan + 1/3 of each 250 mm head depth.
@@ -239,6 +241,7 @@ TEST_CASE("vessel: full vacuum upsizes the shell by 4.4.5.1 (ID 1000, L = 3166.7
 
 TEST_CASE("vessel: stiffening rings shorten L; hot vacuum needs material data") {
     ojson p = vacuum_vessel();
+    p["external_code"] = "VIII-2";
     p["stiffener_spacing_mm"] = 1000.0;
     ojson r = vessel_size(p);
     REQUIRE(r["ok"] == true);
@@ -261,6 +264,62 @@ TEST_CASE("vessel: stiffening rings shorten L; hot vacuum needs material data") 
     CHECK(vessel_size(p)["ok"] == true);
     p.erase("external_pressure_kpa");
     CHECK(vessel_size(p)["reason"] == "invalid_design_pressure");
+}
+
+// ── UG-28 (the default external-pressure method) ─────────────────────────────
+
+TEST_CASE("vessel: UG-28 full vacuum needs 6 mm where VIII-2 4.4 takes 5 mm") {
+    const ojson r = vessel_size(vacuum_vessel());
+    REQUIRE(r["ok"] == true);
+    const ojson& ex = r["external"];
+    CHECK(ex["code"] == "ASME VIII-1 UG-28 / UG-33");
+    // Do/t = 1012/6, L/Do = 3166.7/1012: the short-shell strain governs,
+    // A = 1.30(t/Do)^1.5 / (L/Do - 0.45(t/Do)^0.5) = 1.918e-4; B = A·E/2;
+    // Pa = 4B/(3·Do/t) = 152.6 kPa. 5 mm gives only 96.9 kPa < 101.3.
+    CHECK(r["shell"]["t_nominal_mm"].get<double>() == 6.0);
+    CHECK(ex["shell"]["factor_a"].get<double>() == doctest::Approx(1.918e-4).epsilon(1e-3));
+    CHECK(ex["shell"]["allowable_kpa"].get<double>() == doctest::Approx(152.61).epsilon(1e-4));
+    CHECK(ex["shell"]["division_2_4_4_allowable_kpa"].get<double>() > 152.61);
+    // 2:1 head as a sphere of Ro = 0.9·Do: A = 0.125/(Ro/t), Pa = B/(Ro/t) = 138.2 kPa.
+    CHECK(r["heads"]["t_nominal_mm"].get<double>() == 3.0);
+    CHECK(ex["heads"]["factor_a"].get<double>() == doctest::Approx(4.142e-4).epsilon(1e-3));
+    CHECK(ex["heads"]["allowable_kpa"].get<double>() == doctest::Approx(138.15).epsilon(1e-4));
+    CHECK(ex["governing"] == "heads");
+
+    ojson p = vacuum_vessel();
+    p["stiffener_spacing_mm"] = 1000.0;  // 3 mm: 87.4 kPa; 4 mm: 179.6 kPa
+    const ojson rs = vessel_size(p);
+    REQUIRE(rs["ok"] == true);
+    CHECK(rs["shell"]["t_nominal_mm"].get<double>() == 4.0);
+    CHECK(rs["external"]["shell"]["allowable_kpa"].get<double>() == doctest::Approx(179.60).epsilon(1e-4));
+}
+
+TEST_CASE("vessel: UG-28 off the chart's straight line needs factor_b_chart") {
+    ojson p = vacuum_vessel();  // a short stub: A·E far above 0.55·Sy
+    p["inner_diameter_mm"] = 200.0;
+    p["tan_tan_length_mm"] = 100.0;
+    CHECK(vessel_size(p)["reason"] == "external_pressure_needs_factor_b_chart");
+    p["factor_b_chart"] = ojson::array({ojson::array({1e-4, 10.0}), ojson::array({1e-3, 80.0}),
+                                        ojson::array({1e-2, 120.0})});
+    const ojson r = vessel_size(p);
+    REQUIRE(r["ok"] == true);
+    const ojson& ex = r["external"];
+    // A = 3.853e-3 between the 1e-3 and 1e-2 points: B = 80·1.5^(log(3.853)/log 10) = 101.45.
+    CHECK(ex["shell"]["factor_a"].get<double>() == doctest::Approx(3.8531e-3).epsilon(1e-4));
+    CHECK(ex["shell"]["factor_b_mpa"].get<double>() == doctest::Approx(101.449).epsilon(1e-4));
+    CHECK(ex["shell"]["allowable_kpa"].get<double>() == doctest::Approx(1969.88).epsilon(1e-4));
+    CHECK(ex["shell"]["factor_b_source"] == "factor_b_chart");
+    CHECK(ex["heads"]["factor_b_mpa"].get<double>() == doctest::Approx(90.565).epsilon(1e-4));
+    CHECK(ex["heads"]["allowable_kpa"].get<double>() == doctest::Approx(1465.45).epsilon(1e-4));
+
+    p["factor_b_chart"] = ojson::array({ojson::array({1e-3, 80.0}), ojson::array({1e-4, 10.0})});
+    CHECK(vessel_size(p)["reason"] == "invalid_factor_b_chart");
+    p["factor_b_chart"] = ojson::array({ojson::array({1e-4, 10.0}), ojson::array({1e-3, 80.0})});
+    p["external_code"] = "VIII-2";
+    CHECK(vessel_size(p)["reason"] == "invalid_factor_b_chart");
+    p.erase("factor_b_chart");
+    p["external_code"] = "VIII-3";
+    CHECK(vessel_size(p)["reason"] == "invalid_external_code");
 }
 
 // ── nozzles (UG-37 / UG-45) ──────────────────────────────────────────────────

@@ -136,7 +136,10 @@ How to run it:
   `t_nominal_mm` for shell and heads, `mawp_kpa`, `hydrotest_kpa`, and masses. Then model
   it with a revolve at those thicknesses, add nozzles, and route to the nozzle faces.
   Vacuum or external pressure: pass `external_pressure_kpa` (full vacuum 101.3) and,
-  with stiffening rings, `stiffener_spacing_mm`. Pass every nozzle as `nozzles=[...]`
+  with stiffening rings, `stiffener_spacing_mm`; that runs UG-28 (`external_code="VIII-2"`
+  for the Division 2 rules). If it refuses with `external_pressure_needs_factor_b_chart`, pass
+  `factor_b_chart` read from the II-D Subpart 3 chart for the material, or ask for it; never
+  make up chart points. Pass every nozzle as `nozzles=[...]`
   and fix each one that is not `ok` (pad from `suggested_pad`, or a heavier neck).
 - **Vessel by FEA:** for junctions the rules do not cover (nozzle loads, supports,
   unusual heads), solve a symmetric slice with `run_fea_static` (symmetry fixtures

@@ -1542,6 +1542,8 @@ def register_piping_tools(mcp) -> None:
                     fill_fraction: float = 0.8,
                     orientation: str = "vertical",
                     external_pressure_kpa: float = 0.0,
+                    external_code: str = "VIII-1",
+                    factor_b_chart: Optional[Union[str, list]] = None,
                     stiffener_spacing_mm: Optional[float] = None,
                     yield_mpa: Optional[float] = None,
                     elastic_modulus_mpa: Optional[float] = None,
@@ -1560,9 +1562,13 @@ def register_piping_tools(mcp) -> None:
         kPa gauge. With ``doc_id`` the sizing is saved as a ``vessel`` study (``name``).
 
         Vacuum / external pressure: ``external_pressure_kpa`` (full vacuum 101.3) upsizes
-        shell and heads by the ASME VIII-2 4.4 buckling rules (shell between lines of
-        support ``stiffener_spacing_mm``, default tan-tan + 1/3 of each head depth; heads
-        as equivalent spheres, plus UG-33(a)(1)). Room-temperature yield/modulus are
+        shell and heads by VIII-1 UG-28 / UG-33 (``external_code='VIII-1'``, default) or the
+        VIII-2 4.4 buckling rules (``'VIII-2'``). The shell spans ``stiffener_spacing_mm``
+        between lines of support (default tan-tan + 1/3 of each head depth); heads are
+        equivalent spheres, plus UG-33(a)(1). UG-28 factor A is computed; factor B is the
+        chart's straight line B = A·E/2 while A·E ≤ 0.55·Sy. Past that, pass
+        ``factor_b_chart=[[A, B_mpa], ...]`` read from the II-D Subpart 3 chart for the
+        material and temperature (refused otherwise). Room-temperature yield/modulus are
         built in up to 40 °C; hotter, pass ``yield_mpa`` and ``elastic_modulus_mpa``.
         ``design_pressure_kpa`` may be 0 for vacuum-only service.
 
@@ -1581,6 +1587,12 @@ def register_piping_tools(mcp) -> None:
             except ValueError:
                 return _dumps({"ok": False, "reason": "invalid_nozzle",
                                "hint": "nozzles must be a JSON list of nozzle objects"})
+        if isinstance(factor_b_chart, str):
+            try:
+                factor_b_chart = json.loads(factor_b_chart)
+            except ValueError:
+                return _dumps({"ok": False, "reason": "invalid_factor_b_chart",
+                               "hint": "factor_b_chart must be a JSON list of [A, B_mpa] points"})
         params = _drop_none({
             "inner_diameter_mm": inner_diameter_mm, "tan_tan_length_mm": tan_tan_length_mm,
             "volume_m3": volume_m3, "design_pressure_kpa": design_pressure_kpa,
@@ -1590,6 +1602,8 @@ def register_piping_tools(mcp) -> None:
             "fluid_density_kgm3": fluid_density_kgm3, "fill_fraction": fill_fraction,
             "orientation": orientation,
             "external_pressure_kpa": external_pressure_kpa or None,
+            "external_code": external_code or None,
+            "factor_b_chart": factor_b_chart or None,
             "stiffener_spacing_mm": stiffener_spacing_mm, "yield_mpa": yield_mpa,
             "elastic_modulus_mpa": elastic_modulus_mpa, "nozzles": nozzles or None})
         res = _rpc("vessel_size", params)
