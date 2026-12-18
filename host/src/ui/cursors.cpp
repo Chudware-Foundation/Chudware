@@ -51,6 +51,12 @@ static GLFWcursor* forKind(CursorKind k) {
 
 void applyCursorRequest(AppState& st, GLFWwindow* win) {
     ImGuiIO& io = ImGui::GetIO();
+    if (chrome::ownsPointer()) {
+        // The OS is showing its own pointer (window edge, native drag): hold the current
+        // state and settle it once the pointer is back over the client area.
+        st.cursorRequest = CursorKind::Default;
+        return;
+    }
     if (st.cursorRequest != CursorKind::Default) {
         // Take over: stop ImGui from setting the cursor this frame, set our GLFW cursor directly.
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
