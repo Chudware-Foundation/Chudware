@@ -287,6 +287,7 @@
       "test_clipboard_image",
       "test_command_capability",
       "test_property_manager",
+      "test_restored_layout",
       "test_spell_check",
       "test_text_wrap",
       "test_win_chrome"

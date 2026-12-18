@@ -1308,6 +1308,21 @@ add_test(NAME test_agent_text
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 # --- end agent-authored text sanitizers ---
 
+# --- layout survives minimizing on Windows (real ImGui context, no window, no GL) ---
+add_executable(test_restored_layout
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  tests/test_restored_layout.cpp)
+target_include_directories(test_restored_layout PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${imgui_SOURCE_DIR})
+set_target_properties(test_restored_layout PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_restored_layout COMMAND test_restored_layout)
+# --- end minimize layout ---
+
 # --- composer prelude usage-ring selection (GL-free, header-only rule) ---
 # Guards the reported "cluttered" prelude row: a windowless lifetime "Total quota" ring used to
 # ride between the rolling window ring and the context gauge purely because it came first in
