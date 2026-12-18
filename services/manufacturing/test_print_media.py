@@ -447,9 +447,14 @@ def test_firmware_or_uninspectable_payload_never_reaches_media(drive, tmp_path, 
     assert _tree(drive) == snapshot
 
 
+# Windows drops trailing dots and spaces when it creates a file, so those names cannot exist.
+_trailing = pytest.mark.skipif(os.name == "nt", reason="Windows cannot create this file name")
+
+
 @pytest.mark.parametrize("name", [
     "firmware.bin", "UPDATE.BIN", "board.hex", "board.uf2",
-    "UPDATE.BIN.", "UPDATE.BIN   ", "UPDATE.BIN . .", "board.HEX. ",
+    *(pytest.param(name, marks=_trailing)
+      for name in ("UPDATE.BIN.", "UPDATE.BIN   ", "UPDATE.BIN . .", "board.HEX. ")),
 ])
 def test_existing_root_firmware_is_flagged_and_blocks_publication_without_mutation(
         drive, tmp_path, name):

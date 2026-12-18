@@ -199,7 +199,7 @@ def test_plm_item_add_file_as_project_root_teaches_complete_call(tmp_path, tools
     assert res["ok"] is False
     assert res["reason"] == "invalid_project"
     assert (
-        f'plm_item_add(path="{tmp_path}", file_path="spec.md")'
+        f'plm_item_add(path={json.dumps(str(tmp_path))}, file_path="spec.md")'
         in res["hint"]
     )
     assert "path is the PROJECT ROOT" in res["hint"]
@@ -213,7 +213,7 @@ def test_plm_item_add_empty_target_teaches_both_modes_and_example(tmp_path, tool
     assert "file_path" in res["hint"]
     assert "folder_path" in res["hint"]
     assert (
-        f'plm_item_add(path="{tmp_path}", file_path="documents/spec.md")'
+        f'plm_item_add(path={json.dumps(str(tmp_path))}, file_path="documents/spec.md")'
         in res["hint"]
     )
 
@@ -515,11 +515,12 @@ def test_plm_lock_unlock_via_tool_confirms_scope(tmp_path, tools):
 
 
 def test_remote_identity_and_force_parameters_reach_mcp_backend(
-    tools, monkeypatch
+    tools, monkeypatch, tmp_path
 ):
     from services.plm import remote
 
     seen = {}
+    project = str(tmp_path)  # absolute on every platform; project is not on Windows
 
     def fake_add(project_dir, name, **kwargs):
         seen["add"] = (project_dir, name, kwargs)
@@ -537,7 +538,7 @@ def test_remote_identity_and_force_parameters_reach_mcp_backend(
     monkeypatch.setattr(remote, "plm_lock", fake_lock)
 
     added = _j(tools["plm_add_remote"](
-        "/project",
+        project,
         "https",
         "team",
         "https://example.invalid/team",
@@ -545,7 +546,7 @@ def test_remote_identity_and_force_parameters_reach_mcp_backend(
     ))
     assert added["ok"]
     assert seen["add"] == (
-        "/project",
+        project,
         "team",
         {
             "path": "https://example.invalid/team",
@@ -556,12 +557,12 @@ def test_remote_identity_and_force_parameters_reach_mcp_backend(
     )
 
     locked = _j(tools["plm_lock"](
-        "/project", "i123", "r123", True
+        project, "i123", "r123", True
     ))
     assert locked["ok"]
     assert locked["overrode"]["user_id"] == "alice"
     assert seen["lock"] == (
-        "/project",
+        project,
         "i123",
         {"remote": "r123", "force": True},
     )

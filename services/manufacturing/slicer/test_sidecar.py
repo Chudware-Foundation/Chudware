@@ -58,6 +58,7 @@ def test_missing_binary_is_typed_refusal_naming_environment_variable(tmp_path: P
     assert SLICER_ENV_VAR in result.message
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX executable/pipe process-group fixture")
 def test_identical_requests_have_identical_artifact_hash_and_provenance(tmp_path: Path) -> None:
     request = _request(tmp_path)
     first = invoke_sidecar(request, tmp_path / "work", binary=FAKE_SLICER)
@@ -85,6 +86,7 @@ def test_identical_requests_have_identical_artifact_hash_and_provenance(tmp_path
     assert (work_dir / "result.json").is_file()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX executable/pipe process-group fixture")
 def test_malformed_sidecar_output_is_a_refusal(tmp_path: Path) -> None:
     script = tmp_path / "malformed.py"
     script.write_text(
@@ -169,6 +171,7 @@ def test_model_traversal_and_oversize_are_named_refusals(tmp_path: Path) -> None
     assert oversized_result.code == "model_input_too_large"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX executable/pipe process-group fixture")
 def test_environment_is_scrubbed_and_refusal_does_not_leak_secret_or_path(tmp_path: Path) -> None:
     script = tmp_path / "env-check.py"
     script.write_text(
@@ -190,6 +193,7 @@ def test_environment_is_scrubbed_and_refusal_does_not_leak_secret_or_path(tmp_pa
     assert str(tmp_path) not in result.message
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX executable/pipe process-group fixture")
 def test_stdout_ceiling_is_terminal_and_named(tmp_path: Path) -> None:
     script = tmp_path / "noisy.py"
     script.write_text(
@@ -207,6 +211,7 @@ def test_stdout_ceiling_is_terminal_and_named(tmp_path: Path) -> None:
     assert result.code == "slicer_output_limit"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX executable/pipe process-group fixture")
 def test_timeout_kills_the_entire_process_group_without_orphan(tmp_path: Path) -> None:
     script = tmp_path / "hang.py"
     script.write_text(
