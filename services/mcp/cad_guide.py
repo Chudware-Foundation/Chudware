@@ -561,8 +561,10 @@ Load cad_skill(name="simulate") before mechanism work. simulate_motion drives on
 synchronized angle/distance mates and re-solves the graph at each computed sample. It returns
 body world poses plus per-frame overlap/clearance findings, not continuous-path proof.
 Long trajectories may return trajectory_digest instead of trajectory; its frame rows
-summarize every sample, with worst frames and per-component motion. Use detail="full"
-when all frame poses are needed; steps are capped at 200 and overlarge replies are refused.
+summarize every sample and list every colliding frame's pairs (hits: component ids a/b with
+overlap_mm3, or distance_mm for a clearance hit; names in component_names), with worst
+frames and per-component motion. Use detail="full" when all frame poses are needed; steps
+are capped at 200 and overlarge replies are refused.
 
 EVIDENCE / COST FIRST
   * Guard ok:false before indexing trajectory: refusals/timeouts need not contain it. Never
@@ -618,8 +620,19 @@ HOW TO USE
      Counts/geometry_failures may be absent on unchecked frames. Reused pair results
      (reused=true) at unchanged relative poses count toward pairs_checked, not missing work.
      Known hits survive incomplete checks. The loop playback copy is not another check.
-     interference.first_collision_step / first_collision_value and detail describe ONLY
-     the first colliding sample. Live poses/mates/history never change: it solves a snapshot.
+     interference.first_collision_step / first_collision_values ({mate_id: value}) and
+     detail describe ONLY the first colliding sample. With several drivers read
+     driver_values and first_collision_values: frame.value, mate_id and
+     first_collision_value name only a single driver and are omitted then. The top-level
+     pose_check is {ok, failed_frames}; each frame keeps its own pose_check. tolerance is per frame, 1e-9 x max(1, L/100 mm)
+     (capped at 1e-6) for the largest coordinate L the solve touches, so it moves as parts
+     move; converged means every mate residual <= that frame's tolerance.
+     Live poses/mates/history never change: it solves a snapshot.
+     ANGLE SIGN: an angle mate's value is b's rotation relative to a about the hinge axis,
+     right-hand rule (thumb along the axis, b turns the way the fingers curl). The axis is
+     value.axis as authored; a derived pin axis points along a's +X/+Y/+Z for a pin on that
+     local axis (generally: positive dot product with (5,2,1) in a's frame). About +Y, +30
+     swings b's +X end toward -Z. Values fold into (-180, 180].
   4. To record a Motion study in the open assembly, use persist_study=true
      (result `motion_study.view`); the default is read-only. A motion_study_error
      reports a failed save. Sweep envelope, turning-radius and film
@@ -670,6 +683,9 @@ TRUE-ASSEMBLY WORKFLOW
      the solver, never a substitute for mates on moving/fixed interfaces.
      A caller-typed relative path is selected-workspace relative, not relative
      to the assembly file or worker cwd. With no workspace, use an absolute path.
+     Several at once: asm_add_component(components=[{"path":...,"name":...,
+     "fixed":...,"at":[...],"rotate":[...],"angle":...}, ...]) inserts them in one
+     atomic call (every path checked first) and returns one row per component.
   4. asm_mate(mate_type, a, b, ...)                 constrain pairs of faces/edges:
        a/b = {"component": "k1", "query": {"of":"face","side":"top"}}
        The query is the SAME plain-word geometry query as query_geometry, resolved against
@@ -730,6 +746,12 @@ TRUE-ASSEMBLY WORKFLOW
      mate or explicit contact_faces=[{"component":"k1","sid":"F..."}, ...] (world face SIDs).
      Read clearance_status and clearance_tolerance_mm: within_tolerance is uncertain, not a
      definite pass or violation (the current uncertainty band is ±0.000001 mm).
+     clearance_mode="threshold" gives distance_lower_bound_mm (from bounding boxes) only
+     where it is positive; a pair whose boxes overlap but whose solids do not has
+     distance_status="not_measured" and no bound. Violations are in clearance_violations.
+     query_geometry on an assembly gives each match's component (+ component_name, body,
+     topo, and owner_feature in that component's own part when it is a native part), so
+     coaxial faces of different components are told apart by id, not coordinates.
      Additional checks include assembly_dof, mate_fit_check, fastener_check,
      tool_access_check, disassembly_check and bom_consistency_check. They do not
      replace interference or interface checks: inspect each result's scope,
@@ -769,7 +791,9 @@ GOTCHAS
     the pose; drive their values instead. Grounding followed by ungrounding is not a bypass.
   * residual_dof uses the same accepted constraint rank as mate classification, so an
     offset rigid lock chain does not gain fictitious freedom from model scale.
-    Mechanism dof additionally includes explicit angle drives. Neither number proves
+    Mechanism dof additionally includes explicit angle drives: every solved reply carries
+    dof = residual_dof + driven_dof (angle mates with an axis line) from the first mate on,
+    so residual_dof 0 is "fully placed with the drives held". Neither number proves
     convergence: check converged, residual/tolerance and unresolved mate reasons separately.
   * converged is the mate solve alone. A component that failed to rebuild sets
     complete=false (reason component_rebuild_failed, source_problems names it) and its
@@ -3773,6 +3797,8 @@ def cad_guide_text(topic: str = "") -> str:
             "     ok (the check completed), clear (the verdict: no interference),\n"
             "     interferences[{a,b,volume,overlap_volume_mm3,overlap_bbox}],\n"
             "     clearances[{a,b,distance}], contacts, parts[{name,bbox,volume}].\n"
+            "     clearance_mode='threshold' rows carry distance_lower_bound_mm only when\n"
+            "     the bound is positive; otherwise distance_status='not_measured'.\n"
             "     A pair with method=fallback_fuzzy_* has approximate=true and reports\n"
             "     fuzzy_tolerance_mm: its overlap classification/volume are approximate.\n"
             "     fallback_extrema_disjoint marks positive-distance evidence for a\n"

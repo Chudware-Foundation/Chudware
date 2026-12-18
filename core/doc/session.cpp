@@ -16766,14 +16766,55 @@ json doc_query(const std::string& doc_id, const json& query) {
         if (query["fastener_geometry"].get<bool>())
             chudware::doc::add_fastener_geometry(shape, qp);
     }
-    // Assembly queries with an explicit body_id use the same per-body topology
-    // numbering as the geometry evidence above.
-    if (s.is_assembly() && body_id >= 1) {
+    // Assembly matches carry the same per-body topology numbering as the geometry evidence
+    // above, plus the component that owns the element and, for a native part, the feature
+    // of that component's own part: coaxial bores of different components at one spot are
+    // told apart without comparing coordinates.
+    if (s.is_assembly() && qp.selectors.is_array() && s.asm_result) {
+        const std::vector<AsmBodyOut>& bodies = s.asm_result->bodies;
+        std::vector<std::pair<int, int>> sizes;  // (faces, edges) per placed body
+        int total_faces = 0, total_edges = 0;
+        for (const AsmBodyOut& body : bodies) {
+            TopTools_IndexedMapOfShape fm, em;
+            TopExp::MapShapes(body.shape_local, TopAbs_FACE, fm);
+            TopExp::MapShapes(body.shape_local, TopAbs_EDGE, em);
+            sizes.emplace_back(fm.Extent(), em.Extent());
+            total_faces += fm.Extent();
+            total_edges += em.Extent();
+        }
+        // The whole-document numbering is the bodies' numbering laid end to end unless
+        // two bodies share placed topology; then no join is claimed.
+        TopTools_IndexedMapOfShape whole_faces, whole_edges;
+        if (body_id < 1) {
+            TopExp::MapShapes(shape, TopAbs_FACE, whole_faces);
+            TopExp::MapShapes(shape, TopAbs_EDGE, whole_edges);
+        }
+        const bool joinable = sizes.size() == bodies.size() &&
+            (body_id >= 1 ? body_id <= static_cast<int>(bodies.size())
+                          : whole_faces.Extent() == total_faces &&
+                            whole_edges.Extent() == total_edges);
+        const std::string base_dir = component_source_base(s);
         for (json& m : qp.selectors) {
-            if (m.contains("hint_index") && m["hint_index"].is_number_integer()) {
-                m["body"] = body_id;
-                m["topo"] = m["hint_index"].get<int>() + 1;
-            }
+            if (!joinable || !m.is_object() || !m.contains("hint_index") ||
+                !m["hint_index"].is_number_integer())
+                continue;
+            const std::string kind = m.value("kind", std::string());
+            if (kind != "face" && kind != "edge") continue;
+            int h = m["hint_index"].get<int>();
+            std::size_t b = body_id >= 1 ? static_cast<std::size_t>(body_id - 1) : 0;
+            if (body_id < 1)
+                for (; b < sizes.size(); ++b) {
+                    const int n = kind == "face" ? sizes[b].first : sizes[b].second;
+                    if (h < n) break;
+                    h -= n;
+                }
+            if (b >= bodies.size() || h < 0) continue;
+            m["body"] = static_cast<int>(b) + 1;
+            m["topo"] = h + 1;
+            m["component"] = bodies[b].component_id;
+            m["component_name"] = bodies[b].name;
+            const std::string owner = component_pick_owner(s.doc, base_dir, bodies[b], kind, h + 1);
+            if (!owner.empty()) m["owner_feature"] = owner;
         }
     }
     // Stamp both join keys on every face/edge match so a caller joins exactly on a multi-body
@@ -21139,8 +21180,14 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 // An overlapping AABB reaches here only after a completed Common
                 // proved no interfering volume. With no clearance/contact request,
                 // that classification is complete even for nearly touching faces.
-                pair["distance_lower_bound_mm"] = gap_lb;
-                pair["distance_status"] = "lower_bound";
+                // Overlapping boxes bound the gap by 0 mm, which says nothing: name the
+                // pair as overlap-free with its gap not measured rather than "0 mm".
+                if (gap_lb > 0.0) {
+                    pair["distance_lower_bound_mm"] = gap_lb;
+                    pair["distance_status"] = "lower_bound";
+                } else {
+                    pair["distance_status"] = "not_measured";
+                }
                 if (min_clearance_mm > 0.0) {
                     pair["clearance_tolerance_mm"] = kClearanceTol;
                     pair["clearance_status"] = "above";
@@ -21238,9 +21285,24 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                       (*biggest)["volume"].get<double>());
         summary = buf;
     } else if (classify_threshold) {
-        summary = n < 2 ? "No body pairs to check (1 body)." :
-                         "No volumetric interference; requested clearance classified "
-                         "(see warnings). Exact minimum gaps not computed for every pair.";
+        if (n < 2) {
+            summary = "No body pairs to check (1 body).";
+        } else {
+            // Name the outcome here: the report has no separate warnings list to point to.
+            std::size_t below = 0, band = 0;
+            for (const json* rows : {&clearances, &contacts})
+                for (const json& pair : *rows) {
+                    const std::string status = pair.value("clearance_status", std::string());
+                    below += status == "below";
+                    band += status == "within_tolerance";
+                }
+            summary = "No volumetric interference.";
+            if (min_clearance_mm > 0.0)
+                summary += " " + std::to_string(below) + " pair(s) below the minimum clearance, " +
+                           std::to_string(band) + " within its tolerance band "
+                           "(clearance_status on each clearance/contact).";
+            summary += " Exact minimum gaps not computed for every pair.";
+        }
     } else if (!clearances.empty()) {
         const auto tightest = std::min_element(clearances.begin(), clearances.end(),
             [](const json& a, const json& b) {

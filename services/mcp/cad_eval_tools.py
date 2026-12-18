@@ -1235,6 +1235,10 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         Shared SIDs are reported in ambiguous_sids; never assume a SID uniquely identifies
         geometry when it is listed there.
 
+        On an ASSEMBLY each match also names its `component` (id, plus component_name,
+        body and topo) and, when the component is a native .step+ part, the owner_feature
+        inside that component's own part — not a feature of the assembly.
+
         Returns each matching face/edge with its shape (surf), side, signed outward normal,
         centroid, size and revision-scoped sid (round faces add radius, concavity and axis_point — a point
         ON the cylinder/cone axis; torus faces such as sweep bends instead add major_radius,
@@ -2336,8 +2340,12 @@ def register_cad_eval_tools(mcp: FastMCP) -> None:
         coarse fillet tolerance (e.g. a 0.01 mm step) make OCCT merge them.
         Additional fallback attempts share a 10 s cooperative OCCT budget per pair;
         exhaustion leaves that pair incomplete rather than reporting a clear result.
-        A threshold clearance has distance_status="lower_bound" and distance_lower_bound_mm,
-        or distance_status="exact" and distance; contacts carry exact distance.
+        A threshold clearance has distance_status="lower_bound" and a positive
+        distance_lower_bound_mm (bounding-box separation), distance_status="not_measured"
+        and no distance when the boxes overlap but the solids do not (a 0 mm bound says
+        nothing; such rows sort last in the tightest-first page), or distance_status="exact"
+        and distance; contacts carry exact distance. Clearance violations are listed in
+        clearance_violations (each row's clearance_status says which).
         ok tells you if the check ran to completion. It does NOT tell you if the bodies clash.
         clear is the verdict: true when the complete check found no interference, false
         when it found interference or did not complete. A completed check that finds

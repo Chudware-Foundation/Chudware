@@ -825,12 +825,19 @@ TEST_CASE("eval_interference: threshold classifies every pair without inventing 
     CHECK(classified.at("pair_failures").empty());
     CHECK(classified.at("geometry_failures").empty());
     REQUIRE(classified.at("clearances").size() == 3);
-    for (const auto& pair : classified.at("clearances")) {
-        CHECK(pair.at("distance_status") == "lower_bound");
-        CHECK(pair.at("distance_lower_bound_mm").get<double>() >= 0);
+    for (const auto& pair : classified.at("clearances"))
         CHECK_FALSE(pair.contains("distance"));
+    // Overlapping boxes bound the close pair's gap by 0 mm, which says nothing: it is
+    // reported unmeasured, never as a "0 mm" lower bound. Far pairs keep a real bound.
+    const json& close = classified.at("clearances")[0];
+    CHECK(close.at("distance_status") == "not_measured");
+    CHECK_FALSE(close.contains("distance_lower_bound_mm"));
+    for (std::size_t k = 1; k < 3; ++k) {
+        const json& far = classified.at("clearances")[k];
+        CHECK(far.at("distance_status") == "lower_bound");
+        CHECK(far.at("distance_lower_bound_mm").get<double>() > 50.0);
     }
-    CHECK(classified.at("clearances")[0].at("distance_lower_bound_mm") == 0.0);
+    CHECK(classified.at("summary").get<std::string>().find("see warnings") == std::string::npos);
 
     // Omitted mode and explicit exact both retain all minimum distances.
     const json exact = doc_eval_interference(b.id);
