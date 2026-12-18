@@ -2208,8 +2208,11 @@ struct AppState {
     // refusals, log lines and toasts as docUndo/docRedo, but the engine rebuild and the mesh parse
     // run off the GL thread: the frame loop keeps presenting and the result is applied when it
     // arrives. Repeated requests apply in the order they were made (the RPC lane is FIFO).
-    void docUndoAsync();
-    void docRedoAsync();
+    // The sketch editor passes its session id (as for docUndo) and `then`, which runs after the
+    // step has been reported: `current` is false when the mirror no longer owns the reply.
+    using HistoryStepDone = std::function<void(const core::OpsResponse& r, bool current)>;
+    void docUndoAsync(uint64_t sketchSession = 0, HistoryStepDone then = {});
+    void docRedoAsync(uint64_t sketchSession = 0, HistoryStepDone then = {});
 };
 
 // Select one active project folder for PLM, Explorer, and the built-in agent.

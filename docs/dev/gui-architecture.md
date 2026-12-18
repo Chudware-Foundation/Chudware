@@ -272,6 +272,17 @@ checks the tree, revision and on-screen mesh after every step. `mesh_parse_wait`
 time blocked on a synchronous mesh parse and `mesh_commit` the GPU upload of a parsed mesh;
 a blocking engine call from the key handler shows up in `input`.
 
+`CHUDWARE_SHOT=sketchstall` (`host/src/ui/sketchstall_scenario.h`) does the same for sketching
+and for picking with a feature form open. On a plate with a hole grid
+(`CHUDWARE_SKETCHSTALL_HOLES` sets the side of the grid, the knob for a busy engine) it edits a
+sketch that is the last feature and one that every hole depends on: lines placed singly and
+back to back, a dragged point, Ctrl+Z / Ctrl+Y, Finish Sketch. Then it opens a fillet form,
+clicks edges while the previous preview is still rebuilding, changes the radius and cancels.
+It checks the sketch and the history against the engine after every step.
+`sketch_engine_call` is GL-thread time blocked on a sketch RPC and `pick_resolve` on resolving
+a form pick; the report in `CHUDWARE_SKETCHSTALL_OUT` gives the input-to-screen time of each
+step and how many of the form clicks reached the form.
+
 For automated tests, use the isolated suites described in
 [Running tests](../../.github/CONTRIBUTING.md#running-tests).
 

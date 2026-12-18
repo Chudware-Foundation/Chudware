@@ -267,8 +267,13 @@ public:
     // exactly like undo()/redo(), an error is the caller's to report. False means the mirror
     // left that document or already holds a newer revision of it; the reply is not ingested,
     // and an accepted one goes to the human-mutation and superseded observers instead.
-    void undoAsync(AsyncRpc& rpc, ApplyAsyncDone done) { historyAsync(rpc, false, std::move(done)); }
-    void redoAsync(AsyncRpc& rpc, ApplyAsyncDone done) { historyAsync(rpc, true, std::move(done)); }
+    // `sketchSession` as for applyOps.
+    void undoAsync(AsyncRpc& rpc, ApplyAsyncDone done, uint64_t sketchSession = 0) {
+        historyAsync(rpc, false, std::move(done), sketchSession);
+    }
+    void redoAsync(AsyncRpc& rpc, ApplyAsyncDone done, uint64_t sketchSession = 0) {
+        historyAsync(rpc, true, std::move(done), sketchSession);
+    }
 
     // Instant3D push-pull: drag a face of `body_id` (1-based PickHit body) whose picked FACE is
     // `topo_id` (1-based TopExp face index) by `distance` mm SIGNED along the face outward normal.
@@ -395,7 +400,7 @@ public:
 
 private:
     static OpsResponse parseOpsResponse(const nlohmann::json& result);
-    void historyAsync(AsyncRpc& rpc, bool redo, ApplyAsyncDone done);
+    void historyAsync(AsyncRpc& rpc, bool redo, ApplyAsyncDone done, uint64_t sketchSession);
     void storeResponseDatums(const nlohmann::json& result);
     void storeSolidPresence(const nlohmann::json& result, bool sameDocument);
     bool resyncTree(WorkerClient& w);  // called on stale_revision

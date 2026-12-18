@@ -3,6 +3,7 @@
 #include "scenarios.h"
 #include "docstall_scenario.h"
 #include "memsoak_scenario.h"
+#include "sketchstall_scenario.h"
 
 #include "gl_compat.h"
 #include "ui/feature_tree.h"
@@ -9597,6 +9598,7 @@ void uxQualityTick(AppState& st) {
         if (s.input.key(ImGuiKey_Escape)) uxNext(21244);
         return;
     case 21244: {
+        if (st.sketchMode->closing()) return;   // Finish is asynchronous; its replies close the sketch
         if (!uxCheck("sketch_escape_finishes_unedited_sketch", !st.sketchMode->active(),
                      {{"tree", st.docMirror.tree()}})) return;
         const auto built = st.docMirror.applyOps(st.worker, nlohmann::json::array({
@@ -9650,6 +9652,7 @@ void uxQualityTick(AppState& st) {
         return;
     case 21252: {
         ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+        if (st.sketchMode->sessionBusy()) return;   // the sketcher's undo is asynchronous
         if (!uxCheck("sketch_escape_undo_restores_entry_content",
                      st.sketchMode->active() &&
                      st.docMirror.featureContent(s.secondary) == s.baseline["esc_entry"],
@@ -9847,6 +9850,7 @@ void uxQualityTick(AppState& st) {
         if (clickCancel()) uxNext(2187);
         return;
     case 2187:
+        if (st.rpc.busy()) return;   // Cancel reverts a previewed edit asynchronously
         if (!uxCheck("presented_assembly_insert_cancelled", !pm()->active(),
                      {{"mirror_doc_id", st.docMirror.docId()}})) return;
         uxNext(2181); return;
@@ -23682,6 +23686,7 @@ void ScenarioRunner::tick(AppState& st) {
     thicknessShotTick(st);
     ui::memSoakTick(st);
     ui::docStallTick(st);
+    ui::sketchStallTick(st);
     modelHistoryTick(st);
     meshReferenceShotTick(st);
 
@@ -25331,6 +25336,9 @@ ScenarioRunner::FrameAction ScenarioRunner::endFrame(AppState& st, int dw, int d
     bool docStallBreak = false;
     if (ui::docStallEndFrame(st, docStallBreak))
         return docStallBreak ? FrameAction::Break : FrameAction::Continue;
+    bool sketchStallBreak = false;
+    if (ui::sketchStallEndFrame(st, sketchStallBreak))
+        return sketchStallBreak ? FrameAction::Break : FrameAction::Continue;
 
     bool modelHistoryBreak = false;
     if (modelHistoryEndFrame(st, dw, dh, screenshotPath, modelHistoryBreak))

@@ -1971,25 +1971,36 @@ core::OpsResponse docHistoryStep(AppState& st, bool redo, uint64_t sketchSession
     return r;
 }
 
-void docHistoryStepAsync(AppState& st, bool redo) {
-    if (!st.isActiveMirrorDoc()) return;
+void docHistoryStepAsync(AppState& st, bool redo, uint64_t sketchSession,
+                         AppState::HistoryStepDone then) {
+    if (!st.isActiveMirrorDoc()) {
+        if (then) then(core::OpsResponse{}, false);
+        return;
+    }
     // Counted like any other rebuild: the status bar reports it and the frame loop stays awake.
     ++st.rebuildsInFlight;
-    auto done = [&st, redo](const core::OpsResponse& r, bool current) {
+    auto done = [&st, redo, sketchSession, then = std::move(then)](const core::OpsResponse& r,
+                                                                   bool current) {
         --st.rebuildsInFlight;
         // An accepted step the mirror no longer owns was handed to the catch-up path; the user
         // is on another document by now. A failed one is still theirs to hear about.
-        if (!current && r.ok) return;
+        if (!current && r.ok) {
+            if (then) then(r, false);
+            return;
+        }
         if (r.ok && st.isActiveMirrorDoc()) {
             // A sketch or PropertyManager opened while the step was in flight keeps its mesh;
-            // the tessellation catch-up delivers this one when that edit ends.
-            if (!r.aicm_path.empty()) st.loadDocMeshAsync(r.aicm_path, false, true, false, true);
+            // the tessellation catch-up delivers this one when that edit ends. The sketch
+            // editor's own step is the mesh of the session it is showing.
+            if (!r.aicm_path.empty())
+                st.loadDocMeshAsync(r.aicm_path, false, true, false, sketchSession == 0);
             ui::refreshFeatureHighlight(st);
         }
         reportHistoryStep(st, redo, r);
+        if (then) then(r, current);
     };
-    if (redo) st.docMirror.redoAsync(st.rpc, std::move(done));
-    else st.docMirror.undoAsync(st.rpc, std::move(done));
+    if (redo) st.docMirror.redoAsync(st.rpc, std::move(done), sketchSession);
+    else st.docMirror.undoAsync(st.rpc, std::move(done), sketchSession);
 }
 }  // namespace
 
@@ -2001,8 +2012,12 @@ core::OpsResponse AppState::docRedo(uint64_t sketchSession) {
     return docHistoryStep(*this, true, sketchSession);
 }
 
-void AppState::docUndoAsync() { docHistoryStepAsync(*this, false); }
-void AppState::docRedoAsync() { docHistoryStepAsync(*this, true); }
+void AppState::docUndoAsync(uint64_t sketchSession, HistoryStepDone then) {
+    docHistoryStepAsync(*this, false, sketchSession, std::move(then));
+}
+void AppState::docRedoAsync(uint64_t sketchSession, HistoryStepDone then) {
+    docHistoryStepAsync(*this, true, sketchSession, std::move(then));
+}
 
 // Provision (force=false) or repair (force=true) the runtime on a background thread.
 void AppState::startSetup(bool force) {

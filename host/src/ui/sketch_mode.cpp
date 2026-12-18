@@ -17,6 +17,7 @@
 #include "../../../extern/mapbox/earcut.hpp"   // C56c: hole-aware region triangulation
 
 #include "../core/app_state.h"
+#include "../core/frame_stats.h"
 #include "../core/sketch_consumers.h"
 #include "../renderer.h"
 #include "../worker_client.h"
@@ -549,11 +550,13 @@ bool SketchMode::callSketch(AppState& st, const char* method, const nlohmann::js
                             nlohmann::json& result) {
     if (!st.docMirror.hasDoc() || !st.workerStarted) return false;
     if (active_ && !docId_.empty() && st.docMirror.docId() != docId_) return false;
+    if (sessionBusy()) return false;   // a finish, undo or redo is with the engine
     nlohmann::json params = extra;
     params["doc_id"] = st.docMirror.docId();
     if (active_ && sketchSessionId_ != 0) params["session_id"] = sketchSessionId_;
     params["sketch"] = fid_;
     std::string err;
+    core::framestats::Scope timing("sketch_engine_call");   // GL thread blocked on the engine
     if (!st.worker.call(method, params, result, err)) {
         st.addLog(std::string("[sketch] ") + method + " transport error: " + err);
         return false;
@@ -575,6 +578,13 @@ core::OpsResponse SketchMode::applySketchOps(AppState& st, const nlohmann::json&
         result.error_message = "The active document changed.";
         return result;
     }
+    if (sessionBusy()) {
+        // The mirror is behind the engine until that reply lands; an edit sent now would be
+        // refused as stale.
+        core::OpsResponse result;
+        result.error_message = closing_ ? "The sketch is closing." : "The sketch is still updating.";
+        return result;
+    }
     const long before = st.docMirror.revision();
     if (active_ && before != cancelRevision_)
         cancelRevision_ = -1;
@@ -591,7 +601,9 @@ core::OpsResponse SketchMode::applySketchOps(AppState& st, const nlohmann::json&
         sent = &bound;
     }
     // The session id lets the engine rebuild only up to this sketch; sketch_exit rebuilds the rest.
+    core::framestats::Scope timing("sketch_engine_call");   // GL thread blocked on the engine
     auto result = st.docMirror.applyOps(st.worker, *sent, coalesce, active_ ? sketchSessionId_ : 0);
+    timing.stop();
     if (converts) result.id_map = modelref::restoreIdMap(result.id_map, converts);
     if (active_ && cancelRevision_ >= 0) {
         const bool unchanged = !result.ok && result.rejected && result.unchanged &&
@@ -612,6 +624,47 @@ core::OpsResponse SketchMode::applySketchOps(AppState& st, const nlohmann::json&
         st.toast(ui::ToastLevel::Warn, msg);
     }
     return result;
+}
+
+// The mesh an edit returns. Inside a session the engine builds only up to the sketch, so the
+// solid is the one already on screen: its mesh is read and uploaded off the frame that made the
+// edit, and a newer edit's mesh replaces one still on its way.
+void SketchMode::loadEditMesh(AppState& st, const std::string& aicmPath) {
+    if (aicmPath.empty()) return;
+    if (active_ && sketchSessionId_ != 0) {
+        st.loadDocMeshAsync(aicmPath);
+        return;
+    }
+    std::string le;
+    st.loadDocMesh(aicmPath, le);
+}
+
+void SketchMode::callSketchAsync(AppState& st, const char* method, nlohmann::json params,
+                                 bool rebuild,
+                                 std::function<void(bool, const nlohmann::json&)> done) {
+    params["doc_id"] = docId_;
+    if (sketchSessionId_ != 0) params["session_id"] = sketchSessionId_;
+    params["sketch"] = fid_;
+    if (rebuild) ++st.rebuildsInFlight;
+    const std::weak_ptr<int> alive = alive_;
+    const int gen = sessionGen_;
+    const std::string name = method;
+    st.rpc.call(name, std::move(params),
+        [this, &st, alive, gen, name, rebuild, done = std::move(done)](const core::RpcResult& r) {
+            if (rebuild) --st.rebuildsInFlight;
+            if (alive.expired() || gen != sessionGen_) return;
+            const bool ok = r.ok && r.result.is_object() && !r.result.contains("code");
+            if (!r.ok)
+                st.addLog("[sketch] " + name + " transport error: " + r.err);
+            else if (!ok)
+                st.addLog("[sketch] " + name + " error: " +
+                          (r.result.is_object() ? r.result.value("message", std::string("?"))
+                                                : std::string("?")));
+            if (ok && active_ && r.result.contains("revision") &&
+                r.result["revision"].is_number_integer())
+                sketchRevision_ = r.result["revision"].get<long>();
+            done(ok, r.result);
+        });
 }
 
 // C50f: read-only over-define pre-flight. Wraps the sketch_probe RPC. Returns true and fills the
@@ -1142,7 +1195,7 @@ void SketchMode::commitPasteEntities(AppState& st, float offsetX, float offsetY)
     pastePlacing_ = false;
     pasteBundle_ = nlohmann::json();
     if (!r.ok) { st.toast(ui::ToastLevel::Error, "Paste: " + r.error_message); return; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     st.addLog("[sketch] pasted entities (dx=" + std::to_string(offsetX) +
               ", dy=" + std::to_string(offsetY) + ")");
@@ -1194,6 +1247,9 @@ void SketchMode::commitDrag(AppState& st) {
     ++dragGen_;
     dragPending_ = false;
     dragInFlight_ = false;
+    // An undo, redo or finish pressed mid-drag is already with the engine: the drag is not
+    // committed, and that reply repaints the sketch as the engine holds it.
+    if (sessionBusy()) return;
     nlohmann::json res;
     const long expected = sketchRevision_;
     if (expected < 0 || sketchSessionId_ == 0 ||
@@ -1213,7 +1269,7 @@ void SketchMode::commitDrag(AppState& st) {
     if (!st.docMirror.ingestTreeResponse(res)) resyncMirror(st);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
-        if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
+        loadEditMesh(st, aicm);
     }
     resolve(st);   // refresh statuses against the committed doc
 }
@@ -1231,7 +1287,7 @@ bool SketchMode::addEntity(AppState& st, const nlohmann::json& entity,
         st.toast(ui::ToastLevel::Warn, r.error_message);
         return false;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     return true;
 }
@@ -1275,7 +1331,7 @@ std::string SketchMode::emitConstructionEntity(AppState& st, const nlohmann::jso
     if (constraints.is_array() && !constraints.empty()) op["constraints"] = constraints;
     auto r = applySketchOps(st, nlohmann::json::array({op}), /*coalesce=*/true);
     if (!r.ok) { st.addLog("[sketch] construction entity failed: " + r.error_message); return {}; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     return (r.id_map.is_object() && r.id_map.contains("$0"))
          ? r.id_map["$0"].get<std::string>() : std::string();
 }
@@ -1284,7 +1340,7 @@ void SketchMode::emitConstructionConstraint(AppState& st, const nlohmann::json& 
     nlohmann::json op = {{"op", "sketch_add_constraint"}, {"sketch", fid_}, {"constraint", constraint}};
     auto r = applySketchOps(st, nlohmann::json::array({op}), /*coalesce=*/true);
     if (!r.ok) { st.addLog("[sketch] construction constraint failed: " + r.error_message); return; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
 }
 
 void SketchMode::applyRelationOps(AppState& st, const nlohmann::json& ops,
@@ -1294,7 +1350,7 @@ void SketchMode::applyRelationOps(AppState& st, const nlohmann::json& ops,
         st.toast(ui::ToastLevel::Warn, label + ": " + r.error_message);
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
 }
 
@@ -1346,7 +1402,7 @@ void SketchMode::fullyDefine(AppState& st) {
         st.toast(ui::ToastLevel::Warn, "Fully Define Sketch: " + r.error_message);
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     st.toast(dof_ == 0 ? ui::ToastLevel::Info : ui::ToastLevel::Warn,
              "Fully Define Sketch: " + std::to_string(dof_) + " DOF remaining");
@@ -1882,7 +1938,7 @@ std::string SketchMode::addProjectedDimRef(AppState& st, const nlohmann::json& r
         if (!r.ok) { st.addLog("[sketch] project ref failed: " + r.error_message); return std::string(); }
         eid = (r.id_map.is_object() && r.id_map.contains("$0"))
             ? r.id_map["$0"].get<std::string>() : std::string();
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         resolve(st);
         if (eid.empty()) return eid;
         projRefs_[srcKey] = eid;
@@ -1991,7 +2047,7 @@ std::vector<std::string> SketchMode::addQuadLoop(AppState& st, const ImVec2 corn
     const int beforeRevision = st.docMirror.revision();
     auto r = applySketchOps(st, ops);
     if (compoundBatchFailed(st, r, beforeRevision, "Rectangle")) return {};
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     std::vector<std::string> ids;
     ids.reserve(4);
@@ -2046,7 +2102,7 @@ std::vector<std::string> SketchMode::addPolyLoop(AppState& st, const std::vector
     const int beforeRevision = st.docMirror.revision();
     auto r = applySketchOps(st, ops);
     if (compoundBatchFailed(st, r, beforeRevision, "Polygon")) return {};
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     std::vector<std::string> ids;
     ids.reserve(n);
@@ -2103,7 +2159,7 @@ void SketchMode::addDecomposedSlot(AppState& st, const ImVec2& p1, const ImVec2&
     const int beforeRevision = st.docMirror.revision();
     auto r = applySketchOps(st, ops);
     if (compoundBatchFailed(st, r, beforeRevision, "Slot")) return;
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
 }
 
@@ -2118,7 +2174,7 @@ bool SketchMode::cameraLock(float& yaw, float& pitch) const {
 }
 
 bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
-    if (sketchFid.empty()) return false;
+    if (sketchFid.empty() || sessionBusy()) return false;
     const bool refresh = active_ && fid_ == sketchFid && docId_ == st.docMirror.docId();
     const auto previous = fid_;
     fid_ = sketchFid;
@@ -2174,6 +2230,7 @@ bool SketchMode::enterForFeature(AppState& st, const std::string& sketchFid) {
     if (st.docMirror.hasDoc() && st.workerStarted) {
         nlohmann::json cres, cp = {{"doc_id", st.docMirror.docId()}};
         std::string cerr;
+        core::framestats::Scope timing("sketch_engine_call");
         if (st.worker.call("doc_checkpoint", cp, cres, cerr) && cres.contains("checkpoint")) {
             cancelCheckpoint_ = cres.value("checkpoint", std::string());
             cancelRevision_ = cres.value("revision", -1L);
@@ -2315,8 +2372,23 @@ bool SketchMode::enterNewOnSelection(AppState& st) {
     return false;   // not yet in a sketch — the pick click finishes the job
 }
 
+// How long a blocking caller waits for an asynchronous session call that is already with the
+// engine. The engine's own watchdog bounds a call that is really stuck.
+static constexpr int kSessionSettleMs = 120000;
+
 void SketchMode::exitSketch(AppState& st, bool keep) {
     if (!active_) return;
+    if (sessionBusy()) {
+        // An asynchronous finish, undo or redo is already with the engine: this caller needs the
+        // sketch closed before it returns, so wait for that reply instead of racing it.
+        afterHistory_ = nullptr;
+        st.rpc.drainUntilIdle(kSessionSettleMs);
+        if (!active_) return;
+        // Still unanswered; the stale replies are dropped by sessionGen_.
+        ++sessionGen_;
+        closing_ = false;
+        historySteps_ = 0;
+    }
     cancelTool();
     ++dragGen_;
     dragPending_ = dragInFlight_ = false;
@@ -2324,55 +2396,133 @@ void SketchMode::exitSketch(AppState& st, bool keep) {
     const long expected = sketchRevision_;
     const bool exited = expected >= 0 && sketchSessionId_ != 0 &&
         callSketch(st, "sketch_exit", {{"expect_revision", expected}}, res);
+    finishExit(st, keep, exited, expected, res, /*blocking=*/true);
+}
+
+void SketchMode::exitSketchAsync(AppState& st, bool keep) {
+    if (closing_) return;   // one finish at a time
+    if (active_ && historySteps_ > 0) {
+        // The revision this finish must name is the one the queued undo/redo steps leave.
+        afterHistory_ = [this, &st, keep] { exitSketchAsync(st, keep); };
+        return;
+    }
+    const long expected = sketchRevision_;
+    // No session to roll forward, or the mirror is on another document: the blocking path only
+    // discards and tears down, there is no rebuild to wait for.
+    if (!active_ || expected < 0 || sketchSessionId_ == 0 || !st.workerStarted ||
+        !st.docMirror.hasDoc() || st.docMirror.docId() != docId_) {
+        exitSketch(st, keep);
+        return;
+    }
+    cancelTool();
+    ++dragGen_;
+    dragPending_ = dragInFlight_ = false;
+    closing_ = true;
+    closingSince_ = ImGui::GetTime();
+    callSketchAsync(st, "sketch_exit", {{"expect_revision", expected}}, /*rebuild=*/true,
+        [this, &st, keep, expected](bool exited, const nlohmann::json& res) {
+            closing_ = false;
+            finishExit(st, keep, exited, expected, res, /*blocking=*/false);
+        });
+}
+
+void SketchMode::finishExit(AppState& st, bool keep, bool exited, long expected,
+                            const nlohmann::json& res, bool blocking) {
     if (exited && cancelRevision_ == expected) {
         cancelRevision_ = res.value("revision", -1L);
     } else {
         cancelRevision_ = -1;
         if (sketchSessionId_ != 0 && st.workerStarted) {
-            nlohmann::json discard;
-            std::string err;
-            st.worker.call("sketch_exit", {{"doc_id", docId_}, {"sketch", fid_},
-                                          {"session_id", sketchSessionId_},
-                                          {"discard_active", true}}, discard, err);
+            nlohmann::json params = {{"doc_id", docId_}, {"sketch", fid_},
+                                     {"session_id", sketchSessionId_}, {"discard_active", true}};
+            if (blocking) {
+                nlohmann::json discard;
+                std::string err;
+                st.worker.call("sketch_exit", params, discard, err);
+            } else {
+                st.rpc.call("sketch_exit", std::move(params), [](const core::RpcResult&) {});
+            }
         }
         if (!exited)
             st.toast(ui::ToastLevel::Warn, "Sketch changed during editing; current changes were kept.");
     }
-    // The final mesh (or a new extrude) can arrive before the next viewport
-    // frame. Let that upload compute the new 3D bounds immediately.
-    if (st.renderer) st.renderer->setFramingFrozen(false);
-    if (res.contains("tess") && res["tess"].is_object()) {
-        std::string aicm = res["tess"].value("aicm_path", std::string());
-        if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
-    }
-    // Rolling the history forward can find that the session's edits broke a later feature; the
-    // engine then leaves the bar before it. Say so, exactly as an ordinary edit would.
-    if (exited && res.contains("auto_rollback") && res["auto_rollback"].is_object()) {
-        const std::string msg = res.value("warning", std::string(
-            "Downstream features failed; history was rolled back for repair."));
-        st.addLog("[sketch] " + msg);
-        st.toast(ui::ToastLevel::Warn, msg);
-    }
-    // The exit reply is the complete build: its tree, revision and feature statuses replace the
-    // session's rolled-back view. doc_tree carries no statuses, so resyncing alone would leave
-    // every feature after the sketch marked rolled back.
-    if (!exited || !st.docMirror.ingestTreeResponse(res)) resyncMirror(st);
-    // Empty-sketch cleanup: Finish removes empty sketches; Cancel removes only a new empty sketch.
-    // If dependents exist, keep the feature and warn rather than cascading their deletion.
-    if (st.docMirror.docId() == docId_ && cancelRevision_ >= 0 &&
-        st.docMirror.revision() == cancelRevision_ && ents_.empty() && (keep || isNewEmpty_)) {
-        std::vector<std::string> deps;
-        collectSketchDependents(st, fid_, deps);
-        if (deps.empty()) {
-            nlohmann::json ops = nlohmann::json::array({
-                {{"op", "delete_feature"}, {"id", fid_}, {"cascade", true}}});
-            applySketchOps(st, ops);
-        } else {
-            st.toast(ui::ToastLevel::Warn,
-                     emptyProfileToast(deps, featureDisplayName(st, fid_)));
+    // An asynchronous exit can land after the user moved to another tab, or after a newer
+    // revision of this document reached the mirror; its reply then belongs to neither.
+    const bool mine = st.docMirror.docId() == docId_;
+    const bool stale = !blocking && exited && res.value("revision", -1L) < st.docMirror.revision();
+    if (!mine) {
+        if (exited) st.catchUpSupersededOps(docId_, static_cast<int>(expected));
+    } else if (!stale) {
+        // The exit reply is the complete build: its tree, revision and feature statuses replace
+        // the session's rolled-back view. doc_tree carries no statuses, so resyncing alone would
+        // leave every feature after the sketch marked rolled back. The mirror moves first, so
+        // the mesh loaded below is recorded under the revision it belongs to.
+        if (!exited || !st.docMirror.ingestTreeResponse(res)) resyncMirror(st);
+        // The final mesh (or a new extrude) can arrive before the next viewport
+        // frame. Let that upload compute the new 3D bounds immediately.
+        if (st.renderer) st.renderer->setFramingFrozen(false);
+        if (res.contains("tess") && res["tess"].is_object()) {
+            std::string aicm = res["tess"].value("aicm_path", std::string());
+            if (!aicm.empty()) {
+                if (blocking) { std::string le; st.loadDocMesh(aicm, le); }
+                else st.loadDocMeshAsync(aicm);
+            }
+        }
+        // Rolling the history forward can find that the session's edits broke a later feature;
+        // the engine then leaves the bar before it. Say so, exactly as an ordinary edit would.
+        if (exited && res.contains("auto_rollback") && res["auto_rollback"].is_object()) {
+            const std::string msg = res.value("warning", std::string(
+                "Downstream features failed; history was rolled back for repair."));
+            st.addLog("[sketch] " + msg);
+            st.toast(ui::ToastLevel::Warn, msg);
+        }
+        // Empty-sketch cleanup: Finish removes empty sketches; Cancel removes only a new empty
+        // sketch. If dependents exist, keep the feature and warn rather than cascading their
+        // deletion.
+        if (cancelRevision_ >= 0 && st.docMirror.revision() == cancelRevision_ && ents_.empty() &&
+            (keep || isNewEmpty_)) {
+            std::vector<std::string> deps;
+            collectSketchDependents(st, fid_, deps);
+            if (deps.empty()) {
+                nlohmann::json ops = nlohmann::json::array({
+                    {{"op", "delete_feature"}, {"id", fid_}, {"cascade", true}}});
+                if (blocking) {
+                    applySketchOps(st, ops);
+                } else {
+                    // The sketch stays closing until its empty feature is gone: the session ends
+                    // on a document nothing else is still editing.
+                    closing_ = true;
+                    ++st.rebuildsInFlight;
+                    const std::weak_ptr<int> alive = alive_;
+                    const int gen = sessionGen_;
+                    st.docMirror.applyOpsAsync(st.rpc, st.worker, ops,
+                        [this, &st, alive, gen](const core::OpsResponse& r, bool current) {
+                            --st.rebuildsInFlight;
+                            if (r.ok && current) st.loadDocMeshAsync(r.aicm_path);
+                            if (alive.expired() || gen != sessionGen_) return;
+                            st.addLog("[sketch] exited " + fid_);
+                            endSession(st);
+                        });
+                    return;
+                }
+            } else {
+                st.toast(ui::ToastLevel::Warn,
+                         emptyProfileToast(deps, featureDisplayName(st, fid_)));
+            }
         }
     }
     st.addLog("[sketch] exited " + fid_);
+    endSession(st);
+}
+
+void SketchMode::endSession(AppState& st) {
+    ++sessionGen_;
+    closing_ = false;
+    historySteps_ = 0;
+    afterHistory_ = nullptr;
+    // An asynchronous reply can end the session after the user moved to another tab. That tab's
+    // plane pick and camera are not this sketch's to touch.
+    const bool shown = st.docMirror.docId() == docId_;
     active_ = false;
     isNewEmpty_ = false;
     fid_.clear();
@@ -2392,12 +2542,13 @@ void SketchMode::exitSketch(AppState& st, bool keep) {
     dof_ = 0;
     // C38 (S2): unconditionally clear any plane-pick state so a stale pick flag can't survive an
     // exit (e.g. exit raced against an armed plane-pick) and trap the next session in pick mode.
-    planePicking_ = false; planeHover_ = -1; st.sketchPlanePickActive = false;
+    planePicking_ = false; planeHover_ = -1;
+    if (shown) st.sketchPlanePickActive = false;
     resetTool();
     // C34: glide back to the pre-sketch camera (the viewport resumes ticking the
     // animation now that sketch mode is off).
     if (havePrevCam_) {
-        requestCameraAnimation(st, prevYaw_, prevPitch_, prevZoom_, prevPan_);
+        if (shown) requestCameraAnimation(st, prevYaw_, prevPitch_, prevZoom_, prevPan_);
         havePrevCam_ = false;
     }
 }
@@ -2406,7 +2557,7 @@ void SketchMode::exitSketch(AppState& st, bool keep) {
 // doc_revert response already carries the rebuilt mesh/tree (it bumps the revision), so we wire
 // that directly instead of a second rebuild, then mirror the exit-path teardown.
 void SketchMode::cancelSketch(AppState& st) {
-    if (!active_) return;
+    if (!active_ || sessionBusy()) return;   // not while a finish, undo or redo is in flight
     cancelTool();
     ++dragGen_;
     dragPending_ = dragInFlight_ = false;
@@ -2431,20 +2582,23 @@ void SketchMode::cancelSketch(AppState& st) {
     nlohmann::json res, params = {{"doc_id", docId_}, {"checkpoint", cancelCheckpoint_},
                                   {"expect_revision", cancelRevision_}};
     std::string err;
+    core::framestats::Scope timing("sketch_engine_call");
     bool ok = st.worker.call("doc_revert", params, res, err) && !res.contains("code");
+    timing.stop();
     if (!ok) {
         cancelRevision_ = -1;
         st.toast(ui::ToastLevel::Warn, "Sketch cancel: document changed or revert failed; changes were kept");
         exitSketch(st, /*keep=*/true);
         return;
     }
-    // The revert response is an ops-style envelope: load its mesh + resync the mirror revision.
+    // The revert response is an ops-style envelope: resync the mirror revision, then load its
+    // mesh under that revision.
+    resyncMirror(st);
     if (st.renderer) st.renderer->setFramingFrozen(false);
     if (res.contains("tess") && res["tess"].is_object()) {
         std::string aicm = res["tess"].value("aicm_path", std::string());
         if (!aicm.empty()) { std::string le; st.loadDocMesh(aicm, le); }
     }
-    resyncMirror(st);
     // The checkpoint was taken right after a NEW sketch's (empty) feature was created, so the
     // revert above leaves that empty feature sitting in the tree — delete it too (matches the
     // plain-exit path's empty-new-sketch cleanup).
@@ -2456,31 +2610,7 @@ void SketchMode::cancelSketch(AppState& st) {
     }
     st.addLog("[sketch] cancelled " + fid_ + " (reverted to entry checkpoint)");
     st.toast(ui::ToastLevel::Info, "Sketch cancelled");
-    // Teardown (mirror of exitSketch, minus the sketch_exit call — revert already rebuilt).
-    active_ = false;
-    isNewEmpty_ = false;
-    fid_.clear();
-    docId_.clear();
-    ents_.clear();
-    std::vector<ImVec2>().swap(boundaryScratch_);
-    std::vector<ImVec2>().swap(projectedScratch_);
-    std::string().swap(relModelInputScratch_);
-    cons_.clear();
-    autoPlace_.clear(); projRefs_.clear();
-    modelRefs_.clear(); modelSnap_.clear(); modelDownstreamRevision_ = -1;
-    cancelCheckpoint_.clear();
-    cancelRevision_ = -1;
-    sketchSessionId_ = 0;
-    sketchRevision_ = -1;
-    status_.clear();
-    dof_ = 0;
-    // C38 (S2): same unconditional plane-pick clear as exitSketch.
-    planePicking_ = false; planeHover_ = -1; st.sketchPlanePickActive = false;
-    resetTool();
-    if (havePrevCam_) {
-        requestCameraAnimation(st, prevYaw_, prevPitch_, prevZoom_, prevPan_);
-        havePrevCam_ = false;
-    }
+    endSession(st);   // revert already rebuilt, so no sketch_exit
 }
 
 // ---------------------------------------------------------------------------
@@ -2490,7 +2620,14 @@ void SketchMode::cancelSketch(AppState& st) {
 bool SketchMode::onRibbonCommand(AppState& st, const std::string& cmdId) {
     if (cmdId == "sketch_new") { enterNewOnSelection(st); return true; }
     if (!active_) return false;  // the rest of the sketch tools require an active sketch
-    if (cmdId == "sketch_exit") { exitSketch(st, /*keep=*/true); return true; }
+    // The finish is with the engine: the sketch's own commands are spent until it closes. Other
+    // commands fall through to their owners as they do in any open sketch.
+    if (closing_)
+        return cmdId.rfind("sk_", 0) == 0 || cmdId.rfind("sketch_", 0) == 0 || cmdId == "smart_dim";
+    // Undo/redo steps still in flight: a Finish waits for them, a tool cannot arm yet.
+    if (historySteps_ > 0 && cmdId != "sketch_exit")
+        return cmdId.rfind("sk_", 0) == 0 || cmdId.rfind("sketch_", 0) == 0 || cmdId == "smart_dim";
+    if (cmdId == "sketch_exit") { exitSketchAsync(st, /*keep=*/true); return true; }
     if (cmdId == "sketch_cancel") { cancelSketch(st); return true; }  // ribbon commit cluster ✗
     if (cmdId == "sk_line")        { resetTool(); tool_ = SketchTool::Line;       return true; }
     // Centerline: same click-collect UX as Line, but commits a construction line + midpoint marker.
@@ -2615,7 +2752,7 @@ bool SketchMode::onRibbonCommand(AppState& st, const std::string& cmdId) {
         auto r = applySketchOps(st, ops);
         if (!r.ok) st.toast(ui::ToastLevel::Error, "Construction: " + r.error_message);
         else {
-            if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+            loadEditMesh(st, r.aicm_path);
             resolve(st);
         }
         return true;
@@ -3023,7 +3160,7 @@ void SketchMode::addAirfoil(AppState& st, const std::vector<std::array<double, 2
         auto r = applySketchOps(st, nlohmann::json::array({op}), /*coalesce=*/!first);
         first = false;
         if (!r.ok) { st.addLog("[sketch] airfoil part failed: " + r.error_message); return std::string(); }
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         return (r.id_map.is_object() && r.id_map.contains("$0"))
              ? r.id_map["$0"].get<std::string>() : std::string();
     };
@@ -3082,7 +3219,7 @@ void SketchMode::applyCornerOp(AppState& st, const std::string& line2) {
         corner1Id_.clear();   // start a fresh pair (match Offset's reset-on-error UX)
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);              // refresh entities/statuses (same path as trim/extend/offset)
     corner1Id_.clear();       // ready for the next corner; stay in the tool
 }
@@ -3100,7 +3237,7 @@ void SketchMode::applyMirrorOp(AppState& st, const std::string& lineId) {
         st.addLog("[sketch] mirror failed: " + msg);
         st.toast(ui::ToastLevel::Warn, msg);
     } else {
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         resolve(st);
     }
     mpStage_ = 0; mpSel_.clear();   // stay in the tool, ready for another mirror
@@ -3127,7 +3264,7 @@ void SketchMode::applyPatternOp(AppState& st, bool circular) {
         st.addLog("[sketch] pattern failed: " + msg);
         st.toast(ui::ToastLevel::Warn, msg);
     } else {
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         resolve(st);
     }
     mpStage_ = 0; mpSel_.clear();   // stay in the tool, ready for another pattern
@@ -3145,7 +3282,7 @@ void SketchMode::applyConvertRefs(AppState& st, const nlohmann::json& refs) {
         st.toast(ui::ToastLevel::Warn, msg);
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);   // the projected entity appears; stay armed for more converts
 }
 
@@ -3161,7 +3298,7 @@ void SketchMode::applyMoveOp(AppState& st, float dx, float dy, bool copy) {
         st.addLog("[sketch] move failed: " + msg);
         st.toast(ui::ToastLevel::Warn, msg);
     } else {
-        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+        loadEditMesh(st, r.aicm_path);
         resolve(st);
     }
     mpStage_ = 0; mpSel_.clear();   // stay in the tool, ready for another move
@@ -3220,7 +3357,7 @@ void SketchMode::applyRotateOp(AppState& st, float cx, float cy, float angleDeg,
         mpStage_ = 0; mpSel_.clear();
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);   // refreshes cons_ from the solved sketch
 
     // Diff: which pre-op H/V relations are gone (dropped) vs. flipped type (swapped)?
@@ -3638,7 +3775,7 @@ std::string SketchMode::modelRefEntity(AppState& st, const nlohmann::json& ref) 
         st.toast(ui::ToastLevel::Warn, "Can't reference that model geometry: " + r.error_message);
         return {};
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     return r.id_map.is_object() && r.id_map.contains("$0") ? r.id_map["$0"].get<std::string>()
                                                            : std::string();
@@ -4672,7 +4809,7 @@ void SketchMode::applyDragSnapRelations(AppState& st, bool groupDrag) {
         ops.push_back({{"op", "sketch_add_constraint"}, {"sketch", fid_}, {"constraint", c}});
     auto r = applySketchOps(st, ops);
     if (!r.ok) { st.addLog("[sketch] drag-snap relation failed: " + r.error_message); return; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
 }
 
@@ -5506,7 +5643,7 @@ void SketchMode::dimOpenModify(const ImVec2& at) {
 void SketchMode::applyDimEditOp(AppState& st, const nlohmann::json& op) {
     auto r = applySketchOps(st, nlohmann::json::array({op}));
     if (!r.ok) { st.toast(ui::ToastLevel::Error, "Dimension: " + r.error_message); dimError_ = r.error_message; return; }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);
     // C38 (S3): full pick-buffer cleanup. A double-click edit leaves stale picks otherwise, which
     // dimBuildPending consumes on the next frame.
@@ -5596,7 +5733,7 @@ void SketchMode::overDefCommit(AppState& st, bool driven) {
         dimError_ = r.error_message;
         return;
     }
-    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+    loadEditMesh(st, r.aicm_path);
     resolve(st);   // refreshes conflicting_ + redundant_ + status_ + dof_ + solveRejected_
     // Stay in Smart Dimension; clear the pick buffer for the next dimension.
     overDefPendingCon_ = nullptr;
@@ -5728,46 +5865,58 @@ void SketchMode::inSketchUndo(AppState& st) {
         if (!toolSnaps_.empty()) toolSnaps_.pop_back();
         return;
     }
-    st.docUndo(sketchSessionId_);
-    afterSketchHistory(st);
+    historyStep(st, /*redo=*/false);
 }
 
 void SketchMode::inSketchRedo(AppState& st) {
-    st.docRedo(sketchSessionId_);
-    afterSketchHistory(st);
+    historyStep(st, /*redo=*/true);
+}
+
+// The engine's undo/redo of a sketch edit can take as long as a rebuild, so it runs on the async
+// lane (requests queue in the order pressed) and the frame loop keeps presenting. Until the step
+// and its re-solve have landed the sketch takes no other input (sessionBusy).
+void SketchMode::historyStep(AppState& st, bool redo) {
+    ++historySteps_;
+    const std::weak_ptr<int> alive = alive_;
+    const int gen = sessionGen_;
+    // Whether or not the mirror still shows this document, the sketch on screen is re-read from
+    // the engine, which is what the step changed.
+    auto then = [this, &st, alive, gen](const core::OpsResponse&, bool) {
+        if (alive.expired() || gen != sessionGen_) return;
+        afterSketchHistory(st);
+    };
+    if (redo) st.docRedoAsync(sketchSessionId_, std::move(then));
+    else st.docUndoAsync(sketchSessionId_, std::move(then));
 }
 
 // Shared post-undo/redo refresh: re-solve the active sketch, or close cleanly if the sketch
-// feature itself was undone/redone away. docUndo/docRedo already adopted the engine's reply;
+// feature itself was undone/redone away. The step's reply was already adopted by the mirror;
 // pulling doc_tree here would rebuild the history the session leaves unbuilt until it exits.
 void SketchMode::afterSketchHistory(AppState& st) {
     cancelRevision_ = -1;
     // Does the sketch still exist? Re-solving an absent sketch returns an error envelope.
-    nlohmann::json res;
-    if (!callSketch(st, "sketch_solve", nlohmann::json::object(), res)) {
-        st.toast(ui::ToastLevel::Info, "Sketch removed by undo — closing");
-        // The feature may no longer exist; discard only this editor's transient session.
-        if (sketchSessionId_ != 0 && st.workerStarted) {
-            nlohmann::json discard;
-            std::string err;
-            st.worker.call("sketch_exit", {{"doc_id", docId_}, {"sketch", fid_},
-                                          {"session_id", sketchSessionId_},
-                                          {"discard_active", true}}, discard, err);
-        }
-        active_ = false; isNewEmpty_ = false; fid_.clear(); docId_.clear();
-        sketchSessionId_ = 0; sketchRevision_ = -1;
-        ents_.clear(); cons_.clear(); autoPlace_.clear(); projRefs_.clear(); cancelCheckpoint_.clear();
-        modelRefs_.clear(); modelSnap_.clear(); modelDownstreamRevision_ = -1;
-        status_.clear(); dof_ = 0;
-        conflicting_.clear(); redundant_.clear(); solveRejected_ = false;   // C50f
-        relOverDefOpen_ = false; relOverDefOps_ = nullptr; relOverDefLabel_.clear();   // C50g
-        // C38 (S2): clear plane-pick state in the emergency teardown too.
-        planePicking_ = false; planeHover_ = -1; st.sketchPlanePickActive = false;
-        resetTool();
-        if (havePrevCam_) { requestCameraAnimation(st, prevYaw_, prevPitch_, prevZoom_, prevPan_); havePrevCam_ = false; }
-        return;
-    }
-    applyEnterResult(res);
+    callSketchAsync(st, "sketch_solve", nlohmann::json::object(), /*rebuild=*/false,
+        [this, &st](bool ok, const nlohmann::json& res) {
+            if (ok) {
+                applyEnterResult(res);
+                if (--historySteps_ == 0 && afterHistory_) {
+                    auto next = std::move(afterHistory_);
+                    afterHistory_ = nullptr;
+                    next();
+                }
+                return;
+            }
+            st.toast(ui::ToastLevel::Info, "Sketch removed by undo — closing");
+            // The feature may no longer exist; discard only this editor's transient session.
+            if (sketchSessionId_ != 0 && st.workerStarted)
+                st.rpc.call("sketch_exit", {{"doc_id", docId_}, {"sketch", fid_},
+                                            {"session_id", sketchSessionId_},
+                                            {"discard_active", true}},
+                            [](const core::RpcResult&) {});
+            conflicting_.clear(); redundant_.clear(); solveRejected_ = false;   // C50f
+            relOverDefOpen_ = false; relOverDefOps_ = nullptr; relOverDefLabel_.clear();   // C50g
+            endSession(st);
+        });
 }
 
 // ---------------------------------------------------------------------------
@@ -7339,6 +7488,10 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     if (!active_) return;
     buildBasis(*st.renderer, imgMin, vw, vh);
     if (!basisOk_) return;
+    // A finish, undo or redo is with the engine: the sketch stays drawn but takes no pointer
+    // input until the reply lands (callSketch and applySketchOps refuse anything the keyboard
+    // still reaches).
+    if (sessionBusy()) imgHovered = false;
     drawRelationList(st, skClipMin, skClipMax);
     char relationsName[96];
     std::snprintf(relationsName, sizeof(relationsName), "Display/Delete Relations###sketch_relations_%p",
@@ -7361,7 +7514,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
     // active). Ctrl+Z undoes (mid-stroke pops the last point); Ctrl+Y or Ctrl+Shift+Z redoes.
     // Suppressed while a text field (the Modify box) owns the keyboard. Returns early if the
     // sketch vanished from the undo/redo.
-    if (!io.WantTextInput && io.KeyCtrl) {
+    if (!io.WantTextInput && io.KeyCtrl && !closing_) {
         if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
             inSketchRedo(st);
             if (!active_) { dl->PopClipRect(); return; }
@@ -8096,7 +8249,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                 auto r = applySketchOps(st, nlohmann::json::array({op}));
                 if (!r.ok) st.toast(ui::ToastLevel::Warn, "Move dimension: " + r.error_message);
                 else { autoPlace_[dimDragCid_] = dimDragPlace_;
-                       if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                       loadEditMesh(st, r.aicm_path);
                        resolve(st); }
                 dimDragging_ = false; dimDragCid_.clear();
             }
@@ -8145,7 +8298,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                 auto r = applySketchOps(st, ops);
                 if (!r.ok) st.toast(ui::ToastLevel::Error, "Delete: " + r.error_message);
                 else {
-                    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                    loadEditMesh(st, r.aicm_path);
                     resolve(st);
                     // Emptied a consumed sketch (select-all + delete, etc.): warn once.
                     // Dependents stay with rebuild errors; don't cascade-delete them.
@@ -8166,7 +8319,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
             nlohmann::json op = {{"op", "sketch_delete_constraint"}, {"sketch", fid_}, {"id", dimHoverCid_}};
             auto r = applySketchOps(st, nlohmann::json::array({op}));
             if (!r.ok) st.toast(ui::ToastLevel::Error, "Delete dimension: " + r.error_message);
-            else { if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+            else { loadEditMesh(st, r.aicm_path);
                    autoPlace_.erase(dimHoverCid_); resolve(st); }
             dimHoverCid_.clear();
         }
@@ -8673,7 +8826,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     auto r = applySketchOps(st, ops);
                     if (!r.ok) st.toast(ui::ToastLevel::Error, "Delete: " + r.error_message);
                     else {
-                        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                        loadEditMesh(st, r.aicm_path);
                         resolve(st);
                         if (ents_.empty()) {
                             std::vector<std::string> deps;
@@ -8710,7 +8863,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         ImGui::Separator();
         if (ImGui::MenuItem("Exit Sketch")) { ImGui::CloseCurrentPopup(); ImGui::EndPopup();
                                               ui::popContextMenuStyle();
-                                              exitSketch(st, /*keep=*/true); dl->PopClipRect(); return; }
+                                              exitSketchAsync(st, /*keep=*/true); dl->PopClipRect(); return; }
         ImGui::EndPopup();
     }
     ui::popContextMenuStyle();
@@ -8784,7 +8937,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     st.toast(ui::ToastLevel::Warn, r.error_message);
                     return false;
                 }
-                if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                loadEditMesh(st, r.aicm_path);
                 resolve(st);   // refresh entities/statuses (same path as add_entity)
                 return true;
             };
@@ -8849,7 +9002,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                         st.toast(ui::ToastLevel::Warn, r.error_message);
                     }
                     else {
-                        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                        loadEditMesh(st, r.aicm_path);
                         resolve(st);
                     }
                 }
@@ -8926,7 +9079,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                         st.toast(ui::ToastLevel::Warn, r.error_message);
                     }
                     else {
-                        if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                        loadEditMesh(st, r.aicm_path);
                         resolve(st);
                     }
                     // Reset for another offset (stay in the tool), keep the distance default.
@@ -10114,7 +10267,7 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
                     st.toast(ui::ToastLevel::Error,
                              std::string(wasCenterline ? "Centerline: " : "Line: ") + r.error_message);
                 } else {
-                    if (!r.aicm_path.empty()) { std::string le; st.loadDocMesh(r.aicm_path, le); }
+                    loadEditMesh(st, r.aicm_path);
                     newId = (r.id_map.is_object() && r.id_map.contains("$0"))
                           ? r.id_map["$0"].get<std::string>() : std::string();
                     // Centerline: exaggerated midpoint marker — a construction point pinned to the
@@ -10972,6 +11125,11 @@ void SketchMode::drawOverlay(AppState& st, ImGuiIO& io, const ImVec2& imgMin, co
         glassHudBanner(ImGui::GetWindowDrawList(), "sk_tool_hint", skClipMin, skClipMax,
                        skHudRow2Y, hint.c_str());
     }
+    // Finishing a sketch with features after it waits for the engine to rebuild them. Say so
+    // once the wait is long enough to notice.
+    if (closing_ && ImGui::GetTime() - closingSince_ > 0.3)
+        glassHudBanner(ImGui::GetWindowDrawList(), "sk_closing", skClipMin, skClipMax, skHudRow2Y,
+                       "Finishing sketch \xE2\x80\x94 rebuilding the part");
 
     // ---- status/DOF chip (top-CENTER "dynamic island") ----
     // Glass v2 pill: the frost + glassText body track the live backdrop; the solver state stays

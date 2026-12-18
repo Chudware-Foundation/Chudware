@@ -1193,10 +1193,12 @@ void test_mirror_async_history_applies_in_order_and_never_revives_stale_replies(
     int engineRevision = 1;
     bool emptyStack = false;
     std::vector<std::string> served;
+    std::vector<uint64_t> sessions;   // the sketch session each step named (0 = none)
     std::atomic<bool> entered{false}, release{false};
     g_fakeCall = [&](const std::string& method, const json& params, json& result, std::string&,
                      const WorkerClient::EventFn&) {
         assert((method == "doc_undo" || method == "doc_redo") && params.value("doc_id", "") == "A");
+        sessions.push_back(params.value("sketch_session_id", uint64_t{0}));
         entered.store(true);
         while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         served.push_back(method);
@@ -1226,14 +1228,17 @@ void test_mirror_async_history_applies_in_order_and_never_revives_stale_replies(
         meshes.push_back(r.aicm_path);
         allDone = ++replies == 3;
     };
+    // The sketch editor's steps name its session (the engine then rebuilds only up to the
+    // sketch); they queue with every other step.
     mirror.undoAsync(rpc, step);
-    mirror.undoAsync(rpc, step);
-    mirror.redoAsync(rpc, step);
+    mirror.undoAsync(rpc, step, 41);
+    mirror.redoAsync(rpc, step, 41);
     assert(pending.size() == 3 && mirror.revision() == 1);
     waitEntered();
     release.store(true);
     drainUntil(rpc, allDone);
     assert(served == (std::vector<std::string>{"doc_undo", "doc_undo", "doc_redo"}));
+    assert(sessions == (std::vector<uint64_t>{0, 41, 41}));
     assert(meshes == (std::vector<std::string>{"A2.aicm", "A3.aicm", "A4.aicm"}));
     assert(mirror.revision() == 4 && accepted == std::vector<bool>({true, true, true}));
     assert(pending.size() == 6 && !pending.back().second && superseded.empty() && human.empty());

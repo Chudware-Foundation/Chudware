@@ -2548,6 +2548,13 @@ static NativeStartup s_nativeStartup;
 // Offer a disposable starter only once, after the native engine is ready and
 // bootstrap has checked crash recovery. Readiness RPCs run on the async lane;
 // the GUI never waits for hostd's cold engine load. Web keeps its existing gate.
+// Whether a synchronous GL-thread engine call would wait behind queued work. Daemon
+// background-lane queries (cold PLM/provider reads) use their own connection and never take
+// the WorkerClient mutex such a call needs.
+static bool syncEngineCallWouldQueue(const AppState &st) {
+  return engine::daemonMode() ? st.rpc.documentLaneBusy() : st.rpc.busy();
+}
+
 static void ensureStarterDoc(AppState &st, bool shot) {
   if (shot || st.starterTried)
     return;
@@ -4107,14 +4114,16 @@ int run_gui(const char *screenshotPath, const char *openPath) {
             });
         continue;
       }
-      if (st.rpc.busy()) {
+      if (syncEngineCallWouldQueue(st)) {
         // The routed paths resolve synchronously and must not block the GL thread behind queued
         // engine work. Keep the pick pending; the per-frame retry resolves it once the queue is
         // idle. Dropping it lost clicks whenever anything was queued, even the open form's own
-        // once-per-second edit_hold renewal.
+        // once-per-second edit_hold renewal. A background query on its own connection is not
+        // in the way: waiting for it held the first pick of a form for seconds.
         if (item.deferred_revision < 0) item.deferred_revision = st.docMirror.revision();
         continue;
       }
+      core::framestats::Scope timing("pick_resolve"); // GL thread blocked on the engine
       std::string err;
       // C20b: while the Mate form is open, assembly picks resolve via the asm
       // path (doc_resolve_pick returns {selector, component}) and route into
@@ -5965,7 +5974,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     st.authRpc.drain();   // sign-in results/events: their own queue, same GL-thread contract
     ui::tickMeshReferences(st);
     // Form-routed picks deferred behind queued engine work resolve once the queue is idle.
-    if (!st.rpc.busy())
+    if (!syncEngineCallWouldQueue(st))
       st.selection.retryDeferred();
     // A chat context chip clicked for another tab selects its entity once that tab is live.
     ui::pumpContextRefFocus(st);
@@ -7774,6 +7783,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
          std::strcmp(shotMode, "settings_routes") == 0 ||
          std::strcmp(shotMode, "model_settings") == 0 ||
          std::strcmp(shotMode, "dwgopen") == 0 ||
+         std::strcmp(shotMode, "sketchstall") == 0 ||
          std::strcmp(shotMode, "frameperf") == 0);
     if (!pointerShot) {
       core::framestats::Scope timing("scenario");
