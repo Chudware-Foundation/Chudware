@@ -14,6 +14,8 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -147,6 +149,14 @@ public:
     // unchanged. Returns the new feature id (empty on failure) so callers can re-enter it.
     std::string createSketchOnPlane(AppState& st, const nlohmann::json& planeRef);
     void exitSketch(AppState& st, bool keep = true);   // Cancel deletes only a new empty sketch
+    // Finish Sketch for the user's own gestures. exitSketch blocks the frame while the engine
+    // rebuilds the features after the sketch; this sends the same request on the async lane and
+    // keeps drawing. Until the reply lands the sketch stays open and on screen but takes no
+    // input, so nothing can edit a document the mirror does not hold yet. exitSketch
+    // stays the form for callers that need the result at once.
+    void exitSketchAsync(AppState& st, bool keep = true);
+    // An asynchronous finish is with the engine.
+    bool closing() const { return closing_; }
 
     // Tree "Edit Sketch Plane": arm a plane pick that RE-PARENTS an existing sketch onto the picked
     // plane/face (rebuilds the sketch and every feature downstream). Exits the active sketch first if
@@ -322,6 +332,15 @@ private:
     bool callSketch(AppState& st, const char* method, const nlohmann::json& extra,
                     nlohmann::json& result);
     core::OpsResponse applySketchOps(AppState& st, const nlohmann::json& ops, bool coalesce = false);
+    // callSketch on the async lane: `done(ok, result)` runs on the GL thread when the reply
+    // lands, and not at all once this edit session has ended. `rebuild` counts the call as a
+    // rebuild in flight (status bar, frame loop awake).
+    void callSketchAsync(AppState& st, const char* method, nlohmann::json params, bool rebuild,
+                         std::function<void(bool ok, const nlohmann::json& result)> done);
+    // The tail of exitSketch / exitSketchAsync: adopt the exit reply, then close the session.
+    void finishExit(AppState& st, bool keep, bool exited, long expected, const nlohmann::json& res,
+                    bool blocking);
+    void endSession(AppState& st);   // drop every piece of edit-session state, restore the camera
     // C50f: read-only over-define pre-flight (sketch_probe RPC). `action` is the exact action
     // object from worker_rpc.md §2 ({"add_constraint":{…}} / {"set_dim":{…}} / {"delete_constraint":{…}}).
     // On success fills `would_over_define` (+ conflicting/redundant of the probe) and returns true;
@@ -567,6 +586,12 @@ private:
     long cancelRevision_ = -1;
     uint64_t sketchSessionId_ = 0;
     long sketchRevision_ = -1;
+    // Asynchronous session calls (callSketchAsync). A reply is dropped once the session that sent
+    // it has ended (sessionGen_) or this editor is gone (alive_).
+    bool closing_ = false;          // exitSketchAsync is waiting for its sketch_exit reply
+    double closingSince_ = 0.0;     // ImGui time it started
+    int sessionGen_ = 0;
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);
     // This sketch's {params, refs} when the edit session began (DocMirror::featureContent). Esc
     // finishes the sketch only while its content equals it, so edits to other features and an
     // undo back to the entry state do not count as sketch edits.

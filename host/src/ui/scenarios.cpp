@@ -9598,6 +9598,7 @@ void uxQualityTick(AppState& st) {
         if (s.input.key(ImGuiKey_Escape)) uxNext(21244);
         return;
     case 21244: {
+        if (st.sketchMode->closing()) return;   // Finish is asynchronous; its replies close the sketch
         if (!uxCheck("sketch_escape_finishes_unedited_sketch", !st.sketchMode->active(),
                      {{"tree", st.docMirror.tree()}})) return;
         const auto built = st.docMirror.applyOps(st.worker, nlohmann::json::array({
