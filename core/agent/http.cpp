@@ -159,6 +159,7 @@ HttpResponse http_post(const std::string& url,
         out.error = last_error("WinHttpQueryHeaders");
         return out;
     }
+    out.status = static_cast<long>(status);
     // --- read the full body ---------------------------------------------------
     std::string buf;
     for (;;) {

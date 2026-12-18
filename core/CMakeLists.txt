@@ -881,6 +881,19 @@ set_target_properties(test_agent_auth PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME agent_auth COMMAND test_agent_auth)
 
+# The blocking HTTP client (agent/http.cpp), against a listener the test starts itself on the
+# loopback interface: no outside network.
+add_executable(test_agent_http
+  tests/test_agent_http.cpp)
+target_include_directories(test_agent_http PRIVATE ${doctest_SOURCE_DIR})
+target_link_libraries(test_agent_http PRIVATE chudware_agent)
+if(WIN32)
+  target_link_libraries(test_agent_http PRIVATE ws2_32)
+endif()
+set_target_properties(test_agent_http PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME agent_http COMMAND test_agent_http)
+
 # Non-ASCII file and user-folder names through code that takes plain-string paths.
 add_executable(test_unicode_paths
   tests/test_unicode_paths.cpp)
