@@ -40,6 +40,9 @@ endif()
 # match /MD or the final link fails with LNK2038 RuntimeLibrary mismatch.
 if(MSVC)
   set(CEF_RUNTIME_LIBRARY_FLAG "/MD" CACHE STRING "CEF CRT flag — must match host (/MD)" FORCE)
+  # CEF defaults its wrapper to /Zi, whose shared PDB ccache cannot cache, so every build
+  # compiled all of it again. /Z7 keeps the same debug info in each object.
+  set(CEF_DEBUG_INFO_FLAG "/Z7" CACHE STRING "CEF debug info flag; /Z7 keeps objects cacheable" FORCE)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CEF_ROOT}/cmake")
