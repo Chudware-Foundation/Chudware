@@ -455,8 +455,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "doc_sketch_contact_sheet": {
         "prompt_note": (
-            "One image of the doc PLUS every in-progress sketch's health — the "
-            "pre-commit check that catches under-defined sketches before an extrude fails."
+            "Solid views with a sketch health table. Use render_sketch for individual profiles."
         ),
     },
     "draft_analysis": {
@@ -862,18 +861,15 @@ ENTRIES: dict[str, dict[str, Any]] = {
     },
     "render_part": {
         "prompt_note": (
-            "Check numbers first; don't render after every mutation. One call = a 2x2 grid of "
-            "the 4 most useful complementary shots (measured, SID-tagged, caption lists what "
-            "each tile shows and faces no tile sees); target= the feature id to frame it "
-            "(emphasize= is the same thing — pass one, not both); view= only for one "
-            "specific single shot (\"auto\" = planner's best camera; an unknown name is an "
-            "error). section=\"top\"|{plane,offset}|{origin,normal} cuts on a plane you name."
+            "Check numbers first. Reuse the grid until geometry changes. "
+            "If a feature is unclear, frame it with target= or cut through it with section=."
         ),
     },
     "render_sketch": {
         "prompt_note": (
-            "Renders the SOLID context + sketch health caption — there is no isolated "
-            "flat view; the sketch entities themselves → sketch_preview_text."
+            "Omit views for the 2D sketch plane with entity IDs and solver status. "
+            "A rejected solve shows the authored seed. Named camera views show the solid. "
+            "Use sketch_health for constraints and closure."
         ),
     },
     "render_study_setup": {

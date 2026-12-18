@@ -460,7 +460,7 @@ def _apply_schematic_tool(session, op: dict, *, action: str,
                           focus: list[float] | None = None,
                           extra: dict | None = None,
                           next_actions: list[str] | None = None) -> dict:
-    """Apply one schematic op and attach deterministic net/ERC deltas plus ASCII readback."""
+    """Apply one schematic op and attach deterministic net/ERC deltas and geometry findings."""
     readback_warnings: list[str] = []
     try:
         before_nl = netlist_mod.build_netlist(session.doc)
@@ -525,7 +525,7 @@ def _apply_schematic_tool(session, op: dict, *, action: str,
         "hint": (f"{action} applied. Read net_readback and erc_delta before the next edit."
                  + (f" {erc_error}" if erc_error else "")),
         "next_actions": next_actions or [
-            "render_schematic_ascii()  # inspect the changed sheet",
+            "ecad_status(detail='list')",
             "ecad_lint_schematic()  # check drawing geometry",
             "ecad_run_erc()  # check electrical rules",
         ],
@@ -1208,7 +1208,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                  f"'<otherPin>')  # connect pin {pins[0]['number']}"]
                 if pins else []
             ) + ["ecad_status()  # see the whole design + what's still unconnected",
-                 "render_schematic_ascii()  # full sheet ASCII + grid for edits"],
+                 "ecad_status(detail='list')"],
         }
         if attach_readback:
             _attach_schematic_ascii_readback(payload, doc_id=session.doc_id,
@@ -1377,7 +1377,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                  "'<ref>', '<pin>')"] if unconnected else
                 ["ecad_run_erc()  # verify the design electrically",
                  "ecad_simulate('op')  # solve DC node voltages",
-                 "render_schematic_ascii()  # full sheet ASCII + grid"]
+                 "ecad_status(detail='list')"]
             ),
         }
         if attach_readback:
@@ -1526,7 +1526,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             "next_actions": ["ecad_status()",
                              "ecad_run_erc()  # power_not_driven errors disappear once a rail "
                              "is sourced",
-                             "render_schematic_ascii()"],
+                             "ecad_status(detail='list')"],
         }
         _attach_schematic_ascii_readback(payload, doc_id=session.doc_id,
                                          focus=[float(x), float(y)])
@@ -1567,7 +1567,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                         if members else
                         "It is not on any wire/pin yet — place it ON a wire or a pin's world xy "
                         "to name that net.")),
-            "next_actions": ["ecad_status()", "render_schematic_ascii()"],
+            "next_actions": ["ecad_status()"],
         }
         _attach_schematic_ascii_readback(payload, doc_id=session.doc_id,
                                          focus=[float(x), float(y)])
@@ -1590,7 +1590,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         """Edit a placed symbol by reference designator (``R1``) or internal id (``s1``).
 
         Omitted fields are preserved. ``x``/``y`` may be supplied independently; ``fields`` is
-        the complete user-fields object. Returns the edited symbol plus net/ERC and ASCII readback.
+        the complete user-fields object. Returns the edited symbol with net/ERC changes and geometry findings.
         """
         try:
             session = _get_sch(doc_id or None)
@@ -1671,8 +1671,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         token = str(id_or_ref or "").strip()
         if not token:
             return _err("id_or_ref is required", reason="missing_entity",
-                        hint="Pass an id from render_schematic_ascii's index or a symbol ref.",
-                        next_actions=["render_schematic_ascii()"])
+                        hint="Pass a confirmed entity id or a symbol reference.",
+                        next_actions=["ecad_status(detail='list')"])
         collections = (
             ("symbols", "symbol", "sch_delete_symbol"),
             ("wires", "wire", "sch_delete_wire"),
@@ -1713,8 +1713,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                 if isinstance(entity, dict) and entity.get("id")
             )
             return _err(f"no schematic entity {token!r}", reason="entity_not_found",
-                        hint="Use render_schematic_ascii() for the bounded entity index.",
-                        next_actions=["render_schematic_ascii()", "ecad_status(detail='list')"],
+                        hint="Check known_ids or look up the symbol reference with ecad_status.",
+                        next_actions=["ecad_status(detail='list')"],
                         known_ids=known[:100], known_ids_truncated=len(known) > 100)
         try:
             payload = _apply_schematic_tool(
@@ -1727,7 +1727,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         except OpError as e:
             return _err(f"could not delete {found_kind} {token!r}: {e.message}",
                         reason=e.code, hint=e.message, detail=e.detail,
-                        next_actions=["render_schematic_ascii()"])
+                        next_actions=["ecad_status(detail='list')"])
         return _dumps(payload)
 
     @mcp.tool()
@@ -1747,7 +1747,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                         next_actions=["ecad_annotate(scope='all', mode='keep')"])
         if scope == "sheet" and not sheet:
             return _err("sheet scope requires sheet=<sheet id>", reason="missing_sheet",
-                        hint="Use the sheet id shown by ecad_status/render_schematic_ascii.",
+                        hint="Use the sheet id shown by ecad_status.",
                         next_actions=["ecad_annotate(scope='all', mode='keep')"])
         try:
             session = _get_sch(doc_id or None)
@@ -1779,11 +1779,11 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         except OpError as e:
             return _err(f"could not add {noun}: {e.message}", reason=e.code,
                         hint=e.message, detail=e.detail,
-                        next_actions=["render_schematic_ascii()"])
+                        next_actions=["ecad_status(detail='list')"])
         except (TypeError, ValueError) as e:
             return _err(f"invalid {noun} coordinates: {e}", reason="invalid_coordinates",
                         hint="x and y are finite schematic millimetres.",
-                        next_actions=["render_schematic_ascii()"])
+                        next_actions=["ecad_status(detail='list')"])
         return _dumps(payload)
 
     @mcp.tool()
@@ -1846,7 +1846,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
                 extra={"pos": pos, "bus": bus, "member": member},
                 next_actions=["ecad_lint_schematic()  # catches unresolved entries",
                               "ecad_netlist()  # confirm member net binding",
-                              "render_schematic_ascii()"],
+                              "ecad_status(detail='list')"],
             )
         except OpError as e:
             return _err(f"could not add bus entry: {e.message}", reason=e.code,
@@ -1855,7 +1855,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         except (TypeError, ValueError) as e:
             return _err(f"invalid bus entry coordinates: {e}", reason="invalid_coordinates",
                         hint="x and y are finite schematic millimetres.",
-                        next_actions=["render_schematic_ascii()"])
+                        next_actions=["ecad_status(detail='list')"])
         return _dumps(payload)
 
     @mcp.tool()
@@ -1879,7 +1879,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         except OpError as e:
             return _err(f"could not add schematic note: {e.message}", reason=e.code,
                         hint=e.message, detail=e.detail,
-                        next_actions=["render_schematic_ascii()"])
+                        next_actions=["ecad_status(detail='list')"])
         except (TypeError, ValueError) as e:
             return _err(f"invalid note position or size: {e}", reason="invalid_coordinates",
                         hint="x, y, and size are numeric schematic millimetres.",
@@ -2145,7 +2145,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             return _err(f"schematic plot failed: {type(e).__name__}: {e}",
                         reason="export_failed",
                         hint="Run ecad_lint_schematic() and confirm the selected sheet id.",
-                        next_actions=["ecad_lint_schematic()", "render_schematic_ascii()"])
+                        next_actions=["ecad_lint_schematic()", "ecad_status(detail='list')"])
         total = sum(sizes.values())
         return _dumps({
             "ok": True, "doc_id": session.doc_id, "fmt": dialect,
@@ -2504,8 +2504,8 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
         footprint). Run this AFTER the schematic is wired and BEFORE routing: the typical flow is
         update_from_sch -> ecad_autoroute -> ecad_fill_zones.
 
-        AUTO-READBACK: response includes compact layer ASCII + net_delta + findings. READ it
-        before the next place/route. Call render_board_ascii before declaring the board done.
+        Check connectivity changes and layout findings before the next board edit.
+        Use describe_board for details and ecad_run_drc before sign-off.
         """
         sch_id = sch_doc_id or _ECAD["current_sch"]
         pcb_id = pcb_doc_id or _ECAD["current_pcb"]
@@ -2552,7 +2552,7 @@ def register_ecad_sch_tools(mcp: FastMCP) -> None:
             "ratsnest_remaining": len(ratsnest),
             "warnings": warnings,
             "hint": head + " Next: ecad_autoroute then ecad_fill_zones. "
-                    "READ the ascii_readback before the next board edit.",
+                    "Check connectivity and layout findings before the next edit.",
             "next_actions": next_actions,
         }
         _attach_board_ascii_readback(payload, doc_id=pcb_id)

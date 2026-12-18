@@ -416,9 +416,7 @@ def check_symbol_overlaps(doc: dict) -> list[dict]:
                 "overlap_bbox": [_r(ox0), _r(oy0), _r(ox1), _r(oy1)],
                 "message": (f"{a['ref']} body overlaps {b['ref']} body over "
                             f"[{_r(ox0)}, {_r(oy0)}]..[{_r(ox1)}, {_r(oy1)}] mm — "
-                            f"move one of them (render_schematic_ascii, then "
-                            f"apply_ascii_edits with "
-                            f"[{{'op': 'move', 'ref': '{b['ref']}', 'to_cell': [..]}}])."),
+                            f"move one with ecad_edit_symbol using its ref and x/y in mm."),
             })
     return findings
 
@@ -532,7 +530,7 @@ def check_wires_crossing_symbols(doc: dict) -> list[dict]:
                             f"{_r(inside)} mm ([{_r(enter[0])}, {_r(enter[1])}] -> "
                             f"[{_r(exit_[0])}, {_r(exit_[1])}]) — delete that wire and re-run "
                             f"ecad_wire between the intended pins, or move {body['ref']} "
-                            f"(render_schematic_ascii + apply_ascii_edits)."),
+                            f"with ecad_edit_symbol."),
             })
     return findings
 

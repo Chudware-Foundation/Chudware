@@ -208,6 +208,21 @@ An off/no-replacement response is reported as skipped.
 
 ## CAD tools and events
 
+Main chat starts with `measure_part` for mass and volume and `render_part`
+for visual review. Check critical distances with `measure_between` first,
+then inspect one planned four-view image. Use `target` for a feature or face
+and add `view="auto"` for one close-up. The sketch tools include
+`render_sketch(sketch)` for the local profile and `sketch_health` for solver
+diagnostics. Explicit solid views such as `views=["top", "iso"]` show the part
+around a sketch. A rejected solve shows the authored seed and says so.
+
+For older text-only models, set `CHUDWARE_LEGACY_ASCII=1` before starting
+the app and its worker to expose the legacy grid tools and cell edits in
+agent discovery and include ruled grids in mutation readbacks. Unset it to
+restore the default. The worker reads this setting once. Let active runs
+settle and the daemon exit before reopening. External MCP clients can still
+call the legacy tools explicitly with either setting.
+
 `omp_tools.py` projects the live `services/mcp` registry and enforces existing authorization, guardrails and result envelopes. `omp_extension.ts` is a trusted per-session extension; each root or child factory binds its own agent identity and reaches the same Python registry through `omp_bridge.py` and its private authenticated control transport. Tools are discoverable, including the CAD toolbox/discovery and enablement helpers; callbacks carry trusted agent context, not identity supplied in tool arguments. Preserve structured results, images and spill references, and consult the actual registry schemas/result contracts instead of inventing tools or fields. `omp_events.py` maps runtime frames to the feed, including real settlement and errors. `omp_questions.py` handles user-question batches.
 
 The Copilot transcript mirrors OMP's own activity views from frames the runtime already

@@ -120,7 +120,7 @@ def preview_tool_entry(tool_name: str, *, trim: bool | None = None) -> dict[str,
 
 
 def tool_catalog() -> dict[str, Any]:
-    """Full live tool catalog for Settings → AI → Tools (worker ``ai_tool_catalog``).
+    """Agent tool catalog for Settings → AI → Tools (worker ``ai_tool_catalog``).
 
     Returns ``{ok, tools, meta, error?}`` where each tool row is
     ``{name, family, description, resolved, guidance}``:
@@ -142,13 +142,14 @@ def tool_catalog() -> dict[str, Any]:
         from services.agent.tool_guidance import (  # noqa: PLC0415
             PSEUDO_TOOLS, guidance_for,
         )
+        from services.agent.tool_categories import AGENT_DENIED_TOOLS
 
         _tr.warm_catalog()
         cat = _tr.catalog() or {}
         resolver = _at.resolver_for(None)
         rows: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for name in sorted(cat):
+        for name in sorted(cat.keys() - AGENT_DENIED_TOOLS):
             tags = cat.get(name)
             fam = (tags or {}).get("family", "?") if isinstance(tags, dict) else "?"
             fn = None
@@ -177,7 +178,7 @@ def tool_catalog() -> dict[str, Any]:
             })
             seen.add(name)
         # Pseudo-tools with no registry entry (fallback-schema driven).
-        for name in sorted(PSEUDO_TOOLS - seen):
+        for name in sorted(PSEUDO_TOOLS - seen - AGENT_DENIED_TOOLS):
             schema = _FALLBACK_SCHEMAS.get(name) or ""
             sig_line, _, desc_line = schema.partition("\n")
             rows.append({

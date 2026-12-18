@@ -350,7 +350,7 @@ _ARTIFACT_PRODUCER_TOOLS = frozenset({
     "export_part", "export_solidworks", "save_part", "export_drawing", "make_drawing",
     # CAD render deliverables (the artifacts field's original 2026-07-17
     # purpose: expand render/export rows inline)
-    "render_part", "render_views", "contact_sheet", "doc_sketch_contact_sheet",
+    "render_part", "render_sketch", "render_views", "contact_sheet", "doc_sketch_contact_sheet",
     "review_drawing",
     # CAD document/report writers (services/deliverables + layout plan)
     "make_report", "make_workbook", "make_presentation", "layout_plan_report",

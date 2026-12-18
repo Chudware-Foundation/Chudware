@@ -490,6 +490,7 @@
       "services/mcp/test_inspect_tools.py",
       "services/mcp/test_render_artifacts.py",
       "services/mcp/test_shot_planner.py",
+      "services/mcp/test_render_resources.py",
       "services/viewpoint"
     ],
     "agent": [
