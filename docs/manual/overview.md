@@ -34,8 +34,9 @@ PITFALLS (details in the topics above):
   - Region centroid picks choose one closed-loop region, voids included: omit centroid for
     tubes/washers (cad_guide('regions')).
   - transform targets body:"fN" (or "$N" in the same call), never b1..bN ids or refs.body.
-  - STL export reports validation_stages and names the face and coordinates of a refused
-    facet; fix the model there (cad_guide('ops_workflow')).
+  - Mesh exports report validation_stages; a non-manifold edge is refused by every mesh
+    format, naming the features that meet there; fix the model there
+    (cad_guide('ops_workflow')).
 
 
 ENGINE VOCABULARY (live from the engine's doc_list_ops)
