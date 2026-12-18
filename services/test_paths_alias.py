@@ -173,9 +173,10 @@ def test_cell_artifact_handles_persist_and_are_actor_private(paths_mod, tmp_path
     assert not (tmp_path / "foreign").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="/tmp/chudware-<uid> holds the POSIX sockets; "
+                    "Windows clients connect to a per-user named pipe and never ask for it")
 def test_tmp_socket_directory_is_refused_unless_it_is_ours_and_private(tmp_path, monkeypatch):
     """/tmp is shared: a directory someone else made there must never hold our sockets."""
-    import os
     from services import paths
 
     made = tmp_path / "chudware-run"
