@@ -33,6 +33,7 @@
 
 #include "../core/app_state.h"
 #include "../core/engine_events.h"
+#include "engine_backend.h"   // engine::daemonMode (services/worker)
 
 #include "../renderer.h"
 #include "../render/id_pass.h"
@@ -70,6 +71,30 @@ static ImVec2        s_clearMin(0.0f, 0.0f), s_clearMax(0.0f, 0.0f);
 // claim was renewed this or the previous frame.
 static render::PickHit s_uiHoverFace;
 static int             s_uiHoverFrame = -10;
+
+// A model click that a form (or the Mate / Pattern / Simulate panels) consumes is resolved on the
+// GL thread. While queued engine work is ahead of it (a form preview rebuilding), the click is
+// held here, the latest one winning, and picked again from the same pixel once the rebuilt model
+// is on screen: the topology ids under the pointer at the time belong to the model before the
+// rebuild.
+struct QueuedPick {
+    bool armed = false, ctrl = false, vertices = true;
+    std::string docId;
+    int px = 0, py = 0, vw = 0, vh = 0, radius = 0;
+    float yaw = 0, pitch = 0, zoom = 0, pan[3] = {0, 0, 0};
+};
+static QueuedPick s_queuedPick;
+
+static bool routedPickActive(AppState& st) {
+    return (st.propertyManager && st.propertyManager->active()) ||
+           (st.asmPanels && (st.asmPanels->mateFormActive() || st.asmPanels->patternFormActive())) ||
+           (st.simManager && st.simManager->wantsViewportFacePick(st));
+}
+
+// Whether a synchronous GL-thread engine call would wait behind queued work (as in app.cpp).
+static bool syncEngineCallWouldQueue(const AppState& st) {
+    return engine::daemonMode() ? st.rpc.documentLaneBusy() : st.rpc.busy();
+}
 
 struct ViewportHash {
     uint64_t value = 1469598103934665603ull;
@@ -4813,6 +4838,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
             // are non-sketch features, so their guards are always false while in a sketch.)
             const bool pickingPress = ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
                                       viewportRightClick;
+            int pickRadius = 0;          // this frame's hover pick, for a click held in s_queuedPick
+            bool pickVertices = true;
             if (imgHovered && (!navigating() || pickingPress) &&
                 !s_lmbDragActive && !originPickHot && !regionPickerHot && !planePickerHot &&
                 !axisPickerHot && !pointPickerHot && !curvePickerHot && !axisSelectHot &&
@@ -4841,6 +4868,8 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 ensurePickFresh(false, pickingPress);
                 const render::PickHit previousHover = st.hover;
                 const int radius = (int)(snapRadius * ui::uiScale);
+                pickRadius = radius;
+                pickVertices = vertices;
                 const bool sameFramePick = inAnySketch ||
                     ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
                     viewportRightClick ||
@@ -4859,6 +4888,34 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 }
             }
 
+            // A click held while the engine was busy: pick again from its pixel once the model the
+            // engine holds is the one on screen. A view that moved since puts another face under
+            // that pixel, and a closed form no longer wants the pick.
+            if (s_queuedPick.armed && !syncEngineCallWouldQueue(st) &&
+                st.committedMeshDocId == st.docMirror.docId() &&
+                st.committedMeshRevision == st.docMirror.revision()) {
+                const QueuedPick q = s_queuedPick;
+                s_queuedPick.armed = false;
+                const bool sameView = q.vw == vw && q.vh == vh && q.yaw == st.yaw &&
+                    q.pitch == st.pitch && q.zoom == st.zoom && q.pan[0] == st.pan[0] &&
+                    q.pan[1] == st.pan[1] && q.pan[2] == st.pan[2];
+                render::PickHit hit;
+                if (q.docId == st.docMirror.docId() && routedPickActive(st) && sameView) {
+                    ensurePickFresh(false, /*immediate=*/true);
+                    hit = st.idPass->pickFinalPreferEdge(q.px, q.py, vw, vh, q.radius, q.vertices);
+                }
+                if (!hit.valid()) {
+                    if (q.docId == st.docMirror.docId() && routedPickActive(st))
+                        st.toast(ToastLevel::Info,
+                                 "The document changed while resolving this pick. Select it again.");
+                } else if (q.ctrl) {
+                    st.selection.toggle(hit);
+                } else {
+                    st.selection.selectOne(hit);
+                }
+            }
+            if (s_queuedPick.armed) ui::anim::requestFramesAt(60.0f);   // keep looking for the settle
+
             // Click = replace, Ctrl-click = toggle. Empty-space click clears.
             // C37-C item 3: guard against micro-orbit clicks — only fire if drag was not active.
             // C51: a click consumed by the region picker never falls through to model selection.
@@ -4871,7 +4928,13 @@ void drawViewportPanel(AppState& st, ImGuiIO& io, bool busy) {
                 // Wave4 context cube: arm → append/toggle pendingContextRefs (chips via composer).
                 // Still update normal selection so the face/edge highlight stays readable.
                 if (st.contextPickActive && st.hover.valid()) addPickContextRef(st, st.hover);
-                if (io.KeyCtrl) {
+                if (st.hover.valid() && !st.contextPickActive && pickRadius > 0 &&
+                    routedPickActive(st) && syncEngineCallWouldQueue(st)) {
+                    s_queuedPick = {true, io.KeyCtrl, pickVertices, st.docMirror.docId(),
+                                    (int)(io.MousePos.x - vr0.x), (int)(io.MousePos.y - vr0.y),
+                                    vw, vh, pickRadius, st.yaw, st.pitch, st.zoom,
+                                    {st.pan[0], st.pan[1], st.pan[2]}};
+                } else if (io.KeyCtrl) {
                     if (st.hover.valid()) st.selection.toggle(st.hover);
                 } else if (st.hover.valid()) {
                     st.selection.selectOne(st.hover);
